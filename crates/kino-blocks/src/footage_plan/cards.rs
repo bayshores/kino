@@ -136,12 +136,16 @@ fn plain_cut(shots: &[Shot], slot: &Slot) -> bool {
         && shot.end - shot.start >= 1.0
 }
 
-fn fits(card: &Card, shots: &[Shot], slot: &Slot) -> bool {
+fn fits(card: &Card, shots: &[Shot], slot: &Slot, rgb_split_hits: &[(usize, f64, f64)]) -> bool {
     let shot = &shots[slot.shot];
     match card.build {
         Build::PunchIn => {
+            let hit_overlap = rgb_split_hits.iter().any(|&(shot_n, from, to)| {
+                shot_n == shot.n && from < slot.at + 0.85 - 1e-6 && to > slot.at + 1e-6
+            });
             !shot.loose()
                 && shot.accents.as_ref().is_none_or(Vec::is_empty)
+                && !hit_overlap
                 && room(shots, slot) >= 0.9
                 && steady(shots, slot)
         }
@@ -404,6 +408,22 @@ pub fn place_cards(
     drop: Option<f64>,
     gap: f64,
 ) -> Cards {
+    place_cards_with_hits(shots, title, end_at, sections, names, drop, gap, &[])
+}
+
+/// Same as [`place_cards`], while also skipping `punch-in` slots that overlap any
+/// `rgb-split-hit` scale kick window `(shot_n, from, to)` on the target shot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn place_cards_with_hits(
+    shots: &mut [Shot],
+    title: Option<(f64, f64)>,
+    end_at: f64,
+    sections: Option<&[f64]>,
+    names: &[String],
+    drop: Option<f64>,
+    gap: f64,
+    rgb_split_hits: &[(usize, f64, f64)],
+) -> Cards {
     let slots = slots_of(shots, title, end_at, sections, drop);
     let mut cards = Cards {
         ops: Vec::new(),
@@ -470,7 +490,7 @@ pub fn place_cards(
             .wants
             .iter()
             .flat_map(|kind| slots[kind_index(kind)].iter().copied())
-            .filter(|slot| fits(&entry, shots, slot))
+            .filter(|slot| fits(&entry, shots, slot, rgb_split_hits))
             .collect();
         if let Some(hand) = entry.hand {
             let at = fitting.first().copied();
@@ -509,7 +529,7 @@ pub fn place_cards(
                 )
             };
             let ready = near
-                .filter(|n| fits(&entry, shots, n))
+                .filter(|n| fits(&entry, shots, n, rgb_split_hits))
                 .map(|n| ops(&entry, shots, &n));
             cards.missed.push((name_text.clone(), why, ready));
             continue;
@@ -617,6 +637,18 @@ mod tests {
                 _ => {}
             }
         }
+        // Check rgb-split-hit overlapping its target shot (`Kick` 0.08 + `Settle` 0.34).
+        for op in ops {
+            if op["op"] == "move" && op["name"] == "rgb-split-hit" {
+                let target = op["layer"].as_str().unwrap_or("").to_string();
+                let s = op["at"].as_f64().unwrap_or(0.0);
+                anims_by_layer.entry(target).or_default().push((
+                    "rgb-split-hit".into(),
+                    s,
+                    s + 0.42,
+                ));
+            }
+        }
         // Check title (push-through-type) overlapping `next` shot.
         for op in ops {
             if op["op"] == "move" && op["name"] == "push-through-type" {
@@ -677,6 +709,7 @@ mod tests {
             json!({ "src": "m.mp4", "width": 320, "height": 180, "duration": 8.0 }),
         );
         let mut failures = Vec::new();
+        let mut plan_ok_count = 0usize;
         let mut placed_count = 0usize;
         for treatment in ["calm", "story", "punchy", "loud"] {
             for with_title in [false, true] {
@@ -717,6 +750,7 @@ mod tests {
                     let Ok(plan) = plan_edit(&input) else {
                         continue;
                     };
+                    plan_ok_count += 1;
                     let ops = footage_ops(&plan, &clips_map, None);
                     if ops
                         .iter()
@@ -733,9 +767,10 @@ mod tests {
             }
         }
         eprintln!(
-            "placed punch-in {placed_count} times; failures={}",
+            "plan_ok={plan_ok_count}; placed punch-in {placed_count} times; failures={}",
             failures.len()
         );
+        assert!(plan_ok_count > 0, "expected plan_edit to succeed in repro");
         assert!(placed_count > 0, "expected punch-in to be placed in repro");
         assert!(
             failures.is_empty(),
@@ -814,7 +849,8 @@ mod tests {
                         shot: 1,
                         at: 2.5,
                         prev: None
-                    }
+                    },
+                    &[],
                 ),
                 blocks_from,
                 "punch-in before {kind} should block={blocks_from}"
@@ -827,7 +863,8 @@ mod tests {
                         shot: 2,
                         at: 4.5,
                         prev: None
-                    }
+                    },
+                    &[],
                 ),
                 blocks_to,
                 "punch-in entering {kind} should block={blocks_to}"
@@ -845,7 +882,144 @@ mod tests {
                 shot: 1,
                 at: 2.5,
                 prev: None
-            }
+            },
+            &[],
         ));
+        // Direct overlap with rgb-split-hit window on the same shot must be rejected.
+        assert!(!fits(
+            &punch,
+            &steady_shots,
+            &Slot {
+                shot: 1,
+                at: 2.5,
+                prev: None
+            },
+            &[(2, 2.6, 3.02)],
+        ));
+        // Non-overlapping hit or hit on another shot stays allowed.
+        assert!(fits(
+            &punch,
+            &steady_shots,
+            &Slot {
+                shot: 1,
+                at: 2.5,
+                prev: None
+            },
+            &[(2, 3.4, 3.82), (3, 2.6, 3.02)],
+        ));
+    }
+
+    #[test]
+    fn punch_in_avoids_rgb_split_hit_on_music_drop() {
+        let mut samples = Vec::new();
+        let mut t = 0.0_f64;
+        while t < 16.0 {
+            samples.push(json!({
+                "t": t,
+                "luma": 0.45,
+                "motion": 0.2 + 0.15 * (t * 1.3).sin().abs(),
+                "change": 0.08,
+                "dx": 0.02,
+            }));
+            t += 0.5;
+        }
+        let beats: Vec<f64> = (0..40)
+            .map(|i| ((0.2 + i as f64 * 0.5) * 1000.0).round() / 1000.0)
+            .collect();
+        let onsets: Vec<Value> = beats
+            .iter()
+            .enumerate()
+            .map(|(i, at)| json!({ "time": at, "strength": if i % 4 == 0 { 0.85 } else { 0.3 } }))
+            .collect();
+        let curve: Vec<f64> = (0..40)
+            .map(|i| if i < 10 { -30.0 } else { -16.0 })
+            .collect();
+        let music = json!({
+            "src": "song.mp3",
+            "duration": 20.0,
+            "loud": -12.0,
+            "analysis": { "period": 0.5, "beats": beats, "onsets": onsets },
+            "curve": curve,
+            "shape": {
+                "sections": [
+                    { "at": 0.0, "kind": "intro" },
+                    { "at": 5.2, "kind": "drop" },
+                    { "at": 11.0, "kind": "chorus" }
+                ],
+                "drops": [{ "at": 5.2, "rise": 12.0 }],
+                "lifts": [],
+                "rests": [],
+                "hits": []
+            }
+        });
+        let mut clips_map = serde_json::Map::new();
+        clips_map.insert(
+            "moving".into(),
+            json!({ "src": "m.mp4", "width": 1920, "height": 1080, "duration": 16.0 }),
+        );
+        let mut saw_rgb_split = 0usize;
+        let mut saw_punch_in = 0usize;
+        let mut failures = Vec::new();
+        for treatment in ["punchy", "loud", "story", "calm"] {
+            for seed in 1..=16u32 {
+                let input = json!({
+                    "clips": [{
+                        "key": "moving",
+                        "name": "moving.mp4",
+                        "kind": "video",
+                        "width": 1920,
+                        "height": 1080,
+                        "duration": 16.0,
+                        "rate": 24,
+                        "samples": samples,
+                        "shots": [
+                            { "start": 0.0, "end": 3.5 },
+                            { "start": 3.5, "end": 8.0 },
+                            { "start": 8.0, "end": 12.0 },
+                            { "start": 12.0, "end": 16.0 }
+                        ],
+                        "events": [],
+                    }],
+                    "music": music,
+                    "voice": Value::Null,
+                    "frame": { "width": 1920, "height": 1080 },
+                    "treatment": treatment,
+                    "seed": seed,
+                    "cards": ["punch-in"],
+                });
+                let Ok(plan) = plan_edit(&input) else {
+                    continue;
+                };
+                let ops = footage_ops(&plan, &clips_map, None);
+                if ops
+                    .iter()
+                    .any(|o| o["op"] == "move" && o["name"] == "rgb-split-hit")
+                {
+                    saw_rgb_split += 1;
+                }
+                if ops
+                    .iter()
+                    .any(|o| o["op"] == "move" && o["name"] == "punch-in")
+                {
+                    saw_punch_in += 1;
+                }
+                for issue in check_punch_in_overlaps(&plan, &ops) {
+                    failures.push(format!("{treatment} seed={seed}: {issue}"));
+                }
+            }
+        }
+        assert!(
+            saw_rgb_split > 0,
+            "expected test to exercise rgb-split-hit on a drop"
+        );
+        assert!(
+            saw_punch_in > 0,
+            "expected test to exercise punch-in placement alongside music"
+        );
+        assert!(
+            failures.is_empty(),
+            "punch-in overlapped rgb-split-hit or another move:\n{}",
+            failures.join("\n")
+        );
     }
 }

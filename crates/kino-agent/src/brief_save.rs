@@ -932,7 +932,7 @@ pub fn brief_changes(
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
     let all_shorthand_fields = sent_fields.iter().all(|(k, v)| {
         k == "ask"
-            || k == "length"
+            || (k == "length" && (v.is_null() || clean_length(v).is_ok()))
             || ((BRIEF_FIELDS.contains(&k.as_str()) || k == "about")
                 && v.as_str().is_some_and(|s| !s.trim().is_empty()))
     });
@@ -2729,6 +2729,17 @@ mod tests {
         assert_eq!(
             unk.details.get("next").and_then(Value::as_str),
             Some(RECOVERY_CALL)
+        );
+
+        // Invalid fields.length must be refused instead of silently dropped.
+        let bad_len = json!({
+            "action": "brief",
+            "ask": "Cut a teaser",
+            "fields": { "length": "not-a-number" }
+        });
+        assert!(
+            brief_changes(&normalized(None), &bad_len, &[], false, None).is_err(),
+            "invalid fields.length must return an error"
         );
     }
 }

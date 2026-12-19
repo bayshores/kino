@@ -68,6 +68,8 @@ fn value_compatible_with_property(prop: &str, value: &Value) -> bool {
         "mediaMotionBlur",
         "componentBackgroundEnabled",
         "voiceCleanup",
+        "bold",
+        "italic",
     ];
     const NUM_PROPS: &[&str] = &[
         "x",
@@ -132,6 +134,29 @@ fn value_compatible_with_property(prop: &str, value: &Value) -> bool {
         Value::String(_) => !BOOL_PROPS.contains(&prop) && !NUM_PROPS.contains(&prop),
         _ => true,
     }
+}
+
+/// Reject non-boolean `bold`/`italic` aliases cleanly instead of leaving dead keys or broken renames.
+fn non_bool_text_alias_error(
+    raw_idx: usize,
+    op_type: &str,
+    props: &Map<String, Value>,
+) -> Option<TranslationError> {
+    for (alias, target, example) in [
+        ("bold", "fontWeight", "700"),
+        ("italic", "fontStyle", "\"italic\""),
+    ] {
+        if props.contains_key(alias) {
+            return Some(unknown_properties_error(
+                raw_idx,
+                op_type,
+                format!("{alias} must be true or false (or set {target} to {example})."),
+                Vec::new(),
+                None,
+            ));
+        }
+    }
+    None
 }
 
 /// Build a `properties` rename patch `{ properties: { bad: null, good: val } }` when both the
@@ -1821,6 +1846,9 @@ fn translate_one_op(
             ));
         }
         fix_layer_properties(&mut props, fixes);
+        if let Some(err) = non_bool_text_alias_error(raw_idx, &op_type, &props) {
+            return Err(err);
+        }
         if let Some((message, suggestions)) = layer_property_problem(&props) {
             let suggested_fix = property_rename_fix(&props, &suggestions);
             return Err(unknown_properties_error(
@@ -1874,6 +1902,9 @@ fn translate_one_op(
             }
         }
         fix_layer_properties(props, fixes);
+        if let Some(err) = non_bool_text_alias_error(raw_idx, &op_type, props) {
+            return Err(err);
+        }
         if let Some((message, suggestions)) = layer_property_problem(props) {
             let suggested_fix = property_rename_fix(props, &suggestions);
             return Err(unknown_properties_error(
@@ -2484,6 +2515,35 @@ mod tests {
         assert_eq!(
             property_rename_fix(&bool_props, &["visible".to_string()]),
             Some(json!({ "properties": { "bol": null, "visible": true } }))
+        );
+
+        // Non-boolean bold/italic must be refused cleanly, never left dead or suggested as rename target.
+        let mut non_bool_resolver = RefResolver::new(&doc, &codes);
+        let nb_err = translate_operations_all(
+            &doc,
+            &mut non_bool_resolver,
+            "s1",
+            &[json!({
+                "op": "add_layer",
+                "layerType": "text",
+                "text": "Hi",
+                "bold": "true"
+            })],
+        )
+        .expect_err("non-boolean bold must be rejected");
+        assert!(
+            nb_err[0].message.contains("bold must be true or false"),
+            "{}",
+            nb_err[0].message
+        );
+        assert_eq!(nb_err[0].suggested_fix, None);
+
+        let mut str_props = Map::new();
+        str_props.insert("blod".into(), json!("hi"));
+        assert_eq!(property_rename_fix(&str_props, &["bold".to_string()]), None);
+        assert_eq!(
+            property_rename_fix(&str_props, &["italic".to_string()]),
+            None
         );
     }
 }

@@ -3,7 +3,7 @@
 //! and music. The hook first, the title over the first body shot as the music drops, the body
 //! (speech in its order, pictures between, cut on beats), then the end card.
 
-use super::cards::{Cards, card_lines, place_cards};
+use super::cards::{Cards, card_lines, place_cards_with_hits};
 use super::cuts::{EditBeats, Grid, Hit, SnapAsk, bar_at_or_after, beat_grid, snap_to_impact};
 use super::input::{Clip, num, text_of, truthy};
 use super::json::J;
@@ -2064,7 +2064,19 @@ pub fn plan_edit_with_card_lines(input: &Value) -> Result<(Value, Vec<String>), 
             .song
             .as_ref()
             .map(|s| s.sections.iter().map(|part| part.from).collect());
-        Some(place_cards(
+        // rgb-split-hit animates scaleX/scaleY from `at` to `at + 0.42` (Kick 0.08 + Settle 0.34).
+        let rgb_split_hits: Vec<(usize, f64, f64)> = hits
+            .iter()
+            .filter_map(|h| match (h.get("kind"), h.get("shot"), h.get("at")) {
+                (Some(J::Str(kind)), Some(J::Num(shot_n)), Some(J::Num(at)))
+                    if kind == "rgb-split" =>
+                {
+                    Some((*shot_n as usize, *at, *at + 0.42))
+                }
+                _ => None,
+            })
+            .collect();
+        Some(place_cards_with_hits(
             &mut p.shots,
             title.as_ref().map(|t| (t.at, t.dur)),
             end_card_at,
@@ -2072,6 +2084,7 @@ pub fn plan_edit_with_card_lines(input: &Value) -> Result<(Value, Vec<String>), 
             &wanted,
             drop_at,
             gap,
+            &rgb_split_hits,
         ))
     };
 
