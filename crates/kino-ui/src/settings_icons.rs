@@ -33,6 +33,10 @@ pub enum Icon {
     Refresh,
     Keyboard,
     Motion,
+    Display,
+    Cursor,
+    Mic,
+    Check,
 }
 
 /// `kind` at `size` px in `color`.
@@ -393,6 +397,31 @@ fn draw(kind: Icon, turn: f32, pen: &mut Pen) {
             if t > 0.02 {
                 pen.dot(12.0, 12.0, 3.4 * t);
             }
+        }
+        Icon::Display => {
+            pen.rounded(2.8, 4.2, 18.4, 12.4, 2.2);
+            pen.line(&[(9.0, 20.0), (15.0, 20.0)]);
+            pen.line(&[(12.0, 16.6), (12.0, 20.0)]);
+        }
+        Icon::Cursor => {
+            pen.closed(&[
+                (5.8, 3.6),
+                (5.8, 18.2),
+                (9.8, 14.6),
+                (13.0, 20.4),
+                (15.4, 19.2),
+                (12.4, 13.4),
+                (17.8, 13.4),
+            ]);
+        }
+        Icon::Mic => {
+            pen.rounded(8.8, 3.2, 6.4, 10.6, 3.2);
+            pen.arc(12.0, 11.4, 6.0, 0.0, PI);
+            pen.line(&[(12.0, 17.4), (12.0, 20.6)]);
+            pen.line(&[(8.8, 20.6), (15.2, 20.6)]);
+        }
+        Icon::Check => {
+            pen.line(&[(5.2, 12.4), (9.8, 17.0), (18.8, 7.4)]);
         }
     }
 }

@@ -63,9 +63,10 @@ pub use media_keys::{
     MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,
 };
 pub use permissions::{
-    FolderKind, FolderStatus, MacPermissionsSnapshot, PermissionKind, PermissionStatus,
-    check_permissions, open_folder_settings, open_permission_settings, relaunch_current_app,
-    request_folder_access, request_permission,
+    FolderKind, FolderStatus, FreshTccProbe, MacPermissionsSnapshot, PermissionKind,
+    PermissionStatus, bring_app_to_front, check_permissions, open_folder_settings,
+    open_permission_settings, probe_tcc_fresh, relaunch_current_app, request_folder_access,
+    request_permission, reveal_running_app,
 };
 pub use script_host::{
     DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,

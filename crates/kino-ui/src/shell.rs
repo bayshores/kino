@@ -334,6 +334,10 @@ pub struct KinoWorkspaceView {
     last_escape_at: Option<Instant>,
     /// Live 1-second macOS permission watcher; only runs while `OverlayState::Permissions` is open.
     permissions_watch_task: Option<Task<()>>,
+    /// One-click Allow all autopilot task; cancelled automatically on Close/Skip/manual click.
+    permissions_autopilot_task: Option<Task<()>>,
+    /// Set by clicking "Next step" to advance past a System Settings wait step immediately.
+    permissions_autopilot_skip: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The note box after Reply on `words`: each line quoted with "> " (long words cut to about
@@ -544,6 +548,10 @@ impl KinoWorkspaceView {
             tool_clip_task: None,
             last_escape_at: None,
             permissions_watch_task: None,
+            permissions_autopilot_task: None,
+            permissions_autopilot_skip: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
         }
     }
 
@@ -1132,6 +1140,39 @@ impl KinoWorkspaceView {
         changed
     }
 
+    fn stop_permissions_autopilot(&mut self) {
+        self.permissions_autopilot_task = None;
+        self.state.permissions_autopilot = false;
+        self.state.permissions_active_step = None;
+        self.state.permissions_active_folder = None;
+        self.state.permissions_hint = None;
+    }
+
+    /// Merges a fresh `kino-recorder` TCC probe into pending-restart state. Returns `true` when
+    /// a newly granted restart-required permission was detected.
+    fn apply_fresh_tcc_probe(&mut self, probe: kino_platform::FreshTccProbe) -> bool {
+        let mut newly_granted = false;
+        for (kind, fresh_on) in [
+            (
+                kino_platform::PermissionKind::ScreenRecording,
+                probe.screen_recording,
+            ),
+            (
+                kino_platform::PermissionKind::InputMonitoring,
+                probe.input_monitoring,
+            ),
+        ] {
+            if fresh_on
+                && self.state.permissions.status(kind) != kino_platform::PermissionStatus::Allowed
+                && !self.state.permissions_pending_restart.contains(&kind)
+            {
+                self.state.permissions_pending_restart.push(kind);
+                newly_granted = true;
+            }
+        }
+        newly_granted
+    }
+
     fn start_permissions_watcher(&mut self, cx: &mut Context<Self>) {
         if !cfg!(target_os = "macos") || kino_platform::is_outside_blocked() {
             return;
@@ -1141,22 +1182,249 @@ impl KinoWorkspaceView {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
                     .await;
-                let keep_going = this
+                let need_probe = this
                     .update(cx, |view, cx| {
                         if view.state.overlay != OverlayState::Permissions {
                             view.permissions_watch_task = None;
-                            return false;
+                            view.stop_permissions_autopilot();
+                            return None;
                         }
                         if view.refresh_permissions() {
                             cx.notify();
                         }
+                        let need_fresh = !view.state.permissions_autopilot
+                            && [
+                                kino_platform::PermissionKind::ScreenRecording,
+                                kino_platform::PermissionKind::InputMonitoring,
+                            ]
+                            .into_iter()
+                            .any(|k| {
+                                view.state.permissions.status(k)
+                                    != kino_platform::PermissionStatus::Allowed
+                                    && !view.state.permissions_pending_restart.contains(&k)
+                            });
+                        Some(need_fresh)
+                    })
+                    .unwrap_or(None);
+                let Some(need_fresh) = need_probe else {
+                    break;
+                };
+                if need_fresh {
+                    let probe = cx
+                        .background_executor()
+                        .spawn(async move { kino_platform::probe_tcc_fresh() })
+                        .await;
+                    if let Some(probe) = probe {
+                        let _ = this.update(cx, |view, cx| {
+                            if view.apply_fresh_tcc_probe(probe) {
+                                kino_platform::bring_app_to_front();
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            }
+        }));
+    }
+
+    /// Walks through every missing permission in the smartest order: instant 1-click popups first
+    /// (Notifications, Microphone, Folders), then live Accessibility, then Input Monitoring, then
+    /// Screen Recording last so only one relaunch is needed.
+    fn start_permissions_autopilot(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") || kino_platform::is_outside_blocked() {
+            return;
+        }
+        self.stop_permissions_autopilot();
+        self.refresh_permissions();
+        self.state.permissions_autopilot = true;
+        let skip_flag = std::sync::Arc::clone(&self.permissions_autopilot_skip);
+        skip_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+
+        self.permissions_autopilot_task = Some(cx.spawn(async move |this, cx| {
+            use kino_platform::{FolderKind, FolderStatus, PermissionKind, PermissionStatus};
+            use std::sync::atomic::Ordering;
+
+            // Phase 1: Instant 1-click macOS dialogs (Notifications, Microphone).
+            for (kind, hint) in [
+                (PermissionKind::Notifications, "Click Allow for alerts"),
+                (PermissionKind::Microphone, "Click Allow for microphone"),
+            ] {
+                let should_ask = this
+                    .update(cx, |view, cx| {
+                        if view.state.overlay != OverlayState::Permissions {
+                            return false;
+                        }
+                        view.refresh_permissions();
+                        if view.state.permissions.status(kind) == PermissionStatus::NotAsked {
+                            view.state.permissions_active_step = Some(kind);
+                            view.state.permissions_active_folder = None;
+                            view.state.permissions_hint = Some(hint.to_string());
+                            let _ = kino_platform::request_permission(kind);
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if should_ask {
+                    skip_flag.store(false, Ordering::Relaxed);
+                    for _ in 0..48 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(250))
+                            .await;
+                        if skip_flag.swap(false, Ordering::Relaxed) {
+                            break;
+                        }
+                        let done = this
+                            .update(cx, |view, cx| {
+                                if view.state.overlay != OverlayState::Permissions {
+                                    return true;
+                                }
+                                if view.refresh_permissions() {
+                                    cx.notify();
+                                }
+                                view.state.permissions.status(kind) != PermissionStatus::NotAsked
+                            })
+                            .unwrap_or(true);
+                        if done {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Phase 2: One-click folder prompts (Desktop, Documents, Downloads).
+            for folder in FolderKind::ALL {
+                let should_probe = this
+                    .update(cx, |view, cx| {
+                        if view.state.overlay != OverlayState::Permissions {
+                            return false;
+                        }
+                        if view.state.permissions.folder_status(folder) == FolderStatus::NotChecked
+                        {
+                            view.state.permissions_active_step = None;
+                            view.state.permissions_active_folder = Some(folder);
+                            view.state.permissions_hint =
+                                Some(format!("Click Allow for {}", folder.label()));
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if should_probe {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { kino_platform::request_folder_access(folder) })
+                        .await;
+                    let keep_going = this
+                        .update(cx, |view, cx| {
+                            if let Ok(status) = result {
+                                view.state.permissions.set_folder_status(folder, status);
+                                if !view.state.permissions_folders_checked.contains(&folder) {
+                                    view.state.permissions_folders_checked.push(folder);
+                                    view.persist_permissions_prefs();
+                                }
+                            }
+                            cx.notify();
+                            view.state.overlay == OverlayState::Permissions
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        return;
+                    }
+                }
+            }
+
+            // Phase 3: System Settings toggles (Accessibility -> Input Monitoring -> Screen Recording).
+            let settings_steps = [
+                (
+                    PermissionKind::Accessibility,
+                    "Flip kino on in Accessibility",
+                ),
+                (
+                    PermissionKind::InputMonitoring,
+                    "Flip kino on, click Later if asked",
+                ),
+                (
+                    PermissionKind::ScreenRecording,
+                    "Flip kino on, then Relaunch kino",
+                ),
+            ];
+
+            for (kind, hint) in settings_steps {
+                let should_open = this
+                    .update(cx, |view, cx| {
+                        if view.state.overlay != OverlayState::Permissions {
+                            return false;
+                        }
+                        view.refresh_permissions();
+                        let already_done = view.state.permissions.status(kind)
+                            == PermissionStatus::Allowed
+                            || view.state.permissions_pending_restart.contains(&kind);
+                        if already_done {
+                            return false;
+                        }
+                        view.state.permissions_active_step = Some(kind);
+                        view.state.permissions_active_folder = None;
+                        view.state.permissions_hint = Some(hint.to_string());
+                        let _ = kino_platform::request_permission(kind);
+                        cx.notify();
                         true
                     })
                     .unwrap_or(false);
-                if !keep_going {
-                    break;
+
+                if !should_open {
+                    continue;
+                }
+
+                skip_flag.store(false, Ordering::Relaxed);
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    if skip_flag.swap(false, Ordering::Relaxed) {
+                        break;
+                    }
+                    let fresh = if kind.needs_restart_after_grant() {
+                        cx.background_executor()
+                            .spawn(async move { kino_platform::probe_tcc_fresh() })
+                            .await
+                    } else {
+                        None
+                    };
+                    let step_done = this
+                        .update(cx, |view, cx| {
+                            if view.state.overlay != OverlayState::Permissions {
+                                return true;
+                            }
+                            let mut changed = view.refresh_permissions();
+                            if let Some(probe) = fresh
+                                && view.apply_fresh_tcc_probe(probe)
+                            {
+                                changed = true;
+                            }
+                            if changed {
+                                cx.notify();
+                            }
+                            view.state.permissions.status(kind) == PermissionStatus::Allowed
+                                || view.state.permissions_pending_restart.contains(&kind)
+                        })
+                        .unwrap_or(true);
+                    if step_done {
+                        break;
+                    }
                 }
             }
+
+            let _ = this.update(cx, |view, cx| {
+                view.stop_permissions_autopilot();
+                view.refresh_permissions();
+                kino_platform::bring_app_to_front();
+                cx.notify();
+            });
         }));
     }
 
@@ -4174,6 +4442,7 @@ impl KinoWorkspaceView {
             OverlayEvent::Close => {
                 self.state.overlay = OverlayState::None;
                 self.permissions_watch_task = None;
+                self.stop_permissions_autopilot();
                 if matches!(
                     self.active_field,
                     ActiveTextField::PaletteQuery | ActiveTextField::ShareLabel
@@ -4249,14 +4518,10 @@ impl KinoWorkspaceView {
                 }
             }
             OverlayEvent::RequestPermission(kind) => {
+                self.stop_permissions_autopilot();
+                self.state.permissions_active_step = Some(kind);
                 match kino_platform::request_permission(kind) {
-                    Ok(status) => {
-                        if kind.needs_restart_after_grant()
-                            && status != kino_platform::PermissionStatus::Allowed
-                            && !self.state.permissions_pending_restart.contains(&kind)
-                        {
-                            self.state.permissions_pending_restart.push(kind);
-                        }
+                    Ok(_) => {
                         self.refresh_permissions();
                         if self.permissions_watch_task.is_none() {
                             self.start_permissions_watcher(cx);
@@ -4268,22 +4533,22 @@ impl KinoWorkspaceView {
                 }
             }
             OverlayEvent::OpenPermissionSettings(kind) => {
-                if kind.needs_restart_after_grant()
-                    && !self.state.permissions_pending_restart.contains(&kind)
-                {
-                    self.state.permissions_pending_restart.push(kind);
-                }
+                self.stop_permissions_autopilot();
+                self.state.permissions_active_step = Some(kind);
                 if let Err(err) = kino_platform::open_permission_settings(kind) {
                     self.state.status_flash = Some(err.to_string());
                 }
             }
             OverlayEvent::RequestFolderAccess(folder) => {
+                self.stop_permissions_autopilot();
+                self.state.permissions_active_folder = Some(folder);
                 cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_executor()
                         .spawn(async move { kino_platform::request_folder_access(folder) })
                         .await;
                     let _ = this.update(cx, |view, cx| {
+                        view.state.permissions_active_folder = None;
                         match result {
                             Ok(status) => {
                                 view.state.permissions.set_folder_status(folder, status);
@@ -4320,6 +4585,19 @@ impl KinoWorkspaceView {
                 self.persist_permissions_prefs();
                 self.state.overlay = OverlayState::None;
                 self.permissions_watch_task = None;
+                self.stop_permissions_autopilot();
+            }
+            OverlayEvent::StartPermissionsAutopilot => {
+                self.start_permissions_autopilot(cx);
+            }
+            OverlayEvent::AdvancePermissionsAutopilot => {
+                self.permissions_autopilot_skip
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            OverlayEvent::RevealAppBundle => {
+                if let Err(err) = kino_platform::reveal_running_app() {
+                    self.state.status_flash = Some(err.to_string());
+                }
             }
         }
     }

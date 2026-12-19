@@ -277,6 +277,7 @@ fn build_fixture(name: &str) -> AppState {
             };
             s.permissions_pending_restart = vec![kino_platform::PermissionKind::InputMonitoring];
             s.permissions_can_relaunch = true;
+            s.permissions_active_step = Some(kino_platform::PermissionKind::Microphone);
             s
         }
         // Activity with two found sounds to mark use or no.

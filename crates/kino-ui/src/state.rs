@@ -1475,6 +1475,18 @@ pub struct AppState {
     /// True when kino runs from a `.app` bundle and can relaunch itself cleanly.
     #[serde(default)]
     pub permissions_can_relaunch: bool,
+    /// True while the one-click Allow all autopilot is walking through permissions.
+    #[serde(default)]
+    pub permissions_autopilot: bool,
+    /// Which core permission tile is currently highlighted by the guided flow.
+    #[serde(default)]
+    pub permissions_active_step: Option<kino_platform::PermissionKind>,
+    /// Which folder tile is currently highlighted by the guided flow.
+    #[serde(default)]
+    pub permissions_active_folder: Option<kino_platform::FolderKind>,
+    /// Short live instruction shown in the header while walking a step.
+    #[serde(default)]
+    pub permissions_hint: Option<String>,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1659,6 +1671,10 @@ impl AppState {
             permissions_prompt_dismissed: false,
             permissions_folders_checked: Vec::new(),
             permissions_can_relaunch: false,
+            permissions_autopilot: false,
+            permissions_active_step: None,
+            permissions_active_folder: None,
+            permissions_hint: None,
         }
     }
 

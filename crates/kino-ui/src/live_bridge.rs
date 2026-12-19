@@ -1226,6 +1226,10 @@ pub fn build_clean_empty_state(
         permissions_prompt_dismissed: false,
         permissions_folders_checked: Vec::new(),
         permissions_can_relaunch: false,
+        permissions_autopilot: false,
+        permissions_active_step: None,
+        permissions_active_folder: None,
+        permissions_hint: None,
     }
 }
 

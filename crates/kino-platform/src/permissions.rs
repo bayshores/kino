@@ -345,6 +345,84 @@ pub fn request_folder_access(folder: FolderKind) -> Result<FolderStatus, Platfor
     }
 }
 
+/// Result of querying a fresh `kino-recorder` subprocess for macOS TCC state.
+///
+/// CoreGraphics caches `CGPreflightScreenCaptureAccess` and `CGPreflightListenEventAccess` for
+/// the lifetime of a process; spawning the bundled helper reads the live decision straight from
+/// `tccd` so kino can detect when the user flips a toggle in System Settings before restarting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FreshTccProbe {
+    pub screen_recording: bool,
+    pub input_monitoring: bool,
+    pub accessibility: bool,
+}
+
+/// Runs the bundled `kino-recorder` helper once to read live TCC status without triggering any
+/// OS prompt. Call on a background thread. Returns `None` outside macOS or when unavailable.
+pub fn probe_tcc_fresh() -> Option<FreshTccProbe> {
+    if is_outside_blocked() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let helper = crate::helpers::HelperDiscovery::for_current_process(None)
+            .resolve(crate::helpers::HelperKind::Recorder)?;
+        let output = std::process::Command::new(&helper)
+            .args(["call", "permissions", "{}"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        Some(FreshTccProbe {
+            screen_recording: parsed
+                .get("screen")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            input_monitoring: parsed
+                .get("inputMonitoring")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            accessibility: parsed
+                .get("accessibility")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Brings kino to the front after the user completes a toggle in System Settings.
+pub fn bring_app_to_front() {
+    if is_outside_blocked() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    macos::activate_app();
+}
+
+/// Reveals the running `kino.app` bundle in Finder so the user can drag it into System Settings
+/// if macOS did not add it automatically.
+pub fn reveal_running_app() -> Result<(), PlatformError> {
+    if is_outside_blocked() {
+        return Err(PlatformError::NotAllowed(
+            "reveal is disabled (KINO_NO_OUTSIDE=1)".to_string(),
+        ));
+    }
+    let Some(bundle) = crate::running_app_bundle() else {
+        return Err(PlatformError::Unavailable(
+            "Reveal is only available from the installed kino.app bundle.".to_string(),
+        ));
+    };
+    crate::shell::reveal_in_finder(&bundle)
+}
+
 /// Spawns a tiny detached relaunch helper for the running `.app` bundle. The caller should quit
 /// the current process immediately after this returns `Ok(())`.
 pub fn relaunch_current_app() -> Result<(), PlatformError> {
@@ -500,6 +578,18 @@ mod macos {
             NotifyPermission::Allowed => PermissionStatus::Allowed,
             NotifyPermission::Denied => PermissionStatus::Denied,
             NotifyPermission::Unavailable => PermissionStatus::Unavailable,
+        }
+    }
+
+    pub fn activate_app() {
+        let Some(cls) = AnyClass::get(c"NSApplication") else {
+            return;
+        };
+        unsafe {
+            let app: *mut objc2::runtime::AnyObject = msg_send![cls, sharedApplication];
+            if !app.is_null() {
+                let _: () = msg_send![app, activateIgnoringOtherApps: Bool::YES];
+            }
         }
     }
 

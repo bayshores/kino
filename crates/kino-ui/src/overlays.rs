@@ -253,6 +253,9 @@ pub enum OverlayEvent {
     RecheckPermissions,
     RelaunchApp,
     SkipPermissions,
+    StartPermissionsAutopilot,
+    AdvancePermissionsAutopilot,
+    RevealAppBundle,
 }
 
 /// One action offered in step 2 of Rewind.
