@@ -754,29 +754,6 @@ pub(crate) fn final_gates_line(
     .unwrap_or_default()
 }
 
-/// status's "to final:" line (service-check.mjs status): past the build (it has layers, it was
-/// checked once, no stop waits and the storyboard stop is not open), every gate left; else None.
-/// It reads the check facts status already gathered.
-pub(crate) fn status_to_final_line(
-    svc: &AgentService,
-    project_id: &str,
-    revision: u64,
-    doc: &Document,
-    (state, settings): (&AgentState, &DashboardSettings),
-    facts: &crate::check_facts::CheckFacts,
-) -> Option<String> {
-    let prebuild = state.stops.iter().any(|round| round["status"] == "waiting")
-        || crate::order::open_stops(state, settings, doc)
-            .iter()
-            .any(|(kind, _)| *kind == "board");
-    if !has_layers(doc) || state.checked.is_none() || prebuild {
-        return None;
-    }
-    final_gates(svc, project_id, revision, doc, state, settings, Some(facts))
-        .ok()
-        .map(|gates| to_final_line(&gates))
-}
-
 /// A final render's refusal with every gate still open named after its own words
 /// (withOpenGates): its code and next call stay. The refusing gate is listed even when only the
 /// render's own check found it. The person's own render (the app) and an approved one list none;
