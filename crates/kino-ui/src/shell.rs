@@ -294,6 +294,7 @@ pub struct KinoWorkspaceView {
     signal_tx: mpsc::UnboundedSender<ShellSignal>,
     preserve_explicit_layout: bool,
     auto_timeline_applied: bool,
+    timeline_user_toggled: bool,
     last_play_action_at: Option<Instant>,
     last_step_action_at: Option<Instant>,
     last_undo_action_at: Option<Instant>,
@@ -447,6 +448,8 @@ impl KinoWorkspaceView {
             state.drawer_idle_rail && !state.drawer_pinned,
         );
         let initial_timeline_open = state.timeline_open;
+        let initial_timeline_shown = if state.timeline_ready() { 1.0 } else { 0.0 };
+        let initial_timeline_shown_for = state.project.id.clone();
         let initial_overlay = state.overlay.clone();
 
         let initial_home_vault = state.home_vault_open;
@@ -526,6 +529,7 @@ impl KinoWorkspaceView {
             signal_tx,
             preserve_explicit_layout: false,
             auto_timeline_applied: false,
+            timeline_user_toggled: false,
             last_play_action_at: None,
             last_step_action_at: None,
             last_undo_action_at: None,
@@ -535,8 +539,11 @@ impl KinoWorkspaceView {
             toast_shown: None,
             toast_stage_box: None,
             last_timeline_open: initial_timeline_open,
-            timeline_shown_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
-            timeline_shown_for: String::new(),
+            timeline_shown_anim: AnimatedFloat::settled(
+                initial_timeline_shown,
+                MotionSpec::PANEL_GLIDE,
+            ),
+            timeline_shown_for: initial_timeline_shown_for,
             last_overlay: initial_overlay,
             page_reveal: SurfaceReveal::screen_fade(),
             theme_wipe: None,
@@ -982,6 +989,8 @@ impl KinoWorkspaceView {
         self.set_new_video_popover(NewVideoPopover::None);
         self.state.drawer_open = false;
         self.state.timeline_open = false;
+        self.auto_timeline_applied = false;
+        self.timeline_user_toggled = false;
         self.state.playing = false;
         self.sync_playback_loop(cx);
         self.sync_ambient_player(cx);
@@ -1527,8 +1536,13 @@ impl KinoWorkspaceView {
                     active_document,
                 } => {
                     let prev_theme = self.state.settings.theme_mode;
+                    let prev_project_id = self.state.project.id.clone();
                     state_patch
                         .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
+                    if self.state.project.id != prev_project_id {
+                        self.auto_timeline_applied = false;
+                        self.timeline_user_toggled = false;
+                    }
                     keep_launch_theme(&mut self.state, self.launch_theme, self.settings_rev.get());
                     if self.state.settings.theme_mode != prev_theme {
                         self.clear_theme_wipe(None, cx);
@@ -2222,7 +2236,7 @@ impl KinoWorkspaceView {
             if video && (mods.platform || mods.control) && !mods.alt {
                 let k = event.keystroke.key.as_str();
                 let handled = match (k, mods.shift) {
-                    ("a", false) if self.state.timeline_open => {
+                    ("a", false) if self.state.timeline_open && self.state.timeline_ready() => {
                         for layer in &mut self.state.layers {
                             layer.selected = true;
                         }
@@ -2781,6 +2795,8 @@ impl KinoWorkspaceView {
         self.state.plan_steps.clear();
         self.state.layers.clear();
         self.state.media.clear();
+        self.state.storyboard.clear();
+        self.state.lanes = Default::default();
         self.state.studying = crate::state::StudyingView::default();
         self.state.scenes = vec![crate::state::SceneSummary {
             id: "scene-1".to_string(),
@@ -2788,6 +2804,9 @@ impl KinoWorkspaceView {
             duration_secs: 1.0,
             empty: true,
         }];
+        self.auto_timeline_applied = false;
+        self.timeline_user_toggled = false;
+        self.timeline_shown_anim.snap(0.0);
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
@@ -3087,7 +3106,10 @@ impl KinoWorkspaceView {
                 };
             }
             TopbarEvent::ToggleTimeline => {
-                self.preserve_explicit_layout = true;
+                if !self.state.timeline_ready() {
+                    return;
+                }
+                self.timeline_user_toggled = true;
                 self.state.stage_maximized = false;
                 self.state.timeline_open = !self.state.timeline_open;
             }
@@ -4709,6 +4731,8 @@ impl KinoWorkspaceView {
                 }
                 self.state.screen = AppScreen::YourVideo;
                 self.state.stage_mode = StageMode::Live;
+                self.auto_timeline_applied = false;
+                self.timeline_user_toggled = false;
                 self.state.playhead_secs = 0.0;
                 self.state.playing = false;
                 self.sync_playback_loop(cx);
@@ -5496,8 +5520,10 @@ impl KinoWorkspaceView {
                 self.send_appearance_sync();
             }
             "timeline" => {
-                self.preserve_explicit_layout = true;
-                self.state.timeline_open = !self.state.timeline_open;
+                if self.state.timeline_ready() {
+                    self.timeline_user_toggled = true;
+                    self.state.timeline_open = !self.state.timeline_open;
+                }
             }
             "chat" => {
                 self.state.screen = AppScreen::YourVideo;
@@ -5873,10 +5899,10 @@ impl KinoWorkspaceView {
     }
 
     fn on_toggle_timeline(&mut self, _: &ToggleTimeline, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.video_on_screen() {
+        if !self.video_on_screen() || !self.state.timeline_ready() {
             return;
         }
-        self.preserve_explicit_layout = true;
+        self.timeline_user_toggled = true;
         self.state.stage_maximized = false;
         self.state.timeline_open = !self.state.timeline_open;
         cx.notify();
@@ -6444,7 +6470,11 @@ impl KinoWorkspaceView {
     /// How much of the timeline to show (0 to 1). A new video with nothing built yet has none;
     /// it glides in with the agent's first edit. Opening another video snaps.
     fn timeline_shown(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
-        let target = if self.state.video_empty() { 0.0 } else { 1.0 };
+        let target = if self.state.timeline_ready() {
+            1.0
+        } else {
+            0.0
+        };
         if self.timeline_shown_for != self.state.project.id {
             self.timeline_shown_for = self.state.project.id.clone();
             self.timeline_shown_anim.snap(target);
@@ -6843,7 +6873,7 @@ impl KinoWorkspaceView {
                     })
                     .child(timeline_el),
             );
-            if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "wide-timeline-splitter",
@@ -7139,7 +7169,7 @@ impl KinoWorkspaceView {
                         .overflow_hidden()
                         .child(timeline_el),
                 );
-                if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+                if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
                     let splitter = self
                         .render_panel_splitter(
                             "medium-timeline-splitter",
@@ -7299,7 +7329,7 @@ impl KinoWorkspaceView {
                     .overflow_hidden()
                     .child(timeline_el),
             );
-            if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "compact-timeline-splitter",
@@ -7510,7 +7540,7 @@ impl KinoWorkspaceView {
                 .flex_shrink_0()
                 .overflow_hidden()
                 .child(timeline_el);
-            if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+            if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "narrow-timeline-splitter",
@@ -7725,6 +7755,7 @@ impl KinoWorkspaceView {
         if self.sound_peaks_job
             || !self.window_active
             || !self.state.timeline_open
+            || !self.state.timeline_ready()
             || !self.video_on_screen()
         {
             return;
@@ -7759,7 +7790,7 @@ impl KinoWorkspaceView {
     /// Makes the shown scene's sound clip waves from the kept peaks when the document, the scene
     /// or the peaks changed, or the lanes were built again without them.
     fn refresh_sound_waves(&mut self) {
-        if !self.state.timeline_open {
+        if !self.state.timeline_open || !self.state.timeline_ready() {
             return;
         }
         let key = (
@@ -8117,11 +8148,14 @@ impl Render for KinoWorkspaceView {
         let viewport_w = f32::from(viewport.width).max(320.0);
         let viewport_h = f32::from(viewport.height).max(320.0);
 
-        if !self.auto_timeline_applied && self.state.stage_mode != StageMode::NewVideo {
+        if !self.auto_timeline_applied
+            && self.state.stage_mode != StageMode::NewVideo
+            && self.state.timeline_ready()
+        {
             self.auto_timeline_applied = true;
-            if !self.preserve_explicit_layout {
-                self.state.timeline_open = Geometry::timeline_starts_open(viewport_w, viewport_h);
-                self.last_timeline_open = self.state.timeline_open;
+            if !self.preserve_explicit_layout && !self.timeline_user_toggled {
+                self.state.timeline_open = true;
+                self.last_timeline_open = true;
             }
         }
 
@@ -9746,6 +9780,88 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert_eq!(v.state.settings.theme_mode, ThemeMode::Dark);
             assert_eq!(v.state.settings.theme_preference, ThemePreference::Dark);
+        });
+    }
+
+    #[gpui::test]
+    fn timeline_auto_opens_when_ready_and_ignores_toggle_before_ready(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut state = AppState::demo_empty_1s();
+        state.stage_mode = StageMode::Live;
+        state.timeline_open = false;
+        state.settings.reduce_motion = true;
+        state.voice.working = true;
+        state.scenes = vec![crate::state::SceneSummary {
+            id: "scene-1".into(),
+            name: "Scene 1".into(),
+            duration_secs: 5.0,
+            empty: true,
+        }];
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::new(state, BundledFonts::default(), None, cx)
+        });
+
+        cx.refresh().ok();
+        // While the project is still empty, timeline stays closed and toggle does nothing.
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.timeline_ready());
+            assert!(!v.state.timeline_open);
+            assert!(!v.auto_timeline_applied);
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.handle_topbar_event(TopbarEvent::ToggleTimeline, window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.timeline_open);
+            assert!(!v.timeline_user_toggled);
+        });
+
+        // Once the first layer arrives, the timeline becomes ready and opens automatically.
+        view.update(cx, |v, cx| {
+            v.state.scenes[0].empty = false;
+            v.state.layers.push(crate::state::TimelineLayer {
+                id: "l1".into(),
+                name: "Title".into(),
+                kind: crate::state::LayerKind::Text,
+                start_secs: 0.0,
+                end_secs: 3.0,
+                selected: false,
+                muted: false,
+                active_agent_index: None,
+                changed: true,
+                frame_box: None,
+            });
+            cx.notify();
+        });
+        cx.refresh().ok();
+        view.read_with(cx, |v, _| {
+            assert!(v.state.timeline_ready());
+            assert!(v.state.timeline_open);
+            assert!(v.auto_timeline_applied);
+        });
+
+        // Pressing the hide button hides it and keeps it hidden across re-renders.
+        view.update_in(cx, |v, window, cx| {
+            v.handle_topbar_event(TopbarEvent::ToggleTimeline, window, cx);
+        });
+        cx.refresh().ok();
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.timeline_open);
+            assert!(v.timeline_user_toggled);
+        });
+
+        // Going Home and opening another video resets the default so it opens automatically again.
+        view.update(cx, |v, cx| {
+            v.enter_new_video(cx);
+            v.state.stage_mode = StageMode::Live;
+            cx.notify();
+        });
+        cx.refresh().ok();
+        view.read_with(cx, |v, _| {
+            assert!(v.state.timeline_open);
+            assert!(v.auto_timeline_applied);
+            assert!(!v.timeline_user_toggled);
         });
     }
 }

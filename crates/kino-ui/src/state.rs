@@ -1544,6 +1544,27 @@ impl AppState {
         !has_visual_layer && (self.voice.working || self.crew.iter().any(|c| c.working))
     }
 
+    /// True when the open video has timeline content ready to show.
+    /// Stays false while a new project is still empty or waiting on the agent's first build
+    /// with no layers, storyboard shots, or timeline lanes yet.
+    pub fn timeline_ready(&self) -> bool {
+        if self.video_empty() {
+            return false;
+        }
+        let has_timeline_items = !self.layers.is_empty()
+            || !self.storyboard.is_empty()
+            || !self.lanes.voice.is_empty()
+            || !self.lanes.captions.is_empty()
+            || !self.lanes.agents.is_empty();
+        if has_timeline_items {
+            return true;
+        }
+        if self.scenes.is_empty() || self.stage_awaiting_visuals() {
+            return false;
+        }
+        self.scenes.iter().any(|s| !s.empty)
+    }
+
     /// Returns `true` when 2 or more active agents are running, enabling the automatic Crew bar.
     pub fn show_crew_bar(&self) -> bool {
         self.crew.len() >= 2
@@ -2240,6 +2261,67 @@ mod tests {
         assert_eq!(format_timecode(0.0, 30), "0:00.00");
         assert_eq!(format_timecode(4.5, 30), "0:04.15");
         assert_eq!(format_short_time(74.0), "1:14");
+    }
+
+    #[test]
+    fn timeline_ready_waits_for_real_timeline_content() {
+        let mut s = AppState::demo_empty_1s();
+        s.layers.clear();
+        s.storyboard.clear();
+        s.lanes = Default::default();
+
+        // Brand-new empty scene is not ready.
+        s.scenes = vec![SceneSummary {
+            id: "s1".into(),
+            name: "Scene 1".into(),
+            duration_secs: 5.0,
+            empty: true,
+        }];
+        assert!(!s.timeline_ready());
+
+        // Missing scenes before first sync is not ready.
+        s.scenes.clear();
+        assert!(!s.timeline_ready());
+
+        // Scene background changed while agent is still working with zero layers is not ready.
+        s.scenes = vec![SceneSummary {
+            id: "s1".into(),
+            name: "Scene 1".into(),
+            duration_secs: 45.0,
+            empty: false,
+        }];
+        s.voice.working = true;
+        assert!(!s.timeline_ready());
+
+        // Adding a layer (even audio while visuals are still being built) makes it ready.
+        s.layers.push(TimelineLayer {
+            id: "a1".into(),
+            name: "Music".into(),
+            kind: LayerKind::Audio,
+            start_secs: 0.0,
+            end_secs: 45.0,
+            selected: false,
+            muted: false,
+            active_agent_index: None,
+            changed: true,
+            frame_box: None,
+        });
+        assert!(s.timeline_ready());
+
+        // Storyboard shots alone stay hidden while the video is still empty, then show once ready.
+        s.layers.clear();
+        s.scenes[0].empty = true;
+        s.storyboard.push(StoryboardShot {
+            id: "shot-1".into(),
+            index: 1,
+            title: "Opener".into(),
+            duration_secs: 3.0,
+            selected: false,
+            note: None,
+        });
+        assert!(!s.timeline_ready());
+        s.scenes[0].empty = false;
+        assert!(s.timeline_ready());
     }
 
     #[test]

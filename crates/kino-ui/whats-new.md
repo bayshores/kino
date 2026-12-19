@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-19
 
+- Timeline button appears once the timeline is ready.
 - Performance presets save cleanly; Max glows warm.
 - Cleaner caption swaps without overlapping text.
 - One videos picker on Home instead of two.

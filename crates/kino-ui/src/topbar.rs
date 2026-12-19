@@ -602,7 +602,9 @@ where
     })
     .on_click(move |_, window, cx| on_follow_click(TopbarEvent::ToggleFollowAgent, window, cx));
 
-    let timeline_icon_color = if state.timeline_open || hover.timeline > 0.05 {
+    let timeline_ready = state.timeline_ready();
+    let timeline_hover = if timeline_ready { hover.timeline } else { 0.0 };
+    let timeline_icon_color = if state.timeline_open || timeline_hover > 0.05 {
         theme.fg0
     } else {
         theme.fg_mid
@@ -668,11 +670,14 @@ where
         crate::ui_rules::ControlRole::FollowAgent,
         "topbar-follow-agent",
     );
-    crate::ui_rules::claim_control(
-        crate::ui_rules::ControlRole::ToggleTimeline,
-        "topbar-timeline",
-    );
+    if timeline_ready {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::ToggleTimeline,
+            "topbar-timeline",
+        );
+    }
     crate::ui_rules::claim_control(crate::ui_rules::ControlRole::ToggleNotes, "topbar-chat");
+    let theme_timeline = *theme;
     div().flex().flex_row().items_center().child(
         liquid_glass_pod(theme, 999.0)
             .h(px(CENTER_POD_H))
@@ -685,12 +690,15 @@ where
                 hover.follow,
                 theme,
             ))
-            .child(with_hover_tag(
-                timeline_btn,
-                timeline_label,
-                hover.timeline,
-                theme,
-            ))
+            .child(presence_w("topbar-timeline-in", timeline_ready, move |t| {
+                with_hover_tag(
+                    timeline_btn,
+                    timeline_label,
+                    timeline_hover,
+                    &theme_timeline,
+                )
+                .when(t < 1.0, |el| el.opacity(t))
+            }))
             .child(with_hover_tag(notes_btn, notes_label, hover.notes, theme)),
     )
 }
