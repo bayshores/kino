@@ -561,14 +561,11 @@ fn render_sketch_round(
 
     let watched_idx = decision.watched_index.min(decision.options.len() - 1);
     let watched = &decision.options[watched_idx];
-    let others: Vec<(usize, &DecisionOption)> = decision
-        .options
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| *idx != watched_idx)
-        .collect();
+    // Every option keeps its place in the list; the watched one is marked with a rim, so
+    // choosing what to watch never reorders the cards.
+    let others: Vec<(usize, &DecisionOption)> = decision.options.iter().enumerate().collect();
 
-    let narrow = content_w < 680.0 || others.is_empty();
+    let narrow = content_w < 680.0 || decision.options.len() < 2;
     let left_w = if narrow {
         content_w
     } else {
@@ -684,6 +681,11 @@ fn render_sketch_round(
         .children(others.into_iter().map(|(idx, opt)| {
             let watch_cb = on_event.cloned();
             let preview_id = ElementId::Name(SharedString::from(format!("decision-watch-{idx}")));
+            let rim_radius = if crate::theme::matte_look() {
+                10.0
+            } else {
+                16.0
+            };
             page_card(theme, 16.0)
                 .w_full()
                 .p(px(9.0))
@@ -691,6 +693,12 @@ fn render_sketch_round(
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
+                .child(crate::components::steady_rim(
+                    SharedString::from(format!("sketch-rim-{}", opt.id)),
+                    idx == watched_idx,
+                    rim_radius,
+                    theme.sapphire_rim,
+                ))
                 .child(
                     div()
                         .id(preview_id)
@@ -851,9 +859,12 @@ fn render_question_round(
                 .min_h(px(Geometry::DECISION_CHOICE_MIN_H))
                 .px(px(16.0))
                 .py(px(12.0))
-                .when(opt.recommended && !crate::theme::matte_look(), |el| {
-                    el.border_1().border_color(theme.sapphire_rim)
-                })
+                .child(crate::components::steady_rim(
+                    SharedString::from(format!("question-rim-{}", opt.id)),
+                    opt.recommended && !crate::theme::matte_look(),
+                    16.0,
+                    theme.sapphire_rim,
+                ))
                 .when(opt.recommended && crate::theme::matte_look(), |el| {
                     el.bg(theme.fg0.opacity(0.09))
                 })
@@ -1024,13 +1035,16 @@ fn render_stop_or_approval(
                     .p(px(10.0))
                     .rounded(px(12.0))
                     .relative()
-                    .when(shot.selected, |el| {
-                        el.border_1().border_color(theme.sapphire_rim)
-                    })
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
                     .child(optical_surface_backdrop(mat, 12.0, theme))
+                    .child(crate::components::steady_rim(
+                        SharedString::from(format!("shot-rim-{}", shot.index)),
+                        shot.selected,
+                        12.0,
+                        theme.sapphire_rim,
+                    ))
                     .child(
                         div()
                             .flex()

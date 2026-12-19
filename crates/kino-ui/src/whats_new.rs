@@ -144,7 +144,14 @@ pub fn render_whats_new_card(
     };
     let theme = *theme;
     let sans = fonts.ui_sans.clone();
-    presence("whats-new-card", shown, move |t| {
+    // Each look keeps its own fade and hover state, so crossing the window-size line fades the
+    // other look in instead of swapping it under the pointer.
+    let card_id = if compact {
+        "whats-new-card-compact"
+    } else {
+        "whats-new-card"
+    };
+    presence(card_id, shown, move |t| {
         let button = |id: &'static str, label: &'static str, strong: bool| {
             let base = div()
                 .id(id)
@@ -172,7 +179,7 @@ pub fn render_whats_new_card(
         if compact {
             let wash = theme.fg0.opacity(0.08);
             return div()
-                .id("whats-new")
+                .id("whats-new-compact")
                 .absolute()
                 .bottom(px(20.0 - (1.0 - t) * 6.0))
                 .right(px(20.0))

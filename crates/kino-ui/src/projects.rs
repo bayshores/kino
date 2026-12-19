@@ -20,7 +20,7 @@ use crate::components::{
     optical_drop_shadows, segment_item, segmented_control,
 };
 use crate::input::{FOCUS_RING, render_editable_line};
-use crate::motion::{MotionSpec, mix, tween_on};
+use crate::motion::MotionSpec;
 use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -540,25 +540,19 @@ where
     let has_query = !state.projects_query.trim().is_empty();
     let search_query = state.projects_query.clone();
     let search_theme = *theme;
-    // The focus rim eases in and out; the box keeps its rim until the rim has faded.
-    let search_box = tween_on("projects-search-rim", search_focused, move |t| {
-        let theme = &search_theme;
-        let rim = theme.auro_sapphire_rim;
-        let mut search_box = machined_well(
-            theme,
-            if crate::theme::matte_look() {
-                8.0
-            } else {
-                999.0
-            },
-        )
+    let search_radius = if crate::theme::matte_look() {
+        8.0
+    } else {
+        999.0
+    };
+    // The focus rim eases in and out over the box and takes no room; Clear eases in with the
+    // first typed letter instead of popping in.
+    let search_box = machined_well(theme, search_radius)
         .id("projects-search-box")
+        .relative()
         .w(px(if narrow { 170.0 } else { 240.0 }))
         .h(px(38.0))
         .px(px(14.0))
-        .when(t > 0.001, |el| {
-            el.border_1().border_color(mix(rim.opacity(0.0), rim, t))
-        })
         .flex()
         .flex_row()
         .items_center()
@@ -574,20 +568,28 @@ where
             search_focused,
             theme.fg2,
             theme,
-        ));
-        if has_query {
-            search_box = search_box.child(
-                compact_button("projects-search-clear", "Clear", false, theme)
+        ))
+        .child(crate::motion::presence_w(
+            "projects-search-clear-in",
+            has_query,
+            move |_| {
+                compact_button("projects-search-clear", "Clear", false, &search_theme)
                     .h(px(24.0))
                     .px(px(8.0))
                     .on_click(move |_, window, cx| {
                         on_clear_search(ProjectsEvent::ClearSearch, window, cx);
-                    }),
-            );
-        }
-        search_box
-    })
-    .duration(FOCUS_RING);
+                    })
+            },
+        ))
+        .child(
+            crate::components::steady_rim(
+                "projects-search-rim",
+                search_focused,
+                search_radius,
+                theme.auro_sapphire_rim,
+            )
+            .duration(FOCUS_RING),
+        );
 
     let mut controls_group = div()
         .flex()

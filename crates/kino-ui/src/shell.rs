@@ -6365,34 +6365,55 @@ impl Render for KinoWorkspaceView {
 
         let on_home = self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo;
-        let mut crash_bottom = if on_home { 96.0 } else { 28.0 };
-        if self.state.crash_log.is_some() {
-            root = root.child(render_crash_notice(
-                crash_bottom,
-                &theme,
-                cx.listener(|view, _, _, cx| {
-                    if let Some(log) = view.state.crash_log.take()
-                        && let Err(err) = kino_platform::reveal_in_finder(&log)
-                    {
-                        view.state.status_flash = Some(format!("Could not show the log: {err}"));
-                    }
-                    cx.notify();
-                }),
-                cx.listener(|view, _, _, cx| {
-                    view.state.crash_log = None;
-                    cx.notify();
-                }),
+        let crash_base = if on_home { 96.0 } else { 28.0 };
+        {
+            // The notice fades in and out (it keeps its look while it fades away).
+            let notice_theme = theme;
+            let on_show = cx.listener(|view, _, _, cx| {
+                if let Some(log) = view.state.crash_log.take()
+                    && let Err(err) = kino_platform::reveal_in_finder(&log)
+                {
+                    view.state.status_flash = Some(format!("Could not show the log: {err}"));
+                }
+                cx.notify();
+            });
+            let on_dismiss = cx.listener(|view, _, _, cx| {
+                view.state.crash_log = None;
+                cx.notify();
+            });
+            root = root.child(crate::motion::presence_keep(
+                "crash-notice",
+                self.state.crash_log.clone(),
+                move |_, t| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(t)
+                        .child(render_crash_notice(
+                            crash_base,
+                            &notice_theme,
+                            on_show,
+                            on_dismiss,
+                        ))
+                },
             ));
-            // A toast shown meanwhile sits just above the notice.
-            crash_bottom += 46.0;
         }
         if let Some((text, alpha)) = toast {
-            let (left, right, bottom) = match self.toast_stage_box {
-                Some((l, r, b)) => (l, r, b.max(crash_bottom)),
-                None => (0.0, 0.0, crash_bottom),
+            let (left, right, floor) = match self.toast_stage_box {
+                Some((l, r, b)) => (l, r, Some(b)),
+                None => (0.0, 0.0, None),
             };
-            root = root.child(render_status_toast_in(
-                &text, alpha, left, right, bottom, &theme,
+            // A toast shown while the crash notice is up sits just above it; it glides up and
+            // down when the notice comes and goes instead of jumping 46 points.
+            let toast_theme = theme;
+            root = root.child(crate::motion::tween_on(
+                "crash-lift",
+                self.state.crash_log.is_some(),
+                move |t| {
+                    let lifted = crash_base + 46.0 * t;
+                    let bottom = floor.map_or(lifted, |b| b.max(lifted));
+                    render_status_toast_in(&text, alpha, left, right, bottom, &toast_theme)
+                },
             ));
         }
         if let Some(note) = self.flying_note(&theme) {

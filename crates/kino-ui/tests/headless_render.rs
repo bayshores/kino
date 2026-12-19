@@ -982,28 +982,49 @@ fn steady_menus() {
             .filter(|(m, _, _)| *m == menu)
             .map(|(_, name, state)| (name.clone(), state.clone()))
             .unzip();
-        let places = kino_ui::drive::places_across_states(states, 1280.0, 800.0, &key)
-            .expect("draw menu states");
-        let first = places[0].unwrap_or_else(|| panic!("{key} was not drawn for {}", names[0]));
-        for (name, place) in names.iter().zip(&places) {
-            let place = place.unwrap_or_else(|| panic!("{key} was not drawn for {name}"));
-            let moved = [
-                place.origin.x - first.origin.x,
-                place.origin.y - first.origin.y,
-                place.size.width - first.size.width,
-                place.size.height - first.size.height,
-            ]
-            .into_iter()
-            .any(|d| f32::from(d).abs() > 0.5);
-            assert!(
-                !moved,
-                "{key} moved: {} at {first:?}, {name} at {place:?}",
-                names[0]
-            );
-        }
+        assert_one_place(&key, &names, states);
     }
+
+    // The command palette keeps one box whether many, a few or no commands match what is typed.
+    let queries = ["", "re", "pla", "export", "zzzzzz"];
+    let states: Vec<AppState> = queries
+        .iter()
+        .map(|query| {
+            let mut s = base.clone();
+            s.overlay = kino_ui::state::OverlayState::Palette {
+                query: query.to_string(),
+            };
+            s
+        })
+        .collect();
+    let names: Vec<String> = queries.iter().map(|q| format!("typed \"{q}\"")).collect();
+    assert_one_place("steady:Palette", &names, states);
+
     println!(
-        "headless_render [steady menus]: agent, format and frame rate menus hold still ({:.1} s)",
+        "headless_render [steady menus]: agent, format, frame rate and command palette hold still ({:.1} s)",
         started.elapsed().as_secs_f32()
     );
+}
+
+/// Draws `states` in one window and asserts the `remember_place` box `key` never moves or resizes.
+fn assert_one_place(key: &str, names: &[String], states: Vec<AppState>) {
+    let places =
+        kino_ui::drive::places_across_states(states, 1280.0, 800.0, key).expect("draw menu states");
+    let first = places[0].unwrap_or_else(|| panic!("{key} was not drawn for {}", names[0]));
+    for (name, place) in names.iter().zip(&places) {
+        let place = place.unwrap_or_else(|| panic!("{key} was not drawn for {name}"));
+        let moved = [
+            place.origin.x - first.origin.x,
+            place.origin.y - first.origin.y,
+            place.size.width - first.size.width,
+            place.size.height - first.size.height,
+        ]
+        .into_iter()
+        .any(|d| f32::from(d).abs() > 0.5);
+        assert!(
+            !moved,
+            "{key} moved: {} at {first:?}, {name} at {place:?}",
+            names[0]
+        );
+    }
 }
