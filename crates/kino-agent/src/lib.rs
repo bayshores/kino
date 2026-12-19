@@ -137,6 +137,7 @@ mod stop_wait;
 pub mod stops;
 mod style_spec;
 pub mod subject_op;
+pub mod timeline_edit;
 mod timeline_ops;
 mod times;
 pub mod trace_op;

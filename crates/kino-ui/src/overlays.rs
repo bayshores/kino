@@ -822,7 +822,7 @@ where
     let max_body_h = (window_h - 140.0).clamp(220.0, 660.0);
     let two_cols = panel_w >= 580.0;
 
-    let groups: [(&str, &[(&str, &str)]); 5] = [
+    let groups: [(&str, &[(&str, &str)]); 6] = [
         (
             "Playback",
             &[
@@ -878,6 +878,17 @@ where
                 ("Redo decision", "d"),
                 ("Close overlay", "Esc"),
                 ("Toggle shortcuts", "?"),
+            ],
+        ),
+        (
+            "Timeline",
+            &[
+                ("Select multiple", "Cmd+Click / Shift+Click / Drag"),
+                ("Select all clips", "Cmd+A"),
+                ("Delete selected", "Backspace"),
+                ("Split at playhead", "S / Cmd+B"),
+                ("Duplicate selected", "Cmd+D"),
+                ("Mute or hide", "M"),
             ],
         ),
     ];

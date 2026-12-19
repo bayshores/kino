@@ -30,6 +30,7 @@ pub enum DriveStep {
     Down(f32, f32),
     Up(f32, f32),
     Click(f32, f32),
+    RightClick(f32, f32),
     DoubleClick(f32, f32),
     Drag(f32, f32, f32, f32),
     Scroll(f32, f32, f32, f32),
@@ -64,6 +65,7 @@ pub fn parse_drive_script(source: &str) -> Result<Vec<DriveStep>, String> {
             ("down", [x, y]) => DriveStep::Down(*x, *y),
             ("up", [x, y]) => DriveStep::Up(*x, *y),
             ("click", [x, y]) => DriveStep::Click(*x, *y),
+            ("rclick", [x, y]) => DriveStep::RightClick(*x, *y),
             ("dblclick", [x, y]) => DriveStep::DoubleClick(*x, *y),
             ("drag", [x1, y1, x2, y2]) => DriveStep::Drag(*x1, *y1, *x2, *y2),
             ("scroll", [x, y, dx, dy]) => DriveStep::Scroll(*x, *y, *dx, *dy),
@@ -202,6 +204,19 @@ pub fn drive_workspace_with(
                 send(&mut cx, window, mouse_down(*x, *y))?;
                 send(&mut cx, window, mouse_up(*x, *y))?;
             }
+            DriveStep::RightClick(x, y) => {
+                send(&mut cx, window, mouse_move(*x, *y, None))?;
+                send(
+                    &mut cx,
+                    window,
+                    mouse_down_button(*x, *y, MouseButton::Right, 1),
+                )?;
+                send(
+                    &mut cx,
+                    window,
+                    mouse_up_button(*x, *y, MouseButton::Right, 1),
+                )?;
+            }
             DriveStep::DoubleClick(x, y) => {
                 send(&mut cx, window, mouse_move(*x, *y, None))?;
                 send(&mut cx, window, mouse_down_count(*x, *y, 2))?;
@@ -315,10 +330,14 @@ fn mouse_down(x: f32, y: f32) -> PlatformInput {
 }
 
 fn mouse_down_count(x: f32, y: f32, click_count: usize) -> PlatformInput {
+    mouse_down_button(x, y, MouseButton::Left, click_count)
+}
+
+fn mouse_down_button(x: f32, y: f32, button: MouseButton, click_count: usize) -> PlatformInput {
     PlatformInput::MouseDown(MouseDownEvent {
         position: point(px(x), px(y)),
         modifiers: Modifiers::default(),
-        button: MouseButton::Left,
+        button,
         click_count,
         first_mouse: false,
     })
@@ -329,10 +348,14 @@ fn mouse_up(x: f32, y: f32) -> PlatformInput {
 }
 
 fn mouse_up_count(x: f32, y: f32, click_count: usize) -> PlatformInput {
+    mouse_up_button(x, y, MouseButton::Left, click_count)
+}
+
+fn mouse_up_button(x: f32, y: f32, button: MouseButton, click_count: usize) -> PlatformInput {
     PlatformInput::MouseUp(MouseUpEvent {
         position: point(px(x), px(y)),
         modifiers: Modifiers::default(),
-        button: MouseButton::Left,
+        button,
         click_count,
     })
 }

@@ -231,6 +231,8 @@ pub enum UiCommand {
     /// The person asked for the `kino` command in Terminal.
     InstallCommand,
     RefreshAll,
+    /// Direct user modification on the timeline (Layers, Sound, or Film shots).
+    TimelineEdit(kino_agent::timeline_edit::TimelineEditOp),
 }
 
 /// The person's answers in the notes lifecycle, each one `notes` call.
@@ -413,14 +415,15 @@ impl WorkspaceSyncPayload {
                     .map(|l| l.id.clone())
                     .collect()
             };
-            let prev_selected_shot_id: Option<String> = if switched_project {
-                None
+            let prev_selected_shots: Vec<String> = if switched_project {
+                Vec::new()
             } else {
                 state
                     .storyboard
                     .iter()
-                    .find(|s| s.selected)
+                    .filter(|s| s.selected)
                     .map(|s| s.id.clone())
+                    .collect()
             };
             let prev_shot_notes: HashMap<String, String> = if switched_project {
                 HashMap::new()
@@ -466,11 +469,14 @@ impl WorkspaceSyncPayload {
             state.renders = self.renders.clone();
             state.storyboard = self.storyboard.clone();
             if !switched_project && !state.storyboard.is_empty() {
-                if let Some(sel_id) = prev_selected_shot_id
-                    && state.storyboard.iter().any(|s| s.id == sel_id)
+                if !prev_selected_shots.is_empty()
+                    && state
+                        .storyboard
+                        .iter()
+                        .any(|s| prev_selected_shots.iter().any(|id| id == &s.id))
                 {
                     for shot in &mut state.storyboard {
-                        shot.selected = shot.id == sel_id;
+                        shot.selected = prev_selected_shots.iter().any(|id| id == &shot.id);
                     }
                 }
                 for shot in &mut state.storyboard {
@@ -1205,6 +1211,7 @@ pub fn build_clean_empty_state(
         render_open_when_done: false,
         render_done: None,
         pointed_range: None,
+        pointed_items: Vec::new(),
         pointed_spot: None,
         projects_filter: ProjectsFilter::Mine,
         projects_query: String::new(),
@@ -1311,14 +1318,8 @@ pub fn timeline_layers_for_scene(doc: &Document, scene_index: usize) -> Vec<Time
                 }
                 _ => LayerKind::Shape,
             };
-            let start_secs = layer.media_start.max(0.0);
-            let dur = if layer.media_duration > 0.0 {
-                layer.media_duration
-            } else {
-                scene_dur
-            };
-            let end_secs =
-                (start_secs + dur).clamp(start_secs + 0.05, scene_dur.max(start_secs + 0.05));
+            let (start_secs, end_secs) =
+                kino_agent::timeline_edit::layer_time_span(layer, scene_dur);
             TimelineLayer {
                 id: layer.id.clone(),
                 name: if layer.name.trim().is_empty() {
@@ -1774,7 +1775,7 @@ async fn emit_full_sync(
     notify: &broadcast::Sender<()>,
 ) {
     let (state_patch, active_document) =
-        build_workspace_snapshot_inner(service, bridge_state).await;
+        Box::pin(build_workspace_snapshot_inner(service, bridge_state)).await;
     push_event(
         queue,
         notify,
@@ -1866,6 +1867,34 @@ fn forward_render_event(
             );
         }
         _ => {}
+    }
+}
+
+async fn handle_timeline_edit(
+    service: &AgentService,
+    op: kino_agent::timeline_edit::TimelineEditOp,
+    bridge_state: &mut BridgeRuntimeState,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    let Some(pid) = service.current_project().read() else {
+        push_event(
+            queue,
+            notify,
+            LiveEvent::ErrorFlash("Open a video first to edit the timeline.".to_string()),
+        );
+        return;
+    };
+    match kino_agent::timeline_edit::commit_timeline_edit(service, &pid, &op).await {
+        Ok(committed) => {
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            if !committed.summary.is_empty() && committed.summary != "No change." {
+                push_event(queue, notify, LiveEvent::StatusFlash(committed.summary));
+            }
+        }
+        Err(err) => {
+            push_event(queue, notify, LiveEvent::ErrorFlash(err.to_string()));
+        }
     }
 }
 
@@ -2778,6 +2807,17 @@ async fn handle_ui_command(
             if let Err(err) = save_permissions_prefs(&service.config().data_dir, &perms) {
                 push_event(queue, notify, LiveEvent::ErrorFlash(err));
             }
+        }
+
+        UiCommand::TimelineEdit(op) => {
+            Box::pin(handle_timeline_edit(
+                service,
+                op,
+                bridge_state,
+                queue,
+                notify,
+            ))
+            .await;
         }
 
         UiCommand::RefreshAgentModels => {

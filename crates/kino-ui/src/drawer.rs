@@ -85,6 +85,8 @@ pub enum DrawerEvent {
     FocusComposer,
     SendChat,
     ToggleCommentOnFrame,
+    /// Clears timeline items attached for `Ask Agent`.
+    ClearPointedItems,
     /// The + button: opens or closes the tool browser.
     ToggleTools,
     CloseTools,
@@ -1995,9 +1997,59 @@ where
         || note_w > one_row_text_w
         || (COMPOSER_STACKED.with(|held| held.get()) && note_w > one_row_text_w * 0.8);
     COMPOSER_STACKED.with(|held| held.set(stacked));
+    let pointed_chip = (!state.pointed_items.is_empty()).then(|| {
+        let on_clear = on_event.clone();
+        let label = if state.pointed_items.len() == 1 {
+            let name = state.pointed_items[0].name.trim();
+            let short = if name.chars().count() > 20 {
+                let head: String = name.chars().take(19).collect();
+                format!("{head}...")
+            } else {
+                name.to_string()
+            };
+            if short.is_empty() {
+                "1 selected".to_string()
+            } else {
+                short
+            }
+        } else {
+            format!("{} selected", state.pointed_items.len())
+        };
+        let (bg, border, ink) = at_tones(true);
+        div()
+            .id("chat-pointed-items-chip")
+            .role(gpui::Role::Button)
+            .aria_label("Clear selected timeline items")
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(px(999.0))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(11.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(ink)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_clear(DrawerEvent::ClearPointedItems, window, cx);
+            })
+            .child(label)
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(ink.opacity(0.75))
+                    .child("x"),
+            )
+    });
     let chips = (!state.chat_tools.is_empty())
         .then(|| render_tool_chips(&state.chat_tools, theme, fonts, on_event));
-    if !stacked && chips.is_none() {
+    if !stacked && chips.is_none() && pointed_chip.is_none() {
         return composer.child(
             field
                 .w_full()
@@ -2025,11 +2077,17 @@ where
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .children(chips.map(|chips| {
+        .children((chips.is_some() || pointed_chip.is_some()).then(|| {
             div()
                 .w_full()
                 .pl(px(if stacked { 0.0 } else { 4.0 }))
-                .child(chips)
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .children(pointed_chip)
+                .children(chips)
         }));
     let row = div().w_full().flex().flex_row();
     composer.child(if stacked {

@@ -64,7 +64,11 @@ use crate::state::{
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
-use crate::timeline::{TimelineEvent, render_timeline_with_label_width};
+use crate::timeline::{
+    ClipDragKind, TimelineClipDrag, TimelineContextMenu, TimelineDragPreview, TimelineEditUi,
+    TimelineEvent, TimelineMarqueeDrag, TimelineMarqueeRect, render_timeline_interactive_edit,
+    timeline_items_in_marquee,
+};
 use crate::tool_browser::{
     BrowserView, CLIP_REST, CLIP_STEP, ToolClip, browser_columns, find_tool, matching_tools,
     message_with_tools, move_cursor,
@@ -103,6 +107,28 @@ struct ActiveResize {
     kind: PanelResizeKind,
     start_pointer: f32,
     start_size: f32,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveTimelineDrag {
+    kind: ClipDragKind,
+    start_pointer_x: f32,
+    track_w: f32,
+    view_dur: f64,
+    delta_secs: f64,
+    snap_time: Option<f64>,
+    target_shot_index: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveMarquee {
+    start_x: f32,
+    start_y: f32,
+    cur_x: f32,
+    cur_y: f32,
+    additive: bool,
+    base_layers: Vec<String>,
+    base_shots: Vec<String>,
 }
 
 /// Registers all keyboard shortcuts for `KinoWorkspaceView` on the GPUI `App`.
@@ -248,6 +274,18 @@ pub struct KinoWorkspaceView {
     settings_save_task: Option<Task<()>>,
     /// Active panel-edge drag, if any (cleared on mouse-up, overlay open, or window blur).
     active_resize: Option<ActiveResize>,
+    /// True once the user explicitly selects a clip or shot on the timeline.
+    timeline_selection_active: bool,
+    /// Active timeline clip/shot move, trim, or reorder drag.
+    timeline_drag: Option<ActiveTimelineDrag>,
+    /// Active marquee highlight box drag over empty timeline track space.
+    timeline_marquee: Option<ActiveMarquee>,
+    /// Open right-click context menu on the timeline.
+    timeline_context_menu: Option<TimelineContextMenu>,
+    /// Anchor layer ID for Shift+click range selection.
+    selection_anchor_layer: Option<String>,
+    /// Anchor shot index for Shift+click range selection.
+    selection_anchor_shot: Option<usize>,
     /// Debounced save timer for `state.panel_sizes`.
     panel_save_task: Option<Task<()>>,
     /// Last rendered open-timeline width for exact label-column drag clamping.
@@ -476,6 +514,12 @@ impl KinoWorkspaceView {
             launch_theme: None,
             settings_save_task: None,
             active_resize: None,
+            timeline_selection_active: false,
+            timeline_drag: None,
+            timeline_marquee: None,
+            timeline_context_menu: None,
+            selection_anchor_layer: None,
+            selection_anchor_shot: None,
             panel_save_task: None,
             last_timeline_w: 800.0,
             _signal_task: signal_task,
@@ -2172,9 +2216,38 @@ impl KinoWorkspaceView {
                 }
             }
 
-            // Global single-key workspace shortcuts (when no text field is focused and no
-            // command/platform modifier is held).
+            // Global single-key workspace shortcuts (when no text field is focused).
             let mods = &event.keystroke.modifiers;
+            let video = self.video_on_screen();
+            if video && (mods.platform || mods.control) && !mods.alt {
+                let k = event.keystroke.key.as_str();
+                let handled = match (k, mods.shift) {
+                    ("a", false) if self.state.timeline_open => {
+                        for layer in &mut self.state.layers {
+                            layer.selected = true;
+                        }
+                        for shot in &mut self.state.storyboard {
+                            shot.selected = false;
+                        }
+                        self.timeline_selection_active = !self.state.layers.is_empty();
+                        true
+                    }
+                    ("d", false) if self.timeline_selection_active => {
+                        self.handle_timeline_event(TimelineEvent::DuplicateSelected, cx);
+                        true
+                    }
+                    ("b", false) if self.timeline_selection_active => {
+                        self.handle_timeline_event(TimelineEvent::SplitSelected, cx);
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
             if !mods.platform && !mods.control && !mods.alt {
                 let k = event.keystroke.key.as_str();
                 // Tab and Shift+Tab move the keyboard between the buttons that take it.
@@ -2188,11 +2261,14 @@ impl KinoWorkspaceView {
                     cx.notify();
                     return;
                 }
-                let video = self.video_on_screen();
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
                     // nothing on Home, Settings or the videos screen.
                     (key, _) if !video && key != "1" => false,
+                    ("backspace", false) | ("delete", false) if self.timeline_selection_active => {
+                        self.handle_timeline_event(TimelineEvent::DeleteSelected, cx);
+                        true
+                    }
                     ("0", false) => {
                         self.state.playing = false;
                         self.sync_playback_loop(cx);
@@ -2217,7 +2293,16 @@ impl KinoWorkspaceView {
                         true
                     }
                     ("s", false) => {
-                        self.show_safe_area = !self.show_safe_area;
+                        let t = self.state.playhead_secs;
+                        let can_split = self.timeline_selection_active
+                            && self.state.layers.iter().any(|l| {
+                                l.selected && t > l.start_secs + 0.05 && t < l.end_secs - 0.05
+                            });
+                        if can_split {
+                            self.handle_timeline_event(TimelineEvent::SplitSelected, cx);
+                        } else {
+                            self.show_safe_area = !self.show_safe_area;
+                        }
                         true
                     }
                     ("g", false) => {
@@ -2353,6 +2438,13 @@ impl KinoWorkspaceView {
                         self.state.drawer_open = true;
                         self.state.stage_maximized = false;
                         self.active_field = ActiveTextField::ActivityFilter;
+                        true
+                    }
+                    ("m", false)
+                        if self.timeline_selection_active
+                            && self.state.layers.iter().any(|l| l.selected) =>
+                    {
+                        self.handle_timeline_event(TimelineEvent::ToggleMuteSelected, cx);
                         true
                     }
                     ("m", false) if !self.state.reactions.is_empty() => {
@@ -2754,18 +2846,38 @@ impl KinoWorkspaceView {
         });
         self.state.voice.working = true;
         self.state.voice.headline = "Working on your note...".to_string();
+        // Timeline items selected via "Ask Agent" accompany the note so the agent knows which
+        // clips/shots to edit, while the user's bubble stays concise.
+        let pointed = std::mem::take(&mut self.state.pointed_items);
+        let agent_text = if pointed.is_empty() {
+            text.clone()
+        } else {
+            let refs: Vec<String> = pointed
+                .iter()
+                .map(|p| {
+                    let kind = if p.is_shot { "shot" } else { "layer" };
+                    format!("\"{}\" ({kind}:{})", p.name, p.id)
+                })
+                .collect();
+            format!("[Selected on timeline: {}]\n{text}", refs.join(", "))
+        };
         let (w, h) = (self.state.project.width, self.state.project.height);
         match (range, spot, frame_time) {
-            (Some((start, end)), _, _) => {
-                self.send_bridge_cmd(UiCommand::SendRangeNote { text, start, end })
-            }
+            (Some((start, end)), _, _) => self.send_bridge_cmd(UiCommand::SendRangeNote {
+                text: agent_text,
+                start,
+                end,
+            }),
             (None, Some((x, y)), Some(time)) => self.send_bridge_cmd(UiCommand::SendSpotNote {
-                text,
+                text: agent_text,
                 time,
                 x: (x * w as f32).round() as i64,
                 y: (y * h as f32).round() as i64,
             }),
-            _ => self.send_bridge_cmd(UiCommand::SendChat { text, frame_time }),
+            _ => self.send_bridge_cmd(UiCommand::SendChat {
+                text: agent_text,
+                frame_time,
+            }),
         }
     }
 
@@ -2851,7 +2963,14 @@ impl KinoWorkspaceView {
                     cx,
                 );
                 if let Some(layer_id) = project_link.layer_id {
-                    self.handle_timeline_event(TimelineEvent::SelectLayer(layer_id), cx);
+                    self.handle_timeline_event(
+                        TimelineEvent::SelectLayer {
+                            id: layer_id,
+                            toggle: false,
+                            range: false,
+                        },
+                        cx,
+                    );
                 }
                 self.state.status_flash =
                     Some(format!("Opened video {}.", project_link.project_id));
@@ -3101,6 +3220,9 @@ impl KinoWorkspaceView {
                 }
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
+            DrawerEvent::ClearPointedItems => {
+                self.state.pointed_items.clear();
+            }
             DrawerEvent::ToggleTools => {
                 // The press that led to this click already closed an open browser.
                 if self.tools_open_at_press.take().unwrap_or(false) || self.state.tools_open {
@@ -3332,15 +3454,412 @@ impl KinoWorkspaceView {
                 let next = self.state.playhead_secs + delta;
                 self.seek_to(next);
             }
-            TimelineEvent::SelectLayer(layer_id) => {
+            TimelineEvent::SelectLayer { id, toggle, range } => {
+                self.timeline_context_menu = None;
+                self.timeline_selection_active = true;
+                if range
+                    && let Some(anchor) = self.selection_anchor_layer.as_deref()
+                    && let (Some(a), Some(b)) = (
+                        self.state.layers.iter().position(|l| l.id == anchor),
+                        self.state.layers.iter().position(|l| l.id == id),
+                    )
+                {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    for (i, layer) in self.state.layers.iter_mut().enumerate() {
+                        if i >= lo && i <= hi {
+                            layer.selected = true;
+                        } else if !toggle {
+                            layer.selected = false;
+                        }
+                    }
+                } else if toggle {
+                    if let Some(layer) = self.state.layers.iter_mut().find(|l| l.id == id) {
+                        layer.selected = !layer.selected;
+                    }
+                    self.selection_anchor_layer = Some(id);
+                } else {
+                    for layer in &mut self.state.layers {
+                        layer.selected = layer.id == id;
+                    }
+                    for shot in &mut self.state.storyboard {
+                        shot.selected = false;
+                    }
+                    self.selection_anchor_layer = Some(id);
+                }
+                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
+                    || self.state.storyboard.iter().any(|s| s.selected);
+            }
+            TimelineEvent::SelectShot { idx, toggle, range } => {
+                self.timeline_context_menu = None;
+                self.timeline_selection_active = true;
+                if range
+                    && let Some(a) = self.selection_anchor_shot
+                    && a < self.state.storyboard.len()
+                    && idx < self.state.storyboard.len()
+                {
+                    let (lo, hi) = (a.min(idx), a.max(idx));
+                    for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
+                        if i >= lo && i <= hi {
+                            shot.selected = true;
+                        } else if !toggle {
+                            shot.selected = false;
+                        }
+                    }
+                } else if toggle {
+                    if let Some(shot) = self.state.storyboard.get_mut(idx) {
+                        shot.selected = !shot.selected;
+                    }
+                    self.selection_anchor_shot = Some(idx);
+                } else {
+                    for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
+                        shot.selected = i == idx;
+                    }
+                    for layer in &mut self.state.layers {
+                        layer.selected = false;
+                    }
+                    self.selection_anchor_shot = Some(idx);
+                }
+                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
+                    || self.state.storyboard.iter().any(|s| s.selected);
+            }
+            TimelineEvent::SelectMarquee {
+                layer_ids,
+                shot_indices,
+                additive,
+            } => {
+                self.timeline_context_menu = None;
                 for layer in &mut self.state.layers {
-                    layer.selected = layer.id == layer_id;
+                    let hit = layer_ids.iter().any(|id| id == &layer.id);
+                    layer.selected = if additive { layer.selected || hit } else { hit };
+                }
+                for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
+                    let hit = shot_indices.contains(&i);
+                    shot.selected = if additive { shot.selected || hit } else { hit };
+                }
+                self.timeline_selection_active = self.state.layers.iter().any(|l| l.selected)
+                    || self.state.storyboard.iter().any(|s| s.selected);
+            }
+            TimelineEvent::ClearSelection => {
+                self.timeline_context_menu = None;
+                self.timeline_selection_active = false;
+                for layer in &mut self.state.layers {
+                    layer.selected = false;
+                }
+                for shot in &mut self.state.storyboard {
+                    shot.selected = false;
                 }
             }
-            TimelineEvent::SelectShot(idx) => {
-                for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
-                    shot.selected = i == idx;
+            TimelineEvent::StartClipDrag {
+                kind,
+                start_pointer_x,
+                track_w,
+                view_dur,
+                ..
+            } => {
+                self.timeline_context_menu = None;
+                self.timeline_drag = Some(ActiveTimelineDrag {
+                    kind,
+                    start_pointer_x,
+                    track_w,
+                    view_dur,
+                    delta_secs: 0.0,
+                    snap_time: None,
+                    target_shot_index: None,
+                });
+            }
+            TimelineEvent::StartMarquee {
+                start_x,
+                start_y,
+                additive,
+                ..
+            } => {
+                self.timeline_context_menu = None;
+                let base_layers = if additive {
+                    self.state
+                        .layers
+                        .iter()
+                        .filter(|l| l.selected)
+                        .map(|l| l.id.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let base_shots = if additive {
+                    self.state
+                        .storyboard
+                        .iter()
+                        .filter(|s| s.selected)
+                        .map(|s| s.id.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                self.timeline_marquee = Some(ActiveMarquee {
+                    start_x,
+                    start_y,
+                    cur_x: start_x,
+                    cur_y: start_y,
+                    additive,
+                    base_layers,
+                    base_shots,
+                });
+            }
+            TimelineEvent::OpenContextMenu {
+                pos_x,
+                pos_y,
+                target_layer,
+                target_shot,
+            } => {
+                if let Some(ref lid) = target_layer {
+                    let already = self.state.layers.iter().any(|l| l.id == *lid && l.selected);
+                    if !self.timeline_selection_active || !already {
+                        for layer in &mut self.state.layers {
+                            layer.selected = layer.id == *lid;
+                        }
+                        for shot in &mut self.state.storyboard {
+                            shot.selected = false;
+                        }
+                    }
+                    self.timeline_selection_active = true;
+                } else if let Some(idx) = target_shot {
+                    let already = self.state.storyboard.get(idx).is_some_and(|s| s.selected);
+                    if !self.timeline_selection_active || !already {
+                        for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
+                            shot.selected = i == idx;
+                        }
+                        for layer in &mut self.state.layers {
+                            layer.selected = false;
+                        }
+                    }
+                    self.timeline_selection_active = true;
                 }
+                self.timeline_context_menu = Some(TimelineContextMenu {
+                    pos_x,
+                    pos_y,
+                    target_layer,
+                    target_shot,
+                });
+            }
+            TimelineEvent::CloseContextMenu => {
+                self.timeline_context_menu = None;
+            }
+            TimelineEvent::DeleteSelected => {
+                self.timeline_context_menu = None;
+                let layer_ids: Vec<String> = self
+                    .state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected)
+                    .map(|l| l.id.clone())
+                    .collect();
+                let shot_ids: Vec<String> = self
+                    .state
+                    .storyboard
+                    .iter()
+                    .filter(|s| s.selected)
+                    .map(|s| s.id.clone())
+                    .collect();
+                if !layer_ids.is_empty() {
+                    let count = layer_ids.len();
+                    self.state.layers.retain(|l| !layer_ids.contains(&l.id));
+                    self.state.status_flash = Some(if count == 1 {
+                        "Deleted 1 clip.".to_string()
+                    } else {
+                        format!("Deleted {count} clips.")
+                    });
+                    self.send_bridge_cmd(UiCommand::TimelineEdit(
+                        kino_agent::timeline_edit::TimelineEditOp::DeleteLayers {
+                            scene_index: self.state.active_scene_index,
+                            layer_ids,
+                        },
+                    ));
+                    self.timeline_selection_active =
+                        self.state.storyboard.iter().any(|s| s.selected);
+                } else if !shot_ids.is_empty() {
+                    if self.state.storyboard.len() <= shot_ids.len() {
+                        self.state.status_flash = Some("Cannot delete the last shot.".to_string());
+                    } else {
+                        let count = shot_ids.len();
+                        self.state.storyboard.retain(|s| !shot_ids.contains(&s.id));
+                        self.state.status_flash = Some(if count == 1 {
+                            "Deleted 1 shot.".to_string()
+                        } else {
+                            format!("Deleted {count} shots.")
+                        });
+                        self.send_bridge_cmd(UiCommand::TimelineEdit(
+                            kino_agent::timeline_edit::TimelineEditOp::DeleteShots { shot_ids },
+                        ));
+                        self.timeline_selection_active = false;
+                    }
+                }
+            }
+            TimelineEvent::SplitSelected => {
+                self.timeline_context_menu = None;
+                let t = self.state.playhead_secs;
+                let layer_ids: Vec<String> = self
+                    .state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected && t > l.start_secs + 0.05 && t < l.end_secs - 0.05)
+                    .map(|l| l.id.clone())
+                    .collect();
+                if layer_ids.is_empty() {
+                    self.state.status_flash =
+                        Some("Move the playhead inside a selected clip to split it.".to_string());
+                    return;
+                }
+                let mut additions = Vec::new();
+                for layer in &mut self.state.layers {
+                    if layer_ids.contains(&layer.id) {
+                        let orig_end = layer.end_secs;
+                        layer.end_secs = t;
+                        let mut right = layer.clone();
+                        right.id = format!("{}-split", layer.id);
+                        right.name = format!("{} 2", layer.name);
+                        right.start_secs = t;
+                        right.end_secs = orig_end;
+                        right.selected = true;
+                        layer.selected = false;
+                        additions.push(right);
+                    }
+                }
+                self.state.layers.extend(additions);
+                self.state.status_flash = Some(if layer_ids.len() == 1 {
+                    "Split clip.".to_string()
+                } else {
+                    format!("Split {} clips.", layer_ids.len())
+                });
+                self.send_bridge_cmd(UiCommand::TimelineEdit(
+                    kino_agent::timeline_edit::TimelineEditOp::SplitLayers {
+                        scene_index: self.state.active_scene_index,
+                        layer_ids,
+                        at_secs: t,
+                    },
+                ));
+            }
+            TimelineEvent::DuplicateSelected => {
+                self.timeline_context_menu = None;
+                let layer_ids: Vec<String> = self
+                    .state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected)
+                    .map(|l| l.id.clone())
+                    .collect();
+                let shot_ids: Vec<String> = self
+                    .state
+                    .storyboard
+                    .iter()
+                    .filter(|s| s.selected)
+                    .map(|s| s.id.clone())
+                    .collect();
+                if !layer_ids.is_empty() {
+                    let count = layer_ids.len();
+                    let copies: Vec<_> = self
+                        .state
+                        .layers
+                        .iter()
+                        .filter(|l| layer_ids.contains(&l.id))
+                        .cloned()
+                        .map(|mut c| {
+                            c.id = format!("{}-copy", c.id);
+                            c.name = format!("{} copy", c.name);
+                            c.selected = true;
+                            c
+                        })
+                        .collect();
+                    for l in &mut self.state.layers {
+                        l.selected = false;
+                    }
+                    self.state.layers.extend(copies);
+                    self.state.status_flash = Some(if count == 1 {
+                        "Duplicated clip.".to_string()
+                    } else {
+                        format!("Duplicated {count} clips.")
+                    });
+                    self.send_bridge_cmd(UiCommand::TimelineEdit(
+                        kino_agent::timeline_edit::TimelineEditOp::DuplicateLayers {
+                            scene_index: self.state.active_scene_index,
+                            layer_ids,
+                        },
+                    ));
+                } else if !shot_ids.is_empty() {
+                    let count = shot_ids.len();
+                    self.state.status_flash = Some(if count == 1 {
+                        "Duplicated shot.".to_string()
+                    } else {
+                        format!("Duplicated {count} shots.")
+                    });
+                    self.send_bridge_cmd(UiCommand::TimelineEdit(
+                        kino_agent::timeline_edit::TimelineEditOp::DuplicateShots { shot_ids },
+                    ));
+                }
+            }
+            TimelineEvent::ToggleMuteSelected => {
+                self.timeline_context_menu = None;
+                let layer_ids: Vec<String> = self
+                    .state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected)
+                    .map(|l| l.id.clone())
+                    .collect();
+                if layer_ids.is_empty() {
+                    return;
+                }
+                let all_audio = self
+                    .state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected)
+                    .all(|l| l.kind == crate::state::LayerKind::Audio);
+                let next_muted = self.state.layers.iter().any(|l| l.selected && !l.muted);
+                for layer in &mut self.state.layers {
+                    if layer.selected {
+                        layer.muted = next_muted;
+                    }
+                }
+                self.state.status_flash = Some(match (all_audio, next_muted) {
+                    (true, true) => "Muted selected.".to_string(),
+                    (true, false) => "Unmuted selected.".to_string(),
+                    (false, true) => "Hidden selected.".to_string(),
+                    (false, false) => "Shown selected.".to_string(),
+                });
+                self.send_bridge_cmd(UiCommand::TimelineEdit(
+                    kino_agent::timeline_edit::TimelineEditOp::ToggleMuteLayers {
+                        scene_index: self.state.active_scene_index,
+                        layer_ids,
+                        muted: next_muted,
+                    },
+                ));
+            }
+            TimelineEvent::AskAgentAboutSelected => {
+                self.timeline_context_menu = None;
+                let mut items = Vec::new();
+                for layer in &self.state.layers {
+                    if layer.selected {
+                        items.push(crate::state::PointedTimelineItem {
+                            id: layer.id.clone(),
+                            name: layer.name.clone(),
+                            is_shot: false,
+                        });
+                    }
+                }
+                for shot in &self.state.storyboard {
+                    if shot.selected {
+                        items.push(crate::state::PointedTimelineItem {
+                            id: shot.id.clone(),
+                            name: shot.title.clone(),
+                            is_shot: true,
+                        });
+                    }
+                }
+                self.state.pointed_items = items;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Chat;
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
             }
             TimelineEvent::MarkSeen => {
                 crate::turn_review::mark_seen(&mut self.state);
@@ -3372,6 +3891,131 @@ impl KinoWorkspaceView {
             TimelineEvent::ResetLabelCol => {
                 self.reset_panel_size(PanelResizeKind::TimelineLabelWidth, cx);
             }
+        }
+    }
+
+    fn commit_timeline_drag(&mut self, drag: ActiveTimelineDrag) {
+        if let ClipDragKind::ReorderShot { shot_id, orig_idx } = drag.kind {
+            let Some(raw_target) = drag.target_shot_index else {
+                return;
+            };
+            let target_index = if raw_target > orig_idx {
+                raw_target.saturating_sub(1)
+            } else {
+                raw_target
+            }
+            .min(self.state.storyboard.len().saturating_sub(1));
+            if target_index == orig_idx {
+                return;
+            }
+            if let Some(pos) = self.state.storyboard.iter().position(|s| s.id == shot_id) {
+                let shot = self.state.storyboard.remove(pos);
+                self.state.storyboard.insert(target_index, shot);
+            }
+            self.state.status_flash = Some("Reordered shot.".to_string());
+            self.send_bridge_cmd(UiCommand::TimelineEdit(
+                kino_agent::timeline_edit::TimelineEditOp::ReorderShot {
+                    shot_id,
+                    target_index,
+                },
+            ));
+            return;
+        }
+        if drag.delta_secs.abs() < 0.01 {
+            return;
+        }
+        match drag.kind {
+            ClipDragKind::MoveSelectedLayers => {
+                let layer_ids: Vec<String> = self
+                    .state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected)
+                    .map(|l| l.id.clone())
+                    .collect();
+                if layer_ids.is_empty() {
+                    return;
+                }
+                let min_start = self
+                    .state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected)
+                    .map(|l| l.start_secs)
+                    .fold(f64::INFINITY, f64::min);
+                let actual_delta = drag.delta_secs.max(-min_start);
+                if actual_delta.abs() < 0.01 {
+                    return;
+                }
+                for layer in &mut self.state.layers {
+                    if layer.selected {
+                        let dur = (layer.end_secs - layer.start_secs).max(0.1);
+                        layer.start_secs = (layer.start_secs + actual_delta).max(0.0);
+                        layer.end_secs = layer.start_secs + dur;
+                    }
+                }
+                self.state.status_flash = Some(if layer_ids.len() == 1 {
+                    "Moved clip.".to_string()
+                } else {
+                    format!("Moved {} clips.", layer_ids.len())
+                });
+                self.send_bridge_cmd(UiCommand::TimelineEdit(
+                    kino_agent::timeline_edit::TimelineEditOp::MoveLayers {
+                        scene_index: self.state.active_scene_index,
+                        layer_ids,
+                        delta_secs: actual_delta,
+                    },
+                ));
+            }
+            ClipDragKind::TrimLayer {
+                layer_id,
+                edge,
+                orig_start,
+                orig_end,
+            } => {
+                let (new_start, new_end) = match edge {
+                    kino_agent::timeline_edit::TrimEdge::Start => {
+                        let s =
+                            (orig_start + drag.delta_secs).clamp(0.0, (orig_end - 0.1).max(0.0));
+                        (s, orig_end)
+                    }
+                    kino_agent::timeline_edit::TrimEdge::End => {
+                        let e = (orig_end + drag.delta_secs).max(orig_start + 0.1);
+                        (orig_start, e)
+                    }
+                };
+                if let Some(layer) = self.state.layers.iter_mut().find(|l| l.id == layer_id) {
+                    layer.start_secs = new_start;
+                    layer.end_secs = new_end;
+                }
+                self.state.status_flash = Some("Trimmed clip.".to_string());
+                self.send_bridge_cmd(UiCommand::TimelineEdit(
+                    kino_agent::timeline_edit::TimelineEditOp::TrimLayer {
+                        scene_index: self.state.active_scene_index,
+                        layer_id,
+                        new_start,
+                        new_end,
+                        edge,
+                    },
+                ));
+            }
+            ClipDragKind::TrimShot { shot_id, orig_dur } => {
+                let new_duration = (orig_dur + drag.delta_secs).clamp(0.2, 600.0);
+                if (new_duration - orig_dur).abs() < 0.01 {
+                    return;
+                }
+                if let Some(shot) = self.state.storyboard.iter_mut().find(|s| s.id == shot_id) {
+                    shot.duration_secs = new_duration;
+                }
+                self.state.status_flash = Some("Trimmed shot.".to_string());
+                self.send_bridge_cmd(UiCommand::TimelineEdit(
+                    kino_agent::timeline_edit::TimelineEditOp::TrimShot {
+                        shot_id,
+                        new_duration,
+                    },
+                ));
+            }
+            ClipDragKind::ReorderShot { .. } => {}
         }
     }
 
@@ -3997,6 +4641,11 @@ impl KinoWorkspaceView {
                 }
             }
             ProjectsEvent::OpenProject(id) => {
+                self.timeline_selection_active = false;
+                self.timeline_context_menu = None;
+                self.timeline_drag = None;
+                self.timeline_marquee = None;
+                self.state.pointed_items.clear();
                 // Opened from Home or the videos page: the editor grows out of the card that
                 // was clicked (or the menu row, `SwitchProject`) over a still copy of this page.
                 let leaving_home_or_grid = self.state.screen == AppScreen::Projects
@@ -5564,7 +6213,12 @@ impl KinoWorkspaceView {
             cx.notify();
             return;
         }
-        if self.state.tools_open {
+        if self.timeline_context_menu.take().is_some()
+            || self.timeline_drag.take().is_some()
+            || self.timeline_marquee.take().is_some()
+        {
+            cx.notify();
+        } else if self.state.tools_open {
             self.close_tools(true);
             cx.notify();
         } else if self.active_field.is_active() {
@@ -5623,6 +6277,16 @@ impl KinoWorkspaceView {
         } else if self.state.screen == AppScreen::YourVideo && self.video_on_screen() {
             if self.any_agent_working() {
                 self.stop_active_agent();
+                self.last_escape_at = None;
+            } else if !self.state.pointed_items.is_empty() || self.timeline_selection_active {
+                self.state.pointed_items.clear();
+                self.timeline_selection_active = false;
+                for layer in &mut self.state.layers {
+                    layer.selected = false;
+                }
+                for shot in &mut self.state.storyboard {
+                    shot.selected = false;
+                }
                 self.last_escape_at = None;
             } else if self
                 .last_escape_at
@@ -5759,7 +6423,19 @@ impl KinoWorkspaceView {
         let resizing_label = self
             .active_resize
             .is_some_and(|r| r.kind == PanelResizeKind::TimelineLabelWidth);
-        render_timeline_with_label_width(
+        let preview = self.timeline_drag.as_ref().map(|d| TimelineDragPreview {
+            kind: d.kind.clone(),
+            delta_secs: d.delta_secs,
+            snap_time: d.snap_time,
+            target_shot_index: d.target_shot_index,
+        });
+        let marquee = self.timeline_marquee.as_ref().map(|m| TimelineMarqueeRect {
+            left: m.start_x.min(m.cur_x),
+            top: m.start_y.min(m.cur_y),
+            right: m.start_x.max(m.cur_x),
+            bottom: m.start_y.max(m.cur_y),
+        });
+        render_timeline_interactive_edit(
             &self.state,
             theme,
             &self.fonts,
@@ -5771,6 +6447,12 @@ impl KinoWorkspaceView {
                 .0,
             self.state.panel_sizes.timeline_label_width,
             resizing_label,
+            TimelineEditUi {
+                preview: preview.as_ref(),
+                marquee,
+                context_menu: self.timeline_context_menu.as_ref(),
+                show_selection_bar: self.timeline_selection_active,
+            },
             move |event, _window, cx| {
                 entity.update(cx, |view, cx| {
                     view.handle_timeline_event(event, cx);
@@ -7709,11 +8391,145 @@ impl Render for KinoWorkspaceView {
                     cx.notify();
                 },
             ))
+            .on_drag_move::<TimelineClipDrag>(cx.listener(
+                |view, drag: &gpui::DragMoveEvent<TimelineClipDrag>, _, cx| {
+                    let Some(active) = &mut view.timeline_drag else {
+                        return;
+                    };
+                    let px_now = f32::from(drag.event.position.x);
+                    let raw_delta = ((px_now - active.start_pointer_x) / active.track_w.max(1.0))
+                        as f64
+                        * active.view_dur;
+                    let disable_snap = drag.event.modifiers.alt;
+                    let snap_tol = (6.0 / active.track_w.max(1.0)) as f64 * active.view_dur;
+
+                    let mut snap_points = vec![0.0, view.state.playhead_secs];
+                    snap_points.extend_from_slice(&view.state.locked_beats);
+                    for l in &view.state.layers {
+                        if !l.selected {
+                            snap_points.push(l.start_secs);
+                            snap_points.push(l.end_secs);
+                        }
+                    }
+
+                    let mut delta = raw_delta;
+                    let mut snapped = None;
+                    if !disable_snap {
+                        let edge_time = match &active.kind {
+                            ClipDragKind::MoveSelectedLayers => {
+                                view.state
+                                    .layers
+                                    .iter()
+                                    .filter(|l| l.selected)
+                                    .map(|l| l.start_secs)
+                                    .fold(f64::INFINITY, f64::min)
+                                    + raw_delta
+                            }
+                            ClipDragKind::TrimLayer {
+                                edge: kino_agent::timeline_edit::TrimEdge::Start,
+                                orig_start,
+                                ..
+                            } => orig_start + raw_delta,
+                            ClipDragKind::TrimLayer {
+                                edge: kino_agent::timeline_edit::TrimEdge::End,
+                                orig_end,
+                                ..
+                            } => orig_end + raw_delta,
+                            _ => f64::NAN,
+                        };
+                        if edge_time.is_finite()
+                            && let Some(&target) = snap_points.iter().min_by(|a, b| {
+                                (**a - edge_time).abs().total_cmp(&(**b - edge_time).abs())
+                            })
+                            && (target - edge_time).abs() <= snap_tol
+                        {
+                            delta = raw_delta + (target - edge_time);
+                            snapped = Some(target);
+                        }
+                    }
+                    active.delta_secs = delta;
+                    active.snap_time = snapped;
+
+                    if let ClipDragKind::ReorderShot { orig_idx, .. } = &active.kind {
+                        let orig_mid = {
+                            let mut c = 0.0_f64;
+                            let mut m = 0.0_f64;
+                            for (i, shot) in view.state.storyboard.iter().enumerate() {
+                                let d = shot.duration_secs.max(0.2);
+                                if i == *orig_idx {
+                                    m = c + d * 0.5;
+                                    break;
+                                }
+                                c += d;
+                            }
+                            m
+                        };
+                        let t_now = (orig_mid + delta).max(0.0);
+                        let mut cursor = 0.0_f64;
+                        let mut idx = view.state.storyboard.len();
+                        for (i, shot) in view.state.storyboard.iter().enumerate() {
+                            let mid = cursor + shot.duration_secs.max(0.2) * 0.5;
+                            if t_now < mid {
+                                idx = i;
+                                break;
+                            }
+                            cursor += shot.duration_secs.max(0.2);
+                        }
+                        active.target_shot_index = Some(idx);
+                    }
+                    cx.notify();
+                },
+            ))
+            .on_drag_move::<TimelineMarqueeDrag>(cx.listener(
+                |view, drag: &gpui::DragMoveEvent<TimelineMarqueeDrag>, _, cx| {
+                    let Some(m) = &mut view.timeline_marquee else {
+                        return;
+                    };
+                    m.cur_x = f32::from(drag.event.position.x);
+                    m.cur_y = f32::from(drag.event.position.y);
+                    let rect = TimelineMarqueeRect {
+                        left: m.start_x.min(m.cur_x),
+                        top: m.start_y.min(m.cur_y),
+                        right: m.start_x.max(m.cur_x),
+                        bottom: m.start_y.max(m.cur_y),
+                    };
+                    if (rect.right - rect.left) >= 4.0 || (rect.bottom - rect.top) >= 4.0 {
+                        let (hit_layers, hit_shots) = timeline_items_in_marquee(rect);
+                        for layer in &mut view.state.layers {
+                            let hit = hit_layers.iter().any(|id| id == &layer.id);
+                            layer.selected = if m.additive {
+                                m.base_layers.iter().any(|id| id == &layer.id) || hit
+                            } else {
+                                hit
+                            };
+                        }
+                        for (i, shot) in view.state.storyboard.iter_mut().enumerate() {
+                            let hit = hit_shots.contains(&i);
+                            shot.selected = if m.additive {
+                                m.base_shots.iter().any(|id| id == &shot.id) || hit
+                            } else {
+                                hit
+                            };
+                        }
+                        view.timeline_selection_active =
+                            view.state.layers.iter().any(|l| l.selected)
+                                || view.state.storyboard.iter().any(|s| s.selected);
+                    }
+                    cx.notify();
+                },
+            ))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
                     view.overlay_at_press = None;
                     view.tools_open_at_press = None;
+                    if let Some(drag) = view.timeline_drag.take() {
+                        view.commit_timeline_drag(drag);
+                        cx.notify();
+                    }
+                    if view.timeline_marquee.take().is_some() {
+                        cx.notify();
+                    }
                     if view.active_resize.take().is_some() {
                         view.refresh_preview_frame();
                         view.save_panel_sizes_soon(cx);
@@ -7878,6 +8694,23 @@ impl Render for KinoWorkspaceView {
             ));
         }
 
+        if let Some(menu) = self.timeline_context_menu.as_ref() {
+            let ctx_entity = cx.entity().clone();
+            root = root.child(crate::timeline::render_timeline_context_menu(
+                &self.state,
+                menu,
+                viewport_w,
+                viewport_h,
+                &theme,
+                &self.fonts,
+                move |event, _window, cx| {
+                    ctx_entity.update(cx, |view, cx| {
+                        view.handle_timeline_event(event, cx);
+                        cx.notify();
+                    });
+                },
+            ));
+        }
         if let Some(overlay_el) = overlay {
             root = root.child(overlay_el);
         }
@@ -8559,6 +9392,242 @@ mod tests {
 
         view.read_with(cx, |v, _| {
             assert_eq!(v.state.panel_sizes.drawer_width, None);
+        });
+    }
+
+    #[gpui::test]
+    fn timeline_multi_select_and_shortcuts_edit_layers_and_shots(cx: &mut gpui::TestAppContext) {
+        use crate::state::{LayerKind, TimelineLayer};
+        cx.update(register_workspace_keybindings);
+        let mk = |id: &str, name: &str, kind: LayerKind, start: f64, end: f64, selected: bool| {
+            TimelineLayer {
+                id: id.into(),
+                name: name.into(),
+                kind,
+                start_secs: start,
+                end_secs: end,
+                selected,
+                muted: false,
+                active_agent_index: None,
+                changed: false,
+                frame_box: None,
+            }
+        };
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        state.stage_mode = StageMode::Live;
+        state.timeline_open = true;
+        state.voice.working = false;
+        for c in &mut state.crew {
+            c.working = false;
+        }
+        state.layers = vec![
+            mk("l1", "Title", LayerKind::Text, 0.0, 4.0, true),
+            mk("l2", "Voiceover", LayerKind::Audio, 1.0, 5.0, false),
+            mk("l3", "Caption", LayerKind::Text, 2.0, 6.0, false),
+        ];
+        state.playhead_secs = 2.0;
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.run_until_parked();
+
+        // Resting state keeps the floating selection bar hidden.
+        view.read_with(cx, |v, _| {
+            assert!(!v.timeline_selection_active);
+        });
+
+        // Select l1, then Shift-select l3 to select the full range [l1, l2, l3].
+        view.update(cx, |v, cx| {
+            v.handle_timeline_event(
+                TimelineEvent::SelectLayer {
+                    id: "l1".into(),
+                    toggle: false,
+                    range: false,
+                },
+                cx,
+            );
+            v.handle_timeline_event(
+                TimelineEvent::SelectLayer {
+                    id: "l3".into(),
+                    toggle: false,
+                    range: true,
+                },
+                cx,
+            );
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.timeline_selection_active);
+            let sel: Vec<&str> = v
+                .state
+                .layers
+                .iter()
+                .filter(|l| l.selected)
+                .map(|l| l.id.as_str())
+                .collect();
+            assert_eq!(sel, vec!["l1", "l2", "l3"]);
+        });
+
+        // Cmd-toggle l2 off.
+        view.update(cx, |v, cx| {
+            v.handle_timeline_event(
+                TimelineEvent::SelectLayer {
+                    id: "l2".into(),
+                    toggle: true,
+                    range: false,
+                },
+                cx,
+            );
+        });
+        view.read_with(cx, |v, _| {
+            let sel: Vec<&str> = v
+                .state
+                .layers
+                .iter()
+                .filter(|l| l.selected)
+                .map(|l| l.id.as_str())
+                .collect();
+            assert_eq!(sel, vec!["l1", "l3"]);
+        });
+
+        // Escape clears the active timeline selection.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert!(!v.timeline_selection_active);
+            assert!(v.state.layers.iter().all(|l| !l.selected));
+        });
+
+        // Cmd+A selects all layers again.
+        cx.simulate_keystrokes("cmd-a");
+        view.read_with(cx, |v, _| {
+            assert!(v.timeline_selection_active);
+            assert!(v.state.layers.iter().all(|l| l.selected));
+        });
+
+        // Select l1 alone, split at playhead (2.0s) via S, mute via M, duplicate via Cmd+D, delete via Backspace.
+        view.update(cx, |v, cx| {
+            v.handle_timeline_event(
+                TimelineEvent::SelectLayer {
+                    id: "l1".into(),
+                    toggle: false,
+                    range: false,
+                },
+                cx,
+            );
+            v.state.playhead_secs = 2.0;
+        });
+        cx.simulate_keystrokes("s");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.layers.len(), 4);
+            let parts: Vec<(f64, f64)> = v
+                .state
+                .layers
+                .iter()
+                .filter(|l| l.name.starts_with("Title"))
+                .map(|l| (l.start_secs, l.end_secs))
+                .collect();
+            assert_eq!(parts.len(), 2);
+            assert!((parts[0].1 - 2.0).abs() < 0.01);
+            assert!((parts[1].0 - 2.0).abs() < 0.01);
+        });
+
+        cx.simulate_keystrokes("m");
+        view.read_with(cx, |v, _| {
+            let sel_layer = v.state.layers.iter().find(|l| l.selected).expect("sel");
+            assert!(sel_layer.muted);
+        });
+
+        cx.simulate_keystrokes("cmd-d");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.layers.len(), 5);
+        });
+
+        cx.simulate_keystrokes("backspace");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.layers.len(), 4);
+        });
+    }
+
+    #[gpui::test]
+    fn timeline_context_menu_and_ask_agent_chip_flow(cx: &mut gpui::TestAppContext) {
+        use crate::state::{LayerKind, TimelineLayer};
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        state.stage_mode = StageMode::Live;
+        state.timeline_open = true;
+        state.drawer_open = false;
+        state.layers = vec![TimelineLayer {
+            id: "l1".into(),
+            name: "Hero Title".into(),
+            kind: LayerKind::Text,
+            start_secs: 0.0,
+            end_secs: 4.0,
+            selected: false,
+            muted: false,
+            active_agent_index: None,
+            changed: false,
+            frame_box: None,
+        }];
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.run_until_parked();
+
+        // Opening the context menu selects its target clip and stores window position.
+        view.update(cx, |v, cx| {
+            v.handle_timeline_event(
+                TimelineEvent::OpenContextMenu {
+                    pos_x: 320.0,
+                    pos_y: 680.0,
+                    target_layer: Some("l1".into()),
+                    target_shot: None,
+                },
+                cx,
+            );
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.timeline_context_menu.is_some());
+            assert!(v.timeline_selection_active);
+            assert!(v.state.layers[0].selected);
+        });
+
+        // Escape closes the context menu first without dropping selection.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert!(v.timeline_context_menu.is_none());
+            assert!(v.timeline_selection_active);
+            assert!(v.state.layers[0].selected);
+        });
+
+        // Ask Agent populates pointed_items and opens the Notes drawer.
+        view.update(cx, |v, cx| {
+            v.handle_timeline_event(TimelineEvent::AskAgentAboutSelected, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.state.drawer_open);
+            assert_eq!(v.state.pointed_items.len(), 1);
+            assert_eq!(v.state.pointed_items[0].id, "l1");
+            assert_eq!(v.state.pointed_items[0].name, "Hero Title");
+        });
+
+        // Removing the chip clears pointed_items.
+        view.update_in(cx, |v, window, cx| {
+            v.handle_drawer_event(DrawerEvent::ClearPointedItems, window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.state.pointed_items.is_empty());
+        });
+
+        // Re-adding and submitting a chat clears pointed_items even in offline test mode?
+        // Only when live bridge is present; verify Ask Agent re-populates cleanly.
+        view.update(cx, |v, cx| {
+            v.handle_timeline_event(TimelineEvent::AskAgentAboutSelected, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.pointed_items.len(), 1);
         });
     }
 }

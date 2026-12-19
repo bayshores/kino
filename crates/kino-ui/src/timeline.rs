@@ -21,6 +21,162 @@ use crate::motion::{Tween, lerp, mix};
 use crate::state::{AppState, LayerKind, TimelineLayer, format_short_time, format_timecode};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
+/// Empty GPUI drag payload for moving/trimming timeline clips and shots.
+#[derive(Clone, Debug, Default)]
+pub struct TimelineClipDrag;
+
+/// Empty GPUI drag payload for marquee highlight-box selection on empty track space.
+#[derive(Clone, Debug, Default)]
+pub struct TimelineMarqueeDrag;
+
+/// Kind of active drag on a timeline clip, sound bar, or Film card.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClipDragKind {
+    MoveSelectedLayers,
+    TrimLayer {
+        layer_id: String,
+        edge: kino_agent::timeline_edit::TrimEdge,
+        orig_start: f64,
+        orig_end: f64,
+    },
+    TrimShot {
+        shot_id: String,
+        orig_dur: f64,
+    },
+    ReorderShot {
+        shot_id: String,
+        orig_idx: usize,
+    },
+}
+
+/// Live preview state painted while dragging a clip/shot in time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelineDragPreview {
+    pub kind: ClipDragKind,
+    pub delta_secs: f64,
+    pub snap_time: Option<f64>,
+    pub target_shot_index: Option<usize>,
+}
+
+/// Live marquee rectangle in timeline rows-container coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimelineMarqueeRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// Right-click context menu anchor over the timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelineContextMenu {
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub target_layer: Option<String>,
+    pub target_shot: Option<usize>,
+}
+
+/// Transient interactive overlay state passed into `render_timeline_interactive_edit`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TimelineEditUi<'a> {
+    pub preview: Option<&'a TimelineDragPreview>,
+    pub marquee: Option<TimelineMarqueeRect>,
+    pub context_menu: Option<&'a TimelineContextMenu>,
+    /// True only after the user actively selects something on the timeline.
+    pub show_selection_bar: bool,
+}
+
+/// Recorded window-space hit box for a layer/sound clip or Film shot (used by marquee selection).
+#[derive(Clone, Debug)]
+struct TimelineHitBox {
+    layer_id: Option<String>,
+    shot_idx: Option<usize>,
+    local_left: f32,
+    local_top: f32,
+    local_right: f32,
+    local_bottom: f32,
+}
+
+thread_local! {
+    static MARQUEE_ORIGIN: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+    static MARQUEE_BOXES: std::cell::RefCell<Vec<TimelineHitBox>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns `(layer_ids, shot_indices)` whose rendered clip rects intersect `rect` (window coords).
+pub fn timeline_items_in_marquee(rect: TimelineMarqueeRect) -> (Vec<String>, Vec<usize>) {
+    let (ox, oy) = MARQUEE_ORIGIN.with(|c| c.get());
+    let mut layer_ids = Vec::new();
+    let mut shot_indices = Vec::new();
+    MARQUEE_BOXES.with(|boxes| {
+        for b in boxes.borrow().iter() {
+            let l = ox + b.local_left;
+            let r = ox + b.local_right;
+            let t = oy + b.local_top;
+            let bot = oy + b.local_bottom;
+            let overlaps = r >= rect.left && l <= rect.right && bot >= rect.top && t <= rect.bottom;
+            if overlaps {
+                if let Some(id) = &b.layer_id {
+                    layer_ids.push(id.clone());
+                }
+                if let Some(idx) = b.shot_idx {
+                    shot_indices.push(idx);
+                }
+            }
+        }
+    });
+    (layer_ids, shot_indices)
+}
+
+fn preview_layer_span(layer: &TimelineLayer, preview: Option<&TimelineDragPreview>) -> (f64, f64) {
+    let Some(p) = preview else {
+        return (layer.start_secs, layer.end_secs);
+    };
+    match &p.kind {
+        ClipDragKind::MoveSelectedLayers if layer.selected => {
+            let dur = (layer.end_secs - layer.start_secs).max(0.1);
+            let s = (layer.start_secs + p.delta_secs).max(0.0);
+            (s, s + dur)
+        }
+        ClipDragKind::TrimLayer {
+            layer_id,
+            edge,
+            orig_start,
+            orig_end,
+        } if layer.id == *layer_id => match edge {
+            kino_agent::timeline_edit::TrimEdge::Start => {
+                let s = (*orig_start + p.delta_secs).clamp(0.0, (*orig_end - 0.1).max(0.0));
+                (s, *orig_end)
+            }
+            kino_agent::timeline_edit::TrimEdge::End => {
+                let e = (*orig_end + p.delta_secs).max(*orig_start + 0.1);
+                (*orig_start, e)
+            }
+        },
+        _ => (layer.start_secs, layer.end_secs),
+    }
+}
+
+fn preview_shot_spans(
+    state: &AppState,
+    preview: Option<&TimelineDragPreview>,
+) -> Vec<(usize, f64, f64)> {
+    let mut spans = Vec::with_capacity(state.storyboard.len());
+    let mut cursor = 0.0_f64;
+    for (idx, shot) in state.storyboard.iter().enumerate() {
+        let mut dur = shot.duration_secs.max(0.2);
+        if let Some(p) = preview
+            && let ClipDragKind::TrimShot { shot_id, orig_dur } = &p.kind
+            && shot.id == *shot_id
+        {
+            dur = (*orig_dur + p.delta_secs).clamp(0.2, 600.0);
+        }
+        let start = cursor;
+        cursor += dur;
+        spans.push((idx, start, cursor));
+    }
+    spans
+}
+
 /// Interactive events emitted by the TimelineDock and folded ShotStrip.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TimelineEvent {
@@ -29,8 +185,49 @@ pub enum TimelineEvent {
     ZoomOut,
     ZoomFit,
     PanBy(f64),
-    SelectLayer(String),
-    SelectShot(usize),
+    SelectLayer {
+        id: String,
+        toggle: bool,
+        range: bool,
+    },
+    SelectShot {
+        idx: usize,
+        toggle: bool,
+        range: bool,
+    },
+    SelectMarquee {
+        layer_ids: Vec<String>,
+        shot_indices: Vec<usize>,
+        additive: bool,
+    },
+    ClearSelection,
+    StartClipDrag {
+        kind: ClipDragKind,
+        start_pointer_x: f32,
+        track_w: f32,
+        view_start: f64,
+        view_dur: f64,
+    },
+    StartMarquee {
+        start_x: f32,
+        start_y: f32,
+        additive: bool,
+        track_w: f32,
+        view_start: f64,
+        view_dur: f64,
+    },
+    OpenContextMenu {
+        pos_x: f32,
+        pos_y: f32,
+        target_layer: Option<String>,
+        target_shot: Option<usize>,
+    },
+    CloseContextMenu,
+    DeleteSelected,
+    SplitSelected,
+    DuplicateSelected,
+    ToggleMuteSelected,
+    AskAgentAboutSelected,
     MarkSeen,
     /// A drag along the ruler points at a stretch of time (start, end seconds).
     PointRange(f64, f64),
@@ -139,6 +336,40 @@ pub fn render_timeline_with_label_width<F>(
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    render_timeline_interactive_edit(
+        state,
+        theme,
+        fonts,
+        available_w,
+        window_w,
+        panel_h,
+        zoom,
+        label_width_override,
+        resizing_label,
+        TimelineEditUi::default(),
+        on_event,
+    )
+}
+
+/// Renders the timeline with full multi-select, drag/trim previews, marquee selection,
+/// floating selection bar, and right-click context menu.
+#[allow(clippy::too_many_arguments)]
+pub fn render_timeline_interactive_edit<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    available_w: f32,
+    window_w: f32,
+    panel_h: f32,
+    zoom: f32,
+    label_width_override: Option<f32>,
+    resizing_label: bool,
+    edit_ui: TimelineEditUi<'_>,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
     // Each view fades in when the timeline opens or folds, while the shell glides its height.
     if state.timeline_open {
         crate::motion::entrance(
@@ -153,6 +384,7 @@ where
                 zoom.clamp(1.0, 32.0),
                 label_width_override,
                 resizing_label,
+                edit_ui,
                 on_event,
             ),
         )
@@ -369,6 +601,7 @@ fn render_open_timeline<F>(
     zoom: f32,
     label_width_override: Option<f32>,
     resizing_label: bool,
+    edit_ui: TimelineEditUi<'_>,
     on_event: F,
 ) -> Div
 where
@@ -479,10 +712,12 @@ where
         .map(|&bt| (((bt - view_start) / view_dur) as f32 * track_w).clamp(1.0, track_w - 1.0))
         .collect();
 
-    // Clicking anywhere in the rows that is not a clip still moves the playhead.
+    // Clicking or dragging empty track space seeks (on click) or starts marquee highlight (on drag).
     let catcher_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
     let catcher_click = Arc::clone(&catcher_bounds);
+    let catcher_right = Arc::clone(&catcher_bounds);
     let on_catch = on_event.clone();
+    let on_catch_right = on_event.clone();
     let mut content = div()
         .relative()
         .w_full()
@@ -499,13 +734,59 @@ where
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                     let t =
                         scrub_time_from_click(ev, &catcher_click, view_start, view_dur, track_w);
+                    let additive =
+                        ev.modifiers.platform || ev.modifiers.control || ev.modifiers.shift;
+                    if !additive {
+                        on_catch(TimelineEvent::ClearSelection, window, cx);
+                    }
                     on_catch(TimelineEvent::SeekTo(t), window, cx);
+                    on_catch(
+                        TimelineEvent::StartMarquee {
+                            start_x: f32::from(ev.position.x),
+                            start_y: f32::from(ev.position.y),
+                            additive,
+                            track_w,
+                            view_start,
+                            view_dur,
+                        },
+                        window,
+                        cx,
+                    );
                 })
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    let _ = catcher_right;
+                    on_catch_right(
+                        TimelineEvent::OpenContextMenu {
+                            pos_x: f32::from(ev.position.x),
+                            pos_y: f32::from(ev.position.y),
+                            target_layer: None,
+                            target_shot: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })
+                .on_drag(TimelineMarqueeDrag, |_, _, _, cx| cx.new(|_| gpui::Empty))
                 .child(bounds_tracker(catcher_bounds)),
         );
 
+    let mut recorded_boxes: Vec<TimelineHitBox> = Vec::new();
     let mut y = 0.0_f32;
+    let selection_active = edit_ui.show_selection_bar;
     if has_film {
+        for (idx, start, end) in preview_shot_spans(state, edit_ui.preview) {
+            if let Some((left, width)) = clip_span(start, end, view_start, view_dur, track_w) {
+                recorded_boxes.push(TimelineHitBox {
+                    layer_id: None,
+                    shot_idx: Some(idx),
+                    local_left: track_left + left,
+                    local_top: y,
+                    local_right: track_left + left + width,
+                    local_bottom: y + plan.film_h,
+                });
+            }
+        }
         content = content
             .child(row_label(
                 "Film",
@@ -524,6 +805,8 @@ where
                 track_w,
                 view_start,
                 view_dur,
+                selection_active,
+                edit_ui.preview,
                 theme,
                 fonts,
                 on_event.clone(),
@@ -548,7 +831,10 @@ where
             .unwrap_or_default();
         let hits = members
             .iter()
-            .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
+            .map(|l| {
+                let (s, e) = preview_layer_span(l, edit_ui.preview);
+                LaneHit::Layer(l.id.clone(), s, e)
+            })
             .collect();
         let mut lane = lane_shell(
             SharedString::from(format!("timeline-lane-{lane_idx}")),
@@ -562,13 +848,16 @@ where
             on_event.clone(),
         );
         for layer in members {
-            if let Some((left, width)) = clip_span(
-                layer.start_secs,
-                layer.end_secs,
-                view_start,
-                view_dur,
-                track_w,
-            ) {
+            let (s, e) = preview_layer_span(layer, edit_ui.preview);
+            if let Some((left, width)) = clip_span(s, e, view_start, view_dur, track_w) {
+                recorded_boxes.push(TimelineHitBox {
+                    layer_id: Some(layer.id.clone()),
+                    shot_idx: None,
+                    local_left: track_left + left,
+                    local_top: y,
+                    local_right: track_left + left + width,
+                    local_bottom: y + plan.lane_h,
+                });
                 lane = lane.child(render_layer_clip(
                     layer,
                     left,
@@ -576,6 +865,20 @@ where
                     plan.lane_h,
                     theme,
                     fonts,
+                ));
+                lane = lane.child(clip_drag_handles(
+                    layer.id.clone(),
+                    s,
+                    e,
+                    left,
+                    width,
+                    plan.lane_h,
+                    track_w,
+                    view_start,
+                    view_dur,
+                    layer.selected,
+                    selection_active,
+                    on_event.clone(),
                 ));
                 lane = lane.child(change_mark(layer, left, width, theme));
             }
@@ -636,7 +939,10 @@ where
             let members: Vec<&TimelineLayer> = lane_members.iter().map(|&i| layers[i]).collect();
             let hits = members
                 .iter()
-                .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
+                .map(|l| {
+                    let (s, e) = preview_layer_span(l, edit_ui.preview);
+                    LaneHit::Layer(l.id.clone(), s, e)
+                })
                 .collect();
             let mut lane = lane_shell(
                 SharedString::from(format!("{id}-{lane_idx}")),
@@ -650,13 +956,16 @@ where
                 on_event.clone(),
             );
             for layer in members {
-                if let Some((left, width)) = clip_span(
-                    layer.start_secs,
-                    layer.end_secs,
-                    view_start,
-                    view_dur,
-                    track_w,
-                ) {
+                let (s, e) = preview_layer_span(layer, edit_ui.preview);
+                if let Some((left, width)) = clip_span(s, e, view_start, view_dur, track_w) {
+                    recorded_boxes.push(TimelineHitBox {
+                        layer_id: Some(layer.id.clone()),
+                        shot_idx: None,
+                        local_left: track_left + left,
+                        local_top: y,
+                        local_right: track_left + left + width,
+                        local_bottom: y + plan.sound_h,
+                    });
                     let local_locks: Vec<f32> = lock_xs.iter().map(|&x| x - left).collect();
                     // The file's real loudness over the part of the clip the window shows.
                     let wave = state.lanes.waves.get(&layer.id).map(|wave| {
@@ -681,6 +990,20 @@ where
                         wave,
                         theme,
                     ));
+                    lane = lane.child(clip_drag_handles(
+                        layer.id.clone(),
+                        s,
+                        e,
+                        left,
+                        width,
+                        plan.sound_h,
+                        track_w,
+                        view_start,
+                        view_dur,
+                        layer.selected,
+                        selection_active,
+                        on_event.clone(),
+                    ));
                     lane = lane.child(change_mark(layer, left, width, theme));
                 }
             }
@@ -689,6 +1012,18 @@ where
         }
         y += plan.group_gap - plan.lane_gap;
     }
+    MARQUEE_BOXES.with(|slot| *slot.borrow_mut() = recorded_boxes);
+    content = content.child(
+        canvas(
+            move |bounds, _window, _cx| {
+                MARQUEE_ORIGIN
+                    .with(|c| c.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y))));
+            },
+            |_bounds, _state, _window, _cx| {},
+        )
+        .absolute()
+        .inset_0(),
+    );
 
     // The agents' lanes, pinned between the ruler and the scrolling rows.
     let pinned = (n_agents > 0).then(|| {
@@ -740,6 +1075,12 @@ where
     } else {
         hexa(0x13885c66)
     };
+    let snap_x = edit_ui
+        .preview
+        .and_then(|p| p.snap_time)
+        .filter(|&t| t >= view_start && t <= view_end)
+        .map(|t| (((t - view_start) / view_dur) as f32 * track_w).clamp(1.0, track_w - 1.0));
+    let snap_guide_color = theme.accent.opacity(0.8);
     let overlay_guides = canvas(
         |_bounds, _window, _cx| (),
         move |bounds, (), window, _cx| {
@@ -757,6 +1098,15 @@ where
                     window.paint_path(path, beat_guide_color);
                 }
             }
+            if let Some(sx) = snap_x {
+                let mut snap = PathBuilder::stroke(px(1.5));
+                let x = base_x + px(sx);
+                snap.move_to(point(x, top_y));
+                snap.line_to(point(x, bot_y));
+                if let Ok(path) = snap.build() {
+                    window.paint_path(path, snap_guide_color);
+                }
+            }
             let mut needle = PathBuilder::stroke(px(1.5));
             let nx = base_x + px(playhead_x);
             needle.move_to(point(nx, top_y));
@@ -768,6 +1118,44 @@ where
     )
     .absolute()
     .inset_0();
+
+    let marquee_overlay = edit_ui.marquee.map(|rect| {
+        let fill = theme.accent.opacity(0.14);
+        let stroke = theme.accent.opacity(0.65);
+        canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, (), window, _cx| {
+                let x = px(rect.left) - bounds.origin.x;
+                let y = px(rect.top) - bounds.origin.y;
+                let w = (rect.right - rect.left).max(1.0);
+                let h = (rect.bottom - rect.top).max(1.0);
+                window.paint_quad(PaintQuad {
+                    bounds: Bounds::new(
+                        point(bounds.origin.x + x, bounds.origin.y + y),
+                        size(px(w), px(h)),
+                    ),
+                    corner_radii: Corners::all(px(3.0)),
+                    background: fill.into(),
+                    border_widths: Edges::all(px(1.0)),
+                    border_color: stroke,
+                    border_style: BorderStyle::Solid,
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    });
+
+    let selected_layers_count = state.layers.iter().filter(|l| l.selected).count();
+    let selected_shots_count = state.storyboard.iter().filter(|s| s.selected).count();
+    let show_selection_bar = edit_ui.show_selection_bar
+        && (selected_layers_count + selected_shots_count) > 0
+        && state.pointed_range.is_none()
+        && edit_ui.preview.is_none()
+        && edit_ui.marquee.is_none()
+        && edit_ui.context_menu.is_none();
+    let selection_bar = show_selection_bar
+        .then(|| render_selection_bar(state, track_left, track_w, theme, fonts, on_event.clone()));
 
     let rows_container = div()
         .flex_1()
@@ -783,6 +1171,7 @@ where
                 .child(content),
         )
         .child(overlay_guides)
+        .children(marquee_overlay)
         .when(rows_overflow, |el| {
             // More rows below: the last visible one fades into the panel instead of being cut.
             let fill = panel_fill(theme);
@@ -887,6 +1276,7 @@ where
         .child(rows_container)
         .child(label_hairline)
         .child(label_splitter)
+        .children(selection_bar)
 }
 
 /// `(left, width)` in track pixels for the part of a span inside the visible window.
@@ -1110,6 +1500,161 @@ fn row_label(
         .child(text.into())
 }
 
+/// Invisible left/right 8px trim edge strips plus center drag/select/context-menu overlay.
+#[allow(clippy::too_many_arguments)]
+fn clip_drag_handles<F>(
+    layer_id: String,
+    start_secs: f64,
+    end_secs: f64,
+    left_px: f32,
+    width_px: f32,
+    height: f32,
+    track_w: f32,
+    view_start: f64,
+    view_dur: f64,
+    already_selected: bool,
+    selection_active: bool,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let edge_w = 8.0_f32.min((width_px * 0.25).max(4.0));
+    let id_body = layer_id.clone();
+    let id_body_r = layer_id.clone();
+    let id_left = layer_id.clone();
+    let id_right = layer_id.clone();
+    let on_body = on_event.clone();
+    let on_body_r = on_event.clone();
+    let on_left = on_event.clone();
+    let on_right = on_event;
+
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(left_px.max(0.0)))
+        .w(px(width_px))
+        .h(px(height))
+        .child(
+            div()
+                .id(SharedString::from(format!("clip-body-{layer_id}")))
+                .size_full()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    let toggle = ev.modifiers.platform || ev.modifiers.control;
+                    let range = ev.modifiers.shift;
+                    if !already_selected || !selection_active || toggle || range {
+                        on_body(
+                            TimelineEvent::SelectLayer {
+                                id: id_body.clone(),
+                                toggle,
+                                range,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    on_body(
+                        TimelineEvent::StartClipDrag {
+                            kind: ClipDragKind::MoveSelectedLayers,
+                            start_pointer_x: f32::from(ev.position.x),
+                            track_w,
+                            view_start,
+                            view_dur,
+                        },
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    if !already_selected || !selection_active {
+                        on_body_r(
+                            TimelineEvent::SelectLayer {
+                                id: id_body_r.clone(),
+                                toggle: false,
+                                range: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    on_body_r(
+                        TimelineEvent::OpenContextMenu {
+                            pos_x: f32::from(ev.position.x),
+                            pos_y: f32::from(ev.position.y),
+                            target_layer: Some(id_body_r.clone()),
+                            target_shot: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })
+                .on_drag(TimelineClipDrag, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("clip-trim-l-{layer_id}")))
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(edge_w))
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    on_left(
+                        TimelineEvent::StartClipDrag {
+                            kind: ClipDragKind::TrimLayer {
+                                layer_id: id_left.clone(),
+                                edge: kino_agent::timeline_edit::TrimEdge::Start,
+                                orig_start: start_secs,
+                                orig_end: end_secs,
+                            },
+                            start_pointer_x: f32::from(ev.position.x),
+                            track_w,
+                            view_start,
+                            view_dur,
+                        },
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })
+                .on_drag(TimelineClipDrag, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("clip-trim-r-{layer_id}")))
+                .absolute()
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .w(px(edge_w))
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    on_right(
+                        TimelineEvent::StartClipDrag {
+                            kind: ClipDragKind::TrimLayer {
+                                layer_id: id_right.clone(),
+                                edge: kino_agent::timeline_edit::TrimEdge::End,
+                                orig_start: start_secs,
+                                orig_end: end_secs,
+                            },
+                            start_pointer_x: f32::from(ev.position.x),
+                            track_w,
+                            view_start,
+                            view_dur,
+                        },
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })
+                .on_drag(TimelineClipDrag, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+        )
+}
+
 /// One clickable lane: a click on a clip selects it, any click moves the playhead.
 #[allow(clippy::too_many_arguments)]
 fn lane_shell<F>(
@@ -1128,6 +1673,9 @@ where
 {
     let lane_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
     let lane_bounds_click = Arc::clone(&lane_bounds);
+    let lane_bounds_right = Arc::clone(&lane_bounds);
+    let hits_right = hits.clone();
+    let on_right = on_event.clone();
     div()
         .id(id)
         .absolute()
@@ -1138,16 +1686,38 @@ where
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             let t = scrub_time_from_click(ev, &lane_bounds_click, view_start, view_dur, track_w);
+            let toggle = ev.modifiers.platform || ev.modifiers.control;
+            let range = ev.modifiers.shift;
             for hit in &hits {
                 match hit {
                     LaneHit::Layer(layer_id, start, end) if t >= *start && t <= *end => {
-                        on_event(TimelineEvent::SelectLayer(layer_id.clone()), window, cx);
-                        on_event(TimelineEvent::SeekTo(t), window, cx);
+                        on_event(
+                            TimelineEvent::SelectLayer {
+                                id: layer_id.clone(),
+                                toggle,
+                                range,
+                            },
+                            window,
+                            cx,
+                        );
+                        if !toggle && !range {
+                            on_event(TimelineEvent::SeekTo(t), window, cx);
+                        }
                         return;
                     }
                     LaneHit::Shot(idx, start, end) if t >= *start && t < *end => {
-                        on_event(TimelineEvent::SelectShot(*idx), window, cx);
-                        on_event(TimelineEvent::SeekTo(*start), window, cx);
+                        on_event(
+                            TimelineEvent::SelectShot {
+                                idx: *idx,
+                                toggle,
+                                range,
+                            },
+                            window,
+                            cx,
+                        );
+                        if !toggle && !range {
+                            on_event(TimelineEvent::SeekTo(*start), window, cx);
+                        }
                         return;
                     }
                     LaneHit::Block(start, end) if t >= *start && t <= *end => {
@@ -1157,8 +1727,53 @@ where
                     _ => {}
                 }
             }
+            if !toggle && !range {
+                on_event(TimelineEvent::ClearSelection, window, cx);
+            }
             on_event(TimelineEvent::SeekTo(t), window, cx);
+            on_event(
+                TimelineEvent::StartMarquee {
+                    start_x: f32::from(ev.position.x),
+                    start_y: f32::from(ev.position.y),
+                    additive: toggle || range,
+                    track_w,
+                    view_start,
+                    view_dur,
+                },
+                window,
+                cx,
+            );
         })
+        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &lane_bounds_right, view_start, view_dur, track_w);
+            let mut target_layer = None;
+            let mut target_shot = None;
+            for hit in &hits_right {
+                match hit {
+                    LaneHit::Layer(layer_id, start, end) if t >= *start && t <= *end => {
+                        target_layer = Some(layer_id.clone());
+                        break;
+                    }
+                    LaneHit::Shot(idx, start, end) if t >= *start && t < *end => {
+                        target_shot = Some(*idx);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            on_right(
+                TimelineEvent::OpenContextMenu {
+                    pos_x: f32::from(ev.position.x),
+                    pos_y: f32::from(ev.position.y),
+                    target_layer,
+                    target_shot,
+                },
+                window,
+                cx,
+            );
+            cx.stop_propagation();
+        })
+        .on_drag(TimelineMarqueeDrag, |_, _, _, cx| cx.new(|_| gpui::Empty))
         .child(bounds_tracker(lane_bounds))
 }
 
@@ -1172,6 +1787,8 @@ fn render_film_lane<F>(
     track_w: f32,
     view_start: f64,
     view_dur: f64,
+    selection_active: bool,
+    preview: Option<&TimelineDragPreview>,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -1179,14 +1796,7 @@ fn render_film_lane<F>(
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let duration = state.project.duration_secs.max(0.1);
-    let mut spans: Vec<(usize, f64, f64)> = Vec::new();
-    let mut cursor = 0.0_f64;
-    for (idx, shot) in state.storyboard.iter().enumerate() {
-        let start = cursor.min(duration);
-        cursor += shot.duration_secs.max(0.1);
-        spans.push((idx, start, cursor.min(duration).max(start)));
-    }
+    let spans = preview_shot_spans(state, preview);
     let hits = spans
         .iter()
         .map(|&(idx, start, end)| LaneHit::Shot(idx, start, end))
@@ -1200,20 +1810,29 @@ where
         view_start,
         view_dur,
         hits,
-        on_event,
+        on_event.clone(),
     );
 
     let tall = height >= 56.0;
-    for (idx, start, end) in spans {
+    let mut insert_x: Option<f32> = None;
+    let reorder_target = preview.and_then(|p| match &p.kind {
+        ClipDragKind::ReorderShot { .. } => p.target_shot_index,
+        _ => None,
+    });
+    for &(idx, start, end) in &spans {
         let shot = &state.storyboard[idx];
         let Some((left, width)) = clip_span(start, end, view_start, view_dur, track_w) else {
             continue;
         };
+        if reorder_target == Some(idx) {
+            insert_x = Some(left);
+        }
         let card_w = (width - 2.0).max(8.0);
+        let dur_shown = (end - start).max(0.2);
         let card = FilmCard {
             idx,
             title: shot.title.clone().into(),
-            duration_secs: shot.duration_secs,
+            duration_secs: dur_shown,
             left,
             card_w,
             height,
@@ -1226,6 +1845,133 @@ where
             shot.selected,
             move |sel| card.build(sel),
         ));
+        let edge_w = 8.0_f32.min((card_w * 0.25).max(4.0));
+        let shot_id_body = shot.id.clone();
+        let shot_id_trim = shot.id.clone();
+        let already_sel = shot.selected;
+        let orig_dur = shot.duration_secs.max(0.2);
+        let on_card = on_event.clone();
+        let on_card_r = on_event.clone();
+        let on_trim = on_event.clone();
+        lane = lane.child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(0.0))
+                .w(px(card_w))
+                .h(px(height))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("film-drag-{idx}")))
+                        .size_full()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                            let toggle = ev.modifiers.platform || ev.modifiers.control;
+                            let range = ev.modifiers.shift;
+                            if !already_sel || !selection_active || toggle || range {
+                                on_card(
+                                    TimelineEvent::SelectShot { idx, toggle, range },
+                                    window,
+                                    cx,
+                                );
+                            }
+                            if !toggle && !range {
+                                on_card(TimelineEvent::SeekTo(start), window, cx);
+                            }
+                            on_card(
+                                TimelineEvent::StartClipDrag {
+                                    kind: ClipDragKind::ReorderShot {
+                                        shot_id: shot_id_body.clone(),
+                                        orig_idx: idx,
+                                    },
+                                    start_pointer_x: f32::from(ev.position.x),
+                                    track_w,
+                                    view_start,
+                                    view_dur,
+                                },
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                            if !already_sel || !selection_active {
+                                on_card_r(
+                                    TimelineEvent::SelectShot {
+                                        idx,
+                                        toggle: false,
+                                        range: false,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                            on_card_r(
+                                TimelineEvent::OpenContextMenu {
+                                    pos_x: f32::from(ev.position.x),
+                                    pos_y: f32::from(ev.position.y),
+                                    target_layer: None,
+                                    target_shot: Some(idx),
+                                },
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        })
+                        .on_drag(TimelineClipDrag, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("film-trim-r-{idx}")))
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(edge_w))
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                            on_trim(
+                                TimelineEvent::StartClipDrag {
+                                    kind: ClipDragKind::TrimShot {
+                                        shot_id: shot_id_trim.clone(),
+                                        orig_dur,
+                                    },
+                                    start_pointer_x: f32::from(ev.position.x),
+                                    track_w,
+                                    view_start,
+                                    view_dur,
+                                },
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        })
+                        .on_drag(TimelineClipDrag, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+                ),
+        );
+    }
+    if let Some(target_idx) = reorder_target {
+        let bar_x = insert_x.unwrap_or_else(|| {
+            if target_idx >= spans.len() {
+                spans
+                    .last()
+                    .and_then(|&(_, s, e)| clip_span(s, e, view_start, view_dur, track_w))
+                    .map(|(l, w)| (l + w).min(track_w - 2.0))
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            }
+        });
+        lane = lane.child(
+            div()
+                .absolute()
+                .left(px(bar_x))
+                .top(px(0.0))
+                .w(px(2.0))
+                .h(px(height))
+                .rounded(px(1.0))
+                .bg(theme.accent),
+        );
     }
     lane
 }
@@ -1843,6 +2589,309 @@ fn ruler_button(
         .cursor_pointer()
         .child(crate::components::control_wash(999.0, false, theme))
         .child(label)
+}
+
+/// Quiet floating pill shown near the top-center of the timeline when items are actively selected.
+fn render_selection_bar<F>(
+    state: &AppState,
+    track_left: f32,
+    track_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> impl IntoElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let sel_layers: Vec<&TimelineLayer> = state.layers.iter().filter(|l| l.selected).collect();
+    let sel_shots: Vec<_> = state.storyboard.iter().filter(|s| s.selected).collect();
+    let total = sel_layers.len() + sel_shots.len();
+    let label = if total == 1 {
+        let raw = sel_layers
+            .first()
+            .map(|l| l.name.as_str())
+            .or_else(|| sel_shots.first().map(|s| s.title.as_str()))
+            .unwrap_or("1 selected");
+        if raw.chars().count() > 18 {
+            let head: String = raw.chars().take(17).collect();
+            format!("{head}...")
+        } else {
+            raw.to_string()
+        }
+    } else {
+        format!("{total} selected")
+    };
+
+    let t = state.playhead_secs;
+    let can_split = sel_layers
+        .iter()
+        .any(|l| t > l.start_secs + 0.05 && t < l.end_secs - 0.05);
+    let has_layers = !sel_layers.is_empty();
+    let all_audio = has_layers && sel_layers.iter().all(|l| l.kind == LayerKind::Audio);
+    let any_unmuted = sel_layers.iter().any(|l| !l.muted);
+    let mute_label = match (all_audio, any_unmuted) {
+        (true, true) => "Mute",
+        (true, false) => "Unmute",
+        (false, true) => "Hide",
+        (false, false) => "Show",
+    };
+
+    let action = |id: &'static str, words: &'static str, ev: TimelineEvent, on_ev: F| {
+        div()
+            .id(id)
+            .h(px(18.0))
+            .px(px(7.0))
+            .rounded(px(999.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .text_color(theme.fg0)
+            .whitespace_nowrap()
+            .role(gpui::Role::Button)
+            .aria_label(words)
+            .child(crate::components::control_wash(999.0, false, theme))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| on_ev(ev.clone(), window, cx))
+            .child(words)
+    };
+
+    let mut chip = liquid_chip(theme)
+        .id("timeline-selection-bar")
+        .role(gpui::Role::Group)
+        .aria_label(format!("Timeline selection: {label}"))
+        .h(px(24.0))
+        .px(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .font_family(fonts.display.clone())
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.fg0)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(div().whitespace_nowrap().mr(px(2.0)).child(label));
+
+    if can_split {
+        chip = chip.child(action(
+            "tl-sel-split",
+            "Split",
+            TimelineEvent::SplitSelected,
+            on_event.clone(),
+        ));
+    }
+    if has_layers {
+        chip = chip.child(action(
+            "tl-sel-mute",
+            mute_label,
+            TimelineEvent::ToggleMuteSelected,
+            on_event.clone(),
+        ));
+    }
+    chip = chip
+        .child(action(
+            "tl-sel-dup",
+            "Duplicate",
+            TimelineEvent::DuplicateSelected,
+            on_event.clone(),
+        ))
+        .child(action(
+            "tl-sel-ask",
+            "Ask Agent",
+            TimelineEvent::AskAgentAboutSelected,
+            on_event.clone(),
+        ))
+        .child(action(
+            "tl-sel-delete",
+            "Delete",
+            TimelineEvent::DeleteSelected,
+            on_event.clone(),
+        ))
+        .child(action(
+            "tl-sel-clear",
+            "Clear",
+            TimelineEvent::ClearSelection,
+            on_event,
+        ));
+
+    let wrap = div()
+        .absolute()
+        .left(px(track_left))
+        .top(px(6.0))
+        .w(px(track_w))
+        .flex()
+        .justify_center()
+        .child(chip);
+    crate::motion::entrance("timeline-selection-bar-in", wrap)
+        .rise(0.0)
+        .duration(crate::motion::MotionSpec::ITEM_ENTER)
+}
+
+/// Compact floating right-click context menu anchored in window coordinates.
+pub fn render_timeline_context_menu<F>(
+    state: &AppState,
+    menu: &TimelineContextMenu,
+    window_w: f32,
+    window_h: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> impl IntoElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let sel_layers: Vec<&TimelineLayer> = state.layers.iter().filter(|l| l.selected).collect();
+    let has_layers = !sel_layers.is_empty();
+    let has_shots = state.storyboard.iter().any(|s| s.selected);
+    let any_selected = has_layers || has_shots;
+    let t = state.playhead_secs;
+    let can_split = sel_layers
+        .iter()
+        .any(|l| t > l.start_secs + 0.05 && t < l.end_secs - 0.05);
+    let all_audio = has_layers && sel_layers.iter().all(|l| l.kind == LayerKind::Audio);
+    let any_unmuted = sel_layers.iter().any(|l| !l.muted);
+    let mute_label = match (all_audio, any_unmuted) {
+        (true, true) => "Mute",
+        (true, false) => "Unmute",
+        (false, true) => "Hide",
+        (false, false) => "Show",
+    };
+
+    let item_count = if any_selected {
+        3 + usize::from(can_split) + usize::from(has_layers)
+    } else {
+        1
+    };
+    let menu_w = 180.0_f32;
+    let menu_h = (item_count as f32) * 28.0 + 8.0;
+    let left = menu.pos_x.clamp(8.0, (window_w - menu_w - 8.0).max(8.0));
+    let top = if menu.pos_y + menu_h + 8.0 > window_h {
+        (menu.pos_y - menu_h).max(8.0)
+    } else {
+        menu.pos_y.max(8.0)
+    };
+
+    let item = |id: &'static str,
+                words: &'static str,
+                hint: &'static str,
+                color: Hsla,
+                ev: TimelineEvent,
+                on_ev: F| {
+        div()
+            .id(id)
+            .relative()
+            .w_full()
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .font_family(fonts.display.clone())
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(color)
+            .child(crate::components::control_wash(6.0, false, theme))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| on_ev(ev.clone(), window, cx))
+            .child(words)
+            .child(
+                div()
+                    .font_family(fonts.mono.clone())
+                    .text_size(px(10.0))
+                    .text_color(theme.fg2)
+                    .child(hint),
+            )
+    };
+
+    let mut panel = crate::components::liquid_glass_sheet(theme, 10.0)
+        .id("timeline-context-menu")
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(menu_w))
+        .p(px(4.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+
+    if any_selected {
+        if can_split {
+            panel = panel.child(item(
+                "tl-ctx-split",
+                "Split",
+                "S",
+                theme.fg0,
+                TimelineEvent::SplitSelected,
+                on_event.clone(),
+            ));
+        }
+        if has_layers {
+            panel = panel.child(item(
+                "tl-ctx-mute",
+                mute_label,
+                "M",
+                theme.fg0,
+                TimelineEvent::ToggleMuteSelected,
+                on_event.clone(),
+            ));
+        }
+        panel = panel
+            .child(item(
+                "tl-ctx-dup",
+                "Duplicate",
+                "Cmd+D",
+                theme.fg0,
+                TimelineEvent::DuplicateSelected,
+                on_event.clone(),
+            ))
+            .child(item(
+                "tl-ctx-ask",
+                "Ask Agent",
+                "",
+                theme.fg0,
+                TimelineEvent::AskAgentAboutSelected,
+                on_event.clone(),
+            ))
+            .child(item(
+                "tl-ctx-del",
+                "Delete",
+                "Del",
+                theme.err,
+                TimelineEvent::DeleteSelected,
+                on_event.clone(),
+            ));
+    } else {
+        panel = panel.child(
+            div()
+                .relative()
+                .px(px(10.0))
+                .py(px(6.0))
+                .text_size(px(11.5))
+                .text_color(theme.fg2)
+                .child("No clip selected"),
+        );
+    }
+
+    let on_close_l = on_event.clone();
+    let on_close_r = on_event;
+    div()
+        .id("timeline-context-menu-scrim")
+        .absolute()
+        .inset_0()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_close_l(TimelineEvent::CloseContextMenu, window, cx);
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            on_close_r(TimelineEvent::CloseContextMenu, window, cx);
+            cx.stop_propagation();
+        })
+        .child(panel)
 }
 
 /// The pointed range on the ruler: a tinted band over the stretch, and a chip with its times,
@@ -2521,8 +3570,16 @@ where
                         .items_center()
                         .overflow_hidden()
                         .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            on_shot(TimelineEvent::SelectShot(idx), window, cx);
+                        .on_click(move |ev, window, cx| {
+                            on_shot(
+                                TimelineEvent::SelectShot {
+                                    idx,
+                                    toggle: ev.modifiers().platform || ev.modifiers().control,
+                                    range: ev.modifiers().shift,
+                                },
+                                window,
+                                cx,
+                            );
                             on_shot(TimelineEvent::SeekTo(shot_start.min(duration)), window, cx);
                         })
                         .child(optical_surface_backdrop(clip_mat, 7.0, theme))

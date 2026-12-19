@@ -714,6 +714,14 @@ impl Default for ProjectMeta {
     }
 }
 
+/// One layer or Film shot highlighted on the timeline and attached to a Notes message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointedTimelineItem {
+    pub id: String,
+    pub name: String,
+    pub is_shot: bool,
+}
+
 /// Kind of layer bar drawn inside a `18px` timeline row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LayerKind {
@@ -1401,6 +1409,9 @@ pub struct AppState {
     pub notes_view: NotesView,
     pub viewer_comments: Vec<ViewerComment>,
     pub unread_changes_count: usize,
+    /// Layers or Film shots selected on the timeline for `Ask Agent`.
+    #[serde(default)]
+    pub pointed_items: Vec<PointedTimelineItem>,
     /// The version the person last marked seen: later turns mark what they changed.
     #[serde(default)]
     pub seen_rev: u64,
@@ -1651,6 +1662,7 @@ impl AppState {
             render_open_when_done: false,
             render_done: None,
             pointed_range: None,
+            pointed_items: Vec::new(),
             pointed_spot: None,
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
