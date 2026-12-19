@@ -1324,6 +1324,38 @@ fn every_screen_has_no_redundant_controls() {
             s.stage_mode = StageMode::Editing;
             s
         }),
+        ("your-video-working-drawer-open", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Editing;
+            s.drawer_open = true;
+            s.drawer_idle_rail = false;
+            s.voice.working = true;
+            s.voice.work_phase = "Thinking".to_string();
+            s.voice.headline = "Thinking".to_string();
+            s
+        }),
+        ("your-video-working-drawer-closed", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Editing;
+            s.drawer_open = false;
+            s.drawer_idle_rail = true;
+            s.drawer_pinned = false;
+            s.voice.working = true;
+            s.voice.work_phase = "Thinking".to_string();
+            s.voice.headline = "Thinking".to_string();
+            s
+        }),
+        ("your-video-edits-open", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Editing;
+            s.drawer_open = true;
+            s.drawer_idle_rail = false;
+            s.open_steps.insert("edits".to_string());
+            s
+        }),
         ("projects", {
             let mut s = AppState::demo_populated();
             s.screen = AppScreen::Projects;

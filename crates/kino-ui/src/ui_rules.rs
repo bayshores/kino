@@ -24,6 +24,7 @@ pub enum ControlRole {
     PerformancePresets,
     NewVideoAction,
     ShortcutsAccess,
+    AgentActivityStatus,
 }
 
 impl ControlRole {
@@ -42,6 +43,7 @@ impl ControlRole {
             Self::PerformancePresets => "performance preset selector",
             Self::NewVideoAction => "new video action",
             Self::ShortcutsAccess => "keyboard shortcuts button",
+            Self::AgentActivityStatus => "live agent status meter",
         }
     }
 }
@@ -447,11 +449,31 @@ mod tests {
             "new_video.rs",
             "projects.rs",
             "settings_tiles.rs",
+            "drawer.rs",
+            "stage.rs",
         ] {
             let text = fs::read_to_string(dir.join(file)).expect("read ui source");
             assert!(
                 text.contains("claim_control("),
                 "R6: {file} must register its visible controls with ui_rules::claim_control."
+            );
+        }
+
+        // Only one animated status meter may live in the drawer (in the header).
+        let drawer = fs::read_to_string(dir.join("drawer.rs")).expect("read drawer.rs");
+        let drawer_meters = drawer
+            .lines()
+            .filter(|l| !is_comment(l) && l.contains("status_meter("))
+            .count();
+        assert!(
+            drawer_meters <= 1,
+            "R6: drawer.rs must call status_meter() at most once (found {drawer_meters})."
+        );
+        for file in ["drawer.rs", "stage.rs"] {
+            let text = fs::read_to_string(dir.join(file)).expect("read ui source");
+            assert!(
+                text.contains("ControlRole::AgentActivityStatus"),
+                "R6: {file} must claim ControlRole::AgentActivityStatus when showing a live agent status meter."
             );
         }
 

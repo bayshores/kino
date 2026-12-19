@@ -3251,10 +3251,12 @@ impl KinoWorkspaceView {
                 }
             }
             DrawerEvent::SetChatNotesOnly(notes_only) => {
-                self.state.chat_notes_only = notes_only;
+                crate::drawer::set_chat_notes_only(&mut self.state, notes_only);
             }
             DrawerEvent::ToggleWorkSteps(id) => {
-                if !self.state.open_steps.remove(&id) {
+                if id == "edits" {
+                    crate::drawer::toggle_edits_history(&mut self.state);
+                } else if !self.state.open_steps.remove(&id) {
                     self.state.open_steps.insert(id);
                 }
             }
@@ -7346,7 +7348,7 @@ impl KinoWorkspaceView {
                 window_w: viewport_w,
                 compact_under_stage: true,
                 transport_below_video: false,
-                show_voice_caption: true,
+                show_voice_caption: stacked_open <= 0.001,
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
@@ -7554,7 +7556,7 @@ impl KinoWorkspaceView {
                 window_w: viewport_w,
                 compact_under_stage: true,
                 transport_below_video: true,
-                show_voice_caption: true,
+                show_voice_caption: !self.state.drawer_open,
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
