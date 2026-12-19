@@ -4074,12 +4074,15 @@ mod tests {
         // The edit is finished before it is saved: check's safe fixes, what is left, and the
         // next call; the receipt keeps 2 lines of the plan.
         let finished = &built.data["finished"];
+        let expected_next = if finished["errors"].as_u64().unwrap_or(0) > 0 {
+            "check {\"fix\":\"auto\"}"
+        } else {
+            "look {\"mode\":\"review\"}"
+        };
         assert!(
             finished["errors"].is_u64()
                 && finished["fixed"].is_u64()
-                && finished["next"]
-                    .as_str()
-                    .is_some_and(|n| n.contains("look {mode:\"review\"}"))
+                && finished["next"].as_str() == Some(expected_next)
                 && built.data["plan"].as_array().is_some_and(|p| p.len() == 2),
             "{}",
             built.data
