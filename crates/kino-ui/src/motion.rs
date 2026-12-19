@@ -1617,6 +1617,15 @@ mod tests {
         assert_eq!(grow_window(card, page, 1.0), page);
         let mid = grow_window(card, page, 0.5);
         assert!(mid.size.width > card.size.width && mid.size.width < page.size.width);
+        let bled_mask = grow_window(card, dilate(page, 48.0), 0.99);
+        let clean_frame = grow_window(card, page, 0.99);
+        assert!(bled_mask.size.width > clean_frame.size.width);
+        assert!(clean_frame.size.width <= page.size.width);
+
+        let kept = presence_keep("k", Some(1u8), |_, _| gpui::div())
+            .durations(MotionSpec::DIALOG_ENTER, Duration::from_millis(140));
+        assert_eq!(kept.enter, MotionSpec::DIALOG_ENTER);
+        assert_eq!(kept.exit, Duration::from_millis(140));
 
         let menu = rect(100.0, 50.0, 300.0, 200.0);
         let first = unfold_window(menu, MenuCorner::TopRight, 0.0);
@@ -3139,6 +3148,8 @@ mod key_fade_tests {
 pub struct PresenceKeep<T> {
     id: ElementId,
     value: Option<T>,
+    enter: Duration,
+    exit: Duration,
     build: Option<Box<dyn FnOnce(T, f32) -> AnyElement>>,
 }
 
@@ -3151,7 +3162,18 @@ pub fn presence_keep<T: Clone + 'static, E: IntoElement>(
     PresenceKeep {
         id: id.into(),
         value,
+        enter: MotionSpec::ITEM_ENTER,
+        exit: MotionSpec::POP_LEAVE,
         build: Some(Box::new(move |value, t| build(value, t).into_any_element())),
+    }
+}
+
+impl<T> PresenceKeep<T> {
+    /// Sets the enter and exit durations used by the inner `presence`.
+    pub fn durations(mut self, enter: Duration, exit: Duration) -> Self {
+        self.enter = enter;
+        self.exit = exit;
+        self
     }
 }
 
@@ -3192,6 +3214,7 @@ impl<T: Clone + 'static> Element for PresenceKeep<T> {
         let start = if seen_before { 0.0 } else { 1.0 };
         let mut element = match kept {
             Some(value) => presence("keep", shown, move |t| build(value, t))
+                .durations(self.enter, self.exit)
                 .from(start)
                 .into_any_element(),
             None => gpui::Styled::absolute(gpui::div()).into_any_element(),
@@ -3500,7 +3523,7 @@ impl GrowClip {
 
 impl Element for GrowClip {
     type RequestLayoutState = AnyElement;
-    type PrepaintState = Option<Bounds<Pixels>>;
+    type PrepaintState = Option<(Bounds<Pixels>, Bounds<Pixels>)>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -3534,12 +3557,13 @@ impl Element for GrowClip {
             element.prepaint(window, cx);
             return None;
         }
-        let shown = grow_window(self.from, dilate(bounds, self.bleed), self.progress);
-        // Hitboxes outside the window are clipped too, so the page takes no clicks there yet.
-        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+        let mask = grow_window(self.from, dilate(bounds, self.bleed), self.progress);
+        let frame = grow_window(self.from, bounds, self.progress);
+        // Hitboxes outside the mask are clipped too, so the page takes no clicks there yet.
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             element.prepaint(window, cx)
         });
-        Some(shown)
+        Some((mask, frame))
     }
 
     fn paint(
@@ -3552,15 +3576,15 @@ impl Element for GrowClip {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(shown) = *shown else {
+        let Some((mask, frame)) = *shown else {
             element.paint(window, cx);
             return;
         };
         let radius = gpui::Corners::all(gpui::px(self.radius));
-        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             if let Some(fill) = self.fill {
                 window.paint_quad(gpui::quad(
-                    shown,
+                    frame,
                     radius,
                     fill,
                     gpui::px(0.0),
@@ -3573,7 +3597,7 @@ impl Element for GrowClip {
         if let Some(rim) = self.rim {
             let fade = (1.0 - self.progress).clamp(0.0, 1.0).sqrt();
             window.paint_quad(gpui::quad(
-                shown,
+                frame,
                 radius,
                 gpui::transparent_black(),
                 gpui::px(1.0),

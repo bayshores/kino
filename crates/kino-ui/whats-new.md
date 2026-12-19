@@ -5,6 +5,11 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
+## 2026-12-19
+
+- Smoother Settings panel opening and closing.
+- One animated theme switch in Settings.
+
 ## 2026-12-18
 
 - Live agent progress on a clean stage, one chat.

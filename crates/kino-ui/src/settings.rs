@@ -1,12 +1,12 @@
 //! The `Settings` screen: one page of tiles that fills the window. Each tile shows a setting and
 //! changes it in place; a tile with more options grows into a panel over the page when clicked
-//! (`AppScreen::Settings(section)`), and shrinks back into its tile on Done, Escape or a click
+//! (`AppScreen::Settings(section)`), and folds back into its tile on Done, Escape or a click
 //! outside.
 //!
 //! The tiles are drawn in `settings_tiles`, the panels in `settings_panels` and the marks in
 //! `settings_icons`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -23,6 +23,8 @@ use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex};
 thread_local! {
     static SETTINGS_SWITCH_ANIMS: RefCell<AnimatedChannelMap> =
         RefCell::new(AnimatedChannelMap::new(MotionSpec::SWITCH_SLIDE));
+    static LAST_PANEL_SECTION: Cell<Option<SettingsSection>> = const { Cell::new(None) };
+    static PANEL_RENDERED_LAST_FRAME: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Interactive events emitted by controls inside the `Settings` screen.
@@ -670,6 +672,14 @@ where
 /// Widest a panel gets.
 const PANEL_MAX_W: f32 = 760.0;
 
+/// Opacity curve for a growing panel's solid shell (`solid_t`) and its inner text/rows
+/// (`content_t`) so text never double-exposes over a translucent backdrop or slices mid-letter.
+fn panel_opacity_curves(t: f32) -> (f32, f32) {
+    let solid_t = (t * 3.0).clamp(0.0, 1.0);
+    let content_t = ((t - 0.68) / 0.32).clamp(0.0, 1.0);
+    (solid_t, content_t)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn panel_overlay<F>(
     open: Option<SettingsSection>,
@@ -686,11 +696,26 @@ where
 {
     let theme = *theme;
     let fonts = fonts.clone();
+    let reduce_motion = state.settings.reduce_motion;
     let panel_w = (window_w - 48.0).clamp(280.0, PANEL_MAX_W);
     let max_h = (window_h - 48.0).max(200.0);
-    // The panel's rows are built now, while the state can be read; the presence below shows
-    // them for as long as the panel is open or closing.
-    let rows = open.map(|section| {
+    // Keep building the last panel's rows only while it is still open or fading out.
+    let body_section = match open {
+        Some(section) => {
+            LAST_PANEL_SECTION.with(|cell| cell.set(Some(section)));
+            PANEL_RENDERED_LAST_FRAME.with(|cell| cell.set(true));
+            Some(section)
+        }
+        None => {
+            let was_rendered = PANEL_RENDERED_LAST_FRAME.with(|cell| cell.replace(false));
+            if was_rendered {
+                LAST_PANEL_SECTION.with(Cell::get)
+            } else {
+                None
+            }
+        }
+    };
+    let rows = body_section.map(|section| {
         crate::settings_panels::panel_body(
             section,
             state,
@@ -706,13 +731,22 @@ where
     let on_done = on_event;
 
     crate::motion::presence_keep("settings-panel", open, move |section, t| {
+        PANEL_RENDERED_LAST_FRAME.with(|cell| cell.set(true));
         let dark = theme.mode.is_dark();
-        let content_t = ((t - 0.3) / 0.7).clamp(0.0, 1.0);
+        let (solid_t, content_t) = if reduce_motion {
+            (t, t)
+        } else {
+            panel_opacity_curves(t)
+        };
         let body = rows
             .borrow_mut()
             .take()
             .unwrap_or_else(|| div().into_any_element());
         let tile = Tile::of_section(section);
+        let from = tile.and_then(|tile| {
+            crate::motion::remembered_place(&format!("settings-tile-{}", tile.key()))
+        });
+        let growing = !reduce_motion && t < 1.0 && from.is_some();
 
         let header = div()
             .w_full()
@@ -724,6 +758,7 @@ where
             .flex_row()
             .items_center()
             .justify_between()
+            .opacity(content_t)
             .child(
                 div()
                     .flex()
@@ -760,17 +795,28 @@ where
                 ),
             );
 
+        let panel_edge_t = if growing {
+            ((t - 0.85) / 0.15).clamp(0.0, 1.0)
+        } else {
+            solid_t
+        };
+
         let panel = div()
             .id("settings-panel")
             .occlude()
+            .on_click(|_, _, cx| cx.stop_propagation())
             .w(px(panel_w))
             .max_h(px(max_h))
             .rounded(px(18.0))
-            .bg(theme.bg1)
+            .bg(if growing {
+                theme.bg1.opacity(0.0)
+            } else {
+                theme.bg1.opacity(solid_t)
+            })
             .border_1()
-            .border_color(theme.line)
+            .border_color(theme.line.opacity(panel_edge_t))
             .shadow(vec![gpui::BoxShadow {
-                color: hex(0x000000).opacity(if dark { 0.5 } else { 0.16 }),
+                color: hex(0x000000).opacity(if dark { 0.5 } else { 0.16 } * solid_t),
                 offset: gpui::point(px(0.0), px(18.0)),
                 blur_radius: px(48.0),
                 spread_radius: px(-8.0),
@@ -792,20 +838,18 @@ where
                     .child(body),
             );
 
-        // The panel grows out of its tile; with no tile drawn yet it rises and fades in.
-        let from = tile.and_then(|tile| {
-            crate::motion::remembered_place(&format!("settings-tile-{}", tile.key()))
-        });
-        let shown: AnyElement = match from {
+        let shown: AnyElement = match from.filter(|_| !reduce_motion) {
             Some(from) => crate::motion::grow_clip(from, t, panel)
-                .bleed(48.0)
-                .fill(theme.bg1)
-                .rim(theme.line, 18.0)
+                .fill(theme.bg1.opacity(solid_t))
+                .rim(theme.line.opacity(solid_t), 18.0)
                 .into_any_element(),
             None => div()
                 .relative()
-                .top(px(10.0 * (1.0 - t)))
-                .opacity(t)
+                .top(px(if reduce_motion {
+                    0.0
+                } else {
+                    MotionSpec::DIALOG_RISE_PX * (1.0 - t)
+                }))
                 .child(panel)
                 .into_any_element(),
         };
@@ -830,6 +874,7 @@ where
             })
             .child(shown)
     })
+    .durations(Duration::from_millis(240), Duration::from_millis(160))
 }
 
 fn panel_icon(section: SettingsSection) -> Icon {
@@ -1020,5 +1065,15 @@ mod tests {
         }
         s.max_helper_agents = 3;
         assert_eq!(PerfPreset::of(&s), None);
+    }
+
+    #[test]
+    fn panel_opacity_curves_solidify_shell_before_text() {
+        assert_eq!(panel_opacity_curves(0.0), (0.0, 0.0));
+        assert_eq!(panel_opacity_curves(0.5), (1.0, 0.0));
+        let (shell_mid, content_mid) = panel_opacity_curves(0.84);
+        assert_eq!(shell_mid, 1.0);
+        assert!((content_mid - 0.5).abs() < 0.01);
+        assert_eq!(panel_opacity_curves(1.0), (1.0, 1.0));
     }
 }

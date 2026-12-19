@@ -3179,10 +3179,6 @@ impl KinoWorkspaceView {
                 self.state.drawer_tab = DrawerTab::Activity;
                 self.sync_ambient_player(cx);
             }
-            TopbarEvent::ToggleTheme => {
-                self.flip_theme(window, cx);
-                self.send_settings_sync();
-            }
             TopbarEvent::ToggleRenderMenu => {
                 let was_open = matches!(self.state.overlay, OverlayState::RenderMenu)
                     || matches!(self.overlay_at_press.take(), Some(OverlayState::RenderMenu));
@@ -4754,7 +4750,12 @@ impl KinoWorkspaceView {
         }
     }
 
-    fn handle_settings_event(&mut self, event: SettingsEvent, cx: &mut Context<Self>) {
+    fn handle_settings_event(
+        &mut self,
+        event: SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             SettingsEvent::SelectSection(sec) => {
                 self.state.screen = AppScreen::Settings(sec);
@@ -4763,9 +4764,7 @@ impl KinoWorkspaceView {
                 }
             }
             SettingsEvent::SetThemePreference(pref) => {
-                let prev_mode = self.state.settings.theme_mode;
-                self.state.settings.theme_preference = pref;
-                self.state.settings.theme_mode = match pref {
+                let next_mode = match pref {
                     ThemePreference::Dark => ThemeMode::Dark,
                     ThemePreference::Light => ThemeMode::Light,
                     ThemePreference::System => {
@@ -4777,9 +4776,12 @@ impl KinoWorkspaceView {
                         }
                     }
                 };
-                if self.state.settings.theme_mode != prev_mode {
-                    self.clear_theme_wipe(None, cx);
+                if next_mode != self.state.settings.theme_mode {
+                    // Capture the current theme frame before switching modes.
+                    self.begin_theme_wipe(window, cx);
                 }
+                self.state.settings.theme_preference = pref;
+                self.state.settings.theme_mode = next_mode;
                 self.send_settings_sync();
             }
             SettingsEvent::SetStageMode(mode) => {
@@ -5700,11 +5702,9 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Switches dark and light. The new theme opens as a circle from the pointer over the old
-    /// theme's clean frame. Toggling again mid-wipe reverses the same single circle cleanly
-    /// without capturing a half-wiped overlay frame. With Reduce Motion, or if the frame cannot
-    /// be read, it changes at once.
-    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Captures the current theme frame and starts (or cleanly reverses) the circular wipe
+    /// overlay expanding from the pointer. Must be called before mutating `theme_mode`.
+    fn begin_theme_wipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.settings.reduce_motion {
             self.clear_theme_wipe(Some(window), cx);
         } else if let Some(mut wipe) = self.theme_wipe.take() {
@@ -5768,6 +5768,14 @@ impl KinoWorkspaceView {
         } else if !self.last_frame_had_theme_wipe {
             self.start_fresh_theme_wipe(window);
         }
+    }
+
+    /// Switches dark and light. The new theme opens as a circle from the pointer over the old
+    /// theme's clean frame. Toggling again mid-wipe reverses the same single circle cleanly
+    /// without capturing a half-wiped overlay frame. With Reduce Motion, or if the frame cannot
+    /// be read, it changes at once.
+    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_theme_wipe(window, cx);
         self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
         self.state.settings.theme_preference = match self.state.settings.theme_mode {
             ThemeMode::Dark => ThemePreference::Dark,
@@ -6535,9 +6543,9 @@ impl KinoWorkspaceView {
                     viewport_w,
                     body_h,
                     self.browse_packs_open,
-                    move |event, _window, cx| {
+                    move |event, window, cx| {
                         entity.update(cx, |view, cx| {
-                            view.handle_settings_event(event, cx);
+                            view.handle_settings_event(event, window, cx);
                             cx.notify();
                         });
                     },
@@ -9660,6 +9668,62 @@ mod tests {
         });
         view.read_with(cx, |v, _| {
             assert_eq!(v.state.pointed_items.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn settings_theme_preference_switches_mode_and_handles_wipe_safely(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::Settings(SettingsSection::General);
+        state.settings.theme_mode = ThemeMode::Dark;
+        state.settings.theme_preference = ThemePreference::Dark;
+        state.settings.reduce_motion = true;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+
+        // Picking the active mode leaves state unchanged.
+        view.update_in(cx, |v, window, cx| {
+            v.handle_settings_event(
+                SettingsEvent::SetThemePreference(ThemePreference::Dark),
+                window,
+                cx,
+            );
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.settings.theme_mode, ThemeMode::Dark);
+            assert_eq!(v.state.settings.theme_preference, ThemePreference::Dark);
+            assert!(v.theme_wipe.is_none());
+        });
+
+        // Switching to Light updates both fields; with reduce_motion no wipe is kept.
+        view.update_in(cx, |v, window, cx| {
+            v.handle_settings_event(
+                SettingsEvent::SetThemePreference(ThemePreference::Light),
+                window,
+                cx,
+            );
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.settings.theme_mode, ThemeMode::Light);
+            assert_eq!(v.state.settings.theme_preference, ThemePreference::Light);
+            assert!(v.theme_wipe.is_none());
+        });
+
+        // With motion on, switching mode runs the wipe path without panicking even offscreen.
+        view.update_in(cx, |v, window, cx| {
+            v.state.settings.reduce_motion = false;
+            v.handle_settings_event(
+                SettingsEvent::SetThemePreference(ThemePreference::Dark),
+                window,
+                cx,
+            );
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.settings.theme_mode, ThemeMode::Dark);
+            assert_eq!(v.state.settings.theme_preference, ThemePreference::Dark);
         });
     }
 }
