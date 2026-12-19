@@ -69,7 +69,8 @@ pub use input::{
 };
 pub use live_bridge::{
     LiveDesktopBridge, LiveEvent, UiCommand, WorkspaceSyncPayload, build_clean_empty_state,
-    build_workspace_snapshot, read_whats_new_seen, save_whats_new_seen,
+    build_workspace_snapshot, read_panel_sizes, read_whats_new_seen, save_panel_sizes,
+    save_whats_new_seen,
 };
 pub use new_video::{
     NEW_VIDEO_STARTERS, PromptFocusHandler, clear_stage_theme_asset_cache,
@@ -98,10 +99,10 @@ pub use state::{
     HideApp, HideOtherApps, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem,
     MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView,
     OpenLicenses, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools, OverlayState,
-    PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
-    ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary,
-    SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode, StageMode,
-    StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
+    PanelSizes, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck,
+    ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES,
+    SceneSummary, SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode,
+    StageMode, StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
     StoppedEdit, StoryboardShot, TimelineLayer, ToggleDrawer, ToggleFollowAgent, ToggleFullScreen,
     TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn,
     ViewerComment, VoiceState, WorkStep, ZoomWindow, format_agent_label, format_short_time,

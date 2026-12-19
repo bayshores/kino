@@ -64,7 +64,7 @@ use crate::state::{
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
-use crate::timeline::{TimelineEvent, render_timeline_with};
+use crate::timeline::{TimelineEvent, render_timeline_with_label_width};
 use crate::tool_browser::{
     BrowserView, CLIP_REST, CLIP_STEP, ToolClip, browser_columns, find_tool, matching_tools,
     message_with_tools, move_cursor,
@@ -79,6 +79,30 @@ enum ShellSignal {
     /// The mouse button came up. Sent on the same queue as the stage events, so it arrives
     /// after the click that the release produced.
     PressEnded,
+}
+
+/// Which editor split edge is being dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelResizeKind {
+    DrawerWidth,
+    TimelineHeight,
+    StackedDrawerHeight,
+    TimelineLabelWidth,
+}
+
+/// Drag payload carried by GPUI's `on_drag` / `on_drag_move` while resizing a panel edge.
+#[derive(Clone, Copy, Debug)]
+pub struct PanelResizeDrag {
+    pub kind: PanelResizeKind,
+    pub start_pointer: f32,
+    pub start_size: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveResize {
+    kind: PanelResizeKind,
+    start_pointer: f32,
+    start_size: f32,
 }
 
 /// Registers all keyboard shortcuts for `KinoWorkspaceView` on the GPUI `App`.
@@ -220,6 +244,12 @@ pub struct KinoWorkspaceView {
     launch_theme: Option<ThemeMode>,
     /// Saves a slider's value shortly after its last move, instead of once per move.
     settings_save_task: Option<Task<()>>,
+    /// Active panel-edge drag, if any (cleared on mouse-up, overlay open, or window blur).
+    active_resize: Option<ActiveResize>,
+    /// Debounced save timer for `state.panel_sizes`.
+    panel_save_task: Option<Task<()>>,
+    /// Last rendered open-timeline width for exact label-column drag clamping.
+    last_timeline_w: f32,
     _signal_task: Task<()>,
     signal_tx: mpsc::UnboundedSender<ShellSignal>,
     preserve_explicit_layout: bool,
@@ -436,6 +466,9 @@ impl KinoWorkspaceView {
             settings_rev: Cell::new(0),
             launch_theme: None,
             settings_save_task: None,
+            active_resize: None,
+            panel_save_task: None,
+            last_timeline_w: 800.0,
             _signal_task: signal_task,
             signal_tx,
             preserve_explicit_layout: false,
@@ -628,6 +661,225 @@ impl KinoWorkspaceView {
         }));
     }
 
+    /// Saves `state.panel_sizes` once, 200ms after the last drag move or reset.
+    fn save_panel_sizes_soon(&mut self, cx: &mut Context<Self>) {
+        self.panel_save_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = weak.update(cx, |this, _| {
+                this.panel_save_task = None;
+                this.send_bridge_cmd(UiCommand::SavePanelSizes(this.state.panel_sizes));
+            });
+        }));
+    }
+
+    fn reset_panel_size(&mut self, kind: PanelResizeKind, cx: &mut Context<Self>) {
+        match kind {
+            PanelResizeKind::DrawerWidth => self.state.panel_sizes.drawer_width = None,
+            PanelResizeKind::TimelineHeight => self.state.panel_sizes.timeline_height = None,
+            PanelResizeKind::StackedDrawerHeight => {
+                self.state.panel_sizes.stacked_drawer_height = None;
+            }
+            PanelResizeKind::TimelineLabelWidth => {
+                self.state.panel_sizes.timeline_label_width = None;
+            }
+        }
+        self.active_resize = None;
+        self.save_panel_sizes_soon(cx);
+    }
+
+    fn apply_panel_resize(
+        &mut self,
+        kind: PanelResizeKind,
+        next: f32,
+        viewport_w: f32,
+        viewport_h: f32,
+    ) {
+        let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
+        let margin = Geometry::page_margin_for_width(viewport_w);
+        let gap = Geometry::panel_gap_for_width(viewport_w);
+        let pad_top = if viewport_w >= Geometry::BREAKPOINT_WIDE {
+            Geometry::BODY_TOP_PAD
+        } else {
+            Geometry::BODY_TOP_PAD.min(margin)
+        };
+        let inner_w = (viewport_w - 2.0 * margin).max(360.0);
+        let inner_h = (body_h - pad_top - margin).max(260.0);
+        match kind {
+            PanelResizeKind::DrawerWidth => {
+                let clamped = match Geometry::breakpoint_for_width(viewport_w) {
+                    Breakpoint::Wide => Geometry::clamp_drawer_width_wide(Some(next), inner_w, gap),
+                    Breakpoint::Medium => {
+                        Geometry::clamp_drawer_width_medium(Some(next), inner_w, gap)
+                    }
+                    Breakpoint::Narrow => {
+                        next.clamp(Geometry::DRAWER_MIN_W_MED, Geometry::DRAWER_MAX_W)
+                    }
+                };
+                self.state.panel_sizes.drawer_width = Some(clamped);
+            }
+            PanelResizeKind::TimelineHeight => {
+                let clamped = match Geometry::breakpoint_for_width(viewport_w) {
+                    Breakpoint::Wide => {
+                        let default_h = Geometry::timeline_height_for_window(viewport_h);
+                        Geometry::clamp_timeline_height(
+                            Some(next),
+                            viewport_h,
+                            inner_h,
+                            gap,
+                            Geometry::STAGE_MIN_H_WIDE,
+                            default_h,
+                        )
+                    }
+                    Breakpoint::Medium => {
+                        let default_h =
+                            Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
+                        let min_stage = if viewport_w < 820.0
+                            && self.state.drawer_open
+                            && (!self.state.drawer_idle_rail || self.state.drawer_pinned)
+                        {
+                            180.0 + Geometry::STACKED_DRAWER_MIN_H + gap
+                        } else {
+                            Geometry::STAGE_MIN_H_MED
+                        };
+                        Geometry::clamp_timeline_height(
+                            Some(next),
+                            viewport_h,
+                            inner_h,
+                            gap,
+                            min_stage,
+                            default_h,
+                        )
+                    }
+                    Breakpoint::Narrow => {
+                        let default_h = Geometry::timeline_height_for_window(viewport_h).min(240.0);
+                        Geometry::clamp_timeline_height(
+                            Some(next),
+                            viewport_h,
+                            body_h,
+                            10.0,
+                            160.0,
+                            default_h,
+                        )
+                    }
+                };
+                self.state.panel_sizes.timeline_height = Some(clamped);
+            }
+            PanelResizeKind::StackedDrawerHeight => {
+                let default_h = if viewport_w < Geometry::BREAKPOINT_MEDIUM {
+                    340.0
+                } else {
+                    (inner_h * 0.42).clamp(240.0, 290.0)
+                };
+                let scrollable = viewport_w < Geometry::BREAKPOINT_MEDIUM;
+                let timeline_h = if self.state.timeline_open {
+                    Geometry::clamp_timeline_height(
+                        self.state.panel_sizes.timeline_height,
+                        viewport_h,
+                        if scrollable { body_h } else { inner_h },
+                        if scrollable { 10.0 } else { gap },
+                        if scrollable {
+                            160.0
+                        } else {
+                            Geometry::STAGE_MIN_H_MED
+                        },
+                        Geometry::timeline_height_for_window(viewport_h).min(if scrollable {
+                            240.0
+                        } else {
+                            inner_h * 0.34
+                        }),
+                    )
+                } else {
+                    SHOT_STRIP_TOTAL_H
+                };
+                let clamped = Geometry::clamp_stacked_drawer_height(
+                    Some(next),
+                    if scrollable { body_h } else { inner_h },
+                    timeline_h,
+                    if scrollable { 20.0 } else { gap * 2.0 },
+                    default_h,
+                    scrollable,
+                );
+                self.state.panel_sizes.stacked_drawer_height = Some(clamped);
+            }
+            PanelResizeKind::TimelineLabelWidth => {
+                let available_w = self.last_timeline_w.max(200.0);
+                let default_w = if available_w < 620.0 { 68.0 } else { 84.0 };
+                let clamped =
+                    Geometry::clamp_timeline_label_width(Some(next), available_w, default_w);
+                self.state.panel_sizes.timeline_label_width = Some(clamped);
+            }
+        }
+    }
+
+    fn render_panel_splitter(
+        &self,
+        id: &'static str,
+        kind: PanelResizeKind,
+        start_size: f32,
+        vertical: bool,
+        theme: &KinoTheme,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let active = self.active_resize.is_some_and(|r| r.kind == kind);
+        let cursor = if vertical {
+            gpui::CursorStyle::ResizeLeftRight
+        } else {
+            gpui::CursorStyle::ResizeUpDown
+        };
+        let line = if vertical {
+            div().w(px(2.0)).h_full()
+        } else {
+            div().h(px(2.0)).w_full()
+        }
+        .bg(if active {
+            theme.accent.opacity(0.8)
+        } else {
+            theme.fg1.opacity(0.35)
+        })
+        .opacity(if active { 1.0 } else { 0.0 })
+        .group_hover(id, |s| s.opacity(1.0));
+
+        div()
+            .id(id)
+            .group(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(cursor)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, _window, cx| {
+                    if event.click_count == 2 {
+                        view.reset_panel_size(kind, cx);
+                    } else {
+                        let start_pointer = if vertical {
+                            f32::from(event.position.x)
+                        } else {
+                            f32::from(event.position.y)
+                        };
+                        view.active_resize = Some(ActiveResize {
+                            kind,
+                            start_pointer,
+                            start_size,
+                        });
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_drag(
+                PanelResizeDrag {
+                    kind,
+                    start_pointer: 0.0,
+                    start_size: 0.0,
+                },
+                |_, _, _, cx| cx.new(|_| gpui::Empty),
+            )
+            .child(line)
+    }
+
     fn set_new_video_popover(&mut self, pop: NewVideoPopover) {
         let open_now = self.state.new_video_popover;
         if pop != NewVideoPopover::None && open_now != NewVideoPopover::None && pop != open_now {
@@ -775,7 +1027,7 @@ impl KinoWorkspaceView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose a stage theme folder containing manifest.json".into()),
+            prompt: Some("Choose a Home background folder containing manifest.json".into()),
         });
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -785,7 +1037,7 @@ impl KinoWorkspaceView {
                     let path_str = folder.display().to_string();
                     this.pack_path_draft = path_str.clone();
                     this.send_bridge_cmd(UiCommand::InstallStageThemeFolder { path: path_str });
-                    this.state.status_flash = Some("Installing stage theme pack...".to_string());
+                    this.state.status_flash = Some("Installing background pack...".to_string());
                     cx.notify();
                 });
             }
@@ -1010,6 +1262,9 @@ impl KinoWorkspaceView {
     /// Asks for the frame at the playhead, at the size the stage shows it, unless it is the one
     /// asked for last. Called on every draw of the window, so nothing else has to remember to.
     fn refresh_preview_frame(&mut self) {
+        if self.active_resize.is_some() {
+            return;
+        }
         let Some(document) = self.active_document.clone() else {
             return;
         };
@@ -2240,10 +2495,10 @@ impl KinoWorkspaceView {
                     cx,
                 );
                 if let Some(layer_id) = project_link.layer_id {
-                    self.handle_timeline_event(TimelineEvent::SelectLayer(layer_id));
+                    self.handle_timeline_event(TimelineEvent::SelectLayer(layer_id), cx);
                 }
                 self.state.status_flash =
-                    Some(format!("Opened project {}.", project_link.project_id));
+                    Some(format!("Opened video {}.", project_link.project_id));
             }
         }
         cx.notify();
@@ -2617,7 +2872,7 @@ impl KinoWorkspaceView {
             }
             DrawerEvent::RevertTurn(turn_id) => {
                 self.state.reviewed_turn = None;
-                self.state.status_flash = Some("Reverting that turn.".to_string());
+                self.state.status_flash = Some("Reverting edit.".to_string());
                 self.send_bridge_cmd(UiCommand::RevertTurn { turn_id });
             }
             DrawerEvent::SeeLooked {
@@ -2704,7 +2959,7 @@ impl KinoWorkspaceView {
         }
     }
 
-    fn handle_timeline_event(&mut self, event: TimelineEvent) {
+    fn handle_timeline_event(&mut self, event: TimelineEvent, cx: &mut Context<Self>) {
         match event {
             TimelineEvent::SeekTo(secs) => {
                 self.seek_to(secs);
@@ -2748,6 +3003,19 @@ impl KinoWorkspaceView {
                 self.comment_on_frame = true;
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
+            }
+            TimelineEvent::StartLabelResize {
+                start_pointer,
+                start_size,
+            } => {
+                self.active_resize = Some(ActiveResize {
+                    kind: PanelResizeKind::TimelineLabelWidth,
+                    start_pointer,
+                    start_size,
+                });
+            }
+            TimelineEvent::ResetLabelCol => {
+                self.reset_panel_size(PanelResizeKind::TimelineLabelWidth, cx);
             }
         }
     }
@@ -3115,7 +3383,7 @@ impl KinoWorkspaceView {
                     .unwrap_or(DecisionKind::Judge);
                 self.state.decision = None;
                 self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Marked both takes bad.".to_string());
+                self.state.status_flash = Some("Marked neither as a fit.".to_string());
                 self.send_bridge_cmd(UiCommand::AnswerDecision {
                     kind,
                     choice_index: None,
@@ -3326,10 +3594,8 @@ impl KinoWorkspaceView {
                     self.shot_note_draft = shot.note.clone().unwrap_or_default();
                     self.active_field = ActiveTextField::ShotNote;
                     self.pending_focus_window = true;
-                    self.state.status_flash = Some(format!(
-                        "Typing note for shot {}: {} (Enter to save)",
-                        shot.index, shot.title
-                    ));
+                    self.state.status_flash =
+                        Some(format!("Note for shot {}: {}", shot.index, shot.title));
                 }
             }
         }
@@ -3416,7 +3682,7 @@ impl KinoWorkspaceView {
             ProjectsEvent::DuplicateProject(id) => {
                 // No engine, no copy: a card with no project behind it would open nothing.
                 if !self.engine_off() {
-                    self.state.status_flash = Some("Duplicated project.".to_string());
+                    self.state.status_flash = Some("Duplicated video.".to_string());
                     self.send_bridge_cmd(UiCommand::DuplicateProject { project_id: id });
                 }
             }
@@ -3427,7 +3693,7 @@ impl KinoWorkspaceView {
                 if let Some(proj) = self.state.projects.iter_mut().find(|p| p.id == id) {
                     proj.trashed = true;
                 }
-                self.state.status_flash = Some("Moved project to Trash.".to_string());
+                self.state.status_flash = Some("Moved video to Trash.".to_string());
                 self.send_bridge_cmd(UiCommand::TrashProject { project_id: id });
             }
             ProjectsEvent::RestoreProject(id) => {
@@ -3437,7 +3703,7 @@ impl KinoWorkspaceView {
                 if let Some(proj) = self.state.projects.iter_mut().find(|p| p.id == id) {
                     proj.trashed = false;
                 }
-                self.state.status_flash = Some("Restored project.".to_string());
+                self.state.status_flash = Some("Restored video.".to_string());
                 self.send_bridge_cmd(UiCommand::RestoreProject { project_id: id });
             }
             ProjectsEvent::DeleteProjectForever(id) => {
@@ -3445,7 +3711,7 @@ impl KinoWorkspaceView {
                     return;
                 }
                 self.state.projects.retain(|p| p.id != id);
-                self.state.status_flash = Some("Deleted project permanently.".to_string());
+                self.state.status_flash = Some("Deleted video permanently.".to_string());
                 self.send_bridge_cmd(UiCommand::DeleteProjectForever { project_id: id });
             }
         }
@@ -3739,7 +4005,7 @@ impl KinoWorkspaceView {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     "brew install ffmpeg gifski".to_string(),
                 ));
-                self.state.status_flash = Some("Copied `brew install ffmpeg gifski`.".to_string());
+                self.state.status_flash = Some("Copied brew install ffmpeg gifski.".to_string());
             }
             SettingsEvent::ToggleNotifyQuiet => {
                 self.state.settings.notify_quiet = !self.state.settings.notify_quiet;
@@ -4791,7 +5057,7 @@ impl KinoWorkspaceView {
             }
         } else if action.is::<OpenLicenses>() {
             let shown = licenses_file()
-                .ok_or_else(|| "the license files are not beside this kino".to_string())
+                .ok_or_else(|| "License files were not found in this app.".to_string())
                 .and_then(|file| kino_platform::reveal_in_finder(&file).map_err(|e| e.to_string()));
             if let Err(err) = shown {
                 self.state.status_flash = Some(format!("Could not show the licenses: {err}"));
@@ -5032,7 +5298,10 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().clone();
-        render_timeline_with(
+        let resizing_label = self
+            .active_resize
+            .is_some_and(|r| r.kind == PanelResizeKind::TimelineLabelWidth);
+        render_timeline_with_label_width(
             &self.state,
             theme,
             &self.fonts,
@@ -5042,9 +5311,11 @@ impl KinoWorkspaceView {
             self.timeline_zoom_anim
                 .value_at(Instant::now(), self.state.settings.reduce_motion)
                 .0,
+            self.state.panel_sizes.timeline_label_width,
+            resizing_label,
             move |event, _window, cx| {
                 entity.update(cx, |view, cx| {
-                    view.handle_timeline_event(event);
+                    view.handle_timeline_event(event, cx);
                     cx.notify();
                 });
             },
@@ -5215,13 +5486,29 @@ impl KinoWorkspaceView {
         let pad_top = Geometry::BODY_TOP_PAD;
         let inner_w = (viewport_w - 2.0 * margin).max(400.0);
         let inner_h = (body_h - pad_top - margin).max(260.0);
-        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h);
+        let open_timeline_default = Geometry::timeline_height_for_window(viewport_h);
+        let open_timeline_h = Geometry::clamp_timeline_height(
+            self.state.panel_sizes.timeline_height,
+            viewport_h,
+            inner_h,
+            gap,
+            Geometry::STAGE_MIN_H_WIDE,
+            open_timeline_default,
+        );
+        let max_timeline_h =
+            Geometry::max_timeline_height(inner_h, gap, Geometry::STAGE_MIN_H_WIDE);
         let target_timeline_h = if self.state.timeline_open {
             open_timeline_h
         } else {
             SHOT_STRIP_TOTAL_H
         };
-        if self.state.timeline_open != self.last_timeline_open {
+        let resizing_timeline = self
+            .active_resize
+            .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
+        if resizing_timeline {
+            self.last_timeline_open = self.state.timeline_open;
+            self.timeline_height_anim.snap(target_timeline_h);
+        } else if self.state.timeline_open != self.last_timeline_open {
             self.last_timeline_open = self.state.timeline_open;
             self.timeline_height_anim
                 .animate_to(target_timeline_h, Instant::now(), reduce_motion);
@@ -5237,7 +5524,7 @@ impl KinoWorkspaceView {
             .sample(window, reduce_motion)
             .clamp(
                 SHOT_STRIP_TOTAL_H,
-                Geometry::timeline_height_for_window(viewport_h).max(SHOT_STRIP_TOTAL_H),
+                max_timeline_h.max(open_timeline_h).max(SHOT_STRIP_TOTAL_H),
             );
 
         let show_drawer = self.state.drawer_open;
@@ -5257,7 +5544,7 @@ impl KinoWorkspaceView {
         let stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
 
         let full_drawer_w =
-            Geometry::drawer_width_for_inner(inner_w).min((inner_w - gap - 480.0).max(320.0));
+            Geometry::clamp_drawer_width_wide(self.state.panel_sizes.drawer_width, inner_w, gap);
         let target_drawer_w = if !show_drawer {
             0.0
         } else if idle_rail {
@@ -5267,7 +5554,13 @@ impl KinoWorkspaceView {
         };
 
         let drawer_state = (show_drawer, idle_rail);
-        if drawer_state != self.last_drawer_state {
+        let resizing_drawer = self
+            .active_resize
+            .is_some_and(|r| r.kind == PanelResizeKind::DrawerWidth);
+        if resizing_drawer {
+            self.last_drawer_state = drawer_state;
+            self.drawer_width_anim.snap(target_drawer_w);
+        } else if drawer_state != self.last_drawer_state {
             self.last_drawer_state = drawer_state;
             self.drawer_width_anim
                 .animate_to(target_drawer_w, Instant::now(), reduce_motion);
@@ -5290,6 +5583,7 @@ impl KinoWorkspaceView {
             0.0
         };
         let left_col_w = (inner_w - side_gap - drawer_w).max(320.0);
+        self.last_timeline_w = left_col_w;
         let toast_right = (viewport_w - (margin + left_col_w)).max(margin);
         let toast_bottom = margin + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 14.0;
         self.toast_stage_box = Some((margin, toast_right, toast_bottom));
@@ -5328,6 +5622,7 @@ impl KinoWorkspaceView {
             },
         );
         let mut left_column = div()
+            .relative()
             .w(px(left_col_w))
             .h(px(aligned_row_h))
             .flex_shrink_0()
@@ -5359,6 +5654,23 @@ impl KinoWorkspaceView {
                     })
                     .child(timeline_el),
             );
+            if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+                let splitter = self
+                    .render_panel_splitter(
+                        "wide-timeline-splitter",
+                        PanelResizeKind::TimelineHeight,
+                        open_timeline_h,
+                        false,
+                        theme,
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .h(px(Geometry::SPLITTER_HIT_PX));
+                left_column = left_column.child(splitter);
+            }
         }
         self.page_grow_note_to =
             (self.page_grow_note.is_some() && drawer_w > 1.0).then(|| gpui::Bounds {
@@ -5370,6 +5682,7 @@ impl KinoWorkspaceView {
             });
 
         let mut row = div()
+            .relative()
             .h(px(aligned_row_h))
             .flex()
             .flex_row()
@@ -5404,6 +5717,23 @@ impl KinoWorkspaceView {
             } else {
                 row.child(drawer)
             };
+            if show_drawer && !idle_rail && !self.state.video_empty() && keep >= 0.99 {
+                let splitter = self
+                    .render_panel_splitter(
+                        "wide-drawer-splitter",
+                        PanelResizeKind::DrawerWidth,
+                        full_drawer_w,
+                        true,
+                        theme,
+                        cx,
+                    )
+                    .absolute()
+                    .left(px(left_col_w + side_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .top_0()
+                    .w(px(Geometry::SPLITTER_HIT_PX))
+                    .h(px(aligned_row_h));
+                row = row.child(splitter);
+            }
         }
 
         div()
@@ -5443,14 +5773,38 @@ impl KinoWorkspaceView {
         let inner_h = (body_h - pad_top - gutter).max(260.0);
         let stack_gap = Geometry::panel_gap_for_width(viewport_w);
 
+        let show_drawer = self.state.drawer_open;
+        let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
+
         // The open timeline is drawn at exactly this height, so its bottom edge is never cut.
-        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
+        let open_timeline_default =
+            Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
+        let med_min_stage_h = if viewport_w < 820.0 && show_drawer && !idle_rail {
+            180.0 + Geometry::STACKED_DRAWER_MIN_H + stack_gap
+        } else {
+            Geometry::STAGE_MIN_H_MED
+        };
+        let open_timeline_h = Geometry::clamp_timeline_height(
+            self.state.panel_sizes.timeline_height,
+            viewport_h,
+            inner_h,
+            stack_gap,
+            med_min_stage_h,
+            open_timeline_default,
+        );
+        let max_timeline_h = Geometry::max_timeline_height(inner_h, stack_gap, med_min_stage_h);
         let target_timeline_h = if self.state.timeline_open {
             open_timeline_h
         } else {
             SHOT_STRIP_TOTAL_H
         };
-        if self.state.timeline_open != self.last_timeline_open {
+        let resizing_timeline = self
+            .active_resize
+            .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
+        if resizing_timeline {
+            self.last_timeline_open = self.state.timeline_open;
+            self.timeline_height_anim.snap(target_timeline_h);
+        } else if self.state.timeline_open != self.last_timeline_open {
             self.last_timeline_open = self.state.timeline_open;
             self.timeline_height_anim
                 .animate_to(target_timeline_h, Instant::now(), reduce_motion);
@@ -5464,10 +5818,10 @@ impl KinoWorkspaceView {
         let timeline_h = self
             .timeline_height_anim
             .sample(window, reduce_motion)
-            .clamp(SHOT_STRIP_TOTAL_H, open_timeline_h.max(SHOT_STRIP_TOTAL_H));
-
-        let show_drawer = self.state.drawer_open;
-        let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
+            .clamp(
+                SHOT_STRIP_TOTAL_H,
+                max_timeline_h.max(open_timeline_h).max(SHOT_STRIP_TOTAL_H),
+            );
 
         // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
         let keep = 1.0
@@ -5490,7 +5844,11 @@ impl KinoWorkspaceView {
         // mismatched stacked widths cleanly while locking every control to video frame edges).
         if viewport_w >= 820.0 {
             let side_gap = stack_gap;
-            let full_drawer_w = (inner_w * 0.39).clamp(328.0, 368.0);
+            let full_drawer_w = Geometry::clamp_drawer_width_medium(
+                self.state.panel_sizes.drawer_width,
+                inner_w,
+                side_gap,
+            );
             let target_drawer_w = if !show_drawer {
                 0.0
             } else if idle_rail {
@@ -5500,7 +5858,13 @@ impl KinoWorkspaceView {
             };
 
             let drawer_state = (show_drawer, idle_rail);
-            if drawer_state != self.last_drawer_state {
+            let resizing_drawer = self
+                .active_resize
+                .is_some_and(|r| r.kind == PanelResizeKind::DrawerWidth);
+            if resizing_drawer {
+                self.last_drawer_state = drawer_state;
+                self.drawer_width_anim.snap(target_drawer_w);
+            } else if drawer_state != self.last_drawer_state {
                 self.last_drawer_state = drawer_state;
                 self.drawer_width_anim
                     .animate_to(target_drawer_w, Instant::now(), reduce_motion);
@@ -5527,6 +5891,7 @@ impl KinoWorkspaceView {
             let max_left_w = (inner_w - drawer_reserve).max(360.0);
 
             let (left_col_w, stage_h) = (max_left_w, max_stage_h);
+            self.last_timeline_w = left_col_w;
             let toast_right = (viewport_w - (gutter + left_col_w)).max(gutter);
             let toast_bottom = gutter + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 12.0;
             self.toast_stage_box = Some((gutter, toast_right, toast_bottom));
@@ -5559,6 +5924,7 @@ impl KinoWorkspaceView {
                 },
             );
             let mut left_column = div()
+                .relative()
                 .w(px(left_col_w))
                 .h(px(aligned_row_h))
                 .flex_shrink_0()
@@ -5584,6 +5950,23 @@ impl KinoWorkspaceView {
                         .overflow_hidden()
                         .child(timeline_el),
                 );
+                if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+                    let splitter = self
+                        .render_panel_splitter(
+                            "medium-timeline-splitter",
+                            PanelResizeKind::TimelineHeight,
+                            open_timeline_h,
+                            false,
+                            theme,
+                            cx,
+                        )
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                        .h(px(Geometry::SPLITTER_HIT_PX));
+                    left_column = left_column.child(splitter);
+                }
             }
 
             let active_gap = if animated_drawer_w > 1.0 {
@@ -5592,6 +5975,7 @@ impl KinoWorkspaceView {
                 0.0
             };
             let mut row = div()
+                .relative()
                 .h(px(aligned_row_h))
                 .flex()
                 .flex_row()
@@ -5610,6 +5994,23 @@ impl KinoWorkspaceView {
                     (viewport_w, viewport_h),
                     cx,
                 ));
+                if show_drawer && !idle_rail && !self.state.video_empty() && keep >= 0.99 {
+                    let splitter = self
+                        .render_panel_splitter(
+                            "medium-drawer-splitter",
+                            PanelResizeKind::DrawerWidth,
+                            full_drawer_w,
+                            true,
+                            theme,
+                            cx,
+                        )
+                        .absolute()
+                        .left(px(left_col_w + active_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                        .top_0()
+                        .w(px(Geometry::SPLITTER_HIT_PX))
+                        .h(px(aligned_row_h));
+                    row = row.child(splitter);
+                }
             }
 
             return div()
@@ -5635,15 +6036,31 @@ impl KinoWorkspaceView {
         let stacked_anim = self
             .stacked_drawer_anim
             .get_or_insert_with(|| AnimatedFloat::settled(stacked_target, MotionSpec::PANEL_GLIDE));
-        stacked_anim.animate_to(stacked_target, Instant::now(), reduce_motion);
+        let resizing_stacked = self
+            .active_resize
+            .is_some_and(|r| r.kind == PanelResizeKind::StackedDrawerHeight);
+        if resizing_stacked {
+            stacked_anim.snap(stacked_target);
+        } else {
+            stacked_anim.animate_to(stacked_target, Instant::now(), reduce_motion);
+        }
         let stacked_open = stacked_anim.sample(window, reduce_motion) * keep;
-        let full_drawer_h = (inner_h * 0.42).clamp(240.0, 290.0);
+        let default_drawer_h = (inner_h * 0.42).clamp(240.0, 290.0);
         let gaps_total = timeline_gap + stack_gap * stacked_open;
+        let full_drawer_h = Geometry::clamp_stacked_drawer_height(
+            self.state.panel_sizes.stacked_drawer_height,
+            inner_h,
+            timeline_h,
+            timeline_gap + stack_gap,
+            default_drawer_h,
+            false,
+        );
         let drawer_h = full_drawer_h * stacked_open;
         let (col_w, stage_h) = (
             inner_w,
             (inner_h - timeline_h - drawer_h - gaps_total).max(180.0),
         );
+        self.last_timeline_w = col_w;
 
         self.toast_stage_box = Some((0.0, 0.0, 84.0));
         let stage_el = render_stage_with_options(
@@ -5673,6 +6090,7 @@ impl KinoWorkspaceView {
             },
         );
         let mut col = div()
+            .relative()
             .w(px(col_w))
             .h(px(inner_h))
             .flex()
@@ -5692,6 +6110,23 @@ impl KinoWorkspaceView {
                     .overflow_hidden()
                     .child(timeline_el),
             );
+            if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+                let splitter = self
+                    .render_panel_splitter(
+                        "compact-timeline-splitter",
+                        PanelResizeKind::TimelineHeight,
+                        open_timeline_h,
+                        false,
+                        theme,
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .h(px(Geometry::SPLITTER_HIT_PX));
+                col = col.child(splitter);
+            }
         }
 
         if stacked_open > 0.001 {
@@ -5718,6 +6153,28 @@ impl KinoWorkspaceView {
                             .child(drawer_el),
                     ),
             );
+            if show_stacked_drawer
+                && stacked_open >= 0.99
+                && !self.state.video_empty()
+                && keep >= 0.99
+            {
+                let splitter = self
+                    .render_panel_splitter(
+                        "compact-drawer-splitter",
+                        PanelResizeKind::StackedDrawerHeight,
+                        full_drawer_h,
+                        false,
+                        theme,
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(stage_h + timeline_gap + timeline_h + stack_gap
+                        - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .h(px(Geometry::SPLITTER_HIT_PX));
+                col = col.child(splitter);
+            }
         }
 
         div()
@@ -5765,13 +6222,28 @@ impl KinoWorkspaceView {
         let frame_h = frame_h + (max_frame_h - frame_h) * (1.0 - keep);
         let stage_h = frame_h + under_stage_h;
 
-        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h).min(240.0);
+        let open_timeline_default = Geometry::timeline_height_for_window(viewport_h).min(240.0);
+        let open_timeline_h = Geometry::clamp_timeline_height(
+            self.state.panel_sizes.timeline_height,
+            viewport_h,
+            body_h,
+            10.0,
+            160.0,
+            open_timeline_default,
+        );
+        let max_timeline_h = Geometry::max_timeline_height(body_h, 10.0, 160.0);
         let target_timeline_h = if self.state.timeline_open {
             open_timeline_h
         } else {
             SHOT_STRIP_TOTAL_H
         };
-        if self.state.timeline_open != self.last_timeline_open {
+        let resizing_timeline = self
+            .active_resize
+            .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
+        if resizing_timeline {
+            self.last_timeline_open = self.state.timeline_open;
+            self.timeline_height_anim.snap(target_timeline_h);
+        } else if self.state.timeline_open != self.last_timeline_open {
             self.last_timeline_open = self.state.timeline_open;
             self.timeline_height_anim
                 .animate_to(target_timeline_h, Instant::now(), reduce_motion);
@@ -5785,7 +6257,11 @@ impl KinoWorkspaceView {
         let timeline_h = self
             .timeline_height_anim
             .sample(window, reduce_motion)
-            .clamp(SHOT_STRIP_TOTAL_H, open_timeline_h.max(SHOT_STRIP_TOTAL_H));
+            .clamp(
+                SHOT_STRIP_TOTAL_H,
+                max_timeline_h.max(open_timeline_h).max(SHOT_STRIP_TOTAL_H),
+            );
+        self.last_timeline_w = col_w;
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
@@ -5838,17 +6314,42 @@ impl KinoWorkspaceView {
         if timeline_h >= 1.0 {
             let timeline_el =
                 self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
-            scroll_body = scroll_body.child(
-                div()
-                    .w(px(col_w))
-                    .h(px(timeline_h))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(timeline_el),
-            );
+            let mut tl_box = div()
+                .relative()
+                .w(px(col_w))
+                .h(px(timeline_h))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .child(timeline_el);
+            if self.state.timeline_open && !self.state.video_empty() && keep >= 0.99 {
+                let splitter = self
+                    .render_panel_splitter(
+                        "narrow-timeline-splitter",
+                        PanelResizeKind::TimelineHeight,
+                        open_timeline_h,
+                        false,
+                        theme,
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top_0()
+                    .h(px(Geometry::SPLITTER_HIT_PX));
+                tl_box = tl_box.child(splitter);
+            }
+            scroll_body = scroll_body.child(tl_box);
         }
 
         if self.state.drawer_open && keep > 0.001 {
+            let narrow_drawer_h = Geometry::clamp_stacked_drawer_height(
+                self.state.panel_sizes.stacked_drawer_height,
+                body_h,
+                timeline_h,
+                20.0,
+                340.0,
+                true,
+            );
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
             let drawer_el = self.render_drawer_interactive(
                 theme,
@@ -5857,15 +6358,32 @@ impl KinoWorkspaceView {
                 (viewport_w, viewport_h),
                 cx,
             );
-            scroll_body = scroll_body.child(
-                div()
-                    .w(px(col_w))
-                    .h(px(340.0 * keep))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .opacity(keep)
-                    .child(div().w(px(col_w)).h(px(340.0)).child(drawer_el)),
-            );
+            let mut drawer_box = div()
+                .relative()
+                .w(px(col_w))
+                .h(px(narrow_drawer_h * keep))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .opacity(keep)
+                .child(div().w(px(col_w)).h(px(narrow_drawer_h)).child(drawer_el));
+            if !self.state.video_empty() && keep >= 0.99 {
+                let splitter = self
+                    .render_panel_splitter(
+                        "narrow-drawer-splitter",
+                        PanelResizeKind::StackedDrawerHeight,
+                        narrow_drawer_h,
+                        false,
+                        theme,
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top_0()
+                    .h(px(Geometry::SPLITTER_HIT_PX));
+                drawer_box = drawer_box.child(splitter);
+            }
+            scroll_body = scroll_body.child(drawer_box);
         }
 
         scroll_body.into_any_element()
@@ -6395,6 +6913,9 @@ impl Render for KinoWorkspaceView {
         if was_active && !self.window_active {
             // The window goes to the back: what the viewing log holds goes now, open jump too.
             self.send_viewing(true);
+            if self.active_resize.take().is_some() {
+                self.save_panel_sizes_soon(cx);
+            }
         }
         self.schedule_viewing_send(cx);
         self.refresh_sound_waves();
@@ -6496,6 +7017,9 @@ impl Render for KinoWorkspaceView {
                 self.overlay_enter_at = None;
             } else {
                 // One overlay replaces another: the old one fades out under the new one.
+                if self.active_resize.take().is_some() {
+                    self.save_panel_sizes_soon(cx);
+                }
                 self.closing_overlay =
                     (!matches!(prev, OverlayState::None)).then(|| (prev, Instant::now()));
                 self.overlay_enter_at = Some(Instant::now());
@@ -6689,11 +7213,49 @@ impl Render for KinoWorkspaceView {
                 view.tools_open_at_press = Some(view.state.tools_open);
                 view.new_video_popover_at_press = Some(view.state.new_video_popover);
             }))
+            .on_drag_move::<PanelResizeDrag>(cx.listener(
+                |view, drag: &gpui::DragMoveEvent<PanelResizeDrag>, window, cx| {
+                    let Some(active) = view.active_resize else {
+                        return;
+                    };
+                    if active.kind != drag.drag(cx).kind {
+                        return;
+                    }
+                    let viewport = window.viewport_size();
+                    let vw = f32::from(viewport.width).max(320.0);
+                    let vh = f32::from(viewport.height).max(320.0);
+                    let pointer = match active.kind {
+                        PanelResizeKind::DrawerWidth | PanelResizeKind::TimelineLabelWidth => {
+                            f32::from(drag.event.position.x)
+                        }
+                        PanelResizeKind::TimelineHeight | PanelResizeKind::StackedDrawerHeight => {
+                            f32::from(drag.event.position.y)
+                        }
+                    };
+                    let next = match active.kind {
+                        PanelResizeKind::DrawerWidth
+                        | PanelResizeKind::TimelineHeight
+                        | PanelResizeKind::StackedDrawerHeight => {
+                            active.start_size - (pointer - active.start_pointer)
+                        }
+                        PanelResizeKind::TimelineLabelWidth => {
+                            active.start_size + (pointer - active.start_pointer)
+                        }
+                    };
+                    view.apply_panel_resize(active.kind, next, vw, vh);
+                    cx.notify();
+                },
+            ))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|view, _, _, _| {
+                cx.listener(|view, _, _, cx| {
                     view.overlay_at_press = None;
                     view.tools_open_at_press = None;
+                    if view.active_resize.take().is_some() {
+                        view.refresh_preview_frame();
+                        view.save_panel_sizes_soon(cx);
+                        cx.notify();
+                    }
                     // Stage events are queued, so the Home menus clear theirs in queue order.
                     let _ = view.signal_tx.send(ShellSignal::PressEnded);
                 }),
@@ -7402,5 +7964,138 @@ mod tests {
         });
         assert_eq!(reply_draft("a\nb", ""), "> a\n> b\n\n");
         assert!(reply_draft(&"x".repeat(400), "").ends_with("x...\n\n"));
+    }
+
+    #[gpui::test]
+    fn dragging_panel_splitters_updates_sizes_and_double_click_resets(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point};
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        state.stage_mode = StageMode::Live;
+        state.drawer_open = true;
+        state.drawer_idle_rail = false;
+        state.timeline_open = true;
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (vw, vh) = cx.update(|window, _| {
+            let vp = window.viewport_size();
+            (f32::from(vp.width), f32::from(vp.height))
+        });
+        let margin = Geometry::page_margin_for_width(vw);
+        let gap = Geometry::panel_gap_for_width(vw);
+        let inner_w = (vw - 2.0 * margin).max(360.0);
+        let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
+            Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
+            _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
+        };
+        let handle_x = vw - margin - default_drawer_w;
+        let handle_y = Geometry::TOPBAR_H + 160.0;
+
+        // Drag the drawer splitter left by 80px to widen the drawer.
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x), px(handle_y)),
+                    pressed_button: None,
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position: point(px(handle_x), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x - 4.0), px(handle_y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x - 80.0), px(handle_y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(MouseUpEvent {
+                    position: point(px(handle_x - 80.0), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+
+        let expected_w = match Geometry::breakpoint_for_width(vw) {
+            Breakpoint::Wide => {
+                Geometry::clamp_drawer_width_wide(Some(default_drawer_w + 80.0), inner_w, gap)
+            }
+            _ => Geometry::clamp_drawer_width_medium(Some(default_drawer_w + 80.0), inner_w, gap),
+        };
+        view.read_with(cx, |v, _| {
+            let got = v.state.panel_sizes.drawer_width.expect("drawer_width set");
+            assert!(
+                (got - expected_w).abs() < 2.0,
+                "expected drawer_width ~{expected_w} on {vw}x{vh}, got {got}"
+            );
+            assert!(v.active_resize.is_none());
+        });
+
+        // Double-click at the new splitter position resets drawer_width back to None.
+        let new_handle_x = vw - margin - expected_w;
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(new_handle_x), px(handle_y)),
+                    pressed_button: None,
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position: point(px(new_handle_x), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 2,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(MouseUpEvent {
+                    position: point(px(new_handle_x), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 2,
+                }),
+                cx,
+            );
+        });
+
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.panel_sizes.drawer_width, None);
+        });
     }
 }

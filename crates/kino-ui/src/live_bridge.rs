@@ -74,6 +74,8 @@ const STORAGE_SCAN_TTL: Duration = Duration::from_secs(30);
 pub enum UiCommand {
     /// The person closed the What's new card for this day (YYYY-MM-DD).
     MarkWhatsNewSeen(String),
+    /// Saves the user's dragged panel sizes in the app's UI preferences.
+    SavePanelSizes(crate::state::PanelSizes),
     /// The agent menu opened: send each app's kept model list, and ask the apps whose list is
     /// missing, a day old or from an older binary, in the background.
     RefreshAgentModels,
@@ -266,12 +268,17 @@ impl NoteActionKind {
     /// The short line flashed after it is saved.
     fn done_words(&self) -> String {
         match self {
-            Self::Resolve { id } => format!("{id} done."),
-            Self::Reopen { id } => format!("{id} sent back."),
-            Self::Always { id, on } => format!("{id} always {}.", if *on { "on" } else { "off" }),
-            Self::Stopped { keep: true, .. } => "Kept it.".to_string(),
-            Self::Stopped { keep: false, .. } => "The agent may remove it.".to_string(),
-            Self::Need { id, .. } => format!("{id} answered."),
+            Self::Resolve { .. } => "Marked note done.".to_string(),
+            Self::Reopen { .. } => "Reopened note.".to_string(),
+            Self::Always { on, .. } => if *on {
+                "Rule pinned for future edits."
+            } else {
+                "Rule unpinned."
+            }
+            .to_string(),
+            Self::Stopped { keep: true, .. } => "Kept.".to_string(),
+            Self::Stopped { keep: false, .. } => "Allowed edit.".to_string(),
+            Self::Need { .. } => "Response sent.".to_string(),
         }
     }
 }
@@ -613,6 +620,9 @@ struct UiPrefsFile {
     /// The newest What's new day the person closed (YYYY-MM-DD).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     whats_new_seen: Option<String>,
+    /// User-adjusted editor panel sizes (in logical pixels).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    panel_sizes: Option<crate::state::PanelSizes>,
 }
 
 /// Live event-driven bridge between GPUI (`KinoWorkspaceView`) and `AgentService`.
@@ -1092,6 +1102,7 @@ pub fn build_clean_empty_state(
         drawer_pinned: false,
         drawer_idle_rail: false,
         timeline_open: false,
+        panel_sizes: crate::state::PanelSizes::default(),
         follow_agent: true,
         playing: false,
         playhead_secs: 0.0,
@@ -1378,6 +1389,24 @@ pub fn save_whats_new_seen(data_dir: &Path, id: &str) -> Result<(), String> {
         .map_err(|e| format!("save ui-prefs failed: {e}"))
 }
 
+/// Reads the user's saved editor panel sizes, if any.
+pub fn read_panel_sizes(data_dir: &Path) -> crate::state::PanelSizes {
+    read_ui_prefs_file(data_dir)
+        .and_then(|prefs| prefs.panel_sizes)
+        .unwrap_or_default()
+}
+
+/// Keeps `sizes` in `<data_dir>/agent/ui-prefs.json`; the other preferences stay.
+pub fn save_panel_sizes(data_dir: &Path, sizes: &crate::state::PanelSizes) -> Result<(), String> {
+    let path = data_dir.join("agent").join("ui-prefs.json");
+    let mut prefs = read_ui_prefs_file(data_dir).unwrap_or_default();
+    prefs.panel_sizes = Some(*sizes);
+    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
+    write_atomic_fast(&path, &bytes, FILE_MODE)
+        .map(|_| ())
+        .map_err(|e| format!("save ui-prefs failed: {e}"))
+}
+
 /// The saved "Check automatically" switch for updates (on unless the person turned it off).
 fn read_persisted_auto_check(data_dir: &Path) -> bool {
     read_ui_prefs_file(data_dir)
@@ -1412,6 +1441,7 @@ fn write_persisted_ui_prefs(
         active_stage_theme_id: stage_id,
         auto_check_updates: auto_check_updates.or(existing.auto_check_updates),
         whats_new_seen: existing.whats_new_seen,
+        panel_sizes: existing.panel_sizes,
     };
     let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
     write_atomic_fast(&path, &bytes, FILE_MODE)
@@ -1478,7 +1508,7 @@ fn start_updater(
                     &queue,
                     &notify,
                     LiveEvent::StatusFlash(
-                        "An update is downloaded: Settings, General.".to_string(),
+                        "An update is downloaded: Settings > General.".to_string(),
                     ),
                 );
             }
@@ -1499,7 +1529,7 @@ fn start_updater(
                     &queue,
                     &notify,
                     LiveEvent::StatusFlash(format!(
-                        "kino {version} is available: Settings, General."
+                        "kino {version} is available: Settings > General."
                     )),
                 );
             }
@@ -1586,7 +1616,7 @@ fn connection_events(
         }
         ConnectionJob::Launch => Ok(None),
         _ if !is_main => Err(AgentError::InvalidInput(
-            "This kino runs on a test folder, so it leaves your agents alone.".into(),
+            "Test workspace active; agent settings unchanged.".into(),
         )),
         ConnectionJob::Connect(client) => manager.connect(client).map(|outcome| {
             let text = match outcome {
@@ -1619,7 +1649,7 @@ fn connection_events(
             let waiting = links.reminders();
             (matches!(job, ConnectionJob::Launch) && is_main && !waiting.is_empty()).then(|| {
                 LiveEvent::StatusFlash(format!(
-                    "Update kino for {}: Settings, Agents.",
+                    "Update kino for {}: Settings > Agents.",
                     join_names(&waiting)
                 ))
             })
@@ -2192,7 +2222,7 @@ async fn handle_ui_command(
                         .text
                         .lines()
                         .next()
-                        .unwrap_or("Brought the edit back.")
+                        .unwrap_or("Redid the last edit.")
                         .to_string();
                     push_event(queue, notify, LiveEvent::StatusFlash(msg));
                 }
@@ -2547,7 +2577,7 @@ async fn handle_ui_command(
             let flash = match service.recorder().step(service, &stop, None, true).await {
                 Ok((data, _)) => match data.get("seconds").and_then(Value::as_f64) {
                     Some(secs) => LiveEvent::StatusFlash(format!(
-                        "Recording stopped: {} s kept. The agent is told.",
+                        "Recording saved ({}s). Sent to Agent.",
                         secs.round()
                     )),
                     None => LiveEvent::StatusFlash("Nothing was recording.".to_string()),
@@ -2693,6 +2723,12 @@ async fn handle_ui_command(
             }
         }
 
+        UiCommand::SavePanelSizes(sizes) => {
+            if let Err(err) = save_panel_sizes(&service.config().data_dir, &sizes) {
+                push_event(queue, notify, LiveEvent::ErrorFlash(err));
+            }
+        }
+
         UiCommand::RefreshAgentModels => {
             let path = ModelCache::path_in(&service.config().data_dir);
             let mut cache = ModelCache::load(&path);
@@ -2785,7 +2821,9 @@ async fn handle_ui_command(
                     push_event(
                         queue,
                         notify,
-                        LiveEvent::StatusFlash(format!("Installed stage pack \"{pack_name}\".")),
+                        LiveEvent::StatusFlash(format!(
+                            "Installed background pack \"{pack_name}\"."
+                        )),
                     );
                 }
                 Err(err) => {
@@ -2800,7 +2838,7 @@ async fn handle_ui_command(
                 push_event(
                     queue,
                     notify,
-                    LiveEvent::ErrorFlash("Invalid stage pack id.".to_string()),
+                    LiveEvent::ErrorFlash("Invalid background pack id.".to_string()),
                 );
                 return;
             }
@@ -2816,14 +2854,16 @@ async fn handle_ui_command(
                         push_event(
                             queue,
                             notify,
-                            LiveEvent::StatusFlash(format!("Removed stage pack \"{id}\".")),
+                            LiveEvent::StatusFlash(format!("Removed background pack \"{id}\".")),
                         );
                     }
                     Err(err) => {
                         push_event(
                             queue,
                             notify,
-                            LiveEvent::ErrorFlash(format!("Could not remove stage pack: {err}")),
+                            LiveEvent::ErrorFlash(format!(
+                                "Could not remove background pack: {err}"
+                            )),
                         );
                     }
                 }
@@ -2831,7 +2871,7 @@ async fn handle_ui_command(
                 push_event(
                     queue,
                     notify,
-                    LiveEvent::StatusFlash(format!("Stage pack \"{id}\" is not installed.")),
+                    LiveEvent::StatusFlash(format!("Background pack \"{id}\" is not installed.")),
                 );
             }
         }
@@ -2855,7 +2895,7 @@ async fn handle_ui_command(
                     push_event(
                         queue,
                         notify,
-                        LiveEvent::StatusFlash(format!("Installed stage pack \"{name}\".")),
+                        LiveEvent::StatusFlash(format!("Installed background pack \"{name}\".")),
                     );
                 }
                 Err(err) => {
@@ -3084,7 +3124,7 @@ async fn retry_agent(
             let flash = match start {
                 AgentStart::Started(label) => format!("Sent to {label}."),
                 AgentStart::Missing(label) => format!("{label} is still not found."),
-                AgentStart::Off => "Outside agents are off.".to_string(),
+                AgentStart::Off => "External agents are off.".to_string(),
             };
             push_event(queue, notify, LiveEvent::StatusFlash(flash));
         }
@@ -3558,7 +3598,7 @@ async fn answer_decision_live(
                 });
             }
 
-            Err("No waiting checkpoint stop found.".to_string())
+            Err("No waiting review checkpoint found.".to_string())
         }
 
         DecisionKind::Approval => {
@@ -3594,9 +3634,9 @@ async fn answer_decision_live(
                 .await
                 .map_err(|e| format!("Could not answer approval: {e}"))?;
             Ok(if approved == Some(false) {
-                format!("Denied {}.", pending.id)
+                "Denied.".to_string()
             } else {
-                format!("Approved {}.", pending.id)
+                "Approved.".to_string()
             })
         }
 
@@ -3613,7 +3653,7 @@ async fn answer_decision_live(
                 .into_iter()
                 .rev()
                 .find(|r| r.get("status").and_then(Value::as_str) == Some("waiting"))
-                .ok_or_else(|| "No waiting try round found.".to_string())?;
+                .ok_or_else(|| "No waiting comparison found.".to_string())?;
             let round_id = waiting_round
                 .get("id")
                 .and_then(Value::as_str)
@@ -4420,9 +4460,9 @@ fn known_tool_words(name: &str) -> Option<&'static str> {
         "look" => "Looking at frames",
         "render" => "Rendering",
         "project" => "Setting up the project",
-        "library" => "Looking up moves",
+        "library" => "Searching library",
         "inspect" => "Inspecting layers",
-        "history" => "Going back a step",
+        "history" => "Checking history",
         "notes" => "Writing the plan",
         "Bash" => "Running a command",
         "Read" => "Reading a file",
@@ -4838,8 +4878,8 @@ fn project_notes_view(agent_state: &AgentState, messages: &[ChatMessage]) -> Not
             let answer = need.get("answer");
             let answered = match answer.and_then(|a| a.get("kind")).and_then(Value::as_str) {
                 None => None,
-                Some("have") => Some("You have it".to_string()),
-                Some("drop") => Some("Without it".to_string()),
+                Some("have") => Some("Provided".to_string()),
+                Some("drop") => Some("Skipped".to_string()),
                 Some(_) => {
                     let n = answer
                         .and_then(|a| a.get("option"))
@@ -4873,7 +4913,7 @@ fn project_notes_view(agent_state: &AgentState, messages: &[ChatMessage]) -> Not
 /// One plain line for a turn: how much it changed, or that it only looked.
 fn turn_summary(changes: u64, saves: usize, reverted: bool) -> String {
     let line = match (changes, saves) {
-        (0, 0) => "Looked, no changes".to_string(),
+        (0, 0) => "No changes".to_string(),
         (0, 1) | (1, _) => "1 change".to_string(),
         (0, n) => format!("{n} changes"),
         (n, _) => format!("{n} changes"),
@@ -5236,7 +5276,7 @@ async fn project_share_links(
             url: session_urls
                 .get(&g.id)
                 .cloned()
-                .unwrap_or_else(|| format!("Share grant {}", &g.id[..g.id.len().min(8)])),
+                .unwrap_or_else(|| format!("Share link {}", &g.id[..g.id.len().min(8)])),
         })
         .collect()
 }
@@ -5933,7 +5973,7 @@ fn install_stage_theme_from_folder(data_dir: &Path, src: &Path) -> Result<String
         .and_then(Value::as_str)
         .ok_or_else(|| "manifest.json is missing an id field.".to_string())?;
     if !kino_schema::is_valid_stage_id(id) {
-        return Err(format!("Stage pack id \"{id}\" is not valid."));
+        return Err(format!("Background pack id \"{id}\" is not valid."));
     }
     let name = val
         .get("name")
@@ -6879,7 +6919,7 @@ mod tests {
 
     #[test]
     fn activity_and_check_wording_is_plain() {
-        assert_eq!(turn_summary(0, 0, false), "Looked, no changes");
+        assert_eq!(turn_summary(0, 0, false), "No changes");
         assert_eq!(turn_summary(1, 1, false), "1 change");
         assert_eq!(turn_summary(26, 8, true), "26 changes, undone");
         assert_eq!(plain_rule_title("music_hard_stop"), "Music hard stop");
@@ -7793,5 +7833,36 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, LiveEvent::RestoreDraft(t) if t == "First note"))
         );
+    }
+
+    #[test]
+    fn panel_sizes_persist_and_survive_ui_prefs_updates() {
+        let dir = std::env::temp_dir().join(format!("kino-panel-sizes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        assert_eq!(read_panel_sizes(&dir), crate::state::PanelSizes::default());
+
+        let saved = crate::state::PanelSizes {
+            drawer_width: Some(520.0),
+            timeline_height: Some(380.0),
+            stacked_drawer_height: Some(310.0),
+            timeline_label_width: Some(140.0),
+        };
+        save_panel_sizes(&dir, &saved).expect("save panel sizes");
+        assert_eq!(read_panel_sizes(&dir), saved);
+
+        // Saving theme/settings prefs must never erase panel_sizes.
+        write_persisted_ui_prefs(
+            &dir,
+            ThemeMode::Light,
+            ThemePreference::Light,
+            Some("still-water"),
+            Some(false),
+        )
+        .expect("write ui prefs");
+        assert_eq!(read_panel_sizes(&dir), saved);
+        assert_eq!(read_persisted_theme_mode(&dir), Some(ThemeMode::Light));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

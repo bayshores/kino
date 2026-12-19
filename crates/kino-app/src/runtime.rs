@@ -114,6 +114,7 @@ impl DesktopRuntime {
         // What's new shows once a day of changes is newer than the one the person closed. A
         // first launch with no videos marks today's as seen, so only later days show.
         let data_dir = &self.service.config().data_dir;
+        state.panel_sizes = kino_ui::read_panel_sizes(data_dir);
         let seen = kino_ui::read_whats_new_seen(data_dir);
         state.whats_new_card =
             kino_ui::whats_new::card_due(seen.as_deref(), !state.projects.is_empty());

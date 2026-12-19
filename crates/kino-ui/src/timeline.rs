@@ -36,8 +36,15 @@ pub enum TimelineEvent {
     PointRange(f64, f64),
     /// Write a note about the pointed range.
     NoteRange,
-    /// Let go of the pointed range.
+    /// Clear the pointed range.
     ClearRange,
+    /// Pointer went down on the track-label column splitter.
+    StartLabelResize {
+        start_pointer: f32,
+        start_size: f32,
+    },
+    /// Double-click on the track-label column splitter resets it to the default width.
+    ResetLabelCol,
 }
 
 /// How far the pointer moves along the ruler before a press becomes a range (px).
@@ -100,6 +107,38 @@ pub fn render_timeline_with<F>(
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    render_timeline_with_label_width(
+        state,
+        theme,
+        fonts,
+        available_w,
+        window_w,
+        panel_h,
+        zoom,
+        state.panel_sizes.timeline_label_width,
+        false,
+        on_event,
+    )
+}
+
+/// Renders the expanded timeline or folded shot strip with an explicit track-label column width
+/// override and active-resize highlight flag.
+#[allow(clippy::too_many_arguments)]
+pub fn render_timeline_with_label_width<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    available_w: f32,
+    window_w: f32,
+    panel_h: f32,
+    zoom: f32,
+    label_width_override: Option<f32>,
+    resizing_label: bool,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
     // Each view fades in when the timeline opens or folds, while the shell glides its height.
     if state.timeline_open {
         crate::motion::entrance(
@@ -112,6 +151,8 @@ where
                 window_w,
                 panel_h,
                 zoom.clamp(1.0, 32.0),
+                label_width_override,
+                resizing_label,
                 on_event,
             ),
         )
@@ -326,6 +367,8 @@ fn render_open_timeline<F>(
     _window_w: f32,
     total_h: f32,
     zoom: f32,
+    label_width_override: Option<f32>,
+    resizing_label: bool,
     on_event: F,
 ) -> Div
 where
@@ -333,7 +376,10 @@ where
 {
     let compact = available_w < 620.0;
     let pad = if compact { 12.0_f32 } else { 20.0 };
-    let track_left = if compact { 68.0_f32 } else { 84.0 };
+    let default_track_left = if compact { 68.0_f32 } else { 84.0 };
+    let track_left =
+        Geometry::clamp_timeline_label_width(label_width_override, available_w, default_track_left);
+    let label_max_w = (track_left - pad - 10.0).max(36.0);
     let track_w = (available_w - track_left - pad).max(120.0);
 
     let duration = state.project.duration_secs.max(0.1);
@@ -461,7 +507,15 @@ where
     let mut y = 0.0_f32;
     if has_film {
         content = content
-            .child(row_label("Film", y, plan.film_h, pad, theme, fonts))
+            .child(row_label(
+                "Film",
+                y,
+                plan.film_h,
+                pad,
+                label_max_w,
+                theme,
+                fonts,
+            ))
             .child(render_film_lane(
                 state,
                 y,
@@ -478,7 +532,15 @@ where
     }
 
     // Anchor the group label to its first lane so it stays visible even when many lanes scroll.
-    content = content.child(row_label("Layers", y, plan.lane_h, pad, theme, fonts));
+    content = content.child(row_label(
+        "Layers",
+        y,
+        plan.lane_h,
+        pad,
+        label_max_w,
+        theme,
+        fonts,
+    ));
     for lane_idx in 0..n_visual {
         let members: Vec<&TimelineLayer> = visual_lanes
             .get(lane_idx)
@@ -531,7 +593,15 @@ where
             continue;
         }
         content = content
-            .child(row_label(label, y, plan.lane_h, pad, theme, fonts))
+            .child(row_label(
+                label,
+                y,
+                plan.lane_h,
+                pad,
+                label_max_w,
+                theme,
+                fonts,
+            ))
             .child(block_lane(
                 SharedString::from(id),
                 blocks,
@@ -553,7 +623,15 @@ where
         if packed.is_empty() {
             continue;
         }
-        content = content.child(row_label(label, y, plan.sound_h, pad, theme, fonts));
+        content = content.child(row_label(
+            label,
+            y,
+            plan.sound_h,
+            pad,
+            label_max_w,
+            theme,
+            fonts,
+        ));
         for (lane_idx, lane_members) in packed.iter().enumerate() {
             let members: Vec<&TimelineLayer> = lane_members.iter().map(|&i| layers[i]).collect();
             let hits = members
@@ -623,6 +701,7 @@ where
                     agent_y,
                     plan.lane_h,
                     pad,
+                    label_max_w,
                     theme,
                     fonts,
                 ))
@@ -722,7 +801,74 @@ where
             )
         });
 
+    // Subtle 1px hairline between track names and lanes, plus an invisible 10px drag handle.
+    // Avoid overlapping the ruler zoom/pan buttons when the column is very narrow.
+    let corner_pl = (pad - 6.0).max(6.0);
+    let corner_btns_w = if zoom > 1.05 { 66.0 } else { 51.0 };
+    let hit_half = Geometry::SPLITTER_HIT_PX * 0.5;
+    let hit_top = if track_left - hit_half >= corner_pl + corner_btns_w + 4.0 {
+        0.0
+    } else {
+        RULER_H
+    };
+    let on_resize = on_event.clone();
+    let label_hairline = div()
+        .absolute()
+        .left(px(track_left))
+        .top_0()
+        .bottom_0()
+        .w(px(1.0))
+        .bg(theme.line_soft);
+    let label_splitter = div()
+        .id("timeline-label-splitter")
+        .group("timeline-label-splitter")
+        .absolute()
+        .left(px(track_left - hit_half))
+        .top(px(hit_top))
+        .bottom_0()
+        .w(px(Geometry::SPLITTER_HIT_PX))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor(gpui::CursorStyle::ResizeLeftRight)
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            if event.click_count == 2 {
+                on_resize(TimelineEvent::ResetLabelCol, window, cx);
+            } else {
+                on_resize(
+                    TimelineEvent::StartLabelResize {
+                        start_pointer: f32::from(event.position.x),
+                        start_size: track_left,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            cx.stop_propagation();
+        })
+        .on_drag(
+            crate::shell::PanelResizeDrag {
+                kind: crate::shell::PanelResizeKind::TimelineLabelWidth,
+                start_pointer: 0.0,
+                start_size: 0.0,
+            },
+            |_, _, _, cx| cx.new(|_| gpui::Empty),
+        )
+        .child(
+            div()
+                .w(px(2.0))
+                .h_full()
+                .bg(if resizing_label {
+                    theme.accent.opacity(0.8)
+                } else {
+                    theme.fg1.opacity(0.35)
+                })
+                .opacity(if resizing_label { 1.0 } else { 0.0 })
+                .group_hover("timeline-label-splitter", |s| s.opacity(1.0)),
+        );
+
     div()
+        .relative()
         .w_full()
         .h(px(total_h))
         .flex_shrink_0()
@@ -739,6 +885,8 @@ where
         .child(ruler)
         .children(pinned)
         .child(rows_container)
+        .child(label_hairline)
+        .child(label_splitter)
 }
 
 /// `(left, width)` in track pixels for the part of a span inside the visible window.
@@ -940,6 +1088,7 @@ fn row_label(
     top: f32,
     height: f32,
     pad: f32,
+    max_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
 ) -> Div {
@@ -954,7 +1103,7 @@ fn row_label(
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(quiet_label_color(theme))
-        .max_w(px(54.0))
+        .max_w(px(max_w))
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
@@ -1697,7 +1846,7 @@ fn ruler_button(
 }
 
 /// The pointed range on the ruler: a tinted band over the stretch, and a chip with its times,
-/// Note and Let go.
+/// Note and Clear.
 #[allow(clippy::too_many_arguments)]
 fn render_pointed_range<F>(
     start: f64,
@@ -1749,7 +1898,7 @@ where
     let chip = liquid_chip(theme)
         .id("timeline-pointed-range")
         .role(gpui::Role::Group)
-        .aria_label(format!("Pointing {label}"))
+        .aria_label(format!("Selected range {label}"))
         .absolute()
         .left(px(chip_left))
         .top(px(6.0))
@@ -1771,7 +1920,7 @@ where
             }),
         )
         .child(
-            action("timeline-range-clear", "Let go").on_click(move |_, window, cx| {
+            action("timeline-range-clear", "Clear").on_click(move |_, window, cx| {
                 on_clear(TimelineEvent::ClearRange, window, cx);
             }),
         );

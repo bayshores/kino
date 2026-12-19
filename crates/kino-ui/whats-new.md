@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Drag panel edges to resize; double-click to reset.
 - Select and copy chat text; Reply quotes a message.
 - Rewind opens in the chat, not a pop-up.
 - Calmer note cards in the chat.

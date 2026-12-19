@@ -1283,6 +1283,20 @@ pub struct AgentModelList {
     pub default_efforts: Vec<String>,
 }
 
+/// User-adjusted editor panel sizes (in logical pixels), saved across sessions.
+/// `None` keeps the responsive default formula for that panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PanelSizes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked_drawer_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_label_width: Option<f32>,
+}
+
 /// Complete single-source-of-truth UI state rendered by `crates/kino-ui`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
@@ -1296,6 +1310,8 @@ pub struct AppState {
     pub drawer_pinned: bool,
     pub drawer_idle_rail: bool,
     pub timeline_open: bool,
+    #[serde(default)]
+    pub panel_sizes: PanelSizes,
     pub follow_agent: bool,
     pub playing: bool,
     pub playhead_secs: f64,
@@ -1524,6 +1540,7 @@ impl AppState {
             drawer_pinned: false,
             drawer_idle_rail: false,
             timeline_open: true,
+            panel_sizes: PanelSizes::default(),
             follow_agent: true,
             playing: false,
             playhead_secs: 0.0,
