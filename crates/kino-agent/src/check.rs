@@ -1760,15 +1760,23 @@ pub async fn handle_check(
             let Some(scene) = doc.scenes.iter().find(|s| s.id == report.scene_id) else {
                 continue;
             };
-            let Some(cached) = check_facts::measure_and_cache_perception(
-                svc,
-                &project_id,
-                rev,
-                &doc,
-                scene,
-                &fonts,
-                &media,
-            ) else {
+            let cached = {
+                let svc_p = svc.clone();
+                let pid = project_id.clone();
+                let doc_p = doc.clone();
+                let scene_p = scene.clone();
+                let fonts_p = fonts.clone();
+                let media_p = Arc::clone(&media);
+                tokio::task::spawn_blocking(move || {
+                    check_facts::measure_and_cache_perception(
+                        &svc_p, &pid, rev, &doc_p, &scene_p, &fonts_p, &media_p,
+                    )
+                })
+                .await
+                .ok()
+                .flatten()
+            };
+            let Some(cached) = cached else {
                 continue;
             };
             ran_any = true;

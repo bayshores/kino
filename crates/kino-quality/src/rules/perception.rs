@@ -463,4 +463,39 @@ mod tests {
         assert_eq!(findings[0].rule, "perception_focal_occlusion");
         assert!(findings[0].message.contains("focal subject"));
     }
+
+    #[test]
+    fn check_scene_runs_perception_rules_when_context_provides_facts() {
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.width = 1280.0;
+        scene.height = 720.0;
+        scene.duration = 3.0;
+        doc.scenes = vec![scene.clone()];
+        let mut flat = clean_frame();
+        flat.blank_or_flat = true;
+        flat.luma_spread = 0.001;
+        let mut ctx = crate::types::CheckContext::new();
+        ctx.perception = Some(PerceptionFacts {
+            frames: vec![flat],
+            vision_ran: false,
+            siglip_ran: false,
+            mean_vector_present: false,
+        });
+        let report = crate::catalog::check_scene(
+            &doc,
+            &scene,
+            &crate::types::CheckOptions::data_only(),
+            &ctx,
+        )
+        .expect("check_scene");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule == "perception_blank_frame"),
+            "expected perception_blank_frame via check_scene wiring"
+        );
+        assert!(report.final_render_blocked);
+    }
 }

@@ -1432,10 +1432,31 @@ fn perception_file_name(project_id: &str, rev: u64, scene_id: &str) -> String {
             })
             .collect::<String>()
     };
-    format!("{}-r{rev}-{}.json", clean(project_id), clean(scene_id))
+    let mut hasher = DefaultHasher::new();
+    (project_id, rev, scene_id).hash(&mut hasher);
+    let h = hasher.finish();
+    format!(
+        "{}-r{rev}-{}-{h:016x}.json",
+        clean(project_id),
+        clean(scene_id)
+    )
 }
 
 fn prune_perception_disk(dir: &std::path::Path, keep_path: &std::path::Path) {
+    prune_perception_disk_with_limits(
+        dir,
+        keep_path,
+        PERCEPTION_DISK_MAX_FILES,
+        PERCEPTION_DISK_MAX_BYTES,
+    );
+}
+
+fn prune_perception_disk_with_limits(
+    dir: &std::path::Path,
+    keep_path: &std::path::Path,
+    max_files: usize,
+    max_bytes: u64,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -1459,7 +1480,7 @@ fn prune_perception_disk(dir: &std::path::Path, keep_path: &std::path::Path) {
     let mut total_bytes: u64 = files.iter().map(|(_, len, _)| *len).sum();
     let mut remaining = files.len();
     for (path, len, _) in files {
-        if remaining <= PERCEPTION_DISK_MAX_FILES && total_bytes <= PERCEPTION_DISK_MAX_BYTES {
+        if remaining <= max_files && total_bytes <= max_bytes {
             break;
         }
         if path == keep_path {
@@ -1565,10 +1586,9 @@ fn expected_layers_at(
         }
         let idx = frame_idx.min(len - 1);
         let opacity = item.samples.opacity[idx];
-        if opacity < 0.25 {
+        if opacity < 0.5 {
             continue;
         }
-        any_visible = true;
         let x0 = (item.samples.x0[idx] as f64 / vw).clamp(0.0, 1.0);
         let y0 = (item.samples.y0[idx] as f64 / vh).clamp(0.0, 1.0);
         let x1 = (item.samples.x1[idx] as f64 / vw).clamp(0.0, 1.0);
@@ -1579,7 +1599,9 @@ fn expected_layers_at(
             continue;
         }
         let bx = [x0, y0, w, h];
-        let is_bg = item.kind == "background"
+        let is_bg = item.scene_background
+            || item.kind == "background"
+            || item.role.as_deref() == Some("background")
             || scene
                 .layers
                 .iter()
@@ -1588,6 +1610,7 @@ fn expected_layers_at(
         if is_bg {
             continue;
         }
+        any_visible = true;
         if item.kind == "text" {
             let text = item
                 .text
@@ -1678,17 +1701,36 @@ fn parse_vision_ocr(val: Option<&Value>) -> Vec<kino_quality::types::OcrBox> {
         .collect()
 }
 
+const VISION_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Run local Apple Vision (`kino-measure`) on checkpoint RGBA frames (1 job at a time).
-/// Returns `None` cleanly if `KINO_MEASURE_HELPER=none`, non-macOS, or binary unavailable.
+/// Returns `None` cleanly if `KINO_MEASURE_HELPER=none`, non-macOS, binary unavailable, or timeout.
 fn run_vision_on_frames(
     frames: &[kino_quality::pixels::RgbaFrame],
     width: u32,
     height: u32,
     repo_root: Option<std::path::PathBuf>,
 ) -> Option<Vec<kino_platform::helpers::MeasureFrameAnswer>> {
+    let env_val = std::env::var("KINO_MEASURE_HELPER").ok();
+    run_vision_on_frames_with_env(frames, width, height, repo_root, env_val.as_deref())
+}
+
+fn run_vision_on_frames_with_env(
+    frames: &[kino_quality::pixels::RgbaFrame],
+    width: u32,
+    height: u32,
+    repo_root: Option<std::path::PathBuf>,
+    measure_helper_env: Option<&str>,
+) -> Option<Vec<kino_platform::helpers::MeasureFrameAnswer>> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
+    if measure_helper_env.is_some_and(|v| v.trim().eq_ignore_ascii_case("none")) {
+        return None;
+    }
+    if frames.is_empty() {
+        return None;
+    }
     let helper = crate::ref_text::text_helper(repo_root).ok()?;
     let mut child = Command::new(&helper)
         .args([
@@ -1713,17 +1755,34 @@ fn run_vision_on_frames(
             }
         }
     }
-    let mut answers = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Ok(ans) =
-                serde_json::from_str::<kino_platform::helpers::MeasureFrameAnswer>(line.trim())
-            {
-                answers.push(ans);
+    let stdout = child.stdout.take();
+    let reader_handle = std::thread::spawn(move || {
+        let mut answers = Vec::new();
+        if let Some(stdout) = stdout {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(ans) =
+                    serde_json::from_str::<kino_platform::helpers::MeasureFrameAnswer>(line.trim())
+                {
+                    answers.push(ans);
+                }
             }
         }
-    }
-    let status = child.wait().ok()?;
+        answers
+    });
+    let deadline = std::time::Instant::now() + VISION_CHECK_TIMEOUT;
+    let status = loop {
+        match child.try_wait().ok()? {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_handle.join();
+                return None;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(25)),
+        }
+    };
+    let answers = reader_handle.join().ok()?;
     status.success().then_some(answers)
 }
 
@@ -2026,24 +2085,72 @@ mod tests {
             },
             mean_vector_b64: None,
         };
+        // Punctuation-distinct IDs must produce distinct disk filenames.
+        assert_ne!(
+            perception_file_name("a/b", 1, "s1"),
+            perception_file_name("a:b", 1, "s1")
+        );
+
         store_cached_perception(&dir, sample("p-hit", 3, "s1"));
         let hit = cached_perception(&dir, "p-hit", 3, "s1").expect("cache hit");
         assert_eq!(hit.rev, 3);
         assert!(cached_perception(&dir, "p-hit", 4, "s1").is_none());
 
-        // Write more than PERCEPTION_DISK_MAX_FILES to verify bounded oldest-first eviction.
+        // Write more than PERCEPTION_DISK_MAX_FILES with small spacing so mtime ordering is exact.
+        let p_dir = perception_dir(&dir);
+        let p_hit_file = p_dir.join(perception_file_name("p-hit", 3, "s1"));
+        let mut first_files = Vec::new();
         for i in 0..(PERCEPTION_DISK_MAX_FILES + 4) {
-            store_cached_perception(&dir, sample(&format!("p-{i:03}"), 1, "s1"));
+            let pid = format!("p-{i:03}");
+            store_cached_perception(&dir, sample(&pid, 1, "s1"));
+            let path = p_dir.join(perception_file_name(&pid, 1, "s1"));
+            if i < 3 {
+                first_files.push(path);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let disk_count = std::fs::read_dir(perception_dir(&dir))
+        let disk_count = std::fs::read_dir(&p_dir)
             .unwrap()
             .flatten()
             .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
             .count();
+        assert_eq!(disk_count, PERCEPTION_DISK_MAX_FILES);
         assert!(
-            disk_count <= PERCEPTION_DISK_MAX_FILES,
-            "expected <= {PERCEPTION_DISK_MAX_FILES} files, got {disk_count}"
+            !p_hit_file.exists(),
+            "oldest file p-hit should have been evicted from disk"
         );
+        for old in &first_files {
+            assert!(
+                !old.exists(),
+                "oldest entry {} should be evicted",
+                old.display()
+            );
+        }
+        let newest = p_dir.join(perception_file_name(
+            &format!("p-{:03}", PERCEPTION_DISK_MAX_FILES + 3),
+            1,
+            "s1",
+        ));
+        assert!(newest.exists(), "newest entry should remain on disk");
+
+        // Byte-cap pruning check via prune_perception_disk_with_limits.
+        let keep_big = p_dir.join("keep.json");
+        std::fs::write(&keep_big, vec![b'x'; 256]).unwrap();
+        let old_big = p_dir.join("old-big.json");
+        std::fs::write(&old_big, vec![b'y'; 512]).unwrap();
+        prune_perception_disk_with_limits(&p_dir, &keep_big, 100, 300);
+        let remaining_bytes: u64 = std::fs::read_dir(&p_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+            .filter_map(|e| e.metadata().ok().map(|m| m.len()))
+            .sum();
+        assert!(
+            remaining_bytes <= 300,
+            "expected <= 300 bytes after byte-cap prune, got {remaining_bytes}"
+        );
+        assert!(keep_big.exists(), "keep_path must survive byte-cap pruning");
+
         // Oversized visual vector is stripped cleanly so cache cannot bloat.
         let mut big = sample("p-big", 1, "s1");
         big.mean_vector_b64 = Some("a".repeat(PERCEPTION_VISUAL_VEC_MAX_CHARS + 64));
@@ -2058,16 +2165,57 @@ mod tests {
 
     #[test]
     fn run_vision_on_frames_skips_gracefully_when_disabled() {
-        let prev = std::env::var("KINO_MEASURE_HELPER").ok();
-        // SAFETY: isolated env var tested within unit test scope.
-        unsafe {
-            std::env::set_var("KINO_MEASURE_HELPER", "none");
-        }
-        let res = run_vision_on_frames(&[], 64, 64, None);
-        match prev {
-            Some(v) => unsafe { std::env::set_var("KINO_MEASURE_HELPER", v) },
-            None => unsafe { std::env::remove_var("KINO_MEASURE_HELPER") },
-        }
-        assert!(res.is_none());
+        let dummy = kino_quality::pixels::RgbaFrame {
+            width: 8,
+            height: 8,
+            pixels: vec![128u8; 8 * 8 * 4],
+            cover: None,
+            script_issues: Vec::new(),
+        };
+        assert!(run_vision_on_frames_with_env(&[dummy], 8, 8, None, Some("none")).is_none());
+    }
+
+    #[test]
+    fn expected_layers_ignores_solid_background_and_low_opacity_fades() {
+        let mut doc = kino_schema::create_document();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        scene.width = 1280.0;
+        scene.height = 720.0;
+        scene.duration = 4.0;
+        let mut bg = kino_schema::create_layer_with_id(LayerType::Rectangle, "L1");
+        bg.name = "BG".to_string();
+        bg.x = 0.0;
+        bg.y = 0.0;
+        bg.width = 1280.0;
+        bg.height = 720.0;
+        bg.role = Some(kino_schema::LayerRole::Background);
+        scene.layers.push(bg);
+        let mut title = kino_schema::create_layer_with_id(LayerType::Text, "L2");
+        title.name = "Title".to_string();
+        title.x = 100.0;
+        title.y = 100.0;
+        title.width = 400.0;
+        title.height = 80.0;
+        title.text = "Hello".to_string();
+        title.opacity = 0.2;
+        scene.layers.push(title);
+        doc.scenes = vec![scene.clone()];
+        let view = kino_quality::create_check_view(
+            &doc,
+            "s1",
+            &kino_quality::CheckViewOptions {
+                fps: None,
+                reuse: true,
+                fonts: None,
+            },
+        )
+        .expect("view");
+        let (any_visible, texts, overlays) = expected_layers_at(&view, &scene, 1.0);
+        assert!(
+            !any_visible,
+            "background-only + low-opacity fade must not trigger expected_content"
+        );
+        assert!(texts.is_empty());
+        assert!(overlays.is_empty());
     }
 }

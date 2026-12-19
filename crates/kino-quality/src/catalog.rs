@@ -1693,6 +1693,9 @@ pub fn run_quality(
             }
         }
     }
+    if let Some(perception) = ctx.perception.as_ref() {
+        all_findings.extend(crate::rules::perception::check_perception(perception));
+    }
 
     // Merge document-level and context-level waivers
     let mut active_waivers: Vec<CheckWaiver> =

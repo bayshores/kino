@@ -384,8 +384,16 @@ pub(crate) fn visual_sameness_cosine(
     a: &kino_store::HouseMemoryRecord,
     b: &kino_store::HouseMemoryRecord,
 ) -> Option<f32> {
+    if a.extra.get("visualVecVersion").and_then(Value::as_u64) != Some(1)
+        || b.extra.get("visualVecVersion").and_then(Value::as_u64) != Some(1)
+    {
+        return None;
+    }
     let va = a.extra.get("visualVec")?.as_str()?;
     let vb = b.extra.get("visualVec")?.as_str()?;
+    if va.len() > 4096 || vb.len() > 4096 {
+        return None;
+    }
     let da = kino_ml::decode_vector(va).ok()?;
     let db = kino_ml::decode_vector(vb).ok()?;
     if da.len() != db.len() || da.is_empty() {
@@ -691,9 +699,8 @@ async fn action_queue(
                 for f in blocking.iter().take(6) {
                     lines.push(format!("  error {}: {}", f.rule, f.message));
                 }
-                let refused = ToolResponse::error("check_failed", lines.join("\n")).with_next(
-                    "check {deep:true} shows full perception findings; fix the blank/corrupt frame and re-render.",
-                );
+                let refused = ToolResponse::error("check_failed", lines.join("\n"))
+                    .with_next(r#"check {"deep":true}"#);
                 let still = format.is_still();
                 return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
             }
@@ -1906,5 +1913,16 @@ mod tests {
         let sim = visual_sameness_cosine(&roundtrip, &rec_b).expect("cosine similarity");
         assert!(sim > 0.99, "expected identical vectors near 1.0, got {sim}");
         assert!(visual_sameness_cosine(&roundtrip, &legacy).is_none());
+
+        // Reject wrong visualVecVersion and oversized visualVec payloads cleanly.
+        let mut wrong_ver = rec_a.clone();
+        wrong_ver.extra.insert("visualVecVersion".into(), json!(99));
+        assert!(visual_sameness_cosine(&wrong_ver, &rec_b).is_none());
+
+        let mut oversized = rec_a.clone();
+        oversized
+            .extra
+            .insert("visualVec".into(), json!("A".repeat(4097)));
+        assert!(visual_sameness_cosine(&oversized, &rec_b).is_none());
     }
 }

@@ -751,7 +751,20 @@ impl SiglipModelPaths {
     /// Checks `KINO_SIGLIP_DIR` (`"none"` disables discovery), `$HF_HOME/hub/...`, and
     /// `~/.cache/huggingface/hub/...`. Returns `Some` only when a vision ONNX file exists locally.
     pub fn discover_local() -> Option<Self> {
-        if let Ok(raw) = std::env::var("KINO_SIGLIP_DIR") {
+        Self::discover_local_from(
+            std::env::var("KINO_SIGLIP_DIR").ok().as_deref(),
+            std::env::var("HF_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        )
+    }
+
+    /// Pure local filesystem discovery helper parameterized by env values for race-free testing.
+    pub fn discover_local_from(
+        kino_siglip_dir: Option<&str>,
+        hf_home: Option<&str>,
+        home: Option<&str>,
+    ) -> Option<Self> {
+        if let Some(raw) = kino_siglip_dir {
             let trimmed = raw.trim();
             if trimmed.eq_ignore_ascii_case("none") || trimmed.is_empty() {
                 return None;
@@ -761,14 +774,14 @@ impl SiglipModelPaths {
         }
 
         let mut hub_roots = Vec::new();
-        if let Ok(hf_home) = std::env::var("HF_HOME") {
-            let trimmed = hf_home.trim();
+        if let Some(raw) = hf_home {
+            let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 hub_roots.push(PathBuf::from(trimmed).join("hub"));
             }
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let trimmed = home.trim();
+        if let Some(raw) = home {
+            let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 hub_roots.push(PathBuf::from(trimmed).join(".cache/huggingface/hub"));
             }
@@ -1139,19 +1152,13 @@ mod tests {
         let err = siglip.embed_texts(&["skateboarder"]).unwrap_err();
         assert!(matches!(err, MlError::ModelUnavailable(_)));
 
-        let prev = std::env::var("KINO_SIGLIP_DIR").ok();
-        // SAFETY: isolated test env check.
-        unsafe {
-            std::env::set_var("KINO_SIGLIP_DIR", "none");
-        }
-        assert!(SiglipModelPaths::discover_local().is_none());
-        unsafe {
-            std::env::set_var("KINO_SIGLIP_DIR", "/nonexistent/siglip");
-        }
-        assert!(SiglipModelPaths::discover_local().is_none());
-        match prev {
-            Some(v) => unsafe { std::env::set_var("KINO_SIGLIP_DIR", v) },
-            None => unsafe { std::env::remove_var("KINO_SIGLIP_DIR") },
-        }
+        assert!(SiglipModelPaths::discover_local_from(Some("none"), None, None).is_none());
+        assert!(
+            SiglipModelPaths::discover_local_from(Some("/nonexistent/siglip"), None, None)
+                .is_none()
+        );
+        assert!(
+            SiglipModelPaths::discover_local_from(None, Some("/nonexistent/hf"), None).is_none()
+        );
     }
 }
