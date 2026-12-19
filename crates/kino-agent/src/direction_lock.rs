@@ -620,6 +620,7 @@ pub(crate) fn lock_left(state: &AgentState) -> Vec<&'static str> {
 
 /// The lock step and its call when the video is past a rough first pass and its direction is not
 /// locked, else None.
+#[cfg(test)]
 pub(crate) fn lock_needed(
     state: &AgentState,
     doc: Option<&Document>,

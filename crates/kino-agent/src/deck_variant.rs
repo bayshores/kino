@@ -351,19 +351,7 @@ pub(crate) fn media_keys(document: &Value) -> Vec<String> {
 
 /// The project's next `count` decks after its current one (service-deck.mjs nextDecks): rerolls
 /// current + 1 to current + count, dealt from the brief's style, the material, the footage facts,
-/// the labeled references and recent decks.
-pub(crate) fn next_decks(
-    document: &Document,
-    state: &kino_store::AgentState,
-    recent: &[RecentDeckEntry],
-    count: usize,
-    found: (&FootageFacts, &[Evidence]),
-) -> Vec<Value> {
-    next_decks_with_house(document, state, recent, &[], count, found)
-}
-
-/// Like [`next_decks`], also steering away from deck cards and effect tags recorded in the last
-/// `RECENT_PROJECTS` house memory entries.
+/// the labeled references, recent decks, and the last `RECENT_PROJECTS` house memory entries.
 pub(crate) fn next_decks_with_house(
     document: &Document,
     state: &kino_store::AgentState,

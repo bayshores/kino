@@ -2141,10 +2141,17 @@ mod tests {
         assert_eq!(tweak_delta["newFindings"], json!(0), "{tweak_delta}");
 
         // Crossing from rough/sketch (9 layers) to real_edit (10 layers, 16s, briefed) flips
-        // existing warnings into blocking findings, so compute_check_delta must report +newFindings.
+        // existing TECHNICAL_WARN_GATES warnings (music_hard_stop) into blocking findings, so
+        // compute_check_delta must report +newFindings.
         let mut sketch_doc = before_doc.clone();
         sketch_doc.scenes[0].duration = 16.0;
-        for i in 0..8 {
+        let mut music = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "music1");
+        music.name = "music".to_string();
+        music.src = "track.mp3".to_string();
+        music.volume = 0.8;
+        music.visible = true;
+        sketch_doc.scenes[0].layers.push(music);
+        for i in 0..7 {
             let mut pad = kino_schema::create_layer_with_id(
                 kino_schema::LayerType::Rectangle,
                 format!("pad{i}"),
@@ -2159,8 +2166,8 @@ mod tests {
         }
         let mut real_doc = sketch_doc.clone();
         let mut tenth =
-            kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "pad8");
-        tenth.name = "Pad8".to_string();
+            kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "pad7");
+        tenth.name = "Pad7".to_string();
         tenth.x = 90.0;
         tenth.y = 500.0;
         tenth.width = 20.0;
@@ -2178,9 +2185,9 @@ mod tests {
         let transition = compute_check_delta(
             &svc,
             "p-delta",
-            1,
+            3,
             &sketch_doc,
-            2,
+            4,
             &real_doc,
             &state_with_real,
         )
