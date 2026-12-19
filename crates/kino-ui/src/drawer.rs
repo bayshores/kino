@@ -120,6 +120,8 @@ pub enum DrawerEvent {
     CopyMessage(String),
     /// Quote a message (or the words selected in it) in the note being written.
     ReplyTo(String),
+    /// A Markdown link inside a chat message was clicked.
+    OpenLink(String),
     ToggleRawCalls,
     UndoTurn,
     /// Opens a turn for review (marks what it changed), or closes the review.
@@ -1679,6 +1681,8 @@ where
         .child(left_meta)
         .child(right_meta);
 
+    let on_open_link = on_event.clone();
+    let body_color = if msg.is_user { theme.fg0 } else { theme.fg_mid };
     let mut inner = div()
         .flex_1()
         .min_w(px(0.0))
@@ -1686,16 +1690,14 @@ where
         .flex_col()
         .gap(px(5.0))
         .child(meta_row)
-        .child(
-            div()
-                .text_size(px(13.5))
-                .text_color(if msg.is_user { theme.fg0 } else { theme.fg_mid })
-                .child(crate::select_text::selectable(
-                    msg.id.clone(),
-                    msg.text.clone(),
-                    theme.accent.opacity(0.32),
-                )),
-        );
+        .child(crate::markdown::render_markdown(
+            &msg.id,
+            &msg.text,
+            body_color,
+            theme,
+            fonts,
+            move |url, window, cx| on_open_link(DrawerEvent::OpenLink(url), window, cx),
+        ));
 
     if !msg.work_steps.is_empty() {
         // A finished reply folds its steps into one chip ("14 steps, 3 min"); a click opens them.

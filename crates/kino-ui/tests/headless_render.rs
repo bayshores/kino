@@ -1192,6 +1192,61 @@ fn main() {
             800,
             ThemeMode::Dark,
         ),
+        (
+            "chat-markdown",
+            {
+                use kino_ui::ChatMessage;
+                let mut s = AppState::demo_populated();
+                s.crew.clear();
+                s.drawer_open = true;
+                s.drawer_tab = DrawerTab::Chat;
+                s.chat_messages = vec![
+                    ChatMessage {
+                        id: "md-u1".to_string(),
+                        sender: "You".to_string(),
+                        is_user: true,
+                        text: "> Check the final export levels\n\nExport a 1080p draft and summarize the stems.".to_string(),
+                        timestamp_label: "02:04".to_string(),
+                        frame_time_secs: None,
+                        is_frame_note: false,
+                        work_steps: Vec::new(),
+                        project_rev: Some(4),
+                    },
+                    ChatMessage {
+                        id: "md-a1".to_string(),
+                        sender: "Agent".to_string(),
+                        is_user: false,
+                        text: "\
+### Output file
+- **Video:** [out.mp4](file:///Users/seane/Library/Application%20Support/kino/data/agent/chat/2ea4a0eba404/work/out.mp4) (1920×1080, 30 fps, `H.264 High` at 20.1 Mbps)
+- **Measured audio:** `-11.3 LUFS` integrated, `-1.3 dBTP` true peak
+
+### What is inside (built by [build_audio.py](file:///Users/seane/work/scripts/build_audio.py) and [render_plates.py](file:///Users/seane/work/scripts/render_plates.py))
+1. Audio mix (*4 live stems* in kino): Scorned cut
+2. Visual plates rendered at `60 fps`
+
+| Stem | Level |
+| :--- | ---: |
+| Music | `-12.0 dB` |
+| SFX | `-6.5 dB` |
+
+```sh
+ffmpeg -i out.mp4 -af ebur128 -f null -
+```"
+                        .to_string(),
+                        timestamp_label: "02:06".to_string(),
+                        frame_time_secs: None,
+                        is_frame_note: false,
+                        work_steps: Vec::new(),
+                        project_rev: None,
+                    },
+                ];
+                s
+            },
+            1440,
+            900,
+            ThemeMode::Dark,
+        ),
     ];
 
     for mode in [ThemeMode::Dark, ThemeMode::Light] {

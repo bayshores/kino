@@ -21,8 +21,10 @@ const PLUS_JAKARTA_600_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Sem
 const PLUS_JAKARTA_700_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Bold.ttf");
 const PLUS_JAKARTA_800_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-ExtraBold.ttf");
 const INTER_400_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
+const INTER_400_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400-italic.ttf");
 const INTER_500_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
 const INTER_600_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
+const INTER_600_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600-italic.ttf");
 const INTER_700_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
 const DM_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/DMMono-Regular.ttf");
 const DM_MONO_MEDIUM_TTF: &[u8] = include_bytes!("../fonts/DMMono-Medium.ttf");
@@ -64,8 +66,10 @@ pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
         Cow::Borrowed(PLUS_JAKARTA_700_TTF),
         Cow::Borrowed(PLUS_JAKARTA_800_TTF),
         Cow::Borrowed(INTER_400_TTF),
+        Cow::Borrowed(INTER_400_ITALIC_TTF),
         Cow::Borrowed(INTER_500_TTF),
         Cow::Borrowed(INTER_600_TTF),
+        Cow::Borrowed(INTER_600_ITALIC_TTF),
         Cow::Borrowed(INTER_700_TTF),
         Cow::Borrowed(DM_MONO_REGULAR_TTF),
         Cow::Borrowed(DM_MONO_MEDIUM_TTF),

@@ -3385,6 +3385,26 @@ impl KinoWorkspaceView {
                     self.pending_focus_window = true;
                 }
             }
+            DrawerEvent::OpenLink(url) => {
+                if let Some(path) = crate::markdown::parse_file_url(&url) {
+                    let result = if path.is_dir() {
+                        kino_platform::reveal_in_finder(&path)
+                    } else if path.is_file() {
+                        kino_platform::open_file(&path)
+                    } else {
+                        self.state.status_flash = Some("File not found.".to_string());
+                        return;
+                    };
+                    if let Err(err) = result {
+                        self.state.status_flash = Some(err.to_string());
+                    }
+                } else if (url.starts_with("https://") || url.starts_with("http://"))
+                    && kino_platform::open_external_url(&url).is_err()
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    self.state.status_flash = Some("Link copied.".to_string());
+                }
+            }
             DrawerEvent::StopAgent => {
                 self.stop_active_agent();
             }

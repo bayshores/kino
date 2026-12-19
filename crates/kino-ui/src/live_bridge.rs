@@ -4759,11 +4759,6 @@ fn running_call_line(snap: &kino_agent::crew::CrewSnapshot, project_id: &str) ->
     )
 }
 
-/// An agent's reply without Markdown marks the notes panel would show as-is (`**`, backticks).
-fn plain_markdown(text: &str) -> String {
-    text.replace("**", "").replace("__", "").replace('`', "")
-}
-
 fn project_chat_messages(
     thread: Option<&kino_agent::chat::ChatThread>,
     agent_state: &AgentState,
@@ -4809,11 +4804,7 @@ fn project_chat_messages(
                 id: m.id.clone(),
                 sender,
                 is_user,
-                text: if is_user {
-                    m.text.clone()
-                } else {
-                    plain_markdown(&m.text)
-                },
+                text: m.text.clone(),
                 timestamp_label: format_iso_hhmm(&m.at),
                 frame_time_secs: None,
                 is_frame_note: false,
@@ -4826,7 +4817,7 @@ fn project_chat_messages(
                 id: "streaming".to_string(),
                 sender: "Agent".to_string(),
                 is_user: false,
-                text: plain_markdown(&t.streaming_words),
+                text: t.streaming_words.clone(),
                 timestamp_label: "Now".to_string(),
                 frame_time_secs: None,
                 is_frame_note: false,
@@ -6770,7 +6761,10 @@ mod tests {
         assert_eq!(known_tool_words("call_mcp_tool"), None);
         assert_eq!(tool_words("kino.edit"), "Editing");
         assert_eq!(tool_words("mcp_kino_app_check"), "Checking the video");
-        assert_eq!(plain_markdown("**Look:** `hello`"), "Look: hello");
+        assert_eq!(
+            crate::markdown::parse_inline("**Look:** `hello`").plain,
+            "Look: hello"
+        );
         // A test app's agent stays in its own data folder; the person's app passes none.
         let home_s = home.path.display().to_string();
         let own = home_data_dir(&home.path);
