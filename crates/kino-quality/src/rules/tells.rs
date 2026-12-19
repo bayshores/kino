@@ -427,20 +427,33 @@ pub fn check_stacked_label(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             let horiz_overlap = lb.x0 < hb.x1 && lb.x1 > hb.x0;
             if horiz_overlap && gap >= -4.0 && gap <= head_size * 1.4 {
                 reported.insert(label.id.clone());
-                let fix = if matches!(label.role.as_deref(), Some("caption" | "logo")) {
-                    let dy = -(head_size * 1.6 - gap).max(24.0).round();
+                // Never auto-delete user copy based only on role; prefer a bounds-clamped vertical move.
+                let margin = (view.height * 0.04).round();
+                let need_up = (head_size * 1.55 - gap).max(24.0).round();
+                let up_dy = -need_up;
+                let below_dy = (hb.y1 + (head_size * 0.45).max(20.0) - lb.y0).round();
+                let fix = if lb.y0 + up_dy >= margin {
                     FixSpec::Move {
                         item_id: label.id.clone(),
                         dx: 0.0,
-                        dy,
+                        dy: up_dy,
                         auto: true,
-                        why: Some("separated label vertically from the headline".to_string()),
+                        why: Some(
+                            "separated label above the headline inside the frame".to_string(),
+                        ),
+                    }
+                } else if lb.y1 + below_dy <= view.height - margin {
+                    FixSpec::Move {
+                        item_id: label.id.clone(),
+                        dx: 0.0,
+                        dy: below_dy,
+                        auto: true,
+                        why: Some("moved label below the headline inside the frame".to_string()),
                     }
                 } else {
-                    FixSpec::DeleteItem {
-                        item_id: label.id.clone(),
-                        auto: true,
-                    }
+                    FixSpec::hint(
+                        "Separate the eyebrow/kicker label spatially from the headline or remove it explicitly if decorative.",
+                    )
                 };
                 out.push(
                     Finding::new(

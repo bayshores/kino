@@ -550,9 +550,9 @@ fn safe_move_candidates(view: &CheckView, item: &ViewItem, b: Rect, idx: usize) 
 
 fn minimal_scrim_opacity(
     text_color: &str,
-    text_alpha: f64,
     scrim: &str,
-    behind: &[[u8; 3]],
+    samples: &[(usize, f64, String, Vec<[u8; 3]>)],
+    item: &ViewItem,
     required: f64,
 ) -> f64 {
     let Some(srgba) = hex_rgba(scrim) else {
@@ -560,17 +560,21 @@ fn minimal_scrim_opacity(
     };
     let steps = [0.50, 0.58, 0.66, 0.72, 0.78, 0.85, 0.92];
     for &a in &steps {
-        let composited: Vec<[u8; 3]> = behind
-            .iter()
-            .map(|&px| {
-                [
-                    (srgba[0] as f64 * a + px[0] as f64 * (1.0 - a)).round() as u8,
-                    (srgba[1] as f64 * a + px[1] as f64 * (1.0 - a)).round() as u8,
-                    (srgba[2] as f64 * a + px[2] as f64 * (1.0 - a)).round() as u8,
-                ]
-            })
-            .collect();
-        if contrast_over(text_color, text_alpha, &composited).is_some_and(|r| r >= required) {
+        let passes_all = samples.iter().all(|(idx, _, _, behind)| {
+            let composited: Vec<[u8; 3]> = behind
+                .iter()
+                .map(|&px| {
+                    [
+                        (srgba[0] as f64 * a + px[0] as f64 * (1.0 - a)).round() as u8,
+                        (srgba[1] as f64 * a + px[1] as f64 * (1.0 - a)).round() as u8,
+                        (srgba[2] as f64 * a + px[2] as f64 * (1.0 - a)).round() as u8,
+                    ]
+                })
+                .collect();
+            contrast_over(text_color, item.samples.opacity[*idx] as f64, &composited)
+                .is_some_and(|r| r >= required)
+        });
+        if passes_all {
             return a;
         }
     }
@@ -716,13 +720,7 @@ fn contrast_fix_cascade(
 
     // Step 3 (last resort): subtle timed scrim/plate inheriting the text's visibility and animations.
     let scrim_fill = scrim_color_for(&worst.2);
-    let scrim_alpha = minimal_scrim_opacity(
-        &worst.2,
-        item.samples.opacity[worst.0] as f64,
-        scrim_fill,
-        &worst.3,
-        required,
-    );
+    let scrim_alpha = minimal_scrim_opacity(&worst.2, scrim_fill, measured_list, item, required);
     let font_size = view.drawn_size(item);
     let radius = (font_size * 0.16).clamp(6.0, 14.0).round();
     FixSpec::Plate {
@@ -1948,13 +1946,27 @@ pub fn check_dark_under_title(
             .into_iter()
             .next()
             .unwrap_or_else(|| "#ffffff".to_string());
-        let card_fill = if scrim_color_for(&title_fill) == "#f5f5f7" {
-            "#f2f2f5"
+        let title_luma = hex_rgba(&title_fill)
+            .map(|rgba| luminance([rgba[0], rgba[1], rgba[2]]))
+            .unwrap_or(1.0);
+        // Never slap an opaque dark rounded card onto dark footage. If the title itself is dark,
+        // lift its fill to crisp light text; otherwise leave a craft hint to adjust the clip timing.
+        let fix = if title_luma < 0.35 {
+            let mut props = BTreeMap::new();
+            props.insert("fill".to_string(), json!("#f5f5f7"));
+            FixSpec::Item {
+                item_id: title.id.clone(),
+                properties: props,
+                auto: true,
+                why: Some(
+                    "lifted dark title fill to #f5f5f7 for clarity over dark footage".to_string(),
+                ),
+            }
         } else {
-            "#16161a"
+            FixSpec::hint(
+                "Show a clearer moment of the clip under the title (adjust mediaOffset) or move the title to a stronger shot.",
+            )
         };
-        let font_size = view.drawn_size(title);
-        let radius = (font_size * 0.16).clamp(8.0, 18.0).round();
         findings.push(
             Finding::new(
                 "dark_under_title",
@@ -1974,14 +1986,7 @@ pub fn check_dark_under_title(
                 format!("{} of {TITLE_SAMPLES} samples dark or flat", empty.len()),
                 format!("luma >= {DARK_LUMA} and spread >= {FLAT_SPREAD}"),
             )
-            .with_fix(FixSpec::Plate {
-                item_id: title.id.clone(),
-                box_rect: padded_plate_rect(box_at(title, mid_idx), view, font_size),
-                fill: card_fill.to_string(),
-                opacity: 0.86,
-                radius,
-                auto: true,
-            }),
+            .with_fix(fix),
         );
     }
     findings

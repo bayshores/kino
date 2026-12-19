@@ -537,22 +537,21 @@ pub fn check_voice_under_bed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         let covering = heard(from, to);
         let text: String = line.text.chars().take(50).collect();
         let drop_db = (WORDS_OVER_BED - least).max(1.0);
+        // Never treat a muted bed (volume <= 0.0) as 1.0 or emit an update that unmutes it.
         let loudest_bed = beds
             .iter()
+            .filter(|item| item.layer.volume > 0.0)
             .filter_map(|item| {
                 bed_loudness(std::slice::from_ref(item), from, to).map(|lufs| (lufs, item.layer))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, layer)| layer);
         let fix = if let Some(bed_layer) = loudest_bed {
-            let cur_vol = if bed_layer.volume > 0.0 {
-                bed_layer.volume
-            } else {
-                1.0
-            };
-            let next_vol = ((cur_vol * 10_f64.powf(-drop_db / 20.0)).clamp(0.05, 1.0) * 1000.0)
-                .round()
-                / 1000.0;
+            let cur_vol = bed_layer.volume;
+            let floor = 0.05_f64.min(cur_vol);
+            let next_vol =
+                ((cur_vol * 10_f64.powf(-drop_db / 20.0)).clamp(floor, cur_vol) * 1000.0).round()
+                    / 1000.0;
             let mut props = std::collections::BTreeMap::new();
             props.insert("volume".to_string(), serde_json::json!(next_vol));
             FixSpec::Layer {

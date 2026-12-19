@@ -624,18 +624,23 @@ pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
             let mid_idx = (run.from + run.to) / 2;
             let b1 = box_at(one, mid_idx);
             let b2 = box_at(two, mid_idx);
+            // Sort vertically so separation always pushes the upper box up and lower box down.
+            let (top_item, top_b, bot_item, bot_b) = if b1.y0 <= b2.y0 {
+                (one, b1, two, b2)
+            } else {
+                (two, b2, one, b1)
+            };
             let gap = (view.drawn_size(two).max(view.drawn_size(one)) * 0.28)
                 .max(12.0)
                 .round();
             let margin = 0.06 * view.height;
-            let down_dy = (b1.y1 + gap - b2.y0).round();
-            let up_dy = (b1.y0 - gap - b2.y1).round();
-            let prefer_down = b2.center().1 >= b1.center().1;
-            let can_down = b2.y1 + down_dy <= view.height - margin;
-            let can_up = b2.y0 + up_dy >= margin;
-            let fix = if (prefer_down && can_down) || (!can_up && can_down) {
+            let down_dy = (top_b.y1 + gap - bot_b.y0).round();
+            let up_dy = (bot_b.y0 - gap - top_b.y1).round();
+            let can_down = bot_b.y1 + down_dy <= view.height - margin;
+            let can_up = top_b.y0 + up_dy >= margin;
+            let fix = if can_down {
                 FixSpec::Move {
-                    item_id: two.id.clone(),
+                    item_id: bot_item.id.clone(),
                     dx: 0.0,
                     dy: down_dy,
                     auto: true,
@@ -646,7 +651,7 @@ pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
                 }
             } else if can_up {
                 FixSpec::Move {
-                    item_id: two.id.clone(),
+                    item_id: top_item.id.clone(),
                     dx: 0.0,
                     dy: up_dy,
                     auto: true,
@@ -656,29 +661,36 @@ pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
                     )),
                 }
             } else {
-                let half = ((b1.y1 + gap - b2.y0) * 0.5).ceil();
-                FixSpec::Group {
-                    changes: vec![
-                        FixSpec::Move {
-                            item_id: one.id.clone(),
-                            dx: 0.0,
-                            dy: -half,
-                            auto: true,
-                            why: None,
-                        },
-                        FixSpec::Move {
-                            item_id: two.id.clone(),
-                            dx: 0.0,
-                            dy: half,
-                            auto: true,
-                            why: None,
-                        },
-                    ],
-                    auto: true,
-                    push: false,
-                    why: Some(
-                        "separated both text boxes vertically to clear collision".to_string(),
-                    ),
+                let need = (top_b.y1 + gap - bot_b.y0).ceil();
+                let max_up = (top_b.y0 - margin).max(0.0);
+                let top_dy = -((need * 0.5).ceil().min(max_up));
+                let bot_dy = (need + top_dy).ceil();
+                if top_b.y0 + top_dy >= margin && bot_b.y1 + bot_dy <= view.height - margin {
+                    FixSpec::Group {
+                        changes: vec![
+                            FixSpec::Move {
+                                item_id: top_item.id.clone(),
+                                dx: 0.0,
+                                dy: top_dy,
+                                auto: true,
+                                why: None,
+                            },
+                            FixSpec::Move {
+                                item_id: bot_item.id.clone(),
+                                dx: 0.0,
+                                dy: bot_dy,
+                                auto: true,
+                                why: None,
+                            },
+                        ],
+                        auto: true,
+                        push: false,
+                        why: Some(
+                            "separated both text boxes vertically within the frame".to_string(),
+                        ),
+                    }
+                } else {
+                    FixSpec::hint("Separate the two text boxes or stagger their timing.")
                 }
             };
             findings.push(
