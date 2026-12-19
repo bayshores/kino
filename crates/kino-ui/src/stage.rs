@@ -826,11 +826,19 @@ fn render_scene_chip(
         .map(|scene| scene.name.as_str())
         .unwrap_or_default();
     let label = format!("{}/{count} {name}", index + 1);
+    // The chip glides down when the render dock or card takes the top corner, and back up.
+    crate::motion::tween_on("stage-scene-chip-drop", below_dock, move |drop| {
+        scene_chip(label, 14.0 + 48.0 * drop, on_event)
+    })
+}
+
+/// The chip itself, `top` pixels from the picture's top edge.
+fn scene_chip(label: String, top: f32, on_event: Option<StageEventHandler>) -> gpui::Stateful<Div> {
     div()
         .id("stage-scene-chip")
         .absolute()
         .right(px(14.0))
-        .top(px(if below_dock { 62.0 } else { 14.0 }))
+        .top(px(top))
         .max_w(px(220.0))
         .h(px(26.0))
         .px(px(9.0))
@@ -1182,12 +1190,20 @@ fn render_stage_render_dock(
                 })
                 .child(
                     div()
+                        .flex()
+                        .flex_row()
                         .font_family(fonts.display.clone())
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.fg0)
                         .whitespace_nowrap()
-                        .child(format!("{label}, {pct_clamped}%")),
+                        .child(format!("{label}, "))
+                        // The percent ticks: its box fits "100%", so the dock keeps its width.
+                        .child(
+                            div()
+                                .w(px(time_room("100", 11.5) + 11.5 * 0.9))
+                                .child(format!("{pct_clamped}%")),
+                        ),
                 )
                 .child(
                     div()
@@ -1602,6 +1618,8 @@ pub fn render_stage_transport_with_options(
 
     // The current time has a fixed width so the scrub rail does not shift while playing.
     let tc_size = if compact { 13.5 } else { 15.0 };
+    // The room fits the project's length (the longest the clock reads), so it never changes.
+    let tc_room = time_room(&total_tc, tc_size);
     let mut timecode = div()
         .flex_shrink_0()
         .flex()
@@ -1612,7 +1630,7 @@ pub fn render_stage_transport_with_options(
         .whitespace_nowrap()
         .child(
             div()
-                .w(px(current_tc.chars().count() as f32 * tc_size * 0.6))
+                .w(px(tc_room))
                 .text_size(px(tc_size))
                 .font_weight(FontWeight::BOLD)
                 .text_color(ink)
@@ -1630,17 +1648,10 @@ pub fn render_stage_transport_with_options(
     }
 
     let lock_cb = on_event.cloned();
-    let lock_label = if tight {
-        if beat_locked {
-            "Locked".to_string()
-        } else {
-            "Lock".to_string()
-        }
-    } else if beat_locked {
-        format!("Locked {beat_time_short}")
-    } else {
-        format!("Lock {beat_time_short}")
-    };
+    let lock_label = if beat_locked { "Locked" } else { "Lock" };
+    // The time ticks while playing: it sits in a box as wide as the longest time, so the pill
+    // keeps its width.
+    let lock_time_room = time_room(&format_short_time(state.project.duration_secs), 12.5);
     let lock_mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
     let (lock_ink_off, lock_ink_on) = if matte {
         (theme.fg_mid, theme.ok)
@@ -1684,7 +1695,14 @@ pub fn render_stage_transport_with_options(
             beat_locked,
         ))
         .child(crate::motion::tween_on("lock-ink", beat_locked, move |t| {
-            let words = div().child(crate::motion::text_swap("lock-label", lock_label));
+            let words = div()
+                .flex()
+                .flex_row()
+                .gap(px(4.0))
+                .child(crate::motion::text_swap("lock-label", lock_label))
+                .when(!tight, |d| {
+                    d.child(div().w(px(lock_time_room)).child(beat_time_short))
+                });
             if t > 0.001 && t < 0.999 {
                 words.text_color(crate::motion::mix(lock_ink_off, lock_ink_on, t))
             } else {
@@ -1838,18 +1856,30 @@ pub fn render_stage_transport_with_options(
     let kind = trailing.as_ref().map(|_| trailing_kind(state));
     let ghost_theme = *theme;
     // New buttons fade in; buttons that go away fade out as a quiet copy.
+    // Their room grows and shrinks with the fade, so Lock and Redo glide instead of jumping.
     let trailing_fade = crate::motion::key_fade("voice-trailing", kind, move |old, _, t| {
         match (trailing, old.flatten()) {
-            (Some(trailing), _) => div()
-                .flex_shrink_0()
-                .opacity(t)
-                .child(trailing)
-                .into_any_element(),
-            (None, Some(old)) if t < 1.0 => div()
-                .flex_shrink_0()
-                .opacity(1.0 - t)
-                .child(trailing_ghost(old, &ghost_theme))
-                .into_any_element(),
+            (Some(trailing), before) => {
+                let room = if before.is_none() { t } else { 1.0 };
+                crate::motion::ease_size(
+                    "voice-trailing-room",
+                    crate::motion::SizeAxis::Width,
+                    room,
+                    div().flex_shrink_0().pr(px(8.0)).opacity(t).child(trailing),
+                )
+                .into_any_element()
+            }
+            (None, Some(old)) if t < 1.0 => crate::motion::ease_size(
+                "voice-trailing-room",
+                crate::motion::SizeAxis::Width,
+                1.0 - t,
+                div()
+                    .flex_shrink_0()
+                    .pr(px(8.0))
+                    .opacity(1.0 - t)
+                    .child(trailing_ghost(old, &ghost_theme)),
+            )
+            .into_any_element(),
             // Out of the flow, so the bar's gap does not count it.
             _ => div().absolute().into_any_element(),
         }
@@ -1862,11 +1892,21 @@ pub fn render_stage_transport_with_options(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            // The gap after the trailing buttons lives inside their eased room.
             .child(trailing_fade)
-            .child(lock_btn)
+            .child(lock_btn.mr(px(8.0)))
             .child(redo_btn),
     )
+}
+
+/// The width a clock reading like `longest` takes at `size`, for a box that must not change width
+/// while the digits tick: digits count 0.68 em and the colon or dot 0.34 em.
+fn time_room(longest: &str, size: f32) -> f32 {
+    longest
+        .chars()
+        .map(|c| if c.is_ascii_digit() { 0.68 } else { 0.34 })
+        .sum::<f32>()
+        * size
 }
 
 /// 1-Tap Redo Liquid Glass Popover anchored cleanly above `Redo beat` without floating
