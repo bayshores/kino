@@ -384,9 +384,26 @@ fn safe_cache_part(raw: &str) -> String {
     }
 }
 
+fn watch_cache_hash(project_id: &str, rev: u64, scene_id: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(project_id.as_bytes());
+    mix(&[0]);
+    mix(&rev.to_le_bytes());
+    mix(&[0]);
+    mix(scene_id.as_bytes());
+    hash
+}
+
 fn watch_video_path(data_dir: &Path, project_id: &str, rev: u64, scene_id: &str) -> PathBuf {
+    let hash = watch_cache_hash(project_id, rev, scene_id);
     watch_cache_dir(data_dir).join(format!(
-        "{}-r{}-{}.mp4",
+        "{}-r{}-{}-{hash:016x}.mp4",
         safe_cache_part(project_id),
         rev,
         safe_cache_part(scene_id)
@@ -663,6 +680,16 @@ pub async fn handle_look(
     }
     if mode == "review" {
         let watch_only = watch && !include_frames;
+        // Render or reuse the watch video BEFORE look_review persists reviews[scene_id] so a
+        // failed video render never stamps final-gate review complete.
+        let watch_video = if watch {
+            Some(
+                ensure_watch_video(svc, &project_id, rev, Arc::clone(&doc), &scene, &data_dir)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let look = crate::review::ReviewLook {
             svc,
             project_id: &project_id,
@@ -676,10 +703,7 @@ pub async fn handle_look(
             watch_only,
         };
         let mut answer = Box::pin(crate::review::look_review(look)).await?;
-        if watch {
-            let (info, cached) =
-                ensure_watch_video(svc, &project_id, rev, Arc::clone(&doc), &scene, &data_dir)
-                    .await?;
+        if let Some((info, cached)) = watch_video {
             attach_watch_video(&mut answer, &info, cached);
         }
         if !watch_only {
@@ -753,6 +777,7 @@ pub async fn handle_look(
     }
     if mode == "source" && watch && !include_frames {
         let records = svc.media().read_all_records()?;
+        let asked_layer = input["layer"].is_string();
         let found_src = source_clip(
             &doc,
             &codes,
@@ -764,11 +789,15 @@ pub async fn handle_look(
         )
         .map(|(src, _)| src)
         .or_else(|| {
-            scene
-                .layers
-                .iter()
-                .find(|l| l.layer_type == LayerType::Video && !l.src.is_empty())
-                .map(|l| l.src.clone())
+            if asked_layer {
+                None
+            } else {
+                scene
+                    .layers
+                    .iter()
+                    .find(|l| l.layer_type == LayerType::Video && !l.src.is_empty())
+                    .map(|l| l.src.clone())
+            }
         });
         if let Some(src) = found_src
             && let Some(video_path) = resolve_media_file(svc, &src)
@@ -781,14 +810,8 @@ pub async fn handle_look(
             attach_watch_video(&mut answer, &info, true);
             return Ok(answer);
         }
-        let (info, cached) =
-            ensure_watch_video(svc, &project_id, rev, Arc::clone(&doc), &scene, &data_dir).await?;
-        let mut answer = ToolResponse::ok(
-            json!({ "mode": "source", "rev": rev, "scene": scene.id }),
-            String::new(),
-        );
-        attach_watch_video(&mut answer, &info, cached);
-        return Ok(answer);
+        // Image layers, missing clips, or scenes without source video fall through to the normal
+        // `source` path rather than silently returning the full rendered scene MP4.
     }
 
     let (scene_shots, shot_unknown_lines) =
@@ -2043,8 +2066,21 @@ mod tests {
         assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("watch"));
     }
 
+    #[test]
+    fn watch_video_path_hashes_distinct_punctuation_and_long_prefixes() {
+        let root = Path::new("/tmp/kino-hash-test");
+        let a = watch_video_path(root, "a/b", 1, "s1");
+        let b = watch_video_path(root, "a:b", 1, "s1");
+        assert_ne!(a, b);
+        let long_prefix = "p".repeat(52);
+        let c = watch_video_path(root, &format!("{long_prefix}-alpha"), 2, "s1");
+        let d = watch_video_path(root, &format!("{long_prefix}-beta"), 2, "s1");
+        assert_ne!(c, d);
+    }
+
     #[tokio::test]
     async fn look_video_renders_and_reuses_cached_mp4_and_review_skips_pngs() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-look-video-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let created = svc
@@ -2139,6 +2175,17 @@ mod tests {
         assert_eq!(review.data["pages"], json!([]));
         assert!(review.data.get("images").is_none());
         assert_eq!(review.data["watchVideo"]["path"], path_str);
+
+        // Source mode on a scene with no source video does not silently return the scene MP4.
+        let source_missing = handle_look(
+            &svc,
+            &json!({ "project": "p-watch", "mode": "source", "inline": false }),
+            &video_caller,
+        )
+        .await;
+        if let Ok(resp) = source_missing {
+            assert!(resp.data.get("watchVideo").is_none(), "{}", resp.text);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

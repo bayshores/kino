@@ -345,7 +345,7 @@ fn usable_id(id: &str) -> bool {
 /// report explicit video capability fields.
 pub fn model_watches_video(id: &str, name: &str) -> bool {
     let combined = format!("{} {}", id.to_ascii_lowercase(), name.to_ascii_lowercase());
-    if combined.contains("gemini")
+    if (combined.contains("gemini") && !combined.contains("embedding"))
         || combined.contains("qwen2.5-omni")
         || combined.contains("qwen3-omni")
     {
@@ -355,14 +355,15 @@ pub fn model_watches_video(id: &str, name: &str) -> bool {
 }
 
 /// Matches `astra-6.3`, `astra 6.3`, `astra-6.4`+, `astra-7`+ and prefix forms like
-/// `gpt-6.3-astra` / `GPT-6.3-Astra` while leaving earlier versions (`6.2`, `6`, `5`) false.
+/// `gpt-6.3-astra` / `GPT-6.3-Astra` while leaving earlier versions (`6.2`, `6`, `5`) and
+/// date-stamped IDs (`astra-2026-01-01`) false.
 fn astra_watches_video(lower: &str) -> bool {
     let version_ok = |ver: &str| -> bool {
         let mut parts = ver.split('.');
         let Some(major) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
             return false;
         };
-        if major >= 7 {
+        if (7..=99).contains(&major) {
             return true;
         }
         if major == 6
@@ -754,6 +755,8 @@ mod tests {
             ("gpt-5-codex", "GPT-5 Codex"),
             ("o3", "o3"),
             ("astra-6.2", "Astra 6.2"),
+            ("astra-2026-01-01", "Astra 2026-01-01"),
+            ("gemini-embedding-001", "Gemini Embedding"),
             ("gpt-6.2-astra", "GPT-6.2-Astra"),
             ("gpt-6-astra", "GPT-6-Astra"),
             ("gpt-6.2-sol", "GPT-6.2-Sol"),
