@@ -900,7 +900,11 @@ fn acp_tool_said_and_target(update: &Value) -> (Option<String>, Option<String>) 
     let target = target.or_else(|| {
         let title = update.get("title").and_then(Value::as_str)?.trim();
         let name = update.get("name").and_then(Value::as_str).unwrap_or("");
-        (!title.is_empty() && title != name).then(|| short_target(&redact_secrets(title)))
+        // When `call_mcp_tool` promotes `title` to the tool name (or ACP sends "MCP Tool <x>"),
+        // do not repeat that same title in `target` (which caused "MCP Tool notes MCP Tool notes").
+        let title_is_name =
+            title == name || name == "call_mcp_tool" || title.starts_with("MCP Tool ");
+        (!title.is_empty() && !title_is_name).then(|| short_target(&redact_secrets(title)))
     });
     (said, target)
 }
@@ -1149,7 +1153,17 @@ where
                                             .filter(|s| !s.is_empty());
                                         let tool_name = match (raw_name, raw_title) {
                                             (Some("call_mcp_tool"), Some(title)) => {
-                                                title.to_string()
+                                                let lower = title.to_ascii_lowercase();
+                                                if let Some(verb) = lower.strip_prefix("mcp tool ") {
+                                                    let verb = verb.trim();
+                                                    if !verb.is_empty() {
+                                                        format!("mcp__kino__{verb}")
+                                                    } else {
+                                                        title.to_string()
+                                                    }
+                                                } else {
+                                                    title.to_string()
+                                                }
                                             }
                                             (Some(name), _) => name.to_string(),
                                             (None, Some(title)) => title.to_string(),

@@ -7,6 +7,10 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-19
 
+- Draft plans pause for your OK before building.
+- Director's Slate replaces the empty working stage.
+- Grouped, smoother activity feed with no duplicates.
+- Timeline opens as soon as editing begins.
 - One live status meter and a cleaner Edits view.
 - The stage shows what the agent opens as it works.
 - Steps say why, and which Mac folders they reach.

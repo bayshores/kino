@@ -1273,14 +1273,14 @@ pub(crate) fn cuts_video(doc: &Document) -> bool {
     })
 }
 
-fn by_person(caller: &CallerContext) -> bool {
+pub(crate) fn by_person(caller: &CallerContext) -> bool {
     caller.channel == "desktop" || caller.approved.is_some()
 }
 
 /// Whether this video has a board stop to wait for: a briefed video at least as long as the
 /// board's skip length (the brief's controls, else settings), unless the controls say "go" or the
 /// settings allow it.
-fn board_stop_applies(
+pub(crate) fn board_stop_applies(
     state: &AgentState,
     settings: &DashboardSettings,
     document: &Document,
@@ -1482,6 +1482,48 @@ pub(crate) fn refuse_final_while_stops_open(
         .collect();
     response.data["stops"] = json!(stops);
     Some(response)
+}
+
+/// Whether a briefed non-minimal video's plan has been cleared to execute (either the person
+/// approved the plan directly or a storyboard round passed).
+pub(crate) fn plan_approved(state: &AgentState) -> bool {
+    if state
+        .plan
+        .approved_at
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    crate::stops::parse_stops(state)
+        .iter()
+        .any(|round| round.kind == crate::stops::StopKind::Board && round.status.is_passing())
+}
+
+/// Gate preventing an agent from ticking off plan steps before the person approves the draft
+/// plan (or passes the storyboard stop) on a briefed non-minimal video that qualifies for stops.
+pub(crate) fn plan_gate(
+    state: &AgentState,
+    settings: &DashboardSettings,
+    caller: &CallerContext,
+    document: &Document,
+) -> Option<Step> {
+    if by_person(caller) || !board_stop_applies(state, settings, document) || plan_approved(state) {
+        return None;
+    }
+    Some(if document.board.is_some() {
+        Step::new(
+            "ask board to approve the draft plan",
+            "notes",
+            json!({ "action": "checkpoint", "id": "board" }),
+        )
+    } else {
+        Step::new(
+            "save the storyboard and ask for approval",
+            "edit",
+            json!({ "ops": [{ "op": "board", "music": "<song layer or file>", "shots": [{ "<library {topic:\"op\", name:\"board\"}>": "" }] }] }),
+        )
+    })
 }
 
 /// The board stop as the board gate reads it: open on a briefed video at least as long as the
@@ -2133,5 +2175,42 @@ mod tests {
                 .unwrap_or_else(|e| panic!("next must be valid JSON ({e}): {next}"));
             assert!(parsed.is_object(), "next JSON must be object: {next}");
         }
+    }
+
+    #[test]
+    fn plan_gate_holds_until_plan_or_board_is_approved() {
+        let mut state = AgentState {
+            brief: Some(json!({ "rev": 1, "fields": { "ask": ["trailer"] } })),
+            ..Default::default()
+        };
+        let settings = DashboardSettings::default();
+        let agent = CallerContext::default();
+        let person = CallerContext {
+            channel: "desktop".into(),
+            ..Default::default()
+        };
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 46.0;
+
+        // Agent is gated before approval.
+        assert!(plan_gate(&state, &settings, &agent, &doc).is_some());
+        // Person bypasses the gate.
+        assert!(plan_gate(&state, &settings, &person, &doc).is_none());
+
+        // Approving the plan clears the gate.
+        state.plan.approved_at = Some("2026-12-19T22:00:00Z".into());
+        assert!(plan_gate(&state, &settings, &agent, &doc).is_none());
+
+        // Passing a board stop also clears the gate.
+        state.plan.approved_at = None;
+        state.stops.push(json!({
+            "id": "S1",
+            "kind": "board",
+            "status": "approved",
+            "question": "Approve storyboard?",
+            "askedAt": "2026-12-19T22:00:00Z",
+            "rev": 1
+        }));
+        assert!(plan_gate(&state, &settings, &agent, &doc).is_none());
     }
 }

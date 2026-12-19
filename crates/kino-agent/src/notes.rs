@@ -155,8 +155,9 @@ pub async fn handle_notes(
     match raw_action.as_str() {
         "list" | "get" => action_list(svc, &project_id, input).await,
         "set_plan" | "set-plan" | "plan" | "plan_done" => {
-            action_set_plan(svc, &project_id, input).await
+            action_set_plan(svc, &project_id, input, caller).await
         }
+        "approve_plan" | "approve-plan" => action_approve_plan(svc, &project_id, caller).await,
         "answer" => {
             Box::pin(crate::stop_answer::notes_answer(
                 svc,
@@ -2231,16 +2232,71 @@ async fn action_set_plan(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
+    caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
-    let plan = svc
+    let steps_given = input.get("steps").is_some_and(|steps| !steps.is_null());
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    let settings = svc.dashboard_state().settings();
+    let doc = &entry.document;
+
+    let outcome = svc
         .agent_state()
         .update(project_id, |state| {
             let plan = plan_steps(&state.plan.steps, input)?;
+            let gate = crate::order::plan_gate(state, &settings, caller, doc);
+            let marks_done = plan.iter().any(|step| step["done"] == true);
+            if let Some(step) = gate.as_ref()
+                && marks_done
+            {
+                return Ok::<_, AgentError>(Err((
+                    step.clone(),
+                    crate::brief_save::call_text(&json!({
+                        "tool": step.tool,
+                        "input": step.input,
+                    })),
+                )));
+            }
+            let board_passed = crate::stops::parse_stops(state).iter().any(|round| {
+                round.kind == crate::stops::StopKind::Board && round.status.is_passing()
+            });
+            if steps_given
+                && !crate::order::by_person(caller)
+                && crate::order::board_stop_applies(state, &settings, doc)
+                && !board_passed
+            {
+                // A fresh plan draft from the agent always waits for the person's OK.
+                state.plan.approved_at = None;
+            }
+            let awaiting_approval = gate.is_some()
+                || (!crate::order::by_person(caller)
+                    && crate::order::board_stop_applies(state, &settings, doc)
+                    && !crate::order::plan_approved(state));
             state.plan.steps = plan.clone();
             state.plan.updated_at = Some(Utc::now().to_rfc3339());
-            Ok::<_, AgentError>(plan)
+            let approved_at = state.plan.approved_at.clone();
+            Ok(Ok((plan, awaiting_approval, approved_at)))
         })
         .await??;
+
+    let (plan, awaiting_approval, approved_at) = match outcome {
+        Ok(saved) => saved,
+        Err((step, next_call)) => {
+            let mut response = ToolResponse::error(
+                "plan_needed",
+                format!(
+                    "No plan steps were ticked off: this video waits for the person to approve the draft plan first. Next: {}.",
+                    step.step
+                ),
+            )
+            .with_next(next_call);
+            response.data["nextCall"] = json!({ "tool": step.tool, "input": step.input });
+            return Ok(response);
+        }
+    };
 
     let finished = plan.iter().filter(|step| step["done"] == true).count();
     let now = plan
@@ -2251,12 +2307,72 @@ async fn action_set_plan(
     let event = emit_project_event(
         svc,
         project_id,
-        json!({ "type": "plan_updated", "projectId": project_id, "plan": plan }),
+        json!({
+            "type": "plan_updated",
+            "projectId": project_id,
+            "plan": plan,
+            "approvedAt": approved_at,
+        }),
+    )
+    .await;
+    let message = if awaiting_approval && finished == 0 {
+        format!(
+            "plan draft saved: 0/{} awaiting approval. Ask the person to OK the plan in kino or save the storyboard and ask notes {{action:\"checkpoint\", id:\"board\"}} before ticking steps done or building.{now}",
+            plan.len()
+        )
+    } else {
+        format!("plan saved: {finished}/{} done{now}", plan.len())
+    };
+    Ok(ToolResponse::ok(
+        json!({
+            "projectId": project_id,
+            "plan": plan,
+            "approvedAt": approved_at,
+            "awaitingApproval": awaiting_approval,
+        }),
+        message,
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_approve_plan(
+    svc: &AgentService,
+    project_id: &str,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    if !crate::order::by_person(caller) {
+        return Ok(ToolResponse::error(
+            "person_only",
+            "Only the person can approve the draft plan (either in kino or by passing the board stop).",
+        ));
+    }
+    let (plan, approved_at) = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let now = Utc::now().to_rfc3339();
+            state.plan.approved_at = Some(now.clone());
+            (state.plan.steps.clone(), now)
+        })
+        .await?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({
+            "type": "plan_updated",
+            "projectId": project_id,
+            "plan": plan,
+            "approvedAt": approved_at,
+        }),
     )
     .await;
     Ok(ToolResponse::ok(
-        json!({ "projectId": project_id, "plan": plan }),
-        format!("plan saved: {finished}/{} done{now}", plan.len()),
+        json!({
+            "projectId": project_id,
+            "plan": plan,
+            "approvedAt": approved_at,
+            "awaitingApproval": false,
+        }),
+        "plan approved: ready to execute steps.",
     )
     .with_events(vec![event]))
 }

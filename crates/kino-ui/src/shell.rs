@@ -3404,6 +3404,10 @@ impl KinoWorkspaceView {
                     self.state.status_flash = Some("Link copied.".to_string());
                 }
             }
+            DrawerEvent::ApprovePlan => {
+                self.state.status_flash = Some("Approving plan.".to_string());
+                self.send_bridge_cmd(UiCommand::ApprovePlan);
+            }
             DrawerEvent::StopAgent => {
                 self.stop_active_agent();
             }

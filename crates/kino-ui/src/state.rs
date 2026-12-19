@@ -872,12 +872,14 @@ pub struct PlanStepItem {
 }
 
 /// Where the agent is in its plan: steps ticked off, steps in all, the next step's words,
-/// and the full ordered checklist.
+/// whether the draft plan is waiting for the person's approval, and the full ordered checklist.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanProgress {
     pub done: usize,
     pub total: usize,
     pub current: String,
+    #[serde(default)]
+    pub awaiting_approval: bool,
     #[serde(default)]
     pub steps: Vec<PlanStepItem>,
 }
@@ -1567,13 +1569,10 @@ impl AppState {
         !has_visual_layer && (self.voice.working || self.crew.iter().any(|c| c.working))
     }
 
-    /// True when the open video has timeline content ready to show.
-    /// Stays false while a new project is still empty or waiting on the agent's first build
-    /// with no layers, storyboard shots, or timeline lanes yet.
+    /// True when the open video has timeline content ready to show, or the agent has started
+    /// editing the project (non-default duration, storyboard, audio/visual layers, plan, or an
+    /// active editing call). Stays false only for a brand-new idle empty scene before editing.
     pub fn timeline_ready(&self) -> bool {
-        if self.video_empty() {
-            return false;
-        }
         let has_timeline_items = !self.layers.is_empty()
             || !self.storyboard.is_empty()
             || !self.lanes.voice.is_empty()
@@ -1582,8 +1581,22 @@ impl AppState {
         if has_timeline_items {
             return true;
         }
-        if self.scenes.is_empty() || self.stage_awaiting_visuals() {
+        if self.scenes.is_empty() {
             return false;
+        }
+        let working = self.voice.working || self.crew.iter().any(|c| c.working);
+        let agent_editing = working
+            && (self.plan_progress.is_some()
+                || self
+                    .scenes
+                    .iter()
+                    .any(|s| (s.duration_secs - 5.0).abs() > 0.1)
+                || self.live_steps.iter().any(|step| {
+                    let s = step.summary.as_str();
+                    s == "Editing" || s == "Setting up the project"
+                }));
+        if agent_editing {
+            return true;
         }
         self.scenes.iter().any(|s| !s.empty)
     }
@@ -2434,7 +2447,7 @@ mod tests {
         s.scenes.clear();
         assert!(!s.timeline_ready());
 
-        // Scene background changed while agent is still working with zero layers is not ready.
+        // Scene duration changed while agent is actively editing opens the timeline early.
         s.scenes = vec![SceneSummary {
             id: "s1".into(),
             name: "Scene 1".into(),
@@ -2442,7 +2455,7 @@ mod tests {
             empty: false,
         }];
         s.voice.working = true;
-        assert!(!s.timeline_ready());
+        assert!(s.timeline_ready());
 
         // Adding a layer (even audio while visuals are still being built) makes it ready.
         s.layers.push(TimelineLayer {
@@ -2459,7 +2472,7 @@ mod tests {
         });
         assert!(s.timeline_ready());
 
-        // Storyboard shots alone stay hidden while the video is still empty, then show once ready.
+        // Storyboard shots alone open the timeline even before layers land.
         s.layers.clear();
         s.scenes[0].empty = true;
         s.storyboard.push(StoryboardShot {
@@ -2470,9 +2483,20 @@ mod tests {
             selected: false,
             note: None,
         });
-        assert!(!s.timeline_ready());
-        s.scenes[0].empty = false;
         assert!(s.timeline_ready());
+
+        // Active Editing call opens the timeline even on an empty 5s scene.
+        s.storyboard.clear();
+        s.scenes[0].duration_secs = 5.0;
+        s.live_steps.push(WorkStep {
+            summary: "Editing".into(),
+            done: false,
+            ..Default::default()
+        });
+        assert!(s.timeline_ready());
+        s.live_steps.clear();
+        s.voice.working = false;
+        assert!(!s.timeline_ready());
     }
 
     #[test]

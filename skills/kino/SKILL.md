@@ -45,20 +45,22 @@ Every answer ends with `next:` (long ones open with it): send as is, filling `<s
    Save their material (op `source`); write the story.
    **A video is one scene**: `render` makes one file per scene.
 3. Save 2+ edits like yours (`library {topic:"inspire", search}`), study, label their
-   strips; then `notes {action:"set_plan", steps:[…]}`, 3–6 steps.
-4. First a rough whole scene in **one** `edit` (`compose`).
+   strips; then draft `notes {action:"set_plan", steps:[…]}`, 3-6 steps, all undone.
+4. Before ticking steps done or building: save the storyboard (`edit` op `board`) and ask
+   `notes {action:"checkpoint", id:"board"}`. Wait for the person's OK on the plan/board.
+5. First a rough whole scene in **one** `edit` (`compose`).
    Then up to 3 sections, each an `edit` + `look {from, to}`.
-5. Read the receipt, not `status`; fix its `newFindings`.
-6. `check` before a render or "done".
-7. One `look` per pass or section. All fixes in one `edit`, then `look {mode:"changed"}`.
-8. Before a final render: `look {mode:"review"}` until every moment is reviewed; fix.
-9. Ask each stop `step:` names (`notes {action:"checkpoint", id:"rough"}`): final waits.
-10. Final (5 s+) needs a saved reference and a recent `look {mode:"versus"}`;
+6. Read the receipt, not `status`; fix its `newFindings`.
+7. `check` before a render or "done".
+8. One `look` per pass or section. All fixes in one `edit`, then `look {mode:"changed"}`.
+9. Before a final render: `look {mode:"review"}` until every moment is reviewed; fix.
+10. Ask each stop `step:` names (`notes {action:"checkpoint", id:"rough"}`): final waits.
+11. Final (5 s+) needs a saved reference and a recent `look {mode:"versus"}`;
     `notes {action:"judge"}`: they pick blind. Fix where they win.
-11. 15 s+, footage or speech: `notes intents`; a fresh viewer: `look {mode:"viewer"}`;
-    `notes viewer`; fix bugs ([viewer](references/viewer.md)). With 12: one subagent.
-12. 10 s+: one critic round: `look {mode:"critique"}`; `notes critique`; a fix list, never a gate; `notes verdict`: the bar ([critique](references/critique.md)).
-13. Material short? Find footage, ask ([needs](references/needs.md)).
+12. 15 s+, footage or speech: `notes intents`; a fresh viewer: `look {mode:"viewer"}`;
+    `notes viewer`; fix bugs ([viewer](references/viewer.md)). With 13: one subagent.
+13. 10 s+: one critic round: `look {mode:"critique"}`; `notes critique`; a fix list, never a gate; `notes verdict`: the bar ([critique](references/critique.md)).
+14. Material short? Find footage, ask ([needs](references/needs.md)).
 
 ## Rules
 

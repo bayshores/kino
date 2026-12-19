@@ -54,8 +54,18 @@ thread_local! {
 /// up to read (more than a line from the end).
 fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
     let scroll = CHAT_SCROLL.with(|handle| handle.clone());
+    let last_live = state
+        .live_steps
+        .last()
+        .map(|s| format!("{}|{}|{}|{}", s.summary, s.detail, s.target, s.done))
+        .unwrap_or_default();
+    let plan_sig = state
+        .plan_progress
+        .as_ref()
+        .map(|p| format!("{}|{}|{}", p.done, p.total, p.awaiting_approval))
+        .unwrap_or_default();
     let key = text_key(&format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         state.chat_messages.len(),
         state
             .chat_messages
@@ -64,6 +74,8 @@ fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
             .unwrap_or(""),
         state.live_steps.len(),
         state.live_steps.iter().filter(|s| s.done).count(),
+        last_live,
+        plan_sig,
     ));
     if CHAT_FEED_KEY.with(|last| last.replace(key)) != key {
         let from_end = f32::from(scroll.max_offset().y) + f32::from(scroll.offset().y);
@@ -99,6 +111,8 @@ pub enum DrawerEvent {
     /// The person's answer on a note, a stopped edit or a material need.
     NoteAnswer(crate::live_bridge::NoteActionKind),
     StopAgent,
+    /// Approves the drafted plan so the agent may tick steps done and start building.
+    ApprovePlan,
     /// Start the agent app again on the last note (it was not found before).
     RetryAgent,
     /// Open Settings > Agents to set up the agent app.
@@ -1041,12 +1055,19 @@ where
             if let Some(plan) = state.plan_progress.as_ref().filter(|p| p.total > 0)
                 && (any_working || plan.done < plan.total)
             {
+                let has_stop_decision = state
+                    .decision
+                    .as_ref()
+                    .is_some_and(|d| d.kind == crate::state::DecisionKind::Stop);
+                let plan_open = plan.awaiting_approval
+                    || state.open_steps.contains(crate::state::PLAN_STEPS_ID);
                 list = list.child(render_plan_card(
                     plan,
-                    state.open_steps.contains(crate::state::PLAN_STEPS_ID),
+                    plan_open,
                     any_working,
                     state.held,
                     state.settings.reduce_motion,
+                    !has_stop_decision,
                     theme,
                     fonts,
                     on_event.clone(),
@@ -1160,6 +1181,7 @@ fn render_plan_card<F>(
     working: bool,
     held: bool,
     reduce_motion: bool,
+    show_approve_controls: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -1168,8 +1190,15 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let dark = theme.mode == ThemeMode::Dark;
-    let step_no = (plan.done + 1).min(plan.total);
-    let frac = if plan.done >= plan.total {
+    let draft = plan.awaiting_approval;
+    let step_no = if draft {
+        0
+    } else {
+        (plan.done + 1).min(plan.total)
+    };
+    let frac = if draft {
+        0.06
+    } else if plan.done >= plan.total {
         1.0
     } else {
         ((plan.done as f32 + 0.25) / plan.total as f32).clamp(0.08, 1.0)
@@ -1179,14 +1208,27 @@ where
     } else {
         hexa(0x12161f14)
     };
-    let fill_col = if held { theme.needs_orange } else { theme.ok };
+    let fill_col = if held || draft {
+        theme.needs_orange
+    } else {
+        theme.ok
+    };
     let sheen_col = if dark {
         hexa(0xffffff55)
     } else {
         hexa(0xffffffaa)
     };
-    let animate = working && !held && !reduce_motion && plan.done < plan.total;
-    let card_bg = theme.fg0.opacity(if dark { 0.04 } else { 0.035 });
+    let animate = working && !held && !draft && !reduce_motion && plan.done < plan.total;
+    let card_bg = if draft {
+        theme.needs_orange.opacity(if dark { 0.08 } else { 0.07 })
+    } else {
+        theme.fg0.opacity(if dark { 0.04 } else { 0.035 })
+    };
+    let card_border = if draft {
+        theme.needs_orange.opacity(0.42)
+    } else {
+        theme.line_soft
+    };
     let has_steps = !plan.steps.is_empty();
 
     let on_toggle = on_event.clone();
@@ -1198,7 +1240,7 @@ where
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .when(has_steps, |d| {
+        .when(has_steps && !draft, |d| {
             d.cursor_pointer().on_click(move |_, window, cx| {
                 on_toggle(
                     DrawerEvent::ToggleWorkSteps(crate::state::PLAN_STEPS_ID.to_string()),
@@ -1219,20 +1261,28 @@ where
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.fg0)
-                        .child("Plan"),
+                        .child(if draft { "Draft plan" } else { "Plan" }),
                 )
                 .child(
                     div()
                         .font_family(fonts.display.clone())
                         .text_size(px(11.5))
-                        .text_color(quiet_ink(theme))
+                        .text_color(if draft {
+                            theme.needs_orange
+                        } else {
+                            quiet_ink(theme)
+                        })
                         .child(crate::motion::text_swap(
                             "drawer-plan-count",
-                            format!("{step_no} / {}", plan.total),
+                            if draft {
+                                format!("{} steps", plan.total)
+                            } else {
+                                format!("{step_no} / {}", plan.total)
+                            },
                         )),
                 ),
         )
-        .when(has_steps, |d| {
+        .when(has_steps && !draft, |d| {
             d.child(
                 div()
                     .font_family(fonts.display.clone())
@@ -1337,7 +1387,7 @@ where
         .rounded(px(12.0))
         .bg(card_bg)
         .border_1()
-        .border_color(theme.line_soft)
+        .border_color(card_border)
         .flex()
         .flex_col()
         .gap(px(7.0))
@@ -1422,6 +1472,33 @@ where
         },
     ));
 
+    if draft && show_approve_controls {
+        let on_approve = on_event.clone();
+        let on_change = on_event.clone();
+        card =
+            card.child(
+                div()
+                    .w_full()
+                    .pt(px(2.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        compact_button("drawer-plan-approve", "Approve plan", true, theme)
+                            .on_click(move |_, window, cx| {
+                                on_approve(DrawerEvent::ApprovePlan, window, cx);
+                            }),
+                    )
+                    .child(
+                        compact_button("drawer-plan-change", "Suggest changes", false, theme)
+                            .on_click(move |_, window, cx| {
+                                on_change(DrawerEvent::FocusComposer, window, cx);
+                            }),
+                    ),
+            );
+    }
+
     card
 }
 
@@ -1500,11 +1577,280 @@ fn reply_places(steps: &[WorkStep]) -> Vec<String> {
     places
 }
 
-/// A list of steps, one line each: the mark (a bar when done, orange when it failed, the meter
-/// while it runs), the agent's own reason (or the plain words for the tool), and what the call
-/// touched. A click on a step with a command or path shows it whole. A step that reached a
-/// macOS-guarded place says so under it. Past `WORK_STEPS_SHOWN`, older steps fold into a
-/// "+N earlier" chip until `open`.
+/// Plural group label for consecutive finished steps of the same kind.
+fn step_group_label(summary: &str, count: usize) -> String {
+    match summary {
+        "Running a command" => format!("Ran {count} commands"),
+        "Reading a file" => format!("Read {count} files"),
+        "Writing a file" => format!("Updated {count} files"),
+        "Searching files" => format!("Searched files ({count})"),
+        "Searching the web" => format!("Searched the web ({count})"),
+        "Editing" => format!("Edited scene ({count})"),
+        "Checking the video" => format!("Checked video ({count})"),
+        "Looking at frames" => format!("Looked at frames ({count})"),
+        "Writing the plan" => format!("Updated plan ({count})"),
+        "Inspecting layers" => format!("Inspected layers ({count})"),
+        "Searching library" => format!("Searched library ({count})"),
+        other => format!("{other} ({count})"),
+    }
+}
+
+/// True when a target string looks like a noisy inline shell/script snippet rather than a
+/// short filename or human-readable phrase.
+fn looks_like_shell_snippet(target: &str) -> bool {
+    let t = target.trim();
+    t.starts_with("/usr/")
+        || t.starts_with("/opt/")
+        || t.starts_with("/bin/")
+        || t.starts_with("mkdir ")
+        || t.starts_with("python")
+        || t.starts_with("ffmpeg")
+        || t.starts_with("ffprobe")
+        || t.starts_with("yt-dlp")
+        || t.contains(" && ")
+        || t.contains(" | ")
+        || t.contains(" -c ")
+}
+
+/// Stable animation key for one step so new arrivals never re-key or flicker existing rows.
+fn step_stable_key(list_id: &str, step: &WorkStep, fallback_ix: usize) -> String {
+    let hash = text_key(&format!(
+        "{}|{}|{}|{}|{}",
+        step.at_ms.unwrap_or(fallback_ix as i64),
+        step.summary,
+        step.detail,
+        step.target,
+        fallback_ix
+    ));
+    format!("{list_id}-{hash:x}")
+}
+
+/// One visual row in the feed: either a single step or a calm collapsible run of similar steps.
+enum FeedEntry<'a> {
+    Single(usize, &'a WorkStep),
+    Group {
+        summary: String,
+        items: Vec<(usize, &'a WorkStep)>,
+    },
+}
+
+/// Collapses consecutive finished, non-failed, non-guarded calls with the same summary into
+/// calm expandable groups so command bursts read smoothly instead of flickering raw rows.
+fn group_work_steps<'a>(steps: &'a [WorkStep]) -> Vec<FeedEntry<'a>> {
+    let mut out: Vec<FeedEntry<'a>> = Vec::new();
+    for (ix, step) in steps.iter().enumerate() {
+        let can_group = step.done && !step.failed && step.places.is_empty();
+        if can_group {
+            match out.last_mut() {
+                Some(FeedEntry::Group { summary, items }) if *summary == step.summary => {
+                    items.push((ix, step));
+                    continue;
+                }
+                Some(FeedEntry::Single(prev_ix, prev_step))
+                    if prev_step.done
+                        && !prev_step.failed
+                        && prev_step.places.is_empty()
+                        && prev_step.summary == step.summary =>
+                {
+                    let prev = (*prev_ix, *prev_step);
+                    let sum = step.summary.clone();
+                    out.pop();
+                    out.push(FeedEntry::Group {
+                        summary: sum,
+                        items: vec![prev, (ix, step)],
+                    });
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(FeedEntry::Single(ix, step));
+    }
+    out
+}
+
+/// Renders one single step row with deduplicated text, clean target hiding, and smooth
+/// animated active indicator.
+#[allow(clippy::too_many_arguments)]
+fn render_single_step_row<F>(
+    step: &WorkStep,
+    step_key: String,
+    open_steps: &std::collections::HashSet<String>,
+    indented: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let mark = if !step.done {
+        let ok = theme.ok;
+        div()
+            .w(px(12.0))
+            .h(px(2.5))
+            .child(crate::motion::loop_canvas(
+                SharedString::from(format!("step-live-bar-{step_key}")),
+                true,
+                move |bounds, age, still, window| {
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    let wave = if still {
+                        0.85
+                    } else {
+                        let t = age.unwrap_or(0.0);
+                        0.5 + 0.5 * (t * std::f32::consts::TAU * 0.65).sin()
+                    };
+                    let bar_w = (w * (0.45 + 0.55 * wave)).max(4.0);
+                    let ox = bounds.origin.x + px((w - bar_w) * 0.5);
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(point(ox, bounds.origin.y), size(px(bar_w), px(h))),
+                        ok.opacity(0.65 + 0.35 * wave),
+                    ));
+                },
+            ))
+    } else if step.failed {
+        div()
+            .w(px(10.0))
+            .h(px(2.5))
+            .rounded(px(999.0))
+            .bg(theme.needs_orange)
+    } else {
+        div()
+            .w(px(10.0))
+            .h(px(2.5))
+            .rounded(px(999.0))
+            .bg(theme.ok.opacity(0.45))
+    };
+
+    let ink = if step.done { theme.fg_mid } else { theme.fg0 };
+    let raw_target = step.target.trim();
+    let has_target =
+        !raw_target.is_empty() && !raw_target.eq_ignore_ascii_case(step.summary.trim());
+    let hide_inline_target = has_target && looks_like_shell_snippet(raw_target);
+    let clean_detail = step.detail.trim();
+    let has_detail =
+        !clean_detail.is_empty() && !clean_detail.eq_ignore_ascii_case(step.summary.trim());
+    let lead = if has_detail && (has_target || step.target.is_empty()) {
+        clean_detail.to_string()
+    } else {
+        step.summary.clone()
+    };
+    let trailing_text = if has_target && !hide_inline_target {
+        let lbl = step.target_label();
+        (!lbl.eq_ignore_ascii_case(lead.trim())).then_some((lbl, true))
+    } else if has_detail && !clean_detail.eq_ignore_ascii_case(lead.trim()) {
+        Some((clean_detail.to_string(), false))
+    } else {
+        None
+    };
+
+    let mut line = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_row()
+        .items_baseline()
+        .gap(px(6.0))
+        .text_size(px(12.5))
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w(gpui::relative(0.92))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(ink)
+                .child(lead),
+        );
+    if let Some((text, mono)) = trailing_text {
+        line = line.child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .when(mono, |d| d.font_family(fonts.code_mono.clone()))
+                .text_size(px(11.5))
+                .text_color(quiet_ink(theme))
+                .child(text),
+        );
+    }
+
+    let expanded = has_target && open_steps.contains(&step_key);
+    let mut row = div()
+        .id(SharedString::from(format!("step-row-{step_key}")))
+        .w_full()
+        .when(indented, |d| d.pl(px(18.0)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(14.0))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(mark),
+        )
+        .child(line);
+    if !step.result.is_empty() {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .font_family(fonts.display.clone())
+                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .text_color(quiet_ink(theme))
+                .child(step.result.clone()),
+        );
+    }
+    if has_target {
+        let toggle = on_event;
+        let key = step_key.clone();
+        row = row.cursor_pointer().on_click(move |_, window, cx| {
+            toggle(DrawerEvent::ToggleWorkSteps(key.clone()), window, cx);
+        });
+    }
+
+    let mut block = div().w_full().flex().flex_col().gap(px(4.0)).child(row);
+    let target_text = (expanded).then(|| step.target.clone());
+    let pad_left = if indented { 40.0 } else { 22.0 };
+    let code_mono = fonts.code_mono.clone();
+    let fg_mid = theme.fg_mid;
+    let sel_bg = theme.accent.opacity(0.32);
+    let target_key = step_key.clone();
+    block = block.child(crate::motion::presence_keep_h(
+        SharedString::from(format!("step-expand-{step_key}")),
+        target_text,
+        move |text, t| {
+            div()
+                .pl(px(pad_left))
+                .font_family(code_mono.clone())
+                .text_size(px(11.0))
+                .text_color(fg_mid)
+                .opacity(t)
+                .child(crate::select_text::selectable(
+                    format!("step-target-{target_key}"),
+                    text,
+                    sel_bg,
+                ))
+        },
+    ));
+    if !step.places.is_empty() {
+        block = block.child(div().pl(px(pad_left)).child(places_line(
+            &step.places,
+            !step.done,
+            theme,
+        )));
+    }
+    block
+}
+
+/// A grouped, smoothly animated list of work steps: consecutive finished commands fold into
+/// calm expandable summary rows, duplicates are stripped, and keys stay anchored across updates.
 #[allow(clippy::too_many_arguments)]
 fn render_step_rows<F>(
     steps: &[WorkStep],
@@ -1518,20 +1864,29 @@ fn render_step_rows<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let entries = group_work_steps(steps);
     let shown = crate::state::WORK_STEPS_SHOWN;
     let hidden = if open {
         0
     } else {
-        steps.len().saturating_sub(shown)
+        entries.len().saturating_sub(shown)
     };
     let mut rows = div().w_full().flex().flex_col().gap(px(5.0));
-    if hidden > 0 || (open && steps.len() > shown) {
+    if hidden > 0 || (open && entries.len() > shown) {
         let id = list_id.to_string();
         let on_more = on_event.clone();
+        let hidden_calls: usize = entries
+            .iter()
+            .take(hidden)
+            .map(|e| match e {
+                FeedEntry::Single(_, _) => 1,
+                FeedEntry::Group { items, .. } => items.len(),
+            })
+            .sum();
         let words = if open {
             "Show less".to_string()
         } else {
-            format!("+{hidden} earlier")
+            format!("+{hidden_calls} earlier")
         };
         rows = rows.child(
             div().flex().child(
@@ -1546,139 +1901,129 @@ where
             ),
         );
     }
-    for (ix, step) in steps.iter().enumerate().skip(hidden) {
-        let mark = if !step.done {
-            div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(theme.ok)
-        } else if step.failed {
-            div()
-                .w(px(10.0))
-                .h(px(2.5))
-                .rounded(px(999.0))
-                .bg(theme.needs_orange)
-        } else {
-            div()
-                .w(px(10.0))
-                .h(px(2.5))
-                .rounded(px(999.0))
-                .bg(theme.ok.opacity(0.45))
-        };
-        // The agent's own reason leads when it gave one for a command or file; kino's calls keep
-        // their plain words ("Editing: fix the title"). What the call touched follows, dim, and
-        // gives way with an ellipsis.
-        let ink = if step.done { theme.fg_mid } else { theme.fg0 };
-        let has_target = !step.target.is_empty();
-        let lead = if !step.detail.is_empty() && has_target {
-            step.detail.clone()
-        } else {
-            step.summary.clone()
-        };
-        let mut line = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_row()
-            .items_baseline()
-            .gap(px(6.0))
-            .text_size(px(12.5))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .max_w(gpui::relative(0.86))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(ink)
-                    .child(lead),
-            );
-        if has_target {
-            line = line.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .font_family(fonts.code_mono.clone())
-                    .text_size(px(11.5))
-                    .text_color(quiet_ink(theme))
-                    .child(step.target_label()),
-            );
-        } else if !step.detail.is_empty() {
-            line = line.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(quiet_ink(theme))
-                    .child(step.detail.clone()),
-            );
-        }
-        let step_key = format!("{list_id}#{ix}");
-        let expanded = has_target && open_steps.contains(&step_key);
-        let mut row = div()
-            .id(SharedString::from(format!("step-row-{step_key}")))
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .w(px(14.0))
+
+    for entry in entries.into_iter().skip(hidden) {
+        match entry {
+            FeedEntry::Single(ix, step) => {
+                let key = step_stable_key(list_id, step, ix);
+                let block = render_single_step_row(
+                    step,
+                    key.clone(),
+                    open_steps,
+                    false,
+                    theme,
+                    fonts,
+                    on_event.clone(),
+                );
+                rows = rows.child(
+                    crate::motion::entrance(SharedString::from(format!("step-{key}")), block)
+                        .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                        .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+                );
+            }
+            FeedEntry::Group { summary, items } => {
+                let first_key = items
+                    .first()
+                    .map(|(ix, s)| step_stable_key(list_id, s, *ix))
+                    .unwrap_or_else(|| list_id.to_string());
+                let group_key = format!("grp-{first_key}");
+                let expanded = open_steps.contains(&group_key);
+                let label = step_group_label(&summary, items.len());
+                let toggle = on_event.clone();
+                let click_key = group_key.clone();
+                let header = div()
+                    .id(SharedString::from(format!("step-group-{group_key}")))
+                    .w_full()
                     .flex()
-                    .flex_shrink_0()
-                    .justify_center()
-                    .child(mark),
-            )
-            .child(line);
-        if !step.result.is_empty() {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(fonts.display.clone())
-                    .text_size(px(Geometry::TEXT_MONO_CHIP))
-                    .text_color(quiet_ink(theme))
-                    .child(step.result.clone()),
-            );
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        toggle(DrawerEvent::ToggleWorkSteps(click_key.clone()), window, cx);
+                    })
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .flex()
+                            .flex_shrink_0()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(10.0))
+                                    .h(px(2.5))
+                                    .rounded(px(999.0))
+                                    .bg(theme.ok.opacity(0.42)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(12.5))
+                            .text_color(theme.fg_mid)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(11.0))
+                            .text_color(quiet_ink(theme))
+                            .child(if expanded { "Hide" } else { "Show" }),
+                    );
+
+                let group_children = expanded.then(|| {
+                    items
+                        .iter()
+                        .map(|(ix, s)| (step_stable_key(list_id, s, *ix), (*s).clone()))
+                        .collect::<Vec<_>>()
+                });
+                let open_clone = open_steps.clone();
+                let theme_clone = *theme;
+                let fonts_clone = fonts.clone();
+                let ev_clone = on_event.clone();
+                let block = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(header)
+                    .child(crate::motion::presence_keep_h(
+                        SharedString::from(format!("step-group-body-{group_key}")),
+                        group_children,
+                        move |children, t| {
+                            let mut col = div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .pt(px(2.0))
+                                .opacity(t);
+                            for (ck, cs) in children {
+                                col = col.child(render_single_step_row(
+                                    &cs,
+                                    ck,
+                                    &open_clone,
+                                    true,
+                                    &theme_clone,
+                                    &fonts_clone,
+                                    ev_clone.clone(),
+                                ));
+                            }
+                            col
+                        },
+                    ));
+                rows = rows.child(
+                    crate::motion::entrance(SharedString::from(format!("step-{group_key}")), block)
+                        .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                        .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+                );
+            }
         }
-        if has_target {
-            let toggle = on_event.clone();
-            let key = step_key.clone();
-            row = row.cursor_pointer().on_click(move |_, window, cx| {
-                toggle(DrawerEvent::ToggleWorkSteps(key.clone()), window, cx);
-            });
-        }
-        // Under the line: the whole command or path when opened, then the guarded places.
-        let mut block = div().w_full().flex().flex_col().gap(px(4.0)).child(row);
-        if expanded {
-            block = block.child(
-                div()
-                    .pl(px(22.0))
-                    .font_family(fonts.code_mono.clone())
-                    .text_size(px(11.5))
-                    .text_color(theme.fg_mid)
-                    .child(crate::select_text::selectable(
-                        format!("step-target-{step_key}"),
-                        step.target.clone(),
-                        theme.accent.opacity(0.32),
-                    )),
-            );
-        }
-        if !step.places.is_empty() {
-            block = block.child(div().pl(px(22.0)).child(places_line(
-                &step.places,
-                !step.done,
-                theme,
-            )));
-        }
-        // A new step fades and rises in once.
-        rows = rows.child(
-            crate::motion::entrance(SharedString::from(format!("step-{list_id}-{ix}")), block)
-                .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-        );
     }
     rows
 }
@@ -3700,5 +4045,29 @@ mod status_and_edits_tests {
         assert!(!state.open_steps.contains(EDITS_HISTORY_ID));
         assert!(state.reviewed_turn.is_none());
         assert!(state.activity_filter.is_empty());
+    }
+
+    #[test]
+    fn consecutive_finished_commands_group_and_running_stays_single() {
+        let mk = |summary: &str, done: bool| WorkStep {
+            summary: summary.into(),
+            done,
+            ..Default::default()
+        };
+        let steps = vec![
+            mk("Running a command", true),
+            mk("Running a command", true),
+            mk("Running a command", true),
+            mk("Editing", true),
+            mk("Running a command", false),
+        ];
+        let grouped = group_work_steps(&steps);
+        assert_eq!(grouped.len(), 3);
+        assert!(
+            matches!(&grouped[0], FeedEntry::Group { summary, items } if summary == "Running a command" && items.len() == 3)
+        );
+        assert!(matches!(&grouped[1], FeedEntry::Single(_, s) if s.summary == "Editing"));
+        assert!(matches!(&grouped[2], FeedEntry::Single(_, s) if !s.done));
+        assert_eq!(step_group_label("Running a command", 3), "Ran 3 commands");
     }
 }

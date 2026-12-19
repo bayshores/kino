@@ -119,6 +119,8 @@ pub enum UiCommand {
         scope: crate::state::RewindScope,
     },
     StopAgent,
+    /// Approves the active project's draft plan so the agent may tick steps done and build.
+    ApprovePlan,
     /// Start the agent app again on the open video's last note (after it was not found).
     RetryAgent,
     UndoLastEdit,
@@ -2230,6 +2232,33 @@ async fn handle_ui_command(
                 scope,
             ))
             .await;
+        }
+
+        UiCommand::ApprovePlan => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("No open project to approve.".to_string()),
+                );
+                return;
+            };
+            let res = service
+                .call(
+                    ToolVerb::Notes,
+                    json!({ "project": pid, "action": "approve_plan" }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await;
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            match res {
+                Ok(_) => push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash("Plan approved. Agent can build now.".to_string()),
+                ),
+                Err(err) => push_event(queue, notify, LiveEvent::ErrorFlash(err.to_string())),
+            }
         }
 
         UiCommand::StopAgent => {
@@ -4644,11 +4673,15 @@ fn known_tool_words(name: &str) -> Option<&'static str> {
 /// True when a provider tool name is a kino MCP wrapper already tracked in detail by `crew_snap`.
 fn is_kino_wrapper_tool(name: &str) -> bool {
     let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
     trimmed == "call_mcp_tool"
         || trimmed == "tool"
         || kino_verb(trimmed).is_some()
-        || trimmed.starts_with("mcp__kino")
-        || trimmed.starts_with("mcp_kino")
+        || lower.starts_with("mcp__kino")
+        || lower.starts_with("mcp_kino")
+        || lower
+            .strip_prefix("mcp tool ")
+            .is_some_and(|rest| kino_verb(rest.trim()).is_some() || !rest.trim().is_empty())
 }
 
 /// Plain words for a call: the known words, else its name without underscores.
@@ -4696,13 +4729,22 @@ fn provider_step(tc: &kino_agent::chat::ToolCallSummary) -> Option<WorkStep> {
     if is_kino_wrapper_tool(&tc.name) {
         return None;
     }
-    let said = tc.summary.clone().unwrap_or_default();
-    let target = tc.target.clone().unwrap_or_default();
+    let mut said = tc.summary.clone().unwrap_or_default();
+    let mut target = tc.target.clone().unwrap_or_default();
     let summary = match known_tool_words(&tc.name) {
         Some(words) => words.to_string(),
         None if !said.is_empty() || !target.is_empty() => tool_words(&tc.name),
         None => return None,
     };
+    let summary_norm = summary.trim().to_ascii_lowercase();
+    if said.trim().to_ascii_lowercase() == summary_norm {
+        said.clear();
+    }
+    if target.trim().to_ascii_lowercase() == summary_norm
+        || (!said.is_empty() && target.trim().eq_ignore_ascii_case(said.trim()))
+    {
+        target.clear();
+    }
     let places = kino_agent::tool_target::protected_places(&target)
         .into_iter()
         .map(str::to_string)
@@ -5683,10 +5725,25 @@ fn extract_plan_progress(state: &AgentState) -> Option<PlanProgress> {
             done: done_flags.get(i).copied().unwrap_or(false),
         })
         .collect();
+    let board_passed = state.stops.iter().any(|s| {
+        s.get("kind").and_then(Value::as_str) == Some("board")
+            && matches!(
+                s.get("status").and_then(Value::as_str),
+                Some("approved" | "approved_with_notes" | "allowed")
+            )
+    });
+    let has_brief = state.brief.as_ref().is_some_and(|b| {
+        b.get("rev")
+            .and_then(Value::as_f64)
+            .is_some_and(|r| r != 0.0)
+    });
+    let awaiting_approval =
+        has_brief && done == 0 && state.plan.approved_at.is_none() && !board_passed;
     Some(PlanProgress {
         done,
         total,
         current,
+        awaiting_approval,
         steps: items,
     })
 }
@@ -6921,6 +6978,9 @@ mod tests {
         assert_eq!(known_tool_words("call_mcp_tool"), None);
         assert_eq!(tool_words("kino.edit"), "Editing");
         assert_eq!(tool_words("mcp_kino_app_check"), "Checking the video");
+        assert!(is_kino_wrapper_tool("MCP Tool notes"));
+        assert!(is_kino_wrapper_tool("MCP Tool edit"));
+        assert!(!is_kino_wrapper_tool("Bash"));
         assert_eq!(
             crate::markdown::parse_inline("**Look:** `hello`").plain,
             "Look: hello"

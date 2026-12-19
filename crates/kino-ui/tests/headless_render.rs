@@ -547,6 +547,7 @@ fn main() {
                     done: 1,
                     total: 5,
                     current: "Find the song".into(),
+                    awaiting_approval: false,
                     steps: vec![
                         kino_ui::state::PlanStepItem {
                             text: "Read the brief and study references".into(),
@@ -629,6 +630,204 @@ fn main() {
         (
             "stage-startup-working-light",
             AppState::demo_agent_working(false),
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
+            "slate-draft-plan-dark",
+            {
+                let mut s = AppState::demo_agent_working(true);
+                s.timeline_open = true;
+                s.project.duration_secs = 46.6;
+                s.scenes = vec![kino_ui::state::SceneSummary {
+                    id: "s1".into(),
+                    name: "Scene 1".into(),
+                    duration_secs: 46.6,
+                    empty: true,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 0,
+                    total: 6,
+                    current: "Research top launch trailers & inspect godspeed captures".into(),
+                    awaiting_approval: true,
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Research top launch trailers & inspect real app captures".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Draft 46s trailer audio master & SFX plan".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Import assets, fonts, footage & lock direction".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build 3D scenes & kinetic type synced to the song".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Color grade, check & frame-by-frame review".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Render 1080p60 final MP4 & verify sync".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.studying.saved = vec![
+                    kino_ui::state::SavedRefView {
+                        id: "ref-1".into(),
+                        title: "05-raycast-new.mp4".into(),
+                        take: "extreme close-up dark glass UI, slow push per shot".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                    kino_ui::state::SavedRefView {
+                        id: "ref-2".into(),
+                        title: "02-linear-launch.mp4".into(),
+                        take: "3D tilted dark UI drifting on pure black, clean depth".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                    kino_ui::state::SavedRefView {
+                        id: "ref-3".into(),
+                        title: "08-kinetic-cut.mp4".into(),
+                        take: "cursor leading the eye, crisp rhythmic cuts on hits".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                ];
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Inspect catalog fonts".into(),
+                        target: "/usr/bin/python3 -c 'import json'".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Check font availability".into(),
+                        target: "/usr/bin/python3 -c 'print(1)'".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Create clip preview sheets".into(),
+                        target: "mkdir -p /tmp/clipcheck && ls".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Editing".into(),
+                        done: true,
+                        detail: "Set 46.6s 1080p60 scene".into(),
+                        result: "3 changes".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Writing the plan".into(),
+                        done: false,
+                        detail: "Waiting for plan approval".into(),
+                        ..Default::default()
+                    },
+                ];
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "slate-draft-plan-light",
+            {
+                let mut s = AppState::demo_agent_working(false);
+                s.timeline_open = true;
+                s.project.duration_secs = 46.6;
+                s.scenes = vec![kino_ui::state::SceneSummary {
+                    id: "s1".into(),
+                    name: "Scene 1".into(),
+                    duration_secs: 46.6,
+                    empty: true,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 0,
+                    total: 6,
+                    current: "Research top launch trailers & inspect godspeed captures".into(),
+                    awaiting_approval: true,
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Research top launch trailers & inspect real app captures".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Draft 46s trailer audio master & SFX plan".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Import assets, fonts, footage & lock direction".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build 3D scenes & kinetic type synced to the song".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Color grade, check & frame-by-frame review".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Render 1080p60 final MP4 & verify sync".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.studying.saved = vec![
+                    kino_ui::state::SavedRefView {
+                        id: "ref-1".into(),
+                        title: "05-raycast-new.mp4".into(),
+                        take: "extreme close-up dark glass UI, slow push per shot".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                    kino_ui::state::SavedRefView {
+                        id: "ref-2".into(),
+                        title: "02-linear-launch.mp4".into(),
+                        take: "3D tilted dark UI drifting on pure black, clean depth".into(),
+                        strip_path: None,
+                        studied: true,
+                    },
+                ];
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Inspect catalog fonts".into(),
+                        target: "/usr/bin/python3 -c 'import json'".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Running a command".into(),
+                        done: true,
+                        detail: "Create clip preview sheets".into(),
+                        target: "mkdir -p /tmp/clipcheck && ls".into(),
+                        ..Default::default()
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Editing".into(),
+                        done: true,
+                        detail: "Set 46.6s 1080p60 scene".into(),
+                        result: "3 changes".into(),
+                        ..Default::default()
+                    },
+                ];
+                s
+            },
             1280,
             800,
             ThemeMode::Light,

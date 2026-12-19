@@ -109,6 +109,9 @@ pub(crate) async fn notes_answer(
             };
             // A stop that passed: the state as saved, for the final gates after it.
             let passed = matches!(&answered, Ok(answered) if answered.data["passed"] == true);
+            if passed && state.plan.approved_at.is_none() {
+                state.plan.approved_at = Some(chrono::Utc::now().to_rfc3339());
+            }
             (answered, passed.then(|| state.clone()))
         })
         .await?;

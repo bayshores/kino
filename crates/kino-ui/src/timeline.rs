@@ -886,6 +886,107 @@ where
         content = content.child(lane);
         y += plan.lane_h + plan.lane_gap;
     }
+    if visual.is_empty()
+        && !has_film
+        && let Some(plan_prog) = state.plan_progress.as_ref().filter(|p| p.total > 0)
+    {
+        let total = plan_prog.total.max(1);
+        let working = (state.voice.working || state.crew.iter().any(|c| c.working)) && !state.held;
+        let active_idx = plan_prog.steps.iter().position(|s| !s.done);
+        let draft = plan_prog.awaiting_approval;
+        let ok = theme.ok;
+        let amber = theme.needs_orange;
+        let slot_line = theme.line_soft;
+        let slot_bg = theme.fg0.opacity(if theme.mode == ThemeMode::Dark {
+            0.04
+        } else {
+            0.035
+        });
+        let gap = 4.0_f32;
+        let slot_w = ((track_w - gap * (total.saturating_sub(1) as f32)) / total as f32).max(16.0);
+        let mut slot_lane = div()
+            .id("timeline-plan-slots")
+            .absolute()
+            .left(px(track_left))
+            .top(px(0.0))
+            .w(px(track_w))
+            .h(px(plan.lane_h))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(gap));
+        for idx in 0..total {
+            let is_done = plan_prog.steps.get(idx).is_some_and(|s| s.done);
+            let is_active = active_idx == Some(idx);
+            let label = plan_prog
+                .steps
+                .get(idx)
+                .map(|s| s.text.clone())
+                .unwrap_or_else(|| format!("Step {}", idx + 1));
+            let base = if is_done {
+                ok.opacity(0.18)
+            } else if draft && is_active {
+                amber.opacity(0.16)
+            } else if is_active {
+                ok.opacity(0.14)
+            } else {
+                slot_bg
+            };
+            let border = if is_done {
+                ok.opacity(0.32)
+            } else if draft && is_active {
+                amber.opacity(0.45)
+            } else if is_active {
+                ok.opacity(0.42)
+            } else {
+                slot_line
+            };
+            let mut slot = div()
+                .w(px(slot_w))
+                .h(px(plan.lane_h))
+                .rounded(px(6.0))
+                .bg(base)
+                .border_1()
+                .border_color(border)
+                .overflow_hidden()
+                .relative()
+                .flex()
+                .items_center()
+                .px(px(8.0));
+            if is_active && working && !draft {
+                slot = slot.child(div().absolute().inset_0().child(
+                    crate::desk_view::breathing_fill(
+                        SharedString::from(format!("timeline-slot-pulse-{idx}")),
+                        true,
+                        ok,
+                        0.05,
+                        0.10,
+                        0.45,
+                    ),
+                ));
+            }
+            slot = slot.child(
+                div()
+                    .relative()
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(10.5))
+                    .text_color(if is_active || is_done {
+                        theme.fg0
+                    } else {
+                        theme.fg_mid
+                    })
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(format!("{}  {label}", idx + 1)),
+            );
+            slot_lane = slot_lane.child(slot);
+        }
+        content = content.child(slot_lane);
+        y += plan.lane_h + plan.lane_gap;
+    }
     y += plan.group_gap - plan.lane_gap;
 
     for (label, id, blocks) in [

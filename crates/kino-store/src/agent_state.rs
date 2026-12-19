@@ -70,6 +70,10 @@ pub struct AgentPlan {
     #[serde(default)]
     pub steps: Vec<Value>,
     pub updated_at: Option<String>,
+    /// When the person approved this draft plan (either directly in the app or via a passing
+    /// board stop). Cleared when an agent writes a new draft plan on a gated project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<String>,
 }
 
 /// Agent turn record grouped by activity gap (`backend/agent/state.mjs currentTurn`).
