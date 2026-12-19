@@ -854,6 +854,12 @@ fn render_vault_pull_pill(
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let active_count = state.projects.iter().filter(|p| !p.trashed).count();
+    if !state.home_vault_open {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::ProjectPicker,
+            "home-vault-pill",
+        );
+    }
     let label = match active_count {
         0 => "Your videos".to_string(),
         1 => "Your video".to_string(),
@@ -2014,6 +2020,9 @@ fn start_video_button(
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
+    if !state.home_vault_open {
+        crate::ui_rules::claim_control(crate::ui_rules::ControlRole::NewVideoAction, "nv-submit");
+    }
     let enabled = start_ready(state);
     let matte = crate::theme::matte_look();
     let radius = if matte { 7.0 } else { 999.0 };

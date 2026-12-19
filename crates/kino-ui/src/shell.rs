@@ -3072,12 +3072,15 @@ impl KinoWorkspaceView {
                 );
             }
             TopbarEvent::ToggleProjectSwitcher => {
+                let on_home = self.state.screen == AppScreen::YourVideo
+                    && self.state.stage_mode == StageMode::NewVideo;
+                let switcher_disallowed = on_home || self.state.screen == AppScreen::Projects;
                 let was_open = matches!(self.state.overlay, OverlayState::ProjectSwitcher)
                     || matches!(
                         self.overlay_at_press.take(),
                         Some(OverlayState::ProjectSwitcher)
                     );
-                self.state.overlay = if was_open {
+                self.state.overlay = if was_open || switcher_disallowed {
                     OverlayState::None
                 } else {
                     OverlayState::ProjectSwitcher
@@ -8230,6 +8233,14 @@ impl Render for KinoWorkspaceView {
         let theme = self.theme();
         let is_new_video = self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo;
+        let audit_screen = match self.state.screen {
+            AppScreen::YourVideo if is_new_video && self.state.home_vault_open => "Home (vault)",
+            AppScreen::YourVideo if is_new_video => "Home",
+            AppScreen::YourVideo => "YourVideo",
+            AppScreen::Projects => "Projects",
+            AppScreen::Settings(_) => "Settings",
+        };
+        crate::ui_rules::begin_screen_audit(audit_screen);
         // No bottom status band: project facts and checks live in Director notes, and short
         // confirmations show as a toast that leaves on its own.
         let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
@@ -8759,6 +8770,17 @@ impl Render for KinoWorkspaceView {
         if let Some(wipe) = wipe {
             root = root.child(wipe);
         }
+
+        let duplicates = crate::ui_rules::finish_screen_audit();
+        debug_assert!(
+            duplicates.is_empty(),
+            "UI rule R6 failed:\n{}",
+            duplicates
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
 
         root
     }

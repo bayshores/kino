@@ -5983,6 +5983,7 @@ fn build_synced_settings(
         FramesAtOnce::Count(n) => n as u8,
     };
     s.render_free_mem_pct = dash.compute.keep_free_percent as u8;
+    s.max_helper_agents = dash.compute.max_helper_agents.clamp(1, 6);
     s.render_draft_size = dash.compute.draft_width as u16;
     s.preview_cache_enabled = dash.compute.preview_cache;
     s.frame_cache_mb = dash.compute.frame_cache_megabytes as u32;
@@ -6122,6 +6123,7 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
         FramesAtOnce::Count(u32::from(ui.render_frames_at_once.clamp(1, 8)))
     };
     dst.compute.keep_free_percent = u64::from(ui.render_free_mem_pct.clamp(5, 60));
+    dst.compute.max_helper_agents = ui.max_helper_agents.clamp(1, 6);
     dst.compute.draft_width = u32::from(ui.render_draft_size);
     dst.compute.preview_cache = ui.preview_cache_enabled;
     dst.compute.frame_cache_megabytes = u64::from(ui.frame_cache_mb.clamp(64, 65536));
@@ -8162,5 +8164,43 @@ mod tests {
         assert_eq!(read_permissions_prefs(&dir), saved);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn performance_presets_round_trip_through_schema() {
+        use crate::settings::PerfPreset;
+        let storage = CachedStorageSnapshot {
+            measured_at: Instant::now(),
+            storage_bytes: 0,
+            preview_cache_used_bytes: 0,
+            frame_cache_used_bytes: 0,
+            render_cache_used_bytes: 0,
+            installed_stage_packs: Vec::new(),
+            ffmpeg_ok: true,
+            ffprobe_ok: true,
+            gifski_ok: true,
+        };
+        let data_dir = Path::new("/tmp/kino-perf-roundtrip");
+        for preset in PerfPreset::ALL {
+            let mut ui = SettingsState::default();
+            let (frames, free_mem, helpers) = preset.values();
+            ui.render_frames_at_once = frames;
+            ui.render_free_mem_pct = free_mem;
+            ui.max_helper_agents = helpers;
+
+            let mut dash = kino_schema::DashboardSettings::default();
+            apply_ui_settings_to_schema(&ui, &mut dash);
+
+            let synced = build_synced_settings(
+                &dash,
+                data_dir,
+                &storage,
+                "concrete",
+                Some(ThemeMode::Dark),
+                Some(ThemePreference::Dark),
+                &[],
+            );
+            assert_eq!(PerfPreset::of(&synced), Some(preset));
+        }
     }
 }

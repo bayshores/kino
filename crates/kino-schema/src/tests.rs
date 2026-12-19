@@ -1002,7 +1002,7 @@ fn piece_settings_and_store_schemas() {
 
     let (settings, dropped) = load_settings(&json!({
         "exports": { "fps": "29.97", "format": "mov", "resolution": "4K" },
-        "compute": { "framesAtOnce": 4, "draftWidth": 640 },
+        "compute": { "framesAtOnce": 4, "draftWidth": 640, "maxHelperAgents": 4 },
         "appearance": {
             "dockLayout": "split-islands",
             "stageMode": "pinned",
@@ -1034,6 +1034,23 @@ fn piece_settings_and_store_schemas() {
     assert_eq!(settings.exports.format, ExportFormat::Mov);
     assert_eq!(settings.exports.resolution, "4k");
     assert_eq!(settings.compute.frames_at_once, FramesAtOnce::Count(4));
+    assert_eq!(settings.compute.max_helper_agents, 4);
+    let (_, bad_helpers_dropped) = load_settings(&json!({
+        "compute": { "maxHelperAgents": 99 }
+    }));
+    assert!(
+        bad_helpers_dropped
+            .iter()
+            .any(|d| d == "compute.maxHelperAgents: out of bounds")
+    );
+    let (_, zero_helpers_dropped) = load_settings(&json!({
+        "compute": { "maxHelperAgents": 0 }
+    }));
+    assert!(
+        zero_helpers_dropped
+            .iter()
+            .any(|d| d == "compute.maxHelperAgents: out of bounds")
+    );
     assert_eq!(settings.appearance.dock_layout, DockLayoutId::SplitIslands);
     assert_eq!(settings.appearance.stage_mode, StageMode::Pinned);
     assert_eq!(settings.appearance.pinned_stage_id, "seascape");

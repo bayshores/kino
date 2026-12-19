@@ -466,6 +466,16 @@ where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let gutter = if container_w >= 900.0 { 32.0 } else { 18.0 };
+    if !is_sheet || state.home_vault_open {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::ProjectPicker,
+            "projects-vault",
+        );
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::NewVideoAction,
+            "projects-new-video",
+        );
+    }
     let narrow = container_w < Geometry::BREAKPOINT_MEDIUM;
     let compact = container_w < 860.0;
     let filter = if state.projects_trash_tab {

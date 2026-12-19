@@ -1382,3 +1382,53 @@ fn assert_one_place(key: &str, names: &[String], states: Vec<AppState>) {
         );
     }
 }
+
+#[test]
+fn every_screen_has_no_redundant_controls() {
+    let cases = [
+        ("home", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::NewVideo;
+            s.home_vault_open = false;
+            s
+        }),
+        ("home-vault", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::NewVideo;
+            s.home_vault_open = true;
+            s
+        }),
+        ("your-video", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Editing;
+            s
+        }),
+        ("projects", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Projects;
+            s
+        }),
+        ("settings", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Settings(SettingsSection::General);
+            s
+        }),
+        ("settings-performance", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Settings(SettingsSection::Performance);
+            s
+        }),
+    ];
+
+    for (name, state) in cases {
+        let rendered = kino_ui::render_snapshot_png(&state, 1280, 800, ThemeMode::Dark);
+        assert!(
+            rendered.is_ok(),
+            "screen '{name}' failed to render cleanly (or hit R6 duplicate controls): {:?}",
+            rendered.err()
+        );
+    }
+}

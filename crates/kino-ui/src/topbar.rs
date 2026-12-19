@@ -391,9 +391,10 @@ where
     };
 
     let on_brand = on_event.clone();
-    let switcher_active = matches!(state.overlay, OverlayState::ProjectSwitcher);
+    let allow_switcher = !is_home && state.screen != AppScreen::Projects;
+    let switcher_active = allow_switcher && matches!(state.overlay, OverlayState::ProjectSwitcher);
 
-    palette
+    let pod = palette
         .pod(theme, "pod-left")
         .px(px(12.0))
         .gap(px(6.0))
@@ -410,14 +411,45 @@ where
                 .child(palette.wash(999.0))
                 .on_click(move |_, window, cx| on_brand(TopbarEvent::GoHome, window, cx))
                 .child("kino"),
-        )
-        .child(render_context_switcher(
+        );
+
+    if allow_switcher {
+        pod.child(render_context_switcher(
             context_label,
             max_w,
             switcher_active,
             palette,
             on_event,
         ))
+    } else {
+        pod.child(render_static_context_label(context_label, max_w, palette))
+    }
+}
+
+fn render_static_context_label(title: String, max_w: f32, palette: PodPalette) -> Stateful<Div> {
+    let matte = crate::theme::matte_look();
+    let radius = if matte { 7.0 } else { 999.0 };
+    div()
+        .id("topbar-context-label")
+        .h(px(28.0))
+        .max_w(px(max_w))
+        .px(px(9.0))
+        .rounded(px(radius))
+        .flex()
+        .flex_row()
+        .items_center()
+        .text_color(palette.fg_mid)
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(text_swap("switcher-words", title)),
+        )
 }
 
 fn render_context_switcher<F>(
@@ -430,6 +462,10 @@ fn render_context_switcher<F>(
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::ProjectPicker,
+        "topbar-project-switcher",
+    );
     let matte = crate::theme::matte_look();
     let lit_bg = if matte {
         // Matte look: the open menu's button is a quiet neutral block, not a blue pill.
@@ -627,6 +663,16 @@ where
 
     // Who is working is shown in Director notes, not as name chips in the topbar.
     let _ = fonts;
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::PauseAgent, "topbar-hold");
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::FollowAgent,
+        "topbar-follow-agent",
+    );
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::ToggleTimeline,
+        "topbar-timeline",
+    );
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::ToggleNotes, "topbar-chat");
     div().flex().flex_row().items_center().child(
         liquid_glass_pod(theme, 999.0)
             .h(px(CENTER_POD_H))
@@ -701,6 +747,10 @@ fn render_utility_capsule<F>(
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::SettingsAccess,
+        "topbar-settings",
+    );
     let mut settings_btn = div()
         .id("topbar-settings")
         .relative()
@@ -766,6 +816,10 @@ where
         .flex_shrink_0();
 
     if state.settings.stage_mode != StageBackgroundMode::Plain {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::StageBackdrop,
+            "topbar-stage-edition",
+        );
         let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
         let on_cycle = on_event.clone();
         let on_right_click = on_event.clone();
@@ -983,6 +1037,7 @@ where
     };
 
     let busy = active_render.is_some();
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::ExportVideo, "topbar-render");
     let pod = if let Some(render) = active_render {
         let pct = render.progress_pct.min(100);
         let label = if tight {

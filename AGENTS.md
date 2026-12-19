@@ -81,6 +81,10 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
 - UI stays put: hover and picks never move or resize a box. Content changes cross-fade, sizes
   that must change ease, and picked words keep their width (`components::steady_weight`).
   `kino-ui`'s `ui_rules` test and the steady-menu check in `headless_render` enforce it.
+- No redundant controls on one screen (Rule R6): no screen may show two controls for the same
+  job at once (for example, two theme switches or two project pickers). Register controls with
+  `ui_rules::claim_control`; debug builds and `every_screen_has_no_redundant_controls` fail if
+  a screen duplicates a role.
 - When a tool or op changes, update `skills/kino/SKILL.md` and `skills/kino/references/fields.md`
   in the same change and keep its examples runnable (checked by `.github/workflows/ci.yml` and
   `kino-cli` op-sheet sync tests).

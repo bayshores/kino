@@ -14,7 +14,8 @@ use kino_agent::connections::AgentLink;
 use kino_agent::setup::SingleClient;
 
 use crate::motion::{
-    MotionSpec, hover_tween, key_fade, mix, slide_probe, sliding_thumb, text_swap, tween, tween_on,
+    MotionSpec, hover_tween, key_fade, loop_canvas, mix, slide_probe, sliding_thumb, text_swap,
+    tween, tween_on,
 };
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::settings::{
@@ -150,6 +151,7 @@ fn theme_tile<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::ThemePicker, "theme-tile");
     let dark = theme.mode.is_dark();
     let follow = state.settings.theme_preference == ThemePreference::System;
     let (_, main_h) = main_size(rect);
@@ -1620,19 +1622,154 @@ thread_local! {
     static PERF_HOVER: Cell<Option<PerfPreset>> = const { Cell::new(None) };
 }
 
+fn paint_max_glow(
+    bounds: Bounds<Pixels>,
+    age: Option<f32>,
+    still: bool,
+    t: f32,
+    window: &mut Window,
+) {
+    let Some(age) = age else { return };
+    if t <= 0.005 {
+        return;
+    }
+    let radius = 12.0;
+    let phase = if still {
+        0.0
+    } else {
+        age * std::f32::consts::TAU / 3.2
+    };
+    let breathe = if still { 0.5 } else { 0.5 + 0.5 * phase.sin() };
+    let glow = t * (0.70 + 0.30 * breathe);
+
+    // Warm solar palette (gold -> tangerine -> ember). No purple.
+    let gold = hex(0xfbbf24);
+    let tangerine = hex(0xf97316);
+    let ember = hex(0xef4444);
+
+    let shadows = [
+        gpui::BoxShadow {
+            color: mix(gold, tangerine, 0.25 + 0.25 * breathe).opacity(0.66 * glow),
+            offset: gpui::point(px(phase.cos() * 2.5), px(phase.sin() * 2.0)),
+            blur_radius: px(10.0 + 4.0 * breathe),
+            spread_radius: px(0.4 + 0.8 * breathe),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: mix(tangerine, ember, 0.35 + 0.30 * (1.0 - breathe)).opacity(0.58 * glow),
+            offset: gpui::point(px(-phase.cos() * 2.5), px(-phase.sin() * 2.0 + 1.0)),
+            blur_radius: px(12.0 + 5.0 * breathe),
+            spread_radius: px(0.4 + 0.6 * breathe),
+            inset: false,
+        },
+    ];
+    window.paint_drop_shadows(bounds, gpui::Corners::all(px(radius)), &shadows);
+
+    let angle = if still {
+        135.0
+    } else {
+        125.0 + 35.0 * phase.sin()
+    };
+    let shift = if still {
+        0.5
+    } else {
+        0.5 + 0.5 * (phase * 0.7).cos()
+    };
+    let c0 = mix(gold, hex(0xfde047), shift * 0.45).opacity(t);
+    let c1 = mix(tangerine, ember, 0.22 + 0.38 * (1.0 - shift)).opacity(t);
+    window.paint_quad(
+        gpui::fill(
+            bounds,
+            linear_gradient(
+                angle,
+                linear_color_stop(c0, 0.0),
+                linear_color_stop(c1, 1.0),
+            ),
+        )
+        .corner_radii(px(radius)),
+    );
+
+    if still {
+        return;
+    }
+    // Gentle warm highlight sheen sweeping diagonally across the face every 2.8 seconds.
+    let cycle = (age % 2.8) / 2.8;
+    if cycle > 0.55 {
+        return;
+    }
+    let p = cycle / 0.55;
+    let p = p * p * (3.0 - 2.0 * p);
+    let x0 = f32::from(bounds.origin.x);
+    let y0 = f32::from(bounds.origin.y);
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let r = radius.min(h * 0.5);
+    let half = 20.0;
+    let mid = x0 - half + (w + 2.0 * half) * p;
+    let fade = (PI * p).sin();
+    let slice = 2.0;
+    let mut at = (mid - half).max(x0);
+    let end = (mid + half).min(x0 + w);
+    while at < end {
+        let next = (at + slice).min(end);
+        let d = ((at + next) * 0.5 - mid) / half;
+        let alpha = 0.28 * t * fade * (1.0 - d * d).max(0.0).powf(1.5);
+        let from_edge = ((at + next) * 0.5 - x0).min(x0 + w - (at + next) * 0.5);
+        let inset = if from_edge < r {
+            let dx = r - from_edge;
+            r - (r * r - dx * dx).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        window.paint_quad(gpui::fill(
+            Bounds::new(
+                gpui::point(px(at), px(y0 + inset)),
+                gpui::size(px(next - at), px(h - 2.0 * inset)),
+            ),
+            hex(0xfffbeb).opacity(alpha),
+        ));
+        at = next;
+    }
+}
+
 fn performance_tile<F>(state: &AppState, theme: &KinoTheme, on_event: &F) -> TileBody
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::PerformancePresets,
+        "performance-tile",
+    );
     let picked = PerfPreset::of(&state.settings);
     let hovered = PERF_HOVER.with(|h| h.get());
     let shown = hovered.or(picked);
     let caption = shown.map_or("Your own mix", PerfPreset::caption);
     let needle = shown.map_or(0.5, PerfPreset::needle);
 
-    let mut row = div().w_full().flex_1().flex().flex_row().gap(px(10.0));
+    // Clear PERF_HOVER only when the pointer leaves the whole row, so moving across the 10px
+    // gap between Quiet, Balanced, and Max never flickers back to "Your own mix".
+    let mut row = div()
+        .id("settings-perf-row")
+        .w_full()
+        .flex_1()
+        .flex()
+        .flex_row()
+        .gap(px(10.0))
+        .on_hover(|over, window, _| {
+            if !*over {
+                let changed = PERF_HOVER.with(|cell| {
+                    let had = cell.get().is_some();
+                    cell.set(None);
+                    had
+                });
+                if changed {
+                    window.refresh();
+                }
+            }
+        });
     for preset in PerfPreset::ALL {
         let on = picked == Some(preset);
+        let is_max = preset == PerfPreset::Max;
         let key = preset.label();
         let theme_copy = *theme;
         let on_click = send(on_event, SettingsEvent::SetPerformancePreset(preset));
@@ -1646,37 +1783,56 @@ where
                     } else {
                         mix(theme.bg0, theme.bg2, 0.75 + 0.25 * h)
                     };
-                    let ink = mix(theme.fg0, theme.bg0, t);
-                    div()
+                    let fill_bg = if is_max {
+                        off_bg
+                    } else {
+                        mix(off_bg, theme.fg0, t)
+                    };
+                    let ink = if is_max {
+                        mix(theme.fg0, hex(0x0e0e10), t)
+                    } else {
+                        mix(theme.fg0, theme.bg0, t)
+                    };
+                    let mut card = div()
                         .id(sid(format!("perf-{key}")))
+                        .relative()
                         .size_full()
                         .rounded(px(12.0))
-                        .bg(mix(off_bg, theme.fg0, t))
+                        .bg(fill_bg)
                         .cursor_pointer()
                         .on_hover(move |over, window, _| {
-                            PERF_HOVER.with(|cell| {
-                                let now = cell.get();
-                                if *over {
+                            if *over {
+                                let changed = PERF_HOVER.with(|cell| {
+                                    let prev = cell.get();
                                     cell.set(Some(preset));
-                                } else if now == Some(preset) {
-                                    cell.set(None);
+                                    prev != Some(preset)
+                                });
+                                if changed {
+                                    window.refresh();
                                 }
-                            });
-                            window.refresh();
+                            }
                         })
                         .on_click(on_click)
                         .p(px(12.0))
                         .flex()
                         .flex_col()
                         .justify_between()
-                        .text_color(ink)
-                        .child(icon(preset.icon(), 18.0, ink))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(key),
-                        )
+                        .text_color(ink);
+                    if is_max {
+                        card = card.child(loop_canvas(
+                            "settings-perf-max-glow",
+                            on || t > 0.01,
+                            move |bounds, age, still, window| {
+                                paint_max_glow(bounds, age, still, t, window);
+                            },
+                        ));
+                    }
+                    card.child(icon(preset.icon(), 18.0, ink)).child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(key),
+                    )
                 })
                 .duration(Duration::from_millis(220))
             },
@@ -2020,6 +2176,10 @@ fn shortcuts_tile<F>(theme: &KinoTheme, fonts: &BundledFonts, on_event: &F) -> T
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::ShortcutsAccess,
+        "shortcuts-tile",
+    );
     let key_row = |cap: &'static str, what: &'static str| {
         div()
             .flex()
