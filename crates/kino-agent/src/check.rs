@@ -2526,6 +2526,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_json_final_render_blocked_matches_open_final_gates_note() {
+        let _perf = crate::tests::perf_gate().read().await;
         let root = std::env::temp_dir().join(format!("kino-check-gates-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
         let caller = CallerContext::default();
@@ -2564,21 +2565,23 @@ mod tests {
             )
             .await
             .expect("check");
-        let mentions_needs = checked.text.contains("a final render also needs:");
+        assert!(
+            checked.text.contains("a final render also needs:"),
+            "expected open final gates note: {}",
+            checked.text
+        );
         assert_eq!(
             checked.data["finalGatesBlocked"],
-            json!(mentions_needs),
+            json!(true),
             "{}",
             checked.text
         );
-        if mentions_needs {
-            assert_eq!(
-                checked.data["finalRenderBlocked"],
-                json!(true),
-                "{}",
-                checked.text
-            );
-        }
+        assert_eq!(
+            checked.data["finalRenderBlocked"],
+            json!(true),
+            "{}",
+            checked.text
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

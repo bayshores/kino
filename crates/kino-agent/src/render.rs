@@ -795,7 +795,7 @@ async fn action_queue(
         .get("out")
         .or_else(|| input.get("path"))
         .and_then(Value::as_str)
-        .map(|raw| ensure_output_extension(PathBuf::from(raw), format.extension()))
+        .map(|raw| ensure_output_extension(PathBuf::from(raw), format))
         .unwrap_or_else(|| {
             renders_dir.join(format!(
                 "{project_id}-r{rev}-{job_id}.{}",
@@ -1630,8 +1630,14 @@ fn mix_scene_audio(
     Ok(Some(loudness))
 }
 
-fn ensure_output_extension(mut path: PathBuf, ext: &str) -> PathBuf {
-    if path.extension().is_none() && path.file_name().is_some() && !ext.is_empty() {
+fn ensure_output_extension(mut path: PathBuf, format: ExportOutputFormat) -> PathBuf {
+    let ext = format.extension();
+    if !matches!(format, ExportOutputFormat::PngSequenceDir)
+        && !path.is_dir()
+        && path.extension().is_none()
+        && path.file_name().is_some()
+        && !ext.is_empty()
+    {
         path.set_extension(ext);
     }
     path
@@ -1936,20 +1942,43 @@ mod tests {
     #[test]
     fn ensure_output_extension_appends_missing_ext_and_keeps_explicit_ext() {
         assert_eq!(
-            ensure_output_extension(PathBuf::from("pulse-teaser"), "mp4"),
+            ensure_output_extension(PathBuf::from("pulse-teaser"), ExportOutputFormat::Mp4),
             PathBuf::from("pulse-teaser.mp4")
         );
         assert_eq!(
-            ensure_output_extension(PathBuf::from("/tmp/my.dir/pulse-teaser"), "mp4"),
+            ensure_output_extension(
+                PathBuf::from("/tmp/my.dir/pulse-teaser"),
+                ExportOutputFormat::Mp4
+            ),
             PathBuf::from("/tmp/my.dir/pulse-teaser.mp4")
         );
         assert_eq!(
-            ensure_output_extension(PathBuf::from("/tmp/pulse-teaser.mov"), "mp4"),
+            ensure_output_extension(
+                PathBuf::from("/tmp/pulse-teaser.mov"),
+                ExportOutputFormat::Mp4
+            ),
             PathBuf::from("/tmp/pulse-teaser.mov")
         );
         assert_eq!(
-            ensure_output_extension(PathBuf::from("/tmp/pulse-teaser.mp4"), "mp4"),
+            ensure_output_extension(
+                PathBuf::from("/tmp/pulse-teaser.mp4"),
+                ExportOutputFormat::Mp4
+            ),
             PathBuf::from("/tmp/pulse-teaser.mp4")
         );
+        assert_eq!(
+            ensure_output_extension(
+                PathBuf::from("/tmp/frames"),
+                ExportOutputFormat::PngSequenceDir
+            ),
+            PathBuf::from("/tmp/frames")
+        );
+        let dir = std::env::temp_dir().join(format!("kino-ext-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        assert_eq!(
+            ensure_output_extension(dir.clone(), ExportOutputFormat::Mp4),
+            dir
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

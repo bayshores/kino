@@ -968,6 +968,7 @@ mod tests {
 
     #[tokio::test]
     async fn project_create_emits_valid_json_next_on_success_and_bad_background() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-proj-test-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
         let caller = CallerContext::default();
