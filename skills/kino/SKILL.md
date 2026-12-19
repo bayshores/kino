@@ -72,7 +72,7 @@ Every answer ends with `next:` (long ones open with it): send as is, filling `<s
 - Sketches (`notes try`): set `move:"none"` when `ops` build your own motion (stops kino's automatic move); inspect clips with `look {mode:"try", option}`.
 - A refused edit saves nothing; `next` resends it fixed, or `edit {retry:"E2", fix:{"3":{"easing":"smooth"}, "7":null}}`.
 - `{status:"awaiting_approval", id:"Q1"}`: tell them; chat yes counts (`notes answer`). `{held:true}`: wait for "hold released".
-- `{status:"waiting_for_you", id:"C1"}`: send its `ask`, end turn, save reply via `notes answer` (writes answer `{waiting}`).
+- `{status:"waiting_for_you", id:"C1"}`: the person answers in kino; tell them in one line, then `notes {action:"wait", id:"C1"}`. A chat reply goes in `notes answer` (writes answer `{waiting}`).
 
 ## References
 

@@ -1444,18 +1444,17 @@ pub(crate) fn refuse_final_while_stops_open(
                 .to_string()
         }
         Some(round) => format!(
-            "{} waits for the person's answer: end your turn.",
-            round["id"].as_str().unwrap_or("")
+            "{id} waits for the person in kino: notes {{action:\"wait\", id:\"{id}\"}}.",
+            id = round["id"].as_str().unwrap_or("")
         ),
         None => format!("Ask them in order: notes {{action:\"checkpoint\", id:\"{first_kind}\"}}."),
     };
-    // The next call follows the first open stop: its answer while it waits, else its ask.
+    // The next call follows the first open stop: wait for the person's answer in kino, else ask it.
     let call = match first_round.filter(|round| round["status"] == "waiting") {
         Some(round) => Step::new(
-            "record their answer",
+            "wait for their answer in kino",
             "notes",
-            json!({ "action": "answer", "id": round["id"], "rev": round["rev"],
-                "words": "<their reply, word for word>", "read_as": "approve" }),
+            json!({ "action": "wait", "id": round["id"] }),
         ),
         None => Step::new(
             format!("ask {first_kind}"),
@@ -1999,8 +1998,8 @@ mod tests {
             refuse_final_while_stops_open(&asked, &settings, &caller, &boarded)
                 .map(|r| (r.text, r.next)),
             Some((
-                "A final render waits for this video's stops: board (C1 waiting). Save and approve the storyboard first; look shows frames now. C1 waits for the person's answer: end your turn.".to_string(),
-                Some(r#"notes {"action":"answer","id":"C1","rev":2,"words":"<their reply, word for word>","read_as":"approve"}"#.to_string())
+                "A final render waits for this video's stops: board (C1 waiting). Save and approve the storyboard first; look shows frames now. C1 waits for the person in kino: notes {action:\"wait\", id:\"C1\"}.".to_string(),
+                Some(r#"notes {"action":"wait","id":"C1"}"#.to_string())
             ))
         );
         let (_, short) = briefed(7.0);
@@ -2056,13 +2055,11 @@ mod tests {
         assert_eq!(
             (refused.text.as_str(), refused.next.as_deref()),
             (
-                "A final render waits for this video's stops: rough (C2 waiting), color, sound. A draft render works now. C2 waits for the person's answer: end your turn.",
-                Some(
-                    r#"notes {"action":"answer","id":"C2","rev":3,"words":"<their reply, word for word>","read_as":"approve"}"#
-                )
+                "A final render waits for this video's stops: rough (C2 waiting), color, sound. A draft render works now. C2 waits for the person in kino: notes {action:\"wait\", id:\"C2\"}.",
+                Some(r#"notes {"action":"wait","id":"C2"}"#)
             )
         );
-        assert_eq!(refused.data["nextCall"]["input"]["action"], "answer");
+        assert_eq!(refused.data["nextCall"]["input"]["action"], "wait");
         assert_eq!(
             refused.data["stops"][0],
             json!({ "kind": "rough", "id": "C2", "status": "waiting" })

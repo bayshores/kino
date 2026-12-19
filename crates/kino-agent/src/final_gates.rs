@@ -128,15 +128,14 @@ fn gates_of(
         .find(|round| round["status"] == "waiting");
     if let Some(round) = waiting {
         let id = round["id"].as_str().unwrap_or("");
-        gates.push(gate(
-            "stops_open",
-            format!("{id} waits: end your turn"),
-            call(
-                "notes",
-                json!({ "action": "answer", "id": id, "rev": round["rev"], "words": "<their reply, word for word>", "read_as": "approve" }),
-            ),
-        )
-        .named(format!("the person's answer to {id} (end your turn)")));
+        gates.push(
+            gate(
+                "stops_open",
+                format!("{id} waits for the person in kino"),
+                call("notes", json!({ "action": "wait", "id": id })),
+            )
+            .named(format!("the person's answer to {id} in kino")),
+        );
     }
     let layers = doc.scenes.iter().map(|scene| scene.layers.len()).sum();
     let house = if layers > crate::direction_lock::ROUGH_LAYERS

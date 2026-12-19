@@ -133,6 +133,7 @@ pub mod stage_media;
 pub mod status;
 mod stop_answer;
 mod stop_lines;
+mod stop_wait;
 pub mod stops;
 mod style_spec;
 pub mod subject_op;
@@ -7326,6 +7327,65 @@ done
     }
 
     #[tokio::test]
+    async fn notes_wait_goes_on_when_the_person_answers_in_kino() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("wait-stop");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Wait Test").await;
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft
+                    .stops
+                    .push(json!({ "id": "C1", "kind": "rough", "status": "waiting",
+                    "question": "", "askedAt": "", "rev": 1 }));
+            })
+            .await
+            .expect("stop");
+        let wait = json!({ "project": pid, "action": "wait", "id": "C1", "seconds": 0 });
+        let waiting = svc
+            .call(ToolVerb::Notes, wait.clone(), caller.clone())
+            .await
+            .expect("wait");
+        assert_eq!(
+            (waiting.data["status"].as_str(), waiting.next.as_deref()),
+            (
+                Some("waiting"),
+                Some("notes {\"action\":\"wait\",\"id\":\"C1\"}")
+            ),
+            "{}",
+            waiting.text
+        );
+        // The person clicks Approve in kino (the app's own process writes the answer).
+        svc.agent_state()
+            .update(&pid, |draft| {
+                let on = stops::AnsweredOn {
+                    doc: None,
+                    rev: 1,
+                    work: None,
+                };
+                let settings = kino_schema::DashboardSettings::default();
+                stops::dashboard_answer(
+                    draft,
+                    &settings,
+                    &on,
+                    "C1",
+                    stops::StopDecision::Approve,
+                    None,
+                )
+                .expect("answer");
+            })
+            .await
+            .expect("answered");
+        let answered = svc.call(ToolVerb::Notes, wait, caller).await.expect("wait");
+        assert_eq!(answered.data["status"], "approved");
+        assert_eq!(
+            answered.text,
+            "[inbox] C1 rough approved by the person in kino. Go on.\nC1 was answered in kino (above)."
+        );
+    }
+
+    #[tokio::test]
     async fn notes_plan_done_and_withdraw() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("plan-withdraw");
@@ -7838,7 +7898,7 @@ done
         assert!(ask.contains("\nBans I guessed (which are yours?): never: no glow\n"));
         assert!(ask.contains("\nShot 2, 5\u{2013}12 s: no subject marked; no text.\n"));
         assert!(ask.ends_with(
-            "No sound effects. Send me sound files, or say so and I add a few from kino's library.\nReply: approve \u{b7} approve with notes: ... \u{b7} redo: ..."
+            "No sound effects. Send me sound files, or say so and I add a few from kino's library."
         ));
         assert_eq!(state.stops[0]["question"], ask.as_str());
         assert_eq!(state.stops[0]["shown"], json!(["S1", "S2", "S3"]));
@@ -10813,7 +10873,7 @@ done
         let text = check(whole.clone()).await;
         let lines: Vec<&str> = text.lines().collect();
         assert!(
-            lines[0].contains(" · a final render also needs: the person's answer to C1 (end your turn) (notes answer), 2 saved reference edits (library inspire) · "),
+            lines[0].contains(" · a final render also needs: the person's answer to C1 in kino (notes wait), 2 saved reference edits (library inspire) · "),
             "{text}"
         );
         assert!(text.contains("\nstale waivers (nothing left to waive): linear_motion *, linear_motion x1, linear_motion x2, linear_motion x3 +2. Drop each: edit unwaive_check {code:\"linear_motion\", target:\"*\"}.\n"), "{text}");

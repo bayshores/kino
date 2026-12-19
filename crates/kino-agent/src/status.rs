@@ -338,10 +338,10 @@ pub(crate) fn status_move(
                 .skip(11)
                 .take(5)
                 .collect();
-            let answer = json!({ "tool": "notes", "input": { "action": "answer", "id": round["id"], "rev": round["rev"], "words": "<their reply, word for word>", "read_as": "approve" } });
+            let wait = json!({ "tool": "notes", "input": { "action": "wait", "id": round["id"] } });
             (
                 format!("waiting since {at}"),
-                ("end your turn until they answer".to_string(), Some(answer)),
+                ("wait for their answer in kino".to_string(), Some(wait)),
             )
         }
         "lapsed" => ("lapsed".to_string(), check_then_ask()),

@@ -366,23 +366,23 @@ impl DecisionKind {
     }
 }
 
-/// Slim 3-view drawer tabs (`Chat`, `Activity`, `Project`).
+/// The drawer's two views: Notes (`Chat`) and `Activity`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DrawerTab {
+    /// A tab saved before the Project tab was removed opens on Notes.
     #[default]
+    #[serde(alias = "Project")]
     Chat,
     Activity,
-    Project,
 }
 
 impl DrawerTab {
-    pub const ALL: [Self; 3] = [Self::Chat, Self::Activity, Self::Project];
+    pub const ALL: [Self; 2] = [Self::Chat, Self::Activity];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Chat => "Chat",
             Self::Activity => "Activity",
-            Self::Project => "Project",
         }
     }
 }

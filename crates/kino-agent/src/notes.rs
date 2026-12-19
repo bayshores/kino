@@ -16,7 +16,7 @@ use crate::tries::{
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 34 canonical `notes` actions.
-pub const NOTES_ACTIONS: [&str; 34] = [
+pub const NOTES_ACTIONS: [&str; 35] = [
     "list",
     "add",
     "reply",
@@ -45,6 +45,7 @@ pub const NOTES_ACTIONS: [&str; 34] = [
     "critique",
     "verdict",
     "answer",
+    "wait",
     "withdraw",
     "plan_done",
     "helper",
@@ -165,6 +166,7 @@ pub async fn handle_notes(
             ))
             .await
         }
+        "wait" => crate::stop_wait::notes_wait(svc, &project_id, input).await,
         "withdraw" => action_withdraw(svc, &project_id, input).await,
         "helper" | "release" => action_crew(svc, &project_id, input, caller, &raw_action),
         "publish" => crate::publish::notes_publish(svc, &project_id, input).await,

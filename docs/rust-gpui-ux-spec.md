@@ -77,7 +77,7 @@ The old Electron dashboard accumulated **14 secondary screens + 7 drawer tabs + 
 | 3 | `JudgeBox` (blind 2-frame) | **Morphing Stage -> `Decision Overlay` (Blind Compare mode)** | Uses the unified decision shell (`1`, `2`, `=`, `s`, `Esc`), revealing which frame is yours vs reference at completion. |
 | 4 | `PickBox` (blind dual-video) | **Morphing Stage -> `Decision Overlay` (Blind Sync Video mode)** | Uses the unified decision shell on one synced clock (`Space`, `1`, `2`, `=`, `0`, `a`/`b` solo sound, `Esc`, optional word chips + note). |
 | 5 | `ShareBox` | **Anchored Share Popover** | Stays anchored under the topbar Share icon (`Watch` / `Comment` segmented role, label input, copy-on-create URL, revoke list). |
-| 6 | Anchored Popovers (`ProjectSwitcher`, `RenderMenu`, PromptBox 3 pickers, Chat `"+"` tool browser) + `Tooltip` + `DropTargetOverlay` | **Shared GPUI `AnchoredPopover`, `Tooltip`, and `DropOverlay`** | One viewport-clamped popover primitive (`gap: 4px`, `edge: 8px`, auto-flip above/below). `ProjectSwitcher` lists recent 6 projects + `New video`, `All projects`, `Studio` (`F3`). (`Brief & files` moves to the `Project` drawer tab so the switcher stays lean.) |
+| 6 | Anchored Popovers (`ProjectSwitcher`, `RenderMenu`, PromptBox 3 pickers, Chat `"+"` tool browser) + `Tooltip` + `DropTargetOverlay` | **Shared GPUI `AnchoredPopover`, `Tooltip`, and `DropOverlay`** | One viewport-clamped popover primitive (`gap: 4px`, `edge: 8px`, auto-flip above/below). `ProjectSwitcher` lists recent 6 projects + `New video`, `Add files`, `All projects`, `Studio` (`F3`). |
 
 ### 1D. Seamless Legacy Compatibility (`F1` to `F4`, `:commands`, `Cmd+K`)
 
@@ -126,7 +126,7 @@ All dimensions below are copied directly from finished kino surfaces (`dashboard
 | `TIMELINE_LABEL_W` | `clamp(116px, 12vw, 192px)` (`14.5ch..24ch`) | Sticky left layer-name column with `1px solid line` right hairline divider. |
 | `TIMELINE_BAR_H` | `7.0 px` (top offset `5.0 px`) | Layer duration bar inside 18px track lane. |
 | `SHOT_STRIP_AUDIO_H` | `12.0 px` (`8.0 px` top margin; `3.0 px` yellow agent-work underline) | Compact shot strip mode when full timeline is folded. |
-| `DRAWER_SIDE_W` | `clamp(400px, calc(100vw - 2*GUTTER - 32px - stage_w), 520px)` | Right-docked 3-view drawer on `>= 1160px`, gap `SIDE_GAP = 32.0 px`. |
+| `DRAWER_SIDE_W` | `clamp(400px, calc(100vw - 2*GUTTER - 32px - stage_w), 520px)` | Right-docked 2-view drawer on `>= 1160px`, gap `SIDE_GAP = 32.0 px`. |
 | `DRAWER_RAIL_W` | `36.0 px` | Idle-folded slim edge rail after 2 minutes of inactivity. |
 | `DRAWER_TAB_BAR_H` | `32.0 px` (tab chips `28.0 px` height, `0 10px` pad, `2px` gap) | 3-tab switcher (`Chat`, `Activity`, `Project`). |
 | `ACTIVITY_ROW_MIN_H` | `38.0 px` (`16px` icon, `10px` column gap, `24x24px` chevron) | Single agent tool-call row in `Activity`. |
@@ -289,5 +289,5 @@ Each flow demonstrates how the 1 Morphing Stage + 1 Slim 3-View Drawer + 3 Secon
 1. **Theme & Tokens First**: Implement `KinoTheme` (`dark()`, `light()`, fixed `on_yellow` / `on_who`), `Geometry` constants, and bundled `.ttf`/`.otf` font registration in `crates/kino-ui/src/theme.rs`.
 2. **Core Shared Primitives**: Build reusable `TopButton`, `SolidButton`, `AnchoredPopover`, `SegmentedControl`, `SettingRow`, `VoiceBar`, and `TimelineRow(18px)` once and forbid raw pixel literals in screen modules.
 3. **Stage State Machine**: Represent the 5 morphing stage states as one Rust enum `StageMode { NewVideo, Live, Decision(DecisionKind), Reference(RefView), Storyboard }`, driven deterministically by `AppState` + `follow_agent`.
-4. **Drawer 3-View Enum**: `DrawerTab { Chat, Activity, Project }`, with `Activity` switching its header to multi-agent `Crew` controls automatically whenever `active_agents.len() >= 2`.
+4. **Drawer 2-View Enum**: `DrawerTab { Chat, Activity }` (Notes and Activity), with `Activity` switching its header to multi-agent `Crew` controls automatically whenever `active_agents.len() >= 2`.
 5. **Visual Parity Gate**: Add `kino --snapshot` automated PNG checks covering Dark + Light themes across `1440x900`, `1160x760`, `900x700`, and `640x900` for every Stage mode, Drawer view, and all 3 Secondary Screens.

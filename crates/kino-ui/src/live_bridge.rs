@@ -4193,6 +4193,56 @@ fn checks_from_findings(findings: &[Value]) -> Vec<QualityCheck> {
         .collect()
 }
 
+/// The stage headline of a waiting stop: a few words, never the whole ask (the ask is written
+/// for the agent and can run past a thousand characters). A storyboard reads "Storyboard: 14
+/// shots, 0:30"; another stop keeps the first sentence of its ask.
+fn stop_headline(kind: &str, ask: &str) -> String {
+    let first = ask.lines().next().unwrap_or("").trim();
+    if kind == "board" {
+        // The ask opens "The storyboard is ready (C1): 14 shots, 30 s, 1920x1080, ...".
+        let words: Vec<&str> = first
+            .split([' ', ','])
+            .filter(|word| !word.is_empty())
+            .collect();
+        let number_before = |unit: &str| {
+            words
+                .windows(2)
+                .find(|pair| pair[1] == unit)
+                .and_then(|pair| pair[0].parse::<f64>().ok())
+        };
+        let mut facts = Vec::new();
+        if let Some(shots) = number_before("shots") {
+            facts.push(format!("{shots} shots"));
+        }
+        if let Some(secs) = number_before("s") {
+            facts.push(format_short_time(secs));
+        }
+        return if facts.is_empty() {
+            "Storyboard".to_string()
+        } else {
+            format!("Storyboard: {}", facts.join(", "))
+        };
+    }
+    let sentence = first.split(". ").next().unwrap_or(first);
+    if sentence.chars().count() > 80 {
+        let cut: String = sentence.chars().take(79).collect();
+        format!("{}\u{2026}", cut.trim_end())
+    } else {
+        sentence.to_string()
+    }
+}
+
+/// The lines of a stop's ask only the person can answer (the shape kino guessed, the bans the
+/// agent guessed), shown under the headline; the rest stays the agent's.
+fn stop_person_lines(ask: &str) -> Option<String> {
+    let lines: Vec<&str> = ask
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("Shape:") || line.starts_with("Bans I guessed"))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 fn project_open_decision(
     service: &AgentService,
     project_id: &str,
@@ -4228,16 +4278,16 @@ fn project_open_decision(
     if let Some(stop) = waiting_stop(agent_state) {
         return Some(DecisionPayload {
             kind: DecisionKind::Stop,
-            question: stop.question,
-            context_detail: Some(format!("Checkpoint: {}", stop.kind.as_str())),
+            question: stop_headline(stop.kind.as_str(), &stop.question),
+            context_detail: stop_person_lines(&stop.question),
             options: Vec::new(),
             watched_index: 0,
             span_start_secs: None,
             span_end_secs: None,
             note_text: String::new(),
             primary_label: "Approve".to_string(),
-            secondary_label: Some("Approve with notes".to_string()),
-            reject_label: Some("Revise".to_string()),
+            secondary_label: Some("Approve with note".to_string()),
+            reject_label: Some("Redo".to_string()),
         });
     }
     if let Some(open_stop) = agent_state
@@ -4257,16 +4307,16 @@ fn project_open_decision(
             .unwrap_or("checkpoint");
         return Some(DecisionPayload {
             kind: DecisionKind::Stop,
-            question: reason.to_string(),
-            context_detail: Some(format!("Checkpoint: {kind_str}")),
+            question: stop_headline(kind_str, reason),
+            context_detail: stop_person_lines(reason),
             options: Vec::new(),
             watched_index: 0,
             span_start_secs: None,
             span_end_secs: None,
             note_text: String::new(),
             primary_label: "Approve".to_string(),
-            secondary_label: Some("Approve with notes".to_string()),
-            reject_label: Some("Revise".to_string()),
+            secondary_label: Some("Approve with note".to_string()),
+            reject_label: Some("Redo".to_string()),
         });
     }
 
@@ -5131,24 +5181,37 @@ async fn project_renders(
             .and_then(|a| a.get("bytes"))
             .and_then(Value::as_u64)
             .or_else(|| fs::metadata(&output_path).ok().map(|m| m.len()));
-        let created_label = job
+        let at = job
             .get("finishedAt")
             .or_else(|| job.get("queuedAt"))
             .and_then(Value::as_str)
-            .map(format_iso_hhmm)
-            .unwrap_or_default();
+            .unwrap_or("")
+            .to_string();
+        let created_label = if at.is_empty() {
+            String::new()
+        } else {
+            format_iso_hhmm(&at)
+        };
 
-        records.push(RenderRecord {
-            id,
-            format_label,
-            output_path,
-            size_label: bytes.map(format_bytes).unwrap_or_default(),
-            created_label,
-            succeeded: status == "completed",
-        });
+        records.push((
+            at,
+            RenderRecord {
+                id,
+                format_label,
+                output_path,
+                size_label: bytes.map(format_bytes).unwrap_or_default(),
+                created_label,
+                succeeded: status == "completed",
+            },
+        ));
     }
+    // Newest first: a render link opens the latest file.
+    records.sort_by(|a, b| b.0.cmp(&a.0));
 
-    (records, active)
+    (
+        records.into_iter().map(|(_, record)| record).collect(),
+        active,
+    )
 }
 
 async fn project_share_links(
@@ -6384,6 +6447,21 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_stop_shows_a_short_headline_not_the_agents_ask() {
+        let ask = "The storyboard is ready (C1): 14 shots, 30 s, 1920\u{d7}1080, music: song.\nBrief: X users\nShape: 16:9 is my guess.\nBans I guessed (which are yours?): never: no glow\nShot 1, 0\u{2013}1.37 s: no footage.";
+        assert_eq!(stop_headline("board", ask), "Storyboard: 14 shots, 0:30");
+        assert_eq!(
+            stop_person_lines(ask).as_deref(),
+            Some("Shape: 16:9 is my guess.\nBans I guessed (which are yours?): never: no glow")
+        );
+        assert_eq!(
+            stop_headline("rough", "Rough cut ready. Look it over."),
+            "Rough cut ready"
+        );
+        assert_eq!(stop_person_lines("Rough cut ready."), None);
+    }
     use kino_agent::ServiceConfig;
     use std::time::Duration;
 

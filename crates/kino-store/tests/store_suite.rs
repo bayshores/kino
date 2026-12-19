@@ -1497,4 +1497,23 @@ async fn piece_zip_rejects_over_400_media_and_agent_rebuilds_corrupt_recent_deck
     let rebuilt = agent.recent_decks("none", 20).await.unwrap();
     assert_eq!(rebuilt.len(), 16);
     assert_eq!(rebuilt[0].project_id, "lru-69");
+
+    // 3. Two processes on one data folder (the app and a `kino mcp`): neither saves over the
+    // other's change from its own old copy.
+    let app = AgentStateStore::new(&temp.0);
+    let mcp = AgentStateStore::new(&temp.0);
+    app.update("shared", |st| st.next_stop = 1).await.unwrap();
+    assert_eq!(mcp.read("shared").await.unwrap().next_stop, 1);
+    mcp.update("shared", |st| {
+        st.stops.push(json!({ "id": "C1", "status": "waiting" }));
+        st.next_stop = 2;
+    })
+    .await
+    .unwrap();
+    app.update("shared", |st| st.stop_asking = Some(json!(false)))
+        .await
+        .unwrap();
+    let both = mcp.read("shared").await.unwrap();
+    assert_eq!((both.stops.len(), both.next_stop), (1, 2));
+    assert_eq!(both.stop_asking, Some(json!(false)));
 }

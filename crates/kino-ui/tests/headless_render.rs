@@ -381,16 +381,6 @@ fn main() {
             800,
         ),
         (
-            "drawer-project",
-            {
-                let mut s = AppState::demo_populated();
-                s.drawer_tab = DrawerTab::Project;
-                s
-            },
-            1280,
-            800,
-        ),
-        (
             "screen-projects",
             {
                 let mut s = AppState::demo_populated();

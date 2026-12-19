@@ -7,6 +7,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Approve the storyboard in kino; the agent waits.
+- Project tab removed; Add files is in the menu.
 - Press Esc or click Stop to cancel a running agent.
 - Press Esc twice to rewind chat and video edits.
 - Clearer Antigravity connection setup in Settings.

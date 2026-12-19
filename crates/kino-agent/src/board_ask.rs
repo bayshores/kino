@@ -52,7 +52,6 @@ const CHANGE_SHOTS: usize = 3;
 const CHANGE_WORDS: usize = 2;
 const REDONE_READS: [&str; 2] = ["redo", "approve with notes"];
 const HELD_LINE: &str = "Your settings pass this stop: it waits only for the question above.";
-const REPLY_LINE: &str = "Reply: approve \u{b7} approve with notes: ... \u{b7} redo: ...";
 
 // ---- what changed between two boards (board.mjs shotChanges) --------------------------------
 
@@ -1236,7 +1235,6 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
     ) {
         after.push(sound);
     }
-    after.push(REPLY_LINE.to_string());
     let entries: Vec<&Entry> = listed.iter().map(|i| &shots[*i]).collect();
     lines.extend(fit_sentences(
         &entries,
@@ -1589,7 +1587,7 @@ fn now_iso() -> String {
 
 fn ask_next(id: &str, rev: u64) -> String {
     format!(
-        "send it as written, end your turn, then notes {{action:\"answer\", id:\"{id}\", rev:{rev}, words, read_as}}."
+        "it waits in kino (Approve, Approve with note, Redo): tell the person in one line, then notes {{action:\"wait\", id:\"{id}\"}}. A reply in chat instead: notes {{action:\"answer\", id:\"{id}\", rev:{rev}, words, read_as}}."
     )
 }
 
@@ -1702,10 +1700,7 @@ fn waiting_answer(id: &str, rev: u64, ask: &str, board: Option<Value>, frame: &V
             "waiting_for_you {id} board \u{b7} rev {rev}\nask:\n{ask}{frame_line}\nstep: {next}"
         ),
         data,
-        next: format!(
-            "notes {}",
-            json!({ "action": "answer", "id": id, "rev": rev, "words": "<their reply, word for word>", "read_as": "<approve|approve with notes|redo>" })
-        ),
+        next: format!("notes {}", json!({ "action": "wait", "id": id })),
     }
 }
 
@@ -1798,7 +1793,7 @@ pub(crate) fn checkpoint_step(
             other => other,
         };
         let next = format!(
-            "Nothing was changed. {id} ({label}) waits for the person's answer: end your turn. Reads, look, check and notes still work."
+            "Nothing was changed. {id} ({label}) waits for the person in kino: notes {{action:\"wait\", id:\"{id}\"}}. Reads, look, check and notes still work."
         );
         let data = json!({ "waiting": id, "kind": kind, "next": next });
         return Ok(Stepped {

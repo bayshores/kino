@@ -257,8 +257,13 @@ pub fn current_turn(state: &mut AgentState, now_ms: i64) -> &mut AgentTurn {
     state.turns.last_mut().expect("turn exists")
 }
 
+/// A cached agent state, its JSON text and the stamp of the file it came from. Other kino
+/// processes (each `kino mcp` and the app) write the same file, so a hit counts only while the
+/// file's stamp is unchanged.
+type CachedState = (AgentState, String, Option<FileStamp>);
+
 struct AgentStateInner {
-    cache: LruMap<String, (AgentState, String)>,
+    cache: LruMap<String, CachedState>,
     recent_events: LruMap<String, Vec<Value>>,
     event_line_counts: LruMap<String, usize>,
     removals: LruMap<String, u64>,
@@ -325,11 +330,25 @@ impl AgentStateStore {
         ))
     }
 
+    /// The cached state when the file still has the stamp it was read or written with.
+    fn cached_if_fresh(
+        inner: &mut AgentStateInner,
+        project_id: &str,
+        stamp: Option<FileStamp>,
+    ) -> Option<(AgentState, String)> {
+        let (state, text, cached) = inner.cache.get(&project_id.to_string())?;
+        (*cached == stamp).then(|| (state.clone(), text.clone()))
+    }
+
     fn load_state_sync(&self, project_id: &str) -> StoreResult<(AgentState, String)> {
+        let path = self.state_file_path(project_id);
+        // Stamp first: a write by another process after this point changes the stamp, so the
+        // next call reads the file again.
+        let stamp = file_stamp(&path)?;
         let removal_gen = {
             let mut inner = self.inner.lock().expect("agent state lock poisoned");
-            if let Some(hit) = inner.cache.get(&project_id.to_string()) {
-                return Ok(hit.clone());
+            if let Some(hit) = Self::cached_if_fresh(&mut inner, project_id, stamp) {
+                return Ok(hit);
             }
             inner
                 .removals
@@ -338,7 +357,6 @@ impl AgentStateStore {
                 .unwrap_or(0)
         };
 
-        let path = self.state_file_path(project_id);
         let state = match fs::read_to_string(&path) {
             Ok(text) => {
                 // Merge stored JSON over default emptyAgentState() so new fields get defaults.
@@ -369,8 +387,8 @@ impl AgentStateStore {
         let serialized = serde_json::to_string(&state)?;
 
         let mut inner = self.inner.lock().expect("agent state lock poisoned");
-        if let Some(hit) = inner.cache.get(&project_id.to_string()) {
-            return Ok(hit.clone());
+        if let Some(hit) = Self::cached_if_fresh(&mut inner, project_id, stamp) {
+            return Ok(hit);
         }
         let current_gen = inner
             .removals
@@ -378,11 +396,28 @@ impl AgentStateStore {
             .copied()
             .unwrap_or(0);
         if current_gen == removal_gen {
-            inner
-                .cache
-                .insert(project_id.to_string(), (state.clone(), serialized.clone()));
+            inner.cache.insert(
+                project_id.to_string(),
+                (state.clone(), serialized.clone(), stamp),
+            );
         }
         Ok((state, serialized))
+    }
+
+    /// Holds `<encoded-id>.lock` for one read-change-write, so two kino processes never save
+    /// from the same old copy (the later one would undo the earlier one's change).
+    fn lock_state_file(&self, project_id: &str) -> StoreResult<fs::File> {
+        ensure_private_dir(&self.projects_dir)?;
+        let path = self
+            .projects_dir
+            .join(format!("{}.lock", percent_encode_component(project_id)));
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        file.lock()?;
+        Ok(file)
     }
 
     /// Read a project's agent state (from 64-entry LRU cache or disk). Never writes to disk.
@@ -400,6 +435,8 @@ impl AgentStateStore {
         let pid = project_id.to_string();
         self.state_queues
             .run(&pid, || async {
+                // Unlocked when `_held` drops, after the write and the cache update.
+                let _held = self.lock_state_file(&pid)?;
                 let (state, prev_text) = self.load_state_sync(&pid)?;
                 let mut draft = state.clone();
                 let result = change(&mut draft);
@@ -427,9 +464,9 @@ impl AgentStateStore {
                 }
 
                 let next_text = serde_json::to_string(&draft)?;
+                let target = self.state_file_path(&pid);
                 if next_text != prev_text {
                     global_perf_counters().inc_state_writes();
-                    let target = self.state_file_path(&pid);
                     write_atomic_fast(&target, next_text.as_bytes(), FILE_MODE)?;
 
                     if draft.deck != state.deck {
@@ -438,9 +475,10 @@ impl AgentStateStore {
                     }
                 }
 
+                let stamp = file_stamp(&target)?;
                 {
                     let mut inner = self.inner.lock().expect("agent state lock poisoned");
-                    inner.cache.insert(pid.clone(), (draft, next_text));
+                    inner.cache.insert(pid.clone(), (draft, next_text, stamp));
                 }
 
                 Ok(result)
@@ -486,7 +524,7 @@ impl AgentStateStore {
             };
             let cached_deck = {
                 let inner = self.inner.lock().expect("agent state lock poisoned");
-                inner.cache.peek(&pid).and_then(|(s, _)| s.deck.clone())
+                inner.cache.peek(&pid).and_then(|(s, _, _)| s.deck.clone())
             };
             let deck = match cached_deck {
                 Some(d) => Some(d),
@@ -727,6 +765,10 @@ impl AgentStateStore {
                     .run(&pid, || async {
                         let _ = fs::remove_file(self.state_file_path(&pid));
                         let _ = fs::remove_file(self.events_file_path(&pid));
+                        let _ = fs::remove_file(
+                            self.projects_dir
+                                .join(format!("{}.lock", percent_encode_component(&pid))),
+                        );
                         {
                             let mut inner = self.inner.lock().expect("agent state lock poisoned");
                             let next_gen = inner.removals.peek(&pid).copied().unwrap_or(0) + 1;

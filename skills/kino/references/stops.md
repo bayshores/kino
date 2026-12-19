@@ -33,8 +33,8 @@ revision with 0 errors, and your own `look`. "It looks right" is not a check.
   a stop (a chat reply is recorded with `notes answer`). A stop never asked is `not_found`.
 - While the board stop waits, send a revised board as an edit of `board` ops only (a refused
   one's `edit {retry, fix}` works too): it saves, and the receipt's `stop.ask` (with
-  `stop.image`, the new style frame, when there is one) is the refreshed ask. Send it as written
-  and end your turn; the person answers once, at `stop.rev`.
+  `stop.image`, the new style frame, when there is one) is the refreshed ask, shown in kino. Wait
+  with `notes {action:"wait", id}`; the person answers once, at `stop.rev`.
 - A stop closes by itself only when the work it showed changed (`lapsed`: check, ask again),
   the video lost that stop, or their settings allow it.
 

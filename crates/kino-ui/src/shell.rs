@@ -716,6 +716,26 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Shows the newest finished render in Finder (the top bar's and the stage's render links).
+    fn reveal_newest_render(&mut self) {
+        let Some(path) = self
+            .state
+            .renders
+            .iter()
+            .find(|render| render.succeeded && !render.output_path.is_empty())
+            .map(|render| render.output_path.clone())
+        else {
+            self.state.status_flash = Some("No finished render yet.".to_string());
+            return;
+        };
+        if self.live_bridge.is_some() {
+            self.send_bridge_cmd(UiCommand::RevealInFinder { path });
+        } else {
+            let _ = kino_platform::reveal_in_finder(std::path::Path::new(&path));
+        }
+        self.state.status_flash = Some("Opened render in Finder.".to_string());
+    }
+
     fn open_native_project_files_dialog(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -2398,11 +2418,7 @@ impl KinoWorkspaceView {
             }
             TopbarEvent::OpenRenders => {
                 self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Project;
-                self.sync_ambient_player(cx);
+                self.reveal_newest_render();
             }
             TopbarEvent::StopRecording => {
                 self.send_bridge_cmd(UiCommand::StopRecording);
@@ -2512,20 +2528,6 @@ impl KinoWorkspaceView {
                     }
                 }
             }
-            DrawerEvent::AskToFixCheck(check_id) => {
-                if let Some(chk) = self.state.checks.iter().find(|c| c.id == check_id).cloned() {
-                    self.seek_to(chk.frame_time_secs);
-                    let prompt = format!(
-                        "Fix quality check \"{}\" at {}: {}",
-                        chk.title,
-                        format_short_time(chk.frame_time_secs),
-                        chk.detail
-                    );
-                    self.chat_draft = prompt;
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
-                }
-            }
             DrawerEvent::NoteAnswer(action) => {
                 self.send_bridge_cmd(UiCommand::NoteAction { action });
             }
@@ -2535,39 +2537,6 @@ impl KinoWorkspaceView {
                     found.taste = Some(used);
                 }
                 self.send_bridge_cmd(UiCommand::MarkSound { id, used });
-            }
-            DrawerEvent::ReopenStop(stop_id) => {
-                if let Some(stop) = self.state.stops.iter_mut().find(|s| s.id == stop_id) {
-                    stop.reached = false;
-                    stop.enabled = true;
-                    let label = stop.label.clone();
-                    self.state.status_flash = Some(format!("Reopened stop \"{label}\"."));
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text: format!("Reopen checkpoint stop: {label}"),
-                        frame_time: None,
-                    });
-                }
-            }
-            DrawerEvent::SendCommentToAgent(comment_id) => {
-                if let Some(comment) = self
-                    .state
-                    .viewer_comments
-                    .iter()
-                    .find(|c| c.id == comment_id)
-                    .cloned()
-                {
-                    let time_part = format!(" at {}", format_short_time(comment.time_secs));
-                    let text = format!(
-                        "Viewer {} commented{time_part}: {}",
-                        comment.author, comment.text
-                    );
-                    self.send_bridge_cmd(UiCommand::SendChat {
-                        text,
-                        frame_time: Some(comment.time_secs),
-                    });
-                    self.state.drawer_tab = DrawerTab::Chat;
-                    self.state.status_flash = Some("Sent viewer comment to Agent.".to_string());
-                }
             }
             DrawerEvent::RetryAgent => {
                 self.state.agent_missing = None;
@@ -2678,19 +2647,8 @@ impl KinoWorkspaceView {
                     self.state.status_flash = Some(format!("Stopped {lbl}."));
                 }
             }
-            DrawerEvent::AddFiles => {
-                self.open_native_project_files_dialog(cx);
-            }
             DrawerEvent::SeekToTime(secs) => {
                 self.seek_to(secs);
-            }
-            DrawerEvent::RevealRender(path) => {
-                if self.live_bridge.is_some() {
-                    self.send_bridge_cmd(UiCommand::RevealInFinder { path });
-                } else {
-                    let _ = kino_platform::reveal_in_finder(std::path::Path::new(&path));
-                }
-                self.state.status_flash = Some("Opened render in Finder.".to_string());
             }
             DrawerEvent::FocusActivityFilter => {
                 self.focus_text_field(ActiveTextField::ActivityFilter, window, cx);
@@ -2827,9 +2785,7 @@ impl KinoWorkspaceView {
                 self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
             }
             StageEvent::OpenRenders => {
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Project;
+                self.reveal_newest_render();
             }
             StageEvent::AddFrameNote => {
                 self.state.drawer_open = true;
@@ -3851,13 +3807,9 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::Projects;
                 self.sync_ambient_player(cx);
             }
-            OverlayEvent::OpenProjectBrief => {
+            OverlayEvent::AddFiles => {
                 self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Project;
-                self.sync_ambient_player(cx);
+                self.open_native_project_files_dialog(cx);
             }
             OverlayEvent::StartExport(choice_id) => {
                 self.state.overlay = OverlayState::None;
@@ -4138,13 +4090,6 @@ impl KinoWorkspaceView {
                 self.state.drawer_idle_rail = false;
                 self.state.drawer_tab = DrawerTab::Activity;
                 self.state.activity_raw_calls = !self.state.activity_raw_calls;
-                self.sync_ambient_player(cx);
-            }
-            "project" | "brief" | "session" | "checks" => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Project;
                 self.sync_ambient_player(cx);
             }
             "projects" => {

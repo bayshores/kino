@@ -982,7 +982,7 @@ impl Geometry {
     pub const SHOT_STRIP_AUDIO_TOP: f32 = 8.0;
     pub const SHOT_STRIP_AGENT_LINE_H: f32 = 3.0;
 
-    // Slim 3-view drawer
+    // Slim 2-view drawer
     pub const DRAWER_RAIL_W: f32 = 36.0;
     pub const DRAWER_TAB_BAR_H: f32 = 32.0;
     pub const DRAWER_TAB_CHIP_H: f32 = 28.0;

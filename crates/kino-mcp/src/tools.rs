@@ -27,7 +27,7 @@ pub const RELOADED_LINE: &str =
 /// Notice appended when `x-kino-tools` detects an update that could not be fetched.
 pub const RECONNECT_LINE: &str = "kino was updated; reconnect the kino MCP server (/mcp in Claude Code) to get the new tools. Until then the kino command takes the same call (kino look mode=critique).";
 
-/// The 21 `notes` actions an agent may send.
+/// The 22 `notes` actions an agent may send.
 pub const NOTES_ACTIONS: &[&str] = &[
     "list",
     "set_plan",
@@ -39,6 +39,7 @@ pub const NOTES_ACTIONS: &[&str] = &[
     "deck",
     "checkpoint",
     "answer",
+    "wait",
     "release",
     "judge",
     "try",
@@ -120,7 +121,7 @@ pub const AGENT_INSTRUCTIONS: &str = concat!(
     "- Read each edit's receipt instead of calling status again. Refer to layers, scenes and animations by name or code (L1, s1, A1).\n",
     "- A refused edit saves nothing: its next call resends it with the fix (retry and fix).\n",
     "- Check errors (in a real edit, warnings too, but not taste ones) block a final render; check fix:\"auto\" applies the safe fixes.\n",
-    "- Ask each stop when status next: names it (notes checkpoint). A stop may answer waiting_for_you: send its ask to the person and end your turn. Until they answer, that project's writes answer {waiting}; record their reply with notes answer.\n",
+    "- Ask each stop when status next: names it (notes checkpoint). A stop may answer waiting_for_you: the person answers it in kino; tell them in one line, then notes wait. Until they answer, writes answer {waiting}; a reply in chat goes in notes answer.\n",
     "- A question for the person with 2 to 4 answers (a length, a song, a wording) goes in the app, not the chat: notes {action:\"ask\", question, options:[{name, detail}], recommend:\"A\"}, then notes {action:\"ask\", id} waits for their answer.\n",
     "- Look once per pass, then look mode:\"changed\" after fixes. Before a final render, look mode:\"review\" until every moment is reviewed, and fix what it shows.\n",
     "- Media belongs to the person: prefer their own files and licensed CC or Commons sources. Only import external URLs or third-party clips they provide or ask for, and keep source credits with each file so they can review rights before publishing.\n",
@@ -2118,16 +2119,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Rust catalog hash after adding look mode "video" and check.deep boolean (#81).
-        assert_eq!(tools_hash(&tools), "bc0975a6b4949fa9");
+        // Catalog hash after adding notes action "wait".
+        assert_eq!(tools_hash(&tools), "b1b27b68a3977ea0");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_149);
-        assert_eq!(report.definition_tokens, 4_833);
+        assert_eq!(report.definition_chars, 10_156);
+        assert_eq!(report.definition_tokens, 4_837);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));

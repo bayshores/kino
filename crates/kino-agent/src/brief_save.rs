@@ -2422,8 +2422,8 @@ mod tests {
             direction,
             "direction: C1 board waiting since 09:30 \u{b7} replies 0/10"
         );
-        assert_eq!(step, "end your turn until they answer");
-        assert_eq!(call.unwrap()["input"]["rev"], 4);
+        assert_eq!(step, "wait for their answer in kino");
+        assert_eq!(call.unwrap()["input"]["action"], "wait");
         state.stops[0]["status"] = json!("approved");
         let (direction, step, _) = crate::status::status_move(&state, &none, None);
         assert_eq!(

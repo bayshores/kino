@@ -245,7 +245,7 @@ pub enum OverlayEvent {
     SwitchProject(String),
     NewVideo,
     AllProjects,
-    OpenProjectBrief,
+    AddFiles,
     StartExport(String),
     ConfirmAction(String),
     RewindSelectMessage(String),
@@ -1520,12 +1520,12 @@ where
             move |w, cx| on_new(OverlayEvent::NewVideo, w, cx),
         ))
         .child(switcher_action_row(
-            "switcher-brief",
-            "Brief & files",
+            "switcher-add-files",
+            "Add files",
             None,
             theme,
             fonts,
-            move |w, cx| on_brief(OverlayEvent::OpenProjectBrief, w, cx),
+            move |w, cx| on_brief(OverlayEvent::AddFiles, w, cx),
         ))
         .child(switcher_action_row(
             "switcher-all-projects",
