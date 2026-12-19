@@ -213,7 +213,12 @@ async fn later_job(
     };
     if hear {
         let seconds = crate::references::read_record(data_dir, id).map_or(0.0, |r| r.duration);
-        if let Ok(heard) = measure_heard(&file, seconds).await {
+        if let Ok(mut heard) = measure_heard(&file, seconds).await {
+            if let Some(sounds) = classify_ref_sounds(&file, repo_root.clone()).await
+                && let Some(obj) = heard.as_object_mut()
+            {
+                obj.insert("sounds".into(), sounds);
+            }
             keep(&|record| record.heard = Some(heard.clone()));
         }
     }
@@ -288,6 +293,61 @@ pub(crate) async fn measure_heard(file: &Path, seconds: f64) -> Result<Value, St
         heard.insert("lufs".into(), json!(lufs));
     }
     Ok(Value::Object(heard))
+}
+
+/// Run Apple's local `SNClassifySoundRequest` (`kino-measure --sounds`) on a reference file and
+/// keep up to 24 compact sound windows for local `spoken` Reel Study labeling. Returns `None` when
+/// the helper binary is unavailable, macOS < 12, `KINO_MEASURE_HELPER=none`, or the file has no audio.
+async fn classify_ref_sounds(file: &Path, repo_root: Option<PathBuf>) -> Option<Value> {
+    if std::env::var("KINO_MEASURE_HELPER").as_deref() == Ok("none") || !cfg!(target_os = "macos") {
+        return None;
+    }
+    let helper = {
+        let repo_root = repo_root.clone();
+        tokio::task::spawn_blocking(move || {
+            let helper = kino_platform::helpers::HelperDiscovery::for_current_process(repo_root)
+                .resolve(kino_platform::helpers::HelperKind::Measure)?;
+            let out = std::process::Command::new(&helper)
+                .arg("--abilities")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            let abilities: Value = serde_json::from_slice(&out.stdout).ok()?;
+            (abilities.get("sounds") == Some(&Value::Bool(true))).then_some(helper)
+        })
+        .await
+        .ok()??
+    };
+    let owned = file.to_path_buf();
+    let samples = tokio::task::spawn_blocking(move || {
+        crate::audio_measure::decode_mono_at(&owned, SPEECH_RATE)
+    })
+    .await
+    .ok()?
+    .ok()?;
+    if samples.is_empty() {
+        return None;
+    }
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let windows = kino_platform::helpers::MeasureHelper::new(helper)
+        .classify_sounds(&bytes, SPEECH_RATE, None)
+        .await
+        .ok()?;
+    let compact: Vec<Value> = windows
+        .into_iter()
+        .take(24)
+        .map(|w| {
+            let top: Vec<Value> = w
+                .top
+                .into_iter()
+                .take(3)
+                .map(|(label, conf)| json!([label, round(conf, 2)]))
+                .collect();
+            json!({ "t": round(w.t, 2), "d": round(w.d, 2), "top": top })
+        })
+        .collect();
+    (!compact.is_empty()).then_some(Value::Array(compact))
 }
 
 /// The heaviest section of the music that is not its intro or outro, the earliest of equals

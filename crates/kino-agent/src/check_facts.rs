@@ -94,6 +94,9 @@ pub struct CheckFacts {
     /// reference has its motion measured.
     #[serde(skip)]
     pub(crate) flow_reader: Option<std::sync::Arc<crate::ref_text::HelperFlow>>,
+    /// Pre-computed local Tier-3 perception facts (only populated on `deep: true` or pre-final checks).
+    #[serde(skip)]
+    pub perception: Option<kino_quality::types::PerceptionFacts>,
 }
 
 impl CheckFacts {
@@ -200,6 +203,7 @@ impl CheckFacts {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        ctx.perception = self.perception.clone();
         ctx.saved_lines = self.saved_lines.get(scene_id).cloned().unwrap_or_default();
     }
 
@@ -1371,6 +1375,508 @@ fn house_entry(record: &HouseMemoryRecord) -> Option<HouseMemoryEntry> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Tier-3 local perception runner + bounded (project_id, rev, scene_id) cache
+// ---------------------------------------------------------------------------
+
+const MAX_PERCEPTION_CACHE: usize = 32;
+const PERCEPTION_DISK_MAX_FILES: usize = 32;
+const PERCEPTION_DISK_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const PERCEPTION_MAX_LONG_EDGE: u32 = 640;
+const PERCEPTION_FLAT_SPREAD: f64 = 0.015;
+const PERCEPTION_VISUAL_VEC_MAX_CHARS: usize = 4096;
+
+/// Cached Tier-3 local perception result for one `(project_id, rev, scene_id)`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CachedPerception {
+    pub project_id: String,
+    pub rev: u64,
+    pub scene_id: String,
+    pub facts: kino_quality::types::PerceptionFacts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_vector_b64: Option<String>,
+}
+
+type PerceptionKey = (String, u64, String);
+
+fn perception_lru() -> &'static std::sync::Mutex<lru::LruCache<PerceptionKey, CachedPerception>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<lru::LruCache<PerceptionKey, CachedPerception>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new(lru::LruCache::new(
+            std::num::NonZeroUsize::new(MAX_PERCEPTION_CACHE).expect("non-zero"),
+        ))
+    })
+}
+
+fn perception_job_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn perception_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("cache").join("perception")
+}
+
+fn perception_file_name(project_id: &str, rev: u64, scene_id: &str) -> String {
+    let clean = |s: &str| {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+    };
+    format!("{}-r{rev}-{}.json", clean(project_id), clean(scene_id))
+}
+
+fn prune_perception_disk(dir: &std::path::Path, keep_path: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            files.push((
+                path,
+                meta.len(),
+                meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            ));
+        }
+    }
+    files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+    let mut total_bytes: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    let mut remaining = files.len();
+    for (path, len, _) in files {
+        if remaining <= PERCEPTION_DISK_MAX_FILES && total_bytes <= PERCEPTION_DISK_MAX_BYTES {
+            break;
+        }
+        if path == keep_path {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(len);
+            remaining = remaining.saturating_sub(1);
+        }
+    }
+}
+
+pub(crate) fn store_cached_perception(data_dir: &std::path::Path, mut entry: CachedPerception) {
+    if entry
+        .mean_vector_b64
+        .as_deref()
+        .is_some_and(|v| v.len() > PERCEPTION_VISUAL_VEC_MAX_CHARS)
+    {
+        entry.mean_vector_b64 = None;
+        entry.facts.mean_vector_present = false;
+    }
+    let key = (entry.project_id.clone(), entry.rev, entry.scene_id.clone());
+    let dir = perception_dir(data_dir);
+    if std::fs::create_dir_all(&dir).is_ok()
+        && let Ok(bytes) = serde_json::to_vec(&entry)
+    {
+        let target = dir.join(perception_file_name(
+            &entry.project_id,
+            entry.rev,
+            &entry.scene_id,
+        ));
+        let partial = target.with_extension("json.partial");
+        if std::fs::write(&partial, &bytes).is_ok() && std::fs::rename(&partial, &target).is_ok() {
+            prune_perception_disk(&dir, &target);
+        } else {
+            let _ = std::fs::remove_file(&partial);
+        }
+    }
+    if let Ok(mut cache) = perception_lru().lock() {
+        cache.put(key, entry);
+    }
+}
+
+/// Look up cached Tier-3 perception facts for `(project_id, rev, scene_id)` without running inference.
+pub(crate) fn cached_perception(
+    data_dir: &std::path::Path,
+    project_id: &str,
+    rev: u64,
+    scene_id: &str,
+) -> Option<CachedPerception> {
+    let key = (project_id.to_string(), rev, scene_id.to_string());
+    if let Ok(mut cache) = perception_lru().lock()
+        && let Some(hit) = cache.get(&key)
+    {
+        return Some(hit.clone());
+    }
+    let path = perception_dir(data_dir).join(perception_file_name(project_id, rev, scene_id));
+    let raw = std::fs::read(&path).ok()?;
+    let parsed: CachedPerception = serde_json::from_slice(&raw).ok()?;
+    if parsed.project_id != project_id || parsed.rev != rev || parsed.scene_id != scene_id {
+        return None;
+    }
+    if let Ok(mut cache) = perception_lru().lock() {
+        cache.put(key, parsed.clone());
+    }
+    Some(parsed)
+}
+
+fn checkpoints_for_scene(duration: f64) -> Vec<f64> {
+    let dur = duration.max(0.0);
+    if dur <= 0.1 {
+        return vec![0.0];
+    }
+    if dur < 1.5 {
+        return vec![(dur * 0.5 * 100.0).round() / 100.0];
+    }
+    [0.15, 0.40, 0.65, 0.85]
+        .iter()
+        .map(|f| (dur * f * 100.0).round() / 100.0)
+        .collect()
+}
+
+fn expected_layers_at(
+    view: &kino_quality::CheckView,
+    scene: &Scene,
+    t: f64,
+) -> (
+    bool,
+    Vec<kino_quality::types::ExpectedTextLayer>,
+    Vec<kino_quality::types::ExpectedOverlayLayer>,
+) {
+    let vw = view.width.max(1.0);
+    let vh = view.height.max(1.0);
+    let frame_idx = (t * view.fps).round().max(0.0) as usize;
+    let mut expected_text = Vec::new();
+    let mut expected_overlays = Vec::new();
+    let mut any_visible = false;
+
+    for item in &view.items {
+        let len = item.samples.opacity.len();
+        if len == 0 {
+            continue;
+        }
+        let idx = frame_idx.min(len - 1);
+        let opacity = item.samples.opacity[idx];
+        if opacity < 0.25 {
+            continue;
+        }
+        any_visible = true;
+        let x0 = (item.samples.x0[idx] as f64 / vw).clamp(0.0, 1.0);
+        let y0 = (item.samples.y0[idx] as f64 / vh).clamp(0.0, 1.0);
+        let x1 = (item.samples.x1[idx] as f64 / vw).clamp(0.0, 1.0);
+        let y1 = (item.samples.y1[idx] as f64 / vh).clamp(0.0, 1.0);
+        let w = (x1 - x0).max(0.0);
+        let h = (y1 - y0).max(0.0);
+        if w <= 0.005 || h <= 0.005 {
+            continue;
+        }
+        let bx = [x0, y0, w, h];
+        let is_bg = item.kind == "background"
+            || scene
+                .layers
+                .iter()
+                .find(|l| l.id == item.id)
+                .is_some_and(|l| l.role == Some(kino_schema::LayerRole::Background));
+        if is_bg {
+            continue;
+        }
+        if item.kind == "text" {
+            let text = item
+                .text
+                .clone()
+                .or_else(|| {
+                    scene
+                        .layers
+                        .iter()
+                        .find(|l| l.id == item.id)
+                        .map(|l| l.text.clone())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_default();
+            if !text.trim().is_empty() {
+                expected_text.push(kino_quality::types::ExpectedTextLayer {
+                    layer_id: item.id.clone(),
+                    name: (!item.name.is_empty()).then(|| item.name.clone()),
+                    text,
+                    bx,
+                });
+            }
+            expected_overlays.push(kino_quality::types::ExpectedOverlayLayer {
+                layer_id: item.id.clone(),
+                name: (!item.name.is_empty()).then(|| item.name.clone()),
+                bx,
+            });
+        } else if matches!(item.kind.as_str(), "shape" | "badge" | "svg") {
+            expected_overlays.push(kino_quality::types::ExpectedOverlayLayer {
+                layer_id: item.id.clone(),
+                name: (!item.name.is_empty()).then(|| item.name.clone()),
+                bx,
+            });
+        }
+    }
+
+    (any_visible, expected_text, expected_overlays)
+}
+
+fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for px in rgba.as_chunks::<4>().0 {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(px[3]);
+    }
+    bgra
+}
+
+fn parse_vision_boxes(val: Option<&Value>) -> Vec<[f64; 4]> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let a = item.as_array()?;
+            Some([
+                a.first()?.as_f64()?,
+                a.get(1)?.as_f64()?,
+                a.get(2)?.as_f64()?,
+                a.get(3)?.as_f64()?,
+            ])
+        })
+        .collect()
+}
+
+fn parse_vision_ocr(val: Option<&Value>) -> Vec<kino_quality::types::OcrBox> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let text = item.get("s")?.as_str()?.to_string();
+            let bx_arr = item.get("box")?.as_array()?;
+            let bx = [
+                bx_arr.first()?.as_f64()?,
+                bx_arr.get(1)?.as_f64()?,
+                bx_arr.get(2)?.as_f64()?,
+                bx_arr.get(3)?.as_f64()?,
+            ];
+            let confidence = item.get("c").and_then(Value::as_f64).unwrap_or(0.0);
+            Some(kino_quality::types::OcrBox {
+                text,
+                bx,
+                confidence,
+            })
+        })
+        .collect()
+}
+
+/// Run local Apple Vision (`kino-measure`) on checkpoint RGBA frames (1 job at a time).
+/// Returns `None` cleanly if `KINO_MEASURE_HELPER=none`, non-macOS, or binary unavailable.
+fn run_vision_on_frames(
+    frames: &[kino_quality::pixels::RgbaFrame],
+    width: u32,
+    height: u32,
+    repo_root: Option<std::path::PathBuf>,
+) -> Option<Vec<kino_platform::helpers::MeasureFrameAnswer>> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let helper = crate::ref_text::text_helper(repo_root).ok()?;
+    let mut child = Command::new(&helper)
+        .args([
+            "--width",
+            &width.to_string(),
+            "--height",
+            &height.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let jobs = kino_platform::helpers::MeasureJobs::TEXT
+        | kino_platform::helpers::MeasureJobs::SALIENCY
+        | kino_platform::helpers::MeasureJobs::FACES;
+    if let Some(mut stdin) = child.stdin.take() {
+        for frame in frames {
+            let bgra = rgba_to_bgra(&frame.pixels);
+            if stdin.write_all(&[jobs]).is_err() || stdin.write_all(&bgra).is_err() {
+                break;
+            }
+        }
+    }
+    let mut answers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(ans) =
+                serde_json::from_str::<kino_platform::helpers::MeasureFrameAnswer>(line.trim())
+            {
+                answers.push(ans);
+            }
+        }
+    }
+    let status = child.wait().ok()?;
+    status.success().then_some(answers)
+}
+
+/// Run Tier-3 local perception on a small set of rendered keyframe checkpoints for one scene
+/// revision, serialized 1 job at a time and cached in bounded memory + disk LRU.
+/// Intended ONLY for pre-final `check {deep:true}` and `render {quality:"final"}`.
+pub(crate) fn measure_and_cache_perception(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: &Document,
+    scene: &Scene,
+    fonts: &FontRegistry,
+    media: &std::sync::Arc<StageMedia>,
+) -> Option<CachedPerception> {
+    let data_dir = svc.config().data_dir.clone();
+    if let Some(hit) = cached_perception(&data_dir, project_id, rev, &scene.id) {
+        return Some(hit);
+    }
+    let _serial = perception_job_lock().lock().ok()?;
+    if let Some(hit) = cached_perception(&data_dir, project_id, rev, &scene.id) {
+        return Some(hit);
+    }
+
+    let view = kino_quality::create_check_view(
+        doc,
+        &scene.id,
+        &kino_quality::CheckViewOptions {
+            fps: None,
+            reuse: true,
+            fonts: Some(fonts),
+        },
+    )
+    .ok()?;
+    let times = checkpoints_for_scene(scene.duration);
+    let (w, h, _) = kino_render_gpu::look::tile_size(
+        scene.width.max(2.0),
+        scene.height.max(2.0),
+        PERCEPTION_MAX_LONG_EDGE,
+    );
+
+    let rendered: Option<Vec<(f64, kino_quality::pixels::RgbaFrame)>> =
+        crate::shot_fix_ops::on_big_stack(|| {
+            use kino_quality::FrameProvider;
+            let compositor = media.compositor(doc).ok()?;
+            let provider =
+                kino_render_gpu::GpuFrameProvider::with_compositor(doc.clone(), compositor)
+                    .with_external(std::sync::Arc::clone(media) as _);
+            let mut out = Vec::with_capacity(times.len());
+            for &t in &times {
+                if let Ok(frame) = provider.render_rgba(&scene.id, t, w, h) {
+                    out.push((t, frame));
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        });
+    let rendered = rendered?;
+    let expected_len = (w as usize) * (h as usize) * 4;
+    let raw_frames: Vec<kino_quality::pixels::RgbaFrame> =
+        rendered.iter().map(|(_, f)| f.clone()).collect();
+
+    let vision_answers = run_vision_on_frames(&raw_frames, w, h, svc.config().repo_root.clone());
+    let vision_ran = vision_answers.is_some();
+
+    let mut siglip_ran = false;
+    let mut mean_vector_b64: Option<String> = None;
+    let mut siglip_ok: Vec<bool> = vec![false; rendered.len()];
+    if let Some(paths) = kino_ml::SiglipModelPaths::discover_local() {
+        let imgs: Vec<image::DynamicImage> = raw_frames
+            .iter()
+            .filter_map(|f| {
+                image::RgbaImage::from_raw(f.width, f.height, f.pixels.clone())
+                    .map(image::DynamicImage::ImageRgba8)
+            })
+            .collect();
+        if imgs.len() == raw_frames.len() {
+            let mut embedder =
+                kino_ml::SiglipEmbedder::new(kino_ml::OnnxRuntimeManager::new(), paths);
+            if embedder.is_vision_ready()
+                && let Ok(vecs) = embedder.embed_images(&imgs)
+            {
+                siglip_ran = true;
+                for (i, v) in vecs.iter().enumerate() {
+                    siglip_ok[i] =
+                        v.len() == kino_ml::SIGLIP_DIM && v.iter().all(|x| x.is_finite());
+                }
+                let refs: Vec<&[f32]> = vecs
+                    .iter()
+                    .filter(|v| v.len() == kino_ml::SIGLIP_DIM && v.iter().all(|x| x.is_finite()))
+                    .map(Vec::as_slice)
+                    .collect();
+                if let Some(mean) = kino_ml::mean_vector(&refs) {
+                    let encoded = kino_ml::encode_vector(&mean);
+                    if encoded.len() <= PERCEPTION_VISUAL_VEC_MAX_CHARS {
+                        mean_vector_b64 = Some(encoded);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut frames = Vec::with_capacity(rendered.len());
+    for (idx, (t, frame)) in rendered.iter().enumerate() {
+        let corrupt = frame.pixels.len() < expected_len;
+        let (luma_mean, luma_spread) = if corrupt {
+            (0.0, 0.0)
+        } else {
+            let mean_255 = kino_quality::pixels::brightness(frame, None);
+            (
+                mean_255 / 255.0,
+                kino_quality::pixels::luma_spread(frame, None, mean_255) / 255.0,
+            )
+        };
+        let (expected_content, expected_text, expected_overlays) =
+            expected_layers_at(&view, scene, *t);
+        let blank_or_flat = corrupt || luma_spread < PERCEPTION_FLAT_SPREAD;
+        let ans = vision_answers
+            .as_ref()
+            .and_then(|list| list.iter().find(|a| a.i == idx));
+        frames.push(kino_quality::types::FramePerception {
+            time: *t,
+            width: frame.width,
+            height: frame.height,
+            luma_mean,
+            luma_spread,
+            blank_or_flat,
+            corrupt,
+            expected_content,
+            ocr_boxes: parse_vision_ocr(ans.and_then(|a| a.text.as_ref())),
+            saliency_boxes: parse_vision_boxes(ans.and_then(|a| a.saliency.as_ref())),
+            face_boxes: parse_vision_boxes(ans.and_then(|a| a.faces.as_ref())),
+            expected_text,
+            expected_overlays,
+            siglip_embedding_ok: siglip_ok[idx],
+        });
+    }
+
+    let entry = CachedPerception {
+        project_id: project_id.to_string(),
+        rev,
+        scene_id: scene.id.clone(),
+        facts: kino_quality::types::PerceptionFacts {
+            frames,
+            vision_ran,
+            siglip_ran,
+            mean_vector_present: mean_vector_b64.is_some(),
+        },
+        mean_vector_b64,
+    };
+    store_cached_perception(&data_dir, entry.clone());
+    Some(entry)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1503,5 +2009,65 @@ mod tests {
         assert_eq!(sbt.word_frames.len(), 1);
         let total_screen_words: usize = sbt.word_frames[0].lines.iter().map(|l| l.words).sum();
         assert_eq!(total_screen_words, 13);
+    }
+
+    #[test]
+    fn perception_cache_hits_and_evicts_oldest_disk_entries() {
+        let dir = std::env::temp_dir().join(format!("kino-percept-{}", uuid::Uuid::new_v4()));
+        let sample = |proj: &str, rev: u64, scene: &str| CachedPerception {
+            project_id: proj.to_string(),
+            rev,
+            scene_id: scene.to_string(),
+            facts: kino_quality::types::PerceptionFacts {
+                frames: Vec::new(),
+                vision_ran: false,
+                siglip_ran: false,
+                mean_vector_present: false,
+            },
+            mean_vector_b64: None,
+        };
+        store_cached_perception(&dir, sample("p-hit", 3, "s1"));
+        let hit = cached_perception(&dir, "p-hit", 3, "s1").expect("cache hit");
+        assert_eq!(hit.rev, 3);
+        assert!(cached_perception(&dir, "p-hit", 4, "s1").is_none());
+
+        // Write more than PERCEPTION_DISK_MAX_FILES to verify bounded oldest-first eviction.
+        for i in 0..(PERCEPTION_DISK_MAX_FILES + 4) {
+            store_cached_perception(&dir, sample(&format!("p-{i:03}"), 1, "s1"));
+        }
+        let disk_count = std::fs::read_dir(perception_dir(&dir))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+            .count();
+        assert!(
+            disk_count <= PERCEPTION_DISK_MAX_FILES,
+            "expected <= {PERCEPTION_DISK_MAX_FILES} files, got {disk_count}"
+        );
+        // Oversized visual vector is stripped cleanly so cache cannot bloat.
+        let mut big = sample("p-big", 1, "s1");
+        big.mean_vector_b64 = Some("a".repeat(PERCEPTION_VISUAL_VEC_MAX_CHARS + 64));
+        big.facts.mean_vector_present = true;
+        store_cached_perception(&dir, big);
+        let stored_big = cached_perception(&dir, "p-big", 1, "s1").expect("stored");
+        assert!(stored_big.mean_vector_b64.is_none());
+        assert!(!stored_big.facts.mean_vector_present);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_vision_on_frames_skips_gracefully_when_disabled() {
+        let prev = std::env::var("KINO_MEASURE_HELPER").ok();
+        // SAFETY: isolated env var tested within unit test scope.
+        unsafe {
+            std::env::set_var("KINO_MEASURE_HELPER", "none");
+        }
+        let res = run_vision_on_frames(&[], 64, 64, None);
+        match prev {
+            Some(v) => unsafe { std::env::set_var("KINO_MEASURE_HELPER", v) },
+            None => unsafe { std::env::remove_var("KINO_MEASURE_HELPER") },
+        }
+        assert!(res.is_none());
     }
 }

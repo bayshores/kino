@@ -348,6 +348,14 @@ pub(crate) async fn record_house_memory(
             extra.insert("deckCards".to_string(), json!(tags));
         }
     }
+    if let Some(cached) =
+        crate::check_facts::cached_perception(&svc.config().data_dir, &doc.id, rev, scene_id)
+        && let Some(vec_b64) = cached.mean_vector_b64
+        && vec_b64.len() <= 4096
+    {
+        extra.insert("visualVecVersion".to_string(), json!(1));
+        extra.insert("visualVec".to_string(), json!(vec_b64));
+    }
     let record = kino_store::HouseMemoryRecord {
         project_id: doc.id.clone(),
         name: doc.name.clone(),
@@ -367,6 +375,23 @@ pub(crate) async fn record_house_memory(
         extra,
     };
     svc.house().record(record).map_err(|e| e.to_string())
+}
+
+/// Optional cosine visual-sameness comparison between two `HouseMemoryRecord` entries that carry
+/// a cached local SigLIP mean vector. Returns `None` cleanly for legacy records without `visualVec`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn visual_sameness_cosine(
+    a: &kino_store::HouseMemoryRecord,
+    b: &kino_store::HouseMemoryRecord,
+) -> Option<f32> {
+    let va = a.extra.get("visualVec")?.as_str()?;
+    let vb = b.extra.get("visualVec")?.as_str()?;
+    let da = kino_ml::decode_vector(va).ok()?;
+    let db = kino_ml::decode_vector(vb).ok()?;
+    if da.len() != db.len() || da.is_empty() {
+        return None;
+    }
+    Some(kino_ml::cosine_similarity(&da, &db))
 }
 
 /// Dispatch `render` verb actions (`queue`, `status`, `wait`, `cancel`, `list`).
@@ -630,10 +655,70 @@ async fn action_queue(
         return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
     }
 
+    // Tier-3 local rendered-frame perception before final video export (cached per (project, rev, scene)).
+    // Note on audio: mix_scene_audio always routes through AudioMixer's 4x oversampled TruePeakLimiter
+    // at -1.0 dBTP (loudness.rs), so apply_true_peak_guard is intentionally not duplicated here.
+    let mut perception_notes = String::new();
+    if quality_tier == RenderQualityTier::Final && format.is_video() {
+        let media = std::sync::Arc::new(StageMedia::new(svc.media()));
+        let mut fonts = FontRegistry::with_bundled();
+        media.register_fonts(&mut fonts, &doc);
+        let cached = {
+            let svc_p = svc.clone();
+            let pid = project_id.clone();
+            let doc_p = std::sync::Arc::clone(&doc);
+            let scene_p = scene.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::check_facts::measure_and_cache_perception(
+                    &svc_p, &pid, rev, &doc_p, &scene_p, &fonts, &media,
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        if let Some(cached) = cached {
+            let findings = kino_quality::rules::perception::check_perception(&cached.facts);
+            let blocking: Vec<_> = findings
+                .iter()
+                .filter(|f| matches!(f.severity, kino_quality::Severity::Error))
+                .collect();
+            if !blocking.is_empty() {
+                let mut lines = vec![format!(
+                    "{} rendered-frame perception error(s) block final render:",
+                    blocking.len()
+                )];
+                for f in blocking.iter().take(6) {
+                    lines.push(format!("  error {}: {}", f.rule, f.message));
+                }
+                let refused = ToolResponse::error("check_failed", lines.join("\n")).with_next(
+                    "check {deep:true} shows full perception findings; fix the blank/corrupt frame and re-render.",
+                );
+                let still = format.is_still();
+                return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
+            }
+            let warns: Vec<_> = findings
+                .iter()
+                .filter(|f| matches!(f.severity, kino_quality::Severity::Warn))
+                .collect();
+            if !warns.is_empty() {
+                perception_notes = format!(
+                    "\nperception: {}",
+                    warns
+                        .iter()
+                        .take(4)
+                        .map(|f| f.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+        }
+    }
+
     // What a final render no longer waits on, said on its receipt: the review, viewer and critic passes
     // still open, and critic lines about something deleted since (render's fold, run 8).
     let mut open_notes = if quality_tier == RenderQualityTier::Final {
-        final_open_notes(
+        let mut notes = final_open_notes(
             svc,
             caller,
             &project_id,
@@ -643,7 +728,9 @@ async fn action_queue(
             format.is_still(),
             input.get("duration").and_then(Value::as_f64),
         )
-        .await?
+        .await?;
+        notes.push_str(&perception_notes);
+        notes
     } else {
         String::new()
     };
@@ -1784,5 +1871,40 @@ mod tests {
         assert!(tags.contains("split-screen"));
         assert!(tags.contains("dual-frame"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn house_memory_optional_visual_vec_stays_bounded_and_legacy_compatible() {
+        let legacy_json = json!({
+            "projectId": "legacy-1",
+            "name": "Legacy",
+            "family": "legacy",
+            "rev": 1,
+            "sigVersion": 1,
+            "savedAt": "2026-01-01T00:00:00.000Z",
+            "moments": []
+        });
+        let legacy: kino_store::HouseMemoryRecord =
+            serde_json::from_value(legacy_json).expect("legacy record parses");
+        assert!(visual_sameness_cosine(&legacy, &legacy).is_none());
+
+        let vec_a = kino_ml::l2_normalize(&[1.0_f32; 8]);
+        let vec_b = kino_ml::l2_normalize(&[1.0_f32; 8]);
+        let enc_a = kino_ml::encode_vector(&vec_a);
+        let enc_b = kino_ml::encode_vector(&vec_b);
+        assert!(enc_a.len() <= 4096);
+
+        let mut rec_a = legacy.clone();
+        rec_a.extra.insert("visualVecVersion".into(), json!(1));
+        rec_a.extra.insert("visualVec".into(), json!(enc_a));
+        let mut rec_b = legacy.clone();
+        rec_b.extra.insert("visualVecVersion".into(), json!(1));
+        rec_b.extra.insert("visualVec".into(), json!(enc_b));
+
+        let roundtrip: kino_store::HouseMemoryRecord =
+            serde_json::from_slice(&serde_json::to_vec(&rec_a).unwrap()).unwrap();
+        let sim = visual_sameness_cosine(&roundtrip, &rec_b).expect("cosine similarity");
+        assert!(sim > 0.99, "expected identical vectors near 1.0, got {sim}");
+        assert!(visual_sameness_cosine(&roundtrip, &legacy).is_none());
     }
 }

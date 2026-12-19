@@ -83,6 +83,14 @@ pub(crate) struct SavedRefs {
     /// is saved or looked at so the order step reads no record file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub moments: BTreeMap<String, Vec<f64>>,
+    /// Provenance of auto-derived labels (`(at, words)`). A label is considered auto only while
+    /// its timestamp and exact words match an entry here; manual `seen` notes are never overwritten.
+    #[serde(
+        rename = "autoSeen",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub auto_seen: BTreeMap<String, Vec<(f64, String)>>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -801,6 +809,344 @@ pub(crate) fn measure_file(
     record
 }
 
+/// True when `label` still matches the exact `(at, words)` pair that auto-labeling wrote.
+fn is_auto_label(saved: &SavedRefs, id: &str, label: &SeenLabel) -> bool {
+    saved.auto_seen.get(id).is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|(at, words)| (at - label.at).abs() < 0.001 && words == &label.words)
+    })
+}
+
+/// Automatically derive local `SavedRefs.seen` entries for every unlabeled (or still-auto)
+/// moment of a studied reference using local OCR, audio/sound classification, strip frame
+/// luma/contrast/edge/color measurements, optional macOS Vision foreground/saliency, and
+/// optional local SigLIP hero prompt scoring. Never overwrites manual user/agent `seen` notes.
+/// Returns `true` if `saved` was modified.
+pub(crate) fn auto_label_reference(
+    record: &RefRecord,
+    saved: &mut SavedRefs,
+    id: &str,
+    repo_root: Option<&Path>,
+) -> bool {
+    let moments = onscreen_moments(record);
+    if moments.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for moment in moments {
+        let existing_idx = saved.seen.get(id).and_then(|list| {
+            list.iter()
+                .position(|entry| (entry.at - moment).abs() < 0.001)
+        });
+        if let Some(idx) = existing_idx {
+            let entry = &saved.seen[id][idx];
+            if !is_auto_label(saved, id, entry) {
+                continue;
+            }
+        }
+        let derived = derive_moment_label(record, moment, repo_root);
+        let needs_write = match existing_idx {
+            Some(idx) => {
+                let current = &saved.seen[id][idx];
+                current.kinds != derived.kinds || current.words != derived.words
+            }
+            None => true,
+        };
+        if !needs_write {
+            continue;
+        }
+        let list = saved.seen.entry(id.to_string()).or_default();
+        list.retain(|entry| (entry.at - moment).abs() >= 0.001);
+        list.push(derived.clone());
+        list.sort_by(|a, b| a.at.total_cmp(&b.at));
+        if list.len() > SEEN_KEPT {
+            // Drop oldest auto labels first so manual user notes survive pruning.
+            let auto_snapshot = saved.auto_seen.get(id).cloned().unwrap_or_default();
+            let mut dropped_auto: Vec<(f64, String)> = Vec::new();
+            while list.len() > SEEN_KEPT {
+                let drop_at = list.iter().position(|entry| {
+                    auto_snapshot
+                        .iter()
+                        .any(|(at, words)| (at - entry.at).abs() < 0.001 && words == &entry.words)
+                });
+                if let Some(pos) = drop_at {
+                    let removed = list.remove(pos);
+                    dropped_auto.push((removed.at, removed.words));
+                } else {
+                    break;
+                }
+            }
+            if !dropped_auto.is_empty()
+                && let Some(auto) = saved.auto_seen.get_mut(id)
+            {
+                auto.retain(|(at, words)| {
+                    !dropped_auto
+                        .iter()
+                        .any(|(da, dw)| (at - da).abs() < 0.001 && words == dw)
+                });
+            }
+        }
+        let auto = saved.auto_seen.entry(id.to_string()).or_default();
+        auto.retain(|(at, _)| (at - moment).abs() >= 0.001);
+        auto.push((derived.at, derived.words));
+        changed = true;
+    }
+    changed
+}
+
+fn ocr_cue_at(record: &RefRecord, moment: f64) -> Option<String> {
+    let fp = record.fingerprint.as_ref()?;
+    let best_hit = fp
+        .text_hits
+        .iter()
+        .filter(|h| !h.text.trim().is_empty() && (h.t - moment).abs() <= 1.2)
+        .min_by(|a, b| (a.t - moment).abs().total_cmp(&(b.t - moment).abs()));
+    if let Some(hit) = best_hit {
+        let snippet: String = hit.text.trim().chars().take(42).collect();
+        return Some(format!("text \"{snippet}\""));
+    }
+    let text = fp.text.as_ref()?;
+    let near_example = [
+        &text.examples.whole,
+        &text.examples.words,
+        &text.examples.letters,
+        &text.examples.slides,
+        &text.examples.grows,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|t| (*t - moment).abs() <= 1.2);
+    near_example.then(|| "on-screen text".to_string())
+}
+
+fn spoken_cue_at(record: &RefRecord, moment: f64) -> Option<String> {
+    let heard = record.heard.as_ref()?;
+    if let Some(spans) = heard.get("voice").and_then(Value::as_array) {
+        let has_voice = spans.iter().any(|span| {
+            let arr = span.as_array();
+            let (Some(start), Some(end)) = (
+                arr.and_then(|a| a.first()).and_then(Value::as_f64),
+                arr.and_then(|a| a.get(1)).and_then(Value::as_f64),
+            ) else {
+                return false;
+            };
+            moment >= start - 0.5 && moment <= end + 0.5
+        });
+        if has_voice {
+            return Some("spoken voice".to_string());
+        }
+    }
+    if let Some(sounds) = heard.get("sounds").and_then(Value::as_array) {
+        for win in sounds {
+            let t = win.get("t").and_then(Value::as_f64).unwrap_or(-1.0);
+            let d = win.get("d").and_then(Value::as_f64).unwrap_or(1.5).max(0.5);
+            if moment < t - 0.5 || moment > t + d + 0.5 {
+                continue;
+            }
+            if let Some(tops) = win.get("top").and_then(Value::as_array) {
+                for item in tops {
+                    let label = item
+                        .get(0)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let conf = item.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                    if conf >= 0.35
+                        && (label.contains("speech")
+                            || label.contains("talk")
+                            || label.contains("voice")
+                            || label.contains("sing")
+                            || label.contains("chatter")
+                            || label.contains("narrat"))
+                    {
+                        return Some(format!("sound {label}"));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+struct StripFrameStats {
+    rgba: kino_quality::pixels::RgbaFrame,
+    luma: f64,
+    contrast: f64,
+    spread: f64,
+    edge_share: f64,
+    sat: f64,
+}
+
+fn measure_strip_frame(strip: &Strip) -> Option<StripFrameStats> {
+    let sheet = decode_jpeg(&strip.file).ok()?;
+    let frame_w = sheet.width / STRIP_FRAMES;
+    if frame_w == 0 || sheet.height == 0 {
+        return None;
+    }
+    let idx = (STRIP_FRAMES / 2).min(STRIP_FRAMES.saturating_sub(1));
+    let mut pixels = Vec::with_capacity((frame_w * sheet.height * 4) as usize);
+    for y in 0..sheet.height {
+        let at = ((y * sheet.width + idx * frame_w) * 4) as usize;
+        let end = at + (frame_w * 4) as usize;
+        if end > sheet.data.len() {
+            return None;
+        }
+        pixels.extend_from_slice(&sheet.data[at..end]);
+    }
+    let mut sat_sum = 0.0_f64;
+    let mut px_count = 0usize;
+    for chunk in pixels.as_chunks::<4>().0.iter().step_by(4) {
+        let r = chunk[0] as f64 / 255.0;
+        let g = chunk[1] as f64 / 255.0;
+        let b = chunk[2] as f64 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        sat_sum += if max > 0.01 { (max - min) / max } else { 0.0 };
+        px_count += 1;
+    }
+    let sat = if px_count > 0 {
+        sat_sum / px_count as f64
+    } else {
+        0.0
+    };
+    let rgba = kino_quality::pixels::RgbaFrame {
+        width: frame_w,
+        height: sheet.height,
+        pixels,
+        cover: None,
+        script_issues: Vec::new(),
+    };
+    let mean_255 = kino_quality::pixels::brightness(&rgba, None);
+    let luma = mean_255 / 255.0;
+    let contrast = kino_quality::pixels::frame_contrast(&rgba);
+    let spread = kino_quality::pixels::luma_spread(&rgba, None, mean_255) / 255.0;
+    let full_rect = kino_quality::Rect {
+        x0: 0.0,
+        y0: 0.0,
+        x1: rgba.width as f64,
+        y1: rgba.height as f64,
+    };
+    let edge_share = kino_quality::pixels::edge_share(&rgba, full_rect, rgba.width as f64);
+    Some(StripFrameStats {
+        rgba,
+        luma,
+        contrast,
+        spread,
+        edge_share,
+        sat,
+    })
+}
+
+/// Optional local SigLIP prompt hint for a reference strip frame. Returns `None` cleanly whenever
+/// local weights, ONNX runtime, or bundled hero prompt catalog are unavailable.
+fn optional_siglip_moment_cue(
+    rgba: &kino_quality::pixels::RgbaFrame,
+    repo_root: Option<&Path>,
+) -> Option<String> {
+    let paths = kino_ml::SiglipModelPaths::discover_local()?;
+    let root = repo_root?;
+    let catalogs = kino_ml::AssetCatalogs::load_from_repo_root(root).ok()?;
+    let buf = image::RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels.clone())?;
+    let img = image::DynamicImage::ImageRgba8(buf);
+    let mut embedder = kino_ml::SiglipEmbedder::new(kino_ml::OnnxRuntimeManager::new(), paths);
+    if !embedder.is_vision_ready() {
+        return None;
+    }
+    let vec = embedder.embed_image(&img).ok()?;
+    let hits = catalogs.search_hero_prompts(&vec, 1);
+    let top = hits.first()?;
+    if top.score >= 0.12 {
+        top.label.clone()
+    } else {
+        None
+    }
+}
+
+fn push_unique_kind(kinds: &mut Vec<String>, k: &str) {
+    if !kinds.iter().any(|existing| existing == k) {
+        kinds.push(k.to_string());
+    }
+}
+
+fn derive_moment_label(record: &RefRecord, moment: f64, repo_root: Option<&Path>) -> SeenLabel {
+    let mut kinds: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+
+    if let Some(ocr) = ocr_cue_at(record, moment) {
+        push_unique_kind(&mut kinds, "type");
+        notes.push(ocr);
+    }
+    if let Some(spoken) = spoken_cue_at(record, moment) {
+        push_unique_kind(&mut kinds, "spoken");
+        notes.push(spoken);
+    }
+
+    let nearest_strip = record
+        .strips
+        .iter()
+        .min_by(|a, b| (a.at - moment).abs().total_cmp(&(b.at - moment).abs()));
+    if let Some(strip) = nearest_strip {
+        if let Some(stats) = measure_strip_frame(strip) {
+            let is_plain = stats.spread < 0.04 && stats.edge_share < 0.03;
+            if is_plain && !kinds.iter().any(|k| k == "type") {
+                push_unique_kind(&mut kinds, "plain");
+                notes.push("plain flat frame".to_string());
+            } else {
+                if stats.luma < 0.22 {
+                    push_unique_kind(&mut kinds, "color");
+                    notes.push("dark low-key look".to_string());
+                } else if stats.luma > 0.78 {
+                    push_unique_kind(&mut kinds, "color");
+                    notes.push("bright high-key look".to_string());
+                } else if stats.contrast > 0.55 {
+                    push_unique_kind(&mut kinds, "color");
+                    notes.push("high-contrast grade".to_string());
+                } else if stats.sat > 0.30 {
+                    push_unique_kind(&mut kinds, "color");
+                    notes.push("saturated color grade".to_string());
+                }
+
+                if stats.edge_share >= 0.22 && stats.spread >= 0.20 {
+                    push_unique_kind(&mut kinds, "composite");
+                    notes.push("layered graphic/composite edges".to_string());
+                } else if stats.edge_share >= 0.14 && kinds.iter().any(|k| k == "type") {
+                    push_unique_kind(&mut kinds, "overlay");
+                    notes.push("overlay over footage".to_string());
+                }
+
+                if let Some(hero) = optional_siglip_moment_cue(&stats.rgba, repo_root) {
+                    notes.push(hero);
+                }
+            }
+        } else if let Some(look) = record.look {
+            if look.brightness < 0.22 {
+                push_unique_kind(&mut kinds, "color");
+                notes.push("dark look".to_string());
+            } else if look.brightness > 0.78 {
+                push_unique_kind(&mut kinds, "color");
+                notes.push("bright look".to_string());
+            } else if look.contrast.is_some_and(|c| c > 0.55) {
+                push_unique_kind(&mut kinds, "color");
+                notes.push("high-contrast look".to_string());
+            }
+        }
+    }
+
+    if kinds.is_empty() {
+        push_unique_kind(&mut kinds, "frame");
+        notes.push("clean footage frame".to_string());
+    }
+
+    let raw_words = notes.join(", ");
+    let words: String = raw_words.chars().take(120).collect();
+    SeenLabel {
+        at: moment,
+        kinds,
+        words,
+    }
+}
+
 /// Studies a reference as the one reference job at a time, on a blocking thread: a video on this
 /// Mac, else a YouTube reference's copy (downloaded once; `force`, the agent's measure, downloads
 /// even in the pause after YouTube's bot check). The error says why it has no strips.
@@ -919,6 +1265,7 @@ pub(crate) async fn handle_save(
         saved.takes.remove(&id);
         saved.keys.retain(|_, one| *one != id);
         saved.moments.remove(&id);
+        saved.auto_seen.remove(&id);
         saved.labels_rev += 1;
         let count = saved.saved.len();
         svc.agent_state()
@@ -996,6 +1343,7 @@ pub(crate) async fn handle_save(
         saved.keys.insert(key.clone(), id.clone());
     }
     keep_moments(&mut saved, &id, &record);
+    auto_label_reference(&record, &mut saved, &id, svc.config().repo_root.as_deref());
     saved.labels_rev += 1;
     let count = saved.saved.len();
     svc.agent_state()
@@ -1291,6 +1639,9 @@ pub(crate) async fn look_reference(
     }
     if saved.saved.contains(&id) {
         keep_moments(&mut saved, &id, &record);
+        if auto_label_reference(&record, &mut saved, &id, svc.config().repo_root.as_deref()) {
+            saved.labels_rev += 1;
+        }
     }
     svc.agent_state()
         .update(project_id, |draft| put_saved(draft, &saved))
@@ -2451,5 +2802,134 @@ mod tests {
         );
         let call = built_before_references(&state).expect("saved after the build");
         assert_eq!(call["input"]["ops"][0]["code"], REFERENCE_WAIVER);
+    }
+
+    #[test]
+    fn auto_label_reference_populates_kinds_unlocks_moments_and_preserves_manual_seen() {
+        let dir = std::env::temp_dir().join(format!("kino-autolabel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let strip_path = dir.join("01.jpg");
+        // 6-frame strip (6 * 64 x 64) with dark/red alternating bars for overlay/color cues.
+        let mut img = image::RgbImage::new(STRIP_FRAMES * 64, 64);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let stripe = ((x / 4) + (y / 4)) % 2 == 0;
+            *px = if stripe {
+                image::Rgb([240, 40, 40])
+            } else {
+                image::Rgb([15, 15, 20])
+            };
+        }
+        img.save(&strip_path).unwrap();
+
+        let comp_strip_path = dir.join("02.jpg");
+        // High-contrast black/white geometric grid strip for composite edges.
+        let mut comp_img = image::RgbImage::new(STRIP_FRAMES * 64, 64);
+        for (x, y, px) in comp_img.enumerate_pixels_mut() {
+            let stripe = ((x / 3) + (y / 3)) % 2 == 0;
+            *px = if stripe {
+                image::Rgb([250, 250, 250])
+            } else {
+                image::Rgb([10, 10, 10])
+            };
+        }
+        comp_img.save(&comp_strip_path).unwrap();
+
+        let record = RefRecord {
+            id: "ref:auto".to_string(),
+            title: "auto.mp4".to_string(),
+            channel: "local file".to_string(),
+            file: None,
+            duration: 12.0,
+            shots: 3,
+            strips: vec![
+                Strip {
+                    at: 1.0,
+                    kinds: vec!["cut".into()],
+                    file: strip_path.to_string_lossy().into_owned(),
+                },
+                Strip {
+                    at: 6.0,
+                    kinds: vec!["motion".into()],
+                    file: comp_strip_path.to_string_lossy().into_owned(),
+                },
+                Strip {
+                    at: 11.0,
+                    kinds: vec!["steady".into()],
+                    file: strip_path.to_string_lossy().into_owned(),
+                },
+            ],
+            no_strips: None,
+            cuts: Some(vec![1.0, 6.0]),
+            fps: Some(30.0),
+            look: Some(RefLook {
+                brightness: 0.45,
+                contrast: Some(0.65),
+                dark_share: Some(0.2),
+            }),
+            heard: Some(json!({
+                "voice": [[5.5, 7.0]],
+                "sounds": [{ "t": 5.5, "d": 2.0, "top": [["Speech", 0.82]] }]
+            })),
+            fingerprint: Some(crate::ref_text::RefFingerprint {
+                version: 1,
+                seconds: 12.0,
+                text_hits: vec![crate::ref_text::TextHit {
+                    t: 1.0,
+                    text: "BIG TITLE".to_string(),
+                    plain: false,
+                }],
+                ..Default::default()
+            }),
+        };
+
+        let mut saved = SavedRefs::default();
+        keep_moments(&mut saved, &record.id, &record);
+        // Supply one manual label at 11.0s before auto-labeling runs.
+        saved.seen.insert(
+            record.id.clone(),
+            vec![SeenLabel {
+                at: 11.0,
+                kinds: vec!["made".to_string()],
+                words: "manual note kept".to_string(),
+            }],
+        );
+        assert!(auto_label_reference(&record, &mut saved, &record.id, None));
+        assert!(moments_left(&saved, &record.id).is_empty());
+
+        let labels = &saved.seen[&record.id];
+        let at_1 = labels.iter().find(|l| (l.at - 1.0).abs() < 0.01).unwrap();
+        assert!(at_1.kinds.contains(&"type".to_string()), "{at_1:?}");
+        assert!(at_1.kinds.contains(&"color".to_string()), "{at_1:?}");
+        assert!(
+            at_1.kinds.contains(&"overlay".to_string())
+                || at_1.kinds.contains(&"composite".to_string()),
+            "{at_1:?}"
+        );
+        assert!(at_1.words.contains("BIG TITLE"), "{at_1:?}");
+
+        let at_6 = labels.iter().find(|l| (l.at - 6.0).abs() < 0.01).unwrap();
+        assert!(at_6.kinds.contains(&"spoken".to_string()), "{at_6:?}");
+        assert!(at_6.kinds.contains(&"composite".to_string()), "{at_6:?}");
+
+        let at_11 = labels.iter().find(|l| (l.at - 11.0).abs() < 0.01).unwrap();
+        assert_eq!(at_11.kinds, vec!["made".to_string()]);
+        assert_eq!(at_11.words, "manual note kept");
+
+        // Running again is a no-op and never overwrites the manual label.
+        assert!(!auto_label_reference(&record, &mut saved, &record.id, None));
+
+        // Simulate a user replacing auto label words at 1.0s manually: must never be overwritten.
+        let pos = saved
+            .seen
+            .get(&record.id)
+            .unwrap()
+            .iter()
+            .position(|l| (l.at - 1.0).abs() < 0.01)
+            .unwrap();
+        saved.seen.get_mut(&record.id).unwrap()[pos].words = "user override".to_string();
+        assert!(!auto_label_reference(&record, &mut saved, &record.id, None));
+        assert_eq!(saved.seen[&record.id][pos].words, "user override");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

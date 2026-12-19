@@ -1369,6 +1369,9 @@ pub async fn handle_check(
     // Pixels on unless turned off, as the original (contrast, flashing, luma_jump, frozen_picture
     // need rendered frames).
     let want_pixels = input.get("pixels").and_then(Value::as_bool) != Some(false);
+    // Optional deep Tier-3 local perception pass (Vision OCR/saliency/faces + local SigLIP).
+    // Never runs during routine draft checks so perf budgets stay fast.
+    let deep = input.get("deep").and_then(Value::as_bool).unwrap_or(false);
     // listen: the original's full check transcribes and measures sound and people a file has none
     // of yet; listen:false reads only the saved ones. This check makes only the missing waveform
     // peaks (a full check with pixels, as the original's loudnessOf); transcripts, loudness and
@@ -1747,6 +1750,56 @@ pub async fn handle_check(
     }
     // Each missing_glyphs warning names the fonts that have its characters, and its fix.
     explain_missing_glyphs(svc, &mut reports, &doc, &mut fonts, &codes).await;
+
+    // Tier-3 local rendered-frame verification: ONLY on explicit `deep: true` with pixels on.
+    if deep && options.pixels {
+        let mut vision_any = false;
+        let mut siglip_any = false;
+        let mut ran_any = false;
+        for report in &mut reports {
+            let Some(scene) = doc.scenes.iter().find(|s| s.id == report.scene_id) else {
+                continue;
+            };
+            let Some(cached) = check_facts::measure_and_cache_perception(
+                svc,
+                &project_id,
+                rev,
+                &doc,
+                scene,
+                &fonts,
+                &media,
+            ) else {
+                continue;
+            };
+            ran_any = true;
+            vision_any |= cached.facts.vision_ran;
+            siglip_any |= cached.facts.siglip_ran;
+            for finding in kino_quality::rules::perception::check_perception(&cached.facts) {
+                match finding.severity {
+                    Severity::Error => {
+                        report.counts.error += 1;
+                        report.final_render_blocked = true;
+                    }
+                    Severity::Warn => report.counts.warn += 1,
+                    Severity::Info => report.counts.info += 1,
+                }
+                report.findings.push(finding);
+            }
+        }
+        let note = if ran_any {
+            format!(
+                "tier-3 perception: vision {}, siglip {}",
+                if vision_any { "on" } else { "skipped" },
+                if siglip_any { "on" } else { "skipped" },
+            )
+        } else {
+            "tier-3 perception skipped (renderer unavailable)".to_string()
+        };
+        pixel_note = Some(match pixel_note {
+            Some(prev) => format!("{prev}; {note}"),
+            None => note,
+        });
+    }
 
     let total_errors: usize = reports.iter().map(|r| r.counts.error).sum();
     let total_warns: usize = reports.iter().map(|r| r.counts.warn).sum();
