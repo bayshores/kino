@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use crate::OpsError;
 use crate::animations::{
     add_layer_animation_with_context, animation_list_problem, apply_animation_group_op,
-    background_animation_problem, build_timing_context, delete_layer_animation,
+    background_animation_problem, build_timing_context_parts, delete_layer_animation,
     is_animation_group_op, rename_scene_animation, scene_animation_problem,
     stagger_scene_animations, update_layer_animation, update_scene_animations,
 };
@@ -515,20 +515,20 @@ fn apply_smart_add_layer_defaults(
                     added.height = scene.height;
                 }
             }
-            if added.layer_type == LayerType::Video {
-                let clip_dur = lookup_clip_duration(ctx, &added.src);
+            if added.layer_type == LayerType::Video
+                && (!props.contains_key("mediaDuration") || added.media_duration <= 0.0)
+            {
+                let remaining_clip = lookup_clip_duration(ctx, &added.src)
+                    .map(|cd| (cd - added.media_offset.max(0.0)).max(0.0))
+                    .filter(|d| *d > 0.0);
                 let max_scene_span = (scene.duration - added.media_start.max(0.0)).max(0.0);
-                let bound = match (clip_dur, max_scene_span > 0.0) {
-                    (Some(cd), true) if cd > 0.0 => Some(cd.min(max_scene_span)),
-                    (Some(cd), false) if cd > 0.0 => Some(cd),
+                let bound = match (remaining_clip, max_scene_span > 0.0) {
+                    (Some(rem), true) => Some(rem.min(max_scene_span)),
+                    (Some(rem), false) => Some(rem),
                     (None, true) => Some(max_scene_span),
                     _ => None,
                 };
-                if let Some(limit) = bound
-                    && (!props.contains_key("mediaDuration")
-                        || added.media_duration <= 0.0
-                        || added.media_duration > limit)
-                {
+                if let Some(limit) = bound {
                     added.media_duration = (limit * 1000.0).round() / 1000.0;
                 }
             }
@@ -1822,9 +1822,11 @@ fn apply_single_operation(
             return Ok(());
         }
         "add_animation" => {
-            let doc_snap = document.clone();
-            let scene_snap = doc_snap.scenes[scene_idx].clone();
-            let timing = build_timing_context(&doc_snap, &scene_snap);
+            let scene_snap = document.scenes[scene_idx].clone();
+            let fps = document.fps.map(|f| f.as_f64()).unwrap_or(30.0);
+            let rhythm = document.rhythm.as_ref().map(|r| (r.bpm, r.offset));
+            let cues = document.cues.as_deref().unwrap_or(&[]);
+            let timing = build_timing_context_parts(fps, rhythm, cues, &scene_snap);
             let layer = &mut document.scenes[scene_idx].layers[layer_idx];
             let prev_ids: HashSet<String> = layer
                 .animations

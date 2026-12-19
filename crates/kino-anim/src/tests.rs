@@ -983,21 +983,43 @@ fn scene_drift_applies_only_to_large_media_and_respects_reduced_motion() {
     assert_eq!(reduced.layers[0].scale_x, 1.0);
     assert_eq!(reduced.layers[0].x, 0.0);
 
-    // Scene-level reducedMotion flag in drift object also suppresses drift.
+    // Scene-level reducedMotion flag in drift object or scene.extra suppresses drift.
     let mut scene_flag = scene.clone();
     scene_flag.drift = Some(json!({ "amount": 0.04, "reducedMotion": true }));
     assert!(parse_scene_drift(&scene_flag).is_none());
     let flagged = evaluate_scene(&scene_flag, 4.0).unwrap();
     assert_eq!(flagged.layers[0].scale_x, 1.0);
 
-    // Render tree applies drift in render mode and skips it in design mode.
+    let mut scene_extra = scene.clone();
+    scene_extra
+        .extra
+        .insert("reducedMotion".to_string(), json!(true));
+    assert!(parse_scene_drift(&scene_extra).is_none());
+    let extra_flagged = evaluate_scene(&scene_extra, 4.0).unwrap();
+    assert_eq!(extra_flagged.layers[0].scale_x, 1.0);
+
+    // Hidden media is never drifted.
+    let mut scene_hidden = scene.clone();
+    scene_hidden.layers[0].visible = false;
+    let hidden_eval = evaluate_scene(&scene_hidden, 4.0).unwrap();
+    assert_eq!(hidden_eval.layers[0].scale_x, 1.0);
+
+    // Render tree applies drift in render mode and skips it in design / reduced_motion modes.
     let render_tree =
         build_render_tree_for_scene(&scene, 4.0, &RenderTreeOptions::render_default()).unwrap();
+    let reduced_tree = build_render_tree_for_scene_with_reduced_motion(
+        &scene,
+        4.0,
+        &RenderTreeOptions::render_default(),
+        true,
+    )
+    .unwrap();
     let design_opts = RenderTreeOptions {
         design: true,
         ..RenderTreeOptions::render_default()
     };
     let design_tree = build_render_tree_for_scene(&scene, 4.0, &design_opts).unwrap();
     assert!(render_tree.nodes[0].transform.scale_x > 1.0);
+    assert_eq!(reduced_tree.nodes[0].transform.scale_x, 1.0);
     assert_eq!(design_tree.nodes[0].transform.scale_x, 1.0);
 }

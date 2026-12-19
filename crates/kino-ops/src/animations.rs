@@ -1962,15 +1962,27 @@ fn with_animation_defaults(raw: &Value) -> Value {
 
 /// Build a semantic `TimingContext` from a document and scene (beats, cues, fps, layer spans).
 pub fn build_timing_context<'a>(document: &'a Document, scene: &'a Scene) -> TimingContext<'a> {
-    let fps = document.fps.map(|f| f.as_f64()).unwrap_or(30.0);
-    let (bpm, beat_offset) = match document.rhythm.as_ref() {
-        Some(r) => (Some(r.bpm), r.offset),
+    build_timing_context_parts(
+        document.fps.map(|f| f.as_f64()).unwrap_or(30.0),
+        document.rhythm.as_ref().map(|r| (r.bpm, r.offset)),
+        document.cues.as_deref().unwrap_or(&[]),
+        scene,
+    )
+}
+
+/// Build a semantic `TimingContext` from borrowed document fields and a single target scene,
+/// avoiding cloning the full `Document` during batch operations.
+pub fn build_timing_context_parts<'a>(
+    fps: f64,
+    rhythm: Option<(f64, f64)>,
+    doc_cues: &'a [kino_schema::Cue],
+    scene: &'a Scene,
+) -> TimingContext<'a> {
+    let (bpm, beat_offset) = match rhythm {
+        Some((b, o)) => (Some(b), o),
         None => (None, 0.0),
     };
-    let cues: Vec<TimingCue<'a>> = document
-        .cues
-        .as_deref()
-        .unwrap_or(&[])
+    let cues: Vec<TimingCue<'a>> = doc_cues
         .iter()
         .map(|c| TimingCue {
             name: c.name.as_str(),

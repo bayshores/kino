@@ -516,6 +516,7 @@ struct TreeBuildCtx<'a> {
     scene: &'a Scene,
     time: f64,
     opts: &'a RenderTreeOptions<'a>,
+    reduced_motion: bool,
 }
 
 fn build_node(
@@ -541,7 +542,7 @@ fn build_node(
             fonts: opts.fonts,
         };
         let mut evaluated = evaluate_layer(layer, time, &ctx)?;
-        crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, time, false);
+        crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, time, bctx.reduced_motion);
         evaluated
     };
 
@@ -906,6 +907,18 @@ pub fn build_render_tree(
     time: f64,
     opts: &RenderTreeOptions<'_>,
 ) -> Result<RenderTree, AnimError> {
+    build_render_tree_with_reduced_motion(document, scene_id, time, opts, false)
+}
+
+/// Builds a `RenderTree` for `scene_id` with an explicit `reduced_motion` override
+/// (suppressing `scene.drift` hold motion without mutating `RenderTreeOptions`).
+pub fn build_render_tree_with_reduced_motion(
+    document: &Document,
+    scene_id: &str,
+    time: f64,
+    opts: &RenderTreeOptions<'_>,
+    reduced_motion: bool,
+) -> Result<RenderTree, AnimError> {
     if !time.is_finite() {
         return Err(AnimError::InvalidParameter(
             "time must be a finite number".to_string(),
@@ -921,7 +934,7 @@ pub fn build_render_tree(
             fonts: opts.fonts,
         },
     )?;
-    build_render_tree_for_scene(&expanded, time, opts)
+    build_render_tree_for_scene_with_reduced_motion(&expanded, time, opts, reduced_motion)
 }
 
 /// Builds a `RenderTree` directly from an already-expanded `Scene`.
@@ -929,6 +942,17 @@ pub fn build_render_tree_for_scene(
     scene: &Scene,
     time: f64,
     opts: &RenderTreeOptions<'_>,
+) -> Result<RenderTree, AnimError> {
+    build_render_tree_for_scene_with_reduced_motion(scene, time, opts, false)
+}
+
+/// Builds a `RenderTree` directly from an already-expanded `Scene` with an explicit
+/// `reduced_motion` override (suppressing `scene.drift` hold motion).
+pub fn build_render_tree_for_scene_with_reduced_motion(
+    scene: &Scene,
+    time: f64,
+    opts: &RenderTreeOptions<'_>,
+    reduced_motion: bool,
 ) -> Result<RenderTree, AnimError> {
     let drawn = if !opts.design && opts.include_finish {
         with_scene_finish(scene)
@@ -943,6 +967,7 @@ pub fn build_render_tree_for_scene(
         scene: &drawn,
         time,
         opts,
+        reduced_motion,
     };
     let nodes = build_siblings(&roots, &bctx, Affine2D::IDENTITY, None, &mut audio_tracks)?;
     let bar_px = letterbox_bar(drawn.width, drawn.height, drawn.letterbox);

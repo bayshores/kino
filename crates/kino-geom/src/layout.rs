@@ -443,9 +443,14 @@ mod tests {
     #[test]
     fn cover_box_and_pan_slack_never_gap() {
         let (x, y, w, h) = cover_box(1080.0, 1920.0, 1920.0, 1080.0, Some((0.5, 0.2)), 1.0);
+        let (_, y_bot, _, _) = cover_box(1080.0, 1920.0, 1920.0, 1080.0, Some((0.5, 0.8)), 1.0);
         assert!(w >= 1920.0 && h >= 1080.0);
         assert!(x <= 0.0 && x + w >= 1920.0);
         assert!(y <= 0.0 && y + h >= 1080.0);
+        assert!(
+            y > y_bot,
+            "focus near top ({y}) should shift crop lower than bottom focus ({y_bot})"
+        );
 
         let sol =
             solve_cover_pan_slack(1920.0, 1080.0, 1920.0, 1080.0, Some((0.5, 0.5)), 2.0, 0.04);
@@ -470,6 +475,17 @@ mod tests {
             lines[1].split_whitespace().count() >= 2,
             "got lines: {lines:?}"
         );
+        // Edge cases: empty input, single word, and oversized single word exceeding max_width.
+        assert_eq!(
+            balanced_wrap("", 100.0, |s| s.len() as f64 * 10.0),
+            vec![""]
+        );
+        assert_eq!(
+            balanced_wrap("Headline", 200.0, |s| s.len() as f64 * 10.0),
+            vec!["Headline"]
+        );
+        let oversized = balanced_wrap("Supercalifragilistic next", 80.0, |s| s.len() as f64 * 10.0);
+        assert_eq!(oversized, vec!["Supercalifragilistic", "next"]);
     }
 
     #[test]

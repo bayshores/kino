@@ -2090,8 +2090,24 @@ fn smart_add_layer_defaults_media_text_and_shapes() {
                     "src": "/api/media/cccccccc-cccc-cccc-cccc-cccccccccccc.mp4",
                     "mediaWidth": 1080.0,
                     "mediaHeight": 1920.0,
+                    "mediaOffset": 1.0
+                }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "video",
+                "properties": {
+                    "id": "v_explicit",
+                    "src": "/api/media/cccccccc-cccc-cccc-cccc-cccccccccccc.mp4",
                     "mediaDuration": 99.0
                 }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "image",
+                "properties": { "id": "img1", "mediaWidth": 1080.0, "mediaHeight": 1920.0 }
             }),
             json!({
                 "type": "add_layer",
@@ -2111,6 +2127,18 @@ fn smart_add_layer_defaults_media_text_and_shapes() {
                 "layerType": "rectangle",
                 "properties": { "id": "r1" }
             }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "ellipse",
+                "properties": { "id": "e1" }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "star",
+                "properties": { "id": "st1" }
+            }),
         ],
         &ctx,
     )
@@ -2120,7 +2148,16 @@ fn smart_add_layer_defaults_media_text_and_shapes() {
     let v1 = layers.iter().find(|l| l.id == "v1").unwrap();
     assert_eq!(v1.radius, 0.0);
     assert!(v1.width >= 1920.0 && v1.height >= 1080.0);
-    assert!((v1.media_duration - 3.2).abs() < 1e-6);
+    // Omitted mediaDuration defaults to remaining clip duration (3.2 - 1.0 offset = 2.2s).
+    assert!((v1.media_duration - 2.2).abs() < 1e-6);
+
+    // Explicit mediaDuration is preserved untouched.
+    let v_exp = layers.iter().find(|l| l.id == "v_explicit").unwrap();
+    assert!((v_exp.media_duration - 99.0).abs() < 1e-6);
+
+    let img1 = layers.iter().find(|l| l.id == "img1").unwrap();
+    assert_eq!(img1.radius, 0.0);
+    assert!(img1.width >= 1920.0 && img1.height >= 1080.0);
 
     let t1 = layers.iter().find(|l| l.id == "t1").unwrap();
     let t2 = layers.iter().find(|l| l.id == "t2").unwrap();
@@ -2145,7 +2182,11 @@ fn smart_add_layer_defaults_media_text_and_shapes() {
     );
 
     let r1 = layers.iter().find(|l| l.id == "r1").unwrap();
+    let e1 = layers.iter().find(|l| l.id == "e1").unwrap();
+    let st1 = layers.iter().find(|l| l.id == "st1").unwrap();
     assert_ne!(r1.fill, Paint::Solid("#6c7cff".to_string()));
+    assert_ne!(e1.fill, Paint::Solid("#6c7cff".to_string()));
+    assert_ne!(st1.fill, Paint::Solid("#6c7cff".to_string()));
 }
 
 #[test]
