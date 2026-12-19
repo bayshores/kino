@@ -1740,7 +1740,7 @@ pub fn render_stage_transport_with_options(
         sheet: false,
         over_stage: true,
     };
-    let mut bar = div()
+    let bar = div()
         .w(px(width))
         .h(px(bar_h))
         .rounded(px(999.0))
@@ -1788,37 +1788,71 @@ pub fn render_stage_transport_with_options(
         );
 
     // The render dock on the picture owns Cancel while a render runs.
-    let trailing = if state.voice.active_render.is_none()
-        && (!tight || state.voice.inline_confirm_prompt.is_some())
+    let quiet_undo = state.voice.can_undo && state.voice.inline_confirm_prompt.is_none();
+    let trailing = if state.voice.active_render.is_some()
+        || (tight && state.voice.inline_confirm_prompt.is_none())
     {
-        build_voice_trailing(state, theme, on_event)
-    } else {
         None
+    } else if quiet_undo {
+        // Undo wears the same pill as Locked and Redo beat, so the three read as one group.
+        let undo_cb = on_event.cloned();
+        Some(
+            div()
+                .id("voice-undo")
+                .h(px(pill_h))
+                .px(px(13.0))
+                .flex_shrink_0()
+                .rounded(px(999.0))
+                .relative()
+                .text_color(redo_ink)
+                .font_family(fonts.display.clone())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_click(move |_ev, window, cx| {
+                    if let Some(handler) = &undo_cb {
+                        handler(StageEvent::Undo);
+                    } else {
+                        window.dispatch_action(Box::new(UndoTurn), cx);
+                    }
+                })
+                .when(!matte, |d| {
+                    d.child(optical_surface_backdrop(bar_mat, 999.0, theme))
+                })
+                .child(crate::components::control_wash(999.0, true, theme))
+                .child(crate::components::undo_prism_mark(redo_ink))
+                .child("Undo")
+                .into_any_element(),
+        )
+    } else {
+        build_voice_trailing(state, theme, on_event)
     };
     let kind = trailing.as_ref().map(|_| trailing_kind(state));
     let ghost_theme = *theme;
     // New buttons fade in; buttons that go away fade out as a quiet copy.
-    bar = bar.child(crate::motion::key_fade(
-        "voice-trailing",
-        kind,
-        move |old, _, t| {
-            match (trailing, old.flatten()) {
-                (Some(trailing), _) => div()
-                    .flex_shrink_0()
-                    .opacity(t)
-                    .child(trailing)
-                    .into_any_element(),
-                (None, Some(old)) if t < 1.0 => div()
-                    .flex_shrink_0()
-                    .opacity(1.0 - t)
-                    .child(trailing_ghost(old, &ghost_theme))
-                    .into_any_element(),
-                // Out of the flow, so the bar's gap does not count it.
-                _ => div().absolute().into_any_element(),
-            }
-        },
-    ));
+    let trailing_fade = crate::motion::key_fade("voice-trailing", kind, move |old, _, t| {
+        match (trailing, old.flatten()) {
+            (Some(trailing), _) => div()
+                .flex_shrink_0()
+                .opacity(t)
+                .child(trailing)
+                .into_any_element(),
+            (None, Some(old)) if t < 1.0 => div()
+                .flex_shrink_0()
+                .opacity(1.0 - t)
+                .child(trailing_ghost(old, &ghost_theme))
+                .into_any_element(),
+            // Out of the flow, so the bar's gap does not count it.
+            _ => div().absolute().into_any_element(),
+        }
+    });
 
+    // Undo, Locked and Redo beat sit together at the right end with one even gap.
     bar.child(
         div()
             .flex_shrink_0()
@@ -1826,6 +1860,7 @@ pub fn render_stage_transport_with_options(
             .flex_row()
             .items_center()
             .gap(px(8.0))
+            .child(trailing_fade)
             .child(lock_btn)
             .child(redo_btn),
     )

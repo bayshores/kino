@@ -2495,6 +2495,20 @@ pub fn chevron_down_mark(color: Hsla) -> Div {
     })
 }
 
+/// A `10x10` cross for close buttons.
+pub fn close_cross_mark(color: Hsla) -> Div {
+    vector_mark(10.0, 10.0, move |origin, window| {
+        let mut pb = PathBuilder::stroke(px(1.5));
+        pb.move_to(point(origin.x + px(1.0), origin.y + px(1.0)));
+        pb.line_to(point(origin.x + px(9.0), origin.y + px(9.0)));
+        pb.move_to(point(origin.x + px(9.0), origin.y + px(1.0)));
+        pb.line_to(point(origin.x + px(1.0), origin.y + px(9.0)));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Crisp wide `9x5` upward chevron for the Pull-Up Videos Vault pill.
 pub fn chevron_up_mark(color: Hsla) -> Div {
     vector_mark(10.0, 6.0, move |origin, window| {
@@ -2716,13 +2730,25 @@ fn paint_padlock(origin: Point<Pixels>, shut: f32, color: Hsla, window: &mut Win
 
 /// A clockwise circular arrow for `Redo beat`.
 pub fn redo_prism_mark(color: Hsla) -> Div {
+    circle_arrow_mark(color, false)
+}
+
+/// The same arrow turning the other way, for `Undo` beside it.
+pub fn undo_prism_mark(color: Hsla) -> Div {
+    circle_arrow_mark(color, true)
+}
+
+fn circle_arrow_mark(color: Hsla, mirrored: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
         let (cx, cy, r) = (7.0_f32, 7.2_f32, 4.6_f32);
         let on_ring = |degrees: f32| {
             let a = degrees.to_radians();
             (cx + r * a.cos(), cy + r * a.sin())
         };
-        let at = |(x, y): (f32, f32)| point(origin.x + px(x), origin.y + px(y));
+        let at = |(x, y): (f32, f32)| {
+            let x = if mirrored { 14.0 - x } else { x };
+            point(origin.x + px(x), origin.y + px(y))
+        };
         let mut ring = PathBuilder::stroke(px(1.5));
         ring.move_to(at(on_ring(20.0)));
         let mut degrees = 20.0;

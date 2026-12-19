@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::components::{
-    CrystalTone, OpticalMaterial, chevron_down_mark, compact_button, crystal_button, machined_well,
+    CrystalTone, OpticalMaterial, compact_button, crystal_button, machined_well,
     optical_drop_shadows, segment_item, segmented_control,
 };
 use crate::input::{FOCUS_RING, render_editable_line};
@@ -589,7 +589,7 @@ where
     })
     .duration(FOCUS_RING);
 
-    let controls_group = div()
+    let mut controls_group = div()
         .flex()
         .flex_row()
         .flex_wrap()
@@ -609,8 +609,47 @@ where
                 on_new(ProjectsEvent::NewVideo, window, cx);
             }),
         );
+    // The sheet's close sits at the far end of the controls, a round button the height of
+    // the others, where a sheet's close is looked for.
+    if is_sheet {
+        let (chip_fill, chip_rim, chip_ink) = match theme.mode {
+            // A faint fill so the bare cross still reads as a button.
+            _ if crate::theme::matte_look() => (
+                theme.fg0.opacity(0.06),
+                gpui::transparent_black(),
+                theme.fg1,
+            ),
+            ThemeMode::Dark => (hexa(0xffffff0e), hexa(0xffffff22), hex(0xd0dcef)),
+            ThemeMode::Light => (theme.dock_pill_bg, theme.glass_border, theme.fg1),
+        };
+        controls_group = controls_group.child(
+            div()
+                .id("projects-close-vault")
+                .relative()
+                .size(px(38.0))
+                .flex_shrink_0()
+                .rounded(px(if crate::theme::matte_look() {
+                    8.0
+                } else {
+                    999.0
+                }))
+                .bg(chip_fill)
+                .border_1()
+                .border_color(chip_rim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .tab_index(0)
+                .child(crate::components::control_wash(999.0, false, theme))
+                .on_click(move |_, window, cx| {
+                    on_close(ProjectsEvent::CloseVault, window, cx);
+                })
+                .child(crate::components::close_cross_mark(chip_ink)),
+        );
+    }
 
-    let mut heading_group = div().flex().flex_row().items_center().gap(px(16.0)).child(
+    let heading_group = div().flex().flex_row().items_center().gap(px(16.0)).child(
         div()
             .font_family(fonts.display.clone())
             .text_size(px(if compact { 22.0 } else { 28.0 }))
@@ -619,47 +658,6 @@ where
             .whitespace_nowrap()
             .child("Your videos"),
     );
-    if is_sheet {
-        let (chip_fill, chip_rim, chip_ink) = match theme.mode {
-            _ if crate::theme::matte_look() => {
-                let clear = gpui::transparent_black();
-                (clear, clear, theme.fg1)
-            }
-            ThemeMode::Dark => (hexa(0xffffff0e), hexa(0xffffff22), hex(0xd0dcef)),
-            ThemeMode::Light => (theme.dock_pill_bg, theme.glass_border, theme.fg1),
-        };
-        heading_group = heading_group.child(
-            div()
-                .id("projects-close-vault")
-                .relative()
-                .h(px(32.0))
-                .pl(px(10.0))
-                .pr(px(13.0))
-                .rounded(px(if crate::theme::matte_look() {
-                    7.0
-                } else {
-                    999.0
-                }))
-                .bg(chip_fill)
-                .border_1()
-                .border_color(chip_rim)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(chip_ink)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .child(crate::components::control_wash(999.0, false, theme))
-                .on_click(move |_, window, cx| {
-                    on_close(ProjectsEvent::CloseVault, window, cx);
-                })
-                .child(chevron_down_mark(chip_ink))
-                .child("Close"),
-        );
-    }
 
     let header = if compact {
         div()

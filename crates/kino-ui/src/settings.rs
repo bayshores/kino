@@ -345,9 +345,28 @@ where
     items = items.child(nav_collector);
 
     let on_shortcuts = on_event;
+    let shortcuts_hover = theme.fg0;
+    // Shortcuts reads as one more nav row: same left edge, height and type as the sections above.
     let footer = div().pt(px(14.0)).child(
-        compact_button("settings-footer-shortcuts", "Shortcuts ?", false, theme)
-            .w_full()
+        div()
+            .id("settings-footer-shortcuts")
+            .h(px(44.0))
+            .px(px(18.0))
+            .rounded(px(14.0))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(15.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg2)
+            .cursor_pointer()
+            .tab_index(0)
+            .hover(move |s| s.text_color(shortcuts_hover))
+            .child(crate::components::control_wash(14.0, false, theme))
+            .child("Shortcuts")
+            .child("?")
             .on_click(move |_, window, cx| {
                 on_shortcuts(SettingsEvent::OpenShortcuts, window, cx);
             }),
