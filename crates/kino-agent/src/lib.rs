@@ -2411,7 +2411,7 @@ mod tests {
         let plain = edit_call(
             &svc,
             json!({ "project": pid, "ops": [
-                { "op": "add_scene", "id": "plain" },
+                { "op": "add_scene", "id": "plain", "background": "#ffffff" },
                 { "op": "recipe", "name": "headline-reveal", "id": "a", "scene": "plain", "at": 0, "text": "First point" },
                 { "op": "recipe", "name": "headline-reveal", "id": "b", "scene": "plain", "at": 2, "text": "Second point" },
                 { "op": "recipe", "name": "push", "scene": "plain", "out": "a", "in": "b" },
@@ -4149,12 +4149,9 @@ mod tests {
         let store = svc.store();
         let carded = store.get_project(&pid).await.expect("read").expect("saved");
         let carded = carded.document;
-        // A card: shot-1 groups shot-1-clip over shot-1-blur.
-        assert_eq!(shot_kind(&carded), kino_schema::LayerType::Group);
-        let src = carded.scenes[0]
-            .layers
-            .iter()
-            .find(|l| l.id == "shot-1-clip");
+        // Default framing fills the 9:16 frame (blur-fill card default retired in P1).
+        assert_eq!(shot_kind(&carded), kino_schema::LayerType::Video);
+        let src = carded.scenes[0].layers.iter().find(|l| l.id == "shot-1");
         let id = src
             .and_then(|l| l.src.rsplit('/').next())
             .expect("media id");

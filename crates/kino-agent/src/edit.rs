@@ -273,12 +273,26 @@ fn apply_fix(
                         } else if name == "properties"
                             && let Some(patch_props) = value.as_object()
                         {
-                            // Merge `properties` patches without wiping untouched keys; remove
-                            // keys mapped to `null`, and never insert literal `null` values when
-                            // the original op had no `properties` object.
+                            // Merge `properties` patches without wiping untouched valid keys; strip
+                            // pre-existing invalid layer property names so retrying with a valid
+                            // replacement succeeds without explicitly passing `badKey: null`.
+                            let is_layer_op = matches!(
+                                patched
+                                    .get("op")
+                                    .or_else(|| patched.get("type"))
+                                    .and_then(Value::as_str),
+                                Some("add_layer" | "update_layer")
+                            );
                             if let Some(existing_props) =
                                 patched.get_mut("properties").and_then(Value::as_object_mut)
                             {
+                                if is_layer_op {
+                                    for bad in
+                                        crate::op_fields::unknown_layer_properties(existing_props)
+                                    {
+                                        existing_props.remove(&bad);
+                                    }
+                                }
                                 for (pk, pv) in patch_props {
                                     if pv.is_null() {
                                         existing_props.remove(pk);
@@ -2105,6 +2119,26 @@ mod tests {
         )
         .expect("all null stripped");
         assert!(all_null[0].get("properties").is_none());
+
+        // Pre-existing invalid layer property names are stripped when merging a replacement
+        // patch, while valid keys remain and brand-new invalid keys in the patch are kept so
+        // validation still rejects them.
+        let with_bad_prop = vec![json!({
+            "op": "update_layer",
+            "layer": "L1",
+            "properties": { "startTime": 3, "fill": "#ffffff" }
+        })];
+        let (repaired, _) = apply_fix(
+            &with_bad_prop,
+            Some(&json!({ "0": { "properties": { "opacity": 0.5, "bogus": 1 } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("repair invalid layer property");
+        assert!(repaired[0]["properties"].get("startTime").is_none());
+        assert_eq!(repaired[0]["properties"]["fill"], json!("#ffffff"));
+        assert_eq!(repaired[0]["properties"]["opacity"], json!(0.5));
+        assert_eq!(repaired[0]["properties"]["bogus"], json!(1));
     }
 
     #[tokio::test]
