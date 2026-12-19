@@ -484,72 +484,25 @@ pub fn shot_layout(
             ]),
         };
     }
-    let same_shape = clip_shape == frame_shape
-        || (clip_shape == "square" && frame_shape != "portrait" && !screen);
-    let keeps = jmin(1.0, (frame.0 / frame.1) / (source.0 / source.1));
-    let keeps_height = jmin(1.0, (source.0 / source.1) / (frame.0 / frame.1));
     let aim = subject.or(salient.map(|s| s.bx));
-    let subject_fits =
-        aim.is_some_and(|aim| !screen && aim[2] <= keeps * 0.85 && aim[3] <= keeps_height * 0.85);
-    if same_shape
-        || subject_fits
-        || (focus.is_some() && !screen && keeps >= 0.4 && frame_shape == "portrait")
-    {
-        let center = focus.or(if subject.is_none() {
-            salient.map(|s| s.center)
-        } else {
-            None
-        });
-        let target = if aim.is_some() {
-            [0.5, 0.5]
-        } else {
-            [0.5, 0.42]
-        };
-        let main = cover_box(source, frame, center, zoom, target);
-        return Layout {
-            kind: "fill",
-            loose: false,
-            json: J::obj([
-                ("kind", J::from("fill")),
-                ("radius", J::Num(0.0)),
-                ("main", main.to_json()),
-            ]),
-        };
-    }
-    let reach = if captions { 0.3 } else { 0.18 };
-    let align = if frame_shape == "portrait" {
-        0.5
-    } else if side == 1 {
-        0.5 + reach
+    let subject_center = subject.map(|b| [b[0] + b[2] * 0.5, b[1] + b[3] * 0.5]);
+    let center = focus.or(subject_center).or(salient.map(|s| s.center));
+    let target = if aim.is_some() || focus.is_some() {
+        [0.5, 0.5]
     } else {
-        0.5 - reach
+        [0.5, 0.42]
     };
-    let mut area = safe;
-    if captions && (clip_shape == "landscape" || frame_shape == "portrait") {
-        area.height = whole(safe.height * 0.74);
-    }
-    let card = fit_box(
-        source,
-        area,
-        if clip_shape == "landscape" {
-            0.5
-        } else {
-            align
-        },
-    );
-    let back = cover_box(source, frame, None, 1.12, [0.5, 0.42]);
-    let mut backdrop = back.to_json();
-    backdrop.set("blur", J::Num(whole(0.03 * jmax(frame.0, frame.1))));
-    backdrop.set("opacity", J::Num(0.45));
+    let _ = (clip_shape, captions);
+    // Default layout is always full-frame focal cover (radius 0); floating rounded-corner
+    // blur-fill cards are retired as the default fallback, while screen-over remains opt-in above.
+    let main = cover_box(source, frame, center, zoom, target);
     Layout {
-        kind: "blur-fill",
-        loose: captions,
+        kind: "fill",
+        loose: false,
         json: J::obj([
-            ("kind", J::from("blur-fill")),
-            ("radius", J::Num(radius)),
-            ("loose", J::Bool(captions)),
-            ("main", card.to_json()),
-            ("backdrop", backdrop),
+            ("kind", J::from("fill")),
+            ("radius", J::Num(0.0)),
+            ("main", main.to_json()),
         ]),
     }
 }

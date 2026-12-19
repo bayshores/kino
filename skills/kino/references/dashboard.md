@@ -79,8 +79,8 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
   and ask again.
 - `{held:true}` means the person paused your writes; nothing changed. Keep reading (`status`,
   `look`, `check`) and retry after the inbox says "hold released".
-- `{waiting:"C1"}` means a stop you asked waits for the person: nothing changed; end your turn
-  (the direction guide). Only `Q…` ids are approvals. The person's answer in kino, or a reopen
+- `{waiting:"C1"}` means a stop you asked waits for the person: nothing changed; wait with
+  `notes {action:"wait", id:"C1"}` (up to 240 s a call, default 50; answers as soon as they click). Only `Q…` ids are approvals. The person's answer in kino, or a reopen
   of yours, comes in your inbox.
 - `you reverted T3` in the inbox means the person undid that turn. Do not redo it; read
   their note, if any, and `status` again.

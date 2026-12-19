@@ -10,8 +10,9 @@ use kino_audio_plan::common::{
 };
 use kino_audio_plan::speech::{plain_word, speech_words};
 use kino_schema::{Animation, CueKind, Layer, LayerType};
+use serde_json::json;
 
-use crate::check_view::{CheckView, box_at, longest_run, runs};
+use crate::check_view::{CheckView, box_at, longest_run, runs, sec};
 use crate::types::{
     CheckContext, FadeChange, Finding, FixSpec, SampleRun, SavedLineSpec, Severity, SongBandHits,
     SpeechEntry,
@@ -188,6 +189,47 @@ pub fn check_speech_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
         let (start, end) = layer_span(layer, view.duration);
         for w in &transcript.words {
             if w.start < r_start - 0.02 && w.end > r_start + 0.02 {
+                let new_offset = sec((w.start - 0.03).max(0.0));
+                let delta = (r_start - new_offset).max(0.0);
+                let max_end = if layer.media_source_duration > 0.0 {
+                    layer.media_source_duration
+                } else {
+                    f64::INFINITY
+                };
+                let max_dur = (max_end - new_offset).min((view.duration - range.start).max(0.0));
+                let want_dur = range.duration + delta;
+                let fix = if want_dur <= max_dur + 1e-6 {
+                    let mut props = std::collections::BTreeMap::new();
+                    props.insert("mediaOffset".to_string(), json!(new_offset));
+                    props.insert("mediaDuration".to_string(), json!(sec(want_dur)));
+                    FixSpec::Layer {
+                        layer_id: layer.id.clone(),
+                        properties: props,
+                        auto: true,
+                        why: Some(format!(
+                            "adjusted mediaOffset to {new_offset}s to begin before \"{}\"",
+                            w.text
+                        )),
+                    }
+                } else if new_offset + max_dur >= w.end + 0.02 && max_dur >= 0.05 {
+                    let mut props = std::collections::BTreeMap::new();
+                    props.insert("mediaOffset".to_string(), json!(new_offset));
+                    props.insert("mediaDuration".to_string(), json!(sec(max_dur)));
+                    FixSpec::Layer {
+                        layer_id: layer.id.clone(),
+                        properties: props,
+                        auto: true,
+                        why: Some(format!(
+                            "adjusted mediaOffset to {new_offset}s and clamped mediaDuration to {}s within source/scene bounds",
+                            sec(max_dur)
+                        )),
+                    }
+                } else {
+                    FixSpec::hint(format!(
+                        "Adjust mediaOffset earlier before \"{}\" or extend the scene/source so the word is not cut.",
+                        w.text
+                    ))
+                };
                 out.push(
                     Finding::new(
                         "speech_cut",
@@ -201,13 +243,40 @@ pub fn check_speech_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                     )
                     .with_item(layer.id.clone())
                     .with_time(start)
-                    .with_fix(FixSpec::hint(
-                        "Adjust mediaOffset or mediaStart to begin cleanly before the word.",
-                    )),
+                    .with_fix(fix),
                 );
                 break;
             }
             if w.start < r_end - 0.02 && w.end > r_end + 0.02 {
+                let want_end = w.end + 0.03;
+                let max_end = if layer.media_source_duration > 0.0 {
+                    layer.media_source_duration
+                } else {
+                    f64::INFINITY
+                };
+                let new_dur = want_end - r_start;
+                // Never auto-truncate a spoken word; extend only when source and scene have room.
+                let fix = if want_end <= max_end + 1e-6
+                    && range.start + new_dur <= view.duration + 1e-6
+                {
+                    let mut props = std::collections::BTreeMap::new();
+                    props.insert("mediaDuration".to_string(), json!(sec(new_dur)));
+                    FixSpec::Layer {
+                        layer_id: layer.id.clone(),
+                        properties: props,
+                        auto: true,
+                        why: Some(format!(
+                            "extended mediaDuration to {}s to finish \"{}\"",
+                            sec(new_dur),
+                            w.text
+                        )),
+                    }
+                } else {
+                    FixSpec::hint(format!(
+                        "Extend the source/scene past \"{}\" or trim before it explicitly so the word is not truncated.",
+                        w.text
+                    ))
+                };
                 out.push(
                     Finding::new(
                         "speech_cut",
@@ -221,9 +290,7 @@ pub fn check_speech_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                     )
                     .with_item(layer.id.clone())
                     .with_time(end)
-                    .with_fix(FixSpec::hint(
-                        "Extend mediaDuration past the word or trim before it starts.",
-                    )),
+                    .with_fix(fix),
                 );
                 break;
             }

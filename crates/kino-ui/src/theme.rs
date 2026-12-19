@@ -982,7 +982,22 @@ impl Geometry {
     pub const SHOT_STRIP_AUDIO_TOP: f32 = 8.0;
     pub const SHOT_STRIP_AGENT_LINE_H: f32 = 3.0;
 
-    // Slim 3-view drawer
+    // Resizable panel clamps and splitter hit target
+    pub const DRAWER_MIN_W_WIDE: f32 = 280.0;
+    pub const DRAWER_MIN_W_MED: f32 = 260.0;
+    pub const DRAWER_MAX_W: f32 = 720.0;
+    pub const STAGE_MIN_W_WIDE: f32 = 440.0;
+    pub const STAGE_MIN_W_MED: f32 = 360.0;
+    pub const TIMELINE_MIN_H: f32 = 140.0;
+    pub const STAGE_MIN_H_WIDE: f32 = 220.0;
+    pub const STAGE_MIN_H_MED: f32 = 200.0;
+    pub const STACKED_DRAWER_MIN_H: f32 = 180.0;
+    pub const STACKED_DRAWER_MAX_H_NARROW: f32 = 600.0;
+    pub const TIMELINE_LABEL_MIN_W: f32 = 68.0;
+    pub const TIMELINE_LABEL_MAX_W: f32 = 220.0;
+    pub const SPLITTER_HIT_PX: f32 = 10.0;
+
+    // Slim 2-view drawer
     pub const DRAWER_RAIL_W: f32 = 36.0;
     pub const DRAWER_TAB_BAR_H: f32 = 32.0;
     pub const DRAWER_TAB_CHIP_H: f32 = 28.0;
@@ -1116,6 +1131,111 @@ impl Geometry {
             (h * 0.31).clamp(220.0, 250.0)
         } else {
             (h * 0.32).clamp(250.0, 350.0)
+        }
+    }
+
+    /// Maximum allowed right drawer width for a wide window (`>= 1160px`).
+    pub fn max_drawer_width_wide(inner_w: f32, side_gap: f32) -> f32 {
+        (inner_w - side_gap - Self::STAGE_MIN_W_WIDE)
+            .min(inner_w * 0.55)
+            .clamp(Self::DRAWER_MIN_W_WIDE, Self::DRAWER_MAX_W)
+    }
+
+    /// Effective right drawer width on wide desktops. `None` returns the responsive default.
+    pub fn clamp_drawer_width_wide(requested: Option<f32>, inner_w: f32, side_gap: f32) -> f32 {
+        let default_w =
+            Self::drawer_width_for_inner(inner_w).min((inner_w - side_gap - 480.0).max(320.0));
+        match requested {
+            None => default_w,
+            Some(w) if !w.is_finite() => default_w,
+            Some(w) => w.clamp(
+                Self::DRAWER_MIN_W_WIDE,
+                Self::max_drawer_width_wide(inner_w, side_gap),
+            ),
+        }
+    }
+
+    /// Maximum allowed right drawer width for a medium side-by-side window (`820..1159px`).
+    pub fn max_drawer_width_medium(inner_w: f32, side_gap: f32) -> f32 {
+        (inner_w - side_gap - Self::STAGE_MIN_W_MED)
+            .min(inner_w * 0.52)
+            .max(Self::DRAWER_MIN_W_MED)
+    }
+
+    /// Effective right drawer width on medium side-by-side windows.
+    pub fn clamp_drawer_width_medium(requested: Option<f32>, inner_w: f32, side_gap: f32) -> f32 {
+        let default_w = (inner_w * 0.39).clamp(328.0, 368.0);
+        match requested {
+            None => default_w,
+            Some(w) if !w.is_finite() => default_w,
+            Some(w) => w.clamp(
+                Self::DRAWER_MIN_W_MED,
+                Self::max_drawer_width_medium(inner_w, side_gap),
+            ),
+        }
+    }
+
+    /// Maximum allowed open timeline height given available inner height and stage minimum.
+    pub fn max_timeline_height(inner_h: f32, timeline_gap: f32, min_stage_h: f32) -> f32 {
+        (inner_h - timeline_gap - min_stage_h)
+            .min(inner_h * 0.65)
+            .max(Self::TIMELINE_MIN_H)
+    }
+
+    /// Effective open timeline height. `None` keeps `default_h`; `Some(h)` clamps cleanly.
+    pub fn clamp_timeline_height(
+        requested: Option<f32>,
+        _viewport_h: f32,
+        inner_h: f32,
+        timeline_gap: f32,
+        min_stage_h: f32,
+        default_h: f32,
+    ) -> f32 {
+        match requested {
+            None => default_h,
+            Some(h) if !h.is_finite() => default_h,
+            Some(h) => h.clamp(
+                Self::TIMELINE_MIN_H,
+                Self::max_timeline_height(inner_h, timeline_gap, min_stage_h),
+            ),
+        }
+    }
+
+    /// Effective stacked drawer height in compact medium (`scrollable = false`) or narrow
+    /// (`scrollable = true`) layouts.
+    pub fn clamp_stacked_drawer_height(
+        requested: Option<f32>,
+        inner_h: f32,
+        timeline_h: f32,
+        gaps: f32,
+        default_h: f32,
+        scrollable: bool,
+    ) -> f32 {
+        let max_h = if scrollable {
+            Self::STACKED_DRAWER_MAX_H_NARROW
+        } else {
+            (inner_h - timeline_h - gaps - Self::STACKED_DRAWER_MIN_H)
+                .max(Self::STACKED_DRAWER_MIN_H)
+        };
+        match requested {
+            None => default_h,
+            Some(h) if !h.is_finite() => default_h,
+            Some(h) => h.clamp(Self::STACKED_DRAWER_MIN_H, max_h),
+        }
+    }
+
+    /// Effective timeline track-label column width (`68..=min(220, 35% of available_w)`).
+    pub fn clamp_timeline_label_width(
+        requested: Option<f32>,
+        available_w: f32,
+        default_w: f32,
+    ) -> f32 {
+        let max_w =
+            (available_w * 0.35).clamp(Self::TIMELINE_LABEL_MIN_W, Self::TIMELINE_LABEL_MAX_W);
+        match requested {
+            None => default_w,
+            Some(w) if !w.is_finite() => default_w,
+            Some(w) => w.clamp(Self::TIMELINE_LABEL_MIN_W, max_w),
         }
     }
 
@@ -1260,6 +1380,107 @@ mod tests {
         assert!(
             Geometry::voice_working_size_for_width(1440.0)
                 > Geometry::voice_working_size_for_width(800.0)
+        );
+    }
+
+    #[test]
+    fn panel_clamp_helpers_preserve_defaults_clamp_bounds_and_survive_tiny_windows() {
+        // Wide drawer: default matches existing formula.
+        assert_eq!(Geometry::clamp_drawer_width_wide(None, 1400.0, 16.0), 408.0);
+        // Min and max clamps on wide drawer.
+        assert_eq!(
+            Geometry::clamp_drawer_width_wide(Some(100.0), 1400.0, 16.0),
+            Geometry::DRAWER_MIN_W_WIDE
+        );
+        assert_eq!(
+            Geometry::clamp_drawer_width_wide(Some(999.0), 1400.0, 16.0),
+            Geometry::DRAWER_MAX_W
+        );
+        // Tiny wide window never goes below min or panics.
+        assert_eq!(
+            Geometry::clamp_drawer_width_wide(Some(500.0), 300.0, 16.0),
+            Geometry::DRAWER_MIN_W_WIDE
+        );
+        // NaN falls back to default.
+        assert_eq!(
+            Geometry::clamp_drawer_width_wide(Some(f32::NAN), 1400.0, 16.0),
+            408.0
+        );
+        // Shrink then grow with same requested preference restores preferred width.
+        let pref = Some(600.0);
+        let shrunk = Geometry::clamp_drawer_width_wide(pref, 900.0, 16.0);
+        let regrown = Geometry::clamp_drawer_width_wide(pref, 1400.0, 16.0);
+        assert!(shrunk < 600.0);
+        assert_eq!(regrown, 600.0);
+
+        // Medium drawer.
+        let med_default = (860.0_f32 * 0.39).clamp(328.0, 368.0);
+        assert_eq!(
+            Geometry::clamp_drawer_width_medium(None, 860.0, 10.0),
+            med_default
+        );
+        assert_eq!(
+            Geometry::clamp_drawer_width_medium(Some(100.0), 860.0, 10.0),
+            Geometry::DRAWER_MIN_W_MED
+        );
+        assert!(Geometry::clamp_drawer_width_medium(Some(800.0), 860.0, 10.0) <= 860.0 * 0.52);
+
+        // Timeline height: default preserved, allows > 350px when window fits.
+        assert_eq!(
+            Geometry::clamp_timeline_height(None, 900.0, 800.0, 16.0, 220.0, 288.0),
+            288.0
+        );
+        assert_eq!(
+            Geometry::clamp_timeline_height(Some(50.0), 900.0, 800.0, 16.0, 220.0, 288.0),
+            Geometry::TIMELINE_MIN_H
+        );
+        assert_eq!(
+            Geometry::clamp_timeline_height(Some(450.0), 900.0, 800.0, 16.0, 220.0, 288.0),
+            450.0
+        );
+        assert_eq!(
+            Geometry::clamp_timeline_height(Some(900.0), 900.0, 800.0, 16.0, 220.0, 288.0),
+            520.0
+        );
+        assert_eq!(
+            Geometry::clamp_timeline_height(Some(400.0), 300.0, 200.0, 16.0, 220.0, 180.0),
+            Geometry::TIMELINE_MIN_H
+        );
+
+        // Stacked drawer height.
+        assert_eq!(
+            Geometry::clamp_stacked_drawer_height(None, 700.0, 150.0, 20.0, 290.0, false),
+            290.0
+        );
+        assert_eq!(
+            Geometry::clamp_stacked_drawer_height(Some(50.0), 700.0, 150.0, 20.0, 290.0, false),
+            Geometry::STACKED_DRAWER_MIN_H
+        );
+        assert_eq!(
+            Geometry::clamp_stacked_drawer_height(Some(900.0), 700.0, 150.0, 20.0, 290.0, false),
+            350.0
+        );
+        assert_eq!(
+            Geometry::clamp_stacked_drawer_height(Some(900.0), 700.0, 150.0, 20.0, 340.0, true),
+            Geometry::STACKED_DRAWER_MAX_H_NARROW
+        );
+
+        // Timeline label width.
+        assert_eq!(
+            Geometry::clamp_timeline_label_width(None, 900.0, 84.0),
+            84.0
+        );
+        assert_eq!(
+            Geometry::clamp_timeline_label_width(Some(20.0), 900.0, 84.0),
+            Geometry::TIMELINE_LABEL_MIN_W
+        );
+        assert_eq!(
+            Geometry::clamp_timeline_label_width(Some(400.0), 900.0, 84.0),
+            Geometry::TIMELINE_LABEL_MAX_W
+        );
+        assert_eq!(
+            Geometry::clamp_timeline_label_width(Some(200.0), 400.0, 68.0),
+            140.0
         );
     }
 }

@@ -21,14 +21,11 @@ members = [
     "crates/kino-cli",
     "crates/kino-ui",
     "crates/kino-app",
-    "crates/spike-gpui-video",
-    "crates/spike-wgpu-surface",
-    "crates/spike-a11y",
 ]
 
 [workspace.package]
 # The one version of kino: the app, the CLI and the update feed all read it.
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false

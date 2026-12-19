@@ -49,5 +49,11 @@
   <string>kino records your microphone only when an agent screen recording explicitly asks for microphone audio.</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>kino captures your screen only when an agent screen recording is explicitly requested.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>kino accesses your Desktop folder when importing footage or exporting rendered videos there.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>kino accesses your Documents folder when importing footage or exporting rendered videos there.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>kino accesses your Downloads folder when importing footage, exporting videos, or saving agent extensions.</string>
 </dict>
 </plist>

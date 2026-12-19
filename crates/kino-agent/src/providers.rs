@@ -190,6 +190,9 @@ pub struct ProviderConfig {
     pub tools: ProviderToolsMode,
     #[serde(default = "default_true")]
     pub stream: bool,
+    /// True when the chosen model watches video natively (sets `KINO_AGENT_WATCHES_VIDEO=1`).
+    #[serde(default)]
+    pub watches_video: bool,
     #[serde(default)]
     pub env_overrides: BTreeMap<String, String>,
 }
@@ -211,8 +214,12 @@ pub enum ChatStreamEvent {
     Said {
         text: String,
     },
+    Thinking,
     Tool {
         name: String,
+    },
+    ToolDone {
+        ok: bool,
     },
     Problem {
         text: String,
@@ -324,6 +331,23 @@ pub fn sanitized_agent_env(
     env
 }
 
+/// Propagate `KINO_AGENT_WATCHES_VIDEO=1` into both the spawned agent env and its MCP server env
+/// when the chosen model watches video natively; clear it otherwise.
+pub fn apply_watches_video_env(
+    child_env: &mut HashMap<String, String>,
+    mcp_env: &mut BTreeMap<String, String>,
+    watches_video: bool,
+) {
+    let key = crate::types::ENV_AGENT_WATCHES_VIDEO;
+    if watches_video {
+        child_env.insert(key.to_string(), "1".to_string());
+        mcp_env.insert(key.to_string(), "1".to_string());
+    } else {
+        child_env.remove(key);
+        mcp_env.remove(key);
+    }
+}
+
 /// Write a private `mcp.json` file in `folder` for Claude Code `--mcp-config` injection.
 pub fn write_claude_mcp_config(folder: &Path, mcp: &McpServerSpec) -> Result<PathBuf, AgentError> {
     ensure_private_dir(folder)?;
@@ -410,20 +434,54 @@ pub fn parse_claude_stream_line(line: &str) -> Vec<ChatStreamEvent> {
             Vec::new()
         }
         "stream_event" => {
-            let delta = parsed
-                .get("event")
-                .filter(|ev| ev.get("type").and_then(Value::as_str) == Some("content_block_delta"))
-                .and_then(|ev| ev.get("delta"));
-            if let Some(delta) = delta
-                && delta.get("type").and_then(Value::as_str) == Some("text_delta")
-                && let Some(text) = delta.get("text").and_then(Value::as_str)
-                && !text.is_empty()
+            let ev = parsed.get("event");
+            let ev_type = ev.and_then(|e| e.get("type")).and_then(Value::as_str);
+            if ev_type == Some("content_block_start")
+                && ev
+                    .and_then(|e| e.get("content_block"))
+                    .and_then(|b| b.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("thinking")
             {
-                return vec![ChatStreamEvent::Words {
-                    text: text.to_string(),
-                }];
+                return vec![ChatStreamEvent::Thinking];
+            }
+            let delta = ev
+                .filter(|e| e.get("type").and_then(Value::as_str) == Some("content_block_delta"))
+                .and_then(|e| e.get("delta"));
+            if let Some(delta) = delta {
+                let delta_type = delta.get("type").and_then(Value::as_str);
+                if delta_type == Some("text_delta")
+                    && let Some(text) = delta.get("text").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    return vec![ChatStreamEvent::Words {
+                        text: text.to_string(),
+                    }];
+                }
+                if delta_type == Some("thinking_delta") {
+                    return vec![ChatStreamEvent::Thinking];
+                }
             }
             Vec::new()
+        }
+        "user" => {
+            let content = parsed
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut events = Vec::new();
+            for part in &content {
+                if part.get("type").and_then(Value::as_str) == Some("tool_result") {
+                    let ok = !part
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    events.push(ChatStreamEvent::ToolDone { ok });
+                }
+            }
+            events
         }
         "assistant" => {
             let content = parsed
@@ -570,14 +628,23 @@ pub fn parse_codex_stream_line(line: &str) -> Vec<ChatStreamEvent> {
             Vec::new()
         }
         "item.completed" => {
-            if let Some(item) = parsed.get("item")
-                && item.get("type").and_then(Value::as_str) == Some("agent_message")
-                && let Some(text) = item.get("text").and_then(Value::as_str)
-                && !text.trim().is_empty()
-            {
-                return vec![ChatStreamEvent::Said {
-                    text: text.to_string(),
-                }];
+            if let Some(item) = parsed.get("item") {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("agent_message") => {
+                        if let Some(text) = item.get("text").and_then(Value::as_str)
+                            && !text.trim().is_empty()
+                        {
+                            return vec![ChatStreamEvent::Said {
+                                text: text.to_string(),
+                            }];
+                        }
+                    }
+                    Some("mcp_tool_call" | "command_execution" | "web_search" | "file_change") => {
+                        let ok = item.get("status").and_then(Value::as_str) != Some("failed");
+                        return vec![ChatStreamEvent::ToolDone { ok }];
+                    }
+                    _ => {}
+                }
             }
             Vec::new()
         }
@@ -1002,6 +1069,9 @@ where
                                             });
                                         }
                                     }
+                                    Some("agent_thought_chunk") => {
+                                        on_event(ChatStreamEvent::Thinking);
+                                    }
                                     Some("tool_call") => {
                                         if !active_text.trim().is_empty() {
                                             *last_said = active_text.clone();
@@ -1010,14 +1080,39 @@ where
                                             });
                                         }
                                         active_text.clear();
-                                        let tool_name = update
+                                        let raw_name = update
                                             .get("name")
-                                            .or_else(|| update.get("title"))
-                                            .or_else(|| update.get("kind"))
                                             .and_then(Value::as_str)
-                                            .unwrap_or("tool")
-                                            .to_string();
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        let raw_title = update
+                                            .get("title")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        let tool_name = match (raw_name, raw_title) {
+                                            (Some("call_mcp_tool"), Some(title)) => {
+                                                title.to_string()
+                                            }
+                                            (Some(name), _) => name.to_string(),
+                                            (None, Some(title)) => title.to_string(),
+                                            (None, None) => update
+                                                .get("kind")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("tool")
+                                                .to_string(),
+                                        };
                                         on_event(ChatStreamEvent::Tool { name: tool_name });
+                                    }
+                                    Some("tool_call_update") => {
+                                        if let Some(status) =
+                                            update.get("status").and_then(Value::as_str)
+                                            && matches!(status, "completed" | "failed" | "error")
+                                        {
+                                            on_event(ChatStreamEvent::ToolDone {
+                                                ok: status == "completed",
+                                            });
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -1418,7 +1513,14 @@ where
     ensure_private_dir(&config.cwd)?;
 
     let current_env: HashMap<String, String> = std::env::vars().collect();
-    let child_env = sanitized_agent_env(&current_env, &config.env_overrides);
+    let mut child_env = sanitized_agent_env(&current_env, &config.env_overrides);
+    let mut effective_config = config.clone();
+    apply_watches_video_env(
+        &mut child_env,
+        &mut effective_config.mcp.env,
+        config.watches_video,
+    );
+    let config = &effective_config;
 
     if config.kind == ProviderKind::Agy {
         let mut cmd = Command::new(&config.program);
@@ -1628,6 +1730,7 @@ mod tests {
             effort: None,
             tools: ProviderToolsMode::KinoOnly,
             stream: true,
+            watches_video: false,
             env_overrides: BTreeMap::new(),
         }
     }
@@ -2118,5 +2221,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watches_video_env_is_set_only_when_enabled() {
+        let mut child = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
+        let mut mcp = BTreeMap::new();
+        apply_watches_video_env(&mut child, &mut mcp, true);
+        assert_eq!(
+            child
+                .get(crate::types::ENV_AGENT_WATCHES_VIDEO)
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            mcp.get(crate::types::ENV_AGENT_WATCHES_VIDEO)
+                .map(String::as_str),
+            Some("1")
+        );
+        apply_watches_video_env(&mut child, &mut mcp, false);
+        assert!(!child.contains_key(crate::types::ENV_AGENT_WATCHES_VIDEO));
+        assert!(!mcp.contains_key(crate::types::ENV_AGENT_WATCHES_VIDEO));
     }
 }

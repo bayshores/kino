@@ -1039,6 +1039,8 @@ pub(crate) struct ReviewLook<'a> {
     pub input: &'a Value,
     /// The kino command asked: it writes its own early next line.
     pub cli: bool,
+    /// When true, skip rendering PNG contact-sheet pages and mark unreviewed moments covered.
+    pub watch_only: bool,
 }
 
 /// Agents read the first lines of an answer (service-help.mjs FIRST_LINES).
@@ -1060,6 +1062,7 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
         state,
         input,
         cli,
+        watch_only,
     } = look;
     let range = stretch(input, &scene)?;
     let whole = (0.0, scene.duration);
@@ -1140,6 +1143,52 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
         .take(3)
         .map(|f| finding_words(f))
         .collect();
+
+    if watch_only {
+        let mut times: Vec<f64> = fresh.iter().map(|m| m.time).collect();
+        times.sort_by(f64::total_cmp);
+        let keys: Vec<String> = fresh.iter().map(|m| m.key.clone()).collect();
+        let mut text_lines = vec![format!(
+            "review {place} rev {rev}: {} marked for native video watch ({} in all).",
+            plural(fresh.len(), "moment"),
+            moments.len()
+        )];
+        if !wide.is_empty() {
+            text_lines.push(format!("whole scene: {}", wide.join(", ")));
+        }
+        text_lines.push(crate::returns::scene_returns_line(&scene, &doc.scenes));
+        text_lines.extend(svc.bare_lines(project_id, rev, &scene, codes));
+        let data = json!({
+            "rev": rev,
+            "mode": "review",
+            "events": moments.len(),
+            "shown": 0,
+            "same": 0,
+            "full": 0,
+            "compact": 0,
+            "left": 0,
+            "pages": [],
+            "times": times,
+        });
+        let scene_id = scene.id.clone();
+        svc.agent_state()
+            .update(project_id, move |draft| {
+                let reviews = draft
+                    .extra
+                    .entry("reviews".to_string())
+                    .or_insert_with(|| json!({}));
+                if !reviews.is_object() {
+                    *reviews = json!({});
+                }
+                let old = reviews[&scene_id]["seen"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                reviews[&scene_id] = json!({ "rev": rev, "seen": remember_reviewed(&old, &keys) });
+            })
+            .await?;
+        return Ok(ToolResponse::ok(data, text_lines.join("\n")));
+    }
 
     let worker_doc = Arc::clone(&doc);
     let worker_scene = drawn_scene.clone();
@@ -1684,6 +1733,7 @@ mod tests {
 
     #[tokio::test]
     async fn look_review_detects_shots_when_missing_saves_once_and_refuses_4k() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("review-shots");
         let svc = AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))
             .expect("svc");

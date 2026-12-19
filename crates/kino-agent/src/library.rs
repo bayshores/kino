@@ -3,6 +3,9 @@
 //! `media`, `pieces`, `templates`, `formats`, `stage_themes`, `music`, `sfx`, `stickers`,
 //! `luts`, `techniques`, `rules`, and `inspire` (plus `footage` search delegation).
 
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
 use kino_anim::{EASINGS, EFFECT_GROUPS, PRESETS, effect_presets, effects, preset_definitions};
 use kino_blocks::scene::recipes::{RECIPES, describe, recipe_names, recipe_of};
 use kino_blocks::scene::transitions::{TRANSITIONS, transition_names};
@@ -25,7 +28,75 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
 use kino_blocks::scene::moves::sheet_named;
 
-/// All canonical `library` topics.
+/// The exact `library` topics accepted by the MCP catalog (`crates/kino-mcp/src/tools.rs`).
+pub const MCP_LIBRARY_TOPICS: [&str; 20] = [
+    "topics",
+    "op",
+    "rules",
+    "search",
+    "easings",
+    "presets",
+    "fonts",
+    "media",
+    "sounds",
+    "music",
+    "effects",
+    "text-effects",
+    "blocks",
+    "moves",
+    "guide",
+    "inspire",
+    "soundtrack",
+    "footage",
+    "techniques",
+    "formats",
+];
+
+/// Compile-time embedded op field sheet (`skills/kino/references/fields.md`).
+const OP_FIELDS_MD: &str = include_str!("../../../skills/kino/references/fields.md");
+
+/// Compile-time embedded reference guides.
+const GUIDE_DIRECTION_MD: &str = include_str!("../../../skills/kino/references/direction.md");
+const GUIDE_FRAMING_MD: &str = include_str!("../../../skills/kino/references/framing.md");
+const GUIDE_RECORDING_MD: &str = include_str!("../../../skills/kino/references/recording.md");
+
+const GUIDE_MAX_CHARS: usize = 6_000;
+
+const OTHER_REFERENCE_GUIDES: &[&str] = &[
+    "behaviors",
+    "blur",
+    "building-blocks",
+    "captions-beats-sequences",
+    "check-and-look",
+    "clips",
+    "color",
+    "critique",
+    "cutout",
+    "drawing",
+    "edits",
+    "footage",
+    "ideas",
+    "inspire",
+    "lettering",
+    "light",
+    "lines",
+    "media",
+    "motion",
+    "moves",
+    "needs",
+    "particles",
+    "render",
+    "sound",
+    "soundtrack",
+    "spine",
+    "stops",
+    "storyboard",
+    "taste",
+    "techniques",
+    "viewer",
+];
+
+/// All canonical `library` topics accepted internally/CLI (MCP advertises only `MCP_LIBRARY_TOPICS`).
 pub const LIBRARY_TOPICS: [&str; 28] = [
     "summary",
     "guide",
@@ -279,7 +350,7 @@ pub async fn handle_library(
                 .unwrap_or_default();
             Err(AgentError::InvalidInput(format!(
                 "Unknown library topic \"{other}\".{hint} Valid topics: {}.",
-                LIBRARY_TOPICS.join(", ")
+                MCP_LIBRARY_TOPICS.join(", ")
             )))
         }
     }
@@ -324,24 +395,22 @@ fn topic_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
         "rules": RULES.len(),
     });
     let text = format!(
-        "Library topics ({}): looks ({}), moves ({}), recipes ({}), transitions ({}), effects ({}), presets ({}), stage_themes ({}), techniques ({}), rules ({}), media ({}), pieces ({}).",
-        LIBRARY_TOPICS.len(),
-        LOOK_NAMES.len(),
+        "Library topics ({}): {}. Counts: moves ({}), recipes ({}), effects ({}), presets ({}), techniques ({}), rules ({}), media ({}).",
+        MCP_LIBRARY_TOPICS.len(),
+        MCP_LIBRARY_TOPICS.join(", "),
         SHEETS.len(),
         RECIPES.len(),
-        TRANSITIONS.len(),
         effects().len(),
         PRESETS.len(),
-        themes_count,
         TECHNIQUES.len(),
         RULES.len(),
         media_count,
-        pieces_count,
     );
     Ok(ToolResponse::ok(
-        json!({ "topic": "summary", "topics": LIBRARY_TOPICS, "counts": counts }),
+        json!({ "topic": "summary", "topics": MCP_LIBRARY_TOPICS, "counts": counts }),
         text,
-    ))
+    )
+    .with_next("library {\"topic\":\"op\"}"))
 }
 
 fn topic_looks(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
@@ -1112,6 +1181,154 @@ fn topic_rules(
     ))
 }
 
+fn op_signatures() -> &'static BTreeMap<String, String> {
+    static MAP: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = BTreeMap::new();
+        for line in OP_FIELDS_MD.lines() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed.strip_prefix("- `") else {
+                continue;
+            };
+            let Some(body) = rest.strip_suffix('`') else {
+                continue;
+            };
+            let op_name: String = body
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !op_name.is_empty() && body.contains('{') {
+                map.entry(op_name).or_insert_with(|| body.to_string());
+            }
+        }
+        map
+    })
+}
+
+fn minimal_op_example(op: &str, signature: &str) -> Value {
+    match op {
+        "add_layer" => json!({
+            "op": "add_layer",
+            "layerType": "text",
+            "properties": { "name": "title", "text": "Hello", "x": 120, "y": 120 }
+        }),
+        "update_layer" => json!({
+            "op": "update_layer",
+            "layer": "L1",
+            "properties": { "opacity": 0.9 }
+        }),
+        "update_layers" => json!({
+            "op": "update_layers",
+            "layers": ["L1", "L2"],
+            "properties": { "opacity": 0.9 }
+        }),
+        "delete_layer" => json!({ "op": "delete_layer", "layer": "L1" }),
+        "add_animation" => json!({
+            "op": "add_animation",
+            "layer": "L1",
+            "preset": "fade-in",
+            "start": 0.0,
+            "duration": 0.45
+        }),
+        "update_animation" => json!({
+            "op": "update_animation",
+            "layer": "L1",
+            "animation": "A1",
+            "properties": { "duration": 0.6 }
+        }),
+        "delete_animation" => json!({
+            "op": "delete_animation",
+            "layer": "L1",
+            "animation": "A1"
+        }),
+        "duck_audio" => json!({
+            "op": "duck_audio",
+            "layer": "music",
+            "under": ["voice"],
+            "to": -14
+        }),
+        "detect_beats" => json!({ "op": "detect_beats", "layer": "music" }),
+        "fit_music" => json!({ "op": "fit_music", "layer": "music" }),
+        "place_sounds" => json!({ "op": "place_sounds", "at": 0.5 }),
+        "song_move" => json!({ "op": "song_move", "move": "auto" }),
+        "compose" => json!({
+            "op": "compose",
+            "beats": [{ "recipe": "title-card", "text": "Hello" }]
+        }),
+        "recipe" => json!({ "op": "recipe", "name": "title-card", "text": "Hello" }),
+        "move" => json!({ "op": "move", "name": "zoom-in", "at": 0.5 }),
+        "add_scene" => json!({
+            "op": "add_scene",
+            "properties": { "name": "Scene 2", "width": 1920, "height": 1080, "duration": 4.0, "background": "#111111" }
+        }),
+        "update_scene" => json!({
+            "op": "update_scene",
+            "properties": { "duration": 5.0 }
+        }),
+        "add_captions" => json!({ "op": "add_captions", "speech": "voice" }),
+        "set_font" => json!({ "op": "set_font", "layers": ["L1"], "family": "Inter" }),
+        "align" => json!({ "op": "align", "layers": ["L1"], "to": "center" }),
+        "distribute" => json!({ "op": "distribute", "layers": ["L1", "L2"], "axis": "x" }),
+        "stack" => json!({ "op": "stack", "layers": ["L1", "L2"], "direction": "down", "gap": 24 }),
+        "fit" => json!({ "op": "fit", "layers": ["L1"], "into": "safe" }),
+        "group_layers" => json!({ "op": "group_layers", "layers": ["L1", "L2"], "name": "Group" }),
+        "ungroup_layer" => json!({ "op": "ungroup_layer", "layer": "L1" }),
+        "duplicate_layers" => json!({ "op": "duplicate_layers", "layers": ["L1"], "offset": 24 }),
+        "reorder_layer" => json!({ "op": "reorder_layer", "layer": "L1", "to": "top" }),
+        "set_layer_flags" => json!({ "op": "set_layer_flags", "layers": ["L1"], "visible": true }),
+        "rename_project" => json!({ "op": "rename_project", "name": "My Video" }),
+        "update_project" => json!({ "op": "update_project", "properties": { "fps": 30 } }),
+        "waive_check" => {
+            json!({ "op": "waive_check", "code": "contrast", "target": "L1", "reason": "stylistic choice" })
+        }
+        "unwaive_check" => json!({ "op": "unwaive_check", "code": "contrast", "target": "L1" }),
+        _ => {
+            // Synthesize a minimal runnable JSON object from required fields in the parsed signature.
+            let mut map = serde_json::Map::new();
+            map.insert("op".to_string(), json!(op));
+            if let Some(start) = signature.find('{')
+                && let Some(end) = signature[start..].find('}')
+            {
+                let inner = &signature[start + 1..start + end];
+                for part in inner.split(',') {
+                    let token = part.trim();
+                    if token.is_empty()
+                        || token.contains('?')
+                        || token.contains("...")
+                        || token.contains('\u{2026}')
+                    {
+                        continue;
+                    }
+                    let field = token.split([':', '|', ' ']).next().unwrap_or("").trim();
+                    if field.is_empty()
+                        || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        continue;
+                    }
+                    let val = match field {
+                        "layers" | "layerIds" | "animationIds" | "scenes" | "items" => {
+                            json!(["L1"])
+                        }
+                        "layer" | "layerId" => json!("L1"),
+                        "animation" | "animationId" => json!("A1"),
+                        "scene" | "sceneId" => json!("s1"),
+                        "properties" | "overrides" | "style" | "slots" => json!({}),
+                        "at" | "start" | "duration" | "delay" | "time" | "from" | "to" => {
+                            json!(0.5)
+                        }
+                        "name" | "code" | "target" | "reason" | "family" | "mediaId" | "text" => {
+                            json!(format!("<{field}>"))
+                        }
+                        _ => json!(format!("<{field}>")),
+                    };
+                    map.entry(field.to_string()).or_insert(val);
+                }
+            }
+            Value::Object(map)
+        }
+    }
+}
+
 fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     let mut all_ops: Vec<&'static str> = ENGINE_OPERATION_TYPES
         .iter()
@@ -1128,25 +1345,32 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
     if let Some(wanted) = name {
         let lower = wanted.to_ascii_lowercase().replace('-', "_");
         if let Some(&matched) = all_ops.iter().find(|op| op.eq_ignore_ascii_case(&lower)) {
+            let sig = op_signatures()
+                .get(matched)
+                .cloned()
+                .unwrap_or_else(|| format!("{matched} {{scene?, layer?, ...}}"));
+            let example = minimal_op_example(matched, &sig);
             let help = scene_op_help(matched)
                 .or_else(|| crate::reach_ops::help(matched))
                 .or_else(|| crate::layout_ops::help(matched));
             let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
             let kind = if is_block { "block" } else { "engine" };
             let text = match help {
-                Some(help) => help.to_string(),
-                None => format!(
-                    "op {matched} ({kind}): send inside edit {{ops:[{{op:\"{matched}\", ...}}]}}."
-                ),
+                Some(help) => format!("{sig}\nexample: {example}\n{help}"),
+                None => format!("{sig}\nexample: {example}"),
             };
+            let next = format!("edit {}", json!({ "ops": [example] }));
             return Ok(ToolResponse::ok(
                 json!({
                     "topic": "op",
                     "name": matched,
                     "kind": kind,
+                    "signature": sig,
+                    "example": example,
                 }),
                 text,
-            ));
+            )
+            .with_next(next));
         }
         return Err(AgentError::NotFound(format!(
             "Unknown operation \"{wanted}\"."
@@ -1158,10 +1382,15 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
         .into_iter()
         .filter(|op| q.is_empty() || op.to_ascii_lowercase().contains(&q))
         .collect();
+    let next_op = matched.first().copied().unwrap_or("add_layer");
     Ok(ToolResponse::ok(
         json!({ "topic": "op", "ops": matched }),
         format!("{} operation(s): {}", matched.len(), matched.join(", ")),
-    ))
+    )
+    .with_next(format!(
+        "library {}",
+        json!({ "topic": "op", "name": next_op })
+    )))
 }
 
 fn topic_blocks(search: &str) -> Result<ToolResponse, AgentError> {
@@ -1300,24 +1529,188 @@ fn topic_search(search: &str) -> Result<ToolResponse, AgentError> {
     ))
 }
 
+fn cap_guide_text(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.trim_end().to_string();
+    }
+    let byte_end = raw
+        .char_indices()
+        .nth(max_chars)
+        .map(|(i, _)| i)
+        .unwrap_or(raw.len());
+    let slice = &raw[..byte_end];
+    let cut = slice.rfind('\n').unwrap_or(slice.len());
+    format!(
+        "{}\n... (truncated to stay concise)",
+        slice[..cut].trim_end()
+    )
+}
+
 fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
-    let guide_name = name.unwrap_or("workflow");
-    let text = match guide_name.to_ascii_lowercase().as_str() {
-        "direction" => {
-            "Direction guide: call notes brief with goal, audience, and look, then notes set_plan with 3 to 5 steps before editing."
-        }
-        "framing" => {
-            "Framing guide: call look mode:\"source\" on a clip layer before cropping, then position focal points inside the safe area."
-        }
-        "recording" => {
-            "Recording guide: use project record start/mark/stop to capture screen clips directly into the media library."
-        }
-        _ => {
-            "Workflow guide: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final)."
-        }
+    let guide_name = name.unwrap_or("workflow").to_ascii_lowercase();
+    let (canonical, text, next) = match guide_name.as_str() {
+        "direction" | "brief" => (
+            "direction",
+            cap_guide_text(GUIDE_DIRECTION_MD, GUIDE_MAX_CHARS),
+            "notes {\"action\":\"brief\",\"fields\":{\"ask\":\"<what they typed>\"}}",
+        ),
+        "framing" | "crop" => (
+            "framing",
+            cap_guide_text(GUIDE_FRAMING_MD, GUIDE_MAX_CHARS),
+            "look {\"mode\":\"source\"}",
+        ),
+        "recording" | "record" | "screen" => (
+            "recording",
+            cap_guide_text(GUIDE_RECORDING_MD, GUIDE_MAX_CHARS),
+            "project {\"action\":\"record\",\"options\":{\"step\":\"windows\"}}",
+        ),
+        _ => (
+            "workflow",
+            format!(
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: direction, framing, recording.\nOther reference docs in skills/kino/references/: {}.",
+                OTHER_REFERENCE_GUIDES.join(", ")
+            ),
+            "library {\"topic\":\"guide\",\"name\":\"direction\"}",
+        ),
     };
     Ok(ToolResponse::ok(
-        json!({ "topic": "guide", "name": guide_name, "text": text }),
-        text.to_string(),
-    ))
+        json!({
+            "topic": "guide",
+            "name": canonical,
+            "available": ["direction", "framing", "recording"],
+            "references": OTHER_REFERENCE_GUIDES,
+            "text": text,
+        }),
+        text,
+    )
+    .with_next(next))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_single_json_next(next: Option<&str>) {
+        let s = next.expect("next must be Some");
+        assert!(!s.contains(" or "), "next must be single call: {s}");
+        let (_, args) = s.split_once(' ').expect("verb + json");
+        let v: Value = serde_json::from_str(args).expect("valid json");
+        assert!(v.is_object(), "args must be object: {s}");
+    }
+
+    #[test]
+    fn every_engine_op_has_real_field_docs_and_example() {
+        for op in ENGINE_OPERATION_TYPES {
+            let resp = topic_op(Some(op), "").expect("op doc");
+            assert!(
+                !resp.text.contains("send inside edit"),
+                "{op} returned stub: {}",
+                resp.text
+            );
+            assert!(
+                resp.text.contains('{'),
+                "{op} missing signature: {}",
+                resp.text
+            );
+            assert!(
+                resp.data["example"].is_object(),
+                "{op} missing JSON example"
+            );
+            assert_eq!(resp.data["example"]["op"], *op);
+            assert_single_json_next(resp.next.as_deref());
+        }
+    }
+
+    #[test]
+    fn topic_summary_advertises_only_mcp_accepted_topics() {
+        let dir = std::env::temp_dir().join(format!("kino-lib-topics-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
+        let resp = topic_summary(&svc).expect("summary");
+        let advertised: Vec<&str> = resp.data["topics"]
+            .as_array()
+            .expect("topics array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(advertised, MCP_LIBRARY_TOPICS.to_vec());
+        for rejected in [
+            "looks",
+            "recipes",
+            "transitions",
+            "pieces",
+            "templates",
+            "stage_themes",
+            "stickers",
+            "luts",
+            "summary",
+        ] {
+            assert!(
+                !advertised.contains(&rejected),
+                "should not advertise {rejected}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn topic_guide_serves_real_embedded_docs_and_valid_next() {
+        for name in ["direction", "framing", "recording"] {
+            let resp = topic_guide(Some(name)).expect("guide");
+            assert!(
+                !resp.text.contains("goal, audience, and look"),
+                "{name} had bogus stub"
+            );
+            assert!(
+                resp.text.len() > 200,
+                "{name} too short: {}",
+                resp.text.len()
+            );
+            assert!(resp.text.chars().count() <= GUIDE_MAX_CHARS + 64);
+            assert_single_json_next(resp.next.as_deref());
+        }
+        let fallback = topic_guide(None).expect("fallback guide");
+        assert!(fallback.text.contains("direction"));
+        assert!(fallback.text.contains("framing"));
+        assert!(fallback.text.contains("recording"));
+        assert_single_json_next(fallback.next.as_deref());
+
+        let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
+        assert_eq!(unknown.data["name"], json!("workflow"));
+        assert!(
+            unknown
+                .text
+                .contains("Embedded guides: direction, framing, recording.")
+        );
+        assert_single_json_next(unknown.next.as_deref());
+    }
+
+    #[test]
+    fn op_examples_are_valid_objects_accepted_by_translator_where_applicable() {
+        let mut doc = kino_schema::create_document();
+        doc.scenes.push(kino_schema::create_scene_with_id("s1"));
+        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
+        let mut checked_any = 0usize;
+        for op in ENGINE_OPERATION_TYPES {
+            let resp = topic_op(Some(op), "").expect("op doc");
+            let example = &resp.data["example"];
+            assert!(example.is_object(), "{op} example must be object");
+            assert_eq!(example["op"], *op, "{op} example op mismatch");
+            // Validate self-contained creation ops directly through translate_operations_all.
+            if matches!(*op, "add_layer" | "add_scene" | "update_scene") {
+                let mut resolver = crate::refs::RefResolver::new(&doc, &codes);
+                let translated = crate::translate::translate_operations_all(
+                    &doc,
+                    &mut resolver,
+                    "s1",
+                    std::slice::from_ref(example),
+                );
+                assert!(
+                    translated.is_ok(),
+                    "{op} example failed translate_operations_all: {example} -> {translated:?}"
+                );
+                checked_any += 1;
+            }
+        }
+        assert!(checked_any >= 3);
+    }
 }

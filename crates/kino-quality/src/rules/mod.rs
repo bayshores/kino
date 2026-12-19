@@ -6,6 +6,7 @@ pub mod direction;
 pub mod footage;
 pub mod layout;
 pub mod motion;
+pub mod perception;
 pub mod reference_voice;
 pub mod style;
 pub mod tells;

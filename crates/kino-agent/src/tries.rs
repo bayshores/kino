@@ -7,7 +7,9 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use kino_store::AgentState;
+use kino_schema::{Document, LayerType};
+use kino_store::agent_state::TasteRejections;
+use kino_store::{AgentState, HouseMemoryRecord, RecentDeckEntry};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -54,8 +56,192 @@ pub fn list_judgments(state: &AgentState) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn lower_set<I: IntoIterator<Item = String>>(items: I) -> HashSet<String> {
+    items
+        .into_iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn brief_ask_text(state: &AgentState, input: &Value) -> String {
+    if let Some(s) = input
+        .get("ask")
+        .or_else(|| input.get("prompt"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return s.to_string();
+    }
+    if let Some(brief) = state.brief.as_ref() {
+        if let Some(s) = brief["fields"]["ask"]
+            .as_array()
+            .and_then(|arr| arr.iter().rev().find_map(|e| e["text"].as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return s.to_string();
+        }
+        if let Some(s) = brief["fields"]["message"]["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return s.to_string();
+        }
+    }
+    String::new()
+}
+
+fn style_rejected_tags(state: &AgentState) -> Vec<String> {
+    state
+        .brief
+        .as_ref()
+        .and_then(|b| b["style"]["rejected"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Read explicit user rejections from `svc.taste_log()` merged with project `style.rejected`.
+/// Positive winners are ignored so recall never locks style.
+pub fn read_taste_rejections(svc: &AgentService, state: &AgentState) -> TasteRejections {
+    let mut rej = svc.taste_log().read_rejections().unwrap_or_default();
+    for tag in style_rejected_tags(state) {
+        if !rej.tags.iter().any(|t| t == &tag) {
+            rej.tags.push(tag);
+        }
+    }
+    rej
+}
+
+/// Auto-generate and store 2 to 3 Recall-steered A/B/C sketch candidates from the brief,
+/// project footage/media, borrowed rhythm marks, `HouseMemory` / `recent_decks`, and explicit
+/// `TasteLog` rejections.
+pub fn auto_create_sketch_round(
+    state: &mut AgentState,
+    doc: Option<&Document>,
+    house: &[HouseMemoryRecord],
+    recent_decks: &[RecentDeckEntry],
+    rejections: &TasteRejections,
+    input: &Value,
+) -> Result<Value, AgentError> {
+    let ask = brief_ask_text(state, input);
+    let project_id = doc.map(|d| d.id.as_str()).unwrap_or("");
+    let media_names: Vec<String> = doc
+        .into_iter()
+        .flat_map(|d| d.scenes.iter())
+        .filter(|s| !s.is_component)
+        .flat_map(|s| s.layers.iter())
+        .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image))
+        .map(|l| l.name.clone())
+        .collect();
+    let duration = doc
+        .and_then(|d| {
+            d.scenes
+                .iter()
+                .filter(|s| !s.is_component)
+                .map(|s| s.duration)
+                .reduce(f64::max)
+        })
+        .or_else(|| {
+            state
+                .brief
+                .as_ref()
+                .and_then(|b| b["length"]["seconds"].as_f64())
+        })
+        .unwrap_or(15.0);
+    let rhythm_marks: Vec<f64> = doc
+        .into_iter()
+        .flat_map(|d| d.cues.iter().flatten())
+        .filter(|c| c.name.starts_with("rhythm-"))
+        .map(|c| c.time)
+        .collect();
+
+    let recent_fonts = crate::direction_lock::recent_house_fonts(house, 3);
+    let mut recent_tags = crate::deck_variant::house_tags(house, 3);
+    for entry in recent_decks.iter().take(3) {
+        if entry.project_id == project_id {
+            continue;
+        }
+        for card in &entry.cards {
+            let lower = card.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                recent_tags.insert(lower);
+            }
+        }
+        for used in entry.used.iter().filter_map(Value::as_str) {
+            let lower = used.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                recent_tags.insert(lower);
+            }
+        }
+    }
+
+    let mut combined_tags = lower_set(rejections.tags.iter().cloned());
+    combined_tags.extend(style_rejected_tags(state));
+    let rejected_fonts = lower_set(rejections.fonts.iter().cloned());
+    let rejected_moves = lower_set(rejections.moves.iter().cloned());
+
+    let count = input
+        .get("count")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(3)
+        .clamp(2, 3);
+
+    let ctx = crate::treatments::AutoSketchContext {
+        ask: &ask,
+        project_id,
+        media_names: &media_names,
+        duration,
+        rhythm_marks: &rhythm_marks,
+        recent_fonts: &recent_fonts,
+        recent_tags: &recent_tags,
+        rejected_fonts: &rejected_fonts,
+        rejected_moves: &rejected_moves,
+        rejected_tags: &combined_tags,
+        count,
+    };
+    let options = crate::treatments::auto_sketch_candidates(&ctx);
+    if options.len() < 2 {
+        return Err(AgentError::InvalidInput(
+            "Too many fonts, moves, or tags are rejected to build 2 distinct sketches; clear a rejection first.".to_string(),
+        ));
+    }
+
+    let question = input
+        .get("question")
+        .or_else(|| input.get("prompt"))
+        .or_else(|| input.get("title"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Which sketch direction fits best?");
+    let auto_input = json!({
+        "kind": "sketch",
+        "question": question,
+        "topic": input.get("topic").and_then(Value::as_str).unwrap_or("sketch direction"),
+        "options": options,
+    });
+    create_try_round(state, &auto_input)
+}
+
 /// Create a new lettered A/B/C/D try, sketch, or question round in `state`.
+/// When `options`/`variants` are omitted for `kind: "sketch"` or `auto: true`, auto-generates
+/// 2 to 3 distinct sketch candidates from the brief and project `style.rejected` constraints.
 pub fn create_try_round(state: &mut AgentState, input: &Value) -> Result<Value, AgentError> {
+    if input.get("options").is_none()
+        && input.get("variants").is_none()
+        && (input.get("kind").and_then(Value::as_str) == Some("sketch")
+            || input.get("auto").and_then(Value::as_bool) == Some(true))
+    {
+        return auto_create_sketch_round(state, None, &[], &[], &TasteRejections::default(), input);
+    }
+
     let question = input
         .get("question")
         .or_else(|| input.get("prompt"))
@@ -150,6 +336,13 @@ pub fn create_try_round(state: &mut AgentState, input: &Value) -> Result<Value, 
             }
             if let Some(treat_val) = treatment {
                 map.insert("treatment".to_string(), treat_val);
+            }
+            if let Some(obj) = item.as_object() {
+                for key in ["fonts", "palette", "pacing", "move", "tags"] {
+                    if let Some(val) = obj.get(key) {
+                        map.insert(key.to_string(), val.clone());
+                    }
+                }
             }
         }
         options.push(opt);
@@ -601,4 +794,93 @@ pub fn summary_lines(state: &AgentState) -> Vec<String> {
             format!("{id} [{status}] {q}{pick}")
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn house_rec(
+        id: &str,
+        saved_at: &str,
+        display_font: &str,
+        card_tag: &str,
+    ) -> HouseMemoryRecord {
+        let mut extra = BTreeMap::new();
+        extra.insert("deckCards".to_string(), json!([card_tag]));
+        extra.insert("fonts".to_string(), json!([display_font]));
+        HouseMemoryRecord {
+            project_id: id.to_string(),
+            name: id.to_string(),
+            family: String::new(),
+            rev: 1,
+            sig_version: 2,
+            saved_at: saved_at.to_string(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: Some(1),
+            type_sig: Some(json!({ "family": display_font })),
+            extra,
+        }
+    }
+
+    #[test]
+    fn auto_create_sketch_round_preserves_metadata_and_respects_rejections_and_house() {
+        let mut state = AgentState {
+            brief: Some(json!({
+                "rev": 1,
+                "autoSeeded": true,
+                "fields": { "ask": [{ "text": "Cut a fast skate edit", "at": "" }] },
+                "style": { "rejected": ["poster"] }
+            })),
+            ..AgentState::default()
+        };
+        let house = vec![
+            house_rec("p1", "2026-12-01T00:00:00Z", "Bodoni Moda", "paper"),
+            house_rec("p2", "2026-12-02T00:00:00Z", "Unbounded", "cobalt"),
+        ];
+        let rejections = TasteRejections {
+            fonts: vec!["anybody".to_string()],
+            moves: vec!["drift".to_string()],
+            tags: vec![],
+        };
+        let round = auto_create_sketch_round(
+            &mut state,
+            None,
+            &house,
+            &[],
+            &rejections,
+            &json!({ "count": 3 }),
+        )
+        .expect("auto sketch round");
+        assert_eq!(round["kind"], "sketch");
+        assert_eq!(round["status"], "waiting");
+        let opts = round["options"].as_array().expect("options");
+        assert_eq!(opts.len(), 3);
+        let mut fonts = HashSet::new();
+        let mut palettes = HashSet::new();
+        for (idx, opt) in opts.iter().enumerate() {
+            assert_eq!(opt["letter"], TRY_LETTERS[idx]);
+            assert!(opt["treatment"].is_object());
+            let disp = opt["fonts"]["display"].as_str().expect("display font");
+            let pal = opt["palette"].as_str().expect("palette");
+            let mv = opt["move"].as_str().expect("move");
+            assert_ne!(disp.to_ascii_lowercase(), "anybody");
+            assert_ne!(pal.to_ascii_lowercase(), "poster");
+            assert_ne!(mv.to_ascii_lowercase(), "drift");
+            assert!(
+                !["bodoni moda", "unbounded"].contains(&disp.to_ascii_lowercase().as_str()),
+                "should rotate away from recent house font {disp}"
+            );
+            assert!(fonts.insert(disp.to_string()), "duplicate font {disp}");
+            assert!(palettes.insert(pal.to_string()), "duplicate palette {pal}");
+        }
+        // Synchronous minimal create_try_round also works without hand-authored options.
+        let mut state2 = AgentState::default();
+        let minimal = create_try_round(&mut state2, &json!({ "kind": "sketch", "auto": true }))
+            .expect("minimal sketch round");
+        assert_eq!(minimal["options"].as_array().expect("opts").len(), 3);
+    }
 }

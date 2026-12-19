@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use chrono::Utc;
+use chrono::{DateTime, Local, Utc};
 use kino_store::{ensure_private_dir, write_atomic};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
@@ -137,6 +137,9 @@ pub struct ChatMessage {
     pub mentions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallSummary>,
+    /// Project revision saved when the user sent this message, for rewind checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_rev: Option<u64>,
 }
 
 /// Full persisted chat thread stored at `<data_dir>/agent/chat/<id>/chat.json`.
@@ -175,6 +178,27 @@ pub struct ChatThread {
     pub next_message: u64,
     #[serde(default = "default_one")]
     pub next_permission: u64,
+    /// In-memory tool calls observed during the active turn (never persisted to disk).
+    #[serde(skip)]
+    pub live_tools: Vec<ToolCallSummary>,
+    /// Unix timestamp (ms) when the current turn started (in-memory only).
+    #[serde(skip)]
+    pub run_started_at_ms: Option<i64>,
+}
+
+/// Formats an RFC 3339 timestamp string in the user's local clock (e.g. `10:43 PM`).
+/// Falls back to the raw `HH:MM` slice if parsing fails.
+pub fn format_local_time(iso: &str) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(iso.trim()) {
+        return dt.with_timezone(&Local).format("%-I:%M %p").to_string();
+    }
+    if let Some(t_pos) = iso.find('T') {
+        let after_t = &iso[t_pos + 1..];
+        if after_t.len() >= 5 {
+            return after_t[..5].to_string();
+        }
+    }
+    iso.chars().take(16).collect()
 }
 
 fn default_one() -> u64 {
@@ -405,6 +429,8 @@ impl ChatManager {
             waiting: 0,
             next_message: 1,
             next_permission: 1,
+            live_tools: Vec::new(),
+            run_started_at_ms: None,
         };
 
         self.save_thread(&thread)?;
@@ -475,12 +501,24 @@ impl ChatManager {
         Ok(thread)
     }
 
-    /// Append a user message, update mention routing, persist, and emit a live event.
+    /// Append a user message without a project revision checkpoint.
     pub fn append_user_message(
         &self,
         svc: &AgentService,
         chat_id: &str,
         text: &str,
+    ) -> Result<ChatMessage, AgentError> {
+        self.append_user_message_at_rev(svc, chat_id, text, None)
+    }
+
+    /// Append a user message with an optional project revision checkpoint, update mention routing,
+    /// persist, and emit a live event.
+    pub fn append_user_message_at_rev(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        text: &str,
+        project_rev: Option<u64>,
     ) -> Result<ChatMessage, AgentError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -499,6 +537,7 @@ impl ChatManager {
             agent_name: None,
             mentions: routing.mentions.clone(),
             tool_calls: Vec::new(),
+            project_rev,
         };
         thread.next_message += 1;
         thread.routing = routing;
@@ -509,6 +548,44 @@ impl ChatManager {
         self.cache_thread(thread.clone());
         self.emit_chat_event(svc, &thread, Some(&msg));
         Ok(msg)
+    }
+
+    /// Rewind a chat thread back to right before `message_id`, removing that user message and
+    /// every later message. Cancels any active run, clears the provider session so the next turn
+    /// starts fresh, and returns the removed user message so its text can be restored into the box.
+    pub fn rewind_to_message(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<ChatMessage, AgentError> {
+        let _ = self.cancel_run(svc, chat_id);
+        let mut thread = self.require_thread(chat_id)?;
+        let Some(idx) = thread.messages.iter().position(|m| m.id == message_id) else {
+            return Err(AgentError::InvalidInput(format!(
+                "Message \"{message_id}\" was not found in this chat."
+            )));
+        };
+        if thread.messages[idx].role != ChatRole::User {
+            return Err(AgentError::InvalidInput(
+                "Can only rewind to one of your own notes.".to_string(),
+            ));
+        }
+        let removed = thread.messages[idx].clone();
+        thread.messages.truncate(idx);
+        thread.session = None;
+        thread.state = ChatRunState::Idle;
+        thread.active_tool = None;
+        thread.live_tools.clear();
+        thread.run_started_at_ms = None;
+        thread.streaming_words.clear();
+        thread.error = None;
+        thread.last_reply = None;
+        thread.updated_at = Utc::now().to_rfc3339();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, None);
+        Ok(removed)
     }
 
     /// Append a completed agent message with optional tool-call summaries.
@@ -536,6 +613,7 @@ impl ChatManager {
             agent_name: Some(resolved_name),
             mentions: Vec::new(),
             tool_calls,
+            project_rev: None,
         };
         thread.next_message += 1;
         thread.streaming_words.clear();
@@ -568,6 +646,8 @@ impl ChatManager {
         thread.state = ChatRunState::Starting;
         thread.error = None;
         thread.active_tool = None;
+        thread.live_tools.clear();
+        thread.run_started_at_ms = Some(Utc::now().timestamp_millis());
         thread.streaming_words.clear();
         thread.updated_at = Utc::now().to_rfc3339();
         self.save_thread(&thread)?;
@@ -591,6 +671,8 @@ impl ChatManager {
             if let Some(mut thread) = self.load_thread(chat_id)? {
                 thread.state = ChatRunState::Cancelled;
                 thread.active_tool = None;
+                thread.live_tools.clear();
+                thread.run_started_at_ms = None;
                 thread.streaming_words.clear();
                 thread.updated_at = Utc::now().to_rfc3339();
                 self.save_thread(&thread)?;
@@ -624,6 +706,13 @@ impl ChatManager {
         }
         let mut thread = self.require_thread(chat_id)?;
         thread.state = ChatRunState::Running;
+        let now = Utc::now().to_rfc3339();
+        for tool in &mut thread.live_tools {
+            if tool.finished_at.is_none() && tool.status == "running" {
+                tool.status = "done".to_string();
+                tool.finished_at = Some(now.clone());
+            }
+        }
         thread.streaming_words.push_str(delta);
         if thread.streaming_words.len() > MAX_MESSAGE_BYTES {
             let drop_to = thread
@@ -650,9 +739,22 @@ impl ChatManager {
         chat_id: &str,
         summary: ToolCallSummary,
     ) -> Result<(), AgentError> {
+        const MAX_LIVE_TOOLS: usize = 32;
         let mut thread = self.require_thread(chat_id)?;
         thread.state = ChatRunState::Running;
         thread.active_tool = Some(summary.name.clone());
+        let now = Utc::now().to_rfc3339();
+        for prev in &mut thread.live_tools {
+            if prev.finished_at.is_none() && prev.status == "running" {
+                prev.status = "done".to_string();
+                prev.finished_at = Some(now.clone());
+            }
+        }
+        thread.live_tools.push(summary.clone());
+        if thread.live_tools.len() > MAX_LIVE_TOOLS {
+            let excess = thread.live_tools.len() - MAX_LIVE_TOOLS;
+            thread.live_tools.drain(..excess);
+        }
         let project_id = thread.project_id.clone();
         self.cache_thread(thread);
         svc.emit_event(json!({
@@ -660,6 +762,66 @@ impl ChatManager {
             "projectId": project_id,
             "id": chat_id,
             "tool": summary,
+        }));
+        Ok(())
+    }
+
+    /// Mark the latest active provider tool call done or failed and emit a `chat-tool` event.
+    pub fn finish_tool_call(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        ok: bool,
+    ) -> Result<(), AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        let now = Utc::now().to_rfc3339();
+        let mut changed = false;
+        if let Some(last) = thread
+            .live_tools
+            .iter_mut()
+            .rev()
+            .find(|t| t.finished_at.is_none() && t.status == "running")
+        {
+            last.status = if ok {
+                "done".to_string()
+            } else {
+                "failed".to_string()
+            };
+            last.finished_at = Some(now);
+            changed = true;
+        }
+        if thread.active_tool.take().is_some() {
+            changed = true;
+        }
+        let project_id = thread.project_id.clone();
+        self.cache_thread(thread);
+        if changed {
+            svc.emit_event(json!({
+                "type": "chat-tool",
+                "projectId": project_id,
+                "id": chat_id,
+                "done": true,
+                "ok": ok,
+            }));
+        }
+        Ok(())
+    }
+
+    /// Transition a `Starting` thread to `Running` when thinking tokens begin, so the UI stops
+    /// showing "Starting..." as soon as the model is actively reasoning.
+    pub fn mark_thinking(&self, svc: &AgentService, chat_id: &str) -> Result<(), AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        if thread.state != ChatRunState::Starting {
+            return Ok(());
+        }
+        thread.state = ChatRunState::Running;
+        let project_id = thread.project_id.clone();
+        self.cache_thread(thread);
+        svc.emit_event(json!({
+            "type": "chat-state",
+            "projectId": project_id,
+            "id": chat_id,
+            "state": "running",
         }));
         Ok(())
     }
@@ -762,6 +924,9 @@ impl ChatManager {
             ChatStreamEvent::Said { text } => {
                 self.append_agent_message(svc, chat_id, text, None, None, Vec::new())?;
             }
+            ChatStreamEvent::Thinking => {
+                self.mark_thinking(svc, chat_id)?;
+            }
             ChatStreamEvent::Tool { name } => {
                 let summary = ToolCallSummary {
                     name: name.clone(),
@@ -771,6 +936,9 @@ impl ChatManager {
                     finished_at: None,
                 };
                 self.record_tool_call(svc, chat_id, summary)?;
+            }
+            ChatStreamEvent::ToolDone { ok } => {
+                self.finish_tool_call(svc, chat_id, *ok)?;
             }
             ChatStreamEvent::PermissionRequest {
                 tool_name,
@@ -840,6 +1008,8 @@ impl ChatManager {
             ChatRunState::Failed
         };
         thread.active_tool = None;
+        thread.live_tools.clear();
+        thread.run_started_at_ms = None;
         thread.streaming_words.clear();
         thread.error = if ok || was_cancelled {
             None
@@ -865,6 +1035,7 @@ impl ChatManager {
                     agent_name: Some(fallback_agent_name(0)),
                     mentions: Vec::new(),
                     tool_calls: Vec::new(),
+                    project_rev: None,
                 };
                 thread.next_message += 1;
                 thread.messages.push(msg.clone());
@@ -1023,6 +1194,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_thread_persistence_streaming_permissions_and_cancel() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-chat-test-{}", Uuid::new_v4()));
         let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
         let mgr = ChatManager::new(&dir);
@@ -1094,6 +1266,78 @@ mod tests {
         assert_eq!(reloaded.messages.len(), 1);
         assert_eq!(reloaded.permissions.len(), 1);
         assert_eq!(reloaded.permissions[0].status, PermissionStatus::Approved);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn append_with_project_rev_and_rewind_to_message() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-chat-rewind-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
+        let mgr = ChatManager::new(&dir);
+
+        // Old JSON without projectRev deserializes cleanly as None.
+        let legacy: ChatMessage = serde_json::from_value(json!({
+            "id": "m0",
+            "role": "user",
+            "text": "old prompt",
+            "at": "2026-12-18T00:00:00Z"
+        }))
+        .expect("deserialize legacy chat message");
+        assert_eq!(legacy.project_rev, None);
+
+        let thread = mgr
+            .create_thread(&svc, ProviderKind::ClaudeCode, Some("proj-r"))
+            .await
+            .expect("create thread");
+        let m1 = mgr
+            .append_user_message_at_rev(&svc, &thread.id, "First note", Some(1))
+            .expect("m1");
+        assert_eq!(m1.project_rev, Some(1));
+        let a1 = mgr
+            .append_agent_message(&svc, &thread.id, "Done first", None, None, Vec::new())
+            .expect("a1");
+        let m2 = mgr
+            .append_user_message_at_rev(&svc, &thread.id, "Second note", Some(4))
+            .expect("m2");
+        assert_eq!(m2.project_rev, Some(4));
+
+        // Simulate an active provider session and running turn.
+        mgr.apply_provider_event(
+            &svc,
+            &thread.id,
+            &ChatStreamEvent::Session {
+                id: "sess-123".to_string(),
+            },
+        )
+        .expect("set session");
+        let cancel_rx = mgr.start_run(&svc, &thread.id).expect("start run");
+        assert!(mgr.is_running(&thread.id));
+
+        // Reject agent messages and unknown message IDs.
+        assert!(mgr.rewind_to_message(&svc, &thread.id, &a1.id).is_err());
+        assert!(mgr.rewind_to_message(&svc, &thread.id, "m999").is_err());
+
+        // Rewind to m2 cancels the run, clears session, and keeps m1 + a1.
+        let removed = mgr
+            .rewind_to_message(&svc, &thread.id, &m2.id)
+            .expect("rewind to m2");
+        assert_eq!(removed.id, m2.id);
+        assert_eq!(removed.text, "Second note");
+        assert_eq!(removed.project_rev, Some(4));
+        assert!(*cancel_rx.borrow());
+        assert!(!mgr.is_running(&thread.id));
+
+        let reloaded = mgr
+            .load_thread(&thread.id)
+            .expect("load thread")
+            .expect("thread exists");
+        assert_eq!(reloaded.session, None);
+        assert_eq!(reloaded.state, ChatRunState::Idle);
+        assert!(reloaded.last_reply.is_none());
+        let ids: Vec<&str> = reloaded.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec![m1.id.as_str(), a1.id.as_str()]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

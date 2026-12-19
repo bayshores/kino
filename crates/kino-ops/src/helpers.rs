@@ -14,13 +14,15 @@ use kino_geom::shapes::{
     EllipseSpec, ParametricShape, RectangleSpec, StarSpec, can_convert_to_shape,
     convert_to_shape_path,
 };
-use kino_geom::{Contour, CubicSegment, interpolate_path, parse_path, serialize_path};
+use kino_geom::{
+    Contour, CubicSegment, cover_box as geom_cover_box, interpolate_path, parse_path, safe_area,
+    serialize_path,
+};
 use kino_schema::{
     Animation, AnimationKey, BehaviorSpec, CheckWaiver, Document, EasingSpec, FrameRate,
     LETTERBOX_MAX, LETTERBOX_MIN, Layer, LayerType, LoopBehavior, LoopMode, MAX_WAIVERS, Paint,
-    PathBounds, PlaybackWindow, Rhythm, Scene, SceneFinish, Shadow, TextAlign, TextCase,
-    TextRangeStyle, TextResize, TextStyleRange, TimedAnimation, VerticalAlign, VideoType,
-    create_layer_with_id,
+    PathBounds, PlaybackWindow, Rhythm, Scene, SceneFinish, TextAlign, TextCase, TextRangeStyle,
+    TextResize, TextStyleRange, TimedAnimation, VerticalAlign, VideoType, create_layer_with_id,
 };
 use kino_text::{
     FontRegistry, FontSpec, TextLayoutInput, TextStyleOverrides, TextStyleRange as TextRangeKt,
@@ -231,10 +233,9 @@ pub fn fit_new_text(
     let Some(reg) = fonts else {
         return layer;
     };
-    let portrait = scene.height > scene.width;
-    let (left_frac, right_frac) = if portrait { (0.05, 0.12) } else { (0.05, 0.05) };
-    let safe_left = left_frac * scene.width;
-    let safe_right = scene.width * (1.0 - right_frac);
+    let safe = safe_area(scene.width, scene.height);
+    let safe_left = safe.x;
+    let safe_right = safe.x + safe.width;
 
     let mut probe_one = layer.clone();
     probe_one.text_resize = TextResize::WidthHeight;
@@ -2425,50 +2426,71 @@ pub struct FrameShotResult {
     pub backdrop: Option<Layer>,
 }
 
-fn shape_of(w: f64, h: f64) -> &'static str {
-    let ratio = w / h.max(1.0);
-    if ratio > 1.15 {
-        "landscape"
-    } else if ratio < 0.87 {
-        "portrait"
-    } else {
-        "square"
+/// Extract normalized `(x, y)` subject focus anchor from `layer.extra` (`focus` or `subjectBoxes`).
+pub fn extract_focus_anchor(layer: &Layer) -> Option<(f64, f64)> {
+    if let Some(focus) = layer.extra.get("focus") {
+        if let Some(arr) = focus.as_array()
+            && arr.len() >= 2
+            && let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64())
+            && x.is_finite()
+            && y.is_finite()
+        {
+            return Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+        }
+        if let Some(obj) = focus.as_object()
+            && let (Some(x), Some(y)) = (
+                obj.get("x").and_then(Value::as_f64),
+                obj.get("y").and_then(Value::as_f64),
+            )
+            && x.is_finite()
+            && y.is_finite()
+        {
+            return Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+        }
     }
+    if let Some(boxes) = layer.extra.get("subjectBoxes").and_then(Value::as_array) {
+        for entry in boxes {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let x = obj.get("x").and_then(Value::as_f64);
+            let y = obj.get("y").and_then(Value::as_f64);
+            let w = obj
+                .get("w")
+                .or_else(|| obj.get("width"))
+                .and_then(Value::as_f64);
+            let h = obj
+                .get("h")
+                .or_else(|| obj.get("height"))
+                .and_then(Value::as_f64);
+            if let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h)
+                && x.is_finite()
+                && y.is_finite()
+                && w.is_finite()
+                && h.is_finite()
+                && w > 0.0
+                && h > 0.0
+            {
+                return Some(((x + w * 0.5).clamp(0.0, 1.0), (y + h * 0.5).clamp(0.0, 1.0)));
+            }
+        }
+    }
+    None
 }
 
-fn cover_box(
-    src_w: f64,
-    src_h: f64,
-    frame_w: f64,
-    frame_h: f64,
-    focus: Option<(f64, f64)>,
-    zoom: f64,
-) -> (f64, f64, f64, f64) {
-    let scale = (frame_w / src_w).max(frame_h / src_h) * zoom;
-    let width = src_w * scale;
-    let height = src_h * scale;
-    let (fx, fy) = focus.unwrap_or((0.5, 0.5));
-    let (tx, ty) = if focus.is_some() {
-        (0.5, 0.42)
-    } else {
-        (0.5, 0.5)
-    };
-    let x = (frame_w * tx - fx * width).clamp(frame_w - width, 0.0);
-    let y = (frame_h * ty - fy * height).clamp(frame_h - height, 0.0);
-    (x.round(), y.round(), width.round(), height.round())
-}
-
-/// Layout a hand-placed video layer into the scene frame (`engine/footage/layout.js frameShot`).
+/// Layout a video or image layer as a full-frame focal cover inside the scene frame.
+/// Retires the floating rounded-corner blur-fill card fallback as default (`radius: 0`,
+/// `shadow: null`, no backdrop layer).
 pub fn frame_shot(
     scene: &Scene,
     layer: &Layer,
     src_width: f64,
     src_height: f64,
-    taken: &HashSet<String>,
+    _taken: &HashSet<String>,
 ) -> Result<FrameShotResult, OpsError> {
-    if layer.layer_type != LayerType::Video {
+    if !matches!(layer.layer_type, LayerType::Video | LayerType::Image) {
         return Err(OpsError::Operation(format!(
-            "frame needs a video layer; {} is a {} layer.",
+            "frame needs a video or image layer; {} is a {} layer.",
             layer.name,
             layer.layer_type.as_str()
         )));
@@ -2485,103 +2507,25 @@ pub fn frame_shot(
             layer.name
         )));
     }
-    if let Some(backed) = scene.layers.iter().find(|other| {
-        other.id != layer.id
-            && other.layer_type == LayerType::Video
-            && other.src == layer.src
-            && other.blur > 0.0
-            && other.width >= scene.width
-            && other.height >= scene.height
-    }) {
-        return Err(OpsError::Operation(format!(
-            "{} is already framed: {} is its blurred backdrop. Delete the backdrop first to frame it again.",
-            layer.name, backed.name
-        )));
+
+    if layer.layer_type == LayerType::Video {
+        let _range = media_playback_range(layer, scene.duration);
+        let _ = media_frame_state(layer, 0.0);
     }
 
-    let _range = media_playback_range(layer, scene.duration);
-    let _ = media_frame_state(layer, 0.0);
-
-    let frame_shape = shape_of(scene.width, scene.height);
-    let clip_shape = shape_of(src_width, src_height);
-    let screen = layer.recording.is_some();
-    let same_shape = clip_shape == frame_shape
-        || (clip_shape == "square" && frame_shape != "portrait" && !screen);
-
-    if same_shape {
-        let (x, y, w, h) = cover_box(src_width, src_height, scene.width, scene.height, None, 1.0);
-        let mut patch = Map::new();
-        patch.insert("x".to_string(), Value::from(x));
-        patch.insert("y".to_string(), Value::from(y));
-        patch.insert("width".to_string(), Value::from(w));
-        patch.insert("height".to_string(), Value::from(h));
-        return Ok(FrameShotResult {
-            kind: "fill",
-            patch,
-            backdrop: None,
-        });
-    }
-
-    // Blur-fill card inside safe area over blurred full-frame copy.
-    let margin_x = (scene.width * 0.05).round();
-    let margin_y = (scene.height * 0.05).round();
-    let inset = (0.02 * scene.width.min(scene.height)).round();
-    let safe_x = margin_x + inset;
-    let safe_y = margin_y + inset;
-    let safe_w = (scene.width - 2.0 * safe_x).max(1.0);
-    let safe_h = (scene.height - 2.0 * safe_y).max(1.0);
-    let fit_scale = (safe_w / src_width).min(safe_h / src_height);
-    let card_w = (src_width * fit_scale).round();
-    let card_h = (src_height * fit_scale).round();
-    let card_x = (safe_x + (safe_w - card_w) / 2.0).round();
-    let card_y = (safe_y + (safe_h - card_h) / 2.0).round();
-    let radius = (scene.width.min(scene.height) * 0.03).round();
-
+    let focus = extract_focus_anchor(layer);
+    let (x, y, w, h) = geom_cover_box(src_width, src_height, scene.width, scene.height, focus, 1.0);
     let mut patch = Map::new();
-    patch.insert("x".to_string(), Value::from(card_x));
-    patch.insert("y".to_string(), Value::from(card_y));
-    patch.insert("width".to_string(), Value::from(card_w));
-    patch.insert("height".to_string(), Value::from(card_h));
-    patch.insert("radius".to_string(), Value::from(radius));
-    patch.insert(
-        "shadow".to_string(),
-        serde_json::to_value(Shadow {
-            color: "#000000B3".to_string(),
-            x: 0.0,
-            y: (0.02 * scene.height).round(),
-            blur: (0.05 * scene.height).round(),
-            extra: BTreeMap::new(),
-        })
-        .unwrap_or(Value::Null),
-    );
-
-    let (bx, by, bw, bh) = cover_box(src_width, src_height, scene.width, scene.height, None, 1.12);
-    let mut back_id = format!("{}-blur", layer.id);
-    let mut n = 2usize;
-    while taken.contains(&back_id) {
-        back_id = format!("{}-blur-{n}", layer.id);
-        n += 1;
-    }
-    let mut backdrop = layer.clone();
-    backdrop.id = back_id;
-    backdrop.name = format!("{} blur", layer.name);
-    backdrop.x = bx;
-    backdrop.y = by;
-    backdrop.width = bw;
-    backdrop.height = bh;
-    backdrop.blur = (0.03 * scene.width.max(scene.height)).round();
-    backdrop.opacity = 0.45;
-    backdrop.volume = 0.0;
-    backdrop.radius = 0.0;
-    backdrop.shadow = None;
-    backdrop.move_ref = None;
-    backdrop.extra.remove("subjectBoxes");
-    backdrop.animations.clear();
-
+    patch.insert("x".to_string(), Value::from(x));
+    patch.insert("y".to_string(), Value::from(y));
+    patch.insert("width".to_string(), Value::from(w));
+    patch.insert("height".to_string(), Value::from(h));
+    patch.insert("radius".to_string(), Value::from(0.0));
+    patch.insert("shadow".to_string(), Value::Null);
     Ok(FrameShotResult {
-        kind: "blur-fill",
+        kind: "fill",
         patch,
-        backdrop: Some(backdrop),
+        backdrop: None,
     })
 }
 

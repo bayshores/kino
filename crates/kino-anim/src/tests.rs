@@ -846,3 +846,180 @@ fn star_spikes_animates_fractionally_in_evaluate_and_render_tree() {
         other => panic!("expected Star node, got {other:?}"),
     }
 }
+
+#[test]
+fn preset_travel_scales_by_frame_scale_and_uses_snappy_defaults() {
+    let mut rect = create_layer_with_id(LayerType::Rectangle, "card");
+    rect.x = 200.0;
+    rect.y = 300.0;
+    rect.width = 100.0;
+    rect.height = 100.0;
+
+    let s_hd = preset_animation_for_frame("slide-up", &rect, 0.0, "a-hd", 1920.0, 1080.0).unwrap();
+    let s_4k = preset_animation_for_frame("slide-up", &rect, 0.0, "a-4k", 3840.0, 2160.0).unwrap();
+    let s_sm = preset_animation_for_frame("slide-up", &rect, 0.0, "a-sm", 640.0, 360.0).unwrap();
+
+    let delta_y = |a: &Animation| match a {
+        Animation::In(t) => t.from["y"].as_f64().unwrap() - t.to["y"].as_f64().unwrap(),
+        other => panic!("expected In animation, got {other:?}"),
+    };
+    approx(delta_y(&s_hd), 84.0, 1e-6);
+    approx(delta_y(&s_4k), 168.0, 1e-6);
+    approx(delta_y(&s_sm), 28.0, 1e-6);
+
+    let Animation::In(slide_t) = s_hd else {
+        panic!("expected In");
+    };
+    assert_eq!(slide_t.easing, EasingSpec::Named("expo-out".to_string()));
+    assert!((0.32..=0.42).contains(&slide_t.duration));
+
+    let whip_4k =
+        preset_animation_for_frame("whip-in", &rect, 0.0, "w-4k", 3840.0, 2160.0).unwrap();
+    let whip_hd =
+        preset_animation_for_frame("whip-in", &rect, 0.0, "w-hd", 1920.0, 1080.0).unwrap();
+    approx(delta_y(&whip_hd), 180.0, 1e-6);
+    approx(delta_y(&whip_4k), 360.0, 1e-6);
+
+    let fade = preset_animation_for_frame("fade-in", &rect, 0.0, "f1", 1920.0, 1080.0).unwrap();
+    let Animation::In(fade_t) = fade else {
+        panic!("expected In");
+    };
+    assert_eq!(fade_t.easing, EasingSpec::Named("quart-out".to_string()));
+    assert!((0.32..=0.42).contains(&fade_t.duration));
+
+    // Discrete appear keeps linear easing.
+    let appear = preset_animation_for_frame("appear", &rect, 0.0, "ap1", 1920.0, 1080.0).unwrap();
+    let Animation::In(appear_t) = appear else {
+        panic!("expected In");
+    };
+    assert_eq!(appear_t.easing, EasingSpec::Named("linear".to_string()));
+
+    // Custom distance override still scales relative to layer extent.
+    let custom_preset = resolve_preset(
+        "slide-up",
+        None,
+        &BTreeMap::from([("distance".to_string(), json!(200.0))]),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let custom_vals = preset_values_for_frame(&custom_preset, &rect, 3840.0, 2160.0).unwrap();
+    approx(
+        custom_vals.from["y"].as_f64().unwrap() - custom_vals.to["y"].as_f64().unwrap(),
+        200.0,
+        1e-6,
+    );
+}
+
+#[test]
+fn scene_drift_applies_only_to_large_media_and_respects_reduced_motion() {
+    let mut scene = create_scene_with_id("drift-scene");
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = 4.0;
+    scene.drift = Some(json!({ "amount": 0.04, "direction": "pan-right" }));
+
+    let mut hero = create_layer_with_id(LayerType::Image, "hero");
+    hero.x = 0.0;
+    hero.y = 0.0;
+    hero.width = 1920.0;
+    hero.height = 1080.0;
+
+    let mut text = create_layer_with_id(LayerType::Text, "title");
+    text.x = 120.0;
+    text.y = 120.0;
+    text.width = 1200.0;
+    text.height = 200.0;
+
+    let mut ui_img = create_layer_with_id(LayerType::Image, "ui-shot");
+    ui_img.x = 0.0;
+    ui_img.y = 0.0;
+    ui_img.width = 1920.0;
+    ui_img.height = 1080.0;
+    ui_img.extra.insert("role".to_string(), json!("ui"));
+
+    let mut thumb = create_layer_with_id(LayerType::Image, "thumb");
+    thumb.x = 100.0;
+    thumb.y = 100.0;
+    thumb.width = 300.0;
+    thumb.height = 200.0;
+
+    let mut animated = create_layer_with_id(LayerType::Video, "anim-vid");
+    animated.x = 0.0;
+    animated.y = 0.0;
+    animated.width = 1920.0;
+    animated.height = 1080.0;
+    animated.animations.push(Animation::Custom(timed(
+        "manual-scale",
+        0.0,
+        2.0,
+        "linear",
+        BTreeMap::from([("scaleX".into(), json!(1.0))]),
+        BTreeMap::from([("scaleX".into(), json!(1.2))]),
+    )));
+
+    scene.layers = vec![hero, text, ui_img, thumb, animated];
+
+    let start = evaluate_scene(&scene, 0.0).unwrap();
+    let end = evaluate_scene(&scene, 4.0).unwrap();
+
+    // Hero image drifted smoothly with scale > 1 and zero frame edge gaps.
+    let h0 = &start.layers[0];
+    let h1 = &end.layers[0];
+    assert!(h1.scale_x > 1.0 && h1.scale_x <= 1.06);
+    assert!((h1.x - h0.x).abs() > 0.5);
+    assert!(h1.x <= 0.0 && h1.x + h1.width * h1.scale_x >= scene.width - 1e-3);
+    assert!(h1.y <= 0.0 && h1.y + h1.height * h1.scale_y >= scene.height - 1e-3);
+
+    // Text, UI-role image, small thumbnail, and explicitly animated video are untouched.
+    assert_eq!(end.layers[1].scale_x, 1.0);
+    assert_eq!(end.layers[1].x, 120.0);
+    assert_eq!(end.layers[2].scale_x, 1.0);
+    assert_eq!(end.layers[3].scale_x, 1.0);
+    assert_eq!(end.layers[4].x, 0.0);
+
+    // Explicit reduced_motion parameter suppresses drift completely.
+    let reduced = evaluate_scene_with_reduced_motion(&scene, 4.0, true).unwrap();
+    assert_eq!(reduced.layers[0].scale_x, 1.0);
+    assert_eq!(reduced.layers[0].x, 0.0);
+
+    // Scene-level reducedMotion flag in drift object or scene.extra suppresses drift.
+    let mut scene_flag = scene.clone();
+    scene_flag.drift = Some(json!({ "amount": 0.04, "reducedMotion": true }));
+    assert!(parse_scene_drift(&scene_flag).is_none());
+    let flagged = evaluate_scene(&scene_flag, 4.0).unwrap();
+    assert_eq!(flagged.layers[0].scale_x, 1.0);
+
+    let mut scene_extra = scene.clone();
+    scene_extra
+        .extra
+        .insert("reducedMotion".to_string(), json!(true));
+    assert!(parse_scene_drift(&scene_extra).is_none());
+    let extra_flagged = evaluate_scene(&scene_extra, 4.0).unwrap();
+    assert_eq!(extra_flagged.layers[0].scale_x, 1.0);
+
+    // Hidden media is never drifted.
+    let mut scene_hidden = scene.clone();
+    scene_hidden.layers[0].visible = false;
+    let hidden_eval = evaluate_scene(&scene_hidden, 4.0).unwrap();
+    assert_eq!(hidden_eval.layers[0].scale_x, 1.0);
+
+    // Render tree applies drift in render mode and skips it in design / reduced_motion modes.
+    let render_tree =
+        build_render_tree_for_scene(&scene, 4.0, &RenderTreeOptions::render_default()).unwrap();
+    let reduced_tree = build_render_tree_for_scene_with_reduced_motion(
+        &scene,
+        4.0,
+        &RenderTreeOptions::render_default(),
+        true,
+    )
+    .unwrap();
+    let design_opts = RenderTreeOptions {
+        design: true,
+        ..RenderTreeOptions::render_default()
+    };
+    let design_tree = build_render_tree_for_scene(&scene, 4.0, &design_opts).unwrap();
+    assert!(render_tree.nodes[0].transform.scale_x > 1.0);
+    assert_eq!(reduced_tree.nodes[0].transform.scale_x, 1.0);
+    assert_eq!(design_tree.nodes[0].transform.scale_x, 1.0);
+}

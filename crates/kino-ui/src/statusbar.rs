@@ -61,7 +61,7 @@ pub fn render_status_toast_in(
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.bg0)
-                            .child(text.to_string()),
+                            .child(crate::motion::text_swap("toast-words", text.to_string())),
                     ),
             )
             .into_any_element();
@@ -95,7 +95,7 @@ pub fn render_status_toast_in(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg0)
-                        .child(text.to_string()),
+                        .child(crate::motion::text_swap("toast-words", text.to_string())),
                 ),
         )
         .into_any_element()
@@ -131,6 +131,7 @@ pub fn render_crash_notice(
             .rounded(px(5.0))
             .cursor_pointer()
             .text_size(px(12.5))
+            // steady-layout: allow `strong` is fixed per button (Show log vs close), not a state
             .font_weight(if strong {
                 FontWeight::SEMIBOLD
             } else {

@@ -6,6 +6,33 @@ and every day in Settings > Updates. One line per change, under 54 characters (o
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
+
+- Live agent progress on a clean stage, one chat.
+- Select, move, trim, and delete timeline clips.
+- Built-in Mac permissions setup with live checks.
+- New Settings: live tiles that open in place.
+- Real Claude, Codex, Antigravity, Cursor logos.
+- Drag panel edges to resize; double-click to reset.
+- Select and copy chat text; Reply quotes a message.
+- Rewind opens in the chat, not a pop-up.
+- Calmer note cards in the chat.
+- Picking an agent keeps its menu open.
+- Approve the storyboard in kino; the agent waits.
+- Project tab removed; Add files is in the menu.
+- Press Esc or click Stop to cancel a running agent.
+- Press Esc twice to rewind chat and video edits.
+- Clearer Antigravity connection setup in Settings.
+- New videos start on a clean stage, no blank clip.
+- Video-capable models watch your video and audio.
+- Notes lists each step the agent takes, and why.
+- A new video shows what the agent works with.
+- Simpler Settings: five sections, extras in Advanced.
+- Menus and panels stay still while you point and pick.
+- Long prompts grow the box instead of hiding lines.
+- Close, Undo and Shortcuts sit where you look.
+- Effort is a slider that glows hotter as it rises.
+- Top bar groups keep their boxes on every screen.
+- Top buttons stay put on hover; names show below.
 - Pick how hard your agent thinks in the agent menu.
 - A new theme opens as a circle from the button.
 - Studio is gone: references show in Activity.

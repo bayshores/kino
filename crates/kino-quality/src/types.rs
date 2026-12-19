@@ -1414,6 +1414,9 @@ pub struct CheckContext<'a> {
     /// Reads optical flow between rendered frames for reference_drift's motion rows (the
     /// measure helper). Given only when a saved reference has motion measures.
     pub flow_reader: Option<&'a dyn crate::flow::FlowReader>,
+    /// Pre-computed local Tier-3 perception measurements supplied by Layer 4 (`check_facts.rs`).
+    /// Never populated via Layer-3 imports inside `kino-quality`.
+    pub perception: Option<PerceptionFacts>,
 }
 
 impl<'a> CheckContext<'a> {
@@ -1517,4 +1520,65 @@ pub fn role_str(role: Option<LayerRole>) -> Option<&'static str> {
         LayerRole::Background => "background",
         LayerRole::Ui => "ui",
     })
+}
+
+/// One OCR text box measured on a rendered frame (`[x, y, w, h]` top-left normalized 0..1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrBox {
+    pub text: String,
+    pub bx: [f64; 4],
+    #[serde(default)]
+    pub confidence: f64,
+}
+
+/// A visible text layer expected on a rendered keyframe checkpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedTextLayer {
+    pub layer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub text: String,
+    pub bx: [f64; 4],
+}
+
+/// A visible non-background overlay layer (text, shape, UI, logo) checked for focal occlusion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedOverlayLayer {
+    pub layer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub bx: [f64; 4],
+}
+
+/// Measured local perception facts for one rendered keyframe checkpoint.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FramePerception {
+    pub time: f64,
+    pub width: u32,
+    pub height: u32,
+    pub luma_mean: f64,
+    pub luma_spread: f64,
+    pub blank_or_flat: bool,
+    pub corrupt: bool,
+    pub expected_content: bool,
+    pub ocr_boxes: Vec<OcrBox>,
+    pub saliency_boxes: Vec<[f64; 4]>,
+    pub face_boxes: Vec<[f64; 4]>,
+    pub expected_text: Vec<ExpectedTextLayer>,
+    pub expected_overlays: Vec<ExpectedOverlayLayer>,
+    pub siglip_embedding_ok: bool,
+}
+
+/// Aggregated Tier-3 local perception facts for a scene revision, passed from Layer 4 into Layer 1.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PerceptionFacts {
+    pub frames: Vec<FramePerception>,
+    pub vision_ran: bool,
+    pub siglip_ran: bool,
+    pub mean_vector_present: bool,
 }

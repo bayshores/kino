@@ -25,6 +25,7 @@ actions!(
         StartRender,
         OpenPalette,
         ToggleShortcuts,
+        OpenPermissions,
         GoYourVideo,
         GoProjects,
         OpenTools,
@@ -56,51 +57,39 @@ pub enum AppScreen {
     YourVideo,
     /// Secondary Screen 1: Projects grid (Active / Trash).
     Projects,
-    /// Secondary Screen 2: Settings (6 left-nav sections).
+    /// Secondary Screen 2: Settings (5 left-nav sections).
     Settings(SettingsSection),
 }
 
-/// Ten left-nav sections inside `Settings` matching Electron's full Settings screen.
+/// Which part of `Settings` is open. `General` is the page of tiles; every other value is the
+/// tile whose full options are open over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsSection {
     #[default]
-    Appearance,
+    General,
+    Theme,
+    Home,
     Agents,
-    Stops,
-    Approvals,
-    Export,
-    Render,
-    Notify,
+    Video,
+    AskFirst,
+    Alerts,
+    Performance,
     Storage,
-    Screens,
     Updates,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 10] = [
-        Self::Appearance,
-        Self::Agents,
-        Self::Stops,
-        Self::Approvals,
-        Self::Export,
-        Self::Render,
-        Self::Notify,
-        Self::Storage,
-        Self::Screens,
-        Self::Updates,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
-            Self::Appearance => "Appearance",
+            Self::General => "Settings",
+            Self::Theme => "Theme",
+            Self::Home => "Home",
             Self::Agents => "Agents",
-            Self::Stops => "Stops",
-            Self::Approvals => "Approvals",
-            Self::Export => "Export",
-            Self::Render => "Render",
-            Self::Notify => "Notify",
+            Self::Video => "Video",
+            Self::AskFirst => "Stop to check",
+            Self::Alerts => "Alerts",
+            Self::Performance => "Performance",
             Self::Storage => "Storage",
-            Self::Screens => "Screens",
             Self::Updates => "Updates",
         }
     }
@@ -316,6 +305,9 @@ pub struct SceneSummary {
     pub id: String,
     pub name: String,
     pub duration_secs: f64,
+    /// Nothing built in it yet: no layers and the new scene's plain background.
+    #[serde(default)]
+    pub empty: bool,
 }
 
 /// Guest comment received on a share link.
@@ -377,25 +369,33 @@ impl DecisionKind {
     }
 }
 
-/// Slim 3-view drawer tabs (`Chat`, `Activity`, `Project`).
+/// The drawer's two views: Notes (`Chat`) and `Activity`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DrawerTab {
+    /// A tab saved before the Project tab was removed opens on Notes.
     #[default]
+    #[serde(alias = "Project")]
     Chat,
     Activity,
-    Project,
 }
 
 impl DrawerTab {
-    pub const ALL: [Self; 3] = [Self::Chat, Self::Activity, Self::Project];
+    pub const ALL: [Self; 2] = [Self::Chat, Self::Activity];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Chat => "Chat",
             Self::Activity => "Activity",
-            Self::Project => "Project",
         }
     }
+}
+
+/// What a rewind rolls back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RewindScope {
+    VideoAndChat,
+    VideoOnly,
+    ChatOnly,
 }
 
 /// Lightweight overlays rendered above the active screen without navigating away.
@@ -407,12 +407,22 @@ pub enum OverlayState {
         query: String,
     },
     Shortcuts,
+    Permissions,
     Share,
     Confirm {
         title: String,
         detail: String,
         confirm_label: String,
         action_id: String,
+    },
+    Rewind {
+        /// When `None`, the person is picking which user message to rewind to.
+        /// When `Some(id)`, the person is picking what to rewind.
+        target_message_id: Option<String>,
+        /// Highlighted row in the current step.
+        selected: usize,
+        /// True when opened directly from a message's Rewind click.
+        direct: bool,
     },
     ProjectSwitcher,
     RenderMenu,
@@ -704,6 +714,14 @@ impl Default for ProjectMeta {
     }
 }
 
+/// One layer or Film shot highlighted on the timeline and attached to a Notes message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointedTimelineItem {
+    pub id: String,
+    pub name: String,
+    pub is_shot: bool,
+}
+
 /// Kind of layer bar drawn inside a `18px` timeline row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LayerKind {
@@ -745,6 +763,12 @@ pub struct VoiceState {
     pub can_undo: bool,
     pub inline_confirm_prompt: Option<String>,
     pub active_render: Option<ActiveRender>,
+    /// Unix timestamp (ms) when the current agent turn began, for live elapsed duration.
+    #[serde(default)]
+    pub work_started_at_ms: Option<i64>,
+    /// Short phase label while working (e.g. "Starting Agy", "Thinking", "Searching library").
+    #[serde(default)]
+    pub work_phase: String,
 }
 
 /// Active export/render progress displayed in Topbar `Render` and under-stage `Voice`.
@@ -801,12 +825,49 @@ pub fn format_file_size(bytes: u64) -> String {
     }
 }
 
-/// Collapsible step summary rendered inside an agent `Chat` message.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One step the agent took: one kino call, in plain words, shown in `Notes`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkStep {
+    /// What the call does, in plain words ("Editing").
     pub summary: String,
     pub done: bool,
+    /// The agent's own reason for the call (its `why`).
+    #[serde(default)]
+    pub detail: String,
+    /// What the call did ("4 changes, 2 new").
+    #[serde(default)]
+    pub result: String,
+    #[serde(default)]
+    pub failed: bool,
+    /// When the call finished, in Unix milliseconds.
+    #[serde(default)]
+    pub at_ms: Option<i64>,
 }
+
+/// One step in the agent's plan checklist.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStepItem {
+    pub text: String,
+    pub done: bool,
+}
+
+/// Where the agent is in its plan: steps ticked off, steps in all, the next step's words,
+/// and the full ordered checklist.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanProgress {
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+    #[serde(default)]
+    pub steps: Vec<PlanStepItem>,
+}
+
+/// Steps shown before older ones fold into a "+N earlier" chip.
+pub const WORK_STEPS_SHOWN: usize = 6;
+/// The id that opens the live step list's older steps in `AppState::open_steps`.
+pub const LIVE_STEPS_ID: &str = "live";
+/// The id that expands the full plan checklist in `AppState::open_steps`.
+pub const PLAN_STEPS_ID: &str = "plan";
 
 /// Entry inside Drawer -> `Chat` (merges chat and frame-pinned notes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -819,6 +880,9 @@ pub struct ChatMessage {
     pub frame_time_secs: Option<f64>,
     pub is_frame_note: bool,
     pub work_steps: Vec<WorkStep>,
+    /// Project revision saved when the user sent this note, for rewind checkpoints.
+    #[serde(default)]
+    pub project_rev: Option<u64>,
 }
 
 /// Single tool call inside Drawer -> `Activity`.
@@ -958,7 +1022,7 @@ pub struct QualityCheck {
     pub frame_time_secs: f64,
 }
 
-/// Checkpoint stop listed in `Project` and `Settings > Stops`.
+/// Checkpoint stop listed in `Project` and `Settings > Ask me first`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopCheckpoint {
     pub id: String,
@@ -1238,6 +1302,8 @@ pub struct AgentModelChoice {
     pub id: String,
     pub name: String,
     pub efforts: Vec<String>,
+    #[serde(default)]
+    pub watches_video: bool,
 }
 
 /// An agent app's menu list: its models, and the levels it takes with its own default model.
@@ -1245,6 +1311,20 @@ pub struct AgentModelChoice {
 pub struct AgentModelList {
     pub models: Vec<AgentModelChoice>,
     pub default_efforts: Vec<String>,
+}
+
+/// User-adjusted editor panel sizes (in logical pixels), saved across sessions.
+/// `None` keeps the responsive default formula for that panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PanelSizes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked_drawer_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_label_width: Option<f32>,
 }
 
 /// Complete single-source-of-truth UI state rendered by `crates/kino-ui`.
@@ -1260,6 +1340,8 @@ pub struct AppState {
     pub drawer_pinned: bool,
     pub drawer_idle_rail: bool,
     pub timeline_open: bool,
+    #[serde(default)]
+    pub panel_sizes: PanelSizes,
     pub follow_agent: bool,
     pub playing: bool,
     pub playhead_secs: f64,
@@ -1276,6 +1358,11 @@ pub struct AppState {
     pub project: ProjectMeta,
     pub brief_summary: String,
     pub plan_steps: Vec<String>,
+    /// The steps the agent has taken this turn, oldest first; the running one last.
+    pub live_steps: Vec<WorkStep>,
+    pub plan_progress: Option<PlanProgress>,
+    /// Step lists opened in full (a message id, or `LIVE_STEPS_ID`).
+    pub open_steps: std::collections::HashSet<String>,
     pub layers: Vec<TimelineLayer>,
     /// The open video's spoken sentences (every scene), from the voices' kept transcripts.
     #[serde(default)]
@@ -1340,6 +1427,9 @@ pub struct AppState {
     pub notes_view: NotesView,
     pub viewer_comments: Vec<ViewerComment>,
     pub unread_changes_count: usize,
+    /// Layers or Film shots selected on the timeline for `Ask Agent`.
+    #[serde(default)]
+    pub pointed_items: Vec<PointedTimelineItem>,
     /// The version the person last marked seen: later turns mark what they changed.
     #[serde(default)]
     pub seen_rev: u64,
@@ -1399,6 +1489,33 @@ pub struct AppState {
     /// Home shows the What's new card (whats_new.rs) until the person closes it.
     #[serde(default)]
     pub whats_new_card: bool,
+    /// Live macOS privacy permission state (not persisted; refreshed from macOS).
+    #[serde(default)]
+    pub permissions: kino_platform::MacPermissionsSnapshot,
+    /// Permissions the user opened System Settings for that require relaunching kino.
+    #[serde(default)]
+    pub permissions_pending_restart: Vec<kino_platform::PermissionKind>,
+    /// True once the user clicked Done or Skip for now on the launch permissions flow.
+    #[serde(default)]
+    pub permissions_prompt_dismissed: bool,
+    /// Folders previously probed by the user (safe to re-verify without prompting again).
+    #[serde(default)]
+    pub permissions_folders_checked: Vec<kino_platform::FolderKind>,
+    /// True when kino runs from a `.app` bundle and can relaunch itself cleanly.
+    #[serde(default)]
+    pub permissions_can_relaunch: bool,
+    /// True while the one-click Allow all autopilot is walking through permissions.
+    #[serde(default)]
+    pub permissions_autopilot: bool,
+    /// Which core permission tile is currently highlighted by the guided flow.
+    #[serde(default)]
+    pub permissions_active_step: Option<kino_platform::PermissionKind>,
+    /// Which folder tile is currently highlighted by the guided flow.
+    #[serde(default)]
+    pub permissions_active_folder: Option<kino_platform::FolderKind>,
+    /// Short live instruction shown in the header while walking a step.
+    #[serde(default)]
+    pub permissions_hint: Option<String>,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1411,6 +1528,22 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// The open video has nothing built yet (a new project before the agent's first edit):
+    /// the stage waits instead of showing a blank frame, and the timeline stays away.
+    pub fn video_empty(&self) -> bool {
+        !self.scenes.is_empty() && self.scenes.iter().all(|s| s.empty)
+    }
+
+    /// True when the active stage has no visual layers to show yet (either completely empty, or
+    /// the agent is actively building and has only added audio tracks or a blank scene so far).
+    pub fn stage_awaiting_visuals(&self) -> bool {
+        if self.video_empty() {
+            return true;
+        }
+        let has_visual_layer = self.layers.iter().any(|l| l.kind != LayerKind::Audio);
+        !has_visual_layer && (self.voice.working || self.crew.iter().any(|c| c.working))
+    }
+
     /// Returns `true` when 2 or more active agents are running, enabling the automatic Crew bar.
     pub fn show_crew_bar(&self) -> bool {
         self.crew.len() >= 2
@@ -1477,6 +1610,7 @@ impl AppState {
             drawer_pinned: false,
             drawer_idle_rail: false,
             timeline_open: true,
+            panel_sizes: PanelSizes::default(),
             follow_agent: true,
             playing: false,
             playhead_secs: 0.0,
@@ -1490,6 +1624,9 @@ impl AppState {
             project: project.clone(),
             brief_summary: String::new(),
             plan_steps: Vec::new(),
+            live_steps: Vec::new(),
+            plan_progress: None,
+            open_steps: std::collections::HashSet::new(),
             layers: Vec::new(),
             spoken: Vec::new(),
             held_parts: Vec::new(),
@@ -1500,6 +1637,8 @@ impl AppState {
                 can_undo: false,
                 inline_confirm_prompt: None,
                 active_render: None,
+                work_started_at_ms: None,
+                work_phase: String::new(),
             },
             chat_messages: Vec::new(),
             activity_turns: Vec::new(),
@@ -1528,6 +1667,7 @@ impl AppState {
                 id: "scene-1".to_string(),
                 name: "Main scene".to_string(),
                 duration_secs: 1.0,
+                empty: false,
             }],
             active_scene_index: 0,
             stage_zoom_pct: 0,
@@ -1552,6 +1692,7 @@ impl AppState {
             render_open_when_done: false,
             render_done: None,
             pointed_range: None,
+            pointed_items: Vec::new(),
             pointed_spot: None,
             projects_filter: ProjectsFilter::Mine,
             projects_query: String::new(),
@@ -1567,6 +1708,15 @@ impl AppState {
             status_flash: None,
             crash_log: None,
             whats_new_card: false,
+            permissions: kino_platform::MacPermissionsSnapshot::not_required(),
+            permissions_pending_restart: Vec::new(),
+            permissions_prompt_dismissed: false,
+            permissions_folders_checked: Vec::new(),
+            permissions_can_relaunch: false,
+            permissions_autopilot: false,
+            permissions_active_step: None,
+            permissions_active_folder: None,
+            permissions_hint: None,
         }
     }
 
@@ -1604,6 +1754,8 @@ impl AppState {
             can_undo: true,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: None,
+            work_phase: "Editing".to_string(),
         };
         state.layers = vec![
             TimelineLayer {
@@ -1678,6 +1830,7 @@ impl AppState {
                 frame_time_secs: None,
                 is_frame_note: false,
                 work_steps: Vec::new(),
+                project_rev: Some(1),
             },
             ChatMessage {
                 id: "m-2".to_string(),
@@ -1692,12 +1845,15 @@ impl AppState {
                     WorkStep {
                         summary: "Added opening title typography".to_string(),
                         done: true,
+                        ..Default::default()
                     },
                     WorkStep {
                         summary: "Synced Pulse Bed 120 BPM".to_string(),
                         done: true,
+                        ..Default::default()
                     },
                 ],
+                project_rev: None,
             },
             ChatMessage {
                 id: "m-3".to_string(),
@@ -1708,6 +1864,7 @@ impl AppState {
                 frame_time_secs: Some(4.2),
                 is_frame_note: true,
                 work_steps: Vec::new(),
+                project_rev: Some(2),
             },
         ];
         state.activity_turns = vec![ActivityTurn {
@@ -1933,6 +2090,8 @@ impl AppState {
             can_undo: true,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: None,
+            work_phase: String::new(),
         };
         state.decision = Some(DecisionPayload {
             kind: DecisionKind::TrySketch,
@@ -1986,6 +2145,8 @@ impl AppState {
             can_undo: true,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: None,
+            work_phase: String::new(),
         };
         state.reference = Some(ReferencePayload {
             title: "Build Up".to_string(),

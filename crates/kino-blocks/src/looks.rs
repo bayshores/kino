@@ -117,8 +117,32 @@ pub fn feel_of(feel: &str) -> f64 {
 // Looks (`engine/blocks/looks.js`)
 // ---------------------------------------------------------------------------
 
-/// All 5 built-in look names.
+/// All 5 classic built-in look names (kept for compatibility).
 pub const LOOK_NAMES: [&str; 5] = ["crisp", "editorial", "bold", "calm", "data"];
+
+/// Expanded seeded style pool combining classic dark looks with light, warm paper,
+/// tinted editorial, and high-contrast palettes.
+pub const STYLE_POOL_NAMES: [&str; 12] = [
+    "crisp",
+    "editorial",
+    "bold",
+    "calm",
+    "data",
+    "paper",
+    "daylight",
+    "linen",
+    "sage",
+    "cobalt",
+    "contrast",
+    "poster",
+];
+
+/// Returns true when a palette background has light luminance (> 0.5).
+pub fn is_light_palette(palette: &LookPalette) -> bool {
+    parse_hex_color(&palette.bg).is_some_and(|c| {
+        (0.2126 * c.r as f64 + 0.7152 * c.g as f64 + 0.0722 * c.b as f64) / 255.0 > 0.5
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -462,22 +486,352 @@ pub fn look_of(name: Option<&str>) -> Result<LookSpec, BlocksError> {
             backdrop_kind: "band".to_string(),
             eyebrow_labels: false,
         },
+        "paper" => LookSpec {
+            name: "paper".to_string(),
+            description: "warm paper editorial look: ivory stock, deep ink serif headlines, terracotta rule, smooth motion".to_string(),
+            palette: LookPalette {
+                bg: "#F6F1E7".to_string(),
+                surface: "#EAE2D3".to_string(),
+                text: "#1C1915".to_string(),
+                muted: "#5E5549".to_string(),
+                accent: "#C44D34".to_string(),
+                accent2: "#2E6151".to_string(),
+                border: "#D2C7B4".to_string(),
+            },
+            typography: LookTypography {
+                display_family: "Noto Serif".to_string(),
+                display_weight: 700,
+                body_family: "Inter".to_string(),
+                body_weight: 400,
+                mono_family: "IBM Plex Mono".to_string(),
+                display_size: 128.0,
+                headline_size: 92.0,
+                subhead_size: 70.0,
+                body_size: 38.0,
+                caption_size: 30.0,
+                tracking: -0.015,
+                line_height: 1.12,
+            },
+            motion: LookMotion {
+                feel: "smooth".to_string(),
+                enter_ease: "quart-out".to_string(),
+                exit_ease: "ease-in".to_string(),
+                move_ease: "smooth".to_string(),
+                pop_ease: "overshoot".to_string(),
+                enter_duration: 0.46,
+                exit_duration: 0.28,
+                stagger: 0.08,
+                hold_drift: 0.018,
+            },
+            spacing: LookSpacing {
+                gap: 28.0,
+                pad: 36.0,
+                radius: 6.0,
+                stroke_width: 1.5,
+            },
+            backdrop_kind: "rule".to_string(),
+            eyebrow_labels: false,
+        },
+        "daylight" => LookSpec {
+            name: "daylight".to_string(),
+            description: "crisp studio light look: bright neutral ground, cobalt accent, tight snappy motion".to_string(),
+            palette: LookPalette {
+                bg: "#F7F8FA".to_string(),
+                surface: "#EAEEF4".to_string(),
+                text: "#11151E".to_string(),
+                muted: "#556070".to_string(),
+                accent: "#175CD3".to_string(),
+                accent2: "#D94832".to_string(),
+                border: "#D0D7E2".to_string(),
+            },
+            typography: LookTypography {
+                display_family: "Inter".to_string(),
+                display_weight: 700,
+                body_family: "Inter".to_string(),
+                body_weight: 400,
+                mono_family: "JetBrains Mono".to_string(),
+                display_size: 136.0,
+                headline_size: 96.0,
+                subhead_size: 72.0,
+                body_size: 40.0,
+                caption_size: 30.0,
+                tracking: -0.025,
+                line_height: 1.06,
+            },
+            motion: LookMotion {
+                feel: "snappy".to_string(),
+                enter_ease: "expo-out".to_string(),
+                exit_ease: "ease-in".to_string(),
+                move_ease: "in-out".to_string(),
+                pop_ease: "back-out".to_string(),
+                enter_duration: 0.34,
+                exit_duration: 0.22,
+                stagger: 0.06,
+                hold_drift: 0.024,
+            },
+            spacing: LookSpacing {
+                gap: 24.0,
+                pad: 32.0,
+                radius: 14.0,
+                stroke_width: 2.0,
+            },
+            backdrop_kind: "solid".to_string(),
+            eyebrow_labels: false,
+        },
+        "linen" => LookSpec {
+            name: "linen".to_string(),
+            description: "soft warm calm look: sand paper ground, gentle serif display, forest accent, calm motion".to_string(),
+            palette: LookPalette {
+                bg: "#F1ECE3".to_string(),
+                surface: "#E5DDD0".to_string(),
+                text: "#231F1A".to_string(),
+                muted: "#645B4F".to_string(),
+                accent: "#3D6B62".to_string(),
+                accent2: "#A85E44".to_string(),
+                border: "#CDC2B0".to_string(),
+            },
+            typography: LookTypography {
+                display_family: "Noto Serif".to_string(),
+                display_weight: 400,
+                body_family: "Inter".to_string(),
+                body_weight: 400,
+                mono_family: "IBM Plex Mono".to_string(),
+                display_size: 120.0,
+                headline_size: 88.0,
+                subhead_size: 68.0,
+                body_size: 38.0,
+                caption_size: 30.0,
+                tracking: 0.0,
+                line_height: 1.16,
+            },
+            motion: LookMotion {
+                feel: "calm".to_string(),
+                enter_ease: "smooth".to_string(),
+                exit_ease: "smooth".to_string(),
+                move_ease: "smooth".to_string(),
+                pop_ease: "natural".to_string(),
+                enter_duration: 0.54,
+                exit_duration: 0.36,
+                stagger: 0.1,
+                hold_drift: 0.014,
+            },
+            spacing: LookSpacing {
+                gap: 32.0,
+                pad: 40.0,
+                radius: 18.0,
+                stroke_width: 1.5,
+            },
+            backdrop_kind: "glow".to_string(),
+            eyebrow_labels: false,
+        },
+        "sage" => LookSpec {
+            name: "sage".to_string(),
+            description: "tinted editorial look: pale sage ground, pine ink, geometric display paired with serif body".to_string(),
+            palette: LookPalette {
+                bg: "#E8EEE9".to_string(),
+                surface: "#DAE3DC".to_string(),
+                text: "#16231C".to_string(),
+                muted: "#4A5E52".to_string(),
+                accent: "#225546".to_string(),
+                accent2: "#BA563B".to_string(),
+                border: "#BECCC1".to_string(),
+            },
+            typography: LookTypography {
+                display_family: "Montserrat".to_string(),
+                display_weight: 600,
+                body_family: "Noto Serif".to_string(),
+                body_weight: 400,
+                mono_family: "IBM Plex Mono".to_string(),
+                display_size: 128.0,
+                headline_size: 92.0,
+                subhead_size: 70.0,
+                body_size: 38.0,
+                caption_size: 30.0,
+                tracking: -0.015,
+                line_height: 1.14,
+            },
+            motion: LookMotion {
+                feel: "smooth".to_string(),
+                enter_ease: "quart-out".to_string(),
+                exit_ease: "ease-in".to_string(),
+                move_ease: "smooth".to_string(),
+                pop_ease: "overshoot".to_string(),
+                enter_duration: 0.44,
+                exit_duration: 0.28,
+                stagger: 0.08,
+                hold_drift: 0.018,
+            },
+            spacing: LookSpacing {
+                gap: 26.0,
+                pad: 34.0,
+                radius: 8.0,
+                stroke_width: 1.5,
+            },
+            backdrop_kind: "rule".to_string(),
+            eyebrow_labels: false,
+        },
+        "cobalt" => LookSpec {
+            name: "cobalt".to_string(),
+            description: "tinted editorial explainer look: cool mist ground, deep navy ink, crisp cobalt and rust accents".to_string(),
+            palette: LookPalette {
+                bg: "#ECF1F8".to_string(),
+                surface: "#DFE7F2".to_string(),
+                text: "#10203A".to_string(),
+                muted: "#455B7A".to_string(),
+                accent: "#1D4ED8".to_string(),
+                accent2: "#C2410C".to_string(),
+                border: "#C2CFE0".to_string(),
+            },
+            typography: LookTypography {
+                display_family: "Inter".to_string(),
+                display_weight: 700,
+                body_family: "Inter".to_string(),
+                body_weight: 500,
+                mono_family: "JetBrains Mono".to_string(),
+                display_size: 132.0,
+                headline_size: 92.0,
+                subhead_size: 70.0,
+                body_size: 38.0,
+                caption_size: 30.0,
+                tracking: -0.02,
+                line_height: 1.08,
+            },
+            motion: LookMotion {
+                feel: "snappy".to_string(),
+                enter_ease: "quart-out".to_string(),
+                exit_ease: "ease-in".to_string(),
+                move_ease: "in-out".to_string(),
+                pop_ease: "expo-out".to_string(),
+                enter_duration: 0.36,
+                exit_duration: 0.24,
+                stagger: 0.06,
+                hold_drift: 0.018,
+            },
+            spacing: LookSpacing {
+                gap: 22.0,
+                pad: 30.0,
+                radius: 10.0,
+                stroke_width: 2.0,
+            },
+            backdrop_kind: "band".to_string(),
+            eyebrow_labels: false,
+        },
+        "contrast" => LookSpec {
+            name: "contrast".to_string(),
+            description: "high-contrast dark look: pure charcoal, crisp white type, vermilion and teal accents".to_string(),
+            palette: LookPalette {
+                bg: "#0B0B0C".to_string(),
+                surface: "#18181B".to_string(),
+                text: "#FFFFFF".to_string(),
+                muted: "#B8B8BE".to_string(),
+                accent: "#FF4A2B".to_string(),
+                accent2: "#14B8A6".to_string(),
+                border: "#35353C".to_string(),
+            },
+            typography: LookTypography {
+                display_family: "Montserrat".to_string(),
+                display_weight: 700,
+                body_family: "Inter".to_string(),
+                body_weight: 500,
+                mono_family: "JetBrains Mono".to_string(),
+                display_size: 152.0,
+                headline_size: 108.0,
+                subhead_size: 78.0,
+                body_size: 42.0,
+                caption_size: 30.0,
+                tracking: -0.03,
+                line_height: 1.02,
+            },
+            motion: LookMotion {
+                feel: "snappy".to_string(),
+                enter_ease: "expo-out".to_string(),
+                exit_ease: "ease-in".to_string(),
+                move_ease: "expo-out".to_string(),
+                pop_ease: "back-out".to_string(),
+                enter_duration: 0.3,
+                exit_duration: 0.2,
+                stagger: 0.05,
+                hold_drift: 0.03,
+            },
+            spacing: LookSpacing {
+                gap: 20.0,
+                pad: 28.0,
+                radius: 8.0,
+                stroke_width: 2.5,
+            },
+            backdrop_kind: "block".to_string(),
+            eyebrow_labels: false,
+        },
+        "poster" => LookSpec {
+            name: "poster".to_string(),
+            description: "high-contrast light poster look: ivory ground, jet black type, crimson and deep teal accents".to_string(),
+            palette: LookPalette {
+                bg: "#FFFDF7".to_string(),
+                surface: "#F0EBE0".to_string(),
+                text: "#111111".to_string(),
+                muted: "#524E48".to_string(),
+                accent: "#C82333".to_string(),
+                accent2: "#0F4C5C".to_string(),
+                border: "#D2CCC0".to_string(),
+            },
+            typography: LookTypography {
+                display_family: "Montserrat".to_string(),
+                display_weight: 700,
+                body_family: "Inter".to_string(),
+                body_weight: 500,
+                mono_family: "JetBrains Mono".to_string(),
+                display_size: 148.0,
+                headline_size: 106.0,
+                subhead_size: 76.0,
+                body_size: 40.0,
+                caption_size: 30.0,
+                tracking: -0.025,
+                line_height: 1.04,
+            },
+            motion: LookMotion {
+                feel: "snappy".to_string(),
+                enter_ease: "expo-out".to_string(),
+                exit_ease: "ease-in".to_string(),
+                move_ease: "expo-out".to_string(),
+                pop_ease: "back-out".to_string(),
+                enter_duration: 0.32,
+                exit_duration: 0.22,
+                stagger: 0.05,
+                hold_drift: 0.028,
+            },
+            spacing: LookSpacing {
+                gap: 22.0,
+                pad: 30.0,
+                radius: 8.0,
+                stroke_width: 2.5,
+            },
+            backdrop_kind: "block".to_string(),
+            eyebrow_labels: false,
+        },
         other => {
             return Err(BlocksError::InvalidInput(format!(
                 "unknown look \"{other}\": expected one of {}",
-                LOOK_NAMES.join(", ")
+                STYLE_POOL_NAMES.join(", ")
             )));
         }
     };
     Ok(spec)
 }
 
-/// Deterministically pick a look from `seed`, matching `engine/blocks/looks.js` `seededLook`.
+/// Deterministically pick a classic look from `seed`, matching `engine/blocks/looks.js` `seededLook`.
 pub fn seeded_look(seed: u32) -> &'static str {
     let mut hash = (seed ^ 0x9e37_79b9).wrapping_mul(0x85eb_ca6b);
     hash = (hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35);
     let idx = ((hash ^ (hash >> 13)) as usize) % LOOK_NAMES.len();
     LOOK_NAMES[idx]
+}
+
+/// Deterministically pick a look from the expanded 12-look pool (light, paper, tinted, high-contrast, dark).
+pub fn seeded_style_look(seed: u32) -> &'static str {
+    let mut hash = (seed ^ 0x9e37_79b9).wrapping_mul(0x85eb_ca6b);
+    hash = (hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35);
+    let idx = ((hash ^ (hash >> 13)) as usize) % STYLE_POOL_NAMES.len();
+    STYLE_POOL_NAMES[idx]
 }
 
 /// Resolve a `ResolvedStyle` for `look`, optional `brand`, frame size, and `seed`.

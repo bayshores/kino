@@ -29,8 +29,8 @@ use crate::formats::{
     recommended_hold, safe_area, slot_box,
 };
 use crate::looks::{
-    LOOK_NAMES, TimingContext, backdrop_layers, duration_of, easing_of, look_of, parse_at,
-    resolve_at, seeded_look, style_for,
+    LOOK_NAMES, STYLE_POOL_NAMES, TimingContext, backdrop_layers, duration_of, easing_of,
+    is_light_palette, look_of, parse_at, resolve_at, seeded_look, seeded_style_look, style_for,
 };
 
 fn base_doc() -> (Document, String) {
@@ -570,4 +570,458 @@ fn brand_overrides_timing_anchors_and_error_paths() {
     // Unknown format / look error cleanly
     assert!(parse_format(Some("not-a-format")).is_err());
     assert!(look_of(Some("nonexistent-look")).is_err());
+}
+
+#[test]
+fn expanded_looks_include_light_paper_tinted_and_high_contrast_palettes() {
+    assert!(STYLE_POOL_NAMES.len() >= 10);
+    let mut light_count = 0usize;
+    let mut dark_count = 0usize;
+    for name in STYLE_POOL_NAMES {
+        let spec = look_of(Some(name)).expect("look resolves in looks.rs");
+        assert!(!spec.eyebrow_labels);
+        if is_light_palette(&spec.palette) {
+            light_count += 1;
+        } else {
+            dark_count += 1;
+        }
+        let s = crate::scene::style::look_named(name).expect("look resolves in scene::style");
+        assert_eq!(s.name, name);
+    }
+    assert!(light_count >= 5, "expected light/paper/tinted looks");
+    assert!(dark_count >= 5, "expected dark/high-contrast looks");
+
+    // Seeded picker hits both light and dark looks deterministically.
+    let mut saw_light = false;
+    let mut saw_dark = false;
+    for seed in 1u32..=60 {
+        let picked = seeded_style_look(seed);
+        assert_eq!(picked, seeded_style_look(seed));
+        let spec = look_of(Some(picked)).unwrap();
+        if is_light_palette(&spec.palette) {
+            saw_light = true;
+        } else {
+            saw_dark = true;
+        }
+    }
+    assert!(
+        saw_light && saw_dark,
+        "seeded pool must pick both light and dark looks"
+    );
+
+    // Video format expansion supports seeded look/feel variation when not explicitly specified.
+    let slots = crate::scene::values::object(json!({
+        "name": "Orbit",
+        "hook": "Build videos in code.",
+        "product": "hero.png",
+        "words": ["Fast", "Local", "Clean"],
+        "cta": "Try Orbit",
+    }));
+    let a = crate::scene::video_formats::expand_video_format_with_options(
+        "social-promo",
+        &slots,
+        None,
+        None,
+        None,
+        Some(1),
+        None,
+        &[],
+    )
+    .unwrap();
+    let b = crate::scene::video_formats::expand_video_format_with_options(
+        "social-promo",
+        &slots,
+        None,
+        None,
+        None,
+        Some(9),
+        None,
+        &[],
+    )
+    .unwrap();
+    assert!(a.compose["look"] != b.compose["look"] || a.compose["feel"] != b.compose["feel"]);
+}
+
+#[test]
+fn footage_plan_layout_defaults_to_full_frame_cover_not_blur_fill_card() {
+    use crate::footage_plan::input::Clip;
+    use crate::footage_plan::layout::{Partner, Salient, shot_layout as plan_shot_layout};
+
+    // Landscape clip placed into portrait frame should default to full-frame fill (radius 0),
+    // never a floating rounded-corner blur-fill card.
+    let clip = Clip::read(&json!({
+        "width": 1920,
+        "height": 1080,
+        "kind": "camera",
+        "name": "wide.mp4",
+    }));
+    let salient = Salient {
+        center: [0.65, 0.4],
+        bx: [0.55, 0.2, 0.2, 0.4],
+    };
+    let layout = plan_shot_layout(
+        &clip,
+        (1080.0, 1920.0),
+        None,
+        None,
+        Some(salient),
+        None,
+        0,
+        1.0,
+        false,
+    );
+    assert_eq!(layout.kind, "fill");
+    assert_eq!(
+        layout
+            .json
+            .get("radius")
+            .map(|v| v.to_value())
+            .and_then(|v| v.as_f64()),
+        Some(0.0)
+    );
+    assert!(layout.json.get("backdrop").is_none());
+
+    // Screen recording with an explicit camera partner keeps screen-over opt-in working.
+    let screen = Clip::read(&json!({
+        "width": 1920,
+        "height": 1080,
+        "kind": "screen",
+        "name": "demo.mp4",
+    }));
+    let partner = Partner {
+        width: 1920.0,
+        height: 1080.0,
+        focus: Some([0.5, 0.4]),
+    };
+    let over = plan_shot_layout(
+        &screen,
+        (1920.0, 1080.0),
+        None,
+        None,
+        None,
+        Some(&partner),
+        1,
+        1.0,
+        false,
+    );
+    assert_eq!(over.kind, "screen-over");
+}
+
+#[test]
+fn compose_scene_auto_stretches_and_auto_promotes_hero_and_snaps_to_cues() {
+    use crate::scene::compose::{ComposeOptions, ComposeTiming, compose_scene_with_timing};
+    use crate::scene::values::{Fields, object};
+
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let media_fn = |_: &str| Err(crate::BlocksError::InvalidInput("no media".into()));
+    let options = ComposeOptions {
+        fonts: &fonts,
+        media: &media_fn,
+        brand: None,
+        faces: None,
+        logo: None,
+        scene_id: "s1",
+        taken: Default::default(),
+        suffix: "",
+        renumber: false,
+        reduced: false,
+        own_roles: Default::default(),
+    };
+
+    // Promo with NO explicit hero beat, NO feature-callout, dur too short, and total too short:
+    // should auto-stretch and auto-promote a hero beat instead of refusing.
+    let input = object(json!({
+        "type": "promo",
+        "format": "1920x1080",
+        "duration": 2.0,
+        "beats": [
+            { "recipe": "logo-sting", "text": "Orbit", "dur": 0.6 },
+            { "recipe": "headline-reveal", "text": "Edit videos with code", "dur": 0.6 },
+        ]
+    }));
+    let rhythm = kino_schema::Rhythm {
+        bpm: 120.0,
+        offset: 0.0,
+    };
+    let cues = vec![kino_schema::Cue {
+        name: "hit".to_string(),
+        time: 2.0,
+        kind: kino_schema::CueKind::Marker,
+        layer: None,
+        media: None,
+        weight: None,
+        band: None,
+        rank: None,
+        downbeat: None,
+        fitted: None,
+        extra: BTreeMap::new(),
+    }];
+    let made = compose_scene_with_timing(
+        &input,
+        &options,
+        ComposeTiming {
+            rhythm: Some(&rhythm),
+            cues: &cues,
+        },
+    )
+    .expect("compose_scene should auto-repair instead of refusing");
+
+    assert!(made.duration > 2.0, "expected duration auto-stretch");
+    assert!(
+        made.notes.iter().any(|n| n.contains("stretched")),
+        "expected stretch note, got {:?}",
+        made.notes
+    );
+    assert!(
+        made.notes.iter().any(|n| n.contains("promoted to hero")),
+        "expected hero promotion note, got {:?}",
+        made.notes
+    );
+    assert!(
+        made.layers.iter().any(|l| l.string("role") == "hero"),
+        "expected at least one layer promoted to role=hero"
+    );
+
+    // Direct check of beat/cue boundary snapping helper.
+    let mut bounds = vec![0.0, 2.18, 4.0];
+    let delays = crate::scene::compose::snap_bounds_to_hits(
+        &mut bounds,
+        4.0,
+        Some(&rhythm),
+        &cues,
+        30.0,
+        &[1.0, 1.0],
+    );
+    assert!(
+        (bounds[1] - 2.0).abs() < 1e-3,
+        "boundary should snap to cue at 2.0 s, got {}",
+        bounds[1]
+    );
+    assert!(delays[1] <= 0.35 && delays[1] >= 0.0);
+}
+
+#[test]
+fn rhythm_arc_varies_every_consecutive_two_bar_phrase_deterministically() {
+    use crate::footage_plan::pace::{RhythmArcInput, Section, phrase_plan, solve_rhythm_arc};
+
+    let beat_times: Vec<f64> = (0..=48).map(|i| i as f64 * 0.5).collect();
+    let sections = vec![
+        Section {
+            from: 0.0,
+            to: 8.0,
+            kind: "intro".into(),
+            energy: 0.2,
+            smooth: true,
+            beats: [4.0, 8.0],
+            starts: true,
+        },
+        Section {
+            from: 8.0,
+            to: 16.0,
+            kind: "drop".into(),
+            energy: 0.9,
+            smooth: false,
+            beats: [1.0, 2.0],
+            starts: true,
+        },
+        Section {
+            from: 16.0,
+            to: 24.0,
+            kind: "verse".into(),
+            energy: 0.5,
+            smooth: false,
+            beats: [2.0, 4.0],
+            starts: true,
+        },
+    ];
+    let input = RhythmArcInput {
+        pace: "promo",
+        total_beats: 48,
+        beats_per_bar: 4,
+        beat_times: &beat_times,
+        onsets: &[8.0, 8.15, 8.3, 8.5, 8.75, 9.0, 9.25, 9.5, 9.75],
+        sections: &sections,
+        seed: 42,
+    };
+    let a = solve_rhythm_arc(&input);
+    let b = solve_rhythm_arc(&input);
+    assert_eq!(a, b, "rhythm arc must be deterministic per seed");
+    assert!(a.len() >= 6, "expected 2-bar phrases across 48 beats");
+    for w in a.windows(2) {
+        assert_ne!(
+            w[0].beats, w[1].beats,
+            "consecutive 2-bar phrases must not share inter-cut spacing: {a:?}"
+        );
+    }
+
+    let default_arc = phrase_plan("promo", 40);
+    assert!(default_arc.len() >= 5);
+    for w in default_arc.windows(2) {
+        assert_ne!(w[0].beats, w[1].beats);
+    }
+
+    let vel_arc = phrase_plan("velocity", 40);
+    assert!(vel_arc.len() >= 5);
+    for p in &vel_arc {
+        assert!(p.beats <= 3.0, "velocity arc should stay <= 3 beats: {p:?}");
+    }
+    for w in vel_arc.windows(2) {
+        assert_ne!(w[0].beats, w[1].beats);
+    }
+}
+
+#[test]
+fn footage_ops_uses_song_fitted_fades_and_opt_out_sound_design() {
+    let empty_clips = serde_json::Map::new();
+    let plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 12.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 12.0, "in": 0.0, "duration": 12.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0, "volume": 0.8 },
+        "hits": [
+            { "at": 0.0, "weight": 0.99 },
+            { "at": 6.0, "weight": 0.95 },
+            { "at": 2.0, "weight": 0.7 }
+        ],
+        "sfx": [{ "src": "whoosh.wav", "kind": "whoosh" }],
+    });
+    let ops = crate::footage_plan::footage_ops(&plan, &empty_clips, None);
+    let music_op = ops
+        .iter()
+        .find(|o| o.get("name").and_then(|v| v.as_str()) == Some("music"))
+        .expect("music layer op");
+    let anims = music_op["animations"].as_array().unwrap();
+    let fade_in = anims[0]["duration"].as_f64().unwrap();
+    let fade_out = anims[1]["duration"].as_f64().unwrap();
+    let fade_out_ease = anims[1]["easing"].as_str().unwrap();
+    assert!(
+        fade_in.is_finite() && (0.05..=0.5).contains(&fade_in),
+        "fade_in out of song-fitted bounds: {fade_in}"
+    );
+    assert!(
+        fade_out.is_finite() && (0.25..=1.2).contains(&fade_out),
+        "fade_out out of song-fitted bounds: {fade_out}"
+    );
+    assert!(
+        matches!(fade_out_ease, "quart-out" | "ease-in"),
+        "unexpected fade_out easing: {fade_out_ease}"
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("place_sounds")),
+        "expected place_sounds when real sfx and strong hits are present"
+    );
+    // song_move must pick the strongest non-opening peak hit (6.0 s), never t = 0.0.
+    let song_move = ops
+        .iter()
+        .find(|o| o.get("op").and_then(|v| v.as_str()) == Some("song_move"))
+        .expect("expected song_move on peak hit");
+    assert_eq!(song_move["at"].as_f64(), Some(6.0));
+
+    // (a) Real SFX present + soundDesign: false must suppress place_sounds and song_move.
+    let opt_out_plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 12.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 12.0, "in": 0.0, "duration": 12.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0, "volume": 0.8 },
+        "hits": [{ "at": 4.0, "weight": 0.9 }],
+        "sfx": [{ "src": "whoosh.wav", "kind": "whoosh" }],
+        "soundDesign": false,
+    });
+    let opt_out_ops = crate::footage_plan::footage_ops(&opt_out_plan, &empty_clips, None);
+    assert!(
+        !opt_out_ops
+            .iter()
+            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("place_sounds"))
+    );
+    assert!(
+        !opt_out_ops
+            .iter()
+            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("song_move"))
+    );
+
+    // (b) No SFX assets + default soundDesign must not invent fake place_sounds ops.
+    let no_sfx_plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 12.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 12.0, "in": 0.0, "duration": 12.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0, "volume": 0.8 },
+        "hits": [{ "at": 4.0, "weight": 0.9 }],
+    });
+    let no_sfx_ops = crate::footage_plan::footage_ops(&no_sfx_plan, &empty_clips, None);
+    assert!(
+        !no_sfx_ops
+            .iter()
+            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("place_sounds"))
+    );
+
+    // Omitted music.volume defaults to a finite numeric volume (never JSON null).
+    let no_vol_plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 10.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 10.0, "in": 0.0, "duration": 10.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0 },
+    });
+    let no_vol_ops = crate::footage_plan::footage_ops(&no_vol_plan, &empty_clips, None);
+    let no_vol_music = no_vol_ops
+        .iter()
+        .find(|o| o.get("name").and_then(|v| v.as_str()) == Some("music"))
+        .unwrap();
+    assert_eq!(no_vol_music["properties"]["volume"].as_f64(), Some(1.0));
+    assert_eq!(
+        no_vol_music["animations"][0]["to"]["volume"].as_f64(),
+        Some(1.0)
+    );
+    assert_eq!(
+        no_vol_music["animations"][1]["from"]["volume"].as_f64(),
+        Some(1.0)
+    );
+
+    // offset >= source duration produces mediaDuration == 0 and no zero/negative fades.
+    let past_end_plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 10.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 10.0, "in": 0.0, "duration": 10.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 25.0, "duration": 20.0, "volume": 0.8 },
+    });
+    let past_end_ops = crate::footage_plan::footage_ops(&past_end_plan, &empty_clips, None);
+    let past_end_music = past_end_ops
+        .iter()
+        .find(|o| o.get("name").and_then(|v| v.as_str()) == Some("music"))
+        .unwrap();
+    assert_eq!(
+        past_end_music["properties"]["mediaDuration"].as_f64(),
+        Some(0.0)
+    );
+    assert!(past_end_music["animations"].as_array().unwrap().is_empty());
 }

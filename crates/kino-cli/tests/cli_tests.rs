@@ -669,7 +669,7 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
 
     let agy_cfg = fake_home
         .join(".gemini")
-        .join("antigravity")
+        .join("config")
         .join("mcp_config.json");
     fs::create_dir_all(agy_cfg.parent().unwrap()).unwrap();
     fs::write(
@@ -1356,5 +1356,104 @@ async fn skill_fields_reference_lists_all_agent_operations() {
         listed.len() >= 95,
         "expected full edit op sheet in fields.md, found {}",
         listed.len()
+    );
+}
+
+#[tokio::test]
+async fn mcp_backend_forwards_calls_to_live_server_and_falls_back_locally() {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    use kino_cli::client::LiveOrLocalToolBackend;
+    use kino_mcp::protocol::ToolBackend;
+    use kino_server::{ServerConfig, ServerOptions, spawn_server};
+
+    // 1. Live server present: MCP call routes through HTTP into the live server's AgentService,
+    //    so its in-memory crew tracker records the call and its `why` for the desktop UI.
+    let live_tmp = TempDir::new("mcp-live-forward");
+    let server_svc = Arc::new(
+        AgentService::open(ServiceConfig::new(live_tmp.path())).expect("open server service"),
+    );
+    let cfg = ServerConfig {
+        bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        token: None,
+        cors_origin: None,
+    };
+    let running = spawn_server(
+        Arc::clone(&server_svc),
+        cfg,
+        ServerOptions {
+            write_runtime_json: true,
+            ..ServerOptions::default()
+        },
+    )
+    .await
+    .expect("spawn local server");
+
+    let local_svc = Arc::new(
+        AgentService::open(ServiceConfig::new(live_tmp.path())).expect("open local service"),
+    );
+    let backend = LiveOrLocalToolBackend::new(
+        Arc::clone(&local_svc),
+        live_tmp.path().to_path_buf(),
+        None,
+        None,
+    );
+    let mut caller = kino_agent::CallerContext::for_channel("mcp");
+    caller.session_id = Some("mcp-session-test".to_string());
+    caller.client = Some("agy".to_string());
+
+    let resp = backend
+        .call(
+            ToolVerb::Project,
+            json!({ "action": "create", "name": "Live MCP Test", "why": "create test project" }),
+            caller.clone(),
+        )
+        .await
+        .expect("mcp backend call");
+    assert!(resp.ok, "forwarded MCP call should succeed: {resp:?}");
+
+    let server_calls = server_svc.crew().snapshot().calls;
+    assert!(
+        server_calls
+            .iter()
+            .any(|c| c.verb == "project" && c.why.as_deref() == Some("create test project")),
+        "live server crew should record forwarded MCP call with why: {server_calls:?}"
+    );
+    assert!(
+        local_svc.crew().snapshot().calls.is_empty(),
+        "isolated local service should not handle calls when live server is reachable"
+    );
+
+    let _ = running.shutdown().await;
+
+    // 2. Standalone fallback: with no live server, MCP call executes in-process cleanly.
+    let standalone_tmp = TempDir::new("mcp-standalone-fallback");
+    let standalone_svc = Arc::new(
+        AgentService::open(ServiceConfig::new(standalone_tmp.path())).expect("open standalone"),
+    );
+    let standalone_backend = LiveOrLocalToolBackend::new(
+        Arc::clone(&standalone_svc),
+        standalone_tmp.path().to_path_buf(),
+        None,
+        None,
+    );
+    let fallback_resp = standalone_backend
+        .call(
+            ToolVerb::Library,
+            json!({ "topic": "op", "why": "standalone check" }),
+            caller,
+        )
+        .await
+        .expect("standalone fallback call");
+    assert!(fallback_resp.ok);
+    assert!(
+        standalone_svc
+            .crew()
+            .snapshot()
+            .calls
+            .iter()
+            .any(|c| c.verb == "library"),
+        "standalone service should execute and record calls when no server runs"
     );
 }

@@ -470,6 +470,269 @@ fn palette_of(view: &CheckView) -> Vec<String> {
     colors
 }
 
+fn scrim_color_for(text_color: &str) -> &'static str {
+    let l = hex_rgba(text_color)
+        .map(|rgba| luminance([rgba[0], rgba[1], rgba[2]]))
+        .unwrap_or(1.0);
+    if l < 0.35 { "#f5f5f7" } else { "#0b0b0c" }
+}
+
+fn padded_plate_rect(b: Rect, view: &CheckView, font_size: f64) -> Rect {
+    let px = (font_size * 0.24).clamp(10.0, 36.0);
+    let py = (font_size * 0.16).clamp(8.0, 28.0);
+    let frame = view.frame_rect();
+    Rect::new(
+        (b.x0 - px).max(frame.x0).round(),
+        (b.y0 - py).max(frame.y0).round(),
+        (b.x1 + px).min(frame.x1).round(),
+        (b.y1 + py).min(frame.y1).round(),
+    )
+}
+
+fn collides_other_text(view: &CheckView, item: &ViewItem, cand: Rect, idx: usize) -> bool {
+    let pad = 8.0;
+    let expanded = Rect::new(cand.x0 - pad, cand.y0 - pad, cand.x1 + pad, cand.y1 + pad);
+    view.items.iter().any(|other| {
+        other.id != item.id
+            && other.kind == "text"
+            && !other.is_mask
+            && other.samples.opacity[idx] >= 0.25
+            && {
+                let ob = box_at(other, idx);
+                overlap_area(expanded, ob) > 0.0
+            }
+    })
+}
+
+fn safe_move_candidates(view: &CheckView, item: &ViewItem, b: Rect, idx: usize) -> Vec<(f64, f64)> {
+    let margin_x = view.width * 0.08;
+    let margin_y = view.height * 0.08;
+    let min_x = margin_x;
+    let max_x = (view.width - margin_x - b.width()).max(min_x);
+    let min_y = margin_y;
+    let max_y = (view.height - margin_y - b.height()).max(min_y);
+    let anchors_x = [
+        b.x0.clamp(min_x, max_x),
+        min_x,
+        (min_x + max_x) * 0.5,
+        max_x,
+    ];
+    let anchors_y = [
+        min_y,
+        min_y + (max_y - min_y) * 0.25,
+        (min_y + max_y) * 0.5,
+        min_y + (max_y - min_y) * 0.75,
+        max_y,
+    ];
+    let mut cands: Vec<(f64, f64)> = Vec::new();
+    for &tx in &anchors_x {
+        for &ty in &anchors_y {
+            let dx = (tx - b.x0).round();
+            let dy = (ty - b.y0).round();
+            if dx.abs() < 4.0 && dy.abs() < 4.0 {
+                continue;
+            }
+            let cand = Rect::new(b.x0 + dx, b.y0 + dy, b.x1 + dx, b.y1 + dy);
+            if collides_other_text(view, item, cand, idx) {
+                continue;
+            }
+            if !cands
+                .iter()
+                .any(|&(ex, ey)| (ex - dx).abs() < 6.0 && (ey - dy).abs() < 6.0)
+            {
+                cands.push((dx, dy));
+            }
+        }
+    }
+    cands.sort_by(|a, b| (a.0 * a.0 + a.1 * a.1).total_cmp(&(b.0 * b.0 + b.1 * b.1)));
+    cands
+}
+
+fn minimal_scrim_opacity(
+    text_color: &str,
+    scrim: &str,
+    samples: &[(usize, f64, String, Vec<[u8; 3]>)],
+    item: &ViewItem,
+    required: f64,
+) -> f64 {
+    let Some(srgba) = hex_rgba(scrim) else {
+        return 0.78;
+    };
+    let steps = [0.50, 0.58, 0.66, 0.72, 0.78, 0.85, 0.92];
+    for &a in &steps {
+        let passes_all = samples.iter().all(|(idx, _, _, behind)| {
+            let composited: Vec<[u8; 3]> = behind
+                .iter()
+                .map(|&px| {
+                    [
+                        (srgba[0] as f64 * a + px[0] as f64 * (1.0 - a)).round() as u8,
+                        (srgba[1] as f64 * a + px[1] as f64 * (1.0 - a)).round() as u8,
+                        (srgba[2] as f64 * a + px[2] as f64 * (1.0 - a)).round() as u8,
+                    ]
+                })
+                .collect();
+            contrast_over(text_color, item.samples.opacity[*idx] as f64, &composited)
+                .is_some_and(|r| r >= required)
+        });
+        if passes_all {
+            return a;
+        }
+    }
+    0.85
+}
+
+struct ContrastCascadeInput<'a> {
+    palette: &'a [String],
+    measured_list: &'a [(usize, f64, String, Vec<[u8; 3]>)],
+    frame_map: &'a HashMap<usize, RgbaFrame>,
+    worst: &'a (usize, f64, String, Vec<[u8; 3]>),
+    halo: Option<([f64; 3], f64)>,
+    required: f64,
+}
+
+fn contrast_fix_cascade(
+    item: &ViewItem,
+    view: &CheckView,
+    input: &ContrastCascadeInput<'_>,
+) -> FixSpec {
+    let ContrastCascadeInput {
+        palette,
+        measured_list,
+        frame_map,
+        worst,
+        halo,
+        required,
+    } = *input;
+    // Step 1: High-contrast text fill from scene palette / light-dark polarity.
+    let mut passing_all: Vec<&String> = palette
+        .iter()
+        .filter(|c| {
+            measured_list.iter().all(|(idx, _, _, behind)| {
+                contrast_over(c, item.samples.opacity[*idx] as f64, behind)
+                    .is_some_and(|v| v >= required)
+            })
+        })
+        .collect();
+    passing_all.sort_by(|a, b| color_distance(a, &worst.2).total_cmp(&color_distance(b, &worst.2)));
+    if let Some(&best_color) = passing_all.first() {
+        let mut props = BTreeMap::new();
+        props.insert("fill".to_string(), json!(best_color));
+        return FixSpec::Item {
+            item_id: item.id.clone(),
+            properties: props,
+            auto: true,
+            why: Some(format!(
+                "{best_color} is the nearest color in the scene that passes"
+            )),
+        };
+    }
+
+    // Step 2: Move text to a cleaner safe-area region (preserving fill first, then pairing
+    // with a high-contrast palette fill if needed).
+    let worst_box = box_at(item, worst.0);
+    let candidates = safe_move_candidates(view, item, worst_box, worst.0);
+    let behind_at_shift = |idx: usize, dx: f64, dy: f64| -> Option<Vec<[u8; 3]>> {
+        let frame = frame_map.get(&idx)?;
+        let shifted = {
+            let b = box_at(item, idx);
+            Rect::new(b.x0 + dx, b.y0 + dy, b.x1 + dx, b.y1 + dy)
+        };
+        let mut behind = pixels_behind(frame, shifted, view.width);
+        if behind.is_empty() {
+            return None;
+        }
+        if let Some((rgb, a)) = halo {
+            for px in &mut behind {
+                px[0] = (rgb[0] * a + px[0] as f64 * (1.0 - a)).round() as u8;
+                px[1] = (rgb[1] * a + px[1] as f64 * (1.0 - a)).round() as u8;
+                px[2] = (rgb[2] * a + px[2] as f64 * (1.0 - a)).round() as u8;
+            }
+        }
+        Some(behind)
+    };
+    for &(dx, dy) in &candidates {
+        let all_samples: Vec<(usize, Vec<[u8; 3]>)> = measured_list
+            .iter()
+            .filter_map(|(idx, _, _, _)| behind_at_shift(*idx, dx, dy).map(|b| (*idx, b)))
+            .collect();
+        if all_samples.len() != measured_list.len() {
+            continue;
+        }
+        if all_samples.iter().all(|(idx, behind)| {
+            contrast_over(&worst.2, item.samples.opacity[*idx] as f64, behind)
+                .is_some_and(|v| v >= required)
+        }) {
+            return FixSpec::Move {
+                item_id: item.id.clone(),
+                dx,
+                dy,
+                auto: true,
+                why: Some("moved text to a cleaner safe-area region for contrast".to_string()),
+            };
+        }
+    }
+    for &(dx, dy) in &candidates {
+        let all_samples: Vec<(usize, Vec<[u8; 3]>)> = measured_list
+            .iter()
+            .filter_map(|(idx, _, _, _)| behind_at_shift(*idx, dx, dy).map(|b| (*idx, b)))
+            .collect();
+        if all_samples.len() != measured_list.len() {
+            continue;
+        }
+        let mut spot_colors: Vec<&String> = palette
+            .iter()
+            .filter(|c| {
+                all_samples.iter().all(|(idx, behind)| {
+                    contrast_over(c, item.samples.opacity[*idx] as f64, behind)
+                        .is_some_and(|v| v >= required)
+                })
+            })
+            .collect();
+        spot_colors
+            .sort_by(|a, b| color_distance(a, &worst.2).total_cmp(&color_distance(b, &worst.2)));
+        if let Some(&best_color) = spot_colors.first() {
+            let mut props = BTreeMap::new();
+            props.insert("fill".to_string(), json!(best_color));
+            return FixSpec::Group {
+                changes: vec![
+                    FixSpec::Move {
+                        item_id: item.id.clone(),
+                        dx,
+                        dy,
+                        auto: true,
+                        why: None,
+                    },
+                    FixSpec::Item {
+                        item_id: item.id.clone(),
+                        properties: props,
+                        auto: true,
+                        why: None,
+                    },
+                ],
+                auto: true,
+                push: false,
+                why: Some(format!(
+                    "moved text to a cleaner safe-area region with {best_color} fill"
+                )),
+            };
+        }
+    }
+
+    // Step 3 (last resort): subtle timed scrim/plate inheriting the text's visibility and animations.
+    let scrim_fill = scrim_color_for(&worst.2);
+    let scrim_alpha = minimal_scrim_opacity(&worst.2, scrim_fill, measured_list, item, required);
+    let font_size = view.drawn_size(item);
+    let radius = (font_size * 0.16).clamp(6.0, 14.0).round();
+    FixSpec::Plate {
+        item_id: item.id.clone(),
+        box_rect: padded_plate_rect(worst_box, view, font_size),
+        fill: scrim_fill.to_string(),
+        opacity: scrim_alpha,
+        radius,
+        auto: true,
+    }
+}
+
 fn color_distance(a: &str, b: &str) -> f64 {
     let (Some(x), Some(y)) = (hex_rgba(a), hex_rgba(b)) else {
         return f64::INFINITY;
@@ -651,36 +914,18 @@ pub fn check_contrast(
             Severity::Error
         };
 
-        // Find nearest palette color passing all measured frames
-        let mut passing_all: Vec<&String> = palette
-            .iter()
-            .filter(|c| {
-                measured_list.iter().all(|(idx, _, _, behind)| {
-                    contrast_over(c, item.samples.opacity[*idx] as f64, behind)
-                        .is_some_and(|v| v >= required)
-                })
-            })
-            .collect();
-        passing_all
-            .sort_by(|a, b| color_distance(a, &worst.2).total_cmp(&color_distance(b, &worst.2)));
-
-        let fix = if let Some(&best_color) = passing_all.first() {
-            let mut props = BTreeMap::new();
-            props.insert("fill".to_string(), json!(best_color));
-            FixSpec::Item {
-                item_id: item.id.clone(),
-                properties: props,
-                auto: true,
-                why: Some(format!(
-                    "{best_color} is the nearest color in the scene that passes"
-                )),
-            }
-        } else {
-            FixSpec::hint(format!(
-                "Add a dark scrim gradient, halo shadow, or solid plate behind {} so contrast reaches {required}:1.",
-                ctx.format_item_name(Some(&item.name))
-            ))
-        };
+        let fix = contrast_fix_cascade(
+            item,
+            view,
+            &ContrastCascadeInput {
+                palette: &palette,
+                measured_list: &measured_list,
+                frame_map: &frame_map,
+                worst,
+                halo,
+                required,
+            },
+        );
 
         let ratio_rounded = (worst.1 * 100.0).round() / 100.0;
         let at = sec(view.times[worst.0]);
@@ -1696,6 +1941,32 @@ pub fn check_dark_under_title(
         }
         let from = view.times[shown[0]];
         let to = view.times[*shown.last().unwrap()];
+        let mid_idx = shown[shown.len() / 2];
+        let title_fill = fill_colors_at(title, mid_idx)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "#ffffff".to_string());
+        let title_luma = hex_rgba(&title_fill)
+            .map(|rgba| luminance([rgba[0], rgba[1], rgba[2]]))
+            .unwrap_or(1.0);
+        // Never slap an opaque dark rounded card onto dark footage. If the title itself is dark,
+        // lift its fill to crisp light text; otherwise leave a craft hint to adjust the clip timing.
+        let fix = if title_luma < 0.35 {
+            let mut props = BTreeMap::new();
+            props.insert("fill".to_string(), json!("#f5f5f7"));
+            FixSpec::Item {
+                item_id: title.id.clone(),
+                properties: props,
+                auto: true,
+                why: Some(
+                    "lifted dark title fill to #f5f5f7 for clarity over dark footage".to_string(),
+                ),
+            }
+        } else {
+            FixSpec::hint(
+                "Show a clearer moment of the clip under the title (adjust mediaOffset) or move the title to a stronger shot.",
+            )
+        };
         findings.push(
             Finding::new(
                 "dark_under_title",
@@ -1715,9 +1986,7 @@ pub fn check_dark_under_title(
                 format!("{} of {TITLE_SAMPLES} samples dark or flat", empty.len()),
                 format!("luma >= {DARK_LUMA} and spread >= {FLAT_SPREAD}"),
             )
-            .with_fix(FixSpec::hint(
-                "Show a clearer moment of the clip under the title (adjust mediaOffset), put the title on a deliberate card, or move the title to a stronger shot.",
-            )),
+            .with_fix(fix),
         );
     }
     findings
@@ -1790,13 +2059,55 @@ pub fn check_text_on_busy(
         if share < limit {
             continue;
         }
+        let busy_fix = safe_move_candidates(view, item, b, idx)
+            .into_iter()
+            .find_map(|(dx, dy)| {
+                let cand_around = Rect::new(
+                    around.x0 + dx,
+                    around.y0 + dy,
+                    around.x1 + dx,
+                    around.y1 + dy,
+                );
+                let cand_box = match inset {
+                    Some(pic) => intersection(cand_around, box_at(pic, idx)),
+                    None => cand_around,
+                };
+                if edge_share(&frame, cand_box, view.width) < limit {
+                    Some(FixSpec::Move {
+                        item_id: item.id.clone(),
+                        dx,
+                        dy,
+                        auto: true,
+                        why: Some("moved text to a calmer part of the frame".to_string()),
+                    })
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| {
+                let text_fill = fill_colors_at(item, idx)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| "#ffffff".to_string());
+                let font_size = view.drawn_size(item);
+                let radius = (font_size * 0.16).clamp(6.0, 14.0).round();
+                FixSpec::Plate {
+                    item_id: item.id.clone(),
+                    box_rect: padded_plate_rect(b, view, font_size),
+                    fill: scrim_color_for(&text_fill).to_string(),
+                    opacity: 0.72,
+                    radius,
+                    auto: true,
+                }
+            });
         let mut f = Finding::new(
             "text_on_busy",
             Severity::Warn,
             format!(
                 "{} sits over {} at {}s; the words fight the picture.",
                 ctx.format_item_name(Some(&item.name)),
-                inset.map_or("busy detail".to_string(), |p| ctx.format_item_name(Some(&p.name))),
+                inset.map_or("busy detail".to_string(), |p| ctx
+                    .format_item_name(Some(&p.name))),
                 sec(view.times[idx])
             ),
         )
@@ -1807,9 +2118,7 @@ pub fn check_text_on_busy(
             format!("{}% edge pixels behind it", (share * 100.0).round() as i32),
             format!("under {}%", (limit * 100.0).round() as i32),
         )
-        .with_fix(FixSpec::hint(
-            "Move the text to a calm part of the frame, blur or dim what is behind it, or place a solid plate underneath.",
-        ));
+        .with_fix(busy_fix);
         if let Some(pic) = inset {
             f = f.with_other(&pic.id);
         }
@@ -1926,6 +2235,37 @@ pub fn check_small_on_empty(
             .and_then(|id| view.item_by_id(id))
             .map(|i| ctx.format_item_name(Some(&i.name)))
             .unwrap_or_else(|| "the picture".to_string());
+        let empty_fix = holder_id
+            .as_deref()
+            .and_then(|hid| view.item_by_id(hid))
+            .filter(|it| matches!(it.kind.as_str(), "video" | "image"))
+            .map(|holder| {
+                let mid = (from + to) / 2;
+                let hb = box_at(holder, mid);
+                let holder_share = view.frame_share(hb).max(0.05);
+                let scale = (((0.70 / holder_share).sqrt() * 100.0).round() / 100.0).clamp(1.25, 2.5);
+                let (bcx, bcy) = hb.center();
+                let (fcx, fcy) = (view.width * 0.5, view.height * 0.5);
+                let [ax, ay] = view
+                    .layer_of(&holder.id)
+                    .and_then(|l| l.anchor)
+                    .unwrap_or([50.0, 50.0]);
+                let dx = ((fcx - bcx) - (scale - 1.0) * (0.5 - ax / 100.0) * hb.width()).round();
+                let dy = ((fcy - bcy) - (scale - 1.0) * (0.5 - ay / 100.0) * hb.height()).round();
+                FixSpec::Transform {
+                    item_id: holder.id.clone(),
+                    scale,
+                    dx,
+                    dy,
+                    auto: true,
+                    why: Some(format!("scaled picture up {scale}x toward center to fill the empty frame")),
+                }
+            })
+            .unwrap_or_else(|| {
+                FixSpec::hint(
+                    "Scale the picture up and crop to the subject, set it in a scene, or give the frame texture or a background.",
+                )
+            });
         let mut f = Finding::new(
             "small_on_empty",
             Severity::Warn,
@@ -1944,9 +2284,7 @@ pub fn check_small_on_empty(
             format!("{}% of the frame has content", (share * 100.0).round() as i32),
             format!("{}% or more", (limit * 100.0).round() as i32),
         )
-        .with_fix(FixSpec::hint(
-            "Scale the picture up and crop to the subject, set it in a scene, or give the frame texture or a background.",
-        ));
+        .with_fix(empty_fix);
         if let Some(hid) = holder_id {
             f = f.with_item(hid);
         }

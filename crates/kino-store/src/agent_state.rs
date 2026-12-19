@@ -5,7 +5,7 @@
 //! Ported 1:1 from `backend/agent/state.mjs`, `backend/agent/service.mjs`,
 //! `backend/house-memory.mjs`, and `backend/agent/taste-log.mjs`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -257,8 +257,13 @@ pub fn current_turn(state: &mut AgentState, now_ms: i64) -> &mut AgentTurn {
     state.turns.last_mut().expect("turn exists")
 }
 
+/// A cached agent state, its JSON text and the stamp of the file it came from. Other kino
+/// processes (each `kino mcp` and the app) write the same file, so a hit counts only while the
+/// file's stamp is unchanged.
+type CachedState = (AgentState, String, Option<FileStamp>);
+
 struct AgentStateInner {
-    cache: LruMap<String, (AgentState, String)>,
+    cache: LruMap<String, CachedState>,
     recent_events: LruMap<String, Vec<Value>>,
     event_line_counts: LruMap<String, usize>,
     removals: LruMap<String, u64>,
@@ -325,11 +330,25 @@ impl AgentStateStore {
         ))
     }
 
+    /// The cached state when the file still has the stamp it was read or written with.
+    fn cached_if_fresh(
+        inner: &mut AgentStateInner,
+        project_id: &str,
+        stamp: Option<FileStamp>,
+    ) -> Option<(AgentState, String)> {
+        let (state, text, cached) = inner.cache.get(&project_id.to_string())?;
+        (*cached == stamp).then(|| (state.clone(), text.clone()))
+    }
+
     fn load_state_sync(&self, project_id: &str) -> StoreResult<(AgentState, String)> {
+        let path = self.state_file_path(project_id);
+        // Stamp first: a write by another process after this point changes the stamp, so the
+        // next call reads the file again.
+        let stamp = file_stamp(&path)?;
         let removal_gen = {
             let mut inner = self.inner.lock().expect("agent state lock poisoned");
-            if let Some(hit) = inner.cache.get(&project_id.to_string()) {
-                return Ok(hit.clone());
+            if let Some(hit) = Self::cached_if_fresh(&mut inner, project_id, stamp) {
+                return Ok(hit);
             }
             inner
                 .removals
@@ -338,7 +357,6 @@ impl AgentStateStore {
                 .unwrap_or(0)
         };
 
-        let path = self.state_file_path(project_id);
         let state = match fs::read_to_string(&path) {
             Ok(text) => {
                 // Merge stored JSON over default emptyAgentState() so new fields get defaults.
@@ -369,8 +387,8 @@ impl AgentStateStore {
         let serialized = serde_json::to_string(&state)?;
 
         let mut inner = self.inner.lock().expect("agent state lock poisoned");
-        if let Some(hit) = inner.cache.get(&project_id.to_string()) {
-            return Ok(hit.clone());
+        if let Some(hit) = Self::cached_if_fresh(&mut inner, project_id, stamp) {
+            return Ok(hit);
         }
         let current_gen = inner
             .removals
@@ -378,11 +396,28 @@ impl AgentStateStore {
             .copied()
             .unwrap_or(0);
         if current_gen == removal_gen {
-            inner
-                .cache
-                .insert(project_id.to_string(), (state.clone(), serialized.clone()));
+            inner.cache.insert(
+                project_id.to_string(),
+                (state.clone(), serialized.clone(), stamp),
+            );
         }
         Ok((state, serialized))
+    }
+
+    /// Holds `<encoded-id>.lock` for one read-change-write, so two kino processes never save
+    /// from the same old copy (the later one would undo the earlier one's change).
+    fn lock_state_file(&self, project_id: &str) -> StoreResult<fs::File> {
+        ensure_private_dir(&self.projects_dir)?;
+        let path = self
+            .projects_dir
+            .join(format!("{}.lock", percent_encode_component(project_id)));
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        file.lock()?;
+        Ok(file)
     }
 
     /// Read a project's agent state (from 64-entry LRU cache or disk). Never writes to disk.
@@ -400,6 +435,8 @@ impl AgentStateStore {
         let pid = project_id.to_string();
         self.state_queues
             .run(&pid, || async {
+                // Unlocked when `_held` drops, after the write and the cache update.
+                let _held = self.lock_state_file(&pid)?;
                 let (state, prev_text) = self.load_state_sync(&pid)?;
                 let mut draft = state.clone();
                 let result = change(&mut draft);
@@ -427,9 +464,9 @@ impl AgentStateStore {
                 }
 
                 let next_text = serde_json::to_string(&draft)?;
+                let target = self.state_file_path(&pid);
                 if next_text != prev_text {
                     global_perf_counters().inc_state_writes();
-                    let target = self.state_file_path(&pid);
                     write_atomic_fast(&target, next_text.as_bytes(), FILE_MODE)?;
 
                     if draft.deck != state.deck {
@@ -438,9 +475,10 @@ impl AgentStateStore {
                     }
                 }
 
+                let stamp = file_stamp(&target)?;
                 {
                     let mut inner = self.inner.lock().expect("agent state lock poisoned");
-                    inner.cache.insert(pid.clone(), (draft, next_text));
+                    inner.cache.insert(pid.clone(), (draft, next_text, stamp));
                 }
 
                 Ok(result)
@@ -486,7 +524,7 @@ impl AgentStateStore {
             };
             let cached_deck = {
                 let inner = self.inner.lock().expect("agent state lock poisoned");
-                inner.cache.peek(&pid).and_then(|(s, _)| s.deck.clone())
+                inner.cache.peek(&pid).and_then(|(s, _, _)| s.deck.clone())
             };
             let deck = match cached_deck {
                 Some(d) => Some(d),
@@ -727,6 +765,10 @@ impl AgentStateStore {
                     .run(&pid, || async {
                         let _ = fs::remove_file(self.state_file_path(&pid));
                         let _ = fs::remove_file(self.events_file_path(&pid));
+                        let _ = fs::remove_file(
+                            self.projects_dir
+                                .join(format!("{}.lock", percent_encode_component(&pid))),
+                        );
                         {
                             let mut inner = self.inner.lock().expect("agent state lock poisoned");
                             let next_gen = inner.removals.peek(&pid).copied().unwrap_or(0) + 1;
@@ -865,18 +907,21 @@ pub struct HouseMemoryRecord {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// House memory store (`<dataRoot>/house/`) with mtime-keyed read cache.
+pub const HOUSE_MAX_FILES: usize = 64;
+pub const HOUSE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// House memory store (`<dataRoot>/house/`) with bounded LRU mtime-keyed cache and disk retention.
 #[derive(Debug, Clone)]
 pub struct HouseMemory {
     directory: PathBuf,
-    cache: Arc<StdMutex<HashMap<PathBuf, (FileStamp, HouseMemoryRecord)>>>,
+    cache: Arc<StdMutex<LruMap<PathBuf, (FileStamp, HouseMemoryRecord)>>>,
 }
 
 impl HouseMemory {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            cache: Arc::new(StdMutex::new(HashMap::new())),
+            cache: Arc::new(StdMutex::new(LruMap::new(HOUSE_MAX_FILES))),
         }
     }
 
@@ -889,7 +934,45 @@ impl HouseMemory {
             .join(format!("{}.json", percent_encode_component(project_id)))
     }
 
-    /// Save a project's house memory record atomically (`0o600`), capping moments at `HOUSE_MAX`.
+    fn prune_disk(&self, keep_path: &Path, max_files: usize, max_bytes: u64) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(&self.directory) else {
+            return Vec::new();
+        };
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                files.push((path, meta.len(), mtime));
+            }
+        }
+        files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+        let mut total_bytes: u64 = files.iter().map(|(_, len, _)| *len).sum();
+        let mut remaining = files.len();
+        let mut removed = Vec::new();
+        for (path, len, _) in files {
+            if remaining <= max_files && total_bytes <= max_bytes {
+                break;
+            }
+            if path == keep_path {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(len);
+                remaining = remaining.saturating_sub(1);
+                removed.push(path);
+            }
+        }
+        removed
+    }
+
+    /// Save a project's house memory record atomically (`0o600`), capping moments at `HOUSE_MAX`
+    /// and pruning oldest house files beyond `HOUSE_MAX_FILES` / `HOUSE_MAX_BYTES`.
     pub fn record(&self, mut entry: HouseMemoryRecord) -> StoreResult<()> {
         if entry.moments.len() > HOUSE_MAX {
             entry.moments.truncate(HOUSE_MAX);
@@ -904,10 +987,12 @@ impl HouseMemory {
         let target = self.file_of(&entry.project_id);
         let bytes = serde_json::to_vec(&entry)?;
         let stamp = write_atomic_fast(&target, &bytes, FILE_MODE)?;
-        self.cache
-            .lock()
-            .expect("house cache poisoned")
-            .insert(target, (stamp, entry));
+        let removed = self.prune_disk(&target, HOUSE_MAX_FILES, HOUSE_MAX_BYTES);
+        let mut cache = self.cache.lock().expect("house cache poisoned");
+        for path in removed {
+            cache.remove(&path);
+        }
+        cache.insert(target, (stamp, entry));
         Ok(())
     }
 
@@ -1039,7 +1124,41 @@ impl TasteLog {
         write_atomic_fast(&self.file, next.as_bytes(), FILE_MODE)?;
         Ok(())
     }
+}
 
+/// Explicit user rejections extracted from `taste/choices.jsonl`.
+///
+/// Contains only explicit rejections (never past winners), so recall avoids rejected choices
+/// without locking future videos to one look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TasteRejections {
+    pub fonts: Vec<String>,
+    pub moves: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+fn push_unique_lower(out: &mut Vec<String>, raw: &str) {
+    let norm = raw.trim().to_ascii_lowercase();
+    if !norm.is_empty() && !out.iter().any(|s| s == &norm) {
+        out.push(norm);
+    }
+}
+
+fn push_value_strings(out: &mut Vec<String>, value: &Value) {
+    match value {
+        Value::String(s) => push_unique_lower(out, s),
+        Value::Array(items) => {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    push_unique_lower(out, s);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl TasteLog {
     /// Read all choice entries currently in `choices.jsonl`.
     pub fn read_all(&self) -> StoreResult<Vec<Value>> {
         let text = match fs::read_to_string(&self.file) {
@@ -1057,5 +1176,161 @@ impl TasteLog {
             }
         }
         Ok(entries)
+    }
+
+    /// Extract explicit user rejections (`rejectedFonts`, `rejectedMoves`, `rejectedTags`,
+    /// `rejected`, and `kind: "reject"|"rejected"|"rejection"|"style.rejected"` entries).
+    /// Positive picks and winners are ignored.
+    pub fn read_rejections(&self) -> StoreResult<TasteRejections> {
+        let entries = self.read_all()?;
+        let mut rej = TasteRejections::default();
+        for entry in entries {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            if let Some(v) = obj.get("rejectedFonts") {
+                push_value_strings(&mut rej.fonts, v);
+            }
+            if let Some(v) = obj.get("rejectedMoves") {
+                push_value_strings(&mut rej.moves, v);
+            }
+            if let Some(v) = obj.get("rejectedTags") {
+                push_value_strings(&mut rej.tags, v);
+            }
+            if let Some(rejected) = obj.get("rejected") {
+                match rejected {
+                    Value::Array(_) | Value::String(_) => {
+                        push_value_strings(&mut rej.tags, rejected)
+                    }
+                    Value::Object(map) => {
+                        if let Some(v) = map.get("fonts") {
+                            push_value_strings(&mut rej.fonts, v);
+                        }
+                        if let Some(v) = map.get("moves") {
+                            push_value_strings(&mut rej.moves, v);
+                        }
+                        if let Some(v) = map.get("tags") {
+                            push_value_strings(&mut rej.tags, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let kind = obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_rejection_record = matches!(
+                kind.as_str(),
+                "reject" | "rejected" | "rejection" | "style.rejected"
+            ) || obj.get("rejected").and_then(Value::as_bool)
+                == Some(true);
+            if is_rejection_record {
+                for key in ["font", "fonts"] {
+                    if let Some(v) = obj.get(key) {
+                        push_value_strings(&mut rej.fonts, v);
+                    }
+                }
+                for key in ["move", "moves"] {
+                    if let Some(v) = obj.get(key) {
+                        push_value_strings(&mut rej.moves, v);
+                    }
+                }
+                for key in ["tag", "tags", "value", "name"] {
+                    if let Some(v) = obj.get(key) {
+                        push_value_strings(&mut rej.tags, v);
+                    }
+                }
+            }
+        }
+        Ok(rej)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn house_memory_bounds_disk_files_and_cache_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("kino-house-cap-{}", uuid::Uuid::new_v4()));
+        let house = HouseMemory::new(&dir);
+        for i in 0..(HOUSE_MAX_FILES + 4) {
+            house
+                .record(HouseMemoryRecord {
+                    project_id: format!("p-{i:03}"),
+                    name: format!("Proj {i}"),
+                    family: String::new(),
+                    rev: 1,
+                    sig_version: 2,
+                    saved_at: String::new(),
+                    moments: Vec::new(),
+                    struct_version: None,
+                    structure: None,
+                    type_version: None,
+                    type_sig: None,
+                    extra: BTreeMap::new(),
+                })
+                .expect("record");
+        }
+        let disk_count = fs::read_dir(&dir)
+            .expect("read house dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+            .count();
+        assert_eq!(disk_count, HOUSE_MAX_FILES);
+        let evicted_count = 4;
+        for i in 0..evicted_count {
+            assert!(
+                !house.file_of(&format!("p-{i:03}")).exists(),
+                "oldest house file p-{i:03} should have been evicted"
+            );
+        }
+        for i in evicted_count..(HOUSE_MAX_FILES + evicted_count) {
+            assert!(
+                house.file_of(&format!("p-{i:03}")).exists(),
+                "recent house file p-{i:03} should have been retained"
+            );
+        }
+        let cache_len = house.cache.lock().expect("lock").len();
+        assert!(cache_len <= HOUSE_MAX_FILES, "cache_len={cache_len}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn taste_log_read_rejections_extracts_only_explicit_rejections() {
+        let dir = std::env::temp_dir().join(format!("kino-taste-rej-{}", uuid::Uuid::new_v4()));
+        let log = TasteLog::new(&dir);
+        log.append(&serde_json::json!({
+            "kind": "try_pick",
+            "pick": "A",
+            "pickedName": "Editorial Paper",
+            "fonts": ["Bodoni Moda"],
+            "tags": ["paper"]
+        }))
+        .await
+        .expect("append pick");
+        log.append(&serde_json::json!({
+            "kind": "judge",
+            "winner": "B",
+            "tags": ["cobalt"]
+        }))
+        .await
+        .expect("append judge");
+        log.append(&serde_json::json!({
+            "kind": "style.rejected",
+            "font": "Anybody",
+            "move": "Whip",
+            "rejectedTags": ["neon", "Neon"],
+            "rejected": ["Poster"]
+        }))
+        .await
+        .expect("append rejection");
+        let rej = log.read_rejections().expect("read_rejections");
+        assert_eq!(rej.fonts, vec!["anybody"]);
+        assert_eq!(rej.moves, vec!["whip"]);
+        assert_eq!(rej.tags, vec!["neon", "poster"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

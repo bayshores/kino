@@ -6,12 +6,12 @@ use super::backdrop::backdrop_layers;
 use super::build::{Context, Logo, Seeded};
 use super::recipes::recipe_of;
 use super::runner::{Definition, FindMedia, Made, RunOptions, run, settings_from, without_retired};
-use super::style::{FEELS, Faces, Frame, LOOKS, Style, look_for_seed, style_with};
+use super::style::{ALL_LOOK_NAMES, FEELS, Faces, Frame, Style, look_for_seed, style_with};
 use super::transitions::{Boundary, TRANSITIONS, apply_transition, transition_names};
 use super::values::{Fields, Object, round, whole};
 use crate::BlocksError;
 use crate::formats::parse_format;
-use kino_schema::FrameRate;
+use kino_schema::{Cue, FrameRate, Rhythm};
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 pub const ENTER_DELAY: f64 = 0.2;
 pub const MAX_BEATS: usize = 12;
 pub const COMPOSITION_TYPES: [&str; 6] = ["promo", "ad", "clip", "explainer", "sting", "other"];
-const COMPOSITION_KEYS: [&str; 9] = [
-    "format", "fps", "duration", "look", "brand", "feel", "type", "seed", "beats",
+const COMPOSITION_KEYS: [&str; 11] = [
+    "format", "fps", "duration", "look", "brand", "feel", "type", "seed", "beats", "rhythm", "cues",
 ];
 const BEAT_KEYS: [&str; 12] = [
     "recipe",
@@ -190,12 +190,11 @@ pub fn read_composition(raw: &Object) -> Result<Object, BlocksError> {
         None => json!(look_for_seed(seed.as_f64().unwrap_or(1.0))),
         Some(look) => look.clone(),
     };
-    let looks = LOOKS.map(|look| look.name);
-    if !one_of(&look, &looks) {
+    if !one_of(&look, &ALL_LOOK_NAMES) {
         let name = look.as_str().unwrap_or("");
         return refuse(format!(
             "Unknown look \"{name}\". Looks: {}.",
-            looks.join(", ")
+            ALL_LOOK_NAMES.join(", ")
         ));
     }
     if given(raw, "feel").is_some_and(|feel| !one_of(feel, &FEELS)) {
@@ -230,7 +229,7 @@ pub fn read_composition(raw: &Object) -> Result<Object, BlocksError> {
     read.put("fps", fps.as_f64());
     read.put("duration", duration.clone());
     read.put("look", look);
-    for key in ["brand", "feel", "type"] {
+    for key in ["brand", "feel", "type", "rhythm", "cues"] {
         if let Some(value) = given(raw, key).filter(|value| *value != "") {
             read.put(key, value.clone());
         }
@@ -384,14 +383,127 @@ fn sum(lengths: &[f64]) -> f64 {
     round(lengths.iter().sum())
 }
 
+/// Optional musical timing context used to snap composed beat boundaries and entrances.
+#[derive(Debug, Clone, Default)]
+pub struct ComposeTiming<'a> {
+    pub rhythm: Option<&'a Rhythm>,
+    pub cues: &'a [Cue],
+}
+
+/// Collect sorted musical hit timestamps inside `(0, duration)` from cues and rhythm grid.
+fn musical_hits(duration: f64, rhythm: Option<&Rhythm>, cues: &[Cue]) -> (Vec<f64>, Vec<f64>) {
+    let mut cue_times: Vec<f64> = cues
+        .iter()
+        .map(|c| c.time)
+        .filter(|t| t.is_finite() && *t > 0.0 && *t < duration)
+        .collect();
+    cue_times.sort_by(f64::total_cmp);
+    cue_times.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+
+    let mut beat_times: Vec<f64> = Vec::new();
+    if let Some(r) = rhythm
+        && r.bpm.is_finite()
+        && r.bpm > 0.0
+    {
+        let step = 60.0 / r.bpm;
+        let offset = if r.offset.is_finite() { r.offset } else { 0.0 };
+        let mut t = offset;
+        while t < 0.0 {
+            t += step;
+        }
+        let max_beats = ((duration / step).ceil() as usize).min(2048);
+        for _ in 0..max_beats {
+            if t >= duration {
+                break;
+            }
+            if t > 0.0 {
+                beat_times.push(round(t));
+            }
+            t += step;
+        }
+    }
+    (cue_times, beat_times)
+}
+
+/// Snap interior beat boundaries and compute per-beat entrance delays aligned to musical hits.
+///
+/// Prefers explicit cue timestamps (within 0.45 s), then beat grid hits (within 0.35 s),
+/// keeping every beat above a safe minimum duration so copy remains readable.
+pub fn snap_bounds_to_hits(
+    bounds: &mut [f64],
+    duration: f64,
+    rhythm: Option<&Rhythm>,
+    cues: &[Cue],
+    fps: f64,
+    leasts: &[f64],
+) -> Vec<f64> {
+    let n = bounds.len().saturating_sub(1);
+    if n == 0 || (rhythm.is_none() && cues.is_empty()) {
+        return vec![ENTER_DELAY; n];
+    }
+    let to_frame = |time: f64| round(whole(time * fps) / fps);
+    let (cue_times, beat_times) = musical_hits(duration, rhythm, cues);
+
+    let nearest_within = |list: &[f64], target: f64, max_dist: f64| -> Option<f64> {
+        list.iter()
+            .copied()
+            .filter(|t| (*t - target).abs() <= max_dist)
+            .min_by(|a, b| (*a - target).abs().total_cmp(&(*b - target).abs()))
+    };
+
+    for i in 1..n {
+        let prev = bounds[i - 1];
+        let cur = bounds[i];
+        let next = bounds[i + 1];
+        let min_prev = leasts.get(i - 1).copied().unwrap_or(0.4);
+        let min_cur = leasts.get(i).copied().unwrap_or(0.4);
+        let lo = prev + min_prev.max(0.4);
+        let hi = next - min_cur.max(0.4);
+        if hi <= lo {
+            continue;
+        }
+        let snapped = nearest_within(&cue_times, cur, 0.45)
+            .or_else(|| nearest_within(&beat_times, cur, 0.35));
+        if let Some(hit) = snapped {
+            let candidate = to_frame(hit);
+            if candidate >= lo - 1e-6 && candidate <= hi + 1e-6 {
+                bounds[i] = candidate;
+            }
+        }
+    }
+
+    let mut enter_delays = Vec::with_capacity(n);
+    for i in 0..n {
+        let start = bounds[i];
+        let end = bounds[i + 1];
+        let least = leasts.get(i).copied().unwrap_or(0.0);
+        let slack = (end - start - least).max(0.0);
+        let max_delay = (ENTER_DELAY + slack).min(0.35);
+        let hit = cue_times
+            .iter()
+            .chain(beat_times.iter())
+            .copied()
+            .filter(|t| *t >= start - 0.01 && *t <= start + max_delay)
+            .min_by(|a, b| (*a - start).abs().total_cmp(&(*b - start).abs()));
+        let delay = match hit {
+            Some(t) => round((t - start).clamp(0.0, max_delay)),
+            None => ENTER_DELAY,
+        };
+        enter_delays.push(delay);
+    }
+    enter_delays
+}
+
 // How long each beat lasts: its dur, or the time for the recommended hold. A total duration
-// stretches the beats to fill it; when the holds do not fit, beats keep just their reading time.
+// stretches the beats to fill it; when the holds do not fit, auto-expands total duration
+// (recording a clear note) instead of hard-refusing.
 fn lengths_of(
     entries: &[Entry],
     promo: bool,
     fps: f64,
     total: Option<f64>,
-) -> Result<(Vec<f64>, f64), BlocksError> {
+    notes: &mut Vec<String>,
+) -> (Vec<f64>, f64) {
     let message = message_beat(entries, promo);
     // The beats before the message beat share at most MESSAGE_AT s, each keeping at least its
     // reading time.
@@ -424,7 +536,7 @@ fn lengths_of(
         .collect();
     let Some(duration) = total else {
         let duration = sum(&lengths);
-        return Ok((lengths, duration));
+        return (lengths, duration);
     };
     if sum(&lengths) > duration + 1e-6 {
         lengths = entries
@@ -434,47 +546,80 @@ fn lengths_of(
     }
     let needed = sum(&lengths);
     if needed > duration + 1e-6 {
-        let each: Vec<String> = entries
-            .iter()
-            .zip(&lengths)
-            .map(|(entry, length)| format!("{} {length}", entry.definition.name))
-            .collect();
-        return Err(BlocksError::Compose {
-            message: format!(
-                "These beats need at least {needed} s ({}), more than duration {duration}. Make duration at least {}, drop a beat, or shorten the copy.",
-                each.join(", "),
-                (needed * 10.0).ceil() / 10.0
-            ),
-            beat: None,
-            least: None,
-            needed: Some(needed),
-        });
+        let expanded = (needed * 100.0).ceil() / 100.0;
+        notes.push(format!(
+            "duration stretched from {duration} s to {expanded} s so every beat has time to enter, be read and leave"
+        ));
+        return (lengths, expanded);
     }
     if duration - needed > 1e-6 {
         stretch(&mut lengths, entries, duration - needed, message);
     }
-    Ok((lengths, duration))
+    (lengths, duration)
 }
 
-// A promo with no hero beat: the first feature-callout's card becomes the hero.
-fn hero_beat(kind: &str, beats: &[&Object]) -> Result<Option<usize>, BlocksError> {
+// A promo with no hero beat: auto-promote the strongest media/callout/key beat as hero
+// instead of hard-refusing.
+fn hero_beat(beats: &[&Object]) -> Option<usize> {
     let is = |beat: &Object, names: &[&str]| names.contains(&beat.string("recipe"));
+    let not_opted_out = |beat: &Object| beat.get("hero") != Some(&Value::Bool(false));
     let has_hero = beats.iter().any(|beat| {
         let chosen = beat.get("hero") == Some(&Value::Bool(true));
         chosen || (is(beat, &HERO_RECIPES) && given(beat, "media").is_some())
     });
     if has_hero {
-        return Ok(None);
+        return None;
     }
-    let found = beats
+    beats
         .iter()
-        .position(|beat| is(beat, &["feature-callout"]) && given(beat, "hero").is_none());
-    if found.is_none() {
-        return refuse(format!(
-            "A {kind} needs a hero covering 30% of the frame once (promo_basics). Add a device-slide beat with a product picture, or a feature-callout beat (its card then fills its slot as the hero)."
-        ));
+        .position(|beat| is(beat, &["feature-callout"]) && given(beat, "hero").is_none())
+        .or_else(|| {
+            beats
+                .iter()
+                .position(|beat| is(beat, &HERO_RECIPES) && not_opted_out(beat))
+        })
+        .or_else(|| {
+            beats
+                .iter()
+                .position(|beat| given(beat, "media").is_some() && not_opted_out(beat))
+        })
+        .or_else(|| {
+            beats
+                .iter()
+                .position(|beat| is(beat, &KEY_BEATS) && not_opted_out(beat))
+        })
+        .or_else(|| {
+            beats
+                .iter()
+                .position(|beat| !is(beat, &LOGO_RECIPES) && not_opted_out(beat))
+        })
+        .or((!beats.is_empty()).then_some(0))
+}
+
+// Promote the largest visual non-background layer in `layers` to `role: "hero"` when none exists.
+fn promote_largest_layer_to_hero(layers: &mut [Object]) {
+    if layers.iter().any(|l| l.string("role") == "hero") {
+        return;
     }
-    Ok(found)
+    let candidate = layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            !matches!(l.string("role"), "background" | "decor" | "hero")
+                && !l.string("type").eq("audio")
+        })
+        .max_by(|(_, a), (_, b)| {
+            let area = |l: &Object| {
+                let w = l.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                let h = l.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                w * h
+            };
+            area(a).total_cmp(&area(b))
+        })
+        .map(|(i, _)| i);
+    if let Some(idx) = candidate {
+        layers[idx].put("role", "hero");
+    }
 }
 
 // The logo itself lands within about a second of its beat's start.
@@ -518,8 +663,33 @@ fn backdrop_of(
     }
 }
 
-/// Builds the scene `input` asks for.
+/// Builds the scene `input` asks for, reading optional `"rhythm"` / `"cues"` from `input`.
 pub fn compose_scene(input: &Object, options: &ComposeOptions) -> Result<Composed, BlocksError> {
+    let parsed_rhythm: Option<Rhythm> = input
+        .get("rhythm")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let parsed_cues: Vec<Cue> = input
+        .get("cues")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    compose_scene_with_timing(
+        input,
+        options,
+        ComposeTiming {
+            rhythm: parsed_rhythm.as_ref(),
+            cues: &parsed_cues,
+        },
+    )
+}
+
+/// Builds the scene `input` asks for with explicit musical timing (`rhythm` and `cues`).
+pub fn compose_scene_with_timing(
+    input: &Object,
+    options: &ComposeOptions,
+    timing: ComposeTiming<'_>,
+) -> Result<Composed, BlocksError> {
     let composition = read_composition(input)?;
     let size = parse_format(Some(composition.string("format")))?;
     let frame = Frame {
@@ -544,10 +714,11 @@ pub fn compose_scene(input: &Object, options: &ComposeOptions) -> Result<Compose
         .collect();
     let mut hero = None;
     if promo && !options.own_roles.contains("hero") {
-        hero = hero_beat(kind, &beats)?;
+        hero = hero_beat(&beats);
         if let Some(index) = hero {
+            let recipe_name = beats[index].string("recipe");
             notes.push(format!(
-                "beat {} (feature-callout) is the hero: its card fills its slot, as a {kind} needs one layer covering 30% of the frame",
+                "beat {} ({recipe_name}) promoted to hero: a {kind} needs one layer covering 30% of the frame",
                 index + 1
             ));
         }
@@ -582,7 +753,7 @@ pub fn compose_scene(input: &Object, options: &ComposeOptions) -> Result<Compose
         let seed = given(beat, "seed").cloned();
         let seed = seed.unwrap_or_else(|| json!(composition.number("seed") + index as f64));
         settings.put("seed", seed);
-        if hero == Some(index) {
+        if hero == Some(index) && name == "feature-callout" {
             settings.put("hero", true);
         }
         let failed = |message: String, least| BlocksError::Compose {
@@ -614,12 +785,13 @@ pub fn compose_scene(input: &Object, options: &ComposeOptions) -> Result<Compose
             made.least
         };
         let least = up_to_frame(ENTER_DELAY + read + 0.1);
-        let dur = given(beat, "dur").and_then(Value::as_f64);
-        if let Some(dur) = dur.filter(|dur| *dur < least - 1e-6) {
-            let message = format!(
-                " needs {least} s (to enter, be read and leave) but dur is {dur}. Give it at least {least}, leave dur out, or shorten its copy."
-            );
-            return Err(failed(message, Some(least)));
+        let mut dur = given(beat, "dur").and_then(Value::as_f64);
+        if let Some(given_dur) = dur.filter(|d| *d < least - 1e-6) {
+            notes.push(format!(
+                "beat {} ({name}) dur stretched from {given_dur} s to {least} s so it can enter, be read and leave",
+                index + 1
+            ));
+            dur = Some(least);
         }
         entries.push(Entry {
             beat,
@@ -638,13 +810,22 @@ pub fn compose_scene(input: &Object, options: &ComposeOptions) -> Result<Compose
     }
 
     let total = composition.get("duration").and_then(Value::as_f64);
-    let (lengths, duration) = lengths_of(&entries, promo, fps, total)?;
+    let (lengths, duration) = lengths_of(&entries, promo, fps, total, &mut notes);
     let duration = round(duration);
     let mut bounds = vec![0.0];
     for length in &lengths {
         bounds.push(to_frame(bounds[bounds.len() - 1] + length));
     }
     bounds[entries.len()] = duration;
+    let leasts: Vec<f64> = entries.iter().map(|e| e.least).collect();
+    let enter_delays = snap_bounds_to_hits(
+        &mut bounds,
+        duration,
+        timing.rhythm,
+        timing.cues,
+        fps,
+        &leasts,
+    );
     if promo && !options.own_roles.contains("logo") {
         logo_in_time(kind, &entries, &bounds)?;
     }
@@ -655,15 +836,19 @@ pub fn compose_scene(input: &Object, options: &ComposeOptions) -> Result<Compose
     let mut timed = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let (start, end) = (bounds[index], bounds[index + 1]);
+        let enter_delay = enter_delays.get(index).copied().unwrap_or(ENTER_DELAY);
         let name = entry.definition.name;
         let mut made = run_beat(
             entry.definition,
             &entry.id,
             &entry.settings,
-            start + ENTER_DELAY,
+            start + enter_delay,
             (index != last).then_some(end),
             Some(duration),
         )?;
+        if hero == Some(index) && name != "feature-callout" {
+            promote_largest_layer_to_hero(&mut made.layers);
+        }
         if let (Some(transition), Some(outgoing)) = (entry.transition(), groups.last_mut()) {
             let ctx = Context {
                 recipe: name,

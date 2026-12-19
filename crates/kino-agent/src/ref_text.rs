@@ -117,7 +117,22 @@ pub(crate) struct RefFingerprint {
     /// How its cuts hand off (`handoff`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff: Option<kino_quality::flow::Handoff>,
+    /// Sampled OCR hits (time, text snippet, plain background) for local Reel Study auto-labeling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_hits: Vec<TextHit>,
 }
+
+/// One sampled OCR hit recorded during reference text measurement.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct TextHit {
+    pub t: f64,
+    pub text: String,
+    pub plain: bool,
+}
+
+/// Maximum number of per-moment OCR hits retained on a reference fingerprint.
+const MAX_TEXT_HITS: usize = 36;
 
 impl RefFingerprint {
     /// Text entrances per 10 s (`referenceRanges` entrances): every counted reveal over the
@@ -783,6 +798,7 @@ pub(crate) fn measure_text(
             // No frame read stays null text, as the original (`if (samples.length)`).
             print.text = (!samples.is_empty())
                 .then(|| text_of(&samples, measured, (size.0 as f64, size.1 as f64)));
+            print.text_hits = collect_text_hits(&samples, MAX_TEXT_HITS);
             // The motion of every frame against the one before (`fingerprint` motion, camera,
             // handoff): pairs across a hard cut measure the cut and are left out.
             let cuts: Vec<f64> = cuts.iter().copied().filter(|c| *c < measured).collect();
@@ -825,6 +841,37 @@ pub(crate) fn measure_text(
         }
     }
     print
+}
+
+/// Keep a bounded list of sampled OCR hits (and plain-frame markers) for auto Reel Study labeling.
+fn collect_text_hits(samples: &[Sample], limit: usize) -> Vec<TextHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    let step = (samples.len() / limit.max(1)).max(1);
+    for (idx, sample) in samples.iter().enumerate() {
+        let joined: String = sample
+            .lines
+            .iter()
+            .map(|l| l.s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if joined.is_empty() && !(sample.plain && idx % step == 0) {
+            continue;
+        }
+        let text: String = joined.chars().take(64).collect();
+        hits.push(TextHit {
+            t: round(sample.t, 2),
+            text,
+            plain: sample.plain,
+        });
+        if hits.len() >= limit {
+            break;
+        }
+    }
+    hits
 }
 
 /// The text samples (every 3rd frame of 12 a second) and each frame's flow from the frame before

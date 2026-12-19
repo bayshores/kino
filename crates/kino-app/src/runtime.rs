@@ -114,6 +114,20 @@ impl DesktopRuntime {
         // What's new shows once a day of changes is newer than the one the person closed. A
         // first launch with no videos marks today's as seen, so only later days show.
         let data_dir = &self.service.config().data_dir;
+        state.panel_sizes = kino_ui::read_panel_sizes(data_dir);
+        let perm_prefs = kino_ui::read_permissions_prefs(data_dir);
+        state.permissions_prompt_dismissed = perm_prefs.dismissed;
+        state.permissions_folders_checked = perm_prefs
+            .checked_folders
+            .iter()
+            .filter_map(|id| kino_platform::FolderKind::from_id(id))
+            .collect();
+        state.permissions_can_relaunch = kino_platform::running_app_bundle().is_some();
+        if cfg!(target_os = "macos") && !kino_platform::is_outside_blocked() {
+            state.permissions =
+                kino_platform::check_permissions(&state.permissions_folders_checked);
+            state.settings.screen_rec_ok = state.permissions.screen_recording.is_ready();
+        }
         let seen = kino_ui::read_whats_new_seen(data_dir);
         state.whats_new_card =
             kino_ui::whats_new::card_due(seen.as_deref(), !state.projects.is_empty());

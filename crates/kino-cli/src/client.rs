@@ -2,11 +2,16 @@
 //! `MOTION_API_URL` or a valid `runtime.json` is reachable, or executes directly in-process
 //! against `AgentService` in standalone mode.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 
-use kino_agent::{AgentService, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
+use kino_agent::{AgentError, AgentService, CallerContext, ServiceConfig, ToolResponse, ToolVerb};
+use kino_mcp::protocol::ToolBackend;
 use kino_store::read_runtime_file;
 use serde_json::{Map, Value, json};
+use tokio::sync::broadcast;
 use url::Url;
 
 use crate::CliError;
@@ -107,6 +112,18 @@ pub fn resolve_live_connection(
             }));
         }
         return Ok(None);
+    }
+
+    // Check `<default_data_dir>/runtime.json` first (where kino.app writes it),
+    // then fall back to `default_runtime_file()`.
+    let default_dir_runtime = default_data_dir().join("runtime.json");
+    if let Some(info) = read_runtime_file(&default_dir_runtime) {
+        return Ok(Some(LiveConnection {
+            base_url: info.origin,
+            owner_token: Some(info.owner_token),
+            share_token: None,
+            explicit: false,
+        }));
     }
 
     let runtime_path = default_runtime_file();
@@ -360,4 +377,143 @@ pub fn error_json(code: &str, message: &str) -> Value {
         "error": code,
         "reason": message,
     })
+}
+
+/// Sends a single MCP tool call over HTTP to a running kino desktop/local server, preserving the
+/// full `CallerContext` so the live app sees presence, `why` lines, tool steps, and project edits
+/// immediately.
+pub async fn call_live_mcp_server(
+    client: &reqwest::Client,
+    conn: &LiveConnection,
+    verb: ToolVerb,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, reqwest::Error> {
+    let url = format!("{}/api/agent/{}", conn.base_url, verb.as_str());
+    let mut req = apply_auth_headers(client.post(&url), conn)
+        .header("x-kino-channel", caller.channel.as_str());
+    if let Some(ref sid) = caller.session_id {
+        req = req.header("x-kino-session", sid);
+    }
+    if let Some(ref c) = caller.client {
+        req = req.header("x-kino-client", c);
+    }
+    if let Some(ref aid) = caller.agent_id {
+        req = req.header("x-kino-agent", aid);
+    }
+    if let Some(ref name) = caller.agent_name {
+        req = req.header("x-kino-agent-name", name);
+    }
+    if let Some(ref cwd) = caller.cwd {
+        req = req.header("x-kino-cwd", cwd);
+    }
+
+    let response = req.json(input).send().await?;
+    let status = response.status();
+    if status == reqwest::StatusCode::FORBIDDEN {
+        return Ok(ToolResponse::error(
+            "forbidden",
+            "kino refused: this connection is not the project owner. Use the owner link or the desktop app's agent connection.",
+        ));
+    }
+    let body_text = response.text().await.unwrap_or_default();
+    if let Ok(raw) = serde_json::from_str::<Value>(&body_text) {
+        if status.is_success() {
+            return Ok(parse_http_tool_response(raw));
+        }
+        let code = raw
+            .get("code")
+            .or_else(|| raw.get("errorCode"))
+            .or_else(|| raw.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("http_error");
+        let msg = raw
+            .get("message")
+            .or_else(|| raw.get("text"))
+            .or_else(|| raw.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("request failed");
+        return Ok(ToolResponse::error(code, msg));
+    }
+    let snippet: String = body_text.chars().take(500).collect();
+    Ok(ToolResponse::error(
+        "http_error",
+        format!("kino answered {}: {snippet}", status.as_u16()),
+    ))
+}
+
+/// MCP [`ToolBackend`] that forwards calls to the live kino desktop app server when reachable
+/// (discovered from explicit `--url`, `MOTION_API_URL`, or `<data_dir>/runtime.json`) and falls
+/// back to the local in-process [`AgentService`] when running standalone without the desktop app.
+pub struct LiveOrLocalToolBackend {
+    local: Arc<AgentService>,
+    data_dir: PathBuf,
+    explicit_conn: Option<LiveConnection>,
+    http: reqwest::Client,
+}
+
+impl LiveOrLocalToolBackend {
+    pub fn new(
+        local: Arc<AgentService>,
+        data_dir: PathBuf,
+        base_url: Option<String>,
+        token: Option<String>,
+    ) -> Self {
+        let explicit_conn = base_url
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty())
+            .map(|base_url| LiveConnection {
+                base_url,
+                owner_token: token.filter(|t| !t.is_empty()),
+                share_token: None,
+                explicit: true,
+            });
+        Self {
+            local,
+            data_dir,
+            explicit_conn,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    fn resolve_conn(&self) -> Option<LiveConnection> {
+        if let Some(ref conn) = self.explicit_conn {
+            return Some(conn.clone());
+        }
+        resolve_live_connection(Some(&self.data_dir)).ok().flatten()
+    }
+}
+
+impl ToolBackend for LiveOrLocalToolBackend {
+    fn call(
+        &self,
+        verb: ToolVerb,
+        input: Value,
+        caller: CallerContext,
+    ) -> Pin<Box<dyn Future<Output = Result<ToolResponse, AgentError>> + Send + '_>> {
+        Box::pin(async move {
+            if let Some(conn) = self.resolve_conn() {
+                match call_live_mcp_server(&self.http, &conn, verb, &input, &caller).await {
+                    Ok(resp) => return Ok(resp),
+                    Err(err) if conn.explicit => {
+                        return Ok(ToolResponse::error(
+                            "not_running",
+                            format!(
+                                "kino is not running at {} ({err}). Start kino or open the kino app, then try again.",
+                                conn.base_url
+                            ),
+                        ));
+                    }
+                    Err(_) => {
+                        // Stale or unreachable runtime.json: fall back to in-process AgentService.
+                    }
+                }
+            }
+            self.local.call(verb, input, caller).await
+        })
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<Value> {
+        self.local.subscribe_events()
+    }
 }

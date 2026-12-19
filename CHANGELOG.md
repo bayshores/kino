@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
+The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.1-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
+
+### Added
+- Direct timeline editing for layers, sound, and film shots: multi-select (`Cmd+click`, `Shift+click`, marquee drag, `Cmd+A`), delete (`Backspace`/`Delete`), drag-to-move with snapping (`Alt` disables snap), edge trimming, film shot reordering, split at playhead (`S` or `Cmd+B`), duplicate (`Cmd+D`), mute/hide (`M`), removable `Ask Agent` selection chip in Notes, quiet ruler selection bar, and right-click context menu. Every edit commits through `ProjectStore` as its own `Cmd+Z` / `Cmd+Shift+Z` undo turn.
+- Live agent progress on a clean stage with unified Notes chat, clearer live work step grouping, and clean empty-video stages showing what the agent is working with.
+- Built-in macOS permissions setup redesigned as tactile tiles with one-click Allow all, live toggle detection via `kino-recorder`, steady local signing, and easy access from the menu bar, command palette, and Settings.
+- Drag-to-resize panels (right Notes drawer, timeline height, timeline label column, and stacked Notes height) with double-click reset and persistence in `ui-prefs.json`.
+- Selectable and copyable chat text, message Reply quoting, inline chat rewind picker, and Stop and Rewind controls.
+- Storyboard approval flow inside kino (`notes wait`) with short headlines, and native video-watching model support with `look video` mode.
+- Local Reel Study auto-labeling and Tier-3 pre-final frame perception, plus P0-P3 agent-UX and engine improvements (valid-JSON `next` contracts, batch errors, edit receipts, spillover handling, auto A/B/C sketches, minimal board, shared 3-round auto-fix solver, Recall steering, and timing/loudness/craft guards).
+
+### Changed
+- Redesigned Settings as live tiles that open in place with real Claude, Codex, Antigravity, and Cursor logos, flat sections, and expert controls tucked under Advanced.
+- Cleaned up UI copy across the drawer, stage, timeline, settings, overlays, and menus (including changing `"Let go"` to `"Clear"` on the timeline range pill and exact Mute/Hide feedback).
+- Steady UI and menus across the app: fixed-width top bar controls, steady agent/format/frame-rate/palette menus, animated effort slider, growing Home prompt box, eased chips and rows, and reversed theme-toggle wipe along one circle.
+- Removed the legacy JavaScript workspace, evals, and spikes so the repo, CI, docs, and third-party notices are pure Rust.
+
+### Fixed
+- Top bar groups (window buttons, the kino menu, the toolbar, Export, and the right buttons) keep their rounded boxes off the Home photo too (`components.rs` `page_shelter`).
+- Fixed Antigravity connection setup, `dashboard.json` cross-process reloads with save locking, live-bridge `emit_full_sync` debug stack overflow, and `compose {footage}` card-move collisions.
+- Hardened watch-video cache keys, `perf_gate` locking, `check` delta `real_edit` flags, strict bold/italic aliases, punch-in rgb-split guards, and `render` extension checks.
+
 ## [0.2.0] - 2026-12-18
 
 The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.0-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.

@@ -376,13 +376,21 @@ fn op_own_fields(op_type: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// The names in `op` that `op_type` does not accept (or empty if `op_type` is not checked here).
+pub fn unknown_op_fields(op_type: &str, op: &Map<String, Value>) -> Vec<String> {
+    let Some(own) = op_own_fields(op_type) else {
+        return Vec::new();
+    };
+    op.keys()
+        .filter(|key| !own.contains(&key.as_str()) && !ALWAYS.contains(&key.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// The refusal for fields `op_type` does not have, or `None`: the message and the closest names.
 pub fn op_field_problem(op_type: &str, op: &Map<String, Value>) -> Option<(String, Vec<String>)> {
     let own = op_own_fields(op_type)?;
-    let unknown: Vec<&String> = op
-        .keys()
-        .filter(|key| !own.contains(&key.as_str()) && !ALWAYS.contains(&key.as_str()))
-        .collect();
+    let unknown = unknown_op_fields(op_type, op);
     let first = unknown.first()?;
     let names: Vec<String> = own.iter().map(|n| n.to_string()).collect();
     let suggestions = closest(first, &names, 2);

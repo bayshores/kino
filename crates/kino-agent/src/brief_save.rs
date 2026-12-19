@@ -21,8 +21,9 @@ use std::sync::LazyLock;
 
 use crate::brief::{BRIEF_FIELDS, REPLY_LIMIT, REQUIRED_FIELDS};
 
-/// The keys a notes brief call takes (the original's BRIEF_KEYS).
-pub(crate) const BRIEF_KEYS: [&str; 5] = ["action", "project", "fields", "log", "no_playback"];
+/// The keys a notes brief call takes (the original's BRIEF_KEYS plus minimal-intent top-level ask).
+pub(crate) const BRIEF_KEYS: [&str; 6] =
+    ["action", "project", "fields", "log", "no_playback", "ask"];
 /// Keys every tool call may carry besides its own.
 const ENVELOPE_KEYS: [&str; 3] = ["why", "next", "projectId"];
 const TEXT_LIMIT: usize = 120;
@@ -86,6 +87,8 @@ pub struct Changes {
     pub log: Vec<Value>,
     pub no_playback: Option<String>,
     pub rejected_dropped: Vec<String>,
+    /// True when minimal intent (`ask` only) auto-seeded missing required brief lines.
+    pub auto_seeded: bool,
 }
 
 impl Changes {
@@ -667,6 +670,8 @@ fn new_asks(value: &Value, current: &Value) -> Result<Vec<String>, Refusal> {
 
 // ---- the save ----------------------------------------------------------------------------------
 
+const RECOVERY_CALL: &str = r#"notes {"action":"brief","ask":"<paste their message>"}"#;
+
 /// The unknown keys of a notes brief call, as the original refuses them, or None.
 pub(crate) fn unknown_keys(input: &Value) -> Option<Refusal> {
     let unknown: Vec<&str> = input
@@ -689,11 +694,204 @@ pub(crate) fn unknown_keys(input: &Value) -> Option<Refusal> {
                 unknown.join(", ")
             ),
         )
-        .with("didYouMean", closest(first, &BRIEF_KEYS[2..])),
+        .with("didYouMean", closest(first, &BRIEF_KEYS[2..]))
+        .with("next", json!(RECOVERY_CALL)),
     )
 }
 
-/// Checks a save ({fields?, log?, no_playback?}) against the brief as it is now (the original's
+fn trim_to_limit(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut units = 0usize;
+    for ch in collapsed.chars() {
+        let len = ch.len_utf16();
+        if units + len > max_chars {
+            break;
+        }
+        out.push(ch);
+        units += len;
+    }
+    out.trim().to_string()
+}
+
+/// Auto-seed sensible guessed brief lines (and optional duration) from a minimal user prompt.
+/// Zero quote checks are required because every seeded field is marked `by: "guessed"`.
+pub(crate) fn seed_from_ask(
+    ask: &str,
+    media_hint: Option<&str>,
+    doc_duration: Option<f64>,
+) -> (Vec<(String, Value)>, Option<Value>) {
+    static LENGTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b").unwrap()
+    });
+    static NEVER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[.!?\n,;]\s*)(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48}?)(?:[.!?\n,;]|$)")
+            .unwrap()
+    });
+
+    let cleaned = ask.split_whitespace().collect::<Vec<_>>().join(" ");
+    let first_sentence = cleaned
+        .split(['.', '!', '?', '\n'])
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or(cleaned.as_str());
+    let message = trim_to_limit(first_sentence, TEXT_LIMIT);
+    let about = trim_to_limit(first_sentence, TEXT_LIMIT);
+    let lower = cleaned.to_ascii_lowercase();
+
+    let (plays_text, named) = if [
+        "phone", "tiktok", "reel", "reels", "shorts", "vertical", "9:16", "portrait", "stories",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        ("portrait (9:16 vertical)", Some("portrait"))
+    } else if ["square", "1:1"].iter().any(|kw| lower.contains(kw)) {
+        ("square (1:1)", Some("square"))
+    } else if [
+        "youtube",
+        "16:9",
+        "landscape",
+        "desktop",
+        "widescreen",
+        "wide",
+        "trailer",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        ("landscape (16:9)", Some("landscape"))
+    } else {
+        ("landscape (default 16:9)", Some("landscape"))
+    };
+
+    let made_from = if let Some(hint) = media_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        trim_to_limit(hint, TEXT_LIMIT)
+    } else {
+        let mut parts: Vec<&str> = Vec::new();
+        for (kw, label) in [
+            ("clip", "video clips"),
+            ("footage", "video footage"),
+            ("video", "video footage"),
+            ("photo", "photos"),
+            ("image", "images"),
+            ("screenshot", "screenshots"),
+            ("screen", "screen recordings"),
+            ("song", "music track"),
+            ("music", "music track"),
+            ("beat", "music track"),
+            ("voice", "voiceover"),
+        ] {
+            if lower.contains(kw) && !parts.contains(&label) {
+                parts.push(label);
+            }
+        }
+        if parts.is_empty() {
+            "project media (clips, stills, or audio)".to_string()
+        } else {
+            trim_to_limit(&parts.join(", "), TEXT_LIMIT)
+        }
+    };
+
+    let mut tones: Vec<&str> = Vec::new();
+    for kw in [
+        "raw",
+        "clean",
+        "minimal",
+        "bold",
+        "fast",
+        "punchy",
+        "cinematic",
+        "calm",
+        "warm",
+        "retro",
+        "editorial",
+        "hype",
+        "moody",
+        "bright",
+        "dark",
+        "crisp",
+        "smooth",
+        "snappy",
+    ] {
+        if lower.contains(kw) && !tones.contains(&kw) {
+            tones.push(kw);
+        }
+    }
+    let look_sound = if tones.is_empty() {
+        "clean, readable motion with beat-paced cuts".to_string()
+    } else {
+        trim_to_limit(
+            &format!("{} pacing with clear, readable type", tones.join(", ")),
+            TEXT_LIMIT,
+        )
+    };
+
+    let never = NEVER_RE
+        .captures_iter(&cleaned)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
+        .find(|phrase| {
+            let low = phrase.to_ascii_lowercase();
+            !phrase.is_empty()
+                && ![
+                    "idea",
+                    "clue",
+                    "worries",
+                    "worry",
+                    "problem",
+                    "doubt",
+                    "matter",
+                    "preference",
+                    "rush",
+                ]
+                .iter()
+                .any(|filler| low == *filler || low.starts_with(&format!("{filler} ")))
+        })
+        .map(|phrase| trim_to_limit(&format!("avoid {phrase}"), TEXT_LIMIT))
+        .filter(|s| s.len() > 6)
+        .unwrap_or_else(|| "none said (no clashing overlays or clutter)".to_string());
+
+    let mut plays_line = json!({ "text": plays_text, "by": "guessed" });
+    if let Some(shape) = named {
+        plays_line["named"] = json!(shape);
+    }
+
+    let lines = vec![
+        (
+            "about".to_string(),
+            json!({ "text": about, "by": "guessed" }),
+        ),
+        (
+            "message".to_string(),
+            json!({ "text": message, "by": "guessed" }),
+        ),
+        ("plays_on".to_string(), plays_line),
+        (
+            "made_from".to_string(),
+            json!({ "text": made_from, "by": "guessed" }),
+        ),
+        (
+            "look_sound".to_string(),
+            json!({ "text": look_sound, "by": "guessed" }),
+        ),
+        (
+            "never".to_string(),
+            json!({ "text": never, "by": "guessed" }),
+        ),
+    ];
+
+    let parsed_len = LENGTH_RE
+        .captures(&cleaned)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<f64>().ok())
+        .filter(|s| *s > 0.0 && *s <= LENGTH_MAX)
+        .or_else(|| doc_duration.filter(|s| *s > 0.0 && *s <= LENGTH_MAX));
+    let length = parsed_len.map(|s| json!({ "seconds": s, "tolerance": Value::Null }));
+
+    (lines, length)
+}
+
+/// Checks a save ({fields?, log?, no_playback?, ask?}) against the brief as it is now (the original's
 /// briefChanges): every problem of the call is collected, so one resend fixes them all.
 /// `subject`: an edit of a subject in footage, so the style's idea and signature help name it.
 /// `origin` (state.origin) lets a treatment pick take D, the dropped one that names its word.
@@ -707,6 +905,11 @@ pub fn brief_changes(
     let fields = &input["fields"];
     let log = &input["log"];
     let no_playback = &input["no_playback"];
+    let top_ask = input
+        .get("ask")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
     if !fields.is_null() && !fields.is_object() {
         return Err(Refusal::new(
             "bad_input",
@@ -722,6 +925,25 @@ pub fn brief_changes(
     let empty = Map::new();
     let sent_fields = fields.as_object().unwrap_or(&empty);
     let sent = |key: &str| sent_fields.contains_key(key);
+    let field_ask = sent_fields
+        .get("ask")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
+    let all_shorthand_fields = sent_fields.iter().all(|(k, v)| {
+        k == "ask"
+            || (k == "length" && (v.is_null() || clean_length(v).is_ok()))
+            || ((BRIEF_FIELDS.contains(&k.as_str()) || k == "about")
+                && v.as_str().is_some_and(|s| !s.trim().is_empty()))
+    });
+    let no_strict_extras = no_playback.is_null()
+        && log.as_array().is_none_or(|l| l.is_empty())
+        && !sent("style")
+        && !sent("treatments")
+        && !sent("controls");
+    let minimal_ask = top_ask
+        .or(field_ask)
+        .filter(|_| no_strict_extras && (sent_fields.is_empty() || all_shorthand_fields));
     let picking = sent("treatments") && fields["treatments"].get("pick").is_some();
     let mut lines: Vec<(String, Value)> = sent_fields
         .iter()
@@ -739,11 +961,59 @@ pub fn brief_changes(
         && !NOT_LINES.iter().any(|key| sent(key))
         && entries.is_empty()
         && no_playback.is_null()
+        && minimal_ask.is_none()
     {
         return Err(Refusal::new(
             "bad_input",
             "A brief save needs a line in fields, a reply in log or no_playback; send none of them to read the brief.",
         ));
+    }
+    if let Some(ask_text) = minimal_ask {
+        let mut changes = Changes {
+            auto_seeded: true,
+            ..Changes::default()
+        };
+        let existing_asks = asks_of(Some(current));
+        let clean_ask = trim_to_limit(ask_text, ASK_LIMIT);
+        if !clean_ask.is_empty() && !existing_asks.iter().any(|a| a == &clean_ask) {
+            changes.ask.push(clean_ask.clone());
+        }
+        if sent("length")
+            && let Ok(next) = (!fields["length"].is_null())
+                .then(|| clean_length(&fields["length"]))
+                .transpose()
+        {
+            changes.length = Some(next);
+        }
+        // Keep any caller-provided shorthand string lines as guessed lines so minimal-intent
+        // saves like {ask, about, audience} accept them without quote refusals.
+        for (name, line) in &lines {
+            if let Some(text) = line["text"].as_str()
+                && current["fields"][name]["by"] != "you"
+            {
+                let clean = trim_to_limit(text, TEXT_LIMIT);
+                if !clean.is_empty() {
+                    changes.lines.push((
+                        name.clone(),
+                        Some(json!({ "text": clean, "by": "guessed" })),
+                    ));
+                }
+            }
+        }
+        let (seeded_lines, seeded_len) = seed_from_ask(&clean_ask, None, None);
+        for (name, line) in seeded_lines {
+            if current["fields"][&name].is_null() && !changes.lines.iter().any(|(k, _)| k == &name)
+            {
+                changes.lines.push((name, Some(line)));
+            }
+        }
+        if changes.length.is_none()
+            && current["length"].is_null()
+            && let Some(len) = seeded_len
+        {
+            changes.length = Some(Some(len));
+        }
+        return Ok(changes);
     }
 
     let mut problems: Vec<(String, Refusal)> = Vec::new();
@@ -1019,7 +1289,13 @@ pub fn brief_changes(
                 .map(|(name, p)| (name.clone(), json!(p.code)))
                 .collect();
             refused.details.insert("lines".into(), Value::Object(names));
+        } else if !refused.message.contains(RECOVERY_CALL) {
+            refused.message.push_str(&format!(" Try: {RECOVERY_CALL}"));
         }
+        refused
+            .details
+            .entry("next".to_string())
+            .or_insert_with(|| json!(RECOVERY_CALL));
         return Err(refused);
     }
 
@@ -1295,6 +1571,9 @@ pub fn apply_changes(
         }
         None => {}
     }
+    if changes.auto_seeded {
+        brief["autoSeeded"] = json!(true);
+    }
     if let Some(reason) = &changes.no_playback {
         brief["noPlayback"] = json!({ "reason": reason, "rev": rev, "client": client, "at": at });
     }
@@ -1528,14 +1807,12 @@ pub(crate) fn next_move(
     let missing = missing_lines(brief);
     let Some(saved) = brief.filter(|_| has_brief(brief)) else {
         if video.layers() == 0 {
-            let mut fields = guess_all(&missing, brief);
-            fields.insert(
-                "message".into(),
-                json!("<what the video must say, from the chat>"),
-            );
             return (
-                "new video? brief first (library guide direction)".into(),
-                Some(brief_call(fields)),
+                "new video? save what the person asked for first".into(),
+                Some(json!({
+                    "tool": "notes",
+                    "input": { "action": "brief", "ask": "<what the person asked for>" }
+                })),
             );
         }
         let step = if planned {
@@ -1574,11 +1851,37 @@ pub(crate) fn next_move(
         );
     }
     // Past a rough first pass, the direction is locked before anything else.
-    if let Some((step, call)) = crate::direction_lock::lock_needed(state, video.doc, video.layers())
+    let layers = video.layers();
+    let house = if layers > crate::direction_lock::ROUGH_LAYERS {
+        video.picture.house(video.doc)
+    } else {
+        Vec::new()
+    };
+    if let Some((step, call)) =
+        crate::direction_lock::lock_needed_with_house(state, video.doc, layers, &house)
     {
         return (step, Some(call));
     }
+    // Minimal-intent briefs on an empty project go straight to compose (status.rs supplies the
+    // media-aware edit compose call via empty_scene_next).
+    if crate::order::is_minimal_brief(state) && video.doc.is_some() && video.layers() == 0 {
+        return ("build the video (edit compose)".into(), None);
+    }
     if !settled && !out_of_replies && !past_playback {
+        if saved["autoSeeded"] == true
+            && !state
+                .extra
+                .get("tries")
+                .and_then(Value::as_array)
+                .is_some_and(|rounds| rounds.iter().any(|r| r["kind"] == "sketch"))
+        {
+            return (
+                "build 3 auto-generated A/B/C sketches to pick a direction".into(),
+                Some(
+                    json!({ "tool": "notes", "input": { "action": "tries", "kind": "sketch", "auto": true } }),
+                ),
+            );
+        }
         let last = saved["log"]
             .as_array()
             .and_then(|l| l.iter().rev().find(|e| e["kind"] != "passed_on"));
@@ -2152,8 +2455,8 @@ mod tests {
             direction,
             "direction: C1 board waiting since 09:30 \u{b7} replies 0/10"
         );
-        assert_eq!(step, "end your turn until they answer");
-        assert_eq!(call.unwrap()["input"]["rev"], 4);
+        assert_eq!(step, "wait for their answer in kino");
+        assert_eq!(call.unwrap()["input"]["action"], "wait");
         state.stops[0]["status"] = json!("approved");
         let (direction, step, _) = crate::status::status_move(&state, &none, None);
         assert_eq!(
@@ -2206,6 +2509,237 @@ mod tests {
         assert_eq!(
             refused.message,
             "brief takes fields, log and no_playback, not brief; nothing was saved."
+        );
+        // Top-level ask is now accepted for minimal-intent brief saves.
+        assert!(
+            unknown_keys(&json!({ "action": "brief", "ask": "Cut a 15s skate reel" })).is_none()
+        );
+    }
+
+    #[test]
+    fn minimal_intent_ask_seeds_fields_without_quote_refusal() {
+        let mut state = AgentState::default();
+        let input = json!({
+            "action": "brief",
+            "ask": "Make a fast 15s skate reel for phone. No cheesy transitions."
+        });
+        let mut changes = brief_changes(&normalized(None), &input, &[], false, None)
+            .expect("minimal ask should succeed on first try");
+        assert!(changes.auto_seeded);
+        apply_changes(&mut state, &mut changes, &Value::Null, Some("cli")).expect("apply");
+        let brief = state.brief.as_ref().expect("brief");
+        assert_eq!(brief["autoSeeded"], true);
+        assert_eq!(brief["fields"]["plays_on"]["named"], "portrait");
+        assert_eq!(brief["length"]["seconds"], 15.0);
+        assert!(
+            brief["fields"]["never"]["text"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("cheesy transitions")
+        );
+        assert!(missing_lines(Some(brief)).is_empty());
+
+        // Resending via fields.ask also succeeds cleanly without quote refusal.
+        let mut state2 = AgentState::default();
+        let input2 = json!({
+            "action": "brief",
+            "fields": { "ask": "Cut a calm YouTube trailer from our product footage" }
+        });
+        let mut changes2 = brief_changes(&normalized(None), &input2, &[], false, None)
+            .expect("fields.ask minimal save");
+        apply_changes(&mut state2, &mut changes2, &input2["fields"], Some("cli")).expect("apply2");
+        let brief2 = state2.brief.as_ref().expect("brief2");
+        assert_eq!(brief2["fields"]["plays_on"]["named"], "landscape");
+        assert!(missing_lines(Some(brief2)).is_empty());
+
+        // Conversational "no idea, ..." must not pollute `never`.
+        let (conv_lines, _) = seed_from_ask("I have no idea, make a cool trailer", None, None);
+        let conv_never = conv_lines.iter().find(|(k, _)| k == "never").unwrap().1["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(conv_never, "none said (no clashing overlays or clutter)");
+
+        // Unbriefed empty project emits the minimal-intent notes brief ask call (valid JSON).
+        let (unbriefed_step, unbriefed_call) = next_move(
+            &AgentState::default(),
+            &Video {
+                doc: None,
+                picture: &crate::order::NoFiles,
+            },
+            None,
+        );
+        assert!(unbriefed_step.contains("what the person asked for"));
+        let unbriefed_call = unbriefed_call.expect("minimal brief call");
+        assert_eq!(unbriefed_call["tool"], "notes");
+        assert_eq!(unbriefed_call["input"]["action"], "brief");
+        assert_eq!(
+            unbriefed_call["input"]["ask"],
+            "<what the person asked for>"
+        );
+        let unbriefed_text = call_text(&unbriefed_call);
+        let (_, json_part) = unbriefed_text.split_once(' ').expect("verb json");
+        assert!(serde_json::from_str::<Value>(json_part).is_ok());
+
+        // Minimal brief on an empty document returns None so status.rs emits empty_scene_next.
+        let mut empty_doc = kino_schema::create_document();
+        empty_doc.scenes[0].layers.clear();
+        let (min_step, min_call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(min_step.contains("compose"), "{min_step}");
+        assert!(min_call.is_none());
+
+        // next_move routes minimal briefs straight to auto A/B/C sketches before playback.
+        let (step, call) = next_move(
+            &state,
+            &Video {
+                doc: None,
+                picture: &crate::order::NoFiles,
+            },
+            None,
+        );
+        assert!(step.contains("A/B/C sketches"), "{step}");
+        assert_eq!(call.unwrap()["input"]["auto"], true);
+    }
+
+    #[test]
+    fn next_move_routes_house_memory_into_lock_needed_with_house() {
+        struct HouseFixture(Vec<kino_store::HouseMemoryRecord>);
+        impl crate::order::ProjectReads for HouseFixture {
+            fn picture(&self) -> Option<String> {
+                None
+            }
+            fn house(
+                &self,
+                _doc: Option<&kino_schema::Document>,
+            ) -> Vec<kino_store::HouseMemoryRecord> {
+                self.0.clone()
+            }
+        }
+        let mut doc = kino_schema::create_document();
+        doc.name = "House Test".into();
+        doc.scenes[0].duration = 12.0;
+        doc.scenes[0].layers.clear();
+        for i in 0..32 {
+            doc.scenes[0].layers.push(kino_schema::create_layer_with_id(
+                kino_schema::LayerType::Text,
+                format!("l{i}"),
+            ));
+        }
+        let state = state_with(json!({
+            "rev": 1,
+            "fields": {
+                "ask": [{ "text": "Product launch trailer spot", "at": "" }],
+                "about": { "text": "product", "by": "guessed" },
+                "message": { "text": "product app trailer", "by": "guessed" },
+                "plays_on": { "text": "landscape", "by": "guessed" },
+                "made_from": { "text": "clips", "by": "guessed" },
+                "look_sound": { "text": "bold", "by": "guessed" },
+                "never": { "text": "clutter", "by": "guessed" },
+            },
+            "style": { "by": "guessed", "idea": "product hero reveal" }
+        }));
+        let house = HouseFixture(vec![kino_store::HouseMemoryRecord {
+            project_id: "prev".into(),
+            name: "Prev".into(),
+            family: String::new(),
+            rev: 1,
+            sig_version: 2,
+            saved_at: "2026-12-01T00:00:00Z".into(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: Some(1),
+            type_sig: Some(json!({ "family": "Unbounded" })),
+            extra: std::iter::once(("fonts".to_string(), json!(["Unbounded", "Instrument Sans"])))
+                .collect(),
+        }]);
+        let (_, call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&doc),
+                picture: &house,
+            },
+            None,
+        );
+        let display_offer = call.unwrap()["input"]["fields"]["style"]["fonts"]["display"]["family"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let syne_at = display_offer
+            .find("Syne")
+            .unwrap_or_else(|| panic!("expected Syne first in {display_offer}"));
+        let unbounded_at = display_offer.find("Unbounded").unwrap_or(usize::MAX);
+        assert!(
+            syne_at < unbounded_at,
+            "expected Syne ranked ahead of recently used Unbounded: {display_offer}"
+        );
+    }
+
+    #[test]
+    fn minimal_intent_fields_with_shorthand_strings_auto_seeds_and_refusals_give_recovery() {
+        let input = json!({
+            "action": "brief",
+            "fields": {
+                "ask": "Cut a calm 15s product teaser for Instagram",
+                "about": "Show our new hardware sensor",
+                "message": "Built for speed"
+            }
+        });
+        let changes = brief_changes(&normalized(None), &input, &[], false, None)
+            .expect("shorthand fields with ask should auto-seed");
+        assert!(changes.auto_seeded);
+        assert_eq!(
+            changes.ask,
+            vec!["Cut a calm 15s product teaser for Instagram"]
+        );
+        let by_name: std::collections::BTreeMap<_, _> = changes
+            .lines
+            .iter()
+            .filter_map(|(k, v)| v.as_ref().map(|val| (k.as_str(), val)))
+            .collect();
+        assert_eq!(by_name["about"]["text"], "Show our new hardware sensor");
+        assert_eq!(by_name["about"]["by"], "guessed");
+        assert_eq!(by_name["message"]["text"], "Built for speed");
+        assert_eq!(by_name["message"]["by"], "guessed");
+        for req in REQUIRED_FIELDS {
+            assert!(by_name.contains_key(req), "missing seeded field {req}");
+        }
+
+        // Refusals include exact valid-JSON recovery call in details.next (and message on single).
+        let bad = json!({ "fields": { "vibe": "punchy" } });
+        let refused = brief_changes(&normalized(None), &bad, &[], false, None).unwrap_err();
+        assert_eq!(
+            refused.details.get("next").and_then(Value::as_str),
+            Some(RECOVERY_CALL)
+        );
+        assert!(
+            refused.message.contains(RECOVERY_CALL),
+            "{}",
+            refused.message
+        );
+
+        let unk = unknown_keys(&json!({ "action": "brief", "brief": {} })).unwrap();
+        assert_eq!(
+            unk.details.get("next").and_then(Value::as_str),
+            Some(RECOVERY_CALL)
+        );
+
+        // Invalid fields.length must be refused instead of silently dropped.
+        let bad_len = json!({
+            "action": "brief",
+            "ask": "Cut a teaser",
+            "fields": { "length": "not-a-number" }
+        });
+        assert!(
+            brief_changes(&normalized(None), &bad_len, &[], false, None).is_err(),
+            "invalid fields.length must return an error"
         );
     }
 }

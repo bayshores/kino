@@ -1,27 +1,26 @@
 //! The Director notes panel beside the stage, plus its quiet `36px` idle edge rail.
 //!
-//! Three views share one header: notes (the conversation), Activity and Project. The open view's
-//! name is the title; the other two are quiet links beside it.
-//! - Automatic `Crew` control strip inside `Activity` only when 2 or more agents run.
-//! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
-//! - No duplicate Render button inside `Project`.
+//! One unified tabless stream carries chat notes, live agent work, the expandable plan,
+//! references being studied, multi-agent Crew controls (when 2+ agents run), and inline
+//! edit history when needed.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
+    AnyElement, App, BorderStyle, Bounds, Corners, Div, Edges, FontWeight, Hsla, PaintQuad,
+    SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::*, px, size, transparent_black,
 };
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    hairline_divider, liquid_glass_sheet, lock_clamp_mark, machined_well, optical_drop_shadows,
+    liquid_glass_sheet, lock_clamp_mark, machined_well, optical_drop_shadows,
     optical_surface_backdrop, start_shutter_mark,
 };
 use crate::input::render_editable_multiline;
 use crate::live_bridge::NoteActionKind;
 use crate::state::{
-    ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, FoundRef,
-    InspectedFrame, MaterialNeed, MediaItem, NeedsItem, NoteRow, NoteStatus, QualityCheck,
-    RenderRecord, StopCheckpoint, StoppedEdit, StudyingView, ToggleDrawer, ToolCallItem, UndoTurn,
-    ViewerComment, format_agent_label, format_short_time,
+    ActivityTurn, AppState, ChatMessage, CrewMember, DrawerTab, FoundRef, InspectedFrame,
+    MaterialNeed, NeedsItem, NoteRow, NoteStatus, OverlayState, StoppedEdit, StudyingView,
+    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -44,15 +43,50 @@ pub struct DrawerInputState<'a> {
 /// One left and right edge for everything in the panel.
 const PANEL_INSET: f32 = 20.0;
 
+thread_local! {
+    /// Where the Notes feed is scrolled to.
+    static CHAT_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
+    /// What the feed held when last drawn, so a new message or step can follow it down.
+    static CHAT_FEED_KEY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Follows the Notes feed down when a message or step arrives, unless the person has scrolled
+/// up to read (more than a line from the end).
+fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
+    let scroll = CHAT_SCROLL.with(|handle| handle.clone());
+    let key = text_key(&format!(
+        "{}|{}|{}|{}",
+        state.chat_messages.len(),
+        state
+            .chat_messages
+            .last()
+            .map(|m| m.id.as_str())
+            .unwrap_or(""),
+        state.live_steps.len(),
+        state.live_steps.iter().filter(|s| s.done).count(),
+    ));
+    if CHAT_FEED_KEY.with(|last| last.replace(key)) != key {
+        let from_end = f32::from(scroll.max_offset().y) + f32::from(scroll.offset().y);
+        if from_end.abs() < 48.0 {
+            scroll.scroll_to_bottom();
+        }
+    }
+    scroll
+}
+
 /// Interactive events emitted by controls inside the 3-View Drawer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawerEvent {
     ExpandRail,
     SelectTab(DrawerTab),
     SetChatNotesOnly(bool),
+    /// Opens a step list in full, or folds it again (a message id, or the live list's id).
+    ToggleWorkSteps(String),
     FocusComposer,
     SendChat,
     ToggleCommentOnFrame,
+    /// Clears timeline items attached for `Ask Agent`.
+    ClearPointedItems,
     /// The + button: opens or closes the tool browser.
     ToggleTools,
     CloseTools,
@@ -64,14 +98,28 @@ pub enum DrawerEvent {
     OpenNeedsItem(String),
     /// The person's answer on a note, a stopped edit or a material need.
     NoteAnswer(crate::live_bridge::NoteActionKind),
-    AskToFixCheck(String),
-    ReopenStop(String),
-    SendCommentToAgent(String),
     StopAgent,
     /// Start the agent app again on the last note (it was not found before).
     RetryAgent,
     /// Open Settings > Agents to set up the agent app.
     OpenAgentSettings,
+    /// Open the rewind steps directly on a user note.
+    OpenRewind(String),
+    /// Rewind, step 1: the note picked to roll back to.
+    RewindPick(String),
+    /// Rewind, step 2: back to the list of notes.
+    RewindBack,
+    /// Rewind, step 2: roll back to the note, as `scope` says.
+    RewindConfirm {
+        message_id: String,
+        scope: crate::state::RewindScope,
+    },
+    /// Leave the rewind steps without rolling back.
+    RewindCancel,
+    /// Copy a message (or the words selected in it).
+    CopyMessage(String),
+    /// Quote a message (or the words selected in it) in the note being written.
+    ReplyTo(String),
     ToggleRawCalls,
     UndoTurn,
     /// Opens a turn for review (marks what it changed), or closes the review.
@@ -87,9 +135,7 @@ pub enum DrawerEvent {
     CrewWatch(String),
     CrewHold(String),
     CrewStop(String),
-    AddFiles,
     SeekToTime(f64),
-    RevealRender(String),
     /// The Activity log's filter line was clicked.
     FocusActivityFilter,
     /// A found sound effect marked use (true) or no (false).
@@ -117,7 +163,7 @@ pub fn turn_matches_filter(turn: &ActivityTurn, filter: &str) -> bool {
     words.iter().all(|word| text.contains(word.as_str()))
 }
 
-/// Renders the 3-view drawer or its slim `36px` idle-folded edge rail with default action dispatch.
+/// Renders the 2-view drawer or its slim `36px` idle-folded edge rail with default action dispatch.
 pub fn render_drawer(
     state: &AppState,
     theme: &KinoTheme,
@@ -138,7 +184,9 @@ pub fn render_drawer(
     )
 }
 
-/// Renders the 3-view drawer or its slim `36px` idle-folded edge rail, routing every click through `on_event`.
+/// Renders the consolidated chat + live activity drawer or its slim `36px` idle-folded edge rail,
+/// routing every click through `on_event`. No tab bar is shown because chat and activity share one
+/// unified stream.
 pub fn render_drawer_with<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -154,17 +202,7 @@ where
         return render_drawer_rail_with(state, theme, fonts, on_event);
     }
 
-    let body = match state.drawer_tab {
-        DrawerTab::Chat => render_chat_view(state, theme, fonts, width, input, on_event.clone()),
-        DrawerTab::Activity => render_activity_view(
-            state,
-            theme,
-            fonts,
-            input.activity_filter_focused,
-            on_event.clone(),
-        ),
-        DrawerTab::Project => render_project_view(state, theme, fonts, on_event.clone()),
-    };
+    let body = render_chat_view(state, theme, fonts, width, input, on_event.clone());
 
     let dark = theme.mode == ThemeMode::Dark;
     let mut shell = div()
@@ -184,20 +222,27 @@ where
         })
         .flex()
         .flex_col()
-        .overflow_hidden()
-        .child(render_tab_bar(state, theme, fonts, on_event.clone()));
+        .overflow_hidden();
 
-    if let Some(first_need) = state.needs_items.first() {
-        // The card fades and rises in when a new item needs the person.
-        shell = shell.child(
+    // The card fades and rises in when a new item needs the person, and its height eases open
+    // and shut, so the panel below slides instead of jumping.
+    let first_need = state
+        .needs_items
+        .first()
+        .map(|item| (item.clone(), state.needs_items.len()));
+    let (need_theme, need_fonts) = (*theme, fonts.clone());
+    shell = shell.child(crate::motion::presence_keep_h(
+        "needs-you-room",
+        first_need,
+        move |(item, count), t| {
             crate::motion::entrance(
-                SharedString::from(format!("needs-you-{}", first_need.id)),
-                render_needs_you_card(first_need, state.needs_items.len(), theme, fonts, on_event),
+                SharedString::from(format!("needs-you-{}", item.id)),
+                render_needs_you_card(&item, count, &need_theme, &need_fonts, on_event).opacity(t),
             )
             .duration(crate::motion::MotionSpec::ITEM_ENTER)
-            .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-        );
-    }
+            .rise(crate::motion::MotionSpec::ITEM_RISE_PX)
+        },
+    ));
 
     let (body_alpha, body_rise) = input.body_reveal.unwrap_or((1.0, 0.0));
     shell
@@ -454,111 +499,30 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         .whitespace_nowrap()
 }
 
-/// Panel header: the three views, always in the same order and the same place. The open one
-/// is bright and carries a line that slides to the next pick.
-fn render_tab_bar<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let open_checks = state.open_check_count();
-    let has_error = state
-        .checks
-        .iter()
-        .any(|c| c.severity == CheckSeverity::Error);
-    let quiet = quiet_ink(theme);
-    let hover_fg = theme.fg0;
-    let line_color = theme.fg0;
-    let tab_line = move || {
-        div()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .child(div().w_full().h(px(2.0)).bg(line_color))
-    };
-    let (thumb, collector) = crate::motion::sliding_thumb("drawer-tab-line", move |size| {
-        tab_line().w(size.width).h(size.height).into_any_element()
-    });
+// ============================================================================
+// Unified Stream: Chat + Live Work + Plan + Activity + Composer
+// ============================================================================
 
-    let mut tabs = div()
-        .relative()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(22.0))
-        .child(thumb);
+/// The id that expands past edit turns inline in `AppState::open_steps`.
+const EDITS_HISTORY_ID: &str = "edits";
 
-    for tab in DrawerTab::ALL {
-        let active = state.drawer_tab == tab;
-        let label = match tab {
-            DrawerTab::Chat => "Notes",
-            _ => tab.label(),
-        };
-        let on_tab = on_event.clone();
-        let mut item = div()
-            .id(SharedString::from(format!("drawer-tab-{}", tab.label())))
-            .relative()
-            .h(px(34.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .font_family(fonts.display.clone())
-            .text_size(px(14.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .when(!active, |el| el.hover(move |s| s.text_color(hover_fg)))
-            .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
-            .child(label);
-
-        let count = if tab == DrawerTab::Project && open_checks > 0 {
-            Some((open_checks, if has_error { 2_u8 } else { 1 }))
-        } else if tab == DrawerTab::Activity && state.show_crew_bar() {
-            Some((state.crew.len(), 0))
-        } else {
-            None
-        };
-        if let Some((n, tone)) = count {
-            let ink = match tone {
-                2 => theme.err,
-                1 => theme.needs_orange,
-                _ => theme.fg2,
-            };
-            item = item.child(
-                div()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
-                    .child(n.to_string()),
-            );
-        }
-        if active {
-            item = item.child(crate::motion::slide_probe(tab_line().absolute().inset_0()));
-        }
-        // The open tab's ink eases up and the one left behind eases down.
-        let lit = theme.fg0;
-        tabs = tabs.child(crate::motion::tween_on(
-            SharedString::from(format!("drawer-tab-ink-{}", tab.label())),
-            active,
-            move |t| item.text_color(crate::motion::mix(quiet, lit, t)),
-        ));
+/// Formats elapsed milliseconds since `started_at_ms` ("12s", "1m 08s"); `None` under 2 seconds.
+fn format_live_elapsed(started_at_ms: Option<i64>) -> Option<String> {
+    let start = started_at_ms?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())?;
+    let secs = ((now_ms - start).max(0) / 1000) as u64;
+    if secs < 2 {
+        return None;
     }
-
-    div()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(PANEL_INSET))
-        .pt(px(10.0))
-        .pb(px(6.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(tabs.child(collector))
+    if secs < 60 {
+        Some(format!("{secs}s"))
+    } else {
+        Some(format!("{}m {:02}s", secs / 60, secs % 60))
+    }
 }
-
-// ============================================================================
-// View 1: Chat (messages + inline frame-pinned notes + composer)
-// ============================================================================
 
 fn render_chat_view<F>(
     state: &AppState,
@@ -587,19 +551,20 @@ where
         ("Ready", quiet_ink(theme))
     };
     let matte = crate::theme::matte_look();
-    let status_mark = if matte {
-        let mode = if state.held {
-            crate::components::MeterMode::Paused
-        } else if any_working {
-            crate::components::MeterMode::Working
-        } else {
-            crate::components::MeterMode::Ready
-        };
-        crate::components::status_meter(mode, dot)
+    let mode = if state.held {
+        crate::components::MeterMode::Paused
+    } else if any_working {
+        crate::components::MeterMode::Working
     } else {
-        div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(dot)
+        crate::components::MeterMode::Ready
     };
-    let row_gap = if matte { 16.0 } else { 4.0 };
+    let status_mark = crate::components::status_meter(mode, dot);
+    let elapsed_label = if any_working && !state.held {
+        format_live_elapsed(state.voice.work_started_at_ms)
+    } else {
+        None
+    };
+    let row_gap = if matte { 14.0 } else { 6.0 };
     // An idle panel says nothing: the status shows only while working, paused or stuck.
     let show_status = state.held || any_working || no_agent;
     // The status chip fades in and out, and its words cross-fade between Working and Paused.
@@ -609,11 +574,20 @@ where
     } else {
         row_gap
     };
-    let status_chip = note_chip(0, theme, fonts)
+    let mut status_chip = note_chip(0, theme, fonts)
         .when(matte, |d| d.text_color(theme.fg_mid))
         .mr(px(status_gap))
         .child(status_mark)
         .child(crate::motion::text_swap("chat-status-words", status_text));
+    if let Some(elapsed) = elapsed_label {
+        status_chip = status_chip.child(
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(11.5))
+                .text_color(quiet_ink(theme))
+                .child(elapsed),
+        );
+    }
     let mut header_left = div()
         .flex()
         .flex_row()
@@ -623,13 +597,13 @@ where
             div()
                 .flex()
                 .mr(px(-status_gap))
-                .child(crate::motion::presence(
+                .child(crate::motion::presence_w(
                     "chat-status",
                     show_status,
                     move |t| status_chip.opacity(t),
                 )),
         );
-    if !state.locked_beats.is_empty() {
+    {
         let sea_fg = if matte {
             theme.ok
         } else if theme.mode == ThemeMode::Dark {
@@ -637,49 +611,98 @@ where
         } else {
             hex(0x0f5e42)
         };
-        header_left = header_left.child(
-            note_chip(2, theme, fonts)
-                .child(lock_clamp_mark(sea_fg, true))
-                .child(format!("{} locked", state.locked_beats.len())),
-        );
+        // The chip's room glides in as the first beat locks, and its count words ease their
+        // width when the number grows.
+        let locked = (!state.locked_beats.is_empty()).then_some(state.locked_beats.len());
+        let (lock_theme, lock_fonts) = (*theme, fonts.clone());
+        header_left = header_left.child(crate::motion::presence_keep(
+            "chat-locked",
+            locked,
+            move |count, t| {
+                crate::motion::ease_size(
+                    "chat-locked-room",
+                    crate::motion::SizeAxis::Width,
+                    t,
+                    note_chip(2, &lock_theme, &lock_fonts)
+                        .opacity(t)
+                        .child(lock_clamp_mark(sea_fg, true))
+                        .child(crate::motion::text_swap(
+                            "chat-locked-words",
+                            format!("{count} locked"),
+                        )),
+                )
+            },
+        ));
     }
 
     let on_notes = on_event.clone();
     let notes_only = state.chat_notes_only;
     // The filter is offered only when there is a frame note to filter to.
     let show_filter = notes_only || state.chat_messages.iter().any(|m| m.is_frame_note);
-    let mut header_right =
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .when(show_filter, |d| {
-                d.child(
-                    note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
-                        .id("chat-filter-notes")
-                        .when(matte, |d| d.px(px(8.0)))
-                        .cursor_pointer()
-                        .child(crate::components::control_wash(6.0, false, theme))
-                        .on_click(move |_, window, cx| {
-                            on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
-                        })
-                        .child("Frame notes"),
-                )
-            });
-    // Stop fades in and out with the work. The gap before it travels with it.
+    // Each chip here eases its room in and out, with the 4 px before it inside that room, so the
+    // others glide instead of jumping.
+    let filter_chip = note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
+        .id("chat-filter-notes")
+        .when(matte, |d| d.px(px(8.0)))
+        .cursor_pointer()
+        .child(crate::components::control_wash(6.0, false, theme))
+        .on_click(move |_, window, cx| {
+            on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
+        })
+        .child("Frame notes");
+    let mut header_right = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(crate::motion::presence_w(
+            "chat-frame-notes",
+            show_filter,
+            move |t| filter_chip.ml(px(4.0)).opacity(t),
+        ));
+
+    // When both chat messages and edit turns exist, a quiet Edits toggle lets the user inspect or
+    // revert any turn inline without a separate tab.
+    let edits_open = state.open_steps.contains(EDITS_HISTORY_ID)
+        || state.reviewed_turn.is_some()
+        || !state.activity_filter.is_empty();
+    let show_edits_toggle = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
+    let on_edits = on_event.clone();
+    let edits_chip = note_chip(if edits_open { 1 } else { 0 }, theme, fonts)
+        .id("chat-toggle-edits")
+        .when(matte, |d| d.px(px(8.0)))
+        .cursor_pointer()
+        .child(crate::components::control_wash(6.0, false, theme))
+        .on_click(move |_, window, cx| {
+            on_edits(
+                DrawerEvent::ToggleWorkSteps(EDITS_HISTORY_ID.to_string()),
+                window,
+                cx,
+            );
+        })
+        .child("Edits");
+    header_right = header_right.child(crate::motion::presence_w(
+        "chat-edits-toggle",
+        show_edits_toggle,
+        move |t| edits_chip.ml(px(4.0)).opacity(t),
+    ));
+
+    // Stop stays in the header only while the user is typing (when the composer button is Send).
+    // While the composer is empty and working, the primary Stop button sits right in the composer.
+    // It eases its room in and out, so the chips beside it glide.
+    let show_header_stop = any_working && !input.composer_text.trim().is_empty();
     let on_stop = on_event.clone();
     let stop_chip = note_chip(0, theme, fonts)
         .id("chat-stop-agent")
         .when(matte, |d| d.px(px(8.0)))
+        .text_color(theme.fg0)
         .cursor_pointer()
         .child(crate::components::control_wash(6.0, false, theme))
         .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
         .child("Stop");
-    let stop_gap = if show_filter { 4.0 } else { 0.0 };
-    let stop_chip = stop_chip.ml(px(stop_gap));
-    header_right = header_right.child(div().flex().ml(px(-stop_gap)).child(
-        crate::motion::presence("chat-stop", any_working, move |t| stop_chip.opacity(t)),
+    header_right = header_right.child(crate::motion::presence_w(
+        "chat-stop",
+        show_header_stop,
+        move |t| stop_chip.ml(px(4.0)).opacity(t),
     ));
 
     // No agent: try again, or set the agent app up in Settings.
@@ -700,7 +723,7 @@ where
         .child(crate::components::control_wash(6.0, false, theme))
         .on_click(move |_, window, cx| on_setup(DrawerEvent::OpenAgentSettings, window, cx))
         .child(format!("Set up {agent_name}"));
-    header_right = header_right.child(crate::motion::presence(
+    header_right = header_right.child(crate::motion::presence_w(
         "chat-no-agent",
         no_agent,
         move |t| {
@@ -708,14 +731,19 @@ where
                 .flex()
                 .flex_row()
                 .gap(px(4.0))
+                .ml(px(4.0))
                 .opacity(t)
                 .child(retry_chip)
                 .child(setup_chip)
         },
     ));
 
-    let header_has_content =
-        show_status || show_filter || any_working || no_agent || !state.locked_beats.is_empty();
+    let header_has_content = show_status
+        || show_filter
+        || show_edits_toggle
+        || any_working
+        || no_agent
+        || !state.locked_beats.is_empty();
     let header = div()
         .w_full()
         .flex_shrink_0()
@@ -730,7 +758,44 @@ where
         .child(header_right.when(matte, |d| d.mr(px(-8.0))).flex_shrink_0());
     // The header's padding eases open and shut as its chips come and go.
     let header = crate::motion::tween_on("chat-header-pad", header_has_content, move |t| {
-        header.pt(px(10.0 * t)).pb(px(8.0 * t))
+        header.pt(px(12.0 * t)).pb(px(6.0 * t))
+    });
+
+    // Multi-agent Crew strip eases in automatically when 2+ agents run.
+    let crew_strip = render_crew_strip(&state.crew, theme, fonts, on_event.clone());
+    let crew_slot = crate::motion::presence_h("activity-crew", state.show_crew_bar(), move |t| {
+        crew_strip.opacity(t)
+    });
+
+    // Filter line (`/`) eases in when focused or populated.
+    let filter_shown = input.activity_filter_focused || !state.activity_filter.is_empty();
+    let filter_text = state.activity_filter.clone();
+    let filter_theme = *theme;
+    let filter_cb = on_event.clone();
+    let filter_focused = input.activity_filter_focused;
+    let filter_slot = crate::motion::presence("activity-filter", filter_shown, move |t| {
+        div()
+            .id("activity-filter")
+            .mx(px(if matte { PANEL_INSET } else { 12.0 }))
+            .mb(px(8.0 * t))
+            .h(px(30.0 * t))
+            .opacity(t)
+            .overflow_hidden()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .rounded(px(8.0))
+            .bg(filter_theme.bg2)
+            .cursor_text()
+            .text_size(px(13.0))
+            .child(crate::input::render_editable_line(
+                &filter_text,
+                "Filter edits",
+                filter_focused,
+                filter_theme.fg2,
+                &filter_theme,
+            ))
+            .on_click(move |_, window, cx| filter_cb(DrawerEvent::FocusActivityFilter, window, cx))
     });
 
     let visible: Vec<&ChatMessage> = state
@@ -739,14 +804,17 @@ where
         .filter(|m| !state.chat_notes_only || m.is_frame_note)
         .collect();
 
-    let mut list = div()
+    let list = div()
         .id("drawer-chat-scroll")
+        .track_scroll(&follow_chat_feed(state));
+    let mut list = crate::select_text::track_drag(list)
         .flex_1()
         .min_h(px(72.0))
         .w_full()
         .overflow_y_scroll()
         .px(px(PANEL_INSET))
-        .py(px(8.0))
+        .pt(px(if header_has_content { 6.0 } else { 14.0 }))
+        .pb(px(12.0))
         .flex()
         .flex_col()
         .gap(px(10.0));
@@ -773,7 +841,20 @@ where
         );
     }
 
-    if visible.is_empty() {
+    // References and sounds the agent is currently studying fold smoothly into the stream.
+    let studying = (!state.studying.is_empty() && !state.chat_notes_only)
+        .then(|| render_studying(&state.studying, theme, fonts, on_event.clone()));
+    list = list.child(crate::motion::presence_h(
+        "activity-studying",
+        studying.is_some(),
+        move |t| div().w_full().opacity(t).children(studying),
+    ));
+
+    let show_turns_inline = !state.chat_notes_only
+        && !state.activity_turns.is_empty()
+        && (visible.is_empty() || edits_open);
+
+    if visible.is_empty() && !show_turns_inline && !any_working {
         let empty_copy = if state.chat_notes_only {
             "No frame notes on this cut yet."
         } else {
@@ -786,19 +867,28 @@ where
                 .text_color(theme.fg1)
                 .child(empty_copy),
         );
-    } else {
+    } else if !visible.is_empty() {
+        // While rewinding, the note it would roll back to is marked and every message from it on
+        // (which the rewind takes away) fades.
+        let rewind_from = rewind_mark(state);
+        let mut fading = false;
         // A new message fades and rises in once; all of them arrive together, never one by one.
         for msg in visible {
+            let marked = rewind_from.is_some_and(|id| id == msg.id);
+            fading |= marked;
             list = list.child(
                 crate::motion::entrance(
                     SharedString::from(format!("chat-msg-{}", msg.id)),
                     render_chat_message(
                         msg,
                         state.notes_view.note_for(&msg.id),
+                        &state.open_steps,
+                        marked,
                         theme,
                         fonts,
                         on_event.clone(),
-                    ),
+                    )
+                    .when(fading && !marked, |d| d.opacity(0.4)),
                 )
                 .duration(crate::motion::MotionSpec::ITEM_ENTER)
                 .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
@@ -806,44 +896,149 @@ where
         }
     }
 
-    // What the agent is doing now, or what it suggests next, closes the feed.
-    // The idle line ("Ready when you are.") and the pause notice (already shown as `Paused`
-    // in the header) are not next steps, so they are left out here.
-    let headline = state.voice.headline.trim();
-    let idle_line = !any_working && headline == "Ready when you are.";
-    let hold_line = state.held && !any_working && headline.starts_with("On hold.");
-    if !state.chat_notes_only && !headline.is_empty() && !idle_line && !hold_line {
-        list = list.child(
-            div()
-                .w_full()
-                .py(px(6.0))
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(quiet_ink(theme))
-                        .child(crate::motion::text_swap(
-                            "chat-headline-label",
-                            if any_working { "Now" } else { "Next up" },
-                        )),
-                )
-                // New words fade in when the line changes; the line wraps, so no cross-fade.
-                .child(
+    // Inline turn history when external agents edited the project or the user toggled Edits.
+    if show_turns_inline {
+        let turns: Vec<&ActivityTurn> = state
+            .activity_turns
+            .iter()
+            .filter(|turn| turn_matches_filter(turn, &state.activity_filter))
+            .collect();
+        if turns.is_empty() && !state.activity_filter.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(8.0))
+                    .text_size(px(13.0))
+                    .text_color(theme.fg1)
+                    .child("No matching edits"),
+            );
+        } else {
+            for turn in turns {
+                list = list.child(
                     crate::motion::entrance(
-                        SharedString::from(format!("chat-headline-{}", text_key(headline))),
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.fg_mid)
-                            .child(headline.to_string()),
+                        SharedString::from(format!("activity-turn-{}", turn.id)),
+                        render_activity_turn(
+                            turn,
+                            state.reviewed_turn.as_deref() == Some(turn.id.as_str()),
+                            state.activity_raw_calls,
+                            state.show_crew_bar(),
+                            theme,
+                            fonts,
+                            on_event.clone(),
+                        ),
                     )
                     .duration(crate::motion::MotionSpec::ITEM_ENTER)
                     .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-                ),
-        );
+                );
+            }
+        }
+    }
+
+    // Live work block: expandable animated Plan card + real-time tool steps + active thinking row.
+    if !state.chat_notes_only {
+        if let Some(plan) = state.plan_progress.as_ref().filter(|p| p.total > 0)
+            && (any_working || plan.done < plan.total)
+        {
+            list = list.child(render_plan_card(
+                plan,
+                state.open_steps.contains(crate::state::PLAN_STEPS_ID),
+                any_working,
+                state.held,
+                state.settings.reduce_motion,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
+        }
+
+        let has_running_step = state.live_steps.iter().any(|s| !s.done);
+        let live_list = any_working && !state.live_steps.is_empty();
+        if live_list {
+            let mut work_block = div()
+                .w_full()
+                .py(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(render_step_rows(
+                    &state.live_steps,
+                    crate::state::LIVE_STEPS_ID,
+                    state.open_steps.contains(crate::state::LIVE_STEPS_ID),
+                    theme,
+                    fonts,
+                    on_event.clone(),
+                ));
+            // Between tool calls, show a live active thinking row so the panel never looks frozen.
+            if !has_running_step && !state.held {
+                let phase = if !state.voice.work_phase.trim().is_empty() {
+                    state.voice.work_phase.clone()
+                } else {
+                    "Thinking".to_string()
+                };
+                work_block = work_block.child(render_active_phase_row(phase, theme, fonts));
+            }
+            list = list.child(work_block);
+        } else if any_working && !state.held {
+            let phase = if !state.voice.work_phase.trim().is_empty() {
+                state.voice.work_phase.clone()
+            } else {
+                let h = state.voice.headline.trim().trim_end_matches("...");
+                if h.is_empty() || h == "Ready when you are." {
+                    "Working".to_string()
+                } else {
+                    h.to_string()
+                }
+            };
+            list = list.child(
+                div()
+                    .w_full()
+                    .py(px(4.0))
+                    .child(render_active_phase_row(phase, theme, fonts)),
+            );
+        } else {
+            // When idle, show a suggested next step if one exists.
+            let headline = state.voice.headline.trim();
+            let idle_line = headline == "Ready when you are.";
+            let hold_line = state.held && headline.starts_with("On hold.");
+            let shown_headline =
+                (!headline.is_empty() && !idle_line && !hold_line).then(|| headline.to_string());
+            let (headline_ink, headline_words, headline_font) =
+                (quiet_ink(theme), theme.fg_mid, fonts.display.clone());
+            list = list.child(crate::motion::presence_keep_h(
+                "chat-headline-block",
+                shown_headline,
+                move |headline, t| {
+                    div()
+                        .w_full()
+                        .py(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .opacity(t)
+                        .child(
+                            div()
+                                .font_family(headline_font)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(headline_ink)
+                                .child("Next up"),
+                        )
+                        .child(
+                            crate::motion::entrance(
+                                SharedString::from(format!(
+                                    "chat-headline-{}",
+                                    text_key(&headline)
+                                )),
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(headline_words)
+                                    .child(headline),
+                            )
+                            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                            .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+                        )
+                },
+            ));
+        }
     }
 
     div()
@@ -853,10 +1048,463 @@ where
         .flex()
         .flex_col()
         .child(header)
+        .child(crew_slot)
+        .child(filter_slot)
         .child(list)
-        .child(render_chat_composer(
-            state, theme, fonts, width, input, on_event,
-        ))
+        .child(
+            if let OverlayState::Rewind {
+                target_message_id,
+                selected,
+                direct,
+            } = &state.overlay
+            {
+                crate::rewind_inline::render(
+                    state,
+                    target_message_id.as_deref(),
+                    *selected,
+                    *direct,
+                    theme,
+                    fonts,
+                    on_event,
+                )
+            } else {
+                render_chat_composer(state, theme, fonts, width, input, on_event)
+            },
+        )
+}
+
+/// Live animated thinking/starting row shown while the agent is actively working between calls.
+fn render_active_phase_row(phase: String, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+    div()
+        .w_full()
+        .py(px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(14.0))
+                .flex()
+                .flex_shrink_0()
+                .justify_center()
+                .child(crate::components::status_meter(
+                    crate::components::MeterMode::Working,
+                    theme.ok,
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg0)
+                .child(crate::motion::text_swap("chat-live-phase", phase)),
+        )
+}
+
+/// Interactive, animated Plan card in the live feed: shows smoothly-eased progress, the full
+/// readable active step without mid-word truncation, and expands cleanly to show every step.
+#[allow(clippy::too_many_arguments)]
+fn render_plan_card<F>(
+    plan: &crate::state::PlanProgress,
+    expanded: bool,
+    working: bool,
+    held: bool,
+    reduce_motion: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let dark = theme.mode == ThemeMode::Dark;
+    let step_no = (plan.done + 1).min(plan.total);
+    let frac = if plan.done >= plan.total {
+        1.0
+    } else {
+        ((plan.done as f32 + 0.25) / plan.total as f32).clamp(0.08, 1.0)
+    };
+    let track_bg = if dark {
+        hexa(0xffffff14)
+    } else {
+        hexa(0x12161f14)
+    };
+    let fill_col = if held { theme.needs_orange } else { theme.ok };
+    let sheen_col = if dark {
+        hexa(0xffffff55)
+    } else {
+        hexa(0xffffffaa)
+    };
+    let animate = working && !held && !reduce_motion && plan.done < plan.total;
+    let card_bg = theme.fg0.opacity(if dark { 0.04 } else { 0.035 });
+    let has_steps = !plan.steps.is_empty();
+
+    let on_toggle = on_event.clone();
+    let header = div()
+        .id("drawer-plan-toggle")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .when(has_steps, |d| {
+            d.cursor_pointer().on_click(move |_, window, cx| {
+                on_toggle(
+                    DrawerEvent::ToggleWorkSteps(crate::state::PLAN_STEPS_ID.to_string()),
+                    window,
+                    cx,
+                );
+            })
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child("Plan"),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(11.5))
+                        .text_color(quiet_ink(theme))
+                        .child(crate::motion::text_swap(
+                            "drawer-plan-count",
+                            format!("{step_no} / {}", plan.total),
+                        )),
+                ),
+        )
+        .when(has_steps, |d| {
+            d.child(
+                div()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(11.0))
+                    .text_color(quiet_ink(theme))
+                    .child(crate::motion::text_swap(
+                        "drawer-plan-toggle-words",
+                        if expanded { "Hide" } else { "All steps" },
+                    )),
+            )
+        });
+
+    let progress_bar = crate::motion::tween("drawer-plan-progress", frac, move |eased| {
+        let pct = eased.clamp(0.0, 1.0);
+        div()
+            .w_full()
+            .h(px(3.0))
+            .rounded(px(999.0))
+            .bg(track_bg)
+            .overflow_hidden()
+            .relative()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let total_w = f32::from(bounds.size.width);
+                        let fill_w = (total_w * pct).max(6.0);
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                bounds.origin,
+                                size(px(fill_w), bounds.size.height),
+                            ),
+                            corner_radii: Corners::all(bounds.size.height * 0.5),
+                            background: fill_col.into(),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                        if animate && fill_w > 18.0 {
+                            let t = crate::components::animation_clock_secs();
+                            let cycle = (t / 1.8).fract();
+                            let s = cycle * cycle * (3.0 - 2.0 * cycle);
+                            let glow_w = (fill_w * 0.48).clamp(24.0, 68.0);
+                            let half = glow_w * 0.5;
+                            let cx = -half + (fill_w + glow_w) * s;
+                            window.paint_quad(PaintQuad {
+                                bounds: Bounds::new(
+                                    point(bounds.origin.x + px(cx - half), bounds.origin.y),
+                                    size(px(half), bounds.size.height),
+                                ),
+                                corner_radii: Corners::all(px(0.0)),
+                                background: linear_gradient(
+                                    90.0,
+                                    linear_color_stop(sheen_col.opacity(0.0), 0.0),
+                                    linear_color_stop(sheen_col, 1.0),
+                                ),
+                                border_widths: Edges::all(px(0.0)),
+                                border_color: transparent_black(),
+                                border_style: BorderStyle::Solid,
+                            });
+                            window.paint_quad(PaintQuad {
+                                bounds: Bounds::new(
+                                    point(bounds.origin.x + px(cx), bounds.origin.y),
+                                    size(px(half), bounds.size.height),
+                                ),
+                                corner_radii: Corners::all(px(0.0)),
+                                background: linear_gradient(
+                                    90.0,
+                                    linear_color_stop(sheen_col, 0.0),
+                                    linear_color_stop(sheen_col.opacity(0.0), 1.0),
+                                ),
+                                border_widths: Edges::all(px(0.0)),
+                                border_color: transparent_black(),
+                                border_style: BorderStyle::Solid,
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+    })
+    .duration(crate::motion::MotionSpec::PANEL_GLIDE);
+
+    let active_idx = plan.steps.iter().position(|s| !s.done);
+    let expanded_steps = (expanded && has_steps).then(|| {
+        (
+            plan.steps.clone(),
+            active_idx,
+            working && !held,
+            theme.ok,
+            theme.fg0,
+            theme.fg_mid,
+            theme.fg2,
+        )
+    });
+
+    let mut card = div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(12.0))
+        .bg(card_bg)
+        .border_1()
+        .border_color(theme.line_soft)
+        .flex()
+        .flex_col()
+        .gap(px(7.0))
+        .child(header)
+        .child(progress_bar);
+
+    if !expanded && !plan.current.is_empty() {
+        card = card.child(
+            div()
+                .w_full()
+                .text_size(px(12.5))
+                .text_color(theme.fg0)
+                .child(plan.current.clone()),
+        );
+    }
+
+    card = card.child(crate::motion::presence_keep_h(
+        "drawer-plan-checklist",
+        expanded_steps,
+        move |(steps, active_ix, is_working, ok, fg0, fg_mid, fg2), t| {
+            let mut col = div()
+                .w_full()
+                .pt(px(2.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .opacity(t);
+            for (idx, step) in steps.into_iter().enumerate() {
+                let is_active = active_ix == Some(idx);
+                let mark = if step.done {
+                    div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(ok)
+                } else if is_active && is_working {
+                    crate::components::status_meter(crate::components::MeterMode::Working, ok)
+                } else if is_active {
+                    div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(fg0)
+                } else {
+                    div()
+                        .w(px(10.0))
+                        .h(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(fg2.opacity(0.35))
+                };
+                let ink = if step.done {
+                    fg_mid
+                } else if is_active {
+                    fg0
+                } else {
+                    fg2
+                };
+                col = col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w(px(14.0))
+                                .h(px(18.0))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .child(mark),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(12.5))
+                                .text_color(ink)
+                                .child(step.text),
+                        ),
+                );
+            }
+            col
+        },
+    ));
+
+    card
+}
+
+/// The note a rewind in progress would roll back to: the one picked, or the highlighted one.
+fn rewind_mark(state: &AppState) -> Option<&str> {
+    let OverlayState::Rewind {
+        target_message_id,
+        selected,
+        ..
+    } = &state.overlay
+    else {
+        return None;
+    };
+    target_message_id.as_deref().or_else(|| {
+        let notes = crate::overlays::rewindable_messages(state);
+        notes
+            .get((*selected).min(notes.len().saturating_sub(1)))
+            .map(|m| m.id.as_str())
+    })
+}
+
+/// A list of steps, one line each: the mark (a bar when done, an orange dot when it failed, the
+/// meter while it runs), the plain words with the agent's reason, and what the call did. Past
+/// `WORK_STEPS_SHOWN`, older steps fold into a "+N earlier" chip until `open`.
+fn render_step_rows<F>(
+    steps: &[WorkStep],
+    list_id: &str,
+    open: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let shown = crate::state::WORK_STEPS_SHOWN;
+    let hidden = if open {
+        0
+    } else {
+        steps.len().saturating_sub(shown)
+    };
+    let mut rows = div().w_full().flex().flex_col().gap(px(5.0));
+    if hidden > 0 || (open && steps.len() > shown) {
+        let id = list_id.to_string();
+        let words = if open {
+            "Show less".to_string()
+        } else {
+            format!("+{hidden} earlier")
+        };
+        rows = rows.child(
+            div().flex().child(
+                note_chip(0, theme, fonts)
+                    .id(SharedString::from(format!("steps-more-{list_id}")))
+                    .cursor_pointer()
+                    .child(crate::components::control_wash(6.0, false, theme))
+                    .on_click(move |_, window, cx| {
+                        on_event(DrawerEvent::ToggleWorkSteps(id.clone()), window, cx);
+                    })
+                    .child(words),
+            ),
+        );
+    }
+    for (ix, step) in steps.iter().enumerate().skip(hidden) {
+        let mark = if !step.done {
+            crate::components::status_meter(crate::components::MeterMode::Working, theme.ok)
+        } else if step.failed {
+            div()
+                .w(px(10.0))
+                .h(px(2.5))
+                .rounded(px(999.0))
+                .bg(theme.needs_orange)
+        } else {
+            div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(theme.ok)
+        };
+        // The words stay whole; the reason after them gives way with an ellipsis.
+        let mut line = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(if step.done { theme.fg_mid } else { theme.fg0 })
+                    .child(step.summary.clone()),
+            );
+        if !step.detail.is_empty() {
+            line = line.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(quiet_ink(theme))
+                    .child(format!(": {}", step.detail)),
+            );
+        }
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex()
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(mark),
+            )
+            .child(line);
+        if !step.result.is_empty() {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(Geometry::TEXT_MONO_CHIP))
+                    .text_color(quiet_ink(theme))
+                    .child(step.result.clone()),
+            );
+        }
+        // A new step fades and rises in once.
+        rows = rows.child(
+            crate::motion::entrance(SharedString::from(format!("step-{list_id}-{ix}")), row)
+                .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+        );
+    }
+    rows
 }
 
 /// A short key for a line of words, so an element can be told apart when its words change.
@@ -870,6 +1518,8 @@ fn text_key(text: &str) -> u64 {
 fn render_chat_message<F>(
     msg: &ChatMessage,
     note: Option<&NoteRow>,
+    open_steps: &std::collections::HashSet<String>,
+    rewind_marked: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -879,12 +1529,10 @@ where
 {
     let note_line = note.map(|n| render_note_line(n, theme, fonts, on_event.clone()));
     let sender = if msg.is_user { "You" } else { "kino" };
-    let sender_color = if !msg.is_user {
-        quiet_ink(theme)
-    } else if theme.mode == ThemeMode::Dark {
-        hex(0x80c8ff)
+    let sender_color = if msg.is_user {
+        theme.fg1
     } else {
-        theme.accent
+        quiet_ink(theme)
     };
 
     let mut left_meta = div()
@@ -902,7 +1550,7 @@ where
         );
 
     if let Some(secs) = msg.frame_time_secs {
-        let on_seek = on_event;
+        let on_seek = on_event.clone();
         let chip = if crate::theme::matte_look() {
             div()
                 .font_family(fonts.display.clone())
@@ -946,6 +1594,81 @@ where
         );
     }
 
+    let mut right_meta = div().flex().flex_row().items_center().gap(px(8.0));
+    // Copy and Reply show while the pointer is on the message, or while words in it are
+    // selected; they act on the selected words, or on the whole message.
+    let group = SharedString::from(format!("chat-row-{}", msg.id));
+    let selected_here = crate::select_text::selected_in(&msg.id).is_some();
+    let quiet_action = |id: &str, label: &'static str, event: DrawerEvent| {
+        let on_click = on_event.clone();
+        let group = group.clone();
+        div()
+            .id(SharedString::from(format!("chat-{id}-{}", msg.id)))
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(6.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(Geometry::TEXT_MONO_CHIP))
+            .text_color(theme.fg2)
+            .cursor_pointer()
+            .when(!selected_here, |d| {
+                d.opacity(0.0)
+                    .group_hover(group.clone(), |s| s.opacity(1.0))
+            })
+            .child(crate::components::control_wash(6.0, false, theme))
+            // On press, before the chat list's press drops the selected words it acts on.
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(event.clone(), window, cx);
+            })
+            .child(label)
+    };
+    if msg.id != "streaming" && !msg.text.is_empty() {
+        right_meta = right_meta
+            .child(quiet_action(
+                "copy",
+                "Copy",
+                DrawerEvent::CopyMessage(msg.id.clone()),
+            ))
+            .child(quiet_action(
+                "reply",
+                "Reply",
+                DrawerEvent::ReplyTo(msg.id.clone()),
+            ));
+    }
+    // Quiet rewind trigger on persisted user notes (matches Claude Code CLI rewind).
+    if msg.is_user && !msg.id.starts_with("note-") && msg.id != "streaming" {
+        let on_rewind = on_event.clone();
+        let rewind_id = msg.id.clone();
+        right_meta = right_meta.child(
+            div()
+                .id(SharedString::from(format!("chat-rewind-{}", msg.id)))
+                .role(gpui::Role::Button)
+                .aria_label("Rewind to this note")
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(6.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .text_color(theme.fg2)
+                .cursor_pointer()
+                .child(crate::components::control_wash(6.0, false, theme))
+                .on_click(move |_, window, cx| {
+                    on_rewind(DrawerEvent::OpenRewind(rewind_id.clone()), window, cx);
+                })
+                .child("Rewind"),
+        );
+    }
+    right_meta = right_meta.child(
+        div()
+            .font_family(fonts.display.clone())
+            .text_size(px(Geometry::TEXT_MONO_CHIP))
+            .text_color(theme.fg2)
+            .child(msg.timestamp_label.clone()),
+    );
+
     let meta_row = div()
         .w_full()
         .flex()
@@ -954,15 +1677,8 @@ where
         .justify_between()
         .gap(px(Geometry::GAP))
         .child(left_meta)
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(theme.fg2)
-                .child(msg.timestamp_label.clone()),
-        );
+        .child(right_meta);
 
-    // Non-ChatGPT Director Notes turn (F4 luminous sapphire bar for user, F9 cue-sheet for agent)
     let mut inner = div()
         .flex_1()
         .min_w(px(0.0))
@@ -974,99 +1690,56 @@ where
             div()
                 .text_size(px(13.5))
                 .text_color(if msg.is_user { theme.fg0 } else { theme.fg_mid })
-                .child(msg.text.clone()),
+                .child(crate::select_text::selectable(
+                    msg.id.clone(),
+                    msg.text.clone(),
+                    theme.accent.opacity(0.32),
+                )),
         );
 
     if !msg.work_steps.is_empty() {
-        let done = msg.work_steps.iter().filter(|s| s.done).count();
+        // A finished reply folds its steps into one chip ("14 steps, 3 min"); a click opens them.
+        let open = open_steps.contains(&msg.id);
         let total = msg.work_steps.len();
-        let all_done = done == total;
-        let summary = if all_done {
-            format!("{total} {} done", if total == 1 { "step" } else { "steps" })
-        } else {
-            format!("{done} of {total} steps")
-        };
-        let proof_mat = OpticalMaterial::LiquidGlass {
-            sheet: false,
-            over_stage: false,
-        };
-
+        let mut words = format!("{total} {}", if total == 1 { "step" } else { "steps" });
+        let times: Vec<i64> = msg.work_steps.iter().filter_map(|s| s.at_ms).collect();
+        if let (Some(first), Some(last)) = (times.iter().min(), times.iter().max()) {
+            let mins = (last - first) / 60_000;
+            if mins >= 1 {
+                words.push_str(&format!(", {mins} min"));
+            }
+        }
+        let failed = msg.work_steps.iter().filter(|s| s.failed).count();
+        if failed > 0 {
+            words.push_str(&format!(", {failed} failed"));
+        }
+        let msg_id = msg.id.clone();
+        let on_toggle = on_event.clone();
+        let chip = note_chip(if open { 1 } else { 0 }, theme, fonts)
+            .id(SharedString::from(format!("steps-chip-{}", msg.id)))
+            .cursor_pointer()
+            .child(crate::components::control_wash(6.0, false, theme))
+            .on_click(move |_, window, cx| {
+                on_toggle(DrawerEvent::ToggleWorkSteps(msg_id.clone()), window, cx);
+            })
+            .child(words);
         let mut steps_box = div()
             .w_full()
-            .mt(px(6.0))
-            .p(px(if crate::theme::matte_look() {
-                0.0
-            } else {
-                14.0
-            }))
-            .rounded(px(18.0))
-            .relative()
-            .shadow(optical_drop_shadows(proof_mat, false, theme))
+            .mt(px(4.0))
             .flex()
             .flex_col()
-            .gap(px(7.0))
-            .child(optical_surface_backdrop(proof_mat, 18.0, theme))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .font_family(fonts.display.clone())
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.fg0)
-                            .child("Work steps"),
-                    )
-                    .child(badge_chip(
-                        summary,
-                        if all_done {
-                            ChipTone::Ok
-                        } else {
-                            ChipTone::Neutral
-                        },
-                        theme,
-                        fonts,
-                    )),
-            );
-
-        for (step_ix, step) in msg.work_steps.iter().enumerate() {
-            // A step turning done eases its bar from blue to green.
-            let (todo_col, done_col) = (theme.accent, theme.ok);
-            let bar = crate::motion::tween_on(
-                SharedString::from(format!("step-bar-{}-{step_ix}", msg.id)),
-                step.done,
-                move |t| {
-                    div()
-                        .w(px(10.0))
-                        .h(px(2.5))
-                        .rounded(px(999.0))
-                        .flex_shrink_0()
-                        .bg(crate::motion::mix(todo_col, done_col, t))
-                },
-            );
-            steps_box = steps_box.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(bar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(12.5))
-                            .text_color(theme.fg_mid)
-                            .child(step.summary.clone()),
-                    ),
-            );
+            .gap(px(6.0))
+            .child(div().flex().child(chip));
+        if open {
+            steps_box = steps_box.child(render_step_rows(
+                &msg.work_steps,
+                &msg.id,
+                true,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
         }
-
         inner = inner.child(steps_box);
     }
 
@@ -1075,31 +1748,37 @@ where
     }
 
     if msg.is_user {
-        // A note's bar eases from blue to green once the person says it is done.
-        let done = note.is_some_and(|n| n.status == NoteStatus::Done);
-        let (open_col, done_col) = (theme.accent, theme.ok);
-        let bar = crate::motion::tween_on(
-            SharedString::from(format!("chat-bar-{}", msg.id)),
-            done,
-            move |t| {
-                div()
-                    .w(px(2.5))
-                    .h_full()
-                    .rounded(px(999.0))
-                    .bg(crate::motion::mix(open_col, done_col, t))
-            },
-        );
+        // Your notes sit on the same quiet surface as the box you type them in; kino's replies
+        // are plain text beside them. While rewinding, the note it rolls back to gets a ring
+        // (the border is always there, so marking it never moves anything).
         div()
+            .group(group.clone())
+            .w_full()
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(14.0))
+            .bg(theme.fg0.opacity(if theme.mode == ThemeMode::Dark {
+                0.05
+            } else {
+                0.04
+            }))
+            .border_1()
+            .border_color(if rewind_marked {
+                theme.fg0.opacity(0.32)
+            } else {
+                theme.fg0.opacity(0.0)
+            })
+            .flex()
+            .flex_col()
+            .child(inner)
+    } else {
+        div()
+            .group(group.clone())
             .w_full()
             .py(px(6.0))
             .flex()
-            .flex_row()
-            .items_stretch()
-            .gap(px(10.0))
-            .child(div().flex().flex_shrink_0().child(bar))
+            .flex_col()
             .child(inner)
-    } else {
-        div().w_full().py(px(6.0)).flex().flex_col().child(inner)
     }
 }
 
@@ -1143,7 +1822,7 @@ where
         note_chip(if always { 1 } else { 0 }, theme, fonts)
             .id(SharedString::from(format!("note-always-{id}")))
             .role(gpui::Role::Switch)
-            .aria_label("Always")
+            .aria_label("Keep rule")
             .aria_description("Keep this note for every later edit")
             .aria_toggled(if always {
                 gpui::Toggled::True
@@ -1162,7 +1841,7 @@ where
                     cx,
                 );
             })
-            .child("Always"),
+            .child("Keep rule"),
     );
 
     let answer = |key: &str, label: &'static str, primary: bool, action: NoteActionKind| {
@@ -1208,7 +1887,7 @@ where
     row
 }
 
-/// A small quiet label over a card ("Stopped", "Material").
+/// A small quiet label over a card ("Blocked edit", "Missing media").
 fn card_label(text: &'static str, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
     div()
         .font_family(fonts.display.clone())
@@ -1242,7 +1921,7 @@ fn render_stopped_card<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let let_label = SharedString::from(format!("Let {}", item.agent));
+    let let_label = SharedString::from("Allow edit");
     let button = |key: &str, label: SharedString, keep: bool| {
         let on_answer = on_event.clone();
         let id = item.id.clone();
@@ -1266,7 +1945,7 @@ where
         })
     };
     answer_card(theme)
-        .child(card_label("Stopped", theme, fonts))
+        .child(card_label("Blocked edit", theme, fonts))
         .child(
             div()
                 .text_size(px(13.5))
@@ -1287,13 +1966,13 @@ where
                 .flex_row()
                 .flex_wrap()
                 .gap(px(6.0))
-                .child(button("keep", "Keep it".into(), true))
+                .child(button("keep", "Keep".into(), true))
                 .child(button("let", let_label, false)),
         )
 }
 
 /// What the material cannot give the video: ready answers (the recommended one first),
-/// "I have it" and "Do without"; once answered, the answer as a chip.
+/// "I'll add it" and "Skip it"; once answered, the answer as a chip.
 fn render_need_card<F>(
     need: &MaterialNeed,
     theme: &KinoTheme,
@@ -1304,7 +1983,7 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let mut card = answer_card(theme)
-        .child(card_label("Material", theme, fonts))
+        .child(card_label("Missing media", theme, fonts))
         .child(
             div()
                 .text_size(px(13.5))
@@ -1410,8 +2089,8 @@ where
             .flex_row()
             .flex_wrap()
             .gap(px(6.0))
-            .child(plain("have", "I have it", "have"))
-            .child(plain("drop", "Do without", "drop")),
+            .child(plain("have", "I'll add it", "have"))
+            .child(plain("drop", "Skip it", "drop")),
     )
 }
 
@@ -1431,7 +2110,7 @@ where
         Some((start, end)) if input.comment_on_frame => crate::timeline::range_label(start, end),
         // A spot clicked on the picture: the note is pinned there.
         _ if input.comment_on_frame && state.pointed_spot.is_some() => {
-            format!("{} pin", format_short_time(state.playhead_secs))
+            format!("Pinned {}", format_short_time(state.playhead_secs))
         }
         _ => format_short_time(state.playhead_secs),
     };
@@ -1536,41 +2215,80 @@ where
         .child("+");
     let plus_btn = ease_tones("chat-add-tool-tone", plus_btn, picker_open, plus_tones);
 
-    let matte = crate::theme::matte_look();
-    let send_mat = if matte {
-        OpticalMaterial::SoftCapLens { sapphire: false }
-    } else {
-        OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-    };
-    let send_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
+    let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
+    let show_stop = any_working && input.composer_text.trim().is_empty();
+    let on_stop_composer = on_event.clone();
     // Matte look: a compact row. Tall capsules made the composer the heaviest thing on screen.
     let row_h = if matte { 32.0 } else { 46.0 };
-    let send_btn = div()
-        .id("chat-send")
-        .h(px(row_h))
-        .px(px(if matte { 13.0 } else { 18.0 }))
-        .rounded(px(999.0))
-        .flex_shrink_0()
-        .relative()
-        .shadow(optical_drop_shadows(send_mat, false, theme))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(7.0))
-        .font_family(fonts.display.clone())
-        .text_size(px(if matte { 12.5 } else { 13.5 }))
-        .font_weight(FontWeight::BOLD)
-        .text_color(send_ink)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-            on_send(DrawerEvent::SendChat, window, cx);
-        })
-        .child(optical_surface_backdrop(send_mat, 999.0, theme))
-        .child(crate::components::control_wash(999.0, true, theme))
-        .when(!matte, |d| d.child(start_shutter_mark(send_ink)))
-        .child("Send");
+    let primary_btn = if show_stop {
+        let stop_mat = OpticalMaterial::AuroFlow(CrystalTone::Crimson);
+        let btn = div()
+            .id("chat-stop-composer")
+            .role(gpui::Role::Button)
+            .aria_label("Stop agent")
+            .h(px(row_h))
+            .px(px(if matte { 14.0 } else { 18.0 }))
+            .rounded(px(999.0))
+            .flex_shrink_0()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(if matte { 12.5 } else { 13.5 }))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.on_rec)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_stop_composer(DrawerEvent::StopAgent, window, cx);
+            });
+        if matte {
+            btn.bg(theme.rec)
+                .child(crate::components::control_wash(999.0, true, theme))
+                .child("Stop")
+        } else {
+            btn.shadow(optical_drop_shadows(stop_mat, false, theme))
+                .child(optical_surface_backdrop(stop_mat, 999.0, theme))
+                .child(crate::components::control_wash(999.0, true, theme))
+                .child("Stop")
+        }
+    } else {
+        let send_mat = if matte {
+            OpticalMaterial::SoftCapLens { sapphire: false }
+        } else {
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
+        };
+        let send_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
+        div()
+            .id("chat-send")
+            .h(px(row_h))
+            .px(px(if matte { 13.0 } else { 18.0 }))
+            .rounded(px(999.0))
+            .flex_shrink_0()
+            .relative()
+            .shadow(optical_drop_shadows(send_mat, false, theme))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(if matte { 12.5 } else { 13.5 }))
+            .font_weight(FontWeight::BOLD)
+            .text_color(send_ink)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_send(DrawerEvent::SendChat, window, cx);
+            })
+            .child(optical_surface_backdrop(send_mat, 999.0, theme))
+            .child(crate::components::control_wash(999.0, true, theme))
+            .when(!matte, |d| d.child(start_shutter_mark(send_ink)))
+            .child("Send")
+    };
 
     // The brushed well reads as gray stripes on a light panel: use a clean white field there.
     let field = if theme.mode == ThemeMode::Dark || matte {
@@ -1615,11 +2333,66 @@ where
     // narrow gap gets the full width, with the tools and Send on a row under it.
     let one_row_text_w = (width - COMPOSER_ROW_CHROME_W).max(40.0);
     let note = input.composer_text;
-    let stacked =
-        note.contains('\n') || note.chars().count() as f32 * COMPOSER_CHAR_W > one_row_text_w;
+    // Once stacked it stays stacked until the note is clearly short again (80% of the row), so
+    // typing or deleting around the limit does not flip the box back and forth.
+    let note_w = note.chars().count() as f32 * COMPOSER_CHAR_W;
+    let stacked = note.contains('\n')
+        || note_w > one_row_text_w
+        || (COMPOSER_STACKED.with(|held| held.get()) && note_w > one_row_text_w * 0.8);
+    COMPOSER_STACKED.with(|held| held.set(stacked));
+    let pointed_chip = (!state.pointed_items.is_empty()).then(|| {
+        let on_clear = on_event.clone();
+        let label = if state.pointed_items.len() == 1 {
+            let name = state.pointed_items[0].name.trim();
+            let short = if name.chars().count() > 20 {
+                let head: String = name.chars().take(19).collect();
+                format!("{head}...")
+            } else {
+                name.to_string()
+            };
+            if short.is_empty() {
+                "1 selected".to_string()
+            } else {
+                short
+            }
+        } else {
+            format!("{} selected", state.pointed_items.len())
+        };
+        let (bg, border, ink) = at_tones(true);
+        div()
+            .id("chat-pointed-items-chip")
+            .role(gpui::Role::Button)
+            .aria_label("Clear selected timeline items")
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(px(999.0))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(11.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(ink)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_clear(DrawerEvent::ClearPointedItems, window, cx);
+            })
+            .child(label)
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(ink.opacity(0.75))
+                    .child("x"),
+            )
+    });
     let chips = (!state.chat_tools.is_empty())
         .then(|| render_tool_chips(&state.chat_tools, theme, fonts, on_event));
-    if !stacked && chips.is_none() {
+    if !stacked && chips.is_none() && pointed_chip.is_none() {
         return composer.child(
             field
                 .w_full()
@@ -1633,7 +2406,7 @@ where
                 .gap(px(if matte { 6.0 } else { 10.0 }))
                 .child(tools)
                 .child(text_input.flex_1().min_h(px(row_h)))
-                .child(send_btn),
+                .child(primary_btn),
         );
     }
     // More than one row: the added tools, the note if it is long, then the controls.
@@ -1647,11 +2420,17 @@ where
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .children(chips.map(|chips| {
+        .children((chips.is_some() || pointed_chip.is_some()).then(|| {
             div()
                 .w_full()
                 .pl(px(if stacked { 0.0 } else { 4.0 }))
-                .child(chips)
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .children(pointed_chip)
+                .children(chips)
         }));
     let row = div().w_full().flex().flex_row();
     composer.child(if stacked {
@@ -1659,7 +2438,7 @@ where
             row.items_center()
                 .justify_between()
                 .child(tools)
-                .child(send_btn),
+                .child(primary_btn),
         )
     } else {
         field.child(
@@ -1667,7 +2446,7 @@ where
                 .gap(px(if matte { 6.0 } else { 10.0 }))
                 .child(tools)
                 .child(text_input.flex_1().min_h(px(row_h)))
-                .child(send_btn),
+                .child(primary_btn),
         )
     })
 }
@@ -1692,145 +2471,22 @@ fn ease_tones(
     })
 }
 
+thread_local! {
+    /// Whether the composer was stacked on the last frame (see the hysteresis where it is read).
+    static COMPOSER_STACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Width the one-row composer spends on everything but the note: side padding, the tools,
 /// Send and the gaps between them.
 const COMPOSER_ROW_CHROME_W: f32 = 250.0;
 /// Space at each side of the chat box.
-const COMPOSER_INSET: f32 = 16.0;
+pub(crate) const COMPOSER_INSET: f32 = 16.0;
 /// Rough width of one typed character in the composer, to tell when a note needs more room.
 const COMPOSER_CHAR_W: f32 = 7.4;
 
 // ============================================================================
-// View 2: Activity (automatic multi-agent Crew strip + turns + inline diff)
+// Inline Activity Sections (Crew strip, Studying references, Turn history)
 // ============================================================================
-
-fn render_activity_view<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    filter_focused: bool,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let matte = crate::theme::matte_look();
-
-    let mut container = div().flex_1().min_h(px(0.0)).w_full().flex().flex_col();
-
-    if !state.crew.is_empty() {
-        container = container.child(render_crew_strip(
-            &state.crew,
-            theme,
-            fonts,
-            on_event.clone(),
-        ));
-    }
-    if !state.studying.is_empty() {
-        container = container.child(render_studying(
-            &state.studying,
-            theme,
-            fonts,
-            on_event.clone(),
-        ));
-    }
-
-    // The filter line (`/`) shows while it has the caret or words, and eases in and out.
-    let filter_shown = filter_focused || !state.activity_filter.is_empty();
-    let filter_text = state.activity_filter.clone();
-    let filter_theme = *theme;
-    let filter_cb = on_event.clone();
-    container = container.child(crate::motion::presence(
-        "activity-filter",
-        filter_shown,
-        move |t| {
-            div()
-                .id("activity-filter")
-                .mx(px(if matte { PANEL_INSET } else { 12.0 }))
-                .mb(px(8.0 * t))
-                .h(px(30.0 * t))
-                .opacity(t)
-                .overflow_hidden()
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .rounded(px(8.0))
-                .bg(filter_theme.bg2)
-                .cursor_text()
-                .text_size(px(13.0))
-                .child(crate::input::render_editable_line(
-                    &filter_text,
-                    "Filter",
-                    filter_focused,
-                    filter_theme.fg2,
-                    &filter_theme,
-                ))
-                .on_click(move |_, window, cx| {
-                    filter_cb(DrawerEvent::FocusActivityFilter, window, cx)
-                })
-        },
-    ));
-    let turns: Vec<&ActivityTurn> = state
-        .activity_turns
-        .iter()
-        .filter(|turn| turn_matches_filter(turn, &state.activity_filter))
-        .collect();
-
-    let mut list = div()
-        .id("drawer-activity-scroll")
-        .flex_1()
-        .min_h(px(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .px(px(if matte { PANEL_INSET } else { 12.0 }))
-        .pt(px(if matte { 4.0 } else { 0.0 }))
-        .pb(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(if matte { 0.0 } else { 10.0 }));
-
-    if state.activity_turns.is_empty() {
-        list = list.child(
-            div()
-                .py(px(12.0))
-                .when(!matte, |d| d.px(px(8.0)))
-                .text_size(px(13.5))
-                .text_color(theme.fg1)
-                .child("Edits appear here as the agent works."),
-        );
-    } else if turns.is_empty() {
-        list = list.child(
-            div()
-                .py(px(12.0))
-                .when(!matte, |d| d.px(px(8.0)))
-                .text_size(px(13.5))
-                .text_color(theme.fg1)
-                .child("No matches"),
-        );
-    } else {
-        // A new turn fades and rises in once.
-        for turn in turns {
-            list = list.child(
-                crate::motion::entrance(
-                    SharedString::from(format!("activity-turn-{}", turn.id)),
-                    render_activity_turn(
-                        turn,
-                        state.reviewed_turn.as_deref() == Some(turn.id.as_str()),
-                        state.activity_raw_calls,
-                        state.show_crew_bar(),
-                        theme,
-                        fonts,
-                        on_event.clone(),
-                    ),
-                )
-                .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-            );
-        }
-    }
-
-    container.child(list)
-}
 
 fn render_crew_strip<F>(
     crew: &[CrewMember],
@@ -1889,6 +2545,10 @@ where
         } else {
             compact_button(hold_id, "Pause", false, theme)
         }
+        // Pause and Paused share one width, so the buttons beside them never shift.
+        .w(px(74.0))
+        .ml(px(Geometry::GAP))
+        .justify_center()
         .on_click(move |_, window, cx| {
             on_hold(DrawerEvent::CrewHold(member_id_hold.clone()), window, cx);
         });
@@ -1914,21 +2574,23 @@ where
             )
             .child(hold_btn);
 
-        if member.working {
-            let member_id_stop = member.id.clone();
-            let on_stop = on_event.clone();
-            actions = actions.child(
-                compact_button(
-                    SharedString::from(format!("crew-stop-{}", member.id)),
-                    "Stop",
-                    false,
-                    theme,
-                )
-                .on_click(move |_, window, cx| {
-                    on_stop(DrawerEvent::CrewStop(member_id_stop.clone()), window, cx);
-                }),
-            );
-        }
+        // Stop eases its room in and out with the work; the gap before it travels with it.
+        let member_id_stop = member.id.clone();
+        let on_stop = on_event.clone();
+        let stop = compact_button(
+            SharedString::from(format!("crew-stop-{}", member.id)),
+            "Stop",
+            false,
+            theme,
+        )
+        .on_click(move |_, window, cx| {
+            on_stop(DrawerEvent::CrewStop(member_id_stop.clone()), window, cx);
+        });
+        actions = actions.gap(px(0.0)).child(crate::motion::presence_w(
+            SharedString::from(format!("crew-stop-room-{}", member.id)),
+            member.working,
+            move |t| stop.ml(px(Geometry::GAP)).opacity(t),
+        ));
 
         strip = strip.child(render_crew_row(
             member,
@@ -2044,7 +2706,7 @@ thread_local! {
     > = std::cell::RefCell::default();
 }
 
-fn strip_picture(path: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+pub(crate) fn strip_picture(path: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
     if let Some(found) = STRIPS.with(|strips| strips.borrow().get(path).cloned()) {
         return found;
     }
@@ -2066,7 +2728,7 @@ fn render_studying<F>(
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
-) -> impl IntoElement
+) -> impl IntoElement + use<F>
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -2074,7 +2736,7 @@ where
     let mut section = div()
         .id("studying")
         .role(gpui::Role::Group)
-        .aria_label("Studying")
+        .aria_label("References")
         .w_full()
         .flex_shrink_0()
         .px(px(if matte { PANEL_INSET } else { 14.0 }))
@@ -2089,7 +2751,7 @@ where
                 .text_size(px(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg2)
-                .child("Studying"),
+                .child("References"),
         );
     for saved in &studying.saved {
         let picture = saved.strip_path.as_deref().and_then(strip_picture);
@@ -2219,7 +2881,7 @@ where
         .border_color(theme.line_soft.opacity(0.6))
 }
 
-/// A found sound's Use or No: kept as the person's sound taste. The marked one takes a quiet
+/// A found sound's Use or Skip: kept as the person's sound taste. The marked one takes a quiet
 /// fill that eases in (still under reduced motion); pressing it again marks it again. Tab
 /// reaches it and Return presses it; focused from the keyboard it shows the text fields' focus
 /// color as a ring (`input_border_color`), drawn at once, so reduced motion changes nothing.
@@ -2235,7 +2897,7 @@ where
     let (word, label) = if used {
         ("use", "Use".to_string())
     } else {
-        ("no", format!("no to {}", found.title))
+        ("no", format!("Skip {}", found.title))
     };
     let on = found.taste == Some(used);
     let id = found.id.clone();
@@ -2249,7 +2911,7 @@ where
         .items_center()
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .child(if used { "Use" } else { "No" });
+        .child(if used { "Use" } else { "Skip" });
     div()
         .id(SharedString::from(format!("found-{word}-{}", found.id)))
         .role(gpui::Role::Button)
@@ -2446,16 +3108,13 @@ where
         over_stage: false,
     };
 
-    let mut section = div()
+    let section = div()
         .w_full()
         .rounded(px(16.0))
         .relative()
-        .when(reviewed, |d| {
-            // The flat look has no inner padding of its own, so the rim gets some room.
-            d.border_1()
-                .border_color(theme.accent)
-                .when(matte, |d| d.px(px(10.0)))
-        })
+        // The flat look has no inner padding of its own, so the rim gets room: every turn keeps
+        // 10 px each side and reaches 10 px out, so opening one moves nothing.
+        .when(matte, |d| d.mx(px(-10.0)).px(px(10.0)))
         .shadow(optical_drop_shadows(turn_mat, false, theme))
         .flex()
         .flex_col()
@@ -2463,10 +3122,11 @@ where
         .child(optical_surface_backdrop(turn_mat, 16.0, theme))
         .child(turn_header);
 
+    let mut opened = div().w_full().flex().flex_col();
     if turn.expanded {
         // Opening a turn fades its saves in.
         for call in &turn.calls {
-            section = section.child(
+            opened = opened.child(
                 crate::motion::entrance(
                     SharedString::from(format!("turn-call-{}", call.id)),
                     render_tool_call(
@@ -2485,7 +3145,7 @@ where
         }
         // The frames the agent rendered to look at, newest look per scene.
         if !turn.looked.is_empty() {
-            section = section.child(render_inspected_frames(
+            opened = opened.child(render_inspected_frames(
                 &turn.looked,
                 theme,
                 fonts,
@@ -2495,7 +3155,7 @@ where
         // "Details" adds each save's tool and timing. It sits with the saves it explains.
         if !turn.calls.is_empty() {
             let on_raw = on_event.clone();
-            section = section.child(
+            opened = opened.child(
                 div().w_full().flex().justify_start().child(
                     compact_button(
                         "activity-raw-toggle",
@@ -2510,7 +3170,19 @@ where
         }
     }
 
-    section
+    // The saves open and close by height, so the turns below slide instead of jumping.
+    let section = section.child(crate::motion::presence_h(
+        SharedString::from(format!("turn-open-{}", turn.id)),
+        turn.expanded,
+        move |t| opened.opacity(t),
+    ));
+    // The rim over the turn fades in while it is open for review; it takes no room.
+    section.child(crate::components::steady_rim(
+        SharedString::from(format!("turn-rim-{}", turn.id)),
+        reviewed,
+        16.0,
+        theme.accent,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2588,13 +3260,24 @@ where
         .when(crate::theme::matte_look() && ends_in_button, |d| {
             d.mr(px(-12.0))
         })
-        .when(raw_calls, |el| {
-            el.child(
-                div()
-                    .font_family(fonts.display.clone())
-                    .text_size(px(Geometry::TEXT_MONO_CHIP))
-                    .text_color(theme.fg2)
-                    .child(call.duration_label.clone()),
+        .child({
+            // The timing eases its room in and out with "Details".
+            let (display, ink, label) = (
+                fonts.display.clone(),
+                theme.fg2,
+                call.duration_label.clone(),
+            );
+            crate::motion::presence_w(
+                SharedString::from(format!("call-duration-{}", call.id)),
+                raw_calls,
+                move |t| {
+                    div()
+                        .font_family(display)
+                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                        .text_color(ink)
+                        .opacity(t)
+                        .child(label)
+                },
             )
         });
 
@@ -2604,7 +3287,7 @@ where
         trailing = trailing.child(
             compact_button(
                 SharedString::from(format!("call-see-{}", call.id)),
-                "See",
+                "View",
                 false,
                 theme,
             )
@@ -2762,714 +3445,4 @@ where
     }
 
     strip
-}
-
-// ============================================================================
-// View 3: Project (Brief, Plan, Checks, Stops, Media, Renders - omits empty!)
-// ============================================================================
-
-fn render_project_view<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let facts_line = format!(
-        "{}, {} fps, {}",
-        state.project.aspect_label,
-        state.project.fps,
-        format_short_time(state.project.duration_secs)
-    );
-
-    let matte = crate::theme::matte_look();
-    let on_add_files = on_event.clone();
-
-    // The video's full name (the top bar may cut it), its facts, and the one action.
-    let facts_header = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_start()
-        .justify_between()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_ROW_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child(state.project.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_MONO_META))
-                        .text_color(theme.fg1)
-                        .child(facts_line),
-                ),
-        )
-        .child(
-            compact_button("project-add-files", "Add files", false, theme)
-                .flex_shrink_0()
-                .when(matte, |b| b.mt(px(-5.0)).mr(px(-12.0)))
-                .on_click(move |_, window, cx| {
-                    on_add_files(DrawerEvent::AddFiles, window, cx);
-                }),
-        );
-
-    let mut scroll = div()
-        .id("drawer-project-scroll")
-        .flex_1()
-        .min_h(px(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .px(px(PANEL_INSET))
-        .pt(px(8.0))
-        .pb(px(16.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(facts_header);
-
-    // CRITICAL: strictly omit every section that has no items!
-    if !state.brief_summary.trim().is_empty() {
-        scroll = scroll.child(hairline_divider(false, true, theme)).child(
-            project_section("Brief", None, theme).child(
-                div()
-                    .text_size(px(Geometry::TEXT_BODY))
-                    .text_color(theme.fg_mid)
-                    .child(state.brief_summary.clone()),
-            ),
-        );
-    }
-
-    if !state.plan_steps.is_empty() {
-        let mut plan_list = div().w_full().flex().flex_col().gap(px(6.0));
-        for (idx, step) in state.plan_steps.iter().enumerate() {
-            plan_list = plan_list.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .font_family(fonts.display.clone())
-                            .text_size(px(Geometry::TEXT_MONO_META))
-                            .text_color(theme.fg1)
-                            .child(format!("{}.", idx + 1)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(Geometry::TEXT_BODY))
-                            .text_color(theme.fg0)
-                            .child(step.clone()),
-                    ),
-            );
-        }
-        scroll = scroll
-            .child(hairline_divider(false, true, theme))
-            .child(project_section("Plan", None, theme).child(plan_list));
-    }
-
-    if !state.checks.is_empty() {
-        let open_checks: Vec<&QualityCheck> = state
-            .checks
-            .iter()
-            .filter(|c| c.severity != CheckSeverity::Ok)
-            .collect();
-        let passed_count = state.checks.len().saturating_sub(open_checks.len());
-        let chip = if !open_checks.is_empty() {
-            Some(badge_chip(
-                format!("{} open", open_checks.len()),
-                ChipTone::Yellow,
-                theme,
-                fonts,
-            ))
-        } else {
-            Some(badge_chip(
-                format!("{} passed", passed_count),
-                ChipTone::Ok,
-                theme,
-                fonts,
-            ))
-        };
-        let mut col = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(if matte { 0.0 } else { 8.0 }));
-        for (n, chk) in open_checks.into_iter().enumerate() {
-            // Matte rows have no card: a hairline between findings keeps each one its own.
-            if matte && n > 0 {
-                col = col.child(hairline_divider(false, true, theme));
-            }
-            col = col.child(render_check_row(chk, theme, fonts, on_event.clone()));
-        }
-        // Fold finished passed checks into one quiet line per `ui-minimal-copy`
-        if passed_count > 0 {
-            col = col.child(
-                div()
-                    .when(!matte, |d| d.px(px(4.0)))
-                    .font_family(fonts.display.clone())
-                    .text_size(px(Geometry::TEXT_MONO_CHIP))
-                    .text_color(theme.fg2)
-                    .child(format!(
-                        "{passed_count} {} passed",
-                        if passed_count == 1 { "check" } else { "checks" }
-                    )),
-            );
-        }
-        scroll = scroll
-            .child(hairline_divider(false, true, theme))
-            .child(project_section("Checks", chip, theme).child(col));
-    }
-
-    if !state.stops.is_empty() {
-        let col = state.stops.iter().fold(
-            div().w_full().flex().flex_col().gap(px(6.0)),
-            |acc, stop| acc.child(render_stop_row(stop, theme, fonts, on_event.clone())),
-        );
-        scroll = scroll
-            .child(hairline_divider(false, true, theme))
-            .child(project_section("Stops", None, theme).child(col));
-    }
-
-    if !state.viewer_comments.is_empty() {
-        let count_chip = Some(badge_chip(
-            state.viewer_comments.len().to_string(),
-            ChipTone::Neutral,
-            theme,
-            fonts,
-        ));
-        let col = state
-            .viewer_comments
-            .iter()
-            .fold(div().w_full().flex().flex_col().gap(px(6.0)), |acc, c| {
-                acc.child(render_viewer_comment_row(c, theme, fonts, on_event.clone()))
-            });
-        scroll = scroll
-            .child(hairline_divider(false, true, theme))
-            .child(project_section("Viewer comments", count_chip, theme).child(col));
-    }
-
-    if !state.media.is_empty() {
-        let col = state.media.iter().fold(
-            div().w_full().flex().flex_col().gap(px(6.0)),
-            |acc, item| acc.child(render_media_row(item, theme, fonts)),
-        );
-        scroll = scroll
-            .child(hairline_divider(false, true, theme))
-            .child(project_section("Media", None, theme).child(col));
-    }
-
-    if !state.renders.is_empty() {
-        let col = state
-            .renders
-            .iter()
-            .fold(div().w_full().flex().flex_col().gap(px(8.0)), |acc, rec| {
-                acc.child(render_record_row(rec, theme, fonts, on_event.clone()))
-            });
-        scroll = scroll
-            .child(hairline_divider(false, true, theme))
-            .child(project_section("Renders", None, theme).child(col));
-    }
-
-    div()
-        .flex_1()
-        .min_h(px(0.0))
-        .w_full()
-        .flex()
-        .flex_col()
-        .child(scroll)
-}
-
-fn project_section(title: &'static str, trailing: Option<Div>, theme: &KinoTheme) -> Div {
-    let mut heading = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(Geometry::GAP))
-        .child(
-            div()
-                .text_size(px(Geometry::TEXT_ROW_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg0)
-                .child(title),
-        );
-    if let Some(chip) = trailing {
-        heading = heading.child(chip);
-    }
-    div().w_full().flex().flex_col().gap(px(8.0)).child(heading)
-}
-
-fn render_check_row<F>(
-    chk: &QualityCheck,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let (tone, label) = match chk.severity {
-        CheckSeverity::Ok => (ChipTone::Ok, "Pass"),
-        CheckSeverity::Warning => (ChipTone::Yellow, "Warning"),
-        CheckSeverity::Error => (ChipTone::Error, "Issue"),
-    };
-    let matte = crate::theme::matte_look();
-    // Most open checks are warnings: only an issue is worth a word on every row.
-    let show_label = !matte || chk.severity == CheckSeverity::Error;
-    let secs = chk.frame_time_secs;
-    let chk_id = chk.id.clone();
-    let on_seek = on_event.clone();
-    let on_fix = on_event;
-    let can_fix = chk.severity != CheckSeverity::Ok;
-    let theme = *theme;
-    let label_chip = show_label.then(|| badge_chip(label, tone, &theme, fonts));
-    let time_chip = badge_chip(
-        format_short_time(chk.frame_time_secs),
-        ChipTone::Neutral,
-        &theme,
-        fonts,
-    );
-    let title = chk.title.clone();
-    let detail = chk.detail.clone();
-    let time_id = SharedString::from(format!("check-time-{}", chk.id));
-
-    // One row: the rule and its time on one line, what it found below in the quieter ink. Ask to
-    // fix keeps its place on the first line and eases in only while the pointer is over the row
-    // (or it has the keyboard), so a list of findings is not a list of buttons.
-    let row = crate::motion::hover_tween(
-        SharedString::from(format!("check-row-{}", chk.id)),
-        move |t| {
-            let card_mat = OpticalMaterial::LiquidGlass {
-                sheet: false,
-                over_stage: false,
-            };
-            let mut trailing = div()
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0));
-            if can_fix {
-                trailing = trailing.child(
-                    check_fix_button(SharedString::from(format!("check-fix-{chk_id}")), t, &theme)
-                        .on_click(move |_, window, cx| {
-                            on_fix(DrawerEvent::AskToFixCheck(chk_id.clone()), window, cx);
-                        }),
-                );
-            }
-            trailing = trailing.child(
-                div()
-                    .id(time_id)
-                    .cursor_pointer()
-                    .child(crate::components::control_wash(8.0, false, &theme))
-                    .on_click(move |_, window, cx| {
-                        on_seek(DrawerEvent::SeekToTime(secs), window, cx);
-                    })
-                    .child(time_chip),
-            );
-            div()
-                .w_full()
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(if matte { 2.0 } else { 5.0 }))
-                .when(matte, |d| {
-                    // The row's own faint fill under the pointer says which finding the button is for.
-                    d.py(px(10.0))
-                        .px(px(8.0))
-                        .rounded(px(7.0))
-                        .bg(theme.fg0.opacity(0.045 * t))
-                })
-                .when(!matte, |d| {
-                    d.p(px(12.0))
-                        .rounded(px(14.0))
-                        .shadow(optical_drop_shadows(card_mat, false, &theme))
-                        .child(optical_surface_backdrop(card_mat, 14.0, &theme))
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .min_h(px(CHECK_FIX_H))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(Geometry::GAP))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(Geometry::GAP))
-                                .children(label_chip)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg0)
-                                        .child(title),
-                                ),
-                        )
-                        .child(trailing),
-                )
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .text_color(theme.fg2)
-                        .child(detail),
-                )
-        },
-    );
-    // Matte: the row's padding sits outside the text column, so the words line up with the heading.
-    div()
-        .when(matte, |d| d.mx(px(-8.0)))
-        .when(!matte, |d| d.w_full())
-        .child(row)
-}
-
-/// Height of a finding's Ask to fix button; the first line of the row is never shorter, so the
-/// button showing adds no height.
-const CHECK_FIX_H: f32 = 24.0;
-
-/// The look a finding's Ask to fix button takes while it has the keyboard: fully shown.
-fn check_fix_focused(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
-    style.opacity(1.0)
-}
-
-/// A finding's Ask to fix: a small bordered button, shown by `shown` (the row's eased hover,
-/// 0 at rest) and always while it has the keyboard. Hidden, it keeps its place in the row and
-/// still takes Tab.
-fn check_fix_button(id: SharedString, shown: f32, theme: &KinoTheme) -> Stateful<Div> {
-    let ring = crate::input::input_border_color(true, theme);
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label("Ask to fix")
-        .tab_index(0)
-        .flex_shrink_0()
-        .h(px(CHECK_FIX_H))
-        .px(px(9.0))
-        .relative()
-        .flex()
-        .items_center()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(theme.line)
-        .bg(theme.fg0.opacity(0.06))
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.fg0)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .opacity(shown)
-        .focus_visible(move |s| check_fix_focused(s.border_color(ring)))
-        .child(crate::components::control_wash(6.0, false, theme))
-        .child("Ask to fix")
-}
-
-fn render_stop_row<F>(
-    stop: &StopCheckpoint,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let (tone, label) = if stop.reached {
-        (ChipTone::Ok, "Done")
-    } else if stop.enabled {
-        // Orange is kept for things that need the person; a stop that is on is just a fact.
-        (ChipTone::Neutral, "On")
-    } else {
-        (ChipTone::Neutral, "Off")
-    };
-
-    let mut trailing = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(badge_chip(label, tone, theme, fonts));
-
-    if stop.reached {
-        let stop_id = stop.id.clone();
-        trailing = trailing.child(
-            compact_button(
-                SharedString::from(format!("stop-reopen-{stop_id}")),
-                "Reopen",
-                false,
-                theme,
-            )
-            .when(crate::theme::matte_look(), |b| b.mr(px(-12.0)))
-            .on_click(move |_, window, cx| {
-                on_event(DrawerEvent::ReopenStop(stop_id.clone()), window, cx);
-            }),
-        );
-    }
-
-    div()
-        .w_full()
-        .min_h(px(Geometry::BTN_COMPACT_H))
-        .px(px(if crate::theme::matte_look() { 0.0 } else { 4.0 }))
-        .py(px(6.0))
-        .when(!crate::theme::matte_look(), |d| {
-            d.border_b_1().border_color(theme.line_soft.opacity(0.6))
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(Geometry::GAP))
-        .child(
-            div()
-                .text_size(px(13.5))
-                .text_color(theme.fg0)
-                .child(stop.label.clone()),
-        )
-        .child(trailing)
-}
-
-fn render_viewer_comment_row<F>(
-    comment: &ViewerComment,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let on_seek = on_event.clone();
-    let on_send = on_event;
-    let cid = comment.id.clone();
-    let secs = comment.time_secs;
-
-    let mut header = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg0)
-                .child(comment.author.clone()),
-        );
-
-    if secs >= 0.0 {
-        header = header.child(
-            div()
-                .id(SharedString::from(format!("comment-time-{}", comment.id)))
-                .cursor_pointer()
-                .child(crate::components::control_wash(8.0, false, theme))
-                .on_click(move |_, window, cx| {
-                    on_seek(DrawerEvent::SeekToTime(secs), window, cx);
-                })
-                .child(badge_chip(
-                    format_short_time(secs),
-                    ChipTone::Yellow,
-                    theme,
-                    fonts,
-                )),
-        );
-    }
-
-    let card_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
-
-    let matte = crate::theme::matte_look();
-    div()
-        .w_full()
-        .p(px(if matte { 0.0 } else { 12.0 }))
-        .rounded(px(14.0))
-        .relative()
-        .shadow(optical_drop_shadows(card_mat, false, theme))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(optical_surface_backdrop(card_mat, 14.0, theme))
-        .child(header)
-        .child(
-            div()
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .text_color(theme.fg_mid)
-                .child(comment.text.clone()),
-        )
-        .child(
-            div().w_full().flex().justify_start().child(
-                compact_button(
-                    SharedString::from(format!("comment-send-{cid}")),
-                    "Send to agent",
-                    false,
-                    theme,
-                )
-                .when(matte, |b| b.ml(px(-12.0)))
-                .on_click(move |_, window, cx| {
-                    on_send(DrawerEvent::SendCommentToAgent(cid.clone()), window, cx);
-                }),
-            ),
-        )
-}
-
-fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
-    let meta = [&item.kind_label, &item.duration_label, &item.size_label]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    div()
-        .w_full()
-        .px(px(if crate::theme::matte_look() { 0.0 } else { 4.0 }))
-        .py(px(7.0))
-        .when(!crate::theme::matte_look(), |d| {
-            d.border_b_1().border_color(theme.line_soft.opacity(0.6))
-        })
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            div()
-                .w_full()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(13.5))
-                .text_color(theme.fg0)
-                .child(item.name.clone()),
-        )
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(theme.fg1)
-                .child(meta),
-        )
-}
-
-fn render_record_row<F>(
-    rec: &RenderRecord,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let (tone, status) = if rec.succeeded {
-        (ChipTone::Ok, "Saved")
-    } else {
-        (ChipTone::Error, "Failed")
-    };
-    let meta = format!("{}, {}", rec.size_label, rec.created_label);
-    let card_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
-
-    let matte = crate::theme::matte_look();
-    let mut row = div()
-        .w_full()
-        .p(px(if matte { 0.0 } else { 12.0 }))
-        .rounded(px(14.0))
-        .relative()
-        .shadow(optical_drop_shadows(card_mat, false, theme))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(optical_surface_backdrop(card_mat, 14.0, theme))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(Geometry::GAP))
-                        .child(
-                            div()
-                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg0)
-                                .child(rec.format_label.clone()),
-                        )
-                        .child(badge_chip(status, tone, theme, fonts)),
-                )
-                .child(
-                    div()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_MONO_CHIP))
-                        .text_color(theme.fg1)
-                        .child(meta),
-                ),
-        );
-
-    if rec.succeeded {
-        let out_path = rec.output_path.clone();
-        row = row.child(
-            compact_button(
-                SharedString::from(format!("render-reveal-{}", rec.id)),
-                "Show in Finder",
-                false,
-                theme,
-            )
-            .when(matte, |b| b.mr(px(-12.0)))
-            .on_click(move |_, window, cx| {
-                on_event(DrawerEvent::RevealRender(out_path.clone()), window, cx);
-            }),
-        );
-    }
-
-    row
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ask_to_fix_shows_only_under_the_pointer_or_with_the_keyboard() {
-        let theme = KinoTheme::dark();
-        let mut at_rest = check_fix_button("fix".into(), 0.0, &theme);
-        assert_eq!(at_rest.style().opacity, Some(0.0));
-        let mut hovered = check_fix_button("fix".into(), 1.0, &theme);
-        assert_eq!(hovered.style().opacity, Some(1.0));
-        assert_eq!(
-            check_fix_focused(gpui::StyleRefinement::default()).opacity,
-            Some(1.0)
-        );
-    }
 }

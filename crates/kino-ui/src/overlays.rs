@@ -17,9 +17,9 @@ use crate::components::{
 use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
 use crate::motion::{MotionSpec, mix, tween_on};
 use crate::state::{
-    AppState, CloseOverlay, GoProjects, GoSettings, GoYourVideo, OpenTools, OverlayState,
-    ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent, ToggleShortcuts, ToggleTheme,
-    format_short_time,
+    AppState, ChatMessage, CloseOverlay, GoProjects, GoSettings, GoYourVideo, OpenTools,
+    OverlayState, ProjectMeta, RewindScope, ShareLinkItem, StartRender, ToggleFollowAgent,
+    ToggleShortcuts, ToggleTheme, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
 
@@ -51,12 +51,6 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             id: "activity",
             words: "activity",
             hint: "Agent tool calls, edits, and inspected frames",
-            keys: None,
-        },
-        PaletteCommand {
-            id: "project",
-            words: "project",
-            hint: "Brief, plan, stops, checks, media, and renders",
             keys: None,
         },
         PaletteCommand {
@@ -172,7 +166,7 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
         PaletteCommand {
             id: "settings",
             words: "settings",
-            hint: "Appearance, agents, stops, export, storage",
+            hint: "General, agents, video, approvals, advanced",
             keys: Some("Cmd+,"),
         },
         PaletteCommand {
@@ -180,6 +174,12 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             words: "shortcuts",
             hint: "Every keyboard shortcut",
             keys: Some("?"),
+        },
+        PaletteCommand {
+            id: "permissions",
+            words: "permissions",
+            hint: "Check and allow macOS permissions",
+            keys: None,
         },
         PaletteCommand {
             id: "safe",
@@ -198,6 +198,12 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             words: "layer bounds",
             hint: "Toggle active layer bounding boxes",
             keys: Some("b"),
+        },
+        PaletteCommand {
+            id: "rewind",
+            words: "rewind",
+            hint: "Roll back chat and video to an earlier note",
+            keys: Some("Esc Esc"),
         },
     ]
 }
@@ -237,9 +243,67 @@ pub enum OverlayEvent {
     SwitchProject(String),
     NewVideo,
     AllProjects,
-    OpenProjectBrief,
+    AddFiles,
     StartExport(String),
     ConfirmAction(String),
+    RequestPermission(kino_platform::PermissionKind),
+    OpenPermissionSettings(kino_platform::PermissionKind),
+    RequestFolderAccess(kino_platform::FolderKind),
+    OpenFolderSettings,
+    RecheckPermissions,
+    RelaunchApp,
+    SkipPermissions,
+    StartPermissionsAutopilot,
+    AdvancePermissionsAutopilot,
+    RevealAppBundle,
+}
+
+/// One action offered in step 2 of Rewind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindOption {
+    pub scope: RewindScope,
+    pub label: &'static str,
+    pub detail: &'static str,
+}
+
+/// User notes that can be rewound to, newest first.
+pub fn rewindable_messages(state: &AppState) -> Vec<&ChatMessage> {
+    state
+        .chat_messages
+        .iter()
+        .rev()
+        .filter(|m| m.is_user && !m.id.starts_with("note-") && m.id != "streaming")
+        .collect()
+}
+
+/// Available rewind options for `msg` given the project's current revision.
+pub fn rewind_options_for(msg: &ChatMessage, current_rev: u64) -> Vec<RewindOption> {
+    if msg.project_rev.is_some() {
+        let mut options = vec![RewindOption {
+            scope: RewindScope::VideoAndChat,
+            label: "Restore video and chat",
+            detail: "Undo video edits after this note and edit it.",
+        }];
+        if msg.project_rev != Some(current_rev) {
+            options.push(RewindOption {
+                scope: RewindScope::VideoOnly,
+                label: "Restore video only",
+                detail: "Undo video edits after this note, keep the chat.",
+            });
+        }
+        options.push(RewindOption {
+            scope: RewindScope::ChatOnly,
+            label: "Rewind chat only",
+            detail: "Keep the video as it is and edit this note.",
+        });
+        options
+    } else {
+        vec![RewindOption {
+            scope: RewindScope::ChatOnly,
+            label: "Rewind chat only",
+            detail: "No video snapshot for this older note.",
+        }]
+    }
 }
 
 /// Shared optical Tahoe `LiquidGlass` sheet backing for every overlay surface.
@@ -282,7 +346,7 @@ fn menu_dim() -> f32 {
 
 /// The surface of a menu or dialog. `travel_y` is the open and close motion: the sheet sits
 /// that many pixels off its resting place (0 at rest).
-fn overlay_glass_sheet(theme: &KinoTheme, radius: f32, travel_y: f32) -> Div {
+pub(crate) fn overlay_glass_sheet(theme: &KinoTheme, radius: f32, travel_y: f32) -> Div {
     let backing = if crate::theme::matte_look() {
         theme.bg2
     } else {
@@ -426,6 +490,9 @@ where
         OverlayState::Shortcuts => Some(render_shortcuts(
             window_w, window_h, theme, fonts, travel_y, on_event,
         )),
+        OverlayState::Permissions => Some(crate::permissions::render_permissions_overlay(
+            state, window_w, window_h, theme, fonts, travel_y, on_event,
+        )),
         OverlayState::Share => Some(render_share_popover(
             state,
             share_label,
@@ -459,6 +526,8 @@ where
             travel_y,
             on_event,
         )),
+        // Rewind shows in the chat, in place of the note box (`rewind_inline`).
+        OverlayState::Rewind { .. } => None,
         OverlayState::DropTarget => Some(render_drop_target(theme, fonts, travel_y, on_event)),
     }
 }
@@ -498,7 +567,8 @@ where
     let mut list = div()
         .id("palette-commands-scroll")
         .w_full()
-        .max_h(px(max_list_h))
+        .h(px(max_list_h))
+        .flex_shrink_0()
         .overflow_y_scroll()
         .px(px(8.0))
         .py(px(6.0))
@@ -542,7 +612,6 @@ where
             let row_id = SharedString::from(format!("palette-cmd-{}", cmd.id));
             // The highlight fades from the old row to the new one (arrow keys or pointer).
             let eased_row = tween_on("palette-pick", selected, move |t| {
-                let lit = t >= 0.5;
                 let mut row = div()
                     .id(row_id)
                     .relative()
@@ -574,16 +643,17 @@ where
                         .items_center()
                         .gap(px(10.0))
                         .child(
-                            div()
-                                .text_size(px(Geometry::TEXT_BODY))
-                                .font_weight(if lit {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(mix(ink, lit_ink, t))
-                                .whitespace_nowrap()
-                                .child(cmd.words),
+                            // The words go bold without changing width.
+                            crate::components::steady_words(
+                                cmd.words,
+                                crate::components::picked_weight(
+                                    t,
+                                    (FontWeight::MEDIUM, FontWeight::SEMIBOLD),
+                                ),
+                                FontWeight::SEMIBOLD,
+                            )
+                            .text_size(px(Geometry::TEXT_BODY))
+                            .text_color(mix(ink, lit_ink, t)),
                         )
                         .child(
                             div()
@@ -597,23 +667,39 @@ where
                                 .child(cmd.hint),
                         ),
                 );
+                // The quiet chip always holds the room; the lit one fades in over it, so the
+                // shortcut never changes size when the row lights up.
                 match (cmd.keys, quiet_keys) {
-                    (Some(keys), _) if lit => row.child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(2.5))
-                            .rounded(px(999.0))
-                            .bg(hsla(0.0, 0.0, 1.0, 0.16))
-                            .border_1()
-                            .border_color(hsla(0.0, 0.0, 1.0, 0.28))
-                            .font_family(keys_font)
-                            .text_size(px(Geometry::TEXT_MONO_CHIP))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(lit_ink)
-                            .whitespace_nowrap()
-                            .child(keys),
-                    ),
-                    (_, Some(chip)) => row.child(chip),
+                    (Some(keys), Some(chip)) => {
+                        let spread = if crate::theme::matte_look() { 8.0 } else { 0.0 };
+                        row.child(
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(chip.opacity(1.0 - t))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(px(-spread))
+                                        .right(px(-spread))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(999.0))
+                                        .bg(hsla(0.0, 0.0, 1.0, 0.16 * t))
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.28 * t))
+                                        .font_family(keys_font)
+                                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(lit_ink.opacity(lit_ink.a * t))
+                                        .whitespace_nowrap()
+                                        .child(keys),
+                                ),
+                        )
+                    }
                     _ => row,
                 }
             })
@@ -715,7 +801,9 @@ where
                                 .text_color(theme.fg2)
                                 .child(format!("{total_matches} commands")),
                         ),
-                ),
+                )
+                // Where the open palette sits, for the steady check in `tests/headless_render.rs`.
+                .child(crate::motion::remember_place("steady:Palette")),
         )
 }
 
@@ -734,7 +822,7 @@ where
     let max_body_h = (window_h - 140.0).clamp(220.0, 660.0);
     let two_cols = panel_w >= 580.0;
 
-    let groups: [(&str, &[(&str, &str)]); 5] = [
+    let groups: [(&str, &[(&str, &str)]); 6] = [
         (
             "Playback",
             &[
@@ -749,7 +837,7 @@ where
             "Stage",
             &[
                 ("Follow agent", "f"),
-                ("Hold or release agent", "h"),
+                ("Pause or resume agent", "h"),
                 ("Toggle safe area", "s"),
                 ("Toggle alignment grid", "g"),
                 ("Toggle layer bounds", "b"),
@@ -764,9 +852,9 @@ where
                 ("Show or hide notes", "2"),
                 ("Focus timeline", "3"),
                 ("Raw tool calls", "t"),
-                ("Mark timeline changes seen", "l"),
+                ("Mark changes as seen", "l"),
                 ("Review older or newer turn", "[ / ]"),
-                ("Zoom or restore stage", "+ / _"),
+                ("Zoom video", "+ / _"),
                 ("Filter the log", "/"),
                 ("Zoom the timeline", "< / >"),
             ],
@@ -784,10 +872,23 @@ where
             "Editing",
             &[
                 ("Undo last edit", "Cmd+Z / u"),
+                ("Stop agent", "Esc"),
+                ("Rewind to an earlier note", "Esc Esc"),
                 ("Approve decision", "a"),
                 ("Redo decision", "d"),
                 ("Close overlay", "Esc"),
                 ("Toggle shortcuts", "?"),
+            ],
+        ),
+        (
+            "Timeline",
+            &[
+                ("Select multiple", "Cmd+Click / Shift+Click / Drag"),
+                ("Select all clips", "Cmd+A"),
+                ("Delete selected", "Backspace"),
+                ("Split at playhead", "S / Cmd+B"),
+                ("Duplicate selected", "Cmd+D"),
+                ("Mute or hide", "M"),
             ],
         ),
     ];
@@ -1002,7 +1103,7 @@ where
     let mut panel = overlay_glass_sheet(theme, 20.0, travel_y)
         .w(px(pop_w))
         .p(px(18.0))
-        .gap(px(14.0))
+        // No flex gap: rows that ease in carry their own top space (`.mt` / `.pt` of 14).
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
@@ -1030,6 +1131,7 @@ where
         .child(
             div()
                 .w_full()
+                .mt(px(14.0))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1048,38 +1150,42 @@ where
         .child(
             div()
                 .w_full()
+                .mt(px(14.0))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
                 .child({
                     let label = share_label.to_string();
-                    let theme = *theme;
-                    // The focus rim eases in and out; the field keeps its rim until it has faded.
-                    tween_on("share-label-rim", share_label_focused, move |t| {
-                        let rim = input_border_color(true, &theme);
-                        machined_well(&theme, 12.0)
-                            .id("share-label-input")
-                            .w_full()
-                            .h(px(38.0))
-                            .px(px(12.0))
-                            .when(t > 0.001, |el| {
-                                el.border_1().border_color(mix(rim.opacity(0.0), rim, t))
-                            })
-                            .flex()
-                            .items_center()
-                            .cursor_text()
-                            .on_click(move |_, window, cx| {
-                                on_focus_label(OverlayEvent::FocusShareLabel, window, cx);
-                            })
-                            .child(render_editable_line(
-                                &label,
-                                "Label (optional, for example Client review)",
+                    // The focus rim eases in and out over the field and takes no room.
+                    let rim = input_border_color(true, theme);
+                    machined_well(theme, 12.0)
+                        .id("share-label-input")
+                        .relative()
+                        .w_full()
+                        .h(px(38.0))
+                        .px(px(12.0))
+                        .flex()
+                        .items_center()
+                        .cursor_text()
+                        .on_click(move |_, window, cx| {
+                            on_focus_label(OverlayEvent::FocusShareLabel, window, cx);
+                        })
+                        .child(render_editable_line(
+                            &label,
+                            "Label (optional, e.g. Client review)",
+                            share_label_focused,
+                            theme.fg2,
+                            theme,
+                        ))
+                        .child(
+                            crate::components::steady_rim(
+                                "share-label-rim",
                                 share_label_focused,
-                                theme.fg2,
-                                &theme,
-                            ))
-                    })
-                    .duration(FOCUS_RING)
+                                12.0,
+                                rim,
+                            )
+                            .duration(FOCUS_RING),
+                        )
                 })
                 .child(
                     crystal_button(
@@ -1102,70 +1208,91 @@ where
                 ),
         );
 
-    if let Some(created_url) = &state.share_last_created_url {
-        let copy_url = created_url.clone();
-        let on_copy_new = on_event.clone();
-        // The new link's box settles in when the link is made (keyed by the link).
-        panel = panel.child(item_entrance(
-            SharedString::from(format!("share-created-{created_url}")),
-            machined_well(theme, 12.0)
-                .w_full()
-                .p(px(12.0))
-                .border_1()
-                .border_color(theme.auro_sapphire_rim)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_MONO_META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child("New share link (shown once)"),
-                )
-                .child(
-                    div()
+    // The new link's box grows in (and the panel with it) instead of popping in. It keeps its
+    // words while it eases away.
+    {
+        let (theme, fonts, on_event) = (*theme, fonts.clone(), on_event.clone());
+        panel = panel.child(crate::motion::presence_keep_h(
+            "share-created",
+            state.share_last_created_url.clone(),
+            move |created_url, t| {
+                let copy_url = created_url.clone();
+                let on_copy_new = on_event.clone();
+                div().w_full().pt(px(14.0)).opacity(t).child(item_entrance(
+                    SharedString::from(format!("share-created-{created_url}")),
+                    machined_well(&theme, 12.0)
                         .w_full()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_MONO_CHIP))
-                        .text_color(theme.fg1)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(created_url.clone()),
-                )
-                .child(
-                    crystal_button(
-                        "share-copy-created",
-                        "Copy link",
-                        CrystalTone::Sapphire,
-                        Geometry::BTN_COMPACT_H,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_copy_new(OverlayEvent::CopyShareLink(copy_url.clone()), window, cx);
-                    }),
-                ),
+                        .p(px(12.0))
+                        .border_1()
+                        .border_color(theme.auro_sapphire_rim)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(Geometry::TEXT_MONO_META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg0)
+                                .child("New share link (shown once)"),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .text_color(theme.fg1)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(created_url),
+                        )
+                        .child(
+                            crystal_button(
+                                "share-copy-created",
+                                "Copy link",
+                                CrystalTone::Sapphire,
+                                Geometry::BTN_COMPACT_H,
+                                &theme,
+                            )
+                            .on_click(move |_, window, cx| {
+                                on_copy_new(
+                                    OverlayEvent::CopyShareLink(copy_url.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                ))
+            },
         ));
     }
 
-    if !state.settings.share_links.is_empty() {
-        let mut links_col = div()
-            .id("share-links-scroll")
-            .w_full()
-            .max_h(px(max_links_h))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(8.0));
-        for link in &state.settings.share_links {
-            // A link added to the list settles in; the others keep still.
-            links_col = links_col.child(item_entrance(
-                SharedString::from(format!("share-link-{}", link.id)),
-                render_share_link_row(link, theme, fonts, on_event.clone()),
-            ));
-        }
-        panel = panel.child(links_col);
+    // The saved links list grows in the same way.
+    {
+        let links = state.settings.share_links.clone();
+        let (theme, fonts, on_event) = (*theme, fonts.clone(), on_event.clone());
+        panel = panel.child(crate::motion::presence_keep_h(
+            "share-links",
+            (!links.is_empty()).then_some(links),
+            move |links, t| {
+                let mut links_col = div()
+                    .id("share-links-scroll")
+                    .w_full()
+                    .max_h(px(max_links_h))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0));
+                for link in &links {
+                    // A link added to the list settles in; the others keep still.
+                    links_col = links_col.child(item_entrance(
+                        SharedString::from(format!("share-link-{}", link.id)),
+                        render_share_link_row(link, &theme, &fonts, on_event.clone()),
+                    ));
+                }
+                div().w_full().pt(px(14.0)).opacity(t).child(links_col)
+            },
+        ));
     }
 
     div()
@@ -1345,13 +1472,14 @@ where
         }
 
         list = list.child(menu_row_entrance(
-            ("switcher-row-in", row_index),
+            SharedString::from(format!("switcher-row-in-{}", project.id)),
             row_index,
             row.child(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
                     .text_size(px(Geometry::TEXT_BODY))
+                    // steady-layout: allow the current project is fixed while the list is open and this cell is flex_1 (its width never depends on the words)
                     .font_weight(if is_current {
                         FontWeight::SEMIBOLD
                     } else {
@@ -1394,16 +1522,16 @@ where
             move |w, cx| on_new(OverlayEvent::NewVideo, w, cx),
         ))
         .child(switcher_action_row(
-            "switcher-brief",
-            "Brief & files",
+            "switcher-add-files",
+            "Add files",
             None,
             theme,
             fonts,
-            move |w, cx| on_brief(OverlayEvent::OpenProjectBrief, w, cx),
+            move |w, cx| on_brief(OverlayEvent::AddFiles, w, cx),
         ))
         .child(switcher_action_row(
             "switcher-all-projects",
-            "All projects",
+            "All videos",
             None,
             theme,
             fonts,

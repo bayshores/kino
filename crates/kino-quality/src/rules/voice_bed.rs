@@ -536,6 +536,42 @@ pub fn check_voice_under_bed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             .join(" ");
         let covering = heard(from, to);
         let text: String = line.text.chars().take(50).collect();
+        let drop_db = (WORDS_OVER_BED - least).max(1.0);
+        // Never treat a muted bed (volume <= 0.0) as 1.0 or emit an update that unmutes it.
+        let loudest_bed = beds
+            .iter()
+            .filter(|item| item.layer.volume > 0.0)
+            .filter_map(|item| {
+                bed_loudness(std::slice::from_ref(item), from, to).map(|lufs| (lufs, item.layer))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, layer)| layer);
+        let fix = if let Some(bed_layer) = loudest_bed {
+            let cur_vol = bed_layer.volume;
+            let floor = 0.05_f64.min(cur_vol);
+            let next_vol =
+                ((cur_vol * 10_f64.powf(-drop_db / 20.0)).clamp(floor, cur_vol) * 1000.0).round()
+                    / 1000.0;
+            let mut props = std::collections::BTreeMap::new();
+            props.insert("volume".to_string(), serde_json::json!(next_vol));
+            FixSpec::Layer {
+                layer_id: bed_layer.id.clone(),
+                properties: props,
+                auto: true,
+                why: Some(format!(
+                    "dipped {} by {} dB so \"{words}\" sits cleanly over the bed",
+                    name_of(bed_layer),
+                    lu(drop_db)
+                )),
+            }
+        } else {
+            FixSpec::hint(format!(
+                "Lift \"{words}\": a volume ramp on {name} up {} dB from {} to {} s, or dip {covering} under those words.",
+                lu(WORDS_OVER_BED - least),
+                sec((from - 0.1).max(0.0)),
+                sec(to)
+            ))
+        };
         findings.push(
             Finding::new(
                 "voice_under_bed",
@@ -556,12 +592,7 @@ pub fn check_voice_under_bed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                 ),
                 format!("every 2 words in a row {WORDS_OVER_BED} LU or more over the beds"),
             )
-            .with_fix(FixSpec::hint(format!(
-                "Lift \"{words}\": a volume ramp on {name} up {} dB from {} to {} s, or dip {covering} under those words.",
-                lu(WORDS_OVER_BED - least),
-                sec((from - 0.1).max(0.0)),
-                sec(to)
-            ))),
+            .with_fix(fix),
         );
     }
     findings

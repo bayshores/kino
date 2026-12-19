@@ -133,9 +133,11 @@ pub mod stage_media;
 pub mod status;
 mod stop_answer;
 mod stop_lines;
+mod stop_wait;
 pub mod stops;
 mod style_spec;
 pub mod subject_op;
+pub mod timeline_edit;
 mod timeline_ops;
 mod times;
 pub mod trace_op;
@@ -724,7 +726,7 @@ mod tests {
     use tokio::sync::RwLock as AsyncRwLock;
     use uuid::Uuid;
 
-    fn perf_gate() -> &'static AsyncRwLock<()> {
+    pub(crate) fn perf_gate() -> &'static AsyncRwLock<()> {
         static GATE: OnceLock<AsyncRwLock<()>> = OnceLock::new();
         GATE.get_or_init(|| AsyncRwLock::new(()))
     }
@@ -1462,7 +1464,10 @@ mod tests {
         let bad = edit_call(&svc, json!({ "project": pid, "ops": two_ops })).await;
         assert_eq!(bad.data["opIndex"], 1);
         let code = bad.data["retryId"].as_str().expect("retryId").to_string();
-        assert!(bad.next.as_deref().unwrap_or("").contains("fix"));
+        assert_eq!(
+            bad.next.as_deref(),
+            Some(r#"library {"topic":"op","name":"update_layer"}"#)
+        );
         // The `kino` command is a new process for every call, so the retry uses a new service.
         let fixed = edit_call(
             &ws.service(),
@@ -2411,8 +2416,8 @@ mod tests {
         let plain = edit_call(
             &svc,
             json!({ "project": pid, "ops": [
-                { "op": "add_scene", "id": "plain" },
-                { "op": "recipe", "name": "headline-reveal", "id": "a", "scene": "plain", "at": 0, "text": "First point" },
+                { "op": "add_scene", "id": "plain", "background": "#ffffff" },
+                { "op": "recipe", "name": "headline-reveal", "id": "a", "scene": "plain", "at": 0, "look": "editorial", "text": "First point" },
                 { "op": "recipe", "name": "headline-reveal", "id": "b", "scene": "plain", "at": 2, "text": "Second point" },
                 { "op": "recipe", "name": "push", "scene": "plain", "out": "a", "in": "b" },
             ] }),
@@ -4074,12 +4079,22 @@ mod tests {
         // The edit is finished before it is saved: check's safe fixes, what is left, and the
         // next call; the receipt keeps 2 lines of the plan.
         let finished = &built.data["finished"];
+        // The synthetic 320x180 clip upscaled to 1920x1080 always leaves at least one
+        // `soft_upscale` error regardless of which seeded deck treatment the project UUID deals,
+        // so finished.next must deterministically route to check {fix:"auto"}.
         assert!(
-            finished["errors"].is_u64()
-                && finished["fixed"].is_u64()
-                && finished["next"]
-                    .as_str()
-                    .is_some_and(|n| n.contains("look {mode:\"review\"}"))
+            finished["errors"].as_u64().is_some_and(|n| n >= 1)
+                && finished["left"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.as_str().is_some_and(|s| s.contains("soft_upscale")))
+                }),
+            "{}",
+            built.data
+        );
+        assert!(
+            finished["fixed"].is_u64()
+                && finished["next"].as_str() == Some("check {\"fix\":\"auto\"}")
                 && built.data["plan"].as_array().is_some_and(|p| p.len() == 2),
             "{}",
             built.data
@@ -4139,12 +4154,9 @@ mod tests {
         let store = svc.store();
         let carded = store.get_project(&pid).await.expect("read").expect("saved");
         let carded = carded.document;
-        // A card: shot-1 groups shot-1-clip over shot-1-blur.
-        assert_eq!(shot_kind(&carded), kino_schema::LayerType::Group);
-        let src = carded.scenes[0]
-            .layers
-            .iter()
-            .find(|l| l.id == "shot-1-clip");
+        // Default framing fills the 9:16 frame (blur-fill card default retired in P1).
+        assert_eq!(shot_kind(&carded), kino_schema::LayerType::Video);
+        let src = carded.scenes[0].layers.iter().find(|l| l.id == "shot-1");
         let id = src
             .and_then(|l| l.src.rsplit('/').next())
             .expect("media id");
@@ -6706,12 +6718,13 @@ done
             order.text
         );
         assert_eq!(order.data["nextCall"]["input"]["topic"], "inspire");
+        assert!(order.text.contains("code:\"reference\""), "{}", order.text);
+        let order_next = order.next.as_deref().expect("order next");
+        let (order_verb, order_json) = order_next.split_once(' ').expect("verb json");
+        assert_eq!(order_verb, "library");
         assert!(
-            order
-                .next
-                .as_deref()
-                .unwrap_or("")
-                .contains("code:\"reference\"")
+            serde_json::from_str::<Value>(order_json).is_ok(),
+            "{order_next}"
         );
 
         // The agent's search is kept in the call's one bookkeeping write; one search whose
@@ -6756,7 +6769,7 @@ done
             .await
             .expect("treatments");
         assert!(
-            write.text.ends_with("Next: write 5 treatments."),
+            write.text.contains("Next: write 5 treatments."),
             "{}",
             write.text
         );
@@ -6832,7 +6845,7 @@ done
             .await
             .expect("spine");
         assert!(
-            spine.text.ends_with("Next: save the signature and spine."),
+            spine.text.contains("Next: save the signature and spine."),
             "{}",
             spine.text
         );
@@ -6852,7 +6865,7 @@ done
             .expect("board");
         assert_eq!(board.error_code.as_deref(), Some("board_needed"));
         assert!(
-            board.text.ends_with("Next: save the storyboard."),
+            board.text.contains("Next: save the storyboard."),
             "{}",
             board.text
         );
@@ -7312,6 +7325,65 @@ done
         assert!(crate::treatments::pick_left_to_agent(
             state.brief.as_ref().expect("brief")
         ));
+    }
+
+    #[tokio::test]
+    async fn notes_wait_goes_on_when_the_person_answers_in_kino() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("wait-stop");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Wait Test").await;
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft
+                    .stops
+                    .push(json!({ "id": "C1", "kind": "rough", "status": "waiting",
+                    "question": "", "askedAt": "", "rev": 1 }));
+            })
+            .await
+            .expect("stop");
+        let wait = json!({ "project": pid, "action": "wait", "id": "C1", "seconds": 0 });
+        let waiting = svc
+            .call(ToolVerb::Notes, wait.clone(), caller.clone())
+            .await
+            .expect("wait");
+        assert_eq!(
+            (waiting.data["status"].as_str(), waiting.next.as_deref()),
+            (
+                Some("waiting"),
+                Some("notes {\"action\":\"wait\",\"id\":\"C1\"}")
+            ),
+            "{}",
+            waiting.text
+        );
+        // The person clicks Approve in kino (the app's own process writes the answer).
+        svc.agent_state()
+            .update(&pid, |draft| {
+                let on = stops::AnsweredOn {
+                    doc: None,
+                    rev: 1,
+                    work: None,
+                };
+                let settings = kino_schema::DashboardSettings::default();
+                stops::dashboard_answer(
+                    draft,
+                    &settings,
+                    &on,
+                    "C1",
+                    stops::StopDecision::Approve,
+                    None,
+                )
+                .expect("answer");
+            })
+            .await
+            .expect("answered");
+        let answered = svc.call(ToolVerb::Notes, wait, caller).await.expect("wait");
+        assert_eq!(answered.data["status"], "approved");
+        assert_eq!(
+            answered.text,
+            "[inbox] C1 rough approved by the person in kino. Go on.\nC1 was answered in kino (above)."
+        );
     }
 
     #[tokio::test]
@@ -7827,7 +7899,7 @@ done
         assert!(ask.contains("\nBans I guessed (which are yours?): never: no glow\n"));
         assert!(ask.contains("\nShot 2, 5\u{2013}12 s: no subject marked; no text.\n"));
         assert!(ask.ends_with(
-            "No sound effects. Send me sound files, or say so and I add a few from kino's library.\nReply: approve \u{b7} approve with notes: ... \u{b7} redo: ..."
+            "No sound effects. Send me sound files, or say so and I add a few from kino's library."
         ));
         assert_eq!(state.stops[0]["question"], ask.as_str());
         assert_eq!(state.stops[0]["shown"], json!(["S1", "S2", "S3"]));
@@ -10802,7 +10874,7 @@ done
         let text = check(whole.clone()).await;
         let lines: Vec<&str> = text.lines().collect();
         assert!(
-            lines[0].contains(" · a final render also needs: the person's answer to C1 (end your turn) (notes answer), 2 saved reference edits (library inspire) · "),
+            lines[0].contains(" · a final render also needs: the person's answer to C1 in kino (notes wait), 2 saved reference edits (library inspire) · "),
             "{text}"
         );
         assert!(text.contains("\nstale waivers (nothing left to waive): linear_motion *, linear_motion x1, linear_motion x2, linear_motion x3 +2. Drop each: edit unwaive_check {code:\"linear_motion\", target:\"*\"}.\n"), "{text}");

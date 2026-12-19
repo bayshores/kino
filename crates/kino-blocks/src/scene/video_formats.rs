@@ -5,7 +5,10 @@
 
 use serde_json::{Value, json};
 
+use kino_schema::{Cue, Rhythm};
+
 use super::compose::Composed;
+use super::style::{feel_for_seed, look_for_seed};
 use super::values::{Object, length_of, object, round, round_to};
 use crate::BlocksError;
 
@@ -527,6 +530,22 @@ pub fn expand_video_format(
     slots: &Object,
     aspect: Option<&str>,
 ) -> Result<Expanded, String> {
+    expand_video_format_with_options(name, slots, aspect, None, None, None, None, &[])
+}
+
+/// Checks a format's slots and plans its beats with optional seeded `look`/`feel` variation
+/// and optional musical `rhythm`/`cues` snapping.
+#[allow(clippy::too_many_arguments)]
+pub fn expand_video_format_with_options(
+    name: &str,
+    slots: &Object,
+    aspect: Option<&str>,
+    look: Option<&str>,
+    feel: Option<&str>,
+    seed: Option<u32>,
+    rhythm: Option<&Rhythm>,
+    cues_in: &[Cue],
+) -> Result<Expanded, String> {
     let format = video_format(name)?;
     for key in slots.keys() {
         if !format.slots().any(|slot| slot.key == key) {
@@ -572,14 +591,57 @@ pub fn expand_video_format(
         duration += beat.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
         beats.push(Value::Object(beat));
     }
+    // Snap intermediate beat durations to musical cues/beats when timing is provided.
+    if (rhythm.is_some() || !cues_in.is_empty()) && beats.len() > 1 {
+        let mut bounds = Vec::with_capacity(beats.len() + 1);
+        bounds.push(0.0);
+        for beat in &beats {
+            let d = beat.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
+            bounds.push(bounds.last().copied().unwrap_or(0.0) + d);
+        }
+        let leasts: Vec<f64> = beats
+            .iter()
+            .map(|b| (b.get("dur").and_then(Value::as_f64).unwrap_or(1.0) * 0.75).max(0.8))
+            .collect();
+        super::compose::snap_bounds_to_hits(&mut bounds, duration, rhythm, cues_in, 30.0, &leasts);
+        let beat_count = beats.len();
+        for (i, beat) in beats.iter_mut().enumerate() {
+            if i + 1 < beat_count
+                && let Some(obj) = beat.as_object_mut()
+            {
+                obj.insert("dur".into(), json!(round_to(bounds[i + 1] - bounds[i], 2)));
+            }
+        }
+    }
     // The last beat holds to the end, so the total sets its length.
     if let Some(Value::Object(last)) = beats.last_mut() {
         last.remove("dur");
     }
+    let resolved_look = look
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| seed.map(|s| look_for_seed(f64::from(s))))
+        .unwrap_or(format.look);
+    let resolved_feel = feel
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| seed.map(|s| feel_for_seed(f64::from(s))))
+        .unwrap_or(format.feel);
     let mut compose = object(json!({
-        "format": chosen, "duration": round_to(duration, 2), "look": format.look,
-        "feel": format.feel, "type": format.video_type, "beats": beats,
+        "format": chosen, "duration": round_to(duration, 2), "look": resolved_look,
+        "feel": resolved_feel, "type": format.video_type, "beats": beats,
     }));
+    if let Some(s) = seed {
+        compose.insert("seed".into(), json!(s.clamp(1, 1_000_000)));
+    }
+    if let Some(r) = rhythm
+        && let Ok(val) = serde_json::to_value(r)
+    {
+        compose.insert("rhythm".into(), val);
+    }
+    if !cues_in.is_empty()
+        && let Ok(val) = serde_json::to_value(cues_in)
+    {
+        compose.insert("cues".into(), val);
+    }
     if let Some(brand) = given(slots, "brand") {
         compose.insert("brand".into(), brand.clone());
     }

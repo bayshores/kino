@@ -76,8 +76,11 @@ pub enum StageEvent {
     SelectResolution(String),
     SelectFps(u32),
     SelectNewVideoAgent(String),
-    /// Show this agent app's models beside the agent menu (`None` hides them).
-    ShowAgentModels(Option<String>),
+    /// Show this agent app's models beside the agent menu now (from the keyboard).
+    ShowAgentModels(String),
+    /// The pointer came to rest on this agent app's row: show its models once it stays there
+    /// for `AGENT_HOVER_REST`, so passing over a row on the way does not swap the list.
+    PointAgentModels(String),
     /// Start this agent app with this model (`None`: the app's default).
     SelectAgentModel {
         app: String,
@@ -437,6 +440,15 @@ pub fn render_live_stage(
     };
     // The picture reaches the panel's corners only when both shapes match; round it then.
     let fills_panel = (stage_w - frame_w) < 14.0 && (video_area_h - frame_h) < 14.0;
+    let frame_radius = if matte {
+        10.0
+    } else if fills_panel {
+        stage_panel_radius() - 1.0
+    } else {
+        8.0
+    };
+    let frame_x = ((stage_w - frame_w) * 0.5).max(0.0);
+    let frame_y = ((video_area_h - frame_h) * 0.5).max(0.0);
 
     let mut panel = div()
         .w(px(stage_w))
@@ -457,29 +469,26 @@ pub fn render_live_stage(
                 .left_0()
                 .w(px(stage_w))
                 .h(px(video_area_h))
-                .when(matte, |d| {
-                    d.bg(hex(0x050506)).rounded(px(8.0)).overflow_hidden()
-                })
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(render_video_canvas(
                     state,
+                    theme,
                     &dark_theme,
                     fonts,
                     frame_w,
                     frame_h,
-                    if fills_panel {
-                        stage_panel_radius() - 1.0
-                    } else {
-                        0.0
-                    },
+                    frame_radius,
                     video_image,
                     options,
                 )),
         );
 
-    if !below {
+    // A video with nothing built yet has nothing to play: no bar, no scrim, until the agent's
+    // first edit, when both ease in.
+    let playable = !state.video_empty();
+    if !below && playable {
         // Soft scrim so the glass bar reads over bright footage.
         panel = panel.child(
             div()
@@ -504,10 +513,14 @@ pub fn render_live_stage(
             working: state.voice.working,
             held: state.held,
         });
+    let caption_left = frame_x + inset;
+    let caption_top = frame_y + inset;
     panel = panel.child(crate::motion::presence_keep(
         "voice-caption",
         caption,
-        move |caption, t| render_voice_caption(caption, &dark_theme, stage_w, inset, t),
+        move |caption, t| {
+            render_voice_caption(caption, &dark_theme, frame_w, caption_left, caption_top, t)
+        },
     ));
 
     if state.redo_popover_open {
@@ -556,7 +569,13 @@ pub fn render_live_stage(
         ));
     }
 
-    panel.child(bar_slot).into_any_element()
+    panel
+        .child(crate::motion::presence(
+            "stage-transport",
+            playable,
+            move |t| bar_slot.when(t < 1.0, |el| el.opacity(t)),
+        ))
+        .into_any_element()
 }
 
 /// The agent's current line in the stage's top-left corner: plain text on a flat dark block
@@ -591,8 +610,9 @@ fn caption_mark(
 fn render_voice_caption(
     caption: VoiceCaption,
     theme: &KinoTheme,
-    stage_w: f32,
-    inset: f32,
+    frame_w: f32,
+    left: f32,
+    top_base: f32,
     t: f32,
 ) -> Div {
     let VoiceCaption {
@@ -605,19 +625,19 @@ fn render_voice_caption(
         over_stage: true,
     };
     // Eases in with a small drop from above and leaves the same way.
-    let top = inset - crate::motion::MotionSpec::ITEM_RISE_PX * (1.0 - t);
+    let top = top_base - crate::motion::MotionSpec::ITEM_RISE_PX * (1.0 - t);
+    let mode = if held {
+        crate::components::MeterMode::Paused
+    } else {
+        crate::components::MeterMode::Working
+    };
     if crate::theme::matte_look() {
-        let mode = if held {
-            crate::components::MeterMode::Paused
-        } else {
-            crate::components::MeterMode::Working
-        };
         return div()
             .absolute()
-            .left(px(inset))
+            .left(px(left))
             .top(px(top))
             .opacity(t)
-            .max_w(px((stage_w * 0.62).max(180.0)))
+            .max_w(px((frame_w * 0.62).max(180.0)))
             .h(px(26.0))
             .px(px(9.0))
             .rounded(px(6.0))
@@ -643,10 +663,10 @@ fn render_voice_caption(
     }
     div()
         .absolute()
-        .left(px(inset))
+        .left(px(left))
         .top(px(top))
         .opacity(t)
-        .max_w(px((stage_w * 0.62).max(180.0)))
+        .max_w(px((frame_w * 0.62).max(180.0)))
         .h(px(34.0))
         .px(px(13.0))
         .rounded(px(999.0))
@@ -656,14 +676,12 @@ fn render_voice_caption(
         .items_center()
         .gap(px(8.0))
         .child(optical_surface_backdrop(mat, 999.0, theme))
-        .child(caption_mark("voice-dot", working, 6.0, || {
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .flex_shrink_0()
-                .rounded(px(999.0))
-                .bg(hex(0x80c8ff))
-        }))
+        .child(caption_mark(
+            "voice-meter-glass",
+            working,
+            14.0,
+            move || crate::components::status_meter(mode, hex(0x80c8ff)),
+        ))
         .child(
             div()
                 .min_w(px(0.0))
@@ -680,6 +698,7 @@ fn render_voice_caption(
 #[allow(clippy::too_many_arguments)]
 fn render_video_canvas(
     state: &AppState,
+    app_theme: &KinoTheme,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     frame_w: f32,
@@ -689,19 +708,36 @@ fn render_video_canvas(
     options: &StageOptions,
 ) -> Div {
     options.frame_size.set((frame_w, frame_h));
+    let dark = app_theme.mode == ThemeMode::Dark;
+    let awaiting_visuals = state.stage_awaiting_visuals();
+    let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
+    // The first real frame fades in once over the stand-in, which fades out on top of it.
+    // While the video has no visual layers built yet, keep the animated preparation canvas
+    // rather than an empty black frame.
+    let video_image = video_image.filter(|_| !awaiting_visuals);
+    let has_image = video_image.is_some();
+    let frame_rim = if dark {
+        hexa(0xffffff1a)
+    } else {
+        hexa(0x12161f1f)
+    };
     let mut frame = div()
         .w(px(frame_w))
         .h(px(frame_h))
         .relative()
         .rounded(px(radius))
-        .bg(hex(0x000000))
+        .border_1()
+        .border_color(frame_rim)
+        .bg(if !has_image && !dark {
+            hex(0xeef1f6)
+        } else {
+            hex(0x07090e)
+        })
         .overflow_hidden()
         .flex()
         .items_center()
         .justify_center();
 
-    // The first real frame fades in once over the stand-in, which fades out on top of it.
-    let has_image = video_image.is_some();
     if let Some(image) = video_image {
         frame = frame.child(
             crate::motion::entrance(
@@ -714,7 +750,19 @@ fn render_video_canvas(
             .rise(0.0),
         );
     }
-    let stand_in = render_waiting_field(radius);
+    let has_materials = !state.studying.saved.is_empty()
+        || !state.studying.found.is_empty()
+        || !state.media.is_empty();
+    let hide_top_corners = (awaiting_visuals && has_materials)
+        || (options.show_voice_caption && !state.voice.headline.is_empty());
+    let stand_in = render_waiting_field(
+        radius,
+        app_theme,
+        any_working,
+        state.held,
+        state.settings.reduce_motion,
+        hide_top_corners,
+    );
     frame = frame.child(crate::motion::presence(
         "stage-stand-in",
         !has_image,
@@ -725,6 +773,21 @@ fn render_video_canvas(
                 stand_in
             };
             stand_in.when(t < 1.0, |el| el.opacity(t))
+        },
+    ));
+
+    // While awaiting the first visual layer, show either the incoming material board or the
+    // calm animated startup status centerpiece; the first real frame cross-fades over it.
+    let prep = render_startup_overlay(state, app_theme, fonts, frame_w, frame_h);
+    let show_prep = prep.is_some();
+    frame = frame.child(crate::motion::presence(
+        "stage-material",
+        show_prep,
+        move |t| {
+            prep.unwrap_or_else(div)
+                .absolute()
+                .inset_0()
+                .when(t < 1.0, |el| el.opacity(t))
         },
     ));
 
@@ -823,11 +886,19 @@ fn render_scene_chip(
         .map(|scene| scene.name.as_str())
         .unwrap_or_default();
     let label = format!("{}/{count} {name}", index + 1);
+    // The chip glides down when the render dock or card takes the top corner, and back up.
+    crate::motion::tween_on("stage-scene-chip-drop", below_dock, move |drop| {
+        scene_chip(label, 14.0 + 48.0 * drop, on_event)
+    })
+}
+
+/// The chip itself, `top` pixels from the picture's top edge.
+fn scene_chip(label: String, top: f32, on_event: Option<StageEventHandler>) -> gpui::Stateful<Div> {
     div()
         .id("stage-scene-chip")
         .absolute()
         .right(px(14.0))
-        .top(px(if below_dock { 62.0 } else { 14.0 }))
+        .top(px(top))
         .max_w(px(220.0))
         .h(px(26.0))
         .px(px(9.0))
@@ -851,12 +922,672 @@ fn render_scene_chip(
 }
 
 /// The dark field shown until the first frame of the video is drawn.
-fn render_waiting_field(radius: f32) -> Div {
-    div().size_full().rounded(px(radius)).bg(linear_gradient(
-        160.0,
-        linear_color_stop(hex(0x121724), 0.0),
-        linear_color_stop(hex(0x07090e), 1.0),
-    ))
+/// One thing the agent works with, as a card on the empty stage.
+struct MaterialCard {
+    title: String,
+    detail: String,
+    strip: Option<String>,
+}
+
+/// Cards on the empty stage at most: three rows of three.
+const MATERIAL_SHOWN: usize = 9;
+
+/// True when the running step's reason names this card (its title without the file ending).
+fn material_in_use(title: &str, reason: &str) -> bool {
+    let stem = title
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.len() <= 4)
+        .map_or(title, |(stem, _)| stem)
+        .trim()
+        .to_lowercase();
+    stem.chars().count() >= 3 && reason.to_lowercase().contains(&stem)
+}
+
+/// Live action title + optional detail while the canvas awaits its first visual layer.
+fn startup_phase_copy(state: &AppState) -> (String, String) {
+    let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
+    if state.held {
+        return (
+            "Agent paused".to_string(),
+            "Resume when you are ready to continue.".to_string(),
+        );
+    }
+    if !any_working {
+        return (
+            "Ready for your first scene".to_string(),
+            "Send a note to start building.".to_string(),
+        );
+    }
+    if let Some(running) = state.live_steps.iter().rev().find(|s| !s.done) {
+        let detail = if !running.detail.trim().is_empty() {
+            running.detail.clone()
+        } else if let Some(plan) = state
+            .plan_progress
+            .as_ref()
+            .filter(|p| !p.current.is_empty())
+        {
+            plan.current.clone()
+        } else {
+            String::new()
+        };
+        return (running.summary.clone(), detail);
+    }
+    let primary = if !state.voice.work_phase.trim().is_empty() {
+        state.voice.work_phase.clone()
+    } else {
+        let h = state.voice.headline.trim().trim_end_matches("...");
+        if h.is_empty() || h == "Ready when you are." {
+            "Preparing workspace".to_string()
+        } else {
+            h.to_string()
+        }
+    };
+    let detail = state
+        .plan_progress
+        .as_ref()
+        .filter(|p| !p.current.is_empty())
+        .map(|p| p.current.clone())
+        .or_else(|| {
+            state.live_steps.iter().rev().find(|s| s.done).map(|s| {
+                if s.result.is_empty() {
+                    s.summary.clone()
+                } else {
+                    format!("{}: {}", s.summary, s.result)
+                }
+            })
+        })
+        .unwrap_or_default();
+    (primary, detail)
+}
+
+/// Sleek animated kinetic rail: eases smoothly to real plan progress when a plan exists, or
+/// glides continuously as a soft cinema shuttle while the agent is starting up.
+fn render_kinetic_rail(
+    plan: Option<&crate::state::PlanProgress>,
+    working: bool,
+    held: bool,
+    reduce_motion: bool,
+    theme: &KinoTheme,
+    width: f32,
+) -> Div {
+    let dark = theme.mode == ThemeMode::Dark;
+    let track_bg = if dark {
+        hexa(0xffffff14)
+    } else {
+        hexa(0x12161f14)
+    };
+    let accent = if held { theme.needs_orange } else { theme.ok };
+    let target_frac = plan
+        .filter(|p| p.total > 0)
+        .map(|p| ((p.done as f32 + 0.35) / p.total as f32).clamp(0.08, 1.0));
+    let sheen_color = if dark {
+        hexa(0xffffff55)
+    } else {
+        hexa(0xffffffaa)
+    };
+
+    if let Some(frac) = target_frac {
+        let animate = working && !held && !reduce_motion;
+        return div().child(
+            crate::motion::tween("stage-plan-progress-rail", frac, move |eased| {
+                let fill_w = (width * eased.clamp(0.0, 1.0)).max(6.0);
+                div()
+                    .w(px(width))
+                    .h(px(3.0))
+                    .rounded(px(999.0))
+                    .bg(track_bg)
+                    .overflow_hidden()
+                    .relative()
+                    .child(div().h_full().w(px(fill_w)).rounded(px(999.0)).bg(accent))
+                    .when(animate, |d| {
+                        d.child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    let t = crate::components::animation_clock_secs();
+                                    let cycle = (t / 1.9).fract();
+                                    let eased_x = cycle * cycle * (3.0 - 2.0 * cycle);
+                                    let glow_w = (fill_w * 0.48).clamp(24.0, 68.0);
+                                    let half = glow_w * 0.5;
+                                    let cx = -half + (fill_w + glow_w) * eased_x;
+                                    window.paint_quad(PaintQuad {
+                                        bounds: Bounds::new(
+                                            point(bounds.origin.x + px(cx - half), bounds.origin.y),
+                                            size(px(half), bounds.size.height),
+                                        ),
+                                        corner_radii: Corners::all(px(0.0)),
+                                        background: linear_gradient(
+                                            90.0,
+                                            linear_color_stop(sheen_color.opacity(0.0), 0.0),
+                                            linear_color_stop(sheen_color, 1.0),
+                                        ),
+                                        border_widths: Edges::all(px(0.0)),
+                                        border_color: transparent_black(),
+                                        border_style: BorderStyle::Solid,
+                                    });
+                                    window.paint_quad(PaintQuad {
+                                        bounds: Bounds::new(
+                                            point(bounds.origin.x + px(cx), bounds.origin.y),
+                                            size(px(half), bounds.size.height),
+                                        ),
+                                        corner_radii: Corners::all(px(0.0)),
+                                        background: linear_gradient(
+                                            90.0,
+                                            linear_color_stop(sheen_color, 0.0),
+                                            linear_color_stop(sheen_color.opacity(0.0), 1.0),
+                                        ),
+                                        border_widths: Edges::all(px(0.0)),
+                                        border_color: transparent_black(),
+                                        border_style: BorderStyle::Solid,
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    })
+            })
+            .duration(crate::motion::MotionSpec::PANEL_GLIDE),
+        );
+    }
+
+    let animate = working && !held && !reduce_motion;
+    div()
+        .w(px(width))
+        .h(px(3.0))
+        .rounded(px(999.0))
+        .bg(track_bg)
+        .overflow_hidden()
+        .relative()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let bar_w = (width * 0.34).clamp(40.0, 88.0);
+                    let pos = if animate {
+                        let phase = crate::components::animation_clock_secs() * 1.45;
+                        0.5 - 0.5 * phase.cos()
+                    } else {
+                        0.5
+                    };
+                    let x = pos * (width - bar_w).max(0.0);
+                    let fill = if animate {
+                        accent.opacity(0.9)
+                    } else {
+                        accent.opacity(0.38)
+                    };
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(x), bounds.origin.y),
+                            size(px(bar_w), bounds.size.height),
+                        ),
+                        corner_radii: Corners::all(bounds.size.height * 0.5),
+                        background: fill.into(),
+                        border_widths: Edges::all(px(0.0)),
+                        border_color: transparent_black(),
+                        border_style: BorderStyle::Solid,
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
+/// Live preparation view shown inside the video frame while the project has no visual layers
+/// built yet: either incoming material cards with a live header strip, or a calm animated
+/// status centerpiece so the user always sees what the agent is doing from second 0.
+fn render_startup_overlay(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    frame_w: f32,
+    frame_h: f32,
+) -> Option<Div> {
+    if !state.stage_awaiting_visuals() {
+        return None;
+    }
+
+    let dark = theme.mode == ThemeMode::Dark;
+    let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
+    let meter_mode = if state.held {
+        crate::components::MeterMode::Paused
+    } else if any_working {
+        crate::components::MeterMode::Working
+    } else {
+        crate::components::MeterMode::Ready
+    };
+    let meter_color = if state.held {
+        theme.needs_orange
+    } else if any_working {
+        theme.ok
+    } else {
+        theme.fg2
+    };
+    let (primary, detail) = startup_phase_copy(state);
+
+    let mut cards: Vec<MaterialCard> = Vec::new();
+    for saved in &state.studying.saved {
+        cards.push(MaterialCard {
+            title: saved.title.clone(),
+            detail: saved.take.clone(),
+            strip: saved.strip_path.clone(),
+        });
+    }
+    for found in &state.studying.found {
+        let card_detail = [found.maker.as_str(), found.length_label.as_str()]
+            .iter()
+            .filter(|w| !w.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        cards.push(MaterialCard {
+            title: found.title.clone(),
+            detail: card_detail,
+            strip: None,
+        });
+    }
+    for media in &state.media {
+        let card_detail = [media.kind_label.as_str(), media.duration_label.as_str()]
+            .iter()
+            .filter(|w| !w.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        cards.push(MaterialCard {
+            title: media.name.clone(),
+            detail: card_detail,
+            strip: None,
+        });
+    }
+
+    if !cards.is_empty() {
+        cards.truncate(MATERIAL_SHOWN);
+        let reason = state
+            .live_steps
+            .iter()
+            .rev()
+            .find(|s| !s.done)
+            .map(|s| s.detail.clone())
+            .unwrap_or_default();
+
+        let pad = (frame_w * 0.05).clamp(18.0, 38.0);
+        let gap = 10.0;
+        let columns = if frame_w < 520.0 { 2.0 } else { 3.0 };
+        let card_w = ((frame_w - pad * 2.0 - gap * (columns - 1.0)) / columns).max(80.0);
+        let strip_h = (card_w / 6.0 * 1.6).min(frame_h * 0.16);
+        let tile_bg = if dark {
+            hexa(0xffffff0b)
+        } else {
+            hexa(0x12161f09)
+        };
+        let tile_rim = if dark {
+            hexa(0xffffff16)
+        } else {
+            hexa(0x12161f16)
+        };
+        let mut grid = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(gap));
+        for (ix, card) in cards.iter().enumerate() {
+            let in_use = !reason.is_empty() && material_in_use(&card.title, &reason);
+            let mut tile = div()
+                .w(px(card_w))
+                .p(px(10.0))
+                .rounded(px(10.0))
+                .bg(tile_bg)
+                .border_1()
+                .border_color(if in_use { theme.ok } else { tile_rim })
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .overflow_hidden();
+            if let Some(picture) = card.strip.as_deref().and_then(crate::drawer::strip_picture) {
+                tile = tile.child(
+                    img(picture)
+                        .w_full()
+                        .h(px(strip_h))
+                        .rounded(px(6.0))
+                        .object_fit(ObjectFit::Cover),
+                );
+            }
+            tile = tile.child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg0)
+                    .child(card.title.clone()),
+            );
+            if !card.detail.is_empty() {
+                tile = tile.child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(11.5))
+                        .text_color(theme.fg1)
+                        .child(card.detail.clone()),
+                );
+            }
+            grid = grid.child(
+                crate::motion::entrance(gpui::SharedString::from(format!("material-{ix}")), tile)
+                    .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                    .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+            );
+        }
+
+        let live_bar = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(crate::components::status_meter(meter_mode, meter_color))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg0)
+                            .child(crate::motion::text_swap("stage-prep-bar-title", primary)),
+                    ),
+            )
+            .child(render_kinetic_rail(
+                state.plan_progress.as_ref(),
+                any_working,
+                state.held,
+                state.settings.reduce_motion,
+                theme,
+                120.0,
+            ));
+
+        return Some(
+            div()
+                .size_full()
+                .p(px(pad))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(live_bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(grid),
+                ),
+        );
+    }
+
+    let rail_w = (frame_w * 0.34).clamp(160.0, 240.0);
+    let mut center = div()
+        .max_w(px((frame_w - 64.0).clamp(220.0, 440.0)))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(crate::components::status_meter(meter_mode, meter_color))
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child(crate::motion::text_swap("stage-prep-headline", primary)),
+                ),
+        );
+
+    if !detail.is_empty() {
+        center = center.child(
+            div()
+                .w_full()
+                .text_center()
+                .text_size(px(13.0))
+                .text_color(theme.fg1)
+                .child(detail),
+        );
+    }
+
+    if any_working || state.held || state.plan_progress.is_some() {
+        center = center.child(div().pt(px(2.0)).child(render_kinetic_rail(
+            state.plan_progress.as_ref(),
+            any_working,
+            state.held,
+            state.settings.reduce_motion,
+            theme,
+            rail_w,
+        )));
+    }
+
+    if let Some(plan) = state.plan_progress.as_ref().filter(|p| p.total > 0) {
+        let step_no = (plan.done + 1).min(plan.total);
+        center = center.child(
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg1)
+                .child(crate::motion::text_swap(
+                    "stage-prep-step-count",
+                    format!("Step {step_no} of {}", plan.total),
+                )),
+        );
+    }
+
+    // Show up to 2 recent finished actions as a quiet live heartbeat on the canvas.
+    let recent_done: Vec<&crate::state::WorkStep> = state
+        .live_steps
+        .iter()
+        .rev()
+        .filter(|s| s.done)
+        .take(2)
+        .collect();
+    if any_working && !recent_done.is_empty() {
+        let mut trail = div()
+            .pt(px(6.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(5.0));
+        for step in recent_done.into_iter().rev() {
+            let line = if step.result.is_empty() {
+                step.summary.clone()
+            } else {
+                format!("{}: {}", step.summary, step.result)
+            };
+            let mark_col = if step.failed {
+                theme.needs_orange
+            } else {
+                theme.ok
+            };
+            trail = trail.child(
+                crate::motion::entrance(
+                    gpui::SharedString::from(format!("stage-trail-{}", line)),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().w(px(10.0)).h(px(2.0)).rounded(px(999.0)).bg(mark_col))
+                        .child(div().text_size(px(12.0)).text_color(theme.fg2).child(line)),
+                )
+                .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+            );
+        }
+        center = center.child(trail);
+    }
+
+    Some(
+        div()
+            .size_full()
+            .p(px(28.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(center),
+    )
+}
+
+fn render_waiting_field(
+    radius: f32,
+    theme: &KinoTheme,
+    working: bool,
+    held: bool,
+    reduce_motion: bool,
+    hide_top_corners: bool,
+) -> Div {
+    let dark = theme.mode == ThemeMode::Dark;
+    let animate = working && !held && !reduce_motion;
+    let (top_col, bot_col) = if dark {
+        (hex(0x0f121a), hex(0x090b10))
+    } else {
+        (hex(0xf4f6fa), hex(0xe8ecf3))
+    };
+    let gate_base = if dark { hex(0xf3f5f9) } else { hex(0x1a2030) };
+    let sheen_base = if dark { hex(0xdbe8ff) } else { hex(0xffffff) };
+
+    div()
+        .size_full()
+        .relative()
+        .rounded(px(radius))
+        .bg(linear_gradient(
+            155.0,
+            linear_color_stop(top_col, 0.0),
+            linear_color_stop(bot_col, 1.0),
+        ))
+        .overflow_hidden()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    let t = if animate {
+                        crate::components::animation_clock_secs()
+                    } else {
+                        0.0
+                    };
+
+                    // Seamless studio light sweep gliding softly across the frame while working.
+                    if animate && w > 80.0 && h > 60.0 {
+                        let cycle = (t / 4.2).fract();
+                        let eased = cycle * cycle * (3.0 - 2.0 * cycle);
+                        let half_w = (w * 0.22).clamp(64.0, 180.0);
+                        let cx = -half_w * 2.0 + (w + half_w * 4.0) * eased;
+                        let peak_alpha = if dark { 0.036 } else { 0.24 };
+                        let peak = sheen_base.opacity(peak_alpha);
+                        let clear = sheen_base.opacity(0.0);
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                point(bounds.origin.x + px(cx - half_w), bounds.origin.y),
+                                size(px(half_w), bounds.size.height),
+                            ),
+                            corner_radii: Corners::all(px(0.0)),
+                            background: linear_gradient(
+                                90.0,
+                                linear_color_stop(clear, 0.0),
+                                linear_color_stop(peak, 1.0),
+                            ),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                point(bounds.origin.x + px(cx), bounds.origin.y),
+                                size(px(half_w), bounds.size.height),
+                            ),
+                            corner_radii: Corners::all(px(0.0)),
+                            background: linear_gradient(
+                                90.0,
+                                linear_color_stop(peak, 0.0),
+                                linear_color_stop(clear, 1.0),
+                            ),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                    }
+
+                    // Crisp cinema aperture corner brackets grounding the frame aspect ratio.
+                    if w > 120.0 && h > 90.0 {
+                        let inset = 18.0_f32;
+                        let arm = 14.0_f32;
+                        let thick = 1.25_f32;
+                        let alpha = if animate {
+                            0.14 + 0.08 * (0.5 + 0.5 * (t * 1.6).sin())
+                        } else {
+                            0.12
+                        };
+                        let col = gate_base.opacity(alpha);
+                        let paint_bar =
+                            |window: &mut gpui::Window, x: f32, y: f32, bw: f32, bh: f32| {
+                                window.paint_quad(PaintQuad {
+                                    bounds: Bounds::new(
+                                        point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
+                                        size(px(bw), px(bh)),
+                                    ),
+                                    corner_radii: Corners::all(px(1.0)),
+                                    background: col.into(),
+                                    border_widths: Edges::all(px(0.0)),
+                                    border_color: transparent_black(),
+                                    border_style: BorderStyle::Solid,
+                                });
+                            };
+                        if !hide_top_corners {
+                            // Top-left
+                            paint_bar(window, inset, inset, arm, thick);
+                            paint_bar(window, inset, inset, thick, arm);
+                            // Top-right
+                            paint_bar(window, w - inset - arm, inset, arm, thick);
+                            paint_bar(window, w - inset - thick, inset, thick, arm);
+                        }
+                        // Bottom-left
+                        paint_bar(window, inset, h - inset - thick, arm, thick);
+                        paint_bar(window, inset, h - inset - arm, thick, arm);
+                        // Bottom-right
+                        paint_bar(window, w - inset - arm, h - inset - thick, arm, thick);
+                        paint_bar(window, w - inset - thick, h - inset - arm, thick, arm);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
 }
 
 fn render_grid_overlay() -> Div {
@@ -1095,9 +1826,9 @@ fn render_pin_spot_overlay(
         .inset_0()
         .cursor_crosshair()
         .aria_label(if state.pointed_spot.is_some() {
-            "Pinned spot. Click again to remove it, or elsewhere to move it".to_string()
+            "Pinned spot. Click again to clear, or click elsewhere to move.".to_string()
         } else {
-            "Click the picture to pin the note".to_string()
+            "Click the frame to pin this note".to_string()
         })
         .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
             let Some(bounds) = last_bounds.get() else {
@@ -1179,12 +1910,20 @@ fn render_stage_render_dock(
                 })
                 .child(
                     div()
+                        .flex()
+                        .flex_row()
                         .font_family(fonts.display.clone())
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.fg0)
                         .whitespace_nowrap()
-                        .child(format!("{label}, {pct_clamped}%")),
+                        .child(format!("{label}, "))
+                        // The percent ticks: its box fits "100%", so the dock keeps its width.
+                        .child(
+                            div()
+                                .w(px(time_room("100", 11.5) + 11.5 * 0.9))
+                                .child(format!("{pct_clamped}%")),
+                        ),
                 )
                 .child(
                     div()
@@ -1599,6 +2338,8 @@ pub fn render_stage_transport_with_options(
 
     // The current time has a fixed width so the scrub rail does not shift while playing.
     let tc_size = if compact { 13.5 } else { 15.0 };
+    // The room fits the project's length (the longest the clock reads), so it never changes.
+    let tc_room = time_room(&total_tc, tc_size);
     let mut timecode = div()
         .flex_shrink_0()
         .flex()
@@ -1609,7 +2350,7 @@ pub fn render_stage_transport_with_options(
         .whitespace_nowrap()
         .child(
             div()
-                .w(px(current_tc.chars().count() as f32 * tc_size * 0.6))
+                .w(px(tc_room))
                 .text_size(px(tc_size))
                 .font_weight(FontWeight::BOLD)
                 .text_color(ink)
@@ -1627,17 +2368,10 @@ pub fn render_stage_transport_with_options(
     }
 
     let lock_cb = on_event.cloned();
-    let lock_label = if tight {
-        if beat_locked {
-            "Locked".to_string()
-        } else {
-            "Lock".to_string()
-        }
-    } else if beat_locked {
-        format!("Locked {beat_time_short}")
-    } else {
-        format!("Lock {beat_time_short}")
-    };
+    let lock_label = if beat_locked { "Locked" } else { "Lock" };
+    // The time ticks while playing: it sits in a box as wide as the longest time, so the pill
+    // keeps its width.
+    let lock_time_room = time_room(&format_short_time(state.project.duration_secs), 12.5);
     let lock_mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
     let (lock_ink_off, lock_ink_on) = if matte {
         (theme.fg_mid, theme.ok)
@@ -1681,7 +2415,14 @@ pub fn render_stage_transport_with_options(
             beat_locked,
         ))
         .child(crate::motion::tween_on("lock-ink", beat_locked, move |t| {
-            let words = div().child(crate::motion::text_swap("lock-label", lock_label));
+            let words = div()
+                .flex()
+                .flex_row()
+                .gap(px(4.0))
+                .child(crate::motion::text_swap("lock-label", lock_label))
+                .when(!tight, |d| {
+                    d.child(div().w(px(lock_time_room)).child(beat_time_short))
+                });
             if t > 0.001 && t < 0.999 {
                 words.text_color(crate::motion::mix(lock_ink_off, lock_ink_on, t))
             } else {
@@ -1740,7 +2481,7 @@ pub fn render_stage_transport_with_options(
         sheet: false,
         over_stage: true,
     };
-    let mut bar = div()
+    let bar = div()
         .w(px(width))
         .h(px(bar_h))
         .rounded(px(999.0))
@@ -1788,47 +2529,104 @@ pub fn render_stage_transport_with_options(
         );
 
     // The render dock on the picture owns Cancel while a render runs.
-    let trailing = if state.voice.active_render.is_none()
-        && (!tight || state.voice.inline_confirm_prompt.is_some())
+    let quiet_undo = state.voice.can_undo && state.voice.inline_confirm_prompt.is_none();
+    let trailing = if state.voice.active_render.is_some()
+        || (tight && state.voice.inline_confirm_prompt.is_none())
     {
-        build_voice_trailing(state, theme, on_event)
-    } else {
         None
+    } else if quiet_undo {
+        // Undo wears the same pill as Locked and Redo beat, so the three read as one group.
+        let undo_cb = on_event.cloned();
+        Some(
+            div()
+                .id("voice-undo")
+                .h(px(pill_h))
+                .px(px(13.0))
+                .flex_shrink_0()
+                .rounded(px(999.0))
+                .relative()
+                .text_color(redo_ink)
+                .font_family(fonts.display.clone())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_click(move |_ev, window, cx| {
+                    if let Some(handler) = &undo_cb {
+                        handler(StageEvent::Undo);
+                    } else {
+                        window.dispatch_action(Box::new(UndoTurn), cx);
+                    }
+                })
+                .when(!matte, |d| {
+                    d.child(optical_surface_backdrop(bar_mat, 999.0, theme))
+                })
+                .child(crate::components::control_wash(999.0, true, theme))
+                .child(crate::components::undo_prism_mark(redo_ink))
+                .child("Undo")
+                .into_any_element(),
+        )
+    } else {
+        build_voice_trailing(state, theme, on_event)
     };
     let kind = trailing.as_ref().map(|_| trailing_kind(state));
     let ghost_theme = *theme;
     // New buttons fade in; buttons that go away fade out as a quiet copy.
-    bar = bar.child(crate::motion::key_fade(
-        "voice-trailing",
-        kind,
-        move |old, _, t| {
-            match (trailing, old.flatten()) {
-                (Some(trailing), _) => div()
-                    .flex_shrink_0()
-                    .opacity(t)
-                    .child(trailing)
-                    .into_any_element(),
-                (None, Some(old)) if t < 1.0 => div()
-                    .flex_shrink_0()
-                    .opacity(1.0 - t)
-                    .child(trailing_ghost(old, &ghost_theme))
-                    .into_any_element(),
-                // Out of the flow, so the bar's gap does not count it.
-                _ => div().absolute().into_any_element(),
+    // Their room grows and shrinks with the fade, so Lock and Redo glide instead of jumping.
+    let trailing_fade = crate::motion::key_fade("voice-trailing", kind, move |old, _, t| {
+        match (trailing, old.flatten()) {
+            (Some(trailing), before) => {
+                let room = if before.is_none() { t } else { 1.0 };
+                crate::motion::ease_size(
+                    "voice-trailing-room",
+                    crate::motion::SizeAxis::Width,
+                    room,
+                    div().flex_shrink_0().pr(px(8.0)).opacity(t).child(trailing),
+                )
+                .into_any_element()
             }
-        },
-    ));
+            (None, Some(old)) if t < 1.0 => crate::motion::ease_size(
+                "voice-trailing-room",
+                crate::motion::SizeAxis::Width,
+                1.0 - t,
+                div()
+                    .flex_shrink_0()
+                    .pr(px(8.0))
+                    .opacity(1.0 - t)
+                    .child(trailing_ghost(old, &ghost_theme)),
+            )
+            .into_any_element(),
+            // Out of the flow, so the bar's gap does not count it.
+            _ => div().absolute().into_any_element(),
+        }
+    });
 
+    // Undo, Locked and Redo beat sit together at the right end with one even gap.
     bar.child(
         div()
             .flex_shrink_0()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
-            .child(lock_btn)
+            // The gap after the trailing buttons lives inside their eased room.
+            .child(trailing_fade)
+            .child(lock_btn.mr(px(8.0)))
             .child(redo_btn),
     )
+}
+
+/// The width a clock reading like `longest` takes at `size`, for a box that must not change width
+/// while the digits tick: digits count 0.68 em and the colon or dot 0.34 em.
+fn time_room(longest: &str, size: f32) -> f32 {
+    longest
+        .chars()
+        .map(|c| if c.is_ascii_digit() { 0.68 } else { 0.34 })
+        .sum::<f32>()
+        * size
 }
 
 /// 1-Tap Redo Liquid Glass Popover anchored cleanly above `Redo beat` without floating
@@ -1842,7 +2640,7 @@ fn render_redo_popover(
 ) -> gpui::Stateful<Div> {
     let t = progress.clamp(0.0, 1.0);
     let ts = format_short_time(state.playhead_secs);
-    let reasons = ["Off beat", "Too slow", "Wrong vibe", "New take"];
+    let reasons = ["Off beat", "Too slow", "Wrong feel", "New take"];
 
     let mut chips = div()
         .flex()
@@ -1875,7 +2673,7 @@ fn render_redo_popover(
     chips = chips.child(
         crystal_button(
             "stage-redo-say-why",
-            "Say why...",
+            "Write a note...",
             CrystalTone::Amber,
             34.0,
             theme,
@@ -2034,4 +2832,20 @@ pub fn build_voice_trailing(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::material_in_use;
+
+    #[test]
+    fn material_in_use_matches_the_name_without_its_ending() {
+        assert!(material_in_use(
+            "scorned.mp3",
+            "beats of Scorned for the cuts"
+        ));
+        assert!(!material_in_use("city-rain.mp4", "beats of scorned"));
+        // Too short a name never rings.
+        assert!(!material_in_use("a.mp4", "a cut"));
+    }
 }

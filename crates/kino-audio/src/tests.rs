@@ -6,7 +6,6 @@ use std::sync::Arc;
 use kino_schema::{Animation, LayerType, create_layer};
 use serde_json::json;
 
-use crate::OUTPUT_SAMPLE_RATE;
 use crate::analyze::{
     AUDIO_LEVELS_VERSION, AUDIO_PEAK_VERSION, AudioPeaksEnvelope, LEVELS_PER_SECOND,
     LoudnessTarget, analyze_loudness, extract_audio_bands, extract_waveform_peaks,
@@ -18,13 +17,15 @@ use crate::decode::{
 };
 use crate::dsp::{
     AudioMixer, BusCompressor, BusCompressorConfig, LevelLine, MixerConfig, MixerTrack,
-    SmoothedBiquad, TruePeakLimiter, VoiceCleanupChain, db_to_linear, linear_to_db, pan_gains,
+    SmoothedBiquad, TruePeakLimiter, VoiceCleanupChain, apply_true_peak_guard, db_to_linear,
+    linear_to_db, pan_gains,
 };
 use crate::export::{
     ExportAudioCodec, FfmpegAudioExportOptions, WavSampleFormat, build_ffmpeg_pipe_args,
     encode_wav_bytes, stream_mixer_f32le, stream_mixer_to_wav, write_wav_file,
 };
 use crate::live::LiveAudioEngine;
+use crate::{OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
 /// Generates a stereo sine wave buffer (`freq_l` Hz on L, `freq_r` Hz on R, peak `amp`).
 fn synth_stereo_sine(
@@ -892,4 +893,110 @@ fn a_file_the_built_in_decoder_cannot_read_is_heard_through_ffmpeg() {
     let silent = make("mute.mp4", &["color=red:s=64x64:d=0.2"]);
     assert!(decode_media_sound(&silent, 48_000).unwrap().is_none());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cut_micro_fades_eliminate_clicks_on_zero_fade_tracks() {
+    // Full-scale DC-offset clip with explicit fade = 0.0 would jump from 0.0 -> 0.8 on sample 0
+    // and 0.8 -> 0.0 on the last sample without automatic 15 ms equal-power micro-fades.
+    let sr = OUTPUT_SAMPLE_RATE;
+    let frames = sr as usize; // 1.0 s
+    let dc = Arc::new(StereoAudio::new(
+        vec![0.8_f32; frames],
+        vec![0.8_f32; frames],
+        sr,
+        sr,
+        2,
+    ));
+    let cfg = MixerConfig {
+        limiter_enabled: false,
+        ..Default::default()
+    };
+    let mut mixer = AudioMixer::new(cfg);
+    mixer.add_track(
+        MixerTrack::new("raw-cut", dc.clone())
+            .with_start(0.1)
+            .with_duration(0.5)
+            .with_fades(0.0, 0.0),
+    );
+    let out = mixer.render_all(0.7);
+    let start_idx = (0.1 * sr as f64).round() as usize;
+    let end_idx = (0.6 * sr as f64).round() as usize;
+    let mid_idx = (0.35 * sr as f64).round() as usize;
+
+    // Sample right at the start boundary rises smoothly from near zero (no click jump).
+    assert!(
+        out.left[start_idx].abs() < 0.05,
+        "expected micro-fade start near 0, got {}",
+        out.left[start_idx]
+    );
+    // Steady middle remains at full level.
+    assert!(
+        (out.left[mid_idx] - 0.8).abs() < 0.02,
+        "expected steady middle ~0.8, got {}",
+        out.left[mid_idx]
+    );
+    // Sample right before the end boundary tapers down smoothly (no click drop).
+    assert!(
+        out.left[end_idx.saturating_sub(2)].abs() < 0.05,
+        "expected micro-fade end near 0, got {}",
+        out.left[end_idx.saturating_sub(2)]
+    );
+    // Maximum adjacent sample delta across the entire cut never jumps sharply.
+    let max_step = out
+        .left
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(max_step < 0.02, "hard click detected: max step {max_step}");
+
+    // Short clip (< 30 ms) caps overlapping micro-fades cleanly at dur * 0.5 with finite samples.
+    let mut short_mixer = AudioMixer::new(cfg);
+    short_mixer.add_track(
+        MixerTrack::new("short-cut", dc)
+            .with_start(0.01)
+            .with_duration(0.02)
+            .with_fades(0.0, 0.0),
+    );
+    let short_out = short_mixer.render_all(0.04);
+    assert!(short_out.left.iter().all(|s| s.is_finite()));
+    let s_mid = (0.02 * sr as f64).round() as usize;
+    let s_start = (0.01 * sr as f64).round() as usize;
+    assert!(short_out.left[s_start].abs() < 0.1);
+    assert!(short_out.left[s_mid] > 0.7);
+}
+
+#[test]
+fn apply_true_peak_guard_clamps_overshoot_to_minus_1_dbtp() {
+    let mut quiet = synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.25, 440.0, 440.0, 0.25);
+    assert_eq!(
+        apply_true_peak_guard(&mut quiet, TRUE_PEAK_TARGET_DBTP),
+        0.0
+    );
+
+    let mut hot = synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.25, 440.0, 440.0, 1.4);
+    let atten_db = apply_true_peak_guard(&mut hot, TRUE_PEAK_TARGET_DBTP);
+    assert!(atten_db < -1.0, "expected attenuation, got {atten_db}");
+    let ceiling_lin = db_to_linear(TRUE_PEAK_TARGET_DBTP) as f32;
+    let peak = max_abs(&hot.left).max(max_abs(&hot.right));
+    assert!(
+        peak <= ceiling_lin + 1e-5,
+        "peak {peak} exceeded -1.0 dBTP ceiling {ceiling_lin}"
+    );
+
+    // Non-finite samples (NaN / Inf) are sanitized safely without returning NaN.
+    let mut poisoned = synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.05, 440.0, 440.0, 1.2);
+    poisoned.left[10] = f32::NAN;
+    poisoned.right[20] = f32::INFINITY;
+    let p_atten = apply_true_peak_guard(&mut poisoned, TRUE_PEAK_TARGET_DBTP);
+    assert!(p_atten.is_finite());
+    assert!(poisoned.left.iter().all(|s| s.is_finite()));
+    assert!(poisoned.right.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn lossy_aac_mixer_config_uses_minus_1_6_dbtp_headroom() {
+    assert_eq!(TRUE_PEAK_TARGET_DBTP, -1.0);
+    assert_eq!(MixerConfig::default().limiter_ceiling_db, -1.0);
+    assert_eq!(MixerConfig::for_lossy_aac().limiter_ceiling_db, -1.6);
 }

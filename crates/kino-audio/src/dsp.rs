@@ -20,6 +20,10 @@ use kino_schema::{Layer, LayerType, Scene};
 use crate::decode::{DecodedClipCache, StereoAudio};
 use crate::{OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
+/// Automatic equal-power micro-fade duration applied to raw audio cut boundaries
+/// when explicit fades are zero (eliminates clicks/pops at hard cuts).
+pub const CUT_MICRO_FADE_SECONDS: f64 = 0.015;
+
 /// Sub-block size (samples) between control-rate parameter evaluations.
 /// 32 samples at 48 kHz = 0.67 ms, with per-sample linear ramping inside each sub-block.
 const SUBBLOCK_FRAMES: usize = 32;
@@ -1183,11 +1187,36 @@ impl MixerTrack {
             self.lowpass.process_subblock(sub_l, sub_r, lp_hz);
             self.highpass.process_subblock(sub_l, sub_r, hp_hz);
 
-            // 3. Zipper-free ramped gain + equal-power stereo pan + accumulate into master bus
+            // 3. Zipper-free ramped gain + automatic 15 ms equal-power micro-fades on raw cut
+            //    boundaries (when explicit fade is 0) + equal-power stereo pan + accumulate.
+            let max_micro = (self.duration_seconds * 0.5).min(CUT_MICRO_FADE_SECONDS);
+            let micro_in = if self.fade_in_seconds == 0.0 {
+                max_micro
+            } else {
+                0.0
+            };
+            let micro_out = if self.fade_out_seconds == 0.0 {
+                max_micro
+            } else {
+                0.0
+            };
+            let end_t = self.end_seconds();
             let inv_chunk = 1.0 / chunk as f32;
             for i in 0..chunk {
                 let frac = (i + 1) as f32 * inv_chunk;
-                let g = start_gain + (target_gain - start_gain) * frac;
+                let mut g = start_gain + (target_gain - start_gain) * frac;
+                if micro_in > 0.0 || micro_out > 0.0 {
+                    let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
+                    let local = sample_t - self.start_seconds;
+                    let remaining = end_t - sample_t;
+                    if micro_in > 0.0 && local < micro_in {
+                        g *= equal_power_fade_in(local / micro_in) as f32;
+                    }
+                    if micro_out > 0.0 && remaining < micro_out {
+                        g *= equal_power_fade_out(1.0 - (remaining / micro_out).clamp(0.0, 1.0))
+                            as f32;
+                    }
+                }
                 mix_l[offset + i] += sub_l[i] * g * pan_l;
                 mix_r[offset + i] += sub_r[i] * g * pan_r;
             }
@@ -1221,6 +1250,16 @@ impl Default for MixerConfig {
             bus_compressor: BusCompressorConfig::OFF,
             limiter_enabled: true,
             limiter_ceiling_db: TRUE_PEAK_TARGET_DBTP,
+        }
+    }
+}
+
+impl MixerConfig {
+    /// Mixer config for lossy AAC export with extra inter-sample peak headroom (`-1.6 dBTP`).
+    pub fn for_lossy_aac() -> Self {
+        Self {
+            limiter_ceiling_db: crate::LOSSY_AAC_LIMITER_CEILING_DB,
+            ..Self::default()
         }
     }
 }
@@ -1497,5 +1536,80 @@ impl AudioMixer {
         }
 
         StereoAudio::new(left, right, sr, sr, 2)
+    }
+}
+
+/// Safe export loudness guard targeting `ceiling_db` (typically `TRUE_PEAK_TARGET_DBTP`, -1.0 dBTP).
+///
+/// Leaves audio untouched when peaks are already below `ceiling_db`. Otherwise runs a
+/// latency-compensated [`TruePeakLimiter`] at `ceiling_db` followed by a safety ceiling clamp
+/// so exported audio never overshoots `ceiling_db`. Returns the peak attenuation applied in dB
+/// (0.0 or negative).
+pub fn apply_true_peak_guard(audio: &mut StereoAudio, ceiling_db: f64) -> f64 {
+    let ceiling = if ceiling_db.is_finite() {
+        ceiling_db
+    } else {
+        TRUE_PEAK_TARGET_DBTP
+    };
+    let ceiling_lin = db_to_linear(ceiling);
+    let len = audio.left.len().min(audio.right.len());
+    if len == 0 || ceiling_lin <= 0.0 {
+        return 0.0;
+    }
+
+    let mut max_peak = 0.0_f64;
+    for i in 0..len {
+        let mut l = audio.left[i] as f64;
+        let mut r = audio.right[i] as f64;
+        if !l.is_finite() {
+            l = 0.0;
+            audio.left[i] = 0.0;
+        }
+        if !r.is_finite() {
+            r = 0.0;
+            audio.right[i] = 0.0;
+        }
+        max_peak = max_peak.max(l.abs()).max(r.abs());
+    }
+    if max_peak <= ceiling_lin || !max_peak.is_finite() {
+        return 0.0;
+    }
+
+    let mut limiter = TruePeakLimiter::new(audio.sample_rate.max(1), ceiling, 5.0, 50.0);
+    let latency = limiter.latency_frames();
+    let total = len + latency;
+    let mut out_l = Vec::with_capacity(len);
+    let mut out_r = Vec::with_capacity(len);
+
+    for i in 0..total {
+        let (in_l, in_r) = if i < len {
+            (audio.left[i] as f64, audio.right[i] as f64)
+        } else {
+            (0.0, 0.0)
+        };
+        let (mut l, mut r) = limiter.process_sample(in_l, in_r);
+        if i >= latency && out_l.len() < len {
+            l = if l.is_finite() {
+                l.clamp(-ceiling_lin, ceiling_lin)
+            } else {
+                0.0
+            };
+            r = if r.is_finite() {
+                r.clamp(-ceiling_lin, ceiling_lin)
+            } else {
+                0.0
+            };
+            out_l.push(l as f32);
+            out_r.push(r as f32);
+        }
+    }
+
+    audio.left = out_l;
+    audio.right = out_r;
+    let ratio = ceiling_lin / max_peak;
+    if ratio.is_finite() && ratio > 0.0 {
+        linear_to_db(ratio).min(0.0)
+    } else {
+        0.0
     }
 }

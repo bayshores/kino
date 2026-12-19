@@ -25,7 +25,8 @@ Layer 1: Pure Core Engine         kino-quality, kino-blocks, kino-ops
 ### Layer 1: Pure Core Engine (8 crates)
 
 These crates are pure Rust with no network, disk, or macOS windowing dependencies. Every change is
-checked against the original JavaScript engine by the `kino-parity` differential test crate.
+checked against frozen canonical fixtures by the `kino-parity` test crate (the pre-deletion
+JavaScript reference lives at git tag `archive/js-reference`).
 
 - **`kino-schema`**: Defines projects, scenes, layers, animations, paints, storyboards, settings,
   and Stage Theme metadata. Handles document validation and legacy migrations.
@@ -131,4 +132,4 @@ Upgrading from the Node backend to the Rust binary requires no workspace convers
   one project never parses or rewrites the other projects in `store.json`. Call costs stay `O(1)`
   whether a workspace holds 1 project or 20 (`crates/kino-store/tests/perf_budget.rs`).
 - Existing `media/`, `agent/`, `project-history/`, share tokens, and `.kinopiece` zip archives
-  work identically in both runtimes, and `backend/integration.mjs` stays intact for external apps.
+  work identically without migration (`crates/kino-store/tests/legacy_roundtrip.rs`).

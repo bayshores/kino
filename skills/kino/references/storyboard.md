@@ -31,7 +31,7 @@ The board answer, `look board` page 1 and `check` (after `made:`; built video la
 ## Ask
 
 - Fresh-eyes check first (stops reference). No `check`. Open items: ask them in one message, log each reply word for word (`notes {action:"brief", log}`), fold the answers into the board and empty `open`. On "your call", send their words: `notes {action:"checkpoint", id:"board", words:"<their reply>"}`. It answers `your_call`: decide each item, write your decisions in `calls` and empty `open` (edit `board`), then ask again with the fresh-eyes answer: `notes {action:"checkpoint", id:"board", fresh:"ran"}` (or `"skipped"`).
-- `notes {action:"checkpoint", id:"board"}`: kino writes the ask (your calls, plain then flagged shots first, at most 8). Send it as written, with the `look board` pages if your app sends files, and end your turn. `all:true` asks about every shot. After a redo or approve with notes, send kino's list of what changed as written.
+- `notes {action:"checkpoint", id:"board"}`: kino writes the ask (your calls, plain then flagged shots first, at most 8). It waits in kino with Approve, Approve with note and Redo: tell the person in one line (not the whole ask), then `notes {action:"wait", id}` until they answer. `all:true` asks about every shot. After a redo or approve with notes, send kino's list of what changed as written.
 - Shot notes from the board screen ("use option B: <why>" is `alts[0]`, C `alts[1]`; "make it 1.8 s"; "remove this shot"): edit `board`.
 - With a picked `style.type` and footage, the answer has a style frame (the type over the first shot): send it too.
 - Refused: `board_first`, `board_gap` (music or video not covered), `open_items`, `move_needed` (none on the hook, reveal or payoff).

@@ -20,7 +20,7 @@ use crate::doc_ops::{expand_doc_op, is_doc_op};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
 use crate::scene_ops::{SceneBuilder, is_scene_op, picked_families};
 use crate::stage_media::StageMedia;
-use crate::translate::translate_operations;
+use crate::translate::translate_operations_all;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// How many refused edits are kept, and how large their file may grow: the oldest go first.
@@ -120,10 +120,18 @@ async fn cache_refused_edit(svc: &AgentService, project_id: &str, mut payload: V
     code
 }
 
-/// What an agent sends next after a refusal.
+/// What an agent sends next after a refusal: strictly one valid-JSON executable call.
 fn retry_next(code: &str, number: usize) -> String {
+    let mut fix = serde_json::Map::new();
+    fix.insert(number.to_string(), json!({}));
+    retry_next_with_fix(code, fix)
+}
+
+/// Build a single valid-JSON retry call carrying pre-filled per-op fixes.
+fn retry_next_with_fix(code: &str, fix: serde_json::Map<String, Value>) -> String {
     format!(
-        "Nothing was saved. edit {{retry:\"{code}\", fix:{{\"{number}\": {{fields to change}}}}}} resends the ops with your fixes (op numbers count from 0 as in \"Operation N\"; a whole op replaces it, null drops it; a field set to null is removed; a number past the last adds an op after them)."
+        "edit {}",
+        json!({ "retry": code, "fix": Value::Object(fix) })
     )
 }
 
@@ -139,6 +147,51 @@ fn refusal(code: &str, kind: &str, number: usize, op_type: &str, why: &str) -> T
         obj.insert("opIndex".to_string(), json!(number));
         obj.insert("opType".to_string(), json!(op_type));
         obj.insert("retryId".to_string(), json!(code));
+    }
+    resp
+}
+
+/// The answer for an edit refused with one or more batch op failures (nothing was saved).
+fn batch_refusal(code: &str, refusals: &[OpRefusal]) -> ToolResponse {
+    let first = &refusals[0];
+    let lines: Vec<String> = refusals
+        .iter()
+        .map(|r| format!("Operation {} ({}): {}", r.number, r.op_type, r.message))
+        .collect();
+    let next = if !first.op_type.is_empty() {
+        format!(
+            "library {}",
+            json!({ "topic": "op", "name": first.op_type })
+        )
+    } else {
+        "status {}".to_string()
+    };
+    let mut resp = ToolResponse::error(
+        first.code,
+        format!("{} (retryId: {code})", lines.join("; ")),
+    )
+    .with_exit_code(2)
+    .with_next(next);
+    if let Some(obj) = resp.data.as_object_mut() {
+        obj.insert("opIndex".to_string(), json!(first.number));
+        obj.insert("opType".to_string(), json!(first.op_type));
+        obj.insert("retryId".to_string(), json!(code));
+        obj.insert(
+            "errors".to_string(),
+            Value::Array(
+                refusals
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "opIndex": r.number,
+                            "opType": r.op_type,
+                            "code": r.code,
+                            "message": r.message,
+                        })
+                    })
+                    .collect(),
+            ),
+        );
     }
     resp
 }
@@ -180,13 +233,24 @@ fn apply_fix(
     };
     let mut by_number: BTreeMap<usize, &Value> = BTreeMap::new();
     for (key, value) in fix {
-        let number: usize = key.trim().parse().map_err(|_| {
-            AgentError::InvalidInput(format!(
+        let is_canonical = !key.is_empty()
+            && key.bytes().all(|b| b.is_ascii_digit())
+            && (key.len() == 1 || !key.starts_with('0'));
+        let number: usize = if is_canonical {
+            key.parse().map_err(|_| {
+                AgentError::InvalidInput(format!(
+                    "fix key \"{key}\" is not an op number. {code} has {} op(s), numbered 0 to {}; a bigger number adds an op after them.",
+                    saved.len(),
+                    saved.len().saturating_sub(1)
+                ))
+            })?
+        } else {
+            return Err(AgentError::InvalidInput(format!(
                 "fix key \"{key}\" is not an op number. {code} has {} op(s), numbered 0 to {}; a bigger number adds an op after them.",
                 saved.len(),
                 saved.len().saturating_sub(1)
-            ))
-        })?;
+            )));
+        };
         by_number.insert(number, value);
     }
     let mut out = Vec::new();
@@ -201,13 +265,55 @@ fn apply_fix(
             Value::Null => {}
             Value::Array(list) => out.extend(list.iter().cloned()),
             Value::Object(fields) => {
-                if fields.contains_key("op") || fields.contains_key("type") {
+                let rename_only =
+                    fields.len() == 1 && (fields.contains_key("op") || fields.contains_key("type"));
+                if !rename_only && (fields.contains_key("op") || fields.contains_key("type")) {
                     out.push(Value::Object(fields.clone()));
                 } else {
                     let mut patched = op.as_object().cloned().unwrap_or_default();
                     for (name, value) in fields {
                         if value.is_null() {
                             patched.remove(name);
+                        } else if name == "properties"
+                            && let Some(patch_props) = value.as_object()
+                        {
+                            // Merge `properties` patches without wiping untouched valid keys; strip
+                            // pre-existing invalid layer property names so retrying with a valid
+                            // replacement succeeds without explicitly passing `badKey: null`.
+                            let is_layer_op = matches!(
+                                patched
+                                    .get("op")
+                                    .or_else(|| patched.get("type"))
+                                    .and_then(Value::as_str),
+                                Some("add_layer" | "update_layer")
+                            );
+                            if let Some(existing_props) =
+                                patched.get_mut("properties").and_then(Value::as_object_mut)
+                            {
+                                if is_layer_op {
+                                    for bad in
+                                        crate::op_fields::unknown_layer_properties(existing_props)
+                                    {
+                                        existing_props.remove(&bad);
+                                    }
+                                }
+                                for (pk, pv) in patch_props {
+                                    if pv.is_null() {
+                                        existing_props.remove(pk);
+                                    } else {
+                                        existing_props.insert(pk.clone(), pv.clone());
+                                    }
+                                }
+                            } else {
+                                let filtered: serde_json::Map<String, Value> = patch_props
+                                    .iter()
+                                    .filter(|(_, pv)| !pv.is_null())
+                                    .map(|(pk, pv)| (pk.clone(), pv.clone()))
+                                    .collect();
+                                if !filtered.is_empty() {
+                                    patched.insert(name.clone(), Value::Object(filtered));
+                                }
+                            }
                         } else {
                             patched.insert(name.clone(), value.clone());
                         }
@@ -511,9 +617,8 @@ pub(crate) struct OpRefusal {
     pub message: String,
 }
 
-/// Applies translated ops one after another to a copy of `doc`, expanding block, scene, layout
-/// and reach ops and measuring sound where an op needs it, as edit does. Nothing is saved: edit
-/// stores the result, a try round renders it.
+/// Applies translated ops one after another to a copy of `doc`, returning the first refusal.
+/// External callers (`footage_compose`, `try_clips`) keep their single-error contract.
 pub(crate) async fn apply_agent_ops(
     svc: &AgentService,
     doc: &Document,
@@ -523,6 +628,30 @@ pub(crate) async fn apply_agent_ops(
     operations: &[Value],
     sources: &[usize],
 ) -> Result<AppliedOps, OpRefusal> {
+    apply_agent_ops_all(
+        svc,
+        doc,
+        resolver,
+        state,
+        default_scene_id,
+        operations,
+        sources,
+    )
+    .await
+    .map_err(|mut refusals| refusals.remove(0))
+}
+
+/// Applies translated ops one after another to a copy of `doc`, collecting ALL independent op
+/// failures across the batch instead of failing fast on the first one. Nothing is saved.
+pub(crate) async fn apply_agent_ops_all(
+    svc: &AgentService,
+    doc: &Document,
+    resolver: &RefResolver,
+    state: &kino_store::AgentState,
+    default_scene_id: &str,
+    operations: &[Value],
+    sources: &[usize],
+) -> Result<AppliedOps, Vec<OpRefusal>> {
     let mut working_doc = doc.clone();
     let mut engine_ops_applied: Vec<Value> = Vec::new();
     let mut block_notes: Vec<String> = Vec::new();
@@ -543,6 +672,19 @@ pub(crate) async fn apply_agent_ops(
         code,
         message,
     };
+    let mut refusals: Vec<OpRefusal> = Vec::new();
+    let mut failed_ids: std::collections::HashSet<String> = Default::default();
+    fn record_refusal(
+        refusals: &mut Vec<OpRefusal>,
+        failed_ids: &mut std::collections::HashSet<String>,
+        r: OpRefusal,
+        op: &Value,
+    ) {
+        for id in created_ids(op) {
+            failed_ids.insert(id);
+        }
+        refusals.push(r);
+    }
 
     // A cut_out still being made is put off, not refused: the edit's other ops apply, and the
     // receipt's `deferred` names the cut_out and the ops that use what it makes. Only an edit
@@ -553,6 +695,13 @@ pub(crate) async fn apply_agent_ops(
         let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
         // The number the agent used for this op, from 0, as a `fix` key counts them.
         let number = sources.get(idx).copied().unwrap_or(idx);
+        if referenced_ids(op).iter().any(|id| failed_ids.contains(*id)) {
+            // Skip downstream ops referencing an earlier failed op to avoid cascade noise.
+            for id in created_ids(op) {
+                failed_ids.insert(id);
+            }
+            continue;
+        }
         let pending = referenced_ids(op)
             .into_iter()
             .find_map(|id| waiting_ids.get(id).copied());
@@ -592,7 +741,15 @@ pub(crate) async fn apply_agent_ops(
                         &fetched
                     }
                     Ok(None) => op,
-                    Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                    Err(message) => {
+                        record_refusal(
+                            &mut refusals,
+                            &mut failed_ids,
+                            refuse("op_failed", number, op_type, message),
+                            op,
+                        );
+                        continue;
+                    }
                 }
             } else {
                 op
@@ -614,10 +771,12 @@ pub(crate) async fn apply_agent_ops(
                     .unwrap_or_default();
                 let doc_value = serde_json::to_value(&working_doc).unwrap_or_default();
                 let found = crate::deck_notes::deck_evidence(svc, &working_doc, &doc_value, state);
-                let decks = crate::deck_variant::next_decks(
+                let house = svc.house().others(&working_doc.id, Some(&working_doc.name));
+                let decks = crate::deck_variant::next_decks_with_house(
                     &working_doc,
                     state,
                     &recent,
+                    &house,
                     count,
                     (&found.facts, &found.evidence),
                 );
@@ -657,7 +816,12 @@ pub(crate) async fn apply_agent_ops(
                         }
                     }
                 }
-                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                Err(message) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, message),
+                    op,
+                ),
             }
         } else if op_type == "borrow_rhythm" {
             match crate::borrow_rhythm::apply(svc, &working_doc, op, state) {
@@ -669,17 +833,31 @@ pub(crate) async fn apply_agent_ops(
                         borrowed_refs.push(borrowed.ref_id);
                     }
                 }
-                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                Err(message) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, message),
+                    op,
+                ),
             }
         } else if op_type == crate::footage_compose::OP {
             match Box::pin(crate::footage_compose::apply(svc, &working_doc, op)).await {
                 Ok((reached, work)) => {
                     block_notes.extend(reached.notes);
                     working_doc = reached.document;
-                    engine_ops_applied.push(op.clone());
+                    let mut clean_op = op.clone();
+                    if let Some(obj) = clean_op.as_object_mut() {
+                        obj.remove("_autoScene");
+                    }
+                    engine_ops_applied.push(clean_op);
                     footage = Some(work);
                 }
-                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                Err(message) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, message),
+                    op,
+                ),
             }
         } else if crate::reach_ops::is_reach_op(op_type) {
             if font_registry.is_none() {
@@ -709,7 +887,12 @@ pub(crate) async fn apply_agent_ops(
                         with: Default::default(),
                     });
                 }
-                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                Err(message) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, message),
+                    op,
+                ),
             }
         } else if crate::layout_ops::is_layout_op(op_type) {
             // Layout ops measure text by its font, so the fonts load the first time one runs.
@@ -724,7 +907,12 @@ pub(crate) async fn apply_agent_ops(
                     working_doc = document;
                     engine_ops_applied.push(op.clone());
                 }
-                Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                Err(message) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, message),
+                    op,
+                ),
             }
         } else if is_block_op(op_type) {
             let scene_id = op
@@ -749,12 +937,22 @@ pub(crate) async fn apply_agent_ops(
                                 }
                             }
                             Err(e) => {
-                                return Err(refuse("op_failed", number, op_type, e.to_string()));
+                                record_refusal(
+                                    &mut refusals,
+                                    &mut failed_ids,
+                                    refuse("op_failed", number, op_type, e.to_string()),
+                                    op,
+                                );
                             }
                         }
                     }
                 }
-                Err(msg) => return Err(refuse("block_failed", number, op_type, msg)),
+                Err(msg) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("block_failed", number, op_type, msg),
+                    op,
+                ),
             }
         } else {
             // place_sounds in the agent's form makes room in the mix for its new effects after.
@@ -774,7 +972,15 @@ pub(crate) async fn apply_agent_ops(
                         measured = prepared;
                         &measured
                     }
-                    Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                    Err(message) => {
+                        record_refusal(
+                            &mut refusals,
+                            &mut failed_ids,
+                            refuse("op_failed", number, op_type, message),
+                            op,
+                        );
+                        continue;
+                    }
                 }
             } else if crate::speech_measure::needs_measuring(op) {
                 // The speech and mix ops: the voice's transcript, levels, beats, shots or match.
@@ -801,7 +1007,15 @@ pub(crate) async fn apply_agent_ops(
                         measured = prepared;
                         &measured
                     }
-                    Err(message) => return Err(refuse("op_failed", number, op_type, message)),
+                    Err(message) => {
+                        record_refusal(
+                            &mut refusals,
+                            &mut failed_ids,
+                            refuse("op_failed", number, op_type, message),
+                            op,
+                        );
+                        continue;
+                    }
                 }
             } else {
                 op
@@ -845,9 +1059,17 @@ pub(crate) async fn apply_agent_ops(
                     }
                     all_reports.extend(reports);
                 }
-                Err(e) => return Err(refuse("op_failed", number, op_type, e.to_string())),
+                Err(e) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, e.to_string()),
+                    op,
+                ),
             }
         }
+    }
+    if !refusals.is_empty() {
+        return Err(refusals);
     }
     // Nothing else to apply: refused as before, with the cut-out's answer.
     let put: std::collections::BTreeSet<usize> = waiting
@@ -857,12 +1079,12 @@ pub(crate) async fn apply_agent_ops(
     if let Some(first) = waiting.first()
         && (0..operations.len()).all(|idx| put.contains(&sources.get(idx).copied().unwrap_or(idx)))
     {
-        return Err(refuse(
+        return Err(vec![refuse(
             "op_failed",
             first.number,
             "cut_out",
             first.message.clone(),
-        ));
+        )]);
     }
     let deferred = waiting
         .into_iter()
@@ -1007,26 +1229,73 @@ pub async fn handle_edit(
                 .filter(|fid| entry.document.scenes.iter().any(|s| s.id == *fid))
                 .map(String::from)
         })
-        .or_else(|| entry.document.scenes.first().map(|s| s.id.clone()))
+        .or_else(|| crate::scene_ops::default_scene(&entry.document).map(|s| s.id.clone()))
         .unwrap_or_default();
 
-    // 1. Translate ergonomic agent ops + auto-repair common mistakes.
+    // 1. Translate ergonomic agent ops + collect ALL batch validation errors before refusing.
     let translated =
-        match translate_operations(&entry.document, &mut resolver, &default_scene_id, &raw_ops) {
+        match translate_operations_all(&entry.document, &mut resolver, &default_scene_id, &raw_ops)
+        {
             Ok(t) => t,
-            Err(err) => {
+            Err(errors) => {
                 let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+                let first = &errors[0];
+                let mut fix_map = serde_json::Map::new();
+                for err in &errors {
+                    if let Some(patch) = &err.suggested_fix
+                        && !patch.as_object().is_some_and(serde_json::Map::is_empty)
+                    {
+                        fix_map
+                            .entry(err.index.to_string())
+                            .or_insert_with(|| patch.clone());
+                    }
+                }
+                let next = if !fix_map.is_empty() {
+                    retry_next_with_fix(&retry_code, fix_map)
+                } else if let Some(op_name) = first
+                    .op_type
+                    .as_deref()
+                    .filter(|op| kino_ops::ENGINE_OPERATION_TYPES.contains(op))
+                {
+                    format!("library {}", json!({ "topic": "op", "name": op_name }))
+                } else {
+                    "status {}".to_string()
+                };
+                let text = errors
+                    .iter()
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 let mut resp =
-                    ToolResponse::error("bad_op", format!("{err} (retryId: {retry_code})"))
+                    ToolResponse::error("bad_op", format!("{text} (retryId: {retry_code})"))
                         .with_exit_code(2)
-                        .with_next(retry_next(&retry_code, err.index));
+                        .with_next(next);
                 if let Some(obj) = resp.data.as_object_mut() {
-                    obj.insert("opIndex".to_string(), json!(err.index));
-                    obj.insert("opType".to_string(), json!(err.op_type));
-                    obj.insert("fix".to_string(), json!(err.fix_hint));
-                    obj.insert("suggestions".to_string(), json!(err.suggestions));
-                    obj.insert("example".to_string(), json!(err.example));
+                    obj.insert("opIndex".to_string(), json!(first.index));
+                    obj.insert("opType".to_string(), json!(first.op_type));
+                    obj.insert("fix".to_string(), json!(first.fix_hint));
+                    obj.insert("suggestions".to_string(), json!(first.suggestions));
+                    obj.insert("example".to_string(), json!(first.example));
                     obj.insert("retryId".to_string(), json!(retry_code));
+                    obj.insert(
+                        "errors".to_string(),
+                        Value::Array(
+                            errors
+                                .iter()
+                                .map(|e| {
+                                    json!({
+                                        "opIndex": e.index,
+                                        "opType": e.op_type,
+                                        "message": e.message,
+                                        "fix": e.fix_hint,
+                                        "suggestions": e.suggestions,
+                                        "example": e.example,
+                                        "suggestedFix": e.suggested_fix,
+                                    })
+                                })
+                                .collect(),
+                        ),
+                    );
                 }
                 return Ok(resp);
             }
@@ -1066,7 +1335,7 @@ pub async fn handle_edit(
     }
 
     // 2. Apply operations sequentially, expanding any high-level block ops against the live doc.
-    let applied = match Box::pin(apply_agent_ops(
+    let applied = match Box::pin(apply_agent_ops_all(
         svc,
         &entry.document,
         &resolver,
@@ -1078,15 +1347,9 @@ pub async fn handle_edit(
     .await
     {
         Ok(applied) => applied,
-        Err(refused) => {
+        Err(refusals) => {
             let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-            return Ok(refusal(
-                &retry_code,
-                refused.code,
-                refused.number,
-                &refused.op_type,
-                &refused.message,
-            ));
+            return Ok(batch_refusal(&retry_code, &refusals));
         }
     };
     let AppliedOps {
@@ -1174,6 +1437,7 @@ pub async fn handle_edit(
             }
         }
     }
+    let created_scene_id = footage.as_ref().and_then(|w| w.created_scene_id.clone());
     let plan = footage.map(|work| {
         let shown = if dry_run { work.plan.len() } else { 2 };
         work.plan.into_iter().take(shown).collect::<Vec<_>>()
@@ -1335,6 +1599,9 @@ pub async fn handle_edit(
         .update(&project_id, |draft| {
             crate::references::note_first_build(draft, building, new_rev);
             draft.codes = new_codes.clone();
+            if let Some(focused) = &created_scene_id {
+                draft.extra.insert("focus".into(), json!(focused));
+            }
             let turn = current_turn(draft, now_ms);
             turn.edits.push(json!({
                 "before": entry.revision,
@@ -1354,6 +1621,34 @@ pub async fn handle_edit(
         new_rev,
         engine_ops_applied.len().max(translated.operations.len())
     )];
+    let (receipt_codes, receipt_text) =
+        summarize_receipt_codes(&entry.document, final_doc, &new_codes);
+    if !receipt_text.is_empty() {
+        summary_parts.push(receipt_text);
+    }
+    let check_delta = compute_check_delta(
+        svc,
+        &project_id,
+        entry.revision,
+        &entry.document,
+        new_rev,
+        final_doc,
+        &state,
+    );
+    let new_blocking = check_delta
+        .as_ref()
+        .and_then(|d| d["newFindings"].as_u64())
+        .unwrap_or(0);
+    let after_errors = check_delta
+        .as_ref()
+        .and_then(|d| d["errors"].as_u64())
+        .unwrap_or(0);
+    if let Some(cd) = &check_delta
+        && let Some(line) = cd["summary"].as_str()
+        && !line.is_empty()
+    {
+        summary_parts.push(line.to_string());
+    }
     if updated.merged == Some(true) {
         let c = updated.conflicts.as_ref().map(|v| v.len()).unwrap_or(0);
         summary_parts.push(format!("merged ({c} conflict(s))"));
@@ -1409,10 +1704,16 @@ pub async fn handle_edit(
         ));
     }
     let next_call = deferred_call.unwrap_or_else(|| {
-        finished["next"]
+        if let Some(fin_next) = finished["next"]
             .as_str()
-            .unwrap_or("check {} or look {mode:\"sheet\"}")
-            .to_string()
+            .filter(|s| !s.is_empty() && !s.contains(" or "))
+        {
+            fin_next.to_string()
+        } else if new_blocking > 0 || after_errors > 0 {
+            "check {\"fix\":\"auto\"}".to_string()
+        } else {
+            "look {\"mode\":\"sheet\"}".to_string()
+        }
     });
     let mut data = json!({
         "project": project_id,
@@ -1427,8 +1728,12 @@ pub async fn handle_edit(
         "blocks": block_meta,
         "reports": all_reports,
         "diff": diff,
+        "created": receipt_codes,
         "board": board_diff,
     });
+    if let Some(cd) = check_delta {
+        data["checkDelta"] = cd;
+    }
     if let Some(plan) = plan {
         data["plan"] = json!(plan);
     }
@@ -1440,4 +1745,540 @@ pub async fn handle_edit(
     }
 
     Ok(ToolResponse::ok(data, summary_parts.join(" | ")).with_next(next_call))
+}
+
+fn anim_duration(anim: &kino_schema::Animation) -> f64 {
+    match anim {
+        kino_schema::Animation::In(a)
+        | kino_schema::Animation::Out(a)
+        | kino_schema::Animation::Custom(a) => a.duration,
+        kino_schema::Animation::Counter(a) => a.duration,
+        kino_schema::Animation::Composed(a) => a
+            .animations
+            .iter()
+            .map(|child| (child.start() + anim_duration(child)) - a.start)
+            .fold(0.0_f64, f64::max),
+        kino_schema::Animation::Effect(a) => a.duration,
+        kino_schema::Animation::Hide(_)
+        | kino_schema::Animation::Show(_)
+        | kino_schema::Animation::ChangeText(_) => 0.0,
+    }
+}
+
+fn anim_label(anim: &kino_schema::Animation) -> String {
+    if !anim.name().is_empty() {
+        anim.name().to_string()
+    } else {
+        anim.kind_str().to_string()
+    }
+}
+
+/// Compact created/modified/removed layer and animation codes with resolved times for receipts.
+fn summarize_receipt_codes(
+    before: &Document,
+    after: &Document,
+    codes: &kino_store::AgentCodes,
+) -> (Vec<String>, String) {
+    let before_layers: BTreeMap<&str, &kino_schema::Layer> = before
+        .scenes
+        .iter()
+        .flat_map(|s| s.layers.iter())
+        .map(|l| (l.id.as_str(), l))
+        .collect();
+    let after_layers: BTreeMap<&str, &kino_schema::Layer> = after
+        .scenes
+        .iter()
+        .flat_map(|s| s.layers.iter())
+        .map(|l| (l.id.as_str(), l))
+        .collect();
+
+    let mut entries = Vec::new();
+    for scene in &after.scenes {
+        for layer in &scene.layers {
+            let lcode = code_of(&layer.id, codes).unwrap_or(&layer.id);
+            match before_layers.get(layer.id.as_str()) {
+                None => {
+                    entries.push(format!(
+                        "+{lcode} '{}' {}",
+                        layer.name,
+                        layer.layer_type.as_str()
+                    ));
+                }
+                Some(prev) if *prev != layer => {
+                    entries.push(format!(
+                        "~{lcode} '{}' {}",
+                        layer.name,
+                        layer.layer_type.as_str()
+                    ));
+                }
+                _ => {}
+            }
+            let prev_anims: BTreeMap<&str, &kino_schema::Animation> = before_layers
+                .get(layer.id.as_str())
+                .map(|p| p.animations.iter().map(|a| (a.id(), a)).collect())
+                .unwrap_or_default();
+            for anim in &layer.animations {
+                let aid = anim.id();
+                let acode = code_of(aid, codes).unwrap_or(aid);
+                let start = anim.start();
+                let end = start + anim_duration(anim);
+                match prev_anims.get(aid) {
+                    None => {
+                        entries.push(format!(
+                            "+{acode} {} {:.2}-{:.2}s",
+                            anim_label(anim),
+                            start,
+                            end
+                        ));
+                    }
+                    Some(prev) if *prev != anim => {
+                        entries.push(format!(
+                            "~{acode} {} {:.2}-{:.2}s",
+                            anim_label(anim),
+                            start,
+                            end
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for id in before_layers.keys() {
+        if !after_layers.contains_key(id) {
+            let lcode = code_of(id, codes).unwrap_or(id);
+            entries.push(format!("-{lcode}"));
+        }
+    }
+    let display = if entries.len() > 12 {
+        format!(
+            "{} (+{} more)",
+            entries[..12].join(", "),
+            entries.len() - 12
+        )
+    } else {
+        entries.join(", ")
+    };
+    (entries, display)
+}
+
+/// Inline Layer-1 data-only check delta for all touched scenes. Reuses `cached_data_check`
+/// (`0 storeParses`, `0 stateWrites`, `0 fontRegistriesBuilt`).
+fn compute_check_delta(
+    svc: &AgentService,
+    project_id: &str,
+    before_rev: u64,
+    before_doc: &Document,
+    after_rev: u64,
+    after_doc: &Document,
+    state: &kino_store::AgentState,
+) -> Option<Value> {
+    let touched_scenes: Vec<&kino_schema::Scene> = after_doc
+        .scenes
+        .iter()
+        .filter(|scene| before_doc.scenes.iter().find(|s| s.id == scene.id) != Some(*scene))
+        .collect();
+    if touched_scenes.is_empty() {
+        return None;
+    }
+
+    let mut facts = crate::check_facts::gather(svc, project_id, before_doc, state, None);
+
+    let mut before_keys = std::collections::HashSet::new();
+    let mut new_blocking: Vec<Value> = Vec::new();
+    let mut total_errors = 0u64;
+
+    let real_before = crate::critique::real_edit(state, before_doc);
+    let real_after = crate::critique::real_edit(state, after_doc);
+    for scene in &touched_scenes {
+        if let Some(prev_scene) = before_doc.scenes.iter().find(|s| s.id == scene.id)
+            && let Ok(rep) =
+                svc.cached_data_check(project_id, before_rev, before_doc, prev_scene, None, &facts)
+        {
+            for f in rep
+                .findings
+                .iter()
+                .filter(|f| kino_quality::blocks_final(f, real_before))
+            {
+                let target = f
+                    .item_id
+                    .as_deref()
+                    .or(f.layer_id.as_deref())
+                    .unwrap_or("")
+                    .to_string();
+                before_keys.insert((f.rule.clone(), target));
+            }
+        }
+    }
+    facts.remeasure_video(after_doc);
+    for scene in &touched_scenes {
+        if let Ok(rep) =
+            svc.cached_data_check(project_id, after_rev, after_doc, scene, None, &facts)
+        {
+            total_errors += rep.counts.error as u64;
+            for f in rep
+                .findings
+                .iter()
+                .filter(|f| kino_quality::blocks_final(f, real_after))
+            {
+                let target = f
+                    .item_id
+                    .as_deref()
+                    .or(f.layer_id.as_deref())
+                    .unwrap_or("")
+                    .to_string();
+                let key = (f.rule.clone(), target.clone());
+                if !before_keys.contains(&key) {
+                    new_blocking.push(json!({
+                        "code": f.rule,
+                        "target": target,
+                        "message": f.message,
+                    }));
+                }
+            }
+        }
+    }
+
+    let new_count = new_blocking.len();
+    let top: Vec<Value> = new_blocking.into_iter().take(3).collect();
+    let summary = if new_count > 0 {
+        let items: Vec<String> = top
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} ({})",
+                    f["code"].as_str().unwrap_or("finding"),
+                    f["target"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        format!("check: +{new_count} blocking [{}]", items.join(", "))
+    } else {
+        String::new()
+    };
+    Some(json!({
+        "newFindings": new_count,
+        "errors": total_errors,
+        "top": top,
+        "summary": summary,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_fix_deep_merges_properties_and_removes_nulls() {
+        let saved = vec![json!({
+            "op": "update_layer",
+            "layer": "L1",
+            "properties": { "text": "Hello", "fontSise": 48 }
+        })];
+        let fix = json!({
+            "0": { "properties": { "fontSise": null, "fontSize": 48 } }
+        });
+        let (out, _) = apply_fix(&saved, Some(&fix), Vec::new(), "E1").expect("apply fix");
+        assert_eq!(out[0]["properties"]["text"], "Hello");
+        assert_eq!(out[0]["properties"]["fontSize"], 48);
+        assert!(out[0]["properties"].get("fontSise").is_none());
+    }
+
+    #[tokio::test]
+    async fn edit_collects_batch_errors_emits_prefilled_retry_and_self_sufficient_receipt() {
+        let dir = std::env::temp_dir().join(format!("kino-edit-ux-{}", uuid::Uuid::new_v4()));
+        let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("store"));
+        let mut doc = kino_schema::create_document();
+        doc.id = "p-ux".to_string();
+        doc.name = "UX".to_string();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        let mut title = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "l1");
+        title.name = "Title".to_string();
+        title.text = "Hello".to_string();
+        scene.layers.push(title);
+        doc.scenes.push(scene);
+        store.create_project(doc, None).await.expect("create");
+
+        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("svc");
+        let caller = CallerContext::for_channel("test");
+
+        // 1. Batch with TWO errors (op 0 typo prop, op 1 typo op name).
+        let refused = handle_edit(
+            &svc,
+            &json!({
+                "project": "p-ux",
+                "ops": [
+                    { "op": "update_layer", "layer": "L1", "properties": { "fontSise": 42 } },
+                    { "op": "add_layerr", "layerType": "text", "text": "Sub" }
+                ]
+            }),
+            &caller,
+        )
+        .await
+        .expect("refusal response");
+        assert!(!refused.ok);
+        let errs = refused.data["errors"].as_array().expect("errors array");
+        assert_eq!(errs.len(), 2, "{}", refused.text);
+        let next = refused.next.as_deref().expect("retry next");
+        assert!(next.starts_with("edit {"), "{next}");
+        let retry_json: Value = serde_json::from_str(&next[5..]).expect("valid retry JSON");
+        assert_eq!(
+            retry_json["fix"]["0"],
+            json!({ "properties": { "fontSise": null, "fontSize": 42 } })
+        );
+        assert_eq!(retry_json["fix"]["1"], json!({ "op": "add_layer" }));
+
+        // 2. Resend the exact pre-filled retry JSON verbatim and verify self-sufficient receipt.
+        let mut retry_payload = retry_json;
+        retry_payload["project"] = json!("p-ux");
+        let ok = handle_edit(&svc, &retry_payload, &caller)
+            .await
+            .expect("retry ok");
+        assert!(ok.ok, "{}", ok.text);
+        assert!(ok.text.contains("~L1"), "{}", ok.text);
+        assert!(ok.text.contains("+L2"), "{}", ok.text);
+        assert!(ok.data["checkDelta"].is_object());
+        assert_eq!(
+            ok.data["checkDelta"]["newFindings"],
+            json!(0),
+            "{}",
+            ok.data["checkDelta"]
+        );
+        assert!(
+            ok.data["checkDelta"]["errors"].is_u64(),
+            "{}",
+            ok.data["checkDelta"]
+        );
+        assert!(
+            ok.data["checkDelta"]["summary"].is_string(),
+            "{}",
+            ok.data["checkDelta"]
+        );
+        let ok_next = ok.next.as_deref().expect("ok next");
+        assert!(!ok_next.contains(" or "), "{ok_next}");
+        let (_, args) = ok_next.split_once(' ').expect("verb + json");
+        let parsed: Value = serde_json::from_str(args).expect("valid json next");
+        assert!(parsed.is_object());
+
+        // 3. When suggested_fix is None, refusal must NOT emit an infinite empty retry loop.
+        let no_fix = handle_edit(
+            &svc,
+            &json!({
+                "project": "p-ux",
+                "ops": [{ "op": "add_layer", "layerType": "text", "text": "Wait", "duration": 2.0 }]
+            }),
+            &caller,
+        )
+        .await
+        .expect("refused timing field");
+        assert!(!no_fix.ok);
+        let no_fix_next = no_fix.next.as_deref().expect("no_fix next");
+        assert_eq!(
+            no_fix_next, "library {\"topic\":\"op\",\"name\":\"add_layer\"}",
+            "must guide to op docs instead of empty retry loop"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_fix_rejects_non_canonical_keys_and_merges_properties_safely() {
+        let saved = vec![json!({
+            "op": "update_layer",
+            "layer": "L1",
+            "properties": { "opacity": 0.9, "fill": "#ffffff" }
+        })];
+        for bad_key in ["+0", "00", "01", "-0", " 0"] {
+            assert!(
+                apply_fix(
+                    &saved,
+                    Some(&json!({ bad_key: { "opacity": 0.5 } })),
+                    Vec::new(),
+                    "E1"
+                )
+                .is_err(),
+                "expected {bad_key} to be rejected"
+            );
+        }
+        // Patch without null values must still merge into existing properties.
+        let (merged, _) = apply_fix(
+            &saved,
+            Some(&json!({ "0": { "properties": { "opacity": 0.5 } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("merge properties");
+        assert_eq!(merged[0]["properties"]["opacity"], json!(0.5));
+        assert_eq!(merged[0]["properties"]["fill"], json!("#ffffff"));
+
+        // Patch with null values on an op without `properties` must not insert literal nulls.
+        let no_props = vec![json!({ "op": "update_layer", "layer": "L1" })];
+        let (cleaned, _) = apply_fix(
+            &no_props,
+            Some(&json!({ "0": { "properties": { "bad": null, "opacity": 0.7 } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("strip nulls");
+        assert_eq!(cleaned[0]["properties"], json!({ "opacity": 0.7 }));
+        assert!(cleaned[0]["properties"].get("bad").is_none());
+
+        let (all_null, _) = apply_fix(
+            &no_props,
+            Some(&json!({ "0": { "properties": { "bad": null } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("all null stripped");
+        assert!(all_null[0].get("properties").is_none());
+
+        // Pre-existing invalid layer property names are stripped when merging a replacement
+        // patch, while valid keys remain and brand-new invalid keys in the patch are kept so
+        // validation still rejects them.
+        let with_bad_prop = vec![json!({
+            "op": "update_layer",
+            "layer": "L1",
+            "properties": { "startTime": 3, "fill": "#ffffff" }
+        })];
+        let (repaired, _) = apply_fix(
+            &with_bad_prop,
+            Some(&json!({ "0": { "properties": { "opacity": 0.5, "bogus": 1 } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("repair invalid layer property");
+        assert!(repaired[0]["properties"].get("startTime").is_none());
+        assert_eq!(repaired[0]["properties"]["fill"], json!("#ffffff"));
+        assert_eq!(repaired[0]["properties"]["opacity"], json!(0.5));
+        assert_eq!(repaired[0]["properties"]["bogus"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn compute_check_delta_dedups_by_rule_and_target_and_detects_real_edit_transition() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-delta-test-{}", uuid::Uuid::new_v4()));
+        let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("open store"));
+        let mut before_doc = kino_schema::create_document();
+        before_doc.id = "p-delta".to_string();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        let mut tiny = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "l1");
+        tiny.name = "Tiny".to_string();
+        tiny.text = "Hello".to_string();
+        tiny.font_size = 18.0;
+        tiny.x = 100.0;
+        tiny.y = 100.0;
+        tiny.width = 400.0;
+        tiny.height = 60.0;
+        scene.layers.push(tiny);
+        before_doc.scenes = vec![scene];
+        store
+            .create_project(before_doc.clone(), None)
+            .await
+            .expect("create");
+        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("svc");
+        let state = kino_store::AgentState::default();
+
+        // Tweaking fontSize 18 -> 20 (same rule + target, different message) must NOT report +1 blocking.
+        let mut after_tweak = before_doc.clone();
+        after_tweak.scenes[0].layers[0].font_size = 20.0;
+        let tweak_delta =
+            compute_check_delta(&svc, "p-delta", 1, &before_doc, 2, &after_tweak, &state)
+                .expect("delta");
+        assert_eq!(tweak_delta["newFindings"], json!(0), "{tweak_delta}");
+
+        // Crossing from rough/sketch (9 layers) to real_edit (10 layers, 16s, briefed) flips
+        // existing TECHNICAL_WARN_GATES warnings (music_hard_stop) into blocking findings, so
+        // compute_check_delta must report +newFindings.
+        let mut sketch_doc = before_doc.clone();
+        sketch_doc.scenes[0].duration = 16.0;
+        let mut music = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "music1");
+        music.name = "music".to_string();
+        music.src = "track.mp3".to_string();
+        music.volume = 0.8;
+        music.visible = true;
+        sketch_doc.scenes[0].layers.push(music);
+        for i in 0..7 {
+            let mut pad = kino_schema::create_layer_with_id(
+                kino_schema::LayerType::Rectangle,
+                format!("pad{i}"),
+            );
+            pad.name = format!("Pad{i}");
+            pad.x = (i as f64) * 10.0;
+            pad.y = 500.0;
+            pad.width = 20.0;
+            pad.height = 20.0;
+            pad.fill = kino_schema::Paint::Solid("#222222".to_string());
+            sketch_doc.scenes[0].layers.push(pad);
+        }
+        let mut real_doc = sketch_doc.clone();
+        let mut tenth =
+            kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "pad7");
+        tenth.name = "Pad7".to_string();
+        tenth.x = 90.0;
+        tenth.y = 500.0;
+        tenth.width = 20.0;
+        tenth.height = 20.0;
+        tenth.fill = kino_schema::Paint::Solid("#222222".to_string());
+        real_doc.scenes[0].layers.push(tenth);
+        let state_with_real = kino_store::AgentState {
+            brief: Some(
+                json!({ "rev": 1, "fields": { "ask": { "text": "ship ad", "by": "you" } } }),
+            ),
+            ..kino_store::AgentState::default()
+        };
+        assert!(!crate::critique::real_edit(&state_with_real, &sketch_doc));
+        assert!(crate::critique::real_edit(&state_with_real, &real_doc));
+        let transition = compute_check_delta(
+            &svc,
+            "p-delta",
+            3,
+            &sketch_doc,
+            4,
+            &real_doc,
+            &state_with_real,
+        )
+        .expect("transition delta");
+        assert!(
+            transition["newFindings"].as_u64().is_some_and(|n| n >= 1),
+            "expected warnings to promote to blocking when crossing into real_edit: {transition}"
+        );
+        assert!(
+            transition["summary"]
+                .as_str()
+                .is_some_and(|s| s.contains("blocking")),
+            "{transition}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_refusal_never_emits_empty_fix_map() {
+        let with_op = batch_refusal(
+            "E7",
+            &[OpRefusal {
+                number: 0,
+                op_type: "board".to_string(),
+                code: "invalid_op",
+                message: "bad board".to_string(),
+            }],
+        );
+        let next = with_op.next.as_deref().expect("next");
+        assert!(!next.contains("\"fix\":{\"0\":{}}"), "{next}");
+        let (verb, json_part) = next.split_once(' ').expect("verb json");
+        assert_eq!(verb, "library");
+        let parsed: Value = serde_json::from_str(json_part).expect("valid JSON");
+        assert_eq!(parsed["topic"], "op");
+        assert_eq!(parsed["name"], "board");
+
+        let without_op = batch_refusal(
+            "E8",
+            &[OpRefusal {
+                number: 0,
+                op_type: String::new(),
+                code: "invalid_op",
+                message: "missing op".to_string(),
+            }],
+        );
+        assert_eq!(without_op.next.as_deref(), Some("status {}"));
+    }
 }

@@ -317,6 +317,7 @@ pub(crate) fn prepare(
     } else if let (None, Some(only)) = (op.get("id"), only) {
         op.insert("sceneId".into(), json!(only));
     } else {
+        let auto_scene = op.get("id").is_none();
         let id = match op.remove("id") {
             Some(Value::String(id)) => {
                 let good = (1..=48).contains(&id.len())
@@ -353,6 +354,9 @@ pub(crate) fn prepare(
             .to_string();
         resolver.declare_scene(id.clone(), name);
         op.insert("newSceneId".into(), json!(id));
+        if auto_scene {
+            op.insert("_autoScene".into(), json!(true));
+        }
     }
     op.insert("type".into(), json!(OP));
     Ok(())
@@ -995,6 +999,21 @@ fn ids_from_names(ops: &mut [Value], doc: &Document) {
     }
 }
 
+/// The card move (`id` starting `card-`) that a move's "already moves its place or size"
+/// refusal names, as its index in `ops`.
+fn clashing_card_move(ops: &[Value], message: &str) -> Option<usize> {
+    let (before, _) = message.split_once(" already moves its place or size")?;
+    let mut parts = before.rsplit(": ");
+    let layer = parts.next()?;
+    let name = parts.next()?;
+    ops.iter().position(|op| {
+        op["op"] == "move"
+            && op["name"] == name
+            && op["layer"] == layer
+            && op["id"].as_str().is_some_and(|id| id.starts_with("card-"))
+    })
+}
+
 fn staying_of(message: &str) -> Option<f64> {
     let (_, after) = message.split_once(" needs ")?;
     let (number, _) = after.split_once(" s from ")?;
@@ -1005,6 +1024,7 @@ fn staying_of(message: &str) -> Option<f64> {
 /// whether the finishing pass matches it to the references first, and the plan in words.
 pub(crate) struct FootageWork {
     pub scene_id: String,
+    pub created_scene_id: Option<String>,
     pub matched: bool,
     pub plan: Vec<String>,
 }
@@ -1016,8 +1036,25 @@ pub(crate) async fn apply(
 ) -> Result<(Reached, FootageWork), String> {
     let empty = Map::new();
     let op = op.as_object().unwrap_or(&empty);
+    let auto_scene = op
+        .get("_autoScene")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let existing_id = op.get("sceneId").and_then(Value::as_str);
-    let existing = existing_id.and_then(|id| doc.scenes.iter().find(|s| s.id == id));
+    let existing = existing_id
+        .and_then(|id| doc.scenes.iter().find(|s| s.id == id))
+        .or_else(|| {
+            // If prepare auto-generated a new scene id before earlier deletes in the same batch
+            // emptied the sole scene, compose into that scene instead of leaving an orphan s1.
+            if existing_id.is_none() && auto_scene {
+                match &doc.scenes[..] {
+                    [scene] if scene.layers.is_empty() || scene.footage.is_some() => Some(scene),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
     if let Some(scene) = existing
         && !scene.layers.is_empty()
         && scene.footage.is_none()
@@ -1131,6 +1168,7 @@ pub(crate) async fn apply(
                 .recent_decks(&doc.id, crate::deck_variant::RECENT_PROJECTS)
                 .await
                 .unwrap_or_default();
+            let house = svc.house().others(&doc.id, Some(&doc.name));
             let doc_value = serde_json::to_value(doc).unwrap_or_default();
             let media = crate::deck_variant::media_keys(&doc_value);
             let message = brief
@@ -1140,10 +1178,15 @@ pub(crate) async fn apply(
             let story = crate::deck_variant::story_of(&message);
             let asks: Vec<String> = brief.asks.iter().map(|ask| ask.text.clone()).collect();
             let asked = crate::deck_variant::asked_moves(&asks);
+            let mut recent_set = crate::deck_variant::recent_tags(&recent, &media, &story);
+            recent_set.extend(crate::deck_variant::house_tags(
+                &house,
+                crate::deck_variant::RECENT_PROJECTS,
+            ));
             let inputs = crate::deck_variant::DealInputs {
                 style: style.as_ref(),
                 material: &material,
-                recent: crate::deck_variant::recent_tags(&recent, &media, &story),
+                recent: recent_set,
                 evidence: &[],
                 asked: &asked,
             };
@@ -1400,9 +1443,25 @@ pub(crate) async fn apply(
             )
         });
     }
-    let mut next = run_ops(svc, &working, &state, &scene_id, &ops_list)
-        .await
-        .map_err(|error| format!("compose {{footage}} could not build its plan: {error}"))?;
+    // A card's move that lands on a shot already moving there (a glitch out into its cut, a
+    // push) is left out with a note, so compose never refuses a plan it made itself.
+    let mut next = loop {
+        let error = match run_ops(svc, &working, &state, &scene_id, &ops_list).await {
+            Ok(next) => break next,
+            Err(error) => error,
+        };
+        let Some(at) = clashing_card_move(&ops_list, &error) else {
+            return Err(format!(
+                "compose {{footage}} could not build its plan: {error}"
+            ));
+        };
+        let left_out = ops_list.remove(at);
+        notes.push(format!(
+            "{} on {} left out: that shot already moves there",
+            left_out["name"].as_str().unwrap_or("a card"),
+            left_out["layer"].as_str().unwrap_or("a shot")
+        ));
+    };
     let built_index = next
         .scenes
         .iter()
@@ -1496,10 +1555,12 @@ pub(crate) async fn apply(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
+    let created_scene_id = existing.is_none().then(|| scene_id.clone());
     // match:false keeps the footage's own exposure (compose matches it to the references by
     // default, in the finishing pass).
     let work = FootageWork {
         scene_id,
+        created_scene_id,
         matched: op.get("match") != Some(&Value::Bool(false)),
         plan: plan_words,
     };
@@ -1516,9 +1577,11 @@ pub(crate) async fn apply(
 
 /// Most rounds of grouped safe fixes the finishing pass runs (each round can make the next
 /// possible).
-const FINISH_ROUNDS: usize = 3;
+pub(crate) const FINISH_ROUNDS: usize = 3;
 /// Most conflict-resolution attempts per round when combining grouped fixes.
 const MAX_GROUP_ATTEMPTS: usize = 3;
+/// Upper bound on conflict-resolution attempts for a large batch in one round.
+const MAX_GROUP_ATTEMPTS_CAP: usize = 6;
 
 /// One grouped auto-fix candidate for a single finding (`service-check.mjs autoFixGroups`).
 #[derive(Debug, Clone)]
@@ -1529,6 +1592,35 @@ pub(crate) struct AutoFixGroup {
     pub ops: Vec<Value>,
     pub refs: HashSet<String>,
     pub line: String,
+    pub blocks: bool,
+}
+
+/// Why a grouped auto-fix was not committed during a finishing round.
+#[derive(Debug, Clone)]
+pub(crate) enum GroupedDropReason {
+    Refused(String),
+    NotCleared,
+    WouldAdd(String, Option<String>),
+    NoBlockerDrop,
+}
+
+/// One grouped auto-fix that was rolled back or refused.
+#[derive(Debug, Clone)]
+pub(crate) struct GroupedDrop {
+    pub rule: String,
+    pub target_id: Option<String>,
+    pub reason: GroupedDropReason,
+}
+
+/// Result of running the shared 3-round grouped auto-fix solver on one scene.
+pub(crate) struct GroupedAutoFixResult {
+    pub document: Document,
+    pub report: kino_quality::CheckReport,
+    pub kept: Vec<(String, Option<String>)>,
+    pub kept_lines: Vec<String>,
+    pub kept_ops: usize,
+    pub dropped: Vec<GroupedDrop>,
+    pub used_pixels: bool,
 }
 
 fn canonical_fix_op(op: &Value, scene_id: &str) -> Value {
@@ -1668,9 +1760,19 @@ pub(crate) fn auto_fix_groups(
             ops,
             refs,
             line,
+            blocks: kino_quality::blocks_final(finding, false)
+                || matches!(finding.severity, kino_quality::Severity::Warn),
         });
     }
     groups
+}
+
+/// Count of findings in `findings` that block final render under `real`.
+fn count_blocking(findings: &[kino_quality::Finding], real: bool) -> usize {
+    findings
+        .iter()
+        .filter(|f| kino_quality::blocks_final(f, real))
+        .count()
 }
 
 /// Blocking findings present in `after` that were not present in `before` (by rule and target,
@@ -1734,17 +1836,18 @@ fn mentions_any(
 }
 
 /// Runs a check of `scene_id` with pixel rules on rendered frames (`pixels: true`) when a
-/// graphics adapter is available, falling back cleanly to data rules alone without one.
+/// graphics adapter and media handle are available, falling back cleanly to data rules alone.
+/// Returns `(report, used_pixels)`.
 fn check_scene_for_finish(
     doc: &Document,
     scene_id: &str,
+    sample_fps: Option<f64>,
     fonts: &FontRegistry,
-    media: &Arc<crate::stage_media::StageMedia>,
+    media: Option<&Arc<crate::stage_media::StageMedia>>,
     facts: &crate::check_facts::CheckFacts,
     use_pixels: bool,
-) -> Result<kino_quality::CheckReport, String> {
-    let sample_fps = doc.fps.map(|f| f.as_f64());
-    if use_pixels {
+) -> Result<(kino_quality::CheckReport, bool), String> {
+    if use_pixels && let Some(media) = media {
         let options = kino_quality::CheckOptions {
             codes: None,
             pixels: true,
@@ -1771,7 +1874,7 @@ fn check_scene_for_finish(
             Ok::<_, String>(reports.pop())
         })?;
         if let Some(report) = pixel_run {
-            return Ok(report);
+            return Ok((report, true));
         }
     }
     let options = kino_quality::CheckOptions {
@@ -1782,36 +1885,45 @@ fn check_scene_for_finish(
     };
     let mut reports = crate::check::run_reports(doc, Some(scene_id), &options, fonts, None, facts)
         .map_err(|e| e.to_string())?;
-    reports
+    let report = reports
         .pop()
-        .ok_or_else(|| "compose {footage}: check could not read its scene".to_string())
+        .ok_or_else(|| "auto-fix: check could not read its scene".to_string())?;
+    Ok((report, false))
 }
 
-/// Runs up to `FINISH_ROUNDS` rounds of grouped safe auto-fixes with pixel checks enabled when a
-/// graphics adapter is available (`service-check.mjs autoFix` + `service-deck.mjs finishFootage`).
+/// Runs up to `FINISH_ROUNDS` (3) rounds of conflict-grouped safe auto-fixes with pixel checks
+/// enabled when a graphics adapter and media handle are available (graceful fallback to data
+/// rules alone otherwise). Commits a batch only when zero new blocking findings appear, every
+/// candidate clears its own finding, and net `blocks_final` count strictly drops whenever any
+/// candidate in the batch targets a blocking finding.
 #[allow(clippy::too_many_arguments)]
-fn run_grouped_auto_fixes(
+pub(crate) fn run_grouped_auto_fixes(
     doc: Document,
     scene_id: &str,
+    sample_fps: Option<f64>,
     codes: &kino_store::AgentCodes,
     fonts: &FontRegistry,
-    media: &Arc<crate::stage_media::StageMedia>,
+    media: Option<&Arc<crate::stage_media::StageMedia>>,
     facts: &mut crate::check_facts::CheckFacts,
     skip_ops: &[&str],
     real: bool,
     use_pixels: bool,
-) -> Result<(Document, kino_quality::CheckReport, Vec<String>), String> {
+) -> Result<GroupedAutoFixResult, String> {
     let op_ctx = kino_ops::OperationContext::default();
-    let sample_fps = doc.fps.map(|f| f.as_f64());
+    let fps = sample_fps.or_else(|| doc.fps.map(|f| f.as_f64()));
     let view_opts = kino_quality::check_view::CheckViewOptions {
-        fps: sample_fps,
+        fps,
         reuse: true,
         fonts: Some(fonts),
     };
     let mut base = doc;
-    let mut base_report = check_scene_for_finish(&base, scene_id, fonts, media, facts, use_pixels)?;
+    let (mut base_report, mut used_pixels) =
+        check_scene_for_finish(&base, scene_id, fps, fonts, media, facts, use_pixels)?;
     let mut tried: HashSet<String> = HashSet::new();
+    let mut kept: Vec<(String, Option<String>)> = Vec::new();
     let mut kept_lines: Vec<String> = Vec::new();
+    let mut kept_ops = 0usize;
+    let mut dropped: Vec<GroupedDrop> = Vec::new();
 
     for _ in 0..FINISH_ROUNDS {
         let Ok(view) = kino_quality::check_view::create_check_view(&base, scene_id, &view_opts)
@@ -1834,13 +1946,29 @@ fn run_grouped_auto_fixes(
             tried.insert(group.key.clone());
         }
         // Each group must apply cleanly on its own before joining the combined batch.
-        let mut candidates: Vec<AutoFixGroup> = pending
-            .into_iter()
-            .filter(|group| kino_ops::apply_operations(&base, &group.ops, &op_ctx).is_ok())
-            .collect();
+        let mut candidates: Vec<AutoFixGroup> = Vec::new();
+        for mut group in pending {
+            group.blocks = base_report.findings.iter().any(|f| {
+                !f.waived
+                    && f.rule == group.rule
+                    && finding_target_id(f) == group.target_id
+                    && kino_quality::blocks_final(f, real)
+            });
+            match kino_ops::apply_operations(&base, &group.ops, &op_ctx) {
+                Ok(_) => candidates.push(group),
+                Err(err) => dropped.push(GroupedDrop {
+                    rule: group.rule,
+                    target_id: group.target_id,
+                    reason: GroupedDropReason::Refused(err.to_string()),
+                }),
+            }
+        }
 
+        let max_attempts = candidates
+            .len()
+            .clamp(MAX_GROUP_ATTEMPTS, MAX_GROUP_ATTEMPTS_CAP);
         let mut attempt = 0usize;
-        while !candidates.is_empty() && attempt < MAX_GROUP_ATTEMPTS {
+        while !candidates.is_empty() && attempt < max_attempts {
             attempt += 1;
             let combined_ops: Vec<Value> = candidates
                 .iter()
@@ -1849,13 +1977,22 @@ fn run_grouped_auto_fixes(
             let after = match kino_ops::apply_operations(&base, &combined_ops, &op_ctx) {
                 Ok(applied) => applied.document,
                 Err(_) => {
-                    candidates.pop();
+                    if let Some(removed) = candidates.pop() {
+                        dropped.push(GroupedDrop {
+                            rule: removed.rule,
+                            target_id: removed.target_id,
+                            reason: GroupedDropReason::Refused(
+                                "conflicted with another fix in the batch".to_string(),
+                            ),
+                        });
+                    }
                     continue;
                 }
             };
             facts.remeasure_video(&after);
-            let checked =
-                check_scene_for_finish(&after, scene_id, fonts, media, facts, use_pixels)?;
+            let (checked, checked_pixels) =
+                check_scene_for_finish(&after, scene_id, fps, fonts, media, facts, use_pixels)?;
+            used_pixels = checked_pixels;
             let added = added_blocking(&base_report.findings, &checked.findings, real);
 
             // If no new blocking findings appeared, drop any fix that left its own finding open.
@@ -1876,13 +2013,93 @@ fn run_grouped_auto_fixes(
                         for key in &still_keys {
                             tried.remove(key);
                         }
+                    } else {
+                        for group in candidates.iter().filter(|g| still_keys.contains(&g.key)) {
+                            dropped.push(GroupedDrop {
+                                rule: group.rule.clone(),
+                                target_id: group.target_id.clone(),
+                                reason: GroupedDropReason::NotCleared,
+                            });
+                        }
                     }
                     candidates.retain(|g| !still_keys.contains(&g.key));
                     attempt = attempt.saturating_sub(1);
                     facts.remeasure_video(&base);
                     continue;
                 }
+                let before_blockers = count_blocking(&base_report.findings, real);
+                let after_blockers = count_blocking(&checked.findings, real);
+                let any_blocking_candidate = candidates.iter().any(|g| g.blocks);
+                if any_blocking_candidate && after_blockers >= before_blockers {
+                    if candidates.len() > 1 {
+                        // Drop blocking candidates that fail to reduce blockers on their own;
+                        // if every candidate helps alone (pairwise swap), pop the last blocking
+                        // candidate and keep searching the remaining batch.
+                        let mut fail_alone: HashSet<usize> = HashSet::new();
+                        for (idx, group) in candidates.iter().enumerate() {
+                            if !group.blocks {
+                                continue;
+                            }
+                            let reduces_alone =
+                                match kino_ops::apply_operations(&base, &group.ops, &op_ctx) {
+                                    Ok(alone) => {
+                                        facts.remeasure_video(&alone.document);
+                                        check_scene_for_finish(
+                                            &alone.document,
+                                            scene_id,
+                                            fps,
+                                            fonts,
+                                            media,
+                                            facts,
+                                            use_pixels,
+                                        )
+                                        .map(|(found, _)| {
+                                            count_blocking(&found.findings, real) < before_blockers
+                                        })
+                                        .unwrap_or(false)
+                                    }
+                                    Err(_) => false,
+                                };
+                            if !reduces_alone {
+                                fail_alone.insert(idx);
+                            }
+                        }
+                        if fail_alone.is_empty()
+                            && let Some(last_blocking) = candidates.iter().rposition(|g| g.blocks)
+                        {
+                            fail_alone.insert(last_blocking);
+                        }
+                        if fail_alone.len() < candidates.len() {
+                            let mut remaining = Vec::with_capacity(candidates.len());
+                            for (idx, group) in candidates.into_iter().enumerate() {
+                                if fail_alone.contains(&idx) {
+                                    dropped.push(GroupedDrop {
+                                        rule: group.rule,
+                                        target_id: group.target_id,
+                                        reason: GroupedDropReason::NoBlockerDrop,
+                                    });
+                                } else {
+                                    remaining.push(group);
+                                }
+                            }
+                            candidates = remaining;
+                            facts.remeasure_video(&base);
+                            continue;
+                        }
+                    }
+                    for group in candidates.drain(..) {
+                        dropped.push(GroupedDrop {
+                            rule: group.rule,
+                            target_id: group.target_id,
+                            reason: GroupedDropReason::NoBlockerDrop,
+                        });
+                    }
+                    facts.remeasure_video(&base);
+                    break;
+                }
                 for group in &candidates {
+                    kept_ops += group.ops.len();
+                    kept.push((group.rule.clone(), group.target_id.clone()));
                     kept_lines.push(group.line.clone());
                 }
                 base = after;
@@ -1911,12 +2128,13 @@ fn run_grouped_auto_fixes(
                             check_scene_for_finish(
                                 &alone.document,
                                 scene_id,
+                                fps,
                                 fonts,
                                 media,
                                 facts,
                                 use_pixels,
                             )
-                            .map(|found| {
+                            .map(|(found, _)| {
                                 !added_blocking(&base_report.findings, &found.findings, real)
                                     .is_empty()
                             })
@@ -1934,18 +2152,57 @@ fn run_grouped_auto_fixes(
             }
             facts.remeasure_video(&base);
             if blamed.is_empty() {
+                if let Some(first_added) = added.first() {
+                    let cause_rule = first_added.rule.clone();
+                    let cause_target = finding_target_id(first_added);
+                    for group in candidates.drain(..) {
+                        dropped.push(GroupedDrop {
+                            rule: group.rule,
+                            target_id: group.target_id,
+                            reason: GroupedDropReason::WouldAdd(
+                                cause_rule.clone(),
+                                cause_target.clone(),
+                            ),
+                        });
+                    }
+                }
                 break;
             }
             let drop_set: HashSet<usize> = blamed.into_iter().collect();
-            candidates = candidates
-                .into_iter()
-                .enumerate()
-                .filter(|(idx, _)| !drop_set.contains(idx))
-                .map(|(_, g)| g)
-                .collect();
+            let mut next_candidates = Vec::with_capacity(candidates.len());
+            for (idx, group) in candidates.into_iter().enumerate() {
+                if drop_set.contains(&idx) {
+                    let cause = added
+                        .iter()
+                        .find(|finding| mentions_any(finding, &group.refs, codes))
+                        .or_else(|| added.first());
+                    let reason = match cause {
+                        Some(f) => {
+                            GroupedDropReason::WouldAdd(f.rule.clone(), finding_target_id(f))
+                        }
+                        None => GroupedDropReason::NotCleared,
+                    };
+                    dropped.push(GroupedDrop {
+                        rule: group.rule,
+                        target_id: group.target_id,
+                        reason,
+                    });
+                } else {
+                    next_candidates.push(group);
+                }
+            }
+            candidates = next_candidates;
         }
     }
-    Ok((base, base_report, kept_lines))
+    Ok(GroupedAutoFixResult {
+        document: base,
+        report: base_report,
+        kept,
+        kept_lines,
+        kept_ops,
+        dropped,
+        used_pixels,
+    })
 }
 
 /// compose {footage}, before its edit is saved (`finishFootage`): match_references first (unless
@@ -2014,9 +2271,19 @@ pub(crate) async fn finish(
         &["match_references"]
     };
     let real = crate::critique::real_edit(&state, &document);
-    let (mut document, report, fixed_lines) = run_grouped_auto_fixes(
-        document, scene_id, codes, &fonts, &media, &mut facts, skip, real, true,
+    let fixed = run_grouped_auto_fixes(
+        document,
+        scene_id,
+        None,
+        codes,
+        &fonts,
+        Some(&media),
+        &mut facts,
+        skip,
+        real,
+        true,
     )?;
+    let (mut document, report, fixed_lines) = (fixed.document, fixed.report, fixed.kept_lines);
     if !fixed_lines.is_empty()
         && let Some(scene) = document.scenes.iter_mut().find(|s| s.id == scene_id)
     {
@@ -2110,9 +2377,9 @@ fn finished_report(
     out.insert(
         "next".into(),
         json!(if errors > 0 {
-            "check (fix the errors it lists), then look {mode:\"review\"}"
+            "check {\"fix\":\"auto\"}"
         } else {
-            "look {mode:\"review\"}"
+            "look {\"mode\":\"review\"}"
         }),
     );
     Value::Object(out)
@@ -2270,6 +2537,7 @@ mod tests {
 
     #[tokio::test]
     async fn compose_footage_finish_runs_pixel_checks_and_grouped_auto_fixes() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("finish-pass");
         let svc =
             crate::AgentService::open(crate::types::ServiceConfig::new(dir.path().to_path_buf()))
@@ -2333,6 +2601,7 @@ mod tests {
         let codes = assign_codes(&state.codes, &doc, &Default::default());
         let work = FootageWork {
             scene_id: scene_id.clone(),
+            created_scene_id: None,
             matched: false,
             plan: Vec::new(),
         };
@@ -2358,5 +2627,301 @@ mod tests {
         assert!(!fixed_lines.is_empty());
         // Ensure both text layers were updated or backed cleanly in the resulting document.
         assert_eq!(after_doc.scenes[0].id, scene_id);
+    }
+
+    #[tokio::test]
+    async fn run_grouped_auto_fixes_honors_skip_ops_and_preserves_blocking_invariant() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-grouped-skip-{}", uuid::Uuid::new_v4()));
+        let svc =
+            crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("service");
+        let caller = crate::CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "Grouped Skip" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [
+                    { "op": "update_scene", "properties": { "duration": 3.0, "background": "#ffffff" } },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text", "name": "TinyText", "text": "Hello",
+                            "x": 120, "y": 200, "width": 600, "height": 80,
+                            "fontFamily": "Inter", "fontSize": 18, "fontWeight": 500,
+                            "fill": "#f0f0f0"
+                        }
+                    }
+                ]
+            }),
+            caller,
+        )
+        .await
+        .expect("edit");
+
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("get")
+            .expect("entry");
+        let doc = (*entry.document).clone();
+        let scene_id = doc.scenes[0].id.clone();
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let codes = assign_codes(&state.codes, &doc, &Default::default());
+        let fonts = kino_text::FontRegistry::with_bundled();
+        let mut facts = crate::check_facts::gather(&svc, &pid, &doc, &state, Some(&fonts));
+
+        // Passing skip_ops covering fix op types prevents applying any of those fixes.
+        let skipped = run_grouped_auto_fixes(
+            doc.clone(),
+            &scene_id,
+            None,
+            &codes,
+            &fonts,
+            None,
+            &mut facts,
+            &["update_layer", "update_scene", "add_layer", "add_animation"],
+            true,
+            false,
+        )
+        .expect("run skipped");
+        assert_eq!(
+            skipped.kept_ops, 0,
+            "skip_ops must block matching auto-fix ops: {:?}",
+            skipped.kept
+        );
+
+        // Without skip_ops, solver runs on a scene with real blockers and reduces them strictly
+        // (and any skipped candidate reports a valid GroupedDropReason).
+        let before_rep = check_scene_for_finish(&doc, &scene_id, None, &fonts, None, &facts, false)
+            .expect("before check")
+            .0;
+        let before_blockers = count_blocking(&before_rep.findings, true);
+        assert!(
+            before_blockers > 0,
+            "fixture must have at least one blocking finding"
+        );
+        let ran = run_grouped_auto_fixes(
+            doc,
+            &scene_id,
+            None,
+            &codes,
+            &fonts,
+            None,
+            &mut facts,
+            &[],
+            true,
+            false,
+        )
+        .expect("run full");
+        let after_blockers = count_blocking(&ran.report.findings, true);
+        assert!(
+            after_blockers < before_blockers,
+            "expected grouped solver to reduce blockers on fixable scene: {before_blockers} -> {after_blockers} (kept={:?}, dropped={:?})",
+            ran.kept,
+            ran.dropped
+        );
+        assert!(ran.kept_ops > 0, "expected at least one fix op applied");
+        assert!(
+            ran.dropped.iter().all(|d| matches!(
+                d.reason,
+                GroupedDropReason::Refused(_)
+                    | GroupedDropReason::NotCleared
+                    | GroupedDropReason::WouldAdd(_, _)
+                    | GroupedDropReason::NoBlockerDrop
+            )),
+            "unexpected drop reasons: {:?}",
+            ran.dropped
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn delete_all_and_compose_footage_in_one_batch_keeps_single_scene_and_focus() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root =
+            std::env::temp_dir().join(format!("kino-compose-single-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let clip = root.join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=s=320x180:d=8:r=24", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipped: ffmpeg is not on this computer");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let svc = crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("open");
+        let caller = crate::types::CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "SingleScene", "duration": 8.0 }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        svc.call(
+            crate::types::ToolVerb::Project,
+            json!({ "action": "import", "file": clip, "project": pid }),
+            caller.clone(),
+        )
+        .await
+        .expect("import");
+        let added = svc
+            .call(
+                crate::types::ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "add_layer", "id": "old1", "layerType": "text", "text": "Old 1" },
+                        { "op": "add_layer", "id": "old2", "layerType": "text", "text": "Old 2" }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("add old layers");
+        assert!(added.ok, "{}", added.text);
+        let composed = svc
+            .call(
+                crate::types::ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "delete_layer", "layer": "old1" },
+                        { "op": "delete_layer", "layer": "old2" },
+                        { "op": "compose", "footage": ["clip"] }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("delete + compose batch");
+        assert!(composed.ok, "{}", composed.text);
+        let doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("get")
+            .expect("entry")
+            .document;
+        assert_eq!(
+            doc.scenes.len(),
+            1,
+            "expected single scene, got {:?}",
+            doc.scenes.iter().map(|s| &s.id).collect::<Vec<_>>()
+        );
+        assert!(
+            !doc.scenes[0].layers.is_empty(),
+            "composed scene must contain layers"
+        );
+        let status = svc
+            .call(
+                crate::types::ToolVerb::Status,
+                json!({ "project": pid }),
+                caller,
+            )
+            .await
+            .expect("status");
+        assert!(
+            !status.text.contains("(no layers yet)"),
+            "status must show composed layers: {}",
+            status.text
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_card_move_on_an_already_moving_shot_is_found_to_leave_out() {
+        let ops = vec![
+            json!({"op": "move", "name": "punch-in", "id": "pick-punch", "layer": "shot-3"}),
+            json!({"op": "move", "name": "punch-in", "id": "card-punch-in", "layer": "shot-3"}),
+        ];
+        let refusal = "punch-in: shot-3 already moves its place or size from 5.9 to 6.35 s, inside the punch-in (6.1 to 6.95 s); put the punch-in before or after that move, or on another layer.";
+        assert_eq!(super::clashing_card_move(&ops, refusal), Some(1));
+        assert_eq!(super::clashing_card_move(&ops[..1], refusal), None);
+        assert_eq!(super::clashing_card_move(&ops, "fit: too long"), None);
+    }
+
+    #[tokio::test]
+    async fn compose_footage_punch_in_never_refuses_its_own_plan_across_seeds() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root =
+            std::env::temp_dir().join(format!("kino-compose-punch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let clip = root.join("moving.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=s=320x180:d=8:r=24", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipped: ffmpeg is not on this computer");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let svc = crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("open");
+        let caller = crate::types::CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "PunchSeeds", "duration": 8.0 }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        svc.call(
+            crate::types::ToolVerb::Project,
+            json!({ "action": "import", "file": clip, "project": pid }),
+            caller.clone(),
+        )
+        .await
+        .expect("import");
+        let mut failures = Vec::new();
+        for seed in 1..=32u32 {
+            let res = svc
+                .call(
+                    crate::types::ToolVerb::Edit,
+                    json!({
+                        "project": pid,
+                        "dry_run": true,
+                        "ops": [{
+                            "op": "compose",
+                            "footage": ["moving"],
+                            "seed": seed,
+                            "cards": ["punch-in"],
+                            "match": false
+                        }]
+                    }),
+                    caller.clone(),
+                )
+                .await
+                .expect("edit call");
+            if !res.ok {
+                failures.push(format!("seed={seed}: {}", res.text));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            failures.is_empty(),
+            "compose refused its own plan:\n{}",
+            failures.join("\n")
+        );
     }
 }

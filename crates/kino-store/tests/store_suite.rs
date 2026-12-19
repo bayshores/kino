@@ -1148,6 +1148,18 @@ async fn dashboard_forgiving_load_crash_recovery_share_redaction_and_runtime_fil
     assert_eq!(dash.take_share_link(&q_id).unwrap().url, secret_url);
     assert!(dash.take_share_link(&q_id).is_none());
 
+    // Two processes on one file (the app and an agent's `kino mcp`): each reads the other's
+    // change, and a save never puts an older copy back over it.
+    let agent = DashboardStateStore::open(&agent_dir).expect("second process");
+    agent.set_hold(false, "").await.expect("release hold");
+    assert!(!dash.hold().on);
+    let mut changed = dash.settings();
+    changed.channels = false;
+    dash.replace_settings(changed).await.expect("save settings");
+    assert!(!agent.settings().channels);
+    let on_disk = DashboardStateStore::open(&agent_dir).expect("reopen");
+    assert!(!on_disk.hold().on && !on_disk.settings().channels);
+
     // Review key & event replay
     let rk = dash.mint_review_key();
     assert!(dash.valid_review_key(&rk));
@@ -1497,4 +1509,23 @@ async fn piece_zip_rejects_over_400_media_and_agent_rebuilds_corrupt_recent_deck
     let rebuilt = agent.recent_decks("none", 20).await.unwrap();
     assert_eq!(rebuilt.len(), 16);
     assert_eq!(rebuilt[0].project_id, "lru-69");
+
+    // 3. Two processes on one data folder (the app and a `kino mcp`): neither saves over the
+    // other's change from its own old copy.
+    let app = AgentStateStore::new(&temp.0);
+    let mcp = AgentStateStore::new(&temp.0);
+    app.update("shared", |st| st.next_stop = 1).await.unwrap();
+    assert_eq!(mcp.read("shared").await.unwrap().next_stop, 1);
+    mcp.update("shared", |st| {
+        st.stops.push(json!({ "id": "C1", "status": "waiting" }));
+        st.next_stop = 2;
+    })
+    .await
+    .unwrap();
+    app.update("shared", |st| st.stop_asking = Some(json!(false)))
+        .await
+        .unwrap();
+    let both = mcp.read("shared").await.unwrap();
+    assert_eq!((both.stops.len(), both.next_stop), (1, 2));
+    assert_eq!(both.stop_asking, Some(json!(false)));
 }

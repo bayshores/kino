@@ -56,7 +56,7 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
     tool!(
         "3d",
         "3D scene",
-        "Lit product hero, camera moves and 3D models",
+        "3D objects, lighting, and camera moves",
         18
     ),
     tool!(
@@ -90,16 +90,11 @@ pub static STUDIO_TOOLS: [StudioTool; 12] = [
         "Animated graphics, icons and characters",
         20
     ),
-    tool!(
-        "hand-drawn",
-        "Hand-drawn",
-        "Ink illustration and sketch, drawn on",
-        24
-    ),
+    tool!("hand-drawn", "Hand-drawn", "Ink and sketch animations", 24),
     tool!(
         "transitions",
         "Transitions",
-        "Light and wipes between shots",
+        "Wipes, fades, and light transitions",
         17
     ),
     tool!("color", "Color grade", "Film color look and grain", 20),
@@ -498,13 +493,7 @@ where
 {
     let picture_w = card.width - 2.0 * (RING + RING_GAP);
     let (ink, paper) = (theme.fg0, theme.bg0);
-    let ring = if card.added {
-        ink
-    } else if card.under_cursor {
-        theme.accent
-    } else {
-        gpui::transparent_black()
-    };
+    let ring = if card.added { ink } else { theme.accent };
 
     let mut picture = div()
         .relative()
@@ -584,14 +573,19 @@ where
         .on_click(move |_, window, cx| {
             on_event(DrawerEvent::ToggleTool(tool.id), window, cx);
         })
-        .child(
-            div()
-                .p(px(RING_GAP))
-                .border_2()
-                .border_color(ring)
-                .rounded(px(CLIP_RADIUS + RING + RING_GAP))
-                .child(picture),
-        )
+        // The ring is always drawn (so the picture never moves); its color fades in and out.
+        .child(crate::motion::tween_on(
+            SharedString::from(format!("tool-ring-{}", tool.id)),
+            card.added || card.under_cursor,
+            move |t| {
+                div()
+                    .p(px(RING_GAP))
+                    .border_2()
+                    .border_color(ring.opacity(ring.a * t))
+                    .rounded(px(CLIP_RADIUS + RING + RING_GAP))
+                    .child(picture)
+            },
+        ))
         .child(
             div()
                 .px(px(RING + RING_GAP + 2.0))

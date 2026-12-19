@@ -1,5 +1,6 @@
-# Runs the unit and integration tests and the production build on every push
-# to main and on every pull request.
+# Runs formatting, zero-em-dash and repo-rules guards, clippy, cross-platform
+# core tests, macOS GPU/audio/ML/agent tests, MCP token-budget checks, and
+# headless Metal GPUI snapshot tests on pushes and pull requests.
 name: CI
 
 on:
@@ -10,235 +11,310 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
 jobs:
-  # The test files are split across eight machines that run at the same time, so
-  # each machine gets about the same total time by tests/test-times.json (see
-  # scripts/test-times.mjs). Each machine runs its files one at a time, as `npm test` does.
-  test:
-    name: test (${{ matrix.shard }}/8)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: npm
-
-      # ffmpeg and the virtual display are Ubuntu packages. Keep the downloaded packages
-      # between runs (one copy per runner image), so a run only unpacks them; if that
-      # fails, install them the usual way.
-      - name: Note the runner image
-        id: image
-        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-
-      - name: Restore media packages
-        id: apt
-        uses: actions/cache@v4
-        with:
-          path: ~/apt-packages
-          key: apt-ffmpeg-xvfb-libgbm1-libasound2t64-${{ steps.image.outputs.version }}
-
-      - name: Install media and headless rendering dependencies
-        # A package that asks a question waits forever (twice the whole 15 min job):
-        # answer none, wait at most 2 min for another apt, stop the step after 6.
-        timeout-minutes: 6
-        run: |
-          packages="ffmpeg xvfb libgbm1 libasound2t64"
-          # sudo drops DEBIAN_FRONTEND, so set debconf itself.
-          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
-          echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/90kino-lock > /dev/null
-          # apt-get, not dpkg -i: it puts the saved packages in order when one replaces a
-          # package the image already has, and it changes nothing when they do not fit
-          # (dpkg -i stopped halfway there, and the usual way below then failed too).
-          # The man page index rebuild after an install can take minutes on these runners.
-          sudo rm -f /var/lib/man-db/auto-update
-          # Show the saved-package install (a silent stall hid where it hung) and give up
-          # on it after 3 min, so the usual way below still has time.
-          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && sudo timeout 180 apt-get install -y -q ~/apt-packages/*.deb; then
-            echo "Installed from the saved packages."
-            exit 0
-          fi
-          sudo apt-get update
-          sudo apt-get install -y -f --download-only $packages
-          mkdir -p ~/apt-packages
-          cp /var/cache/apt/archives/*.deb ~/apt-packages/ 2> /dev/null || true
-          sudo apt-get install -y -f $packages
-
-      # Gifski makes GIF exports. Building it takes a few minutes, so keep the
-      # built program between runs.
-      - name: Restore Gifski
-        id: gifski
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/gifski
-          key: gifski-1.34.0-${{ runner.os }}
-
-      - name: Build Gifski
-        if: steps.gifski.outputs.cache-hit != 'true'
-        run: cargo install gifski --version 1.34.0 --locked
-
-      # Keep Electron's download between runs, so a slow or failing download server
-      # does not fail the run; try the install up to 3 times when it is not saved yet.
-      - name: Restore the Electron download
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/electron
-          key: electron-${{ hashFiles('package-lock.json') }}-${{ runner.os }}
-
-      - name: Install packages
-        run: for try in 1 2 3; do npm ci && exit 0; echo "npm ci failed (try $try), retrying in 20 s"; sleep 20; done; exit 1
-      # Electron's Linux helper needs these permissions when user namespaces
-      # are restricted. Keep the renderer sandbox enabled in the CI runner.
-      - name: Install Electron and configure Chromium sandbox
-        run: |
-          for try in 1 2 3; do node -e 'require("electron")' && break; [ "$try" = 3 ] && exit 1; echo "Electron download failed (try $try), retrying in 20 s"; sleep 20; done
-          electron_sandbox_path="$(node -p 'require("node:path").join(require("node:path").dirname(require("electron")), "chrome-sandbox")')"
-          sudo chown root:root "$electron_sandbox_path"
-          sudo chmod 4755 "$electron_sandbox_path"
-          stat --format='%U %G %a %n' "$electron_sandbox_path"
-
-      # Fail a stuck native SVG regression before the longer integration suite.
-      - name: Check bounded projection rendering
-        run: timeout --kill-after=5s 90s node --import ./scripts/test-fonts.mjs --test --test-isolation=none engine/effects/projection.test.js
-        env:
-          KINO_TEST_TRACE: '1'
-      # The voice isolation tests check the default engine (DPDFNet) only when its 10.6 MB model
-      # is on the machine; tests never download it. Keep it between runs, keyed by its SHA-256,
-      # and check the hash after every download.
-      - name: Restore the voice isolation model
-        id: voice-model
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/kino-models
-          key: dpdfnet2-48khz-hr-0b399f8a58dc4d70d8cd97541f5c39869406145193b957d00a03b66070944928
-
-      - name: Download the voice isolation model
-        if: steps.voice-model.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/kino-models"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kino-models/dpdfnet2_48khz_hr.onnx" \
-            https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/dpdfnet2_48khz_hr.onnx
-          echo "0b399f8a58dc4d70d8cd97541f5c39869406145193b957d00a03b66070944928  $RUNNER_TEMP/kino-models/dpdfnet2_48khz_hr.onnx" | sha256sum -c -
-
-      - run: xvfb-run -a npm test
-        env:
-          TEST_SHARD: ${{ matrix.shard }}/8
-          # The old JavaScript dashboard's browser tests are left out: the native app replaced it.
-          KINO_TEST_SKIP: '^tests/dashboard.*-browser\.test\.mjs$'
-          KINO_TEST_TIMES: ${{ runner.temp }}/test-times.json
-          KINO_GOLDEN_FAILURES: ${{ runner.temp }}/golden-failures
-          KINO_DASHBOARD_TIMEOUT_SHOTS: ${{ runner.temp }}/dashboard-shots
-          KINO_VOICE_MODEL: ${{ runner.temp }}/kino-models/dpdfnet2_48khz_hr.onnx
-      # The dashboard browser test saves a screenshot when it times out waiting.
-      - name: Keep the dashboard screenshots
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dashboard-shots-${{ matrix.shard }}
-          path: ${{ runner.temp }}/dashboard-shots
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # A golden frame that failed here, as drawn on Linux (docs/testing.md says how to use it).
-      - name: Keep the failed golden frames
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: golden-failures-${{ matrix.shard }}
-          path: ${{ runner.temp }}/golden-failures
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # Each file's time on this machine, to refresh tests/test-times.json
-      # (the steps are at the top of scripts/test-times.mjs).
-      - name: Keep the test times
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-times-${{ matrix.shard }}
-          path: ${{ runner.temp }}/test-times.json
-          if-no-files-found: ignore
-          retention-days: 14
-
-  build:
+  # Fast Linux checks: zero em dashes (U+2014), repo rules, and Rust formatting.
+  fmt-and-guards:
+    name: fmt & repo guards
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: npm
-      - run: npm ci
-      - run: npm run build
 
-  # Fast macOS smoke job: builds the dashboard, compiles all five native Swift
-  # helpers, and runs the Electron desktop shell and macOS platform tests
-  # without duplicating the full Linux test suite.
-  macos:
-    name: macos
-    runs-on: macos-latest
-    timeout-minutes: 10
+      - name: Zero em-dash guard (U+2014)
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+
+          roots = [
+              "crates",
+              "docs",
+              "packaging",
+              "scripts",
+              "skills",
+              "assets",
+              ".github/workflows",
+              ".claude-plugin",
+              "README.md",
+              "AGENTS.md",
+              "COMPATIBILITY.md",
+              "THIRD_PARTY_NOTICES.md",
+              "GLOSSARY.md",
+              "SECURITY.md",
+              "CHANGELOG.md",
+              "Cargo.toml",
+              "mcp.json",
+              "plugin.json",
+          ]
+          exts = {".rs", ".toml", ".md", ".yml", ".yaml", ".sh", ".py", ".swift", ".json", ".plist", ".wgsl"}
+          hits = []
+
+          for root in roots:
+              p = pathlib.Path(root)
+              if not p.exists():
+                  continue
+              files = [p] if p.is_file() else [
+                  f for f in p.rglob("*")
+                  if f.is_file() and f.suffix in exts and "target" not in f.parts
+              ]
+              for f in sorted(files):
+                  text = f.read_text(encoding="utf-8", errors="ignore")
+                  for idx, line in enumerate(text.splitlines(), 1):
+                      if "\u2014" in line:
+                          hits.append(f"{f}:{idx}: {line.strip()[:120]}")
+
+          if hits:
+              print("Em dash (U+2014) found in repository files:")
+              print("\n".join(hits[:50]))
+              sys.exit(1)
+          print("Zero em dashes verified.")
+          PY
+
+      - name: Repo rules guard (pure Rust, Cargo layers, skill links)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys, tomllib
+
+          errors = []
+
+          # 1. Verify zero legacy JS directories, Node manifests, or spike crates remain.
+          forbidden = [
+              "engine",
+              "backend",
+              "frontend",
+              "desktop",
+              "bin",
+              "tests",
+              "evals",
+              "package.json",
+              "package-lock.json",
+              "vite.config.mjs",
+              "index.html",
+          ]
+          for item in forbidden:
+              if pathlib.Path(item).exists():
+                  errors.append(f"Legacy path must not exist: {item}")
+          for spike in sorted(pathlib.Path("crates").glob("spike-*")):
+              errors.append(f"Removed spike crate must not exist: {spike}")
+          for legacy_script in sorted(pathlib.Path("scripts").glob("*.[cm]js")):
+              errors.append(f"Legacy JS script must not exist: {legacy_script}")
+
+          # 2. Enforce strict Cargo workspace layering (lower layers never depend on higher).
+          layers = {
+              "kino-schema": 1,
+              "kino-geom": 1,
+              "kino-text": 1,
+              "kino-anim": 1,
+              "kino-audio-plan": 1,
+              "kino-ops": 1,
+              "kino-blocks": 1,
+              "kino-quality": 1,
+              "kino-store": 2,
+              "kino-parity": 2,
+              "kino-render-gpu": 3,
+              "kino-audio": 3,
+              "kino-ml": 3,
+              "kino-platform": 3,
+              "kino-agent": 4,
+              "kino-server": 4,
+              "kino-mcp": 4,
+              "kino-cli": 4,
+              "kino-ui": 5,
+              "kino-app": 5,
+          }
+          root_toml = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          members = set(root_toml["workspace"]["members"])
+          for cargo_toml in sorted(pathlib.Path("crates").glob("*/Cargo.toml")):
+              rel = cargo_toml.parent.as_posix()
+              if rel not in members:
+                  errors.append(f"Crate directory not listed in workspace members: {rel}")
+              data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+              pkg = data["package"]["name"]
+              if pkg not in layers:
+                  errors.append(f"Workspace crate missing from CI layer table: {pkg}")
+                  continue
+              for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                  for dep in data.get(section, {}):
+                      if dep not in layers:
+                          continue
+                      if layers[dep] > layers[pkg]:
+                          errors.append(
+                              f"Layer violation: {pkg} (L{layers[pkg]}) depends on {dep} (L{layers[dep]}) in {section}"
+                          )
+                      if pkg == "kino-ui" and dep == "kino-app":
+                          errors.append("Layer violation: kino-ui must not depend on kino-app")
+
+          # 3. Verify relative markdown links resolve to real files in core docs and SKILL.md.
+          doc_files = [
+              "skills/kino/SKILL.md",
+              "README.md",
+              "AGENTS.md",
+              "THIRD_PARTY_NOTICES.md",
+              "docs/code-map.md",
+              "docs/rust-architecture.md",
+              "docs/connect-an-agent.md",
+              "docs/running.md",
+              "docs/bundled-tools.md",
+              "docs/testing.md",
+          ]
+          for doc in doc_files:
+              doc_path = pathlib.Path(doc)
+              if not doc_path.exists():
+                  errors.append(f"Missing required doc: {doc}")
+                  continue
+              doc_text = doc_path.read_text(encoding="utf-8")
+              for target in re.findall(r"\[[^\]]+\]\(([^)#]+)", doc_text):
+                  if target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  resolved = (doc_path.parent / target).resolve()
+                  if not resolved.exists():
+                      errors.append(f"Broken link in {doc}: {target}")
+
+          if errors:
+              print("Repo rules guard failed:")
+              for err in errors:
+                  print(f"  - {err}")
+              sys.exit(1)
+          print("Repo rules verified (pure Rust, Cargo layers, skill links).")
+          PY
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+  # Cross-platform pure-Rust core engine, store, perf-budget, and frozen parity suites.
+  core-engine:
+    name: core-engine (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          node-version: 26
-          cache: npm
+          key: core-engine-linux
 
-      - name: Restore the Electron download
-        uses: actions/cache@v4
+      - name: Test cross-platform core engine, store, and parity crates
+        run: |
+          cargo test --locked \
+            -p kino-schema \
+            -p kino-geom \
+            -p kino-text \
+            -p kino-anim \
+            -p kino-audio-plan \
+            -p kino-ops \
+            -p kino-blocks \
+            -p kino-quality \
+            -p kino-store \
+            -p kino-parity
+
+  # Full workspace clippy check on macOS (covers macOS-only objc2 and GPUI targets).
+  clippy:
+    name: clippy (macos)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          path: ~/Library/Caches/electron
-          key: electron-${{ hashFiles('package-lock.json') }}-${{ runner.os }}
+          components: clippy
 
-      - name: Install packages
-        run: for try in 1 2 3; do npm ci && exit 0; echo "npm ci failed (try $try), retrying in 20 s"; sleep 20; done; exit 1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-macos-15
 
-      - name: Verify Electron binary
-        run: for try in 1 2 3; do node -e 'require("electron")' && exit 0; echo "Electron download failed (try $try), retrying in 20 s"; sleep 20; done; exit 1
+      - name: Run workspace clippy
+        run: cargo clippy --locked --no-deps --workspace --all-targets -- -D warnings
 
-      - name: Build dashboard and script libraries
-        run: npm run build
+  # Metal GPU compositor, audio DSP, local ML, and macOS platform bridges.
+  render-audio-ml:
+    name: render-audio-ml (macos)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Compile native macOS Swift helpers
+      - name: Install FFmpeg
+        run: brew install ffmpeg
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: render-audio-ml-macos-15
+
+      - name: Test render, audio, ML, and platform crates
         run: |
-          echo "macOS SDK: $(xcrun --show-sdk-version)"
-          mkdir -p "$RUNNER_TEMP/kino-swift-helpers"
-          target="$(uname -m)-apple-macos13.0"
-          for pair in \
-            "kino-voice:backend/voice/kino-voice.swift" \
-            "kino-cutout:backend/cutout/kino-cutout.swift" \
-            "kino-measure:backend/measure/kino-measure.swift" \
-            "kino-recorder:backend/recorder/kino-recorder.swift" \
-            "kino-frames:backend/frames/kino-frames.swift"; do
-            name="${pair%%:*}"
-            src="${pair#*:}"
-            xcrun swiftc -O -target "$target" "$src" -o "$RUNNER_TEMP/kino-swift-helpers/$name"
-            "$RUNNER_TEMP/kino-swift-helpers/$name" --version
-          done
+          cargo test --locked \
+            -p kino-render-gpu \
+            -p kino-audio \
+            -p kino-ml \
+            -p kino-platform
 
-      - name: Run macOS desktop and platform smoke tests
+  # Agent service, HTTP/WS/SSE server, MCP surface & 5,800-token budget, and CLI.
+  agent-server-mcp-cli:
+    name: agent-server-mcp-cli (macos)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: brew install ffmpeg
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: agent-server-mcp-cli-macos-15
+
+      - name: Test agent, server, MCP, and CLI crates
         run: |
-          npm test -- \
-            backend/desktop-clipboard.test.mjs \
-            backend/desktop-dialogs.test.mjs \
-            backend/desktop-edit-commands.test.mjs \
-            backend/desktop-mcpb.test.mjs \
-            backend/desktop-menu.test.mjs \
-            backend/desktop-navigation.test.mjs \
-            backend/desktop-open-source.test.mjs \
-            backend/desktop-service-restart.test.mjs \
-            backend/desktop-settings.test.mjs \
-            backend/desktop.integration.test.mjs \
-            backend/render-devices.test.mjs \
-            backend/mp4-encoder-families.test.mjs \
-            tests/desktop-shell.test.mjs \
-            tests/repo-rules.test.mjs
+          cargo test --locked \
+            -p kino-agent \
+            -p kino-server \
+            -p kino-mcp \
+            -p kino-cli
+
+      - name: Verify MCP 5,800-token budget and SHA-256 catalog hash
+        run: |
+          cargo test --locked -p kino-mcp default_ten_tools_match_exact_catalog_and_token_budget -- --nocapture
+          cargo test --locked -p kino-mcp initialize_and_tools_list_return_exact_ten_tools_within_budget -- --nocapture
+
+  # Native GPUI desktop UI, unified binary dispatch, and headless Metal PNG snapshots.
+  gpui-ui-snapshots:
+    name: gpui-ui-snapshots (macos)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpui-ui-snapshots-macos-15
+
+      - name: Test GPUI desktop UI, unified app dispatch, and headless Metal snapshots
+        env:
+          KINO_KEEP_SNAPSHOT_DIR: ${{ runner.temp }}/kino-gpui-snapshots
+        run: |
+          cargo test --locked -p kino-ui -p kino-app
+
+      - name: Upload GPUI snapshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-snapshots
+          path: ${{ runner.temp }}/kino-gpui-snapshots
+          if-no-files-found: ignore
+          retention-days: 7

@@ -745,6 +745,69 @@ impl SiglipModelPaths {
             tokenizer,
         }
     }
+
+    /// Discover locally installed `Xenova/siglip-base-patch16-224` weights without network calls.
+    ///
+    /// Checks `KINO_SIGLIP_DIR` (`"none"` disables discovery), `$HF_HOME/hub/...`, and
+    /// `~/.cache/huggingface/hub/...`. Returns `Some` only when a vision ONNX file exists locally.
+    pub fn discover_local() -> Option<Self> {
+        Self::discover_local_from(
+            std::env::var("KINO_SIGLIP_DIR").ok().as_deref(),
+            std::env::var("HF_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        )
+    }
+
+    /// Pure local filesystem discovery helper parameterized by env values for race-free testing.
+    pub fn discover_local_from(
+        kino_siglip_dir: Option<&str>,
+        hf_home: Option<&str>,
+        home: Option<&str>,
+    ) -> Option<Self> {
+        if let Some(raw) = kino_siglip_dir {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("none") || trimmed.is_empty() {
+                return None;
+            }
+            let paths = Self::from_dir(Path::new(trimmed));
+            return paths.vision_model.is_file().then_some(paths);
+        }
+
+        let mut hub_roots = Vec::new();
+        if let Some(raw) = hf_home {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                hub_roots.push(PathBuf::from(trimmed).join("hub"));
+            }
+        }
+        if let Some(raw) = home {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                hub_roots.push(PathBuf::from(trimmed).join(".cache/huggingface/hub"));
+            }
+        }
+
+        let repo_dir = "models--Xenova--siglip-base-patch16-224";
+        for hub in hub_roots {
+            let snapshots = hub.join(repo_dir).join("snapshots");
+            let Ok(entries) = std::fs::read_dir(snapshots) else {
+                continue;
+            };
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in dirs.into_iter().rev() {
+                let paths = Self::from_dir(&dir);
+                if paths.vision_model.is_file() {
+                    return Some(paths);
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Lazy `ort 2.0` + `tokenizers 0.22` embedder for `Xenova/siglip-base-patch16-224`.
@@ -1088,5 +1151,14 @@ mod tests {
         assert!(!siglip.is_text_ready());
         let err = siglip.embed_texts(&["skateboarder"]).unwrap_err();
         assert!(matches!(err, MlError::ModelUnavailable(_)));
+
+        assert!(SiglipModelPaths::discover_local_from(Some("none"), None, None).is_none());
+        assert!(
+            SiglipModelPaths::discover_local_from(Some("/nonexistent/siglip"), None, None)
+                .is_none()
+        );
+        assert!(
+            SiglipModelPaths::discover_local_from(None, Some("/nonexistent/hf"), None).is_none()
+        );
     }
 }

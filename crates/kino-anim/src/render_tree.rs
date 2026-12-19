@@ -511,14 +511,24 @@ fn evaluate_media_for(layer: &Layer, time: f64, design: bool) -> Option<RenderMe
     })
 }
 
+struct TreeBuildCtx<'a> {
+    items: &'a [TreeItem<'a>],
+    scene: &'a Scene,
+    time: f64,
+    opts: &'a RenderTreeOptions<'a>,
+    reduced_motion: bool,
+}
+
 fn build_node(
     idx: usize,
-    items: &[TreeItem<'_>],
+    bctx: &TreeBuildCtx<'_>,
     parent_world: Affine2D,
-    time: f64,
-    opts: &RenderTreeOptions<'_>,
     audio_tracks: &mut Vec<RenderAudioTrack>,
 ) -> Result<RenderNode, AnimError> {
+    let items = bctx.items;
+    let scene = bctx.scene;
+    let time = bctx.time;
+    let opts = bctx.opts;
     let layer = items[idx].layer;
     let state = if opts.design {
         crate::evaluate::effective_box_style(layer)
@@ -531,7 +541,9 @@ fn build_node(
             text_unit_bounds: None,
             fonts: opts.fonts,
         };
-        evaluate_layer(layer, time, &ctx)?
+        let mut evaluated = evaluate_layer(layer, time, &ctx)?;
+        crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, time, bctx.reduced_motion);
+        evaluated
     };
 
     let local_tf = LayerTransform {
@@ -609,10 +621,8 @@ fn build_node(
         };
         build_siblings(
             &items[idx].children,
-            items,
+            bctx,
             world_matrix,
-            time,
-            opts,
             mask_group,
             audio_tracks,
         )?
@@ -757,13 +767,14 @@ fn with_boil_step(mut extra: Value, time: f64) -> Value {
 /// Resolves sibling paint order, mask groups, and adjacent sibling masks (`render.js renderSiblings`).
 fn build_siblings(
     indices: &[usize],
-    items: &[TreeItem<'_>],
+    bctx: &TreeBuildCtx<'_>,
     parent_world: Affine2D,
-    time: f64,
-    opts: &RenderTreeOptions<'_>,
     mask_group: Option<&Layer>,
     audio_tracks: &mut Vec<RenderAudioTrack>,
 ) -> Result<Vec<RenderNode>, AnimError> {
+    let items = bctx.items;
+    let time = bctx.time;
+    let opts = bctx.opts;
     if let Some(group_layer) = mask_group
         && let Some(pos) = indices.iter().position(|&i| items[i].layer.is_mask)
     {
@@ -777,32 +788,18 @@ fn build_siblings(
                     .filter(|&(i, _)| i != pos)
                     .map(|(_, &idx)| idx)
                     .collect();
-                return build_siblings(&rest, items, parent_world, time, opts, None, audio_tracks);
+                return build_siblings(&rest, bctx, parent_world, None, audio_tracks);
             }
-            let mut below = build_siblings(
-                &indices[..pos],
-                items,
-                parent_world,
-                time,
-                opts,
-                None,
-                audio_tracks,
-            )?;
+            let mut below =
+                build_siblings(&indices[..pos], bctx, parent_world, None, audio_tracks)?;
             let above_indices = &indices[pos + 1..];
             if !above_indices.iter().any(|&i| items[i].layer.visible) {
                 return Ok(below);
             }
             let (invert, mode) = mask_style(mask_layer, Some(group_layer));
-            let mask_node = build_node(mask_idx, items, parent_world, time, opts, audio_tracks)?;
-            let masked_children = build_siblings(
-                above_indices,
-                items,
-                parent_world,
-                time,
-                opts,
-                None,
-                audio_tracks,
-            )?;
+            let mask_node = build_node(mask_idx, bctx, parent_world, audio_tracks)?;
+            let masked_children =
+                build_siblings(above_indices, bctx, parent_world, None, audio_tracks)?;
             let group_bounds =
                 compute_world_bounds(0.0, 0.0, parent_world, None, 0.0, 0.0, &masked_children);
             let wrapper = RenderNode {
@@ -884,11 +881,10 @@ fn build_siblings(
             }
             let target_idx = visible_indices[i + 1];
             i += 2;
-            let mut target_node =
-                build_node(target_idx, items, parent_world, time, opts, audio_tracks)?;
+            let mut target_node = build_node(target_idx, bctx, parent_world, audio_tracks)?;
             if !mask_switched_off(layer, time, opts.design) {
                 let (invert, mode) = mask_style(layer, None);
-                let mask_node = build_node(idx, items, parent_world, time, opts, audio_tracks)?;
+                let mask_node = build_node(idx, bctx, parent_world, audio_tracks)?;
                 target_node.mask = Some(RenderMask {
                     mask_node: Box::new(mask_node),
                     mode,
@@ -898,14 +894,7 @@ fn build_siblings(
             output.push(target_node);
             continue;
         }
-        output.push(build_node(
-            idx,
-            items,
-            parent_world,
-            time,
-            opts,
-            audio_tracks,
-        )?);
+        output.push(build_node(idx, bctx, parent_world, audio_tracks)?);
         i += 1;
     }
     Ok(output)
@@ -917,6 +906,18 @@ pub fn build_render_tree(
     scene_id: &str,
     time: f64,
     opts: &RenderTreeOptions<'_>,
+) -> Result<RenderTree, AnimError> {
+    build_render_tree_with_reduced_motion(document, scene_id, time, opts, false)
+}
+
+/// Builds a `RenderTree` for `scene_id` with an explicit `reduced_motion` override
+/// (suppressing `scene.drift` hold motion without mutating `RenderTreeOptions`).
+pub fn build_render_tree_with_reduced_motion(
+    document: &Document,
+    scene_id: &str,
+    time: f64,
+    opts: &RenderTreeOptions<'_>,
+    reduced_motion: bool,
 ) -> Result<RenderTree, AnimError> {
     if !time.is_finite() {
         return Err(AnimError::InvalidParameter(
@@ -933,7 +934,7 @@ pub fn build_render_tree(
             fonts: opts.fonts,
         },
     )?;
-    build_render_tree_for_scene(&expanded, time, opts)
+    build_render_tree_for_scene_with_reduced_motion(&expanded, time, opts, reduced_motion)
 }
 
 /// Builds a `RenderTree` directly from an already-expanded `Scene`.
@@ -941,6 +942,17 @@ pub fn build_render_tree_for_scene(
     scene: &Scene,
     time: f64,
     opts: &RenderTreeOptions<'_>,
+) -> Result<RenderTree, AnimError> {
+    build_render_tree_for_scene_with_reduced_motion(scene, time, opts, false)
+}
+
+/// Builds a `RenderTree` directly from an already-expanded `Scene` with an explicit
+/// `reduced_motion` override (suppressing `scene.drift` hold motion).
+pub fn build_render_tree_for_scene_with_reduced_motion(
+    scene: &Scene,
+    time: f64,
+    opts: &RenderTreeOptions<'_>,
+    reduced_motion: bool,
 ) -> Result<RenderTree, AnimError> {
     let drawn = if !opts.design && opts.include_finish {
         with_scene_finish(scene)
@@ -950,15 +962,14 @@ pub fn build_render_tree_for_scene(
     let background = background_paint_at(&drawn, time, opts.design)?;
     let (items, roots) = build_layer_hierarchy(&drawn.layers)?;
     let mut audio_tracks = Vec::new();
-    let nodes = build_siblings(
-        &roots,
-        &items,
-        Affine2D::IDENTITY,
+    let bctx = TreeBuildCtx {
+        items: &items,
+        scene: &drawn,
         time,
         opts,
-        None,
-        &mut audio_tracks,
-    )?;
+        reduced_motion,
+    };
+    let nodes = build_siblings(&roots, &bctx, Affine2D::IDENTITY, None, &mut audio_tracks)?;
     let bar_px = letterbox_bar(drawn.width, drawn.height, drawn.letterbox);
 
     Ok(RenderTree {

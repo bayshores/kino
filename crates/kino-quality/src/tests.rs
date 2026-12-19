@@ -319,14 +319,35 @@ fn waivers_clear_matching_findings_and_report_stale_ones() {
 #[test]
 fn taste_notes_and_blocks_final_behave_like_js() {
     let f_taste = Finding::new("restraint", Severity::Warn, "msg");
-    let f_defect = Finding::new("hold", Severity::Warn, "msg");
+    // Subjective/prose-only Warn rules stay visible in findings without blocking final renders.
+    let f_advisory = Finding::new("hold", Severity::Warn, "msg");
+    let f_prose = Finding::new("centered_run", Severity::Warn, "msg");
+    // Technical Warn gates still block on real edits, while Error and FINAL_GATES always block.
+    let f_error = Finding::new("contrast", Severity::Error, "msg");
     let f_final = Finding::new("signature_missing", Severity::Warn, "msg");
+    let mut f_waived_err = Finding::new("contrast", Severity::Error, "msg");
+    f_waived_err.waived = true;
+
     assert!(!blocks_final(&f_taste, true));
-    assert!(blocks_final(&f_defect, true));
-    assert!(!blocks_final(&f_defect, false));
+    assert!(!blocks_final(&f_advisory, true));
+    assert!(!blocks_final(&f_prose, true));
+    for gate in crate::TECHNICAL_WARN_GATES {
+        let f_tech = Finding::new(*gate, Severity::Warn, "msg");
+        assert!(
+            blocks_final(&f_tech, true),
+            "{gate} should block final render on real edits"
+        );
+        assert!(
+            !blocks_final(&f_tech, false),
+            "{gate} should not block non-real edits"
+        );
+    }
+    assert!(blocks_final(&f_error, false));
+    assert!(blocks_final(&f_error, true));
     assert!(blocks_final(&f_final, false));
+    assert!(!blocks_final(&f_waived_err, true));
     assert_eq!(
-        taste_notes(&[f_taste.clone(), f_taste, f_defect]),
+        taste_notes(&[f_taste.clone(), f_taste, f_advisory]),
         "restraint x2"
     );
 }
@@ -474,6 +495,48 @@ fn pixel_luma_jump_and_frozen_picture_and_dark_under_title_and_busy() {
     let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
     assert!(rep.findings.iter().any(|f| f.rule == "frozen_picture"));
     assert!(rep.findings.iter().any(|f| f.rule == "dark_under_title"));
+    let dut_finding = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "dark_under_title")
+        .expect("dark_under_title finding");
+    // Light title on dark footage must NOT slap an opaque dark rounded card onto footage.
+    assert!(
+        !matches!(dut_finding.fix, Some(FixSpec::Plate { .. })),
+        "dark_under_title should not emit an opaque dark plate on dark footage: {:?}",
+        dut_finding.fix
+    );
+    let dut_fix = rep
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "dark_under_title")
+        .expect("dark_under_title fix");
+    assert!(
+        !dut_fix.auto,
+        "light title on dark footage emits craft hint"
+    );
+    assert!(dut_fix.hint.is_some());
+
+    // Dark title on dark footage lifts text fill to crisp light instead of adding a box.
+    let (mut doc_dt, mut scene_dt) = make_doc_and_scene(2.5);
+    let mut vid_dt = scene.layers[0].clone();
+    vid_dt.media_duration = 2.5;
+    let mut dark_title = scene.layers[1].clone();
+    dark_title.fill = Paint::solid("#222226");
+    scene_dt.layers = vec![vid_dt, dark_title];
+    doc_dt.scenes = vec![scene_dt.clone()];
+    let rep_dt = check_scene(&doc_dt, &scene_dt, &opts, &ctx).unwrap();
+    let dt_fix = rep_dt
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "dark_under_title")
+        .expect("dark_under_title dark-text fix");
+    assert!(dt_fix.auto);
+    assert_eq!(dt_fix.ops[0]["op"].as_str(), Some("update_layer"));
+    assert_eq!(
+        dt_fix.ops[0]["properties"]["fill"].as_str(),
+        Some("#f5f5f7")
+    );
 
     // Add a large non-text panel that pops on at t=1.0s off a cut -> triggers luma_jump
     let mut pop_panel = create_layer(LayerType::Rectangle);
@@ -533,6 +596,24 @@ fn pixel_luma_jump_and_frozen_picture_and_dark_under_title_and_busy() {
     )
     .unwrap();
     assert!(rep_b.findings.iter().any(|f| f.rule == "text_on_busy"));
+    let busy_fix = rep_b
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "text_on_busy")
+        .expect("text_on_busy auto_fix");
+    assert!(busy_fix.auto, "text_on_busy should emit auto:true fix");
+    // Checkerboard covers the whole frame, so text_on_busy falls back to a timed scrim plate.
+    let busy_add = busy_fix
+        .ops
+        .iter()
+        .find(|op| op["op"] == "add_layer")
+        .expect("text_on_busy scrim add_layer");
+    assert_eq!(busy_add["properties"]["opacity"].as_f64(), Some(0.72));
+    assert_eq!(busy_add["properties"]["role"].as_str(), Some("decor"));
+    assert!(
+        busy_fix.ops.iter().any(|op| op["op"] == "move_layers"),
+        "scrim must be ordered below text"
+    );
 }
 
 #[test]
@@ -889,12 +970,27 @@ fn voice_under_bed_hears_lines_and_buried_words_as_the_original() {
         Some("every 2 words in a row 3 LU or more over the beds")
     );
     assert_eq!((pair.at, pair.until), (Some(3.7), Some(4.8)));
-    assert_eq!(
-        pair.fix,
-        Some(FixSpec::hint(
-            "Lift \"going anyway.\": a volume ramp on Voice up 4.5 dB from 3.6 to 4.8 s, or dip Song under those words."
-        ))
-    );
+    // Buried words now emit a deterministic auto:true volume dip on the loudest bed layer.
+    match pair.fix.as_ref() {
+        Some(FixSpec::Layer {
+            layer_id,
+            properties,
+            auto,
+            ..
+        }) => {
+            assert_eq!(layer_id, "song");
+            assert!(*auto, "voice_under_bed buried-word fix must be auto:true");
+            let vol = properties
+                .get("volume")
+                .and_then(|v| v.as_f64())
+                .expect("volume property");
+            assert!(
+                (0.05..1.0).contains(&vol),
+                "unexpected dipped volume: {vol}"
+            );
+        }
+        other => panic!("expected FixSpec::Layer volume dip, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------- 4. Core data rules & auto-fix
@@ -2148,7 +2244,7 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
     let (_, ops) = held_with(8.0, false, vec![late]);
     assert_eq!(
         ops[1],
-        json!({"op": "update_animation", "animationId": "late", "properties": {"from": {"scaleX": 1.02}}})
+        json!({"op": "update_animation", "layerId": "photo", "animationId": "late", "properties": {"from": {"scaleX": 1.02}}})
     );
 
     // The original's ops on a nested layer (a group turned 90 degrees at scale 2) that already
@@ -2201,14 +2297,14 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
     };
     let finding = Finding::new("held_static", Severity::Warn, "still").with_item("logo");
     let exit = |scale: f64| {
-        json!({"op": "update_animation", "animationId": "exit", "properties": {"keys": [
+        json!({"op": "update_animation", "layerId": "logo", "animationId": "exit", "properties": {"keys": [
             {"t": 0.0, "value": {"scaleX": scale, "x": 120.0}}, {"t": 0.5, "value": {"scaleX": 1.1, "x": 60.0}},
             {"t": 1.0, "value": {"scaleX": 1.0, "x": 0.0}}]}})
     };
     assert_eq!(
         fix_ops_for(&push(true, 10.0), &finding, &view, &doc).ops,
         [
-            json!({"op": "update_animation", "animationId": "zoom", "properties": {"easing": "smooth",
+            json!({"op": "update_animation", "layerId": "logo", "animationId": "zoom", "properties": {"easing": "smooth",
                 "from": {"x": 120.0, "y": 80.0, "scaleX": 1.1, "scaleY": 1.1},
                 "to": {"scaleX": 1.144, "scaleY": 1.144, "x": 120.0, "y": 75.0}}}),
             exit(1.144)
@@ -2905,4 +3001,867 @@ fn word_load_burned_lines_filter_cropped_and_tiny_dedup_ticks_and_count_distinct
         "distinct consecutive same-length lines must trigger word_load: {distinct:?}"
     );
     assert_eq!(distinct[0].rule, "word_load");
+}
+
+// ---------------------------------------------------------------- P1 quality auto-fix & gates
+
+#[test]
+fn fix_spec_plate_inherits_target_visibility_and_animations() {
+    use crate::types::Rect;
+    use kino_schema::{Animation, VisibilityAnimation};
+
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut text = make_text_layer("hero", "Headline", 400.0, 420.0, 64.0, 0.5, 2.3, 4.0);
+    text.visible = false;
+    text.opacity = 0.8;
+    // Clear auto-added show/hide so we explicitly test one copy of each animation kind.
+    text.animations.clear();
+    text.animations.push(make_timed_anim(
+        "hero.in", "opacity", 0.0, 0.8, 0.5, 0.9, "easeOut",
+    ));
+    if let Some(Animation::Custom(mut anim)) = text.animations.pop() {
+        anim.id = "hero.in".to_string();
+        text.animations.push(Animation::In(anim));
+    }
+    text.animations.push(make_timed_anim(
+        "hero.out", "opacity", 0.8, 0.0, 2.0, 2.3, "easeIn",
+    ));
+    if let Some(Animation::Custom(mut anim)) = text.animations.pop() {
+        anim.id = "hero.out".to_string();
+        text.animations.push(Animation::Out(anim));
+    }
+    text.animations.push(Animation::Show(VisibilityAnimation {
+        id: "hero.show".to_string(),
+        name: "Show".to_string(),
+        start: 0.5,
+        enabled: None,
+        extra: BTreeMap::new(),
+    }));
+    text.animations.push(Animation::Hide(VisibilityAnimation {
+        id: "hero.hide".to_string(),
+        name: "Hide".to_string(),
+        start: 2.3,
+        enabled: None,
+        extra: BTreeMap::new(),
+    }));
+    scene.layers = vec![text];
+    doc.scenes = vec![scene.clone()];
+
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let finding = Finding::new("contrast", Severity::Error, "low contrast").with_item("hero");
+    let fix = FixSpec::Plate {
+        item_id: "hero".to_string(),
+        box_rect: Rect::new(380.0, 405.0, 720.0, 505.0),
+        fill: "#0b0b0c".to_string(),
+        opacity: 0.72,
+        radius: 10.0,
+        auto: true,
+    };
+    let sug = crate::fix_ops_for(&fix, &finding, &view, &doc);
+    assert!(sug.auto, "plate auto fix should stay auto:true");
+    let add = sug
+        .ops
+        .iter()
+        .find(|op| op["op"] == "add_layer")
+        .expect("add_layer op");
+    let plate_id = add["properties"]["id"]
+        .as_str()
+        .expect("plate id")
+        .to_string();
+    assert_eq!(add["properties"]["name"].as_str(), Some(plate_id.as_str()));
+    assert_eq!(add["properties"]["visible"].as_bool(), Some(false));
+    assert_eq!(add["properties"]["role"].as_str(), Some("decor"));
+    assert_eq!(add["properties"]["opacity"].as_f64(), Some(0.72));
+
+    let mv = sug
+        .ops
+        .iter()
+        .find(|op| op["op"] == "move_layers")
+        .expect("move_layers op");
+    assert_eq!(mv["position"].as_str(), Some("below"));
+    assert_eq!(mv["referenceId"].as_str(), Some("hero"));
+    assert_eq!(mv["layerIds"][0].as_str(), Some(plate_id.as_str()));
+
+    let anims: Vec<&serde_json::Value> = sug
+        .ops
+        .iter()
+        .filter(|op| op["op"] == "add_animation")
+        .collect();
+    assert_eq!(
+        anims.len(),
+        4,
+        "expected show, hide, in, out copied onto plate: {anims:#?}"
+    );
+    for a in &anims {
+        assert_eq!(a["layerId"].as_str(), Some(plate_id.as_str()));
+    }
+    let find_kind = |k: &str| {
+        anims
+            .iter()
+            .find(|a| a["animation"]["kind"].as_str() == Some(k))
+            .unwrap_or_else(|| panic!("missing {k} animation on plate"))
+    };
+    let a_in = find_kind("in");
+    assert_eq!(a_in["animation"]["start"].as_f64(), Some(0.5));
+    assert_eq!(a_in["animation"]["duration"].as_f64(), Some(0.4));
+    assert_eq!(a_in["animation"]["from"]["opacity"].as_f64(), Some(0.0));
+    assert_eq!(a_in["animation"]["to"]["opacity"].as_f64(), Some(0.72));
+    let a_out = find_kind("out");
+    assert_eq!(a_out["animation"]["start"].as_f64(), Some(2.0));
+    assert_eq!(a_out["animation"]["duration"].as_f64(), Some(0.3));
+    assert_eq!(a_out["animation"]["from"]["opacity"].as_f64(), Some(0.72));
+    assert_eq!(a_out["animation"]["to"]["opacity"].as_f64(), Some(0.0));
+    assert_eq!(find_kind("show")["animation"]["start"].as_f64(), Some(0.5));
+    assert_eq!(find_kind("hide")["animation"]["start"].as_f64(), Some(2.3));
+}
+
+#[test]
+fn contrast_cascade_tries_fill_then_move_then_timed_plate() {
+    // 1. Uniform dark bg with dark text -> Step 1 (Item fill #ffffff).
+    let (mut doc, mut scene) = make_doc_and_scene(2.0);
+    let mut text = make_text_layer("t1", "Read Me", 300.0, 200.0, 64.0, 0.0, 2.0, 2.0);
+    text.fill = Paint::solid("#222222");
+    scene.layers = vec![text];
+    doc.scenes = vec![scene.clone()];
+    let dark_p = FnFrameProvider {
+        func: |_, _, w, h| Ok(solid_frame(w, h, 18, 18, 22, 255)),
+    };
+    let mut ctx = CheckContext::new();
+    ctx.frame_provider = Some(&dark_p);
+    let opts = CheckOptions {
+        codes: Some(vec!["contrast".to_string()]),
+        pixels: true,
+        ..CheckOptions::default()
+    };
+    let rep1 = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    let f1 = rep1
+        .findings
+        .iter()
+        .find(|f| f.rule == "contrast")
+        .expect("contrast finding");
+    match f1.fix.as_ref() {
+        Some(FixSpec::Item {
+            properties, auto, ..
+        }) => {
+            assert!(*auto);
+            assert!(properties.contains_key("fill"));
+        }
+        other => panic!("step 1 should pick palette fill, got {other:?}"),
+    }
+
+    // 2. Time-flipping top band (white at t<1, black at t>=1) with calm black lower safe area
+    // -> no single fill passes at current spot, so Step 2 moves text into lower safe area.
+    let flip_p = FnFrameProvider {
+        func: |_, t, w, h| {
+            let mut data = vec![0u8; (w * h * 4) as usize];
+            let top_white = t < 1.0;
+            for y in 0..h {
+                let rgb = if y < h / 2 && top_white {
+                    [245, 245, 245, 255]
+                } else {
+                    [15, 15, 18, 255]
+                };
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    data[i..i + 4].copy_from_slice(&rgb);
+                }
+            }
+            Ok(RgbaFrame {
+                width: w,
+                height: h,
+                pixels: data,
+                cover: None,
+                script_issues: Vec::new(),
+            })
+        },
+    };
+    let (mut doc2, mut scene2) = make_doc_and_scene(2.0);
+    let mut text2 = make_text_layer("t2", "Move Me", 300.0, 180.0, 64.0, 0.0, 2.0, 2.0);
+    text2.fill = Paint::solid("#222222");
+    scene2.layers = vec![text2];
+    doc2.scenes = vec![scene2.clone()];
+    let mut ctx2 = CheckContext::new();
+    ctx2.frame_provider = Some(&flip_p);
+    let rep2 = check_scene(&doc2, &scene2, &opts, &ctx2).unwrap();
+    let f2 = rep2
+        .findings
+        .iter()
+        .find(|f| f.rule == "contrast")
+        .expect("contrast finding");
+    assert!(
+        matches!(
+            f2.fix,
+            Some(FixSpec::Move { auto: true, .. } | FixSpec::Group { auto: true, .. })
+        ),
+        "step 2 should move text to cleaner safe region, got {:?}",
+        f2.fix
+    );
+
+    // 3. Entire frame flips white/black over time -> neither fill nor move works,
+    // so Step 3 falls back to a timed FixSpec::Plate scrim (auto:true).
+    let strobe_p = FnFrameProvider {
+        func: |_, t, w, h| {
+            let (r, g, b) = if t < 1.0 {
+                (245, 245, 245)
+            } else {
+                (15, 15, 18)
+            };
+            Ok(solid_frame(w, h, r, g, b, 255))
+        },
+    };
+    let (mut doc3, mut scene3) = make_doc_and_scene(2.0);
+    let mut text3 = make_text_layer("t3", "Scrim Me", 300.0, 300.0, 64.0, 0.2, 1.8, 2.0);
+    text3.fill = Paint::solid("#e8e8ea");
+    scene3.layers = vec![text3];
+    doc3.scenes = vec![scene3.clone()];
+    let mut ctx3 = CheckContext::new();
+    ctx3.frame_provider = Some(&strobe_p);
+    let rep3 = check_scene(&doc3, &scene3, &opts, &ctx3).unwrap();
+    let f3 = rep3
+        .findings
+        .iter()
+        .find(|f| f.rule == "contrast")
+        .expect("contrast finding");
+    assert!(
+        matches!(f3.fix, Some(FixSpec::Plate { auto: true, .. })),
+        "step 3 should fall back to timed scrim plate, got {:?}",
+        f3.fix
+    );
+    let sug3 = rep3
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "contrast")
+        .expect("contrast auto_fix suggestion");
+    assert!(sug3.auto);
+    assert!(sug3.ops.iter().any(|op| op["op"] == "add_layer"));
+    assert!(sug3.ops.iter().any(|op| op["op"] == "move_layers"));
+    assert!(sug3.ops.iter().any(|op| op["op"] == "add_animation"));
+}
+
+#[test]
+fn converted_deterministic_rules_emit_auto_true_executable_ops() {
+    // 1. text_collision, stacked_label, reading_time
+    let (mut doc, mut scene) = make_doc_and_scene(6.0);
+    let mut head = make_text_layer("head", "Main Title", 400.0, 420.0, 72.0, 0.0, 6.0, 6.0);
+    head.role = Some(LayerRole::Headline);
+    // Place `twin` grazing the bottom edge of `head` (under 2% overlap) so `text_collision` fires.
+    let twin = make_text_layer("twin", "Clash Title", 400.0, 491.0, 72.0, 0.0, 6.0, 6.0);
+    let mut eyebrow = make_text_layer("eye", "INTRODUCING", 400.0, 355.0, 22.0, 0.0, 6.0, 6.0);
+    eyebrow.role = Some(LayerRole::Label);
+    let mut quick = make_text_layer(
+        "quick",
+        "This headline disappears way too fast to finish reading",
+        200.0,
+        820.0,
+        42.0,
+        0.5,
+        1.0,
+        6.0,
+    );
+    quick.animations.push(make_timed_anim(
+        "quick.out",
+        "opacity",
+        1.0,
+        0.0,
+        1.0,
+        1.2,
+        "easeIn",
+    ));
+    if let Some(kino_schema::Animation::Custom(mut a)) = quick.animations.pop() {
+        a.id = "quick.out".to_string();
+        quick.animations.push(kino_schema::Animation::Out(a));
+    }
+    scene.layers = vec![eyebrow, head, twin, quick];
+    doc.scenes = vec![scene.clone()];
+    let rep = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec![
+                "text_collision".to_string(),
+                "stacked_label".to_string(),
+                "reading_time".to_string(),
+            ]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::new(),
+    )
+    .unwrap();
+    for rule in ["text_collision", "stacked_label", "reading_time"] {
+        let sug = rep
+            .auto_fixes
+            .iter()
+            .find(|s| s.rule == rule)
+            .unwrap_or_else(|| panic!("missing auto_fix for {rule}: {:?}", rep.findings));
+        assert!(sug.auto, "{rule} should emit auto:true");
+        assert!(!sug.ops.is_empty(), "{rule} should emit executable ops");
+    }
+    let stacked_ops = &rep
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "stacked_label")
+        .unwrap()
+        .ops;
+    assert!(
+        stacked_ops.iter().all(|op| op["op"] != "delete_layer"),
+        "stacked_label must never auto-delete user copy: {stacked_ops:#?}"
+    );
+    assert_eq!(stacked_ops[0]["op"].as_str(), Some("update_layer"));
+    assert!(
+        stacked_ops[0]["properties"]["y"]
+            .as_f64()
+            .is_some_and(|y| y >= 0.0),
+        "stacked_label move must stay inside frame: {stacked_ops:#?}"
+    );
+
+    // 2. overlay_covers_subject -> update_layer move into negative space
+    let (mut doc_ov, mut scene_ov) = make_doc_and_scene(3.0);
+    let mut bg = create_layer(LayerType::Video);
+    bg.id = "bg".to_string();
+    bg.name = "bg".to_string();
+    bg.src = "/api/media/bg.mp4".to_string();
+    bg.width = 1920.0;
+    bg.height = 1080.0;
+    bg.media_duration = 3.0;
+    bg.extra.insert("cutoutOf".to_string(), json!("bg-source"));
+    bg.extra
+        .insert("subjectBox".to_string(), json!([0.35, 0.25, 0.30, 0.50]));
+    let mut badge = create_layer(LayerType::Rectangle);
+    badge.id = "badge".to_string();
+    badge.name = "Badge".to_string();
+    badge.x = 750.0;
+    badge.y = 380.0;
+    badge.width = 420.0;
+    badge.height = 320.0;
+    badge.opacity = 1.0;
+    badge.fill = Paint::solid("#e11d48");
+    scene_ov.layers = vec![bg, badge];
+    doc_ov.scenes = vec![scene_ov.clone()];
+    let rep_ov = check_scene(
+        &doc_ov,
+        &scene_ov,
+        &CheckOptions {
+            codes: Some(vec!["overlay_covers_subject".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::new(),
+    )
+    .unwrap();
+    let sug_ov = rep_ov
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "overlay_covers_subject")
+        .expect("overlay_covers_subject auto_fix");
+    assert!(sug_ov.auto);
+    assert_eq!(sug_ov.ops[0]["op"].as_str(), Some("update_layer"));
+
+    // 3. speech_cut -> update_layer mediaOffset/mediaDuration
+    let (mut doc_sp, mut scene_sp) = make_doc_and_scene(4.0);
+    let mut voice = create_layer(LayerType::Audio);
+    voice.id = "voice".to_string();
+    voice.name = "Voice".to_string();
+    voice.src = "/api/media/voice.wav".to_string();
+    voice.media_offset = 0.8;
+    voice.media_duration = 2.0;
+    voice.media_source_duration = 6.0;
+    scene_sp.layers = vec![voice];
+    doc_sp.scenes = vec![scene_sp.clone()];
+    let mut ctx_sp = CheckContext::new();
+    ctx_sp.speech.push(crate::types::SpeechEntry {
+        layer_id: "voice".to_string(),
+        src: "/api/media/voice.wav".to_string(),
+        music: false,
+        transcript: Some(
+            serde_json::from_value(json!({
+                "words": [
+                    { "text": "hello", "start": 0.6, "end": 1.1, "p": 0.99 }
+                ]
+            }))
+            .unwrap(),
+        ),
+        missing: None,
+        loudness: None,
+        levels: None,
+        change: None,
+    });
+    let rep_sp = check_scene(
+        &doc_sp,
+        &scene_sp,
+        &CheckOptions {
+            codes: Some(vec!["speech_cut".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &ctx_sp,
+    )
+    .unwrap();
+    let sug_sp = rep_sp
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "speech_cut")
+        .expect("speech_cut auto_fix");
+    assert!(sug_sp.auto);
+    assert_eq!(sug_sp.ops[0]["op"].as_str(), Some("update_layer"));
+    assert!(sug_sp.ops[0]["properties"]["mediaOffset"].is_number());
+
+    // 4. crop_no_subject -> frame_shot auto:true
+    let (mut doc_cr, mut scene_cr) = make_doc_and_scene(3.0);
+    let mut clip = create_layer(LayerType::Video);
+    clip.id = "clip".to_string();
+    clip.name = "Clip".to_string();
+    clip.src = "/api/media/clip.mp4".to_string();
+    clip.x = -500.0;
+    clip.y = 0.0;
+    clip.width = 2500.0;
+    clip.height = 1080.0;
+    clip.media_duration = 3.0;
+    clip.extra
+        .insert("cutoutOf".to_string(), json!("clip-source"));
+    clip.extra
+        .insert("subjectBox".to_string(), json!([0.0, 0.2, 0.35, 0.5]));
+    scene_cr.layers = vec![clip];
+    doc_cr.scenes = vec![scene_cr.clone()];
+    let mut ctx_cr = CheckContext::new();
+    ctx_cr.media_sizes.insert(
+        "/api/media/clip.mp4".to_string(),
+        MediaSize {
+            width: 1920.0,
+            height: 1080.0,
+            is_screenshot: false,
+        },
+    );
+    let rep_cr = check_scene(
+        &doc_cr,
+        &scene_cr,
+        &CheckOptions {
+            codes: Some(vec!["crop_no_subject".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &ctx_cr,
+    )
+    .unwrap();
+    let sug_cr = rep_cr
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "crop_no_subject")
+        .expect("crop_no_subject auto_fix");
+    assert!(sug_cr.auto);
+    assert_eq!(sug_cr.ops[0]["op"].as_str(), Some("frame_shot"));
+
+    // 5. off_beat: 50ms near-miss snaps auto:true onto beat grid; 110ms stays auto:false.
+    let run_off_beat = |start_t: f64| {
+        let (mut d, mut s) = make_doc_and_scene(4.0);
+        d.rhythm = Some(kino_schema::Rhythm {
+            bpm: 120.0,
+            offset: 0.0,
+        });
+        let mut box_l = make_text_layer("card", "Beat Title", 400.0, 300.0, 64.0, 0.0, 4.0, 4.0);
+        box_l.role = Some(LayerRole::Headline);
+        box_l.animations.push(make_timed_anim(
+            "card.mv",
+            "x",
+            400.0,
+            600.0,
+            start_t,
+            start_t + 0.4,
+            "easeOut",
+        ));
+        s.layers = vec![box_l];
+        d.scenes = vec![s.clone()];
+        let mut ctx_ob = CheckContext::new();
+        ctx_ob.output_fps = 30.0;
+        check_scene(
+            &d,
+            &s,
+            &CheckOptions {
+                codes: Some(vec!["off_beat".to_string()]),
+                ..CheckOptions::data_only()
+            },
+            &ctx_ob,
+        )
+        .unwrap()
+    };
+    let rep_near = run_off_beat(1.05);
+    let sug_near = rep_near
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "off_beat")
+        .expect("off_beat 50ms auto_fix");
+    assert!(sug_near.auto, "50ms near-miss should auto-snap onto beat");
+    assert_eq!(sug_near.ops[0]["op"].as_str(), Some("update_animation"));
+    let rep_far = run_off_beat(1.11);
+    assert!(
+        !rep_far.findings.iter().any(|f| f.rule == "off_beat"),
+        "110ms miss exceeds 70ms near-miss window and must not fire off_beat: {:?}",
+        rep_far.findings
+    );
+}
+
+#[test]
+fn p1_regression_guards_and_extra_auto_fix_coverage() {
+    use crate::types::{PeopleData, PeopleSample, Rect};
+
+    // 1. FixSpec::Plate fallback mirrors sampled visible span when no direct animations exist.
+    let (mut doc_fb, mut scene_fb) = make_doc_and_scene(4.0);
+    let mut bare = make_text_layer("bare", "Mid", 300.0, 300.0, 56.0, 0.0, 4.0, 4.0);
+    bare.animations.clear();
+    scene_fb.layers = vec![bare];
+    doc_fb.scenes = vec![scene_fb.clone()];
+    let mut view_fb =
+        create_check_view(&doc_fb, &scene_fb.id, &CheckViewOptions::default()).unwrap();
+    let bare_item = view_fb
+        .items
+        .iter_mut()
+        .find(|i| i.id == "bare")
+        .expect("bare item");
+    let n = bare_item.samples.opacity.len();
+    assert!(n >= 10);
+    for (i, op) in bare_item.samples.opacity.iter_mut().enumerate().take(n) {
+        *op = if (3..=6).contains(&i) { 1.0 } else { 0.0 };
+    }
+    let fb_finding = Finding::new("contrast", Severity::Error, "low contrast").with_item("bare");
+    let fb_sug = fix_ops_for(
+        &FixSpec::Plate {
+            item_id: "bare".to_string(),
+            box_rect: Rect::new(280.0, 285.0, 520.0, 370.0),
+            fill: "#0b0b0c".to_string(),
+            opacity: 0.72,
+            radius: 8.0,
+            auto: true,
+        },
+        &fb_finding,
+        &view_fb,
+        &doc_fb,
+    );
+    assert!(fb_sug.auto);
+    let fb_add = fb_sug
+        .ops
+        .iter()
+        .find(|op| op["op"] == "add_layer")
+        .expect("fallback add_layer");
+    assert_eq!(fb_add["properties"]["visible"].as_bool(), Some(false));
+    assert!(
+        fb_sug
+            .ops
+            .iter()
+            .any(|op| op["op"] == "add_animation" && op["animation"]["kind"] == "show")
+    );
+    assert!(
+        fb_sug
+            .ops
+            .iter()
+            .any(|op| op["op"] == "add_animation" && op["animation"]["kind"] == "hide")
+    );
+
+    // 2. stacked_label near top edge moves safely inside frame (never y < 0).
+    let (mut doc_sl, mut scene_sl) = make_doc_and_scene(4.0);
+    let mut head_top = make_text_layer("head_top", "Top Head", 400.0, 80.0, 72.0, 0.0, 4.0, 4.0);
+    head_top.role = Some(LayerRole::Headline);
+    let lbl_top = make_text_layer("lbl_top", "EYEBROW", 400.0, 46.0, 20.0, 0.0, 4.0, 4.0);
+    scene_sl.layers = vec![lbl_top, head_top];
+    doc_sl.scenes = vec![scene_sl.clone()];
+    let rep_sl = check_scene(
+        &doc_sl,
+        &scene_sl,
+        &CheckOptions {
+            codes: Some(vec!["stacked_label".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::new(),
+    )
+    .unwrap();
+    let sl_sug = rep_sl
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "stacked_label")
+        .expect("stacked_label fix");
+    assert!(sl_sug.auto);
+    assert_eq!(sl_sug.ops[0]["op"].as_str(), Some("update_layer"));
+    assert!(
+        sl_sug.ops[0]["properties"]["y"].as_f64().unwrap() >= 40.0,
+        "label near top edge must move safely inside frame: {:?}",
+        sl_sug.ops[0]
+    );
+
+    // 3. text_collision with inverted vertical order (b2 above b1) separates cleanly inside bounds.
+    let (mut doc_tc, mut scene_tc) = make_doc_and_scene(4.0);
+    let bot = make_text_layer("bot", "Lower Title", 400.0, 491.0, 72.0, 0.0, 4.0, 4.0);
+    let top = make_text_layer("top", "Upper Title", 400.0, 420.0, 72.0, 0.0, 4.0, 4.0);
+    scene_tc.layers = vec![bot, top];
+    doc_tc.scenes = vec![scene_tc.clone()];
+    let rep_tc = check_scene(
+        &doc_tc,
+        &scene_tc,
+        &CheckOptions {
+            codes: Some(vec!["text_collision".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::new(),
+    )
+    .unwrap();
+    let tc_sug = rep_tc
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "text_collision")
+        .expect("inverted text_collision fix");
+    assert!(tc_sug.auto);
+    let moved_y = tc_sug.ops[0]["properties"]["y"].as_f64().unwrap();
+    assert!(
+        (0.0..=1080.0).contains(&moved_y),
+        "separated text must remain inside frame: {moved_y}"
+    );
+
+    // 4. speech_cut trailing cut when want_end > media_source_duration does NOT auto-truncate word.
+    let (mut doc_sc, mut scene_sc) = make_doc_and_scene(4.0);
+    let mut voice = create_layer(LayerType::Audio);
+    voice.id = "voice".to_string();
+    voice.name = "Voice".to_string();
+    voice.src = "/api/media/voice.wav".to_string();
+    voice.media_offset = 0.0;
+    voice.media_duration = 1.0;
+    voice.media_source_duration = 1.1;
+    scene_sc.layers = vec![voice];
+    doc_sc.scenes = vec![scene_sc.clone()];
+    let mut ctx_sc = CheckContext::new();
+    ctx_sc.speech.push(SpeechEntry {
+        layer_id: "voice".to_string(),
+        src: "/api/media/voice.wav".to_string(),
+        music: false,
+        transcript: Some(
+            serde_json::from_value(json!({
+                "words": [{ "text": "finish", "start": 0.8, "end": 1.3, "p": 0.99 }]
+            }))
+            .unwrap(),
+        ),
+        missing: None,
+        loudness: None,
+        levels: None,
+        change: None,
+    });
+    let rep_sc = check_scene(
+        &doc_sc,
+        &scene_sc,
+        &CheckOptions {
+            codes: Some(vec!["speech_cut".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &ctx_sc,
+    )
+    .unwrap();
+    let sc_sug = rep_sc
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "speech_cut")
+        .expect("trailing speech_cut fix");
+    assert!(
+        !sc_sug.auto && sc_sug.ops.is_empty(),
+        "trailing speech_cut beyond source end must not auto-truncate word: {sc_sug:?}"
+    );
+
+    // 5. small_on_empty emits auto:true Transform scaling the media up toward center.
+    let (mut doc_se, mut scene_se) = make_doc_and_scene(3.0);
+    scene_se.background = Paint::solid("#000000");
+    let mut island = create_layer(LayerType::Image);
+    island.id = "island".to_string();
+    island.name = "Island".to_string();
+    island.src = "/api/media/island.png".to_string();
+    island.x = 640.0;
+    island.y = 360.0;
+    island.width = 640.0;
+    island.height = 360.0;
+    scene_se.layers = vec![island];
+    doc_se.scenes = vec![scene_se.clone()];
+    let empty_p = FnFrameProvider {
+        func: |_, _, w, h| {
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = x >= w * 2 / 5 && x < w * 3 / 5 && y >= h * 2 / 5 && y < h * 3 / 5;
+                    let rgb = if inside {
+                        [220, 80, 40, 255]
+                    } else {
+                        [0, 0, 0, 255]
+                    };
+                    let i = ((y * w + x) * 4) as usize;
+                    pixels[i..i + 4].copy_from_slice(&rgb);
+                }
+            }
+            Ok(RgbaFrame {
+                width: w,
+                height: h,
+                pixels,
+                cover: None,
+                script_issues: Vec::new(),
+            })
+        },
+    };
+    let rep_se = check_scene(
+        &doc_se,
+        &scene_se,
+        &CheckOptions {
+            codes: Some(vec!["small_on_empty".to_string()]),
+            pixels: true,
+            ..CheckOptions::default()
+        },
+        &CheckContext::new().with_frame_provider(&empty_p),
+    )
+    .unwrap();
+    let se_sug = rep_se
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "small_on_empty")
+        .expect("small_on_empty auto_fix");
+    assert!(se_sug.auto);
+    assert_eq!(se_sug.ops[0]["op"].as_str(), Some("update_layer"));
+    assert!(se_sug.ops[0]["properties"]["scaleX"].as_f64().unwrap() > 1.0);
+
+    // 6. head_cut_off emits auto:true frame_shot.
+    let (mut doc_hc, mut scene_hc) = make_doc_and_scene(3.0);
+    let mut person_vid = create_layer(LayerType::Video);
+    person_vid.id = "person".to_string();
+    person_vid.name = "Person".to_string();
+    person_vid.src = "/api/media/person.mp4".to_string();
+    person_vid.width = 1920.0;
+    person_vid.height = 1080.0;
+    person_vid.media_duration = 3.0;
+    scene_hc.layers = vec![person_vid];
+    doc_hc.scenes = vec![scene_hc.clone()];
+    let mut ctx_hc = CheckContext::new();
+    ctx_hc.people.insert(
+        "/api/media/person.mp4".to_string(),
+        PeopleData {
+            samples: vec![
+                PeopleSample {
+                    t: 0.0,
+                    faces: Vec::new(),
+                    bodies: vec![[0.2, 0.0, 0.4, 0.8]],
+                    head_cut: true,
+                    saliency: Vec::new(),
+                },
+                PeopleSample {
+                    t: 1.5,
+                    faces: Vec::new(),
+                    bodies: vec![[0.2, 0.0, 0.4, 0.8]],
+                    head_cut: true,
+                    saliency: Vec::new(),
+                },
+            ],
+        },
+    );
+    let rep_hc = check_scene(
+        &doc_hc,
+        &scene_hc,
+        &CheckOptions {
+            codes: Some(vec!["head_cut_off".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &ctx_hc,
+    )
+    .unwrap();
+    let hc_sug = rep_hc
+        .auto_fixes
+        .iter()
+        .find(|s| s.rule == "head_cut_off")
+        .expect("head_cut_off auto_fix");
+    assert!(hc_sug.auto);
+    assert_eq!(hc_sug.ops[0]["op"].as_str(), Some("frame_shot"));
+
+    // 7. voice_under_bed muted bed guard (direct helper contract: zero-volume beds never unmute).
+    let (mut doc_vb, mut scene_vb) = make_doc_and_scene(6.0);
+    let mut voice_l = create_layer(LayerType::Audio);
+    voice_l.id = "v".to_string();
+    voice_l.name = "Voice".to_string();
+    voice_l.src = "/api/media/v.wav".to_string();
+    voice_l.media_duration = 6.0;
+    let mut muted_bed = create_layer(LayerType::Audio);
+    muted_bed.id = "muted_bed".to_string();
+    muted_bed.name = "Muted".to_string();
+    muted_bed.src = "/api/media/m.wav".to_string();
+    muted_bed.media_duration = 6.0;
+    muted_bed.volume = 0.0;
+    let mut loud_bed = create_layer(LayerType::Audio);
+    loud_bed.id = "loud_bed".to_string();
+    loud_bed.name = "Loud".to_string();
+    loud_bed.src = "/api/media/l.wav".to_string();
+    loud_bed.media_duration = 6.0;
+    loud_bed.volume = 0.03;
+    scene_vb.layers = vec![voice_l, muted_bed, loud_bed];
+    doc_vb.scenes = vec![scene_vb.clone()];
+    let make_curve = |f: fn(f64) -> f64| -> AudioLevelsData {
+        let lufs: Vec<f64> = (0..60).map(|i| f(i as f64 * 0.1)).collect();
+        AudioLevelsData {
+            step: 0.1,
+            duration: 6.0,
+            lufs,
+            integrated: Some(-16.0),
+        }
+    };
+    let mut ctx_vb = CheckContext::new();
+    ctx_vb.speech = vec![
+        SpeechEntry {
+            layer_id: "v".to_string(),
+            src: "/api/media/v.wav".to_string(),
+            music: false,
+            transcript: Some(
+                serde_json::from_value(json!({
+                    "words": [
+                        { "text": "We", "start": 0.5, "end": 0.8, "p": 0.99 },
+                        { "text": "keep", "start": 0.8, "end": 1.1, "p": 0.99 },
+                        { "text": "going", "start": 1.1, "end": 1.5, "p": 0.99 },
+                        { "text": "anyway.", "start": 1.5, "end": 2.0, "p": 0.99 }
+                    ]
+                }))
+                .unwrap(),
+            ),
+            missing: None,
+            loudness: None,
+            levels: Some(make_curve(|t| if t >= 1.1 { -28.0 } else { -12.0 })),
+            change: None,
+        },
+        SpeechEntry {
+            layer_id: "muted_bed".to_string(),
+            src: "/api/media/m.wav".to_string(),
+            music: true,
+            transcript: None,
+            missing: None,
+            loudness: None,
+            levels: Some(make_curve(|_| -10.0)),
+            change: None,
+        },
+        SpeechEntry {
+            layer_id: "loud_bed".to_string(),
+            src: "/api/media/l.wav".to_string(),
+            music: true,
+            transcript: None,
+            missing: None,
+            loudness: None,
+            levels: Some(make_curve(|_| -25.0)),
+            change: None,
+        },
+    ];
+    let rep_vb = check_scene(
+        &doc_vb,
+        &scene_vb,
+        &CheckOptions {
+            codes: Some(vec!["voice_under_bed".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &ctx_vb,
+    )
+    .unwrap();
+    for fix in &rep_vb.auto_fixes {
+        for op in &fix.ops {
+            assert_ne!(
+                op["layerId"].as_str(),
+                Some("muted_bed"),
+                "voice_under_bed must never touch or unmute a muted bed: {op:?}"
+            );
+            if op["layerId"].as_str() == Some("loud_bed") {
+                let v = op["properties"]["volume"].as_f64().unwrap();
+                assert!(
+                    v > 0.0 && v <= 0.03,
+                    "quiet bed must stay <= cur_vol without panicking: {v}"
+                );
+            }
+        }
+    }
 }

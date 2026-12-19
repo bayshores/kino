@@ -66,16 +66,17 @@ pub use effects::{
 pub use evaluate::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EvalContext, HIGHPASS_MAX, HIGHPASS_MIN,
     HIGHPASS_OPEN, LOW_CONFIDENCE, LOWPASS_MIN, LOWPASS_OPEN, MAX_ANIMATION_GROUP_DEPTH,
-    MAX_PIN_SAMPLES, MAX_TRACKS, OrderedVisibilityOp, RevealState, StaggerChange, StaggerItem,
-    StaggerOrder, StaggerPart, StaggerPlanResult, TEXT_LOOP_RAMP, TextLoopOffset,
-    UnitGroupPosition, VISIBILITY_TIME_TOLERANCE, WipeEdges, WipeField, WipeSettings,
-    animates_highpass, animates_lowpass, animates_speed, animates_volume, animation_tree_entries,
-    apply_pin, background_layer, background_paint_at, box_style_patch, effective_box_style,
-    enabled_animations, evaluate_layer, evaluate_scene, evaluate_scene_background,
-    flatten_animations, has_scene_finish, hidden_ranges, highpass_at, hold_low_frames,
-    holds_from_before_start, interpolate_reveal, is_animation_compatible, is_animation_enabled,
-    is_legacy_style_override, legacy_box_styles, letterbox_bar, low_runs, lowpass_at, mask_style,
-    mask_switched_off, normalize_reveal_value, operation_stagger, ordered_visibility_operations,
+    MAX_PIN_SAMPLES, MAX_TRACKS, OrderedVisibilityOp, RevealState, SceneDriftConfig,
+    SceneDriftDirection, StaggerChange, StaggerItem, StaggerOrder, StaggerPart, StaggerPlanResult,
+    TEXT_LOOP_RAMP, TextLoopOffset, UnitGroupPosition, VISIBILITY_TIME_TOLERANCE, WipeEdges,
+    WipeField, WipeSettings, animates_highpass, animates_lowpass, animates_speed, animates_volume,
+    animation_tree_entries, apply_pin, apply_scene_drift, background_layer, background_paint_at,
+    box_style_patch, effective_box_style, enabled_animations, evaluate_layer, evaluate_scene,
+    evaluate_scene_background, evaluate_scene_with_reduced_motion, flatten_animations,
+    has_scene_finish, hidden_ranges, highpass_at, hold_low_frames, holds_from_before_start,
+    interpolate_reveal, is_animation_compatible, is_animation_enabled, is_legacy_style_override,
+    legacy_box_styles, letterbox_bar, low_runs, lowpass_at, mask_style, mask_switched_off,
+    normalize_reveal_value, operation_stagger, ordered_visibility_operations, parse_scene_drift,
     path_at, resizable_sides, resize_anchor_shift, resize_anchor_uv, resolve_initial_animations,
     scene_finish_layers, speed_animations, speed_at, stagger_plan, stagger_slots, text_loop_offset,
     text_loop_unit, text_range_progress, total_unit_delay, unit_delay, unit_scatter,
@@ -97,11 +98,13 @@ pub use playback::{
 };
 pub use presets::{
     CatalogPresetDefinition, GeneratedPresetValues, PRESET_DIRECTIONS, PRESETS, WIPE_PARAMETERS,
-    discrete_progress, normalize_preset, preset_animation, preset_animation_name,
-    preset_definition, preset_definitions, preset_values, resolve_preset, shown_opacity,
+    discrete_progress, normalize_preset, preset_animation, preset_animation_for_frame,
+    preset_animation_name, preset_definition, preset_definitions, preset_values,
+    preset_values_for_frame, resolve_preset, shown_opacity,
 };
 pub use render_tree::{
     RenderAudioTrack, RenderLineArt, RenderMask, RenderMediaState, RenderNode, RenderNodeKind,
     RenderReveal, RenderTextData, RenderTransform, RenderTree, RenderTreeOptions,
     build_render_tree, build_render_tree_for_scene,
+    build_render_tree_for_scene_with_reduced_motion, build_render_tree_with_reduced_motion,
 };

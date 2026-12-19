@@ -3,8 +3,9 @@
 //! opening a window (`kino-app --snapshot <dir> --drive <script>`).
 //!
 //! Script: one step per line, `#` starts a comment.
-//! `move x y` · `down x y` · `up x y` · `click x y` · `scroll x y dx dy` · `keys cmd-k escape`
-//! · `type some text` · `wait ms` · `shot name` · `strip name frames every_ms`
+//! `move x y` · `down x y` · `up x y` · `click x y` · `dblclick x y` · `drag x1 y1 x2 y2`
+//! · `scroll x y dx dy` · `keys cmd-k escape` · `type some text` · `wait ms` · `shot name`
+//! · `strip name frames every_ms`
 
 use std::path::Path;
 use std::sync::Arc;
@@ -29,6 +30,9 @@ pub enum DriveStep {
     Down(f32, f32),
     Up(f32, f32),
     Click(f32, f32),
+    RightClick(f32, f32),
+    DoubleClick(f32, f32),
+    Drag(f32, f32, f32, f32),
     Scroll(f32, f32, f32, f32),
     Keys(String),
     Type(String),
@@ -61,6 +65,9 @@ pub fn parse_drive_script(source: &str) -> Result<Vec<DriveStep>, String> {
             ("down", [x, y]) => DriveStep::Down(*x, *y),
             ("up", [x, y]) => DriveStep::Up(*x, *y),
             ("click", [x, y]) => DriveStep::Click(*x, *y),
+            ("rclick", [x, y]) => DriveStep::RightClick(*x, *y),
+            ("dblclick", [x, y]) => DriveStep::DoubleClick(*x, *y),
+            ("drag", [x1, y1, x2, y2]) => DriveStep::Drag(*x1, *y1, *x2, *y2),
             ("scroll", [x, y, dx, dy]) => DriveStep::Scroll(*x, *y, *dx, *dy),
             ("wait", [ms]) => DriveStep::Wait(*ms as u64),
             ("keys", _) if !rest.is_empty() => DriveStep::Keys(rest.to_string()),
@@ -95,6 +102,58 @@ pub fn drive_workspace(
     out_dir: &Path,
 ) -> Result<Vec<String>, String> {
     drive_workspace_with(state, width, height, steps, out_dir, |_, _| {})
+}
+
+/// Draws the workspace offscreen once per state in one window (motion settled, no pictures
+/// saved) and gives where the `remember_place` element `key` was drawn each time; `None` when it
+/// was not drawn. Used to check that a menu keeps its place across hover and pick states.
+pub fn places_across_states(
+    states: Vec<AppState>,
+    width: f32,
+    height: f32,
+    key: &str,
+) -> Result<Vec<Option<gpui::Bounds<gpui::Pixels>>>, String> {
+    let mut states = states.into_iter();
+    let Some(first) = states.next() else {
+        return Ok(Vec::new());
+    };
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(width), px(height)), move |_, cx: &mut App| {
+            let fonts = register_bundled_fonts(cx);
+            cx.new(|cx| {
+                register_workspace_keybindings(cx);
+                KinoWorkspaceView::new(first, fonts, None, cx)
+            })
+        })
+        .map_err(|err| format!("open headless window: {err}"))?
+        .into();
+    let mut places = Vec::new();
+    let mut next = None;
+    loop {
+        if let Some(state) = next.take() {
+            cx.update_window(window, |root, _, cx| {
+                if let Ok(view) = root.downcast::<KinoWorkspaceView>() {
+                    view.update(cx, |view, cx| {
+                        view.state = state;
+                        cx.notify();
+                    });
+                }
+            })
+            .map_err(|err| format!("set state: {err}"))?;
+        }
+        crate::motion::forget_place(key);
+        draw(&mut cx, window)?;
+        places.push(crate::motion::remembered_place(key));
+        match states.next() {
+            Some(state) => next = Some(state),
+            None => return Ok(places),
+        }
+    }
 }
 
 /// The same, with a step that prepares the view before the first frame (for example attaching
@@ -144,6 +203,46 @@ pub fn drive_workspace_with(
                 send(&mut cx, window, mouse_move(*x, *y, None))?;
                 send(&mut cx, window, mouse_down(*x, *y))?;
                 send(&mut cx, window, mouse_up(*x, *y))?;
+            }
+            DriveStep::RightClick(x, y) => {
+                send(&mut cx, window, mouse_move(*x, *y, None))?;
+                send(
+                    &mut cx,
+                    window,
+                    mouse_down_button(*x, *y, MouseButton::Right, 1),
+                )?;
+                send(
+                    &mut cx,
+                    window,
+                    mouse_up_button(*x, *y, MouseButton::Right, 1),
+                )?;
+            }
+            DriveStep::DoubleClick(x, y) => {
+                send(&mut cx, window, mouse_move(*x, *y, None))?;
+                send(&mut cx, window, mouse_down_count(*x, *y, 2))?;
+                send(&mut cx, window, mouse_up_count(*x, *y, 2))?;
+            }
+            DriveStep::Drag(x1, y1, x2, y2) => {
+                send(&mut cx, window, mouse_move(*x1, *y1, None))?;
+                send(&mut cx, window, mouse_down(*x1, *y1))?;
+                let dx = x2 - x1;
+                let dy = y2 - y1;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist > 4.0 {
+                    // First move crosses GPUI's 2px DRAG_THRESHOLD to start the drag.
+                    let step = 4.0 / dist;
+                    send(
+                        &mut cx,
+                        window,
+                        mouse_move(x1 + dx * step, y1 + dy * step, Some(MouseButton::Left)),
+                    )?;
+                }
+                send(
+                    &mut cx,
+                    window,
+                    mouse_move(*x2, *y2, Some(MouseButton::Left)),
+                )?;
+                send(&mut cx, window, mouse_up(*x2, *y2))?;
             }
             DriveStep::Scroll(x, y, dx, dy) => send(
                 &mut cx,
@@ -227,21 +326,37 @@ fn mouse_move(x: f32, y: f32, pressed_button: Option<MouseButton>) -> PlatformIn
 }
 
 fn mouse_down(x: f32, y: f32) -> PlatformInput {
+    mouse_down_count(x, y, 1)
+}
+
+fn mouse_down_count(x: f32, y: f32, click_count: usize) -> PlatformInput {
+    mouse_down_button(x, y, MouseButton::Left, click_count)
+}
+
+fn mouse_down_button(x: f32, y: f32, button: MouseButton, click_count: usize) -> PlatformInput {
     PlatformInput::MouseDown(MouseDownEvent {
         position: point(px(x), px(y)),
         modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 1,
+        button,
+        click_count,
         first_mouse: false,
     })
 }
 
 fn mouse_up(x: f32, y: f32) -> PlatformInput {
+    mouse_up_count(x, y, 1)
+}
+
+fn mouse_up_count(x: f32, y: f32, click_count: usize) -> PlatformInput {
+    mouse_up_button(x, y, MouseButton::Left, click_count)
+}
+
+fn mouse_up_button(x: f32, y: f32, button: MouseButton, click_count: usize) -> PlatformInput {
     PlatformInput::MouseUp(MouseUpEvent {
         position: point(px(x), px(y)),
         modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 1,
+        button,
+        click_count,
     })
 }
 
@@ -341,6 +456,25 @@ mod tests {
         );
         assert!(
             parse_drive_script("click 10")
+                .unwrap_err()
+                .contains("line 1")
+        );
+        let gesture =
+            parse_drive_script("drag 100 200 180 200\ndblclick 100 200\n").expect("gesture script");
+        assert_eq!(
+            gesture,
+            vec![
+                DriveStep::Drag(100.0, 200.0, 180.0, 200.0),
+                DriveStep::DoubleClick(100.0, 200.0),
+            ]
+        );
+        assert!(
+            parse_drive_script("drag 1 2 3")
+                .unwrap_err()
+                .contains("line 1")
+        );
+        assert!(
+            parse_drive_script("dblclick 1")
                 .unwrap_err()
                 .contains("line 1")
         );

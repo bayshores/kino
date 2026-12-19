@@ -1,5 +1,5 @@
 //! What's new: short lines about each day's changes, from `whats-new.md` beside this crate.
-//! The newest day shows once as a card on Home after an update; Settings > Updates lists
+//! The newest day shows once as a card on Home after an update; Settings > General lists
 //! every day. Which day the person has seen is kept in `agent/ui-prefs.json`.
 
 use std::sync::OnceLock;
@@ -128,9 +128,9 @@ pub fn card_fits(width: f32, height: f32) -> bool {
     width >= 1240.0 && height >= 800.0
 }
 
-/// The card on Home: the newest day's lines, "See all" (Settings > Updates) and "Got it",
+/// The card on Home: the newest day's lines, "See all" (Settings > General) and "Got it",
 /// in the window's bottom right corner; when `compact`, a small "What's new" button (opens
-/// Settings > Updates) with a close mark. It eases in and eases out when closed.
+/// Settings > General) with a close mark. It eases in and eases out when closed.
 pub fn render_whats_new_card(
     shown: bool,
     compact: bool,
@@ -144,7 +144,14 @@ pub fn render_whats_new_card(
     };
     let theme = *theme;
     let sans = fonts.ui_sans.clone();
-    presence("whats-new-card", shown, move |t| {
+    // Each look keeps its own fade and hover state, so crossing the window-size line fades the
+    // other look in instead of swapping it under the pointer.
+    let card_id = if compact {
+        "whats-new-card-compact"
+    } else {
+        "whats-new-card"
+    };
+    presence(card_id, shown, move |t| {
         let button = |id: &'static str, label: &'static str, strong: bool| {
             let base = div()
                 .id(id)
@@ -172,7 +179,7 @@ pub fn render_whats_new_card(
         if compact {
             let wash = theme.fg0.opacity(0.08);
             return div()
-                .id("whats-new")
+                .id("whats-new-compact")
                 .absolute()
                 .bottom(px(20.0 - (1.0 - t) * 6.0))
                 .right(px(20.0))
@@ -264,7 +271,7 @@ pub fn render_whats_new_card(
     .into_any_element()
 }
 
-/// Every day, newest first, for Settings > Updates.
+/// Every day, newest first, for Settings > General.
 pub fn render_whats_new_list(theme: &KinoTheme) -> Div {
     let mut list = div().w_full().flex().flex_col().gap(px(20.0));
     for day in days() {

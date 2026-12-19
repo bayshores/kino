@@ -16,7 +16,7 @@ use crate::tries::{
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 34 canonical `notes` actions.
-pub const NOTES_ACTIONS: [&str; 34] = [
+pub const NOTES_ACTIONS: [&str; 35] = [
     "list",
     "add",
     "reply",
@@ -45,6 +45,7 @@ pub const NOTES_ACTIONS: [&str; 34] = [
     "critique",
     "verdict",
     "answer",
+    "wait",
     "withdraw",
     "plan_done",
     "helper",
@@ -165,6 +166,7 @@ pub async fn handle_notes(
             ))
             .await
         }
+        "wait" => crate::stop_wait::notes_wait(svc, &project_id, input).await,
         "withdraw" => action_withdraw(svc, &project_id, input).await,
         "helper" | "release" => action_crew(svc, &project_id, input, caller, &raw_action),
         "publish" => crate::publish::notes_publish(svc, &project_id, input).await,
@@ -1707,7 +1709,7 @@ async fn action_brief(
     if let Some(refused) = crate::brief_save::unknown_keys(input) {
         return Ok(refusal_response(refused));
     }
-    let saving = ["fields", "log", "no_playback"]
+    let saving = ["fields", "ask", "log", "no_playback"]
         .iter()
         .any(|key| input.get(*key).is_some_and(|value| !value.is_null()));
     // The video facts the next step reads: one read-only parse of the project.
@@ -1796,6 +1798,56 @@ async fn action_tries(
     project_id: &str,
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
+    let auto_sketch = input.get("options").is_none()
+        && input.get("variants").is_none()
+        && input.get("pick").is_none()
+        && input.get("reject").is_none()
+        && input.get("answer").is_none()
+        && (input.get("auto").and_then(Value::as_bool) == Some(true)
+            || input.get("kind").and_then(Value::as_str) == Some("sketch"));
+    if auto_sketch {
+        let entry = svc.store().get_project_readonly(project_id).await?;
+        let doc = entry.as_ref().map(|e| e.document.as_ref());
+        let project_name = doc.map(|d| d.name.as_str());
+        let house = svc.house().others(project_id, project_name);
+        let recent_decks = svc
+            .agent_state()
+            .recent_decks(project_id, crate::deck_variant::RECENT_PROJECTS)
+            .await
+            .unwrap_or_default();
+        let mut round_res: Result<Value, AgentError> = Ok(Value::Null);
+        svc.agent_state()
+            .update(project_id, |state| {
+                let rejections = crate::tries::read_taste_rejections(svc, state);
+                round_res = crate::tries::auto_create_sketch_round(
+                    state,
+                    doc,
+                    &house,
+                    &recent_decks,
+                    &rejections,
+                    input,
+                );
+            })
+            .await?;
+        let round = round_res?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "try_created", "projectId": project_id, "round": round }),
+        )
+        .await;
+        let id = round.get("id").and_then(Value::as_str).unwrap_or("?");
+        let q = round.get("question").and_then(Value::as_str).unwrap_or("");
+        return Ok(ToolResponse::ok(
+            json!({ "projectId": project_id, "round": round }),
+            format!("Created sketch round {id}: {q}"),
+        )
+        .with_next(format!(
+            "notes {{\"action\":\"tries\",\"pick\":\"A\",\"round\":\"{id}\"}}"
+        ))
+        .with_events(vec![event]));
+    }
+
     if input.get("options").is_some() || input.get("variants").is_some() {
         // A try or sketch round: every option's ops are tried on a copy first, so a refused
         // option refuses the whole round and nothing is kept; the clips render in the background.

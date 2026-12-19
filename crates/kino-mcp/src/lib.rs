@@ -141,6 +141,21 @@ impl McpServer {
         W: AsyncWrite + Unpin + Send,
     {
         let backend: Arc<dyn ToolBackend> = self.service.clone();
+        self.serve_with_backend(reader, writer, backend).await
+    }
+
+    /// Serve JSON-RPC 2.0 MCP traffic using a custom [`ToolBackend`] (for example, one that
+    /// forwards calls to a running desktop app server so live presence and events stay in sync).
+    pub async fn serve_with_backend<R, W>(
+        &self,
+        reader: R,
+        writer: W,
+        backend: Arc<dyn ToolBackend>,
+    ) -> Result<(), McpError>
+    where
+        R: AsyncRead + Unpin + Send,
+        W: AsyncWrite + Unpin + Send,
+    {
         serve_stream(reader, writer, backend, self.protocol_options()).await
     }
 }
@@ -152,6 +167,18 @@ pub async fn run_stdio(
 ) -> Result<(), McpError> {
     let server = McpServer::new(service, config);
     server.serve(tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+/// Run the MCP server over stdio using a custom [`ToolBackend`].
+pub async fn run_stdio_with_backend(
+    service: Arc<AgentService>,
+    backend: Arc<dyn ToolBackend>,
+    config: McpServerConfig,
+) -> Result<(), McpError> {
+    let server = McpServer::new(service, config);
+    server
+        .serve_with_backend(tokio::io::stdin(), tokio::io::stdout(), backend)
+        .await
 }
 
 #[cfg(test)]

@@ -93,10 +93,7 @@ impl SingleClient {
         match self {
             Self::Claude => home.join(".claude.json"),
             Self::Codex => home.join(".codex").join("config.toml"),
-            Self::Agy => home
-                .join(".gemini")
-                .join("antigravity")
-                .join("mcp_config.json"),
+            Self::Agy => home.join(".gemini").join("config").join("mcp_config.json"),
         }
     }
 
@@ -532,6 +529,25 @@ pub fn mcp_command(client: SingleClient, home: &Path) -> Option<String> {
             .unwrap_or_default()
             .to_string(),
     )
+}
+
+/// Whether `client`'s existing `kino` MCP entry is explicitly disabled (`"disabled": true`).
+pub fn mcp_is_disabled(client: SingleClient, home: &Path) -> bool {
+    if client == SingleClient::Codex {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(client.mcp_config_path(home)) else {
+        return false;
+    };
+    let Ok(config) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    config
+        .get("mcpServers")
+        .and_then(|servers| servers.get("kino"))
+        .and_then(|entry| entry.get("disabled"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 fn toml_quote(value: &str) -> String {

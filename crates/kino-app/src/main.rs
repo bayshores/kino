@@ -24,7 +24,7 @@ use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
     AboutKino, AppScreen, AppState, BundledFonts, CheckForUpdates, CloseWindow, CopyText, CutText,
     DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoYourVideo, HideApp, HideOtherApps,
-    KinoWorkspaceView, MinimizeWindow, OpenLicenses, OpenPalette, OpenProjectPage,
+    KinoWorkspaceView, MinimizeWindow, OpenLicenses, OpenPalette, OpenPermissions, OpenProjectPage,
     OpenReleaseNotes, OpenTools, OverlayState, PasteText, RedoTurn, SettingsSection, ShowAllApps,
     StageMode, StartRender, StepBack, StepForward, ThemeMode, ThemePreference, ToggleDrawer,
     ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
@@ -259,7 +259,25 @@ fn build_fixture(name: &str) -> AppState {
         }
         "settings" => {
             let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Settings(SettingsSection::Appearance);
+            s.screen = AppScreen::Settings(SettingsSection::General);
+            s
+        }
+        "permissions" => {
+            let mut s = AppState::demo_populated();
+            s.overlay = OverlayState::Permissions;
+            s.permissions = kino_platform::MacPermissionsSnapshot {
+                screen_recording: kino_platform::PermissionStatus::Allowed,
+                input_monitoring: kino_platform::PermissionStatus::NotAsked,
+                accessibility: kino_platform::PermissionStatus::Allowed,
+                microphone: kino_platform::PermissionStatus::NotAsked,
+                notifications: kino_platform::PermissionStatus::Denied,
+                desktop: kino_platform::FolderStatus::Allowed,
+                documents: kino_platform::FolderStatus::NotChecked,
+                downloads: kino_platform::FolderStatus::Denied,
+            };
+            s.permissions_pending_restart = vec![kino_platform::PermissionKind::InputMonitoring];
+            s.permissions_can_relaunch = true;
+            s.permissions_active_step = Some(kino_platform::PermissionKind::Microphone);
             s
         }
         // Activity with two found sounds to mark use or no.
@@ -278,51 +296,6 @@ fn build_fixture(name: &str) -> AppState {
                     ..FoundRef::default()
                 })
                 .collect();
-            s
-        }
-        // Project with several open check findings, for the findings list's hover and focus.
-        "checks" => {
-            use kino_ui::state::{CheckSeverity, QualityCheck};
-            let mut s = AppState::demo_populated();
-            s.drawer_open = true;
-            s.drawer_tab = kino_ui::DrawerTab::Project;
-            let finding = |id: &str, severity, title: &str, detail: &str, at| QualityCheck {
-                id: id.to_string(),
-                severity,
-                title: title.to_string(),
-                detail: detail.to_string(),
-                frame_time_secs: at,
-            };
-            s.checks = vec![
-                finding(
-                    "chk-duration",
-                    CheckSeverity::Warning,
-                    "Duration band",
-                    "Moving circle takes 2s to move; for its size that is slow (standard: 0.3-1.1s).",
-                    0.0,
-                ),
-                finding(
-                    "chk-font",
-                    CheckSeverity::Warning,
-                    "Default font",
-                    "1 text layer (Scene label) uses Inter, a common default font that no reference, style spec or brand chose.",
-                    0.0,
-                ),
-                finding(
-                    "chk-type",
-                    CheckSeverity::Error,
-                    "Type min",
-                    "Scene label is 14px tall; text this small is hard to read.",
-                    1.5,
-                ),
-                finding(
-                    "chk-margins",
-                    CheckSeverity::Ok,
-                    "Safe title margins clear",
-                    "All headlines stay inside title-safe bounds.",
-                    2.0,
-                ),
-            ];
             s
         }
         _ => AppState::demo_populated(),
@@ -403,7 +376,7 @@ fn build_snapshot_jobs(
         ));
 
         let mut settings = AppState::demo_populated();
-        settings.screen = AppScreen::Settings(SettingsSection::Appearance);
+        settings.screen = AppScreen::Settings(SettingsSection::General);
         jobs.push((
             format!("settings-{tag}.png"),
             with_mode(settings),
@@ -425,15 +398,6 @@ fn build_snapshot_jobs(
             jobs.push((
                 format!("drawer-activity-{tag}.png"),
                 with_mode(activity),
-                1280,
-                800,
-            ));
-
-            let mut project_tab = AppState::demo_populated();
-            project_tab.drawer_tab = DrawerTab::Project;
-            jobs.push((
-                format!("drawer-project-{tag}.png"),
-                with_mode(project_tab),
                 1280,
                 800,
             ));
@@ -472,6 +436,7 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Check for Updates...", CheckForUpdates),
                 MenuItem::separator(),
                 MenuItem::action("Settings...", GoSettings),
+                MenuItem::action("Mac Permissions...", OpenPermissions),
                 MenuItem::separator(),
                 MenuItem::action("Hide kino", HideApp),
                 MenuItem::action("Hide Others", HideOtherApps),
@@ -484,7 +449,7 @@ fn build_app_menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
-                MenuItem::action("All Projects", GoProjects),
+                MenuItem::action("All Videos", GoProjects),
                 MenuItem::separator(),
                 MenuItem::action("Render / Export", StartRender),
                 MenuItem::separator(),
@@ -495,7 +460,7 @@ fn build_app_menus() -> Vec<Menu> {
         Menu {
             name: "Edit".into(),
             items: vec![
-                MenuItem::action("Undo Last Edit", UndoTurn),
+                MenuItem::action("Undo", UndoTurn),
                 MenuItem::action("Redo", RedoTurn),
                 MenuItem::separator(),
                 MenuItem::os_action("Cut", CutText, OsAction::Cut),
@@ -513,12 +478,12 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Add a Tool", OpenTools),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Timeline", ToggleTimeline),
-                MenuItem::action("Toggle Drawer", ToggleDrawer),
+                MenuItem::action("Show/Hide Notes", ToggleDrawer),
                 MenuItem::action("Toggle Dark / Light Theme", ToggleTheme),
                 MenuItem::separator(),
                 MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
                 MenuItem::separator(),
-                MenuItem::action("Enter or Exit Full Screen", ToggleFullScreen),
+                MenuItem::action("Toggle Full Screen", ToggleFullScreen),
             ],
             disabled: false,
         },
@@ -529,7 +494,7 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Step Back", StepBack),
                 MenuItem::action("Step Forward", StepForward),
                 MenuItem::separator(),
-                MenuItem::action("Follow Agent", ToggleFollowAgent),
+                MenuItem::action("Follow Edits", ToggleFollowAgent),
             ],
             disabled: false,
         },
@@ -770,6 +735,7 @@ fn open_workspace_window(
                 if let Some(bridge) = live_bridge {
                     view.attach_live_bridge(bridge, cx);
                     view.turn_on_sound();
+                    view.open_permissions_if_needed(cx);
                 }
                 view
             })

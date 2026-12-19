@@ -189,6 +189,7 @@ pub fn render_storyboard_with_draft(
         .overflow_x_scroll()
         .children(state.storyboard.iter().enumerate().map(|(idx, shot)| {
             // The picked look eases in and out on each card.
+            let pick_id = SharedString::from(format!("board-shot-pick-{}", shot.id));
             let (shot, width, theme, fonts) = (shot.clone(), widths[idx], *theme, fonts.clone());
             let select_cb = on_event.cloned();
             div()
@@ -197,7 +198,7 @@ pub fn render_storyboard_with_draft(
                 .flex()
                 .flex_col()
                 .child(crate::motion::tween_on(
-                    ("board-shot-pick", idx),
+                    pick_id,
                     shot.selected,
                     move |sel| {
                         render_shot_card(
@@ -337,7 +338,9 @@ fn render_shot_card(
             .size_full()
             .rounded(px(14.0))
             .relative()
-            .when(sel > 0.0 && !matte, |el| {
+            // The border is always there and its color fades in, so picking a card never
+            // moves what is inside it.
+            .when(!matte, |el| {
                 el.border_1()
                     .border_color(mix(clear, theme.sapphire_rim, sel))
             })
@@ -495,8 +498,9 @@ fn note_button(label: &'static str, lit: bool, theme: &KinoTheme) -> gpui::State
                 crate::motion::MotionSpec::ARM_EMPTY,
             ),
         )
-        // Holds the button's width; the looks are drawn over it.
-        .child(div().opacity(0.0).child(label))
+        // Holds the button's width for the wider word ("Save note" over "Add note"), so the
+        // button keeps one size when its label changes; the looks are drawn over it.
+        .child(div().opacity(0.0).child("Save note"))
         .child(crate::motion::wipe("board-shot-note-arm", lit, move |_| {
             (
                 look(CrystalTone::Neutral, "board-shot-note-quiet"),

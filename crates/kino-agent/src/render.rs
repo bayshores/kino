@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use kino_audio::dsp::MixerConfig;
 use kino_audio::{DecodedClipCache, WavSampleFormat, stream_mixer_to_wav};
 use kino_render_gpu::export::{
     ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat, ExportRuntime,
@@ -30,7 +31,7 @@ use uuid::Uuid;
 use crate::AgentService;
 use crate::check::final_render_blockers;
 use crate::publish::{Sources, credits_text, plays_on_words, publish_line, sources_of};
-use crate::stage_media::{StageMedia, scene_sound};
+use crate::stage_media::{StageMedia, scene_sound_with_config};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 9 supported `render` output format names.
@@ -233,6 +234,173 @@ pub(crate) fn frame_quality(
         motion_samples,
         dither: dither && !preview_fast,
     })
+}
+
+/// Record house memory only for full final video renders, never still exports (`png`/`jpeg`).
+fn should_record_house_memory(is_final: bool, format: ExportOutputFormat) -> bool {
+    is_final && format.is_video()
+}
+
+/// Compute layout, structure, and type signatures for a completed final video render and persist
+/// them into `<data>/house/` via `HouseMemory::record`. Returns an error string on failure so
+/// callers can warn without failing the render receipt.
+pub(crate) async fn record_house_memory(
+    svc: &AgentService,
+    doc: &Document,
+    scene_id: &str,
+    rev: u64,
+) -> Result<(), String> {
+    let media = StageMedia::new(svc.media());
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let view_opts = kino_quality::CheckViewOptions {
+        fps: doc.fps.map(|f| f.as_f64()),
+        reuse: true,
+        fonts: Some(&fonts),
+    };
+    let view = kino_quality::create_check_view(doc, scene_id, &view_opts)
+        .map_err(|e| format!("create_check_view failed: {e}"))?;
+    let moments: Vec<Value> =
+        kino_quality::signatures::layout_moments(&view, 1.5, kino_store::HOUSE_MAX, None)
+            .into_iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect();
+    let markers: Vec<&kino_schema::Cue> = view
+        .cues
+        .iter()
+        .filter(|c| c.kind == kino_schema::CueKind::Marker)
+        .collect();
+    let beats: Vec<&kino_schema::Cue> = view
+        .cues
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.kind,
+                kino_schema::CueKind::Beat | kino_schema::CueKind::Accent
+            )
+        })
+        .collect();
+    let structure = kino_quality::signatures::structure_signature(&view, &markers, &beats)
+        .and_then(|s| serde_json::to_value(s).ok());
+    let type_sig = kino_quality::signatures::type_signature(&view, None)
+        .and_then(|t| serde_json::to_value(t).ok());
+    let mut extra = std::collections::BTreeMap::new();
+    let mut used_fonts: Vec<String> = Vec::new();
+    for scene in doc.scenes.iter().filter(|s| !s.is_component) {
+        for layer in &scene.layers {
+            if layer.layer_type != LayerType::Text {
+                continue;
+            }
+            let f = layer.font_family.trim();
+            if !f.is_empty() {
+                let lower = f.to_ascii_lowercase();
+                if !used_fonts.contains(&lower) {
+                    used_fonts.push(lower);
+                }
+            }
+        }
+    }
+    if let Some(t_fam) = type_sig
+        .as_ref()
+        .and_then(|t| t.get("family"))
+        .and_then(Value::as_str)
+        .filter(|f| !f.is_empty() && *f != "unknown")
+    {
+        let lower = t_fam.to_ascii_lowercase();
+        if !used_fonts.contains(&lower) {
+            used_fonts.push(lower);
+        }
+    }
+    if !used_fonts.is_empty() {
+        extra.insert("fonts".to_string(), json!(used_fonts));
+    }
+    if let Ok(state) = svc.agent_state().read(&doc.id).await
+        && let Some(deck) = &state.deck
+    {
+        let mut tags: Vec<String> = Vec::new();
+        let mut push_tag = |raw: &str| {
+            let lower = raw.trim().to_ascii_lowercase();
+            if !lower.is_empty() && !tags.contains(&lower) {
+                tags.push(lower);
+            }
+        };
+        if let Some(cards) = deck.get("cards").and_then(Value::as_array) {
+            for card in cards {
+                if let Some(tag) = card
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .or_else(|| card.as_str())
+                {
+                    push_tag(tag);
+                }
+            }
+        }
+        if let Some(sp) = deck.get("setPiece") {
+            if let Some(name) = sp.get("name").and_then(Value::as_str) {
+                push_tag(name);
+            }
+            if let Some(sp_tags) = sp.get("tags").and_then(Value::as_array) {
+                for tag in sp_tags.iter().filter_map(Value::as_str) {
+                    push_tag(tag);
+                }
+            }
+        }
+        if !tags.is_empty() {
+            extra.insert("deckCards".to_string(), json!(tags));
+        }
+    }
+    if let Some(cached) =
+        crate::check_facts::cached_perception(&svc.config().data_dir, &doc.id, rev, scene_id)
+        && let Some(vec_b64) = cached.mean_vector_b64
+        && vec_b64.len() <= 4096
+    {
+        extra.insert("visualVecVersion".to_string(), json!(1));
+        extra.insert("visualVec".to_string(), json!(vec_b64));
+    }
+    let record = kino_store::HouseMemoryRecord {
+        project_id: doc.id.clone(),
+        name: doc.name.clone(),
+        family: String::new(),
+        rev,
+        sig_version: kino_quality::signatures::SIGNATURE_VERSION,
+        saved_at: String::new(),
+        moments,
+        struct_version: structure
+            .as_ref()
+            .map(|_| kino_quality::signatures::STRUCTURE_VERSION),
+        structure,
+        type_version: type_sig
+            .as_ref()
+            .map(|_| kino_quality::signatures::TYPE_VERSION),
+        type_sig,
+        extra,
+    };
+    svc.house().record(record).map_err(|e| e.to_string())
+}
+
+/// Optional cosine visual-sameness comparison between two `HouseMemoryRecord` entries that carry
+/// a cached local SigLIP mean vector. Returns `None` cleanly for legacy records without `visualVec`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn visual_sameness_cosine(
+    a: &kino_store::HouseMemoryRecord,
+    b: &kino_store::HouseMemoryRecord,
+) -> Option<f32> {
+    if a.extra.get("visualVecVersion").and_then(Value::as_u64) != Some(1)
+        || b.extra.get("visualVecVersion").and_then(Value::as_u64) != Some(1)
+    {
+        return None;
+    }
+    let va = a.extra.get("visualVec")?.as_str()?;
+    let vb = b.extra.get("visualVec")?.as_str()?;
+    if va.len() > 4096 || vb.len() > 4096 {
+        return None;
+    }
+    let da = kino_ml::decode_vector(va).ok()?;
+    let db = kino_ml::decode_vector(vb).ok()?;
+    if da.len() != db.len() || da.is_empty() {
+        return None;
+    }
+    Some(kino_ml::cosine_similarity(&da, &db))
 }
 
 /// Dispatch `render` verb actions (`queue`, `status`, `wait`, `cancel`, `list`).
@@ -496,10 +664,69 @@ async fn action_queue(
         return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
     }
 
+    // Tier-3 local rendered-frame perception before final video export (cached per (project, rev, scene)).
+    // Note on audio: mix_scene_audio always routes through AudioMixer's 4x oversampled TruePeakLimiter
+    // at -1.0 dBTP (loudness.rs), so apply_true_peak_guard is intentionally not duplicated here.
+    let mut perception_notes = String::new();
+    if quality_tier == RenderQualityTier::Final && format.is_video() {
+        let media = std::sync::Arc::new(StageMedia::new(svc.media()));
+        let mut fonts = FontRegistry::with_bundled();
+        media.register_fonts(&mut fonts, &doc);
+        let cached = {
+            let svc_p = svc.clone();
+            let pid = project_id.clone();
+            let doc_p = std::sync::Arc::clone(&doc);
+            let scene_p = scene.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::check_facts::measure_and_cache_perception(
+                    &svc_p, &pid, rev, &doc_p, &scene_p, &fonts, &media,
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        if let Some(cached) = cached {
+            let findings = kino_quality::rules::perception::check_perception(&cached.facts);
+            let blocking: Vec<_> = findings
+                .iter()
+                .filter(|f| matches!(f.severity, kino_quality::Severity::Error))
+                .collect();
+            if !blocking.is_empty() {
+                let mut lines = vec![format!(
+                    "{} rendered-frame perception error(s) block final render:",
+                    blocking.len()
+                )];
+                for f in blocking.iter().take(6) {
+                    lines.push(format!("  error {}: {}", f.rule, f.message));
+                }
+                let refused = ToolResponse::error("check_failed", lines.join("\n"))
+                    .with_next(r#"check {"deep":true}"#);
+                let still = format.is_still();
+                return open_gates(svc, &project_id, rev, &doc, caller, still, refused).await;
+            }
+            let warns: Vec<_> = findings
+                .iter()
+                .filter(|f| matches!(f.severity, kino_quality::Severity::Warn))
+                .collect();
+            if !warns.is_empty() {
+                perception_notes = format!(
+                    "\nperception: {}",
+                    warns
+                        .iter()
+                        .take(4)
+                        .map(|f| f.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+        }
+    }
+
     // What a final render no longer waits on, said on its receipt: the review, viewer and critic passes
     // still open, and critic lines about something deleted since (render's fold, run 8).
     let mut open_notes = if quality_tier == RenderQualityTier::Final {
-        final_open_notes(
+        let mut notes = final_open_notes(
             svc,
             caller,
             &project_id,
@@ -509,7 +736,9 @@ async fn action_queue(
             format.is_still(),
             input.get("duration").and_then(Value::as_f64),
         )
-        .await?
+        .await?;
+        notes.push_str(&perception_notes);
+        notes
     } else {
         String::new()
     };
@@ -567,7 +796,7 @@ async fn action_queue(
         .get("out")
         .or_else(|| input.get("path"))
         .and_then(Value::as_str)
-        .map(PathBuf::from)
+        .map(|raw| ensure_output_extension(PathBuf::from(raw), format))
         .unwrap_or_else(|| {
             renders_dir.join(format!(
                 "{project_id}-r{rev}-{job_id}.{}",
@@ -820,6 +1049,9 @@ async fn action_queue(
     let lottie_quality = matches!(format, ExportOutputFormat::Lottie)
         && (frame_quality.motion_blur > 0.0 || frame_quality.dither);
     let scene_clone = scene.clone();
+    let record_house = should_record_house_memory(is_final, format);
+    let doc_for_house = Arc::clone(&doc);
+    let scene_id_bg = scene.id.clone();
 
     let wait_now = input.get("wait").and_then(Value::as_bool).unwrap_or(false);
     let handle = tokio::spawn(async move {
@@ -850,6 +1082,7 @@ async fn action_queue(
                     &loudness_choice,
                     &reference_loudness,
                     None,
+                    job.options.format,
                 )
                 .map_err(|e| RenderError::Render(e.to_string()))?
             {
@@ -890,6 +1123,14 @@ async fn action_queue(
                             .warnings
                             .push(format!("credits file not written: {e}")),
                     }
+                }
+                if record_house
+                    && let Err(e) =
+                        record_house_memory(&svc_bg, &doc_for_house, &scene_id_bg, rev).await
+                {
+                    artifact
+                        .warnings
+                        .push(format!("house memory not saved: {e}"));
                 }
                 if let Ok(mut hist) = finished_samples().lock() {
                     hist.push(FinishedJobSample {
@@ -1279,8 +1520,16 @@ pub(crate) fn render_stretch(
     let mut leveled = None;
     let choice = crate::loudness::Choice::Auto;
     if let Some(refs) = sound
-        && let Some(facts) = mix_scene_audio(svc, &scene, &wav, &choice, refs, Some((from, to)))
-            .map_err(|e| e.to_string())?
+        && let Some(facts) = mix_scene_audio(
+            svc,
+            &scene,
+            &wav,
+            &choice,
+            refs,
+            Some((from, to)),
+            ExportOutputFormat::Mp4,
+        )
+        .map_err(|e| e.to_string())?
     {
         leveled = facts;
         options.audio = Some(AudioMuxInput {
@@ -1317,8 +1566,16 @@ pub(crate) fn level_stretch(
         .ok_or_else(|| format!("scene {scene_id} is not in this project"))?;
     let wav = clip.with_extension("wav");
     let choice = crate::loudness::Choice::Fixed("asked".to_string(), level);
-    let Some(leveled) = mix_scene_audio(svc, scene, &wav, &choice, refs, Some((from, to)))
-        .map_err(|e| e.to_string())?
+    let Some(leveled) = mix_scene_audio(
+        svc,
+        scene,
+        &wav,
+        &choice,
+        refs,
+        Some((from, to)),
+        ExportOutputFormat::Mp4,
+    )
+    .map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };
@@ -1351,6 +1608,14 @@ pub(crate) fn level_stretch(
     Ok(leveled)
 }
 
+fn mixer_config_for_format(format: ExportOutputFormat) -> MixerConfig {
+    if matches!(format, ExportOutputFormat::Mp4) {
+        MixerConfig::for_lossy_aac()
+    } else {
+        MixerConfig::default()
+    }
+}
+
 /// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
 /// otherwise the loudness facts (`None` inside for loudness off or a silent mix). "auto" follows
 /// `refs`, the saved references' loudness, when one is measured. The level is measured over
@@ -1363,8 +1628,14 @@ fn mix_scene_audio(
     choice: &crate::loudness::Choice,
     refs: &[crate::loudness::RefLoudness],
     window: Option<(f64, f64)>,
+    format: ExportOutputFormat,
 ) -> Result<Option<Option<Value>>, AgentError> {
-    let mix = scene_sound(svc.media(), scene, &DecodedClipCache::default_budget());
+    let mix = scene_sound_with_config(
+        svc.media(),
+        scene,
+        &DecodedClipCache::default_budget(),
+        mixer_config_for_format(format),
+    );
     if !mix.problems.is_empty() {
         return Err(AgentError::Internal(mix.problems.join("; ")));
     }
@@ -1389,6 +1660,19 @@ fn mix_scene_audio(
     stream_mixer_to_wav(&mut mixer, duration, WavSampleFormat::Pcm16, &mut writer)
         .map_err(|e| AgentError::Internal(format!("audio mix export failed: {e}")))?;
     Ok(Some(loudness))
+}
+
+fn ensure_output_extension(mut path: PathBuf, format: ExportOutputFormat) -> PathBuf {
+    let ext = format.extension();
+    if !matches!(format, ExportOutputFormat::PngSequenceDir)
+        && !path.is_dir()
+        && path.extension().is_none()
+        && path.file_name().is_some()
+        && !ext.is_empty()
+    {
+        path.set_extension(ext);
+    }
+    path
 }
 
 #[cfg(test)]
@@ -1475,5 +1759,270 @@ mod tests {
             "{center:?}"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn record_house_memory_writes_signatures_and_steers_subsequent_proposals() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-house-recall-{}", Uuid::new_v4()));
+        let svc =
+            AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
+        let caller = CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "Alpha Campaign" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create alpha");
+        let pid_a = created.data["project"].as_str().expect("pid_a").to_string();
+
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({
+                "project": pid_a,
+                "ops": [
+                    { "op": "update_scene", "properties": { "duration": 4.0, "background": "#101218" } },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text",
+                            "name": "HeroTitle",
+                            "text": "NIGHT RUN",
+                            "x": 160,
+                            "y": 320,
+                            "width": 1200,
+                            "height": 180,
+                            "fontFamily": "Big Shoulders",
+                            "fontSize": 120,
+                            "fontWeight": 900,
+                            "fill": "#f4f4f0"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text",
+                            "name": "CaptionLine",
+                            "text": "cut hard on the drop",
+                            "x": 160,
+                            "y": 560,
+                            "width": 900,
+                            "height": 90,
+                            "fontFamily": "Bricolage Grotesque",
+                            "fontSize": 48,
+                            "fontWeight": 800,
+                            "fill": "#e6e6e0"
+                        }
+                    }
+                ]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("edit alpha");
+
+        svc.agent_state()
+            .update(&pid_a, |state| {
+                state.deck = Some(json!({
+                    "seed": 11,
+                    "reroll": 0,
+                    "cards": [
+                        { "tag": "mask-wipe", "group": "transition" },
+                        { "tag": "slow-push", "group": "camera" },
+                        { "tag": "type-words", "group": "type" }
+                    ],
+                    "setPiece": { "kind": "technique", "name": "Split-Screen", "tags": ["Dual-Frame"] }
+                }));
+            })
+            .await
+            .expect("save deck");
+
+        let entry_a = svc
+            .store()
+            .get_project_readonly(&pid_a)
+            .await
+            .expect("get alpha")
+            .expect("alpha entry");
+        let scene_a_id = entry_a.document.scenes[0].id.clone();
+
+        record_house_memory(&svc, &entry_a.document, &scene_a_id, entry_a.revision)
+            .await
+            .expect("record house memory");
+
+        let house_file = svc.house().file_of(&pid_a);
+        assert!(house_file.exists(), "expected house file at {house_file:?}");
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&house_file).expect("read house"))
+                .expect("parse house");
+        assert_eq!(raw["projectId"], json!(pid_a));
+        assert!(
+            raw["moments"].as_array().is_some_and(|m| !m.is_empty()),
+            "expected non-empty moments, got {}",
+            raw["moments"]
+        );
+        assert!(
+            raw["type"]["family"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "expected type.family, got {}",
+            raw["type"]
+        );
+        assert_eq!(
+            raw["fonts"],
+            json!(["big shoulders", "bricolage grotesque"])
+        );
+        assert_eq!(
+            raw["deckCards"],
+            json!([
+                "mask-wipe",
+                "slow-push",
+                "type-words",
+                "split-screen",
+                "dual-frame"
+            ])
+        );
+
+        // Still exports (png/jpeg) must NOT record HouseMemory even when quality is final.
+        assert!(should_record_house_memory(true, ExportOutputFormat::Mp4));
+        assert!(!should_record_house_memory(true, ExportOutputFormat::Png));
+        assert!(!should_record_house_memory(false, ExportOutputFormat::Mp4));
+
+        // Project A excludes itself from HouseMemory::others.
+        assert!(
+            svc.house()
+                .others(&pid_a, Some("Alpha Campaign"))
+                .is_empty(),
+            "HouseMemory::others must exclude the querying project"
+        );
+
+        // Project B reads HouseMemory::others and rotates away from Project A's font pair and deck.
+        let others = svc.house().others("project-b", Some("Beta Cut"));
+        assert_eq!(others.len(), 1);
+        let state_b = kino_store::AgentState {
+            brief: Some(json!({
+                "rev": 2,
+                "fields": { "ask": { "text": "a hard edit AMV", "by": "you" } },
+                "style": { "idea": "speed and shadow", "signatures": [{ "beat": 2 }] },
+            })),
+            ..kino_store::AgentState::default()
+        };
+        let call = crate::direction_lock::lock_call_with_house(&state_b, false, false, &others);
+        let display_offer = call["input"]["fields"]["style"]["fonts"]["display"]["family"]
+            .as_str()
+            .expect("display offer");
+        assert!(
+            !display_offer.contains("Big Shoulders") && display_offer.contains("Anybody"),
+            "expected direction_lock to rotate away from Big Shoulders, got {display_offer}"
+        );
+        let tags = crate::deck_variant::house_tags(&others, crate::deck_variant::RECENT_PROJECTS);
+        assert!(tags.contains("mask-wipe"));
+        assert!(tags.contains("slow-push"));
+        assert!(tags.contains("type-words"));
+        assert!(tags.contains("split-screen"));
+        assert!(tags.contains("dual-frame"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn house_memory_optional_visual_vec_stays_bounded_and_legacy_compatible() {
+        let legacy_json = json!({
+            "projectId": "legacy-1",
+            "name": "Legacy",
+            "family": "legacy",
+            "rev": 1,
+            "sigVersion": 1,
+            "savedAt": "2026-01-01T00:00:00.000Z",
+            "moments": []
+        });
+        let legacy: kino_store::HouseMemoryRecord =
+            serde_json::from_value(legacy_json).expect("legacy record parses");
+        assert!(visual_sameness_cosine(&legacy, &legacy).is_none());
+
+        let vec_a = kino_ml::l2_normalize(&[1.0_f32; 8]);
+        let vec_b = kino_ml::l2_normalize(&[1.0_f32; 8]);
+        let enc_a = kino_ml::encode_vector(&vec_a);
+        let enc_b = kino_ml::encode_vector(&vec_b);
+        assert!(enc_a.len() <= 4096);
+
+        let mut rec_a = legacy.clone();
+        rec_a.extra.insert("visualVecVersion".into(), json!(1));
+        rec_a.extra.insert("visualVec".into(), json!(enc_a));
+        let mut rec_b = legacy.clone();
+        rec_b.extra.insert("visualVecVersion".into(), json!(1));
+        rec_b.extra.insert("visualVec".into(), json!(enc_b));
+
+        let roundtrip: kino_store::HouseMemoryRecord =
+            serde_json::from_slice(&serde_json::to_vec(&rec_a).unwrap()).unwrap();
+        let sim = visual_sameness_cosine(&roundtrip, &rec_b).expect("cosine similarity");
+        assert!(sim > 0.99, "expected identical vectors near 1.0, got {sim}");
+        assert!(visual_sameness_cosine(&roundtrip, &legacy).is_none());
+
+        // Reject wrong visualVecVersion and oversized visualVec payloads cleanly.
+        let mut wrong_ver = rec_a.clone();
+        wrong_ver.extra.insert("visualVecVersion".into(), json!(99));
+        assert!(visual_sameness_cosine(&wrong_ver, &rec_b).is_none());
+
+        let mut oversized = rec_a.clone();
+        oversized
+            .extra
+            .insert("visualVec".into(), json!("A".repeat(4097)));
+        assert!(visual_sameness_cosine(&oversized, &rec_b).is_none());
+    }
+
+    #[test]
+    fn ensure_output_extension_appends_missing_ext_and_keeps_explicit_ext() {
+        assert_eq!(
+            ensure_output_extension(PathBuf::from("pulse-teaser"), ExportOutputFormat::Mp4),
+            PathBuf::from("pulse-teaser.mp4")
+        );
+        assert_eq!(
+            ensure_output_extension(
+                PathBuf::from("/tmp/my.dir/pulse-teaser"),
+                ExportOutputFormat::Mp4
+            ),
+            PathBuf::from("/tmp/my.dir/pulse-teaser.mp4")
+        );
+        assert_eq!(
+            ensure_output_extension(
+                PathBuf::from("/tmp/pulse-teaser.mov"),
+                ExportOutputFormat::Mp4
+            ),
+            PathBuf::from("/tmp/pulse-teaser.mov")
+        );
+        assert_eq!(
+            ensure_output_extension(
+                PathBuf::from("/tmp/pulse-teaser.mp4"),
+                ExportOutputFormat::Mp4
+            ),
+            PathBuf::from("/tmp/pulse-teaser.mp4")
+        );
+        assert_eq!(
+            ensure_output_extension(
+                PathBuf::from("/tmp/frames"),
+                ExportOutputFormat::PngSequenceDir
+            ),
+            PathBuf::from("/tmp/frames")
+        );
+        let dir = std::env::temp_dir().join(format!("kino-ext-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        assert_eq!(
+            ensure_output_extension(dir.clone(), ExportOutputFormat::Mp4),
+            dir
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mixer_config_for_mp4_uses_lossy_aac_headroom() {
+        assert_eq!(
+            mixer_config_for_format(ExportOutputFormat::Mp4).limiter_ceiling_db,
+            -1.6
+        );
+        assert_eq!(
+            mixer_config_for_format(ExportOutputFormat::Mov).limiter_ceiling_db,
+            -1.0
+        );
     }
 }

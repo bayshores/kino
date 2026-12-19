@@ -35,9 +35,10 @@ pub enum OpsError {
 }
 
 pub use animations::{
-    ANIMATION_GROUP_OP_TYPES, AnimationEditChange, add_layer_animation, animation_edit_problem,
-    animation_list_problem, animation_order, animation_partners, apply_animation_group_op,
-    background_animation_problem, compose_animations, convert_scene_animations,
+    ANIMATION_GROUP_OP_TYPES, AnimationEditChange, add_layer_animation,
+    add_layer_animation_with_context, animation_edit_problem, animation_list_problem,
+    animation_order, animation_partners, apply_animation_group_op, background_animation_problem,
+    build_timing_context, build_timing_context_parts, compose_animations, convert_scene_animations,
     delete_layer_animation, duplicate_animations, edit_animation_tree, edit_scene_animations,
     enabled_value_problem, follow_entrance, fresh_animation_ids, is_animation_group_op,
     map_animation_tree, minimum_animation_scale, preset_actions, rename_scene_animation,
@@ -89,9 +90,9 @@ pub use grouping::{
 pub use helpers::{
     BOARD_FOLLOW_SECONDS, BoardSpanSnapshot, FrameShotResult, HAND_DRAWN_EASING, OutlineTextResult,
     SoundLevelData, apply_poses, apply_project_update, apply_style_text_range, board_span_before,
-    color_filter_steps, convert_layer_to_shape, draws_stroke, fit_new_text, follow_board_length,
-    follow_clip_timing, follow_last_layers, follow_scene_length, frame_shot, kept_waivers,
-    normalize_letterbox_value, normalize_scene_finish_value, normalize_shutter_angle,
+    color_filter_steps, convert_layer_to_shape, draws_stroke, extract_focus_anchor, fit_new_text,
+    follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length, frame_shot,
+    kept_waivers, normalize_letterbox_value, normalize_scene_finish_value, normalize_shutter_angle,
     outline_text_layers, patch_text_layer, refresh_behavior_links, resize_text_layer_schema,
     script_patch, settle_deleted_moves, with_doodle, with_waiver, without_waiver,
 };

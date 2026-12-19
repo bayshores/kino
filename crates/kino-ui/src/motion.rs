@@ -1636,8 +1636,41 @@ mod tests {
         assert!(!covers(&bands, 1300.0, 100.0));
         assert!(covers(&bands, 10.0, 890.0));
         assert!(bands.len() <= 2 + 2 * 600);
+        assert!(theme_wipe_inner_bands(window, button, 0.0, 1.0).is_empty());
+        assert!(theme_wipe_inner_bands(window, button, -5.0, 1.0).is_empty());
+        let inner = theme_wipe_inner_bands(window, button, 300.0, 1.0);
+        assert!(covers(&inner, 1300.0, 100.0));
+        assert!(!covers(&inner, 10.0, 890.0));
+        for a in &inner {
+            for b in &bands {
+                let x_overlap = a.origin.x < b.origin.x + b.size.width
+                    && b.origin.x < a.origin.x + a.size.width;
+                let y_overlap = a.origin.y < b.origin.y + b.size.height
+                    && b.origin.y < a.origin.y + a.size.height;
+                assert!(
+                    !(x_overlap && y_overlap),
+                    "inner {a:?} overlapped outer {b:?}"
+                );
+            }
+        }
         let reach = theme_wipe_reach(window, button);
         assert!(theme_wipe_bands(window, button, reach + 1.0, 1.0).is_empty());
+        let full_inner = theme_wipe_inner_bands(window, button, reach + 1.0, 1.0);
+        assert!(covers(&full_inner, 10.0, 890.0));
+        assert_eq!(theme_wipe_radius(100.0, 500.0, 0.0), 100.0);
+        assert_eq!(theme_wipe_radius(100.0, 500.0, 1.0), 500.0);
+        assert_eq!(
+            theme_wipe_duration(600, 0.0, 1000.0),
+            Duration::from_millis(90)
+        );
+        assert_eq!(
+            theme_wipe_duration(600, 500.0, 1000.0),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            theme_wipe_duration(600, 1000.0, 1000.0),
+            Duration::from_millis(600)
+        );
 
         // The editor's panels slide in one after another and land as the growth ends.
         let first = MotionSpec::PANEL_STAGGER;
@@ -2356,6 +2389,201 @@ pub fn presence<E: IntoElement>(
     tween
 }
 
+/// Like `presence`, but the room the content takes in its row grows and shrinks with it, so
+/// neighbors slide aside instead of jumping when it comes or goes. For pills and buttons in a row.
+pub fn presence_w<E: IntoElement>(
+    id: impl Into<ElementId>,
+    shown: bool,
+    build: impl FnOnce(f32) -> E + 'static,
+) -> Tween {
+    presence(id, shown, move |t| {
+        ease_size("presence-size", SizeAxis::Width, t, build(t))
+    })
+}
+
+/// Like `presence`, but the content's height grows and shrinks with it, so what sits below
+/// slides instead of jumping. For cards, rows and sections in a column.
+pub fn presence_h<E: IntoElement>(
+    id: impl Into<ElementId>,
+    shown: bool,
+    build: impl FnOnce(f32) -> E + 'static,
+) -> Tween {
+    presence(id, shown, move |t| {
+        ease_size("presence-size", SizeAxis::Height, t, build(t))
+    })
+}
+
+/// Like `presence_keep`, with the content's height eased (see `presence_h`).
+pub fn presence_keep_h<T: Clone + 'static, E: IntoElement>(
+    id: impl Into<ElementId>,
+    value: Option<T>,
+    build: impl FnOnce(T, f32) -> E + 'static,
+) -> PresenceKeep<T> {
+    presence_keep(id, value, move |value, t| {
+        ease_size("presence-size", SizeAxis::Height, t, build(value, t))
+    })
+}
+
+/// Which side of a box `ease_size` scales.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SizeAxis {
+    Width,
+    Height,
+}
+
+/// Content whose box takes `amount` (0 to 1) of its natural width or height, clipped to it. At
+/// 1 the content is laid out as usual; below 1 the box uses the size measured on earlier frames,
+/// so the content itself never squeezes or rewraps while the box eases.
+pub struct EaseSize {
+    id: ElementId,
+    axis: SizeAxis,
+    amount: f32,
+    child: Option<AnyElement>,
+    probe: Rc<Cell<Option<Size<Pixels>>>>,
+}
+
+/// A box that eases its width or height with `amount` (see `EaseSize`).
+pub fn ease_size(
+    id: impl Into<ElementId>,
+    axis: SizeAxis,
+    amount: f32,
+    child: impl IntoElement,
+) -> EaseSize {
+    EaseSize {
+        id: id.into(),
+        axis,
+        amount: amount.clamp(0.0, 1.0),
+        child: Some(child.into_any_element()),
+        probe: Rc::new(Cell::new(None)),
+    }
+}
+
+/// The box `ease_size` gives content of `natural` size at `amount`: the eased side scaled, the
+/// other side as measured.
+pub fn eased_box(natural: Size<Pixels>, axis: SizeAxis, amount: f32) -> Size<Pixels> {
+    let amount = amount.clamp(0.0, 1.0);
+    match axis {
+        SizeAxis::Width => Size {
+            width: natural.width * amount,
+            height: natural.height,
+        },
+        SizeAxis::Height => Size {
+            width: natural.width,
+            height: natural.height * amount,
+        },
+    }
+}
+
+impl Element for EaseSize {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        use gpui::{ParentElement, Styled};
+
+        let natural = global_id.and_then(|id| {
+            window.with_element_state(id, |state: Option<Option<Size<Pixels>>>, _| {
+                let natural = state.flatten();
+                (natural, natural)
+            })
+        });
+        let child = self.child.take().expect("laid out once");
+        let probe = self.probe.clone();
+        let measure = gpui::canvas(
+            move |bounds, _, _| probe.set(Some(bounds.size)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let at_rest = self.amount >= 0.999;
+        let mut element = match (at_rest, self.axis) {
+            // Settled: the content takes its own room; only measure it.
+            (true, _) => gpui::div().relative().child(child).child(measure),
+            (false, SizeAxis::Width) => {
+                let size = eased_box(natural.unwrap_or_default(), SizeAxis::Width, self.amount);
+                gpui::div()
+                    .relative()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .w(size.width)
+                    .h(size.height)
+                    .child(
+                        gpui::div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .whitespace_nowrap()
+                            .child(child)
+                            .child(measure),
+                    )
+            }
+            (false, SizeAxis::Height) => {
+                let natural_h = natural.map_or(gpui::px(0.0), |n| n.height);
+                gpui::div()
+                    .relative()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .h(natural_h * self.amount)
+                    .child(
+                        gpui::div()
+                            .relative()
+                            .flex_shrink_0()
+                            .child(child)
+                            .child(measure),
+                    )
+            }
+        }
+        .into_any_element();
+        (element.request_layout(window, cx), element)
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+        if let (Some(id), Some(measured)) = (global_id, self.probe.get()) {
+            window.with_element_state(id, |_: Option<Option<Size<Pixels>>>, _| {
+                ((), Some(measured))
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
 /// Words that cross-fade when they change: the old words lift away while the new ones settle
 /// in. Text style comes from the parent. The first words shown do not animate.
 pub struct TextSwap {
@@ -2383,6 +2611,17 @@ impl MotionSpec {
     /// Words replacing other words in a label.
     pub const TEXT_SWAP: Duration = Duration::from_millis(200);
     pub const TEXT_SWAP_PX: f32 = 5.0;
+}
+
+/// How wide `text` is in the text style it is laid out in (the parent's).
+fn words_width(text: &gpui::SharedString, window: &mut Window) -> Pixels {
+    let style = window.text_style();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_line(text.replace('\n', " ").into(), size, &[run], None)
+        .width
 }
 
 /// How far a text swap is at `now` (0 = old words, 1 = new words), and whether it still runs.
@@ -2456,6 +2695,13 @@ impl Element for TextSwap {
         let mut label = gpui::div().relative().whitespace_nowrap();
         label = match previous {
             Some(previous) if progress < 1.0 => label
+                // The label's width glides from the old words' to the new words', so what sits
+                // beside it slides instead of jumping.
+                .w(lerp_px(
+                    words_width(&previous, window),
+                    words_width(&text, window),
+                    progress,
+                ))
                 .child(
                     gpui::div()
                         .absolute()
@@ -3084,6 +3330,53 @@ pub fn theme_wipe_bands(
     out
 }
 
+/// The parts of a `size` window strictly inside a circle of `radius` around `origin`, as
+/// horizontal `band`-tall slices. Uses the same conservative `dy` as [`theme_wipe_bands`] so
+/// inner and outer bands never overlap.
+pub fn theme_wipe_inner_bands(
+    size: Size<Pixels>,
+    origin: Point<Pixels>,
+    radius: f32,
+    band: f32,
+) -> Vec<Bounds<Pixels>> {
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    let (cx, cy) = (f32::from(origin.x), f32::from(origin.y));
+    if radius <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    let band = band.max(0.25);
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds {
+        origin: gpui::point(gpui::px(x0), gpui::px(y0)),
+        size: gpui::size(gpui::px(x1 - x0), gpui::px(y1 - y0)),
+    };
+    let top = (cy - radius).clamp(0.0, h);
+    let bottom = (cy + radius).clamp(0.0, h);
+    let mut out = Vec::new();
+    let mut y0 = top;
+    while y0 < bottom {
+        let y1 = (y0 + band).min(bottom);
+        let dy = (y0 - cy).abs().max((y1 - cy).abs());
+        let half = (radius * radius - dy * dy).max(0.0).sqrt();
+        let (left, right) = ((cx - half).clamp(0.0, w), (cx + half).clamp(0.0, w));
+        if right > left {
+            out.push(rect(left, y0, right, y1));
+        }
+        y0 = y1;
+    }
+    out
+}
+
+/// Eased radius for a theme wipe moving from `start` to `target` at normalized time `t`.
+pub fn theme_wipe_radius(start: f32, target: f32, t: f32) -> f32 {
+    start + (target - start) * THEME_WIPE_EASE.sample(t.clamp(0.0, 1.0))
+}
+
+/// Duration proportional to remaining wipe distance so reversals feel snappy.
+pub fn theme_wipe_duration(base_ms: u64, distance: f32, reach: f32) -> Duration {
+    let frac = (distance / reach.max(1.0)).clamp(0.15, 1.0) as f64;
+    Duration::from_millis((base_ms as f64 * frac).round() as u64)
+}
+
 /// `bounds` grown by `by` on every side.
 fn dilate(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
     Bounds {
@@ -3127,6 +3420,11 @@ pub fn remember_place(key: impl Into<String>) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// Forgets where `key` was drawn, so the next `remembered_place` says whether it was drawn again.
+pub fn forget_place(key: &str) {
+    PLACES.with(|places| places.borrow_mut().remove(key));
 }
 
 /// Where the `remember_place` element for `key` was drawn last, if it was.

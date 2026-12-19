@@ -303,20 +303,78 @@ fn main() {
             800,
         ),
         (
-            "stage-zoomed",
+            "workspace-new-empty",
             {
                 let mut s = AppState::demo_populated();
-                s.stage_maximized = true;
+                s.layers.clear();
+                for scene in &mut s.scenes {
+                    scene.empty = true;
+                }
+                s.voice.headline = "Reading the brief".to_string();
+                s.voice.working = true;
                 s
             },
             1280,
             800,
         ),
         (
-            "drawer-project",
+            "stage-material",
+            {
+                use kino_ui::state::{FoundRef, MediaItem, WorkStep};
+                let mut s = AppState::demo_populated();
+                s.layers.clear();
+                for scene in &mut s.scenes {
+                    scene.empty = true;
+                }
+                s.voice.working = true;
+                s.studying.found = vec![
+                    FoundRef {
+                        id: "r1".into(),
+                        title: "Night drive lyric edit".into(),
+                        maker: "Studio Nine".into(),
+                        length_label: "0:42".into(),
+                        ..Default::default()
+                    },
+                    FoundRef {
+                        id: "r2".into(),
+                        title: "Type on beat promo".into(),
+                        maker: "Hollow".into(),
+                        length_label: "0:30".into(),
+                        ..Default::default()
+                    },
+                ];
+                s.media = vec![
+                    MediaItem {
+                        id: "m1".into(),
+                        name: "scorned.mp3".into(),
+                        kind_label: "Audio".into(),
+                        duration_label: "2:48".into(),
+                        size_label: "4 MB".into(),
+                    },
+                    MediaItem {
+                        id: "m2".into(),
+                        name: "city-rain.mp4".into(),
+                        kind_label: "Video".into(),
+                        duration_label: "0:12".into(),
+                        size_label: "22 MB".into(),
+                    },
+                ];
+                s.live_steps = vec![WorkStep {
+                    summary: "Finding the beats".into(),
+                    detail: "beats of scorned for the cuts".into(),
+                    done: false,
+                    ..Default::default()
+                }];
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "stage-zoomed",
             {
                 let mut s = AppState::demo_populated();
-                s.drawer_tab = DrawerTab::Project;
+                s.stage_maximized = true;
                 s
             },
             1280,
@@ -347,27 +405,30 @@ fn main() {
             "screen-settings",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Appearance);
+                s.screen = AppScreen::Settings(SettingsSection::General);
                 s
             },
             1280,
             800,
         ),
         (
-            "settings-approvals",
+            "settings-ask-first",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Approvals);
+                s.screen = AppScreen::Settings(SettingsSection::AskFirst);
                 s
             },
             1280,
             800,
         ),
         (
-            "settings-render",
+            "settings-advanced",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Render);
+                s.screen = AppScreen::Settings(SettingsSection::Performance);
+                s.settings.render_cache_used_bytes = 248_000_000;
+                s.settings.preview_cache_used_bytes = 94_000_000;
+                s.settings.frame_cache_used_bytes = 42_000_000;
                 s
             },
             1280,
@@ -475,6 +536,241 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
+            // The agent mid-turn: plan step, eight calls (two folded), a failed check, the running
+            // look; an earlier reply's steps opened from their chip.
+            "drawer-live-steps",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Chat;
+                s.voice.working = true;
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 1,
+                    total: 5,
+                    current: "Find the song".into(),
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Read the brief and study references".into(),
+                            done: true,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Find the song".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build Act 1 opening cut".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Mix audio and sound effects".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Inspect frames and export final MP4".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                let step = |summary: &str, detail: &str, result: &str, failed: bool| {
+                    kino_ui::state::WorkStep {
+                        summary: summary.into(),
+                        done: true,
+                        detail: detail.into(),
+                        result: result.into(),
+                        failed,
+                        at_ms: None,
+                    }
+                };
+                s.live_steps = vec![
+                    step("Reading the video", "start the trailer", "", false),
+                    step("Writing the plan", "five steps", "", false),
+                    step("Looking up moves", "reference trailers", "", false),
+                    step(
+                        "Setting up the project",
+                        "import the song",
+                        "Scorned.m4a",
+                        false,
+                    ),
+                    step(
+                        "Editing",
+                        "cut the intro to the drop",
+                        "6 changes, 4 new",
+                        false,
+                    ),
+                    step(
+                        "Checking the video",
+                        "before the first look",
+                        "2 errors",
+                        true,
+                    ),
+                    step("Editing", "fix the title overlap", "2 changes", false),
+                    kino_ui::state::WorkStep {
+                        summary: "Looking at frames".into(),
+                        detail: "see the first 8 seconds against the beat".into(),
+                        ..Default::default()
+                    },
+                ];
+                s.open_steps.insert("m-2".into());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            // Brand-new project right after sending the first prompt: animated startup canvas
+            // on the stage, expanded Plan checklist and live steps in the single tabless chat.
+            "stage-startup-working",
+            {
+                let mut s = AppState::demo_empty_1s();
+                s.stage_mode = StageMode::Live;
+                s.drawer_open = true;
+                s.scenes.clear();
+                s.layers.clear();
+                s.media.clear();
+                s.project.title = "Launch teaser".into();
+                s.voice.working = true;
+                s.voice.work_phase = "Researching visual pacing".into();
+                s.chat_messages = vec![kino_ui::state::ChatMessage {
+                    id: "m-1".into(),
+                    sender: "You".into(),
+                    is_user: true,
+                    text: "Make a kinetic 15-second launch teaser with bold type and crisp cuts."
+                        .into(),
+                    timestamp_label: "10:15 PM".into(),
+                    frame_time_secs: None,
+                    is_frame_note: false,
+                    work_steps: Vec::new(),
+                    project_rev: None,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 1,
+                    total: 4,
+                    current: "Research pacing and pick fonts".into(),
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Set up 1080p canvas at 30 fps".into(),
+                            done: true,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Research pacing and pick fonts".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build Act 1 typography reveal".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Inspect frames and render preview".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Setting up the project".into(),
+                        done: true,
+                        detail: "1920x1080 at 30 fps".into(),
+                        result: "ready".into(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Writing the plan".into(),
+                        done: true,
+                        detail: "4 steps".into(),
+                        result: String::new(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Looking up moves".into(),
+                        done: false,
+                        detail: "Kinetic launch openers and clean serif pairings".into(),
+                        result: String::new(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                ];
+                s.open_steps.insert(kino_ui::state::PLAN_STEPS_ID.into());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "stage-startup-working-light",
+            {
+                let mut s = AppState::demo_empty_1s();
+                s.stage_mode = StageMode::Live;
+                s.drawer_open = true;
+                s.scenes.clear();
+                s.layers.clear();
+                s.media.clear();
+                s.project.title = "Launch teaser".into();
+                s.voice.working = true;
+                s.voice.work_phase = "Researching visual pacing".into();
+                s.chat_messages = vec![kino_ui::state::ChatMessage {
+                    id: "m-1".into(),
+                    sender: "You".into(),
+                    is_user: true,
+                    text: "Make a kinetic 15-second launch teaser with bold type and crisp cuts."
+                        .into(),
+                    timestamp_label: "10:15 PM".into(),
+                    frame_time_secs: None,
+                    is_frame_note: false,
+                    work_steps: Vec::new(),
+                    project_rev: None,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 1,
+                    total: 4,
+                    current: "Research pacing and pick fonts".into(),
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Set up 1080p canvas at 30 fps".into(),
+                            done: true,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Research pacing and pick fonts".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build Act 1 typography reveal".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Inspect frames and render preview".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Setting up the project".into(),
+                        done: true,
+                        detail: "1920x1080 at 30 fps".into(),
+                        result: "ready".into(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Looking up moves".into(),
+                        done: false,
+                        detail: "Kinetic launch openers and clean serif pairings".into(),
+                        result: String::new(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                ];
+                s.open_steps.insert(kino_ui::state::PLAN_STEPS_ID.into());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
             // A range pointed at on the timeline, and the note box about it.
             "timeline-pointed-range",
             {
@@ -523,52 +819,17 @@ fn main() {
             ThemeMode::Light,
         ),
         (
-            "settings-stops",
+            // A missing media tool shows the install row.
+            "settings-video",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Stops);
+                s.screen = AppScreen::Settings(SettingsSection::Video);
+                s.settings.gifski_ok = false;
                 s
             },
             1280,
             800,
             ThemeMode::Dark,
-        ),
-        (
-            "settings-export",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Export);
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Light,
-        ),
-        (
-            "settings-notify",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Notify);
-                s.settings.notify_permission = kino_ui::state::NotifyState::Denied;
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Dark,
-        ),
-        (
-            "settings-storage",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Storage);
-                s.settings.render_cache_used_bytes = 248_000_000;
-                s.settings.preview_cache_used_bytes = 94_000_000;
-                s.settings.frame_cache_used_bytes = 42_000_000;
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Light,
         ),
         (
             "settings-agents",
@@ -598,26 +859,17 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
-            "settings-screens",
+            // All of General, tall enough for notifications (not allowed yet) and a ready update.
+            "settings-general-end",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Screens);
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Dark,
-        ),
-        (
-            "settings-updates",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Updates);
+                s.screen = AppScreen::Settings(SettingsSection::General);
                 s.settings.update_ready_version = Some("0.10.0".to_string());
+                s.settings.notify_permission = kino_ui::state::NotifyState::Denied;
                 s
             },
             1280,
-            800,
+            2200,
             ThemeMode::Light,
         ),
         (
@@ -666,6 +918,99 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
+            "settings-agents-agy-disconnected",
+            {
+                use kino_agent::connections::{AgentLink, CommandLink, Connections};
+                use kino_agent::setup::SingleClient;
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Agents);
+                s.connections = Some(Connections {
+                    agents: vec![
+                        (SingleClient::Claude, AgentLink::UpToDate),
+                        (SingleClient::Codex, AgentLink::UpToDate),
+                        (SingleClient::Agy, AgentLink::NotConnected),
+                    ],
+                    command: CommandLink::UpToDate(std::path::PathBuf::from("/usr/local/bin/kino")),
+                });
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "stage-working-stop",
+            {
+                let mut s = AppState::demo_populated();
+                s.voice.working = true;
+                s.voice.headline = "Tightening the opening cut...".to_string();
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "chat-rewind-list",
+            {
+                let mut s = AppState::demo_populated();
+                s.project.rev = 5;
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
+                s.overlay = OverlayState::Rewind {
+                    target_message_id: None,
+                    selected: 0,
+                    direct: false,
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "chat-rewind-scope",
+            {
+                let mut s = AppState::demo_populated();
+                s.project.rev = 5;
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
+                s.overlay = OverlayState::Rewind {
+                    target_message_id: Some("m-1".to_string()),
+                    selected: 0,
+                    direct: false,
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "chat-rewind-scope-light",
+            {
+                let mut s = AppState::demo_populated();
+                s.project.rev = 5;
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
+                s.overlay = OverlayState::Rewind {
+                    target_message_id: Some("m-1".to_string()),
+                    selected: 0,
+                    direct: false,
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
             "overlay-confirm",
             {
                 let mut s = AppState::demo_populated();
@@ -699,16 +1044,18 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Stop);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Stop,
-                    question: "Approve rough cut before color and sound?".to_string(),
-                    context_detail: Some("Checkpoint after 3 assembled shots.".to_string()),
+                    question: "Storyboard: 14 shots, 0:30".to_string(),
+                    context_detail: Some(
+                        "Bans I guessed (which are yours?): never: no glow".to_string(),
+                    ),
                     options: Vec::new(),
                     watched_index: 0,
                     span_start_secs: Some(0.0),
                     span_end_secs: Some(18.0),
                     note_text: String::new(),
                     primary_label: "Approve".to_string(),
-                    secondary_label: None,
-                    reject_label: Some("Ask for changes".to_string()),
+                    secondary_label: Some("Approve with note".to_string()),
+                    reject_label: Some("Redo".to_string()),
                 });
                 s
             },
@@ -904,4 +1251,134 @@ fn main() {
         }
     }
     let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
+
+    steady_menus();
+}
+
+/// The Home menus keep one place and size whatever the pointer rests on or picks (AGENTS.md,
+/// "UI stays put"): each is drawn in every state and its box must not move by half a pixel.
+fn steady_menus() {
+    use kino_ui::NewVideoPopover;
+    use kino_ui::state::{AgentModelChoice, AgentModelList};
+
+    let list = |models: usize, efforts: &[&str]| AgentModelList {
+        models: (0..models)
+            .map(|n| AgentModelChoice {
+                id: format!("model-{n}"),
+                name: format!("Model number {n}"),
+                efforts: efforts.iter().map(|e| e.to_string()).collect(),
+                watches_video: n % 2 == 1,
+            })
+            .collect(),
+        default_efforts: efforts.iter().map(|e| e.to_string()).collect(),
+    };
+    let mut base = AppState::demo_new_video(DockLayout::TahoeGlass);
+    base.agent_model_lists = [
+        (
+            "claude-code",
+            list(4, &["low", "medium", "high", "xhigh", "max"]),
+        ),
+        (
+            "codex",
+            list(
+                6,
+                &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+            ),
+        ),
+        ("agy", list(5, &[])),
+    ]
+    .into_iter()
+    .map(|(k, l)| (k.to_string(), l))
+    .collect();
+
+    let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
+    let mut cases: Vec<(NewVideoPopover, String, AppState)> = Vec::new();
+    for selected in apps {
+        for shown in apps {
+            let mut s = base.clone();
+            s.new_video_popover = NewVideoPopover::Agent;
+            s.settings.selected_agent_app = selected.to_string();
+            s.new_video_model_app = Some(shown.to_string());
+            cases.push((NewVideoPopover::Agent, format!("{selected} / {shown}"), s));
+        }
+    }
+    for aspect in ["16:9", "9:16", "1:1", "4:5"] {
+        for resolution in ["720p", "1080p", "4K"] {
+            let mut s = base.clone();
+            s.new_video_popover = NewVideoPopover::Format;
+            s.new_video_aspect = aspect.to_string();
+            s.new_video_resolution = resolution.to_string();
+            cases.push((NewVideoPopover::Format, format!("{aspect} {resolution}"), s));
+        }
+    }
+    for fps in [24, 25, 30, 50, 60] {
+        let mut s = base.clone();
+        s.new_video_popover = NewVideoPopover::Fps;
+        s.new_video_fps = fps;
+        cases.push((NewVideoPopover::Fps, format!("{fps} fps"), s));
+    }
+
+    let started = std::time::Instant::now();
+    for menu in [
+        NewVideoPopover::Agent,
+        NewVideoPopover::Format,
+        NewVideoPopover::Fps,
+    ] {
+        let key = format!("steady:{menu:?}");
+        let (names, states): (Vec<_>, Vec<_>) = cases
+            .iter()
+            .filter(|(m, _, _)| *m == menu)
+            .map(|(_, name, state)| (name.clone(), state.clone()))
+            .unzip();
+        assert_one_place(&key, &names, states);
+    }
+
+    // The command palette keeps one box whether many, a few or no commands match what is typed.
+    let queries = ["", "re", "pla", "export", "zzzzzz"];
+    let states: Vec<AppState> = queries
+        .iter()
+        .map(|query| {
+            let mut s = base.clone();
+            s.overlay = kino_ui::state::OverlayState::Palette {
+                query: query.to_string(),
+            };
+            s
+        })
+        .collect();
+    let names: Vec<String> = queries.iter().map(|q| format!("typed \"{q}\"")).collect();
+    assert_one_place("steady:Palette", &names, states);
+
+    println!(
+        "headless_render [steady menus]: agent, format, frame rate and command palette hold still ({:.1} s)",
+        started.elapsed().as_secs_f32()
+    );
+}
+
+/// Draws `states` in one window and asserts the `remember_place` box `key` never moves or resizes.
+fn assert_one_place(key: &str, names: &[String], states: Vec<AppState>) {
+    let places =
+        kino_ui::drive::places_across_states(states, 1280.0, 800.0, key).expect("draw menu states");
+    let first = places[0].unwrap_or_else(|| panic!("{key} was not drawn for {}", names[0]));
+    for (name, place) in names.iter().zip(&places) {
+        let place = place.unwrap_or_else(|| panic!("{key} was not drawn for {name}"));
+        let moved = [
+            place.origin.x - first.origin.x,
+            place.origin.y - first.origin.y,
+            place.size.width - first.size.width,
+            place.size.height - first.size.height,
+        ]
+        .into_iter()
+        .any(|d| f32::from(d).abs() > 0.5);
+        assert!(
+            !moved,
+            "{key} moved: {} at {first:?}, {name} at {place:?}",
+            names[0]
+        );
+        let bottom = f32::from(place.origin.y + place.size.height);
+        let right = f32::from(place.origin.x + place.size.width);
+        assert!(
+            f32::from(place.origin.y) >= 0.0 && bottom <= 800.0 && right <= 1280.0,
+            "{key} runs out of the 1280x800 window for {name}: {place:?}"
+        );
+    }
 }

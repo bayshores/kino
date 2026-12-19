@@ -78,11 +78,11 @@ pub fn render_reference(
     };
 
     let status_phrase = if reference.waveform_peaks.is_empty() && reference.measured {
-        "No sound in"
+        "No audio detected"
     } else if reference.waveform_peaks.is_empty() {
-        "Measuring..."
+        "Analyzing audio..."
     } else {
-        "Agent is listening to..."
+        "Listening to reference"
     };
 
     let header = div()
@@ -136,6 +136,10 @@ pub fn render_reference(
     )
     .px(px(16.0))
     .gap(px(0.0))
+    // One width for both labels ("Pause preview" is the longer), so the reason line beside the
+    // button never reflows when it is pressed.
+    .min_w(px(168.0))
+    .justify_center()
     .child(crate::motion::text_swap("ref-play-words", play_label))
     .child({
         // The marks cross-fade; at rest only the settled mark is drawn.
@@ -167,35 +171,29 @@ pub fn render_reference(
         }
     });
 
-    let mut meta_chips = div()
+    // Tempo and mood arrive after the first look: each chip eases in (its own space included)
+    // instead of popping in and shoving the others.
+    let late_chip = |id: &'static str, label: &str| {
+        let (label, theme, fonts) = (label.to_string(), *theme, fonts.clone());
+        crate::motion::presence_w(id, !label.trim().is_empty(), move |_| {
+            div()
+                .pl(px(Geometry::GAP))
+                .child(badge_chip(label, ChipTone::Neutral, &theme, &fonts))
+        })
+    };
+    let meta_chips = div()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(Geometry::GAP))
         .child(badge_chip(
             format_short_time(reference.duration_secs),
             ChipTone::Neutral,
             theme,
             fonts,
-        ));
-
-    if !reference.tempo_label.trim().is_empty() {
-        meta_chips = meta_chips.child(badge_chip(
-            reference.tempo_label.clone(),
-            ChipTone::Neutral,
-            theme,
-            fonts,
-        ));
-    }
-    if !reference.mood_label.trim().is_empty() {
-        meta_chips = meta_chips.child(badge_chip(
-            reference.mood_label.clone(),
-            ChipTone::Neutral,
-            theme,
-            fonts,
-        ));
-    }
+        ))
+        .child(late_chip("ref-tempo-chip", &reference.tempo_label))
+        .child(late_chip("ref-mood-chip", &reference.mood_label));
 
     let hero_card = page_card(theme, 20.0)
         .flex_1()
@@ -423,21 +421,37 @@ fn render_waveform_panel(
                 .justify_between()
                 .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_META))
+                // Fixed cells: the running time changes every tick and the beat count appears
+                // later, and neither may push the other labels around.
                 .child(
                     div()
+                        .w(px(64.0))
+                        .flex_shrink_0()
                         .text_color(theme.fg0)
                         .child(format_short_time(reference.playhead_secs)),
                 )
-                .child(div().text_color(theme.fg1).child(crate::motion::text_swap(
-                    "ref-beats-marked",
-                    if reference.beat_markers.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{} beats marked", reference.beat_markers.len())
-                    },
-                )))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .justify_center()
+                        .text_color(theme.fg1)
+                        .child(crate::motion::text_swap(
+                            "ref-beats-marked",
+                            if reference.beat_markers.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{} beats marked", reference.beat_markers.len())
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
                         .text_color(theme.fg1)
                         .child(format_short_time(reference.duration_secs)),
                 ),

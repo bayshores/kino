@@ -20,11 +20,12 @@ use serde::Deserialize;
 
 use crate::components::{
     CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, chevron_down_mark,
-    chevron_up_mark, optical_surface_backdrop,
+    chevron_up_mark, optical_surface_backdrop, picked_weight, steady_weight, steady_words,
 };
 use crate::input::render_editable_multiline;
 use crate::motion::{
-    MotionSpec, Spark, entrance, mix, presence, spark_canvas, text_swap, tween, tween_on, wipe,
+    MotionSpec, Spark, entrance, key_fade, mix, presence, presence_keep, spark_canvas, text_swap,
+    tween, tween_on, wipe,
 };
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
@@ -81,6 +82,68 @@ const DOCK_CTRL_H: f32 = 32.0;
 /// Prompt card size at full width.
 const CARD_MAX_W: f32 = 760.0;
 const CARD_H: f32 = 126.0;
+/// One line of the prompt's 16 px text.
+const PROMPT_LINE_H: f32 = 22.5;
+/// The prompt box shows this many lines before its words scroll.
+const PROMPT_MAX_LINES: usize = 6;
+/// A little wider than the average letter of the 16 px prompt type, so the guess never falls short.
+const PROMPT_CHAR_W: f32 = 7.4;
+
+thread_local! {
+    /// The prompt box's scroll position and the prompt length it last showed.
+    static PROMPT_SCROLL: (gpui::ScrollHandle, std::cell::Cell<usize>) =
+        (gpui::ScrollHandle::new(), std::cell::Cell::new(0));
+}
+
+/// How many lines `text` takes wrapped at `line_w`, word by word (a word wider than the line
+/// breaks anywhere), from a letter width a little wider than the real one.
+fn prompt_wrapped_lines(text: &str, line_w: f32) -> usize {
+    let per_line = ((line_w / PROMPT_CHAR_W).floor() as usize).max(1);
+    text.split('\n')
+        .map(|line| {
+            let mut lines = 1;
+            let mut used = 0usize;
+            // Pieces the text may wrap between: words, and links split after `/` and `?`.
+            let mut pieces = Vec::new();
+            for word in line.split(' ') {
+                let mut glued = false;
+                let mut rest = word;
+                while let Some(at) = rest.find(['/', '?']).filter(|at| at + 1 < rest.len()) {
+                    pieces.push((&rest[..=at], glued));
+                    rest = &rest[at + 1..];
+                    glued = true;
+                }
+                pieces.push((rest, glued));
+            }
+            for (piece, glued) in pieces {
+                let len = piece.chars().count();
+                let gap = usize::from(used > 0 && !glued);
+                let need = used + gap + len;
+                if need <= per_line {
+                    used = need;
+                } else if len <= per_line {
+                    lines += 1;
+                    used = len;
+                } else {
+                    // A piece wider than a line fills what is left and runs on to further lines.
+                    let total = used + gap + len;
+                    lines += (total - 1) / per_line;
+                    used = (total - 1) % per_line + 1;
+                }
+            }
+            lines
+        })
+        .sum()
+}
+
+/// Height the card adds for a prompt longer than the two lines it starts with, at most
+/// `PROMPT_MAX_LINES` lines and never more than `spare`.
+fn prompt_extra_height(text: &str, line_w: f32, spare: f32) -> f32 {
+    let lines = prompt_wrapped_lines(text, line_w).min(PROMPT_MAX_LINES);
+    let extra = lines.saturating_sub(2) as f32 * PROMPT_LINE_H;
+    extra.min((spare / PROMPT_LINE_H).floor() * PROMPT_LINE_H)
+}
+
 /// The Start button's width in the card's control row: the word alone, no icon.
 const START_W: f32 = 62.0;
 
@@ -497,7 +560,9 @@ pub fn render_new_video_with_motion(
         } else {
             36.0
         };
-    let composer_h = card_h;
+    // The group is placed for the card without its files row. The card eases to `card_h` on its
+    // own (`nv-card-h`), so adding a file grows it downward and nothing above it jumps.
+    let composer_h = CARD_H;
     let chips_h = if avail_w < 660.0 { 76.0 } else { 34.0 };
     let chips_gap = if small_h { 16.0 } else { 30.0 };
 
@@ -543,6 +608,12 @@ pub fn render_new_video_with_motion(
     let group_h = below_h + if show_hero { hero_h + hero_gap } else { 0.0 };
     let group_top = top_limit + ((room - group_h) * 0.4).max(0.0);
     let composer_top = group_top + if show_hero { hero_h + hero_gap } else { 0.0 };
+
+    // A long prompt grows the card downward, a line at a time, so nothing above it moves.
+    // Past the lines that fit, the words scroll inside the box.
+    let below_card = if show_chips { chips_gap + chips_h } else { 0.0 };
+    let spare = (bottom_limit - composer_top - card_h - below_card).max(0.0);
+    let card_h = card_h + prompt_extra_height(&state.new_video_prompt, card_w - 44.0, spare);
 
     // A soft dark band behind the prompt and the starters: bright streaks in a photo must
     // not cross the words. It fades to nothing above and below, so it has no edge.
@@ -697,7 +768,12 @@ pub fn render_new_video_with_motion(
     // control that opened them. On a window too short for that they open above the card.
     let card_left = ((width - card_w) * 0.5).max(pad_x);
     let menu_top = composer_top + card_h + 8.0;
-    let place = if menu_top + 190.0 <= height {
+    // The agent menu is taller than the others; it needs its whole height below the card.
+    let menu_h = match state.new_video_popover {
+        NewVideoPopover::Agent => AGENT_MENU_H,
+        _ => 190.0,
+    };
+    let place = if menu_top + menu_h <= height {
         PopoverPlace::Below(menu_top)
     } else {
         PopoverPlace::Above((height - composer_top + 12.0).max(16.0))
@@ -981,37 +1057,41 @@ fn render_starters_rail(
         let words: &'static str = label;
 
         // The picked chip's fill, rim and ink ease between the two looks.
-        rail = rail.child(tween_on(("nv-starter-tone", idx), active, move |t| {
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "nv-starter-{idx}"
-                ))))
-                .h(px(if matte { 30.0 } else { 34.0 }))
-                .px(px(if matte { 11.0 } else { 15.0 }))
-                .rounded(px(if matte { 7.0 } else { 999.0 }))
-                .bg(mix(off.0, on.0, t))
-                .border_1()
-                .border_color(mix(off.1, on.1, t))
-                .text_color(mix(off.2, on.2, t))
-                .font_family(ui_sans)
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .whitespace_nowrap()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .child(palette.wash(999.0))
-                .on_click(move |_, _, _| {
-                    if let Some(handler) = &cb {
-                        handler(StageEvent::SelectStarter(chosen.clone()));
-                    }
-                })
-                .child(words)
-        }));
+        rail = rail.child(tween_on(
+            SharedString::from(format!("nv-starter-tone-{label}")),
+            active,
+            move |t| {
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "nv-starter-{idx}"
+                    ))))
+                    .h(px(if matte { 30.0 } else { 34.0 }))
+                    .px(px(if matte { 11.0 } else { 15.0 }))
+                    .rounded(px(if matte { 7.0 } else { 999.0 }))
+                    .bg(mix(off.0, on.0, t))
+                    .border_1()
+                    .border_color(mix(off.1, on.1, t))
+                    .text_color(mix(off.2, on.2, t))
+                    .font_family(ui_sans)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(palette.wash(999.0))
+                    .on_click(move |_, _, _| {
+                        if let Some(handler) = &cb {
+                            handler(StageEvent::SelectStarter(chosen.clone()));
+                        }
+                    })
+                    .child(steady_words(
+                        words,
+                        picked_weight(t, (FontWeight::MEDIUM, FontWeight::SEMIBOLD)),
+                        FontWeight::SEMIBOLD,
+                    ))
+            },
+        ));
     }
 
     rail
@@ -1036,6 +1116,16 @@ fn render_prompt_input_box(
         theme,
     );
 
+    // Words past the box's lines scroll; each change to them brings the end (the caret) back
+    // into view.
+    let scroll = PROMPT_SCROLL.with(|(handle, seen)| {
+        let len = state.new_video_prompt.len();
+        if seen.replace(len) != len {
+            handle.scroll_to_bottom();
+        }
+        handle.clone()
+    });
+
     div()
         .id("nv-prompt-input")
         .w_full()
@@ -1045,7 +1135,8 @@ fn render_prompt_input_box(
         .py(px(8.0))
         .text_color(palette.ink)
         .text_size(px(16.0))
-        .overflow_hidden()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
         .flex()
         .flex_row()
         .items_start()
@@ -1119,23 +1210,25 @@ fn picked_fill(
 }
 
 /// The words and marks of a chip or a menu option, in ink mixed from `ink.0` (quiet) to `ink.1`
-/// (picked); the weight switches halfway. `content` gets the same amount for its marks.
+/// (picked); the weight switches halfway without changing the width (`steady_weight`).
+/// `content` gets the same amount for its marks and is called once per copy.
 fn picked_ink(
     amount: f32,
     gap: f32,
     ink: (Hsla, Hsla),
     weight: (FontWeight, FontWeight),
-    content: impl FnOnce(f32) -> Vec<AnyElement>,
+    content: impl Fn(f32) -> Vec<AnyElement>,
 ) -> Div {
     let t = settle(amount);
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(gap))
-        .text_color(mix(ink.0, ink.1, t))
-        .font_weight(if t >= 0.5 { weight.1 } else { weight.0 })
-        .children(content(t))
+    steady_weight(picked_weight(t, weight), weight.1, move || {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(gap))
+            .children(content(t))
+    })
+    .text_color(mix(ink.0, ink.1, t))
 }
 
 /// A chip's lit amount: it rises with its menu's own fade (`lit` is the menu's open amount while
@@ -1157,7 +1250,7 @@ fn card_chip(
     lit: f32,
     palette: DockPalette,
     theme: &KinoTheme,
-    content: impl FnOnce(f32) -> Vec<AnyElement> + 'static,
+    content: impl Fn(f32) -> Vec<AnyElement> + 'static,
 ) -> Stateful<Div> {
     let matte = crate::theme::matte_look();
     let theme = *theme;
@@ -1220,11 +1313,7 @@ fn card_chip(
             palette.ink
         })
         .text_size(px(12.5))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .flex()
         .flex_row()
@@ -1293,7 +1382,7 @@ fn format_pill(
         move |t| {
             vec![
                 aspect_icon_mark(&aspect, mix(quiet_fg, lit_fg, t)).into_any_element(),
-                text_swap("nv-format-words", words).into_any_element(),
+                text_swap("nv-format-words", words.clone()).into_any_element(),
             ]
         },
     )
@@ -1320,7 +1409,7 @@ fn fps_pill(
         popover_t,
         palette,
         theme,
-        move |_| vec![text_swap("nv-fps-words", words).into_any_element()],
+        move |_| vec![text_swap("nv-fps-words", words.clone()).into_any_element()],
     )
     .on_click(move |_, _, _| {
         if let Some(h) = &cb {
@@ -1356,6 +1445,9 @@ fn agent_pill(
         (Some(name), Some(level)) => Some(format!("{name} {level}")),
         (name, level) => name.or(level),
     };
+    // Always there (empty when the app uses its own), so a new pick cross-fades and the pill's
+    // width glides. An en space stands in for the row's gap before the muted words.
+    let model = model.map(|m| format!("\u{2002}{m}")).unwrap_or_default();
     card_chip(
         "nv-agent-pill",
         active,
@@ -1363,12 +1455,19 @@ fn agent_pill(
         palette,
         theme,
         move |t| {
-            let mut words = vec![text_swap("nv-agent-words", agent_name).into_any_element()];
-            if let Some(name) = model {
-                words.push(div().text_color(quiet_fg).child(name).into_any_element());
-            }
-            words.push(chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element());
-            words
+            vec![
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(text_swap("nv-agent-words", agent_name.clone()))
+                    .child(
+                        div()
+                            .text_color(quiet_fg)
+                            .child(text_swap("nv-agent-model", model.clone())),
+                    )
+                    .into_any_element(),
+                chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element(),
+            ]
         },
     )
     .on_click(move |_, _, _| {
@@ -1429,10 +1528,10 @@ fn chosen_effort(state: &AppState, app: &str) -> Option<String> {
         .find(|level| level == saved)
 }
 
-/// A level as the menu shows it: `xhigh` is XHigh, others start with a capital.
+/// A level as the menu shows it: `xhigh` is Extra high, others start with a capital.
 fn effort_label(level: &str) -> String {
     if level == "xhigh" {
-        return "XHigh".to_string();
+        return "Extra high".to_string();
     }
     let mut chars = level.chars();
     chars
@@ -1441,8 +1540,41 @@ fn effort_label(level: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The effort row under the agent menu, one line across both columns: Default, then each level
-/// the chosen model (or the app's own default model) takes.
+/// The color of an effort level, `x` from the lowest level (0) to the highest (1): cool cyan,
+/// then sapphire, violet and a hot pink at the top, so a harder think reads hotter.
+fn effort_tone(x: f32, dark_surface: bool) -> Hsla {
+    let x = x.clamp(0.0, 1.0);
+    let hue = 195.0 + x * 140.0;
+    let saturation = 0.6 + x * 0.25;
+    let lightness = if dark_surface { 0.64 } else { 0.5 };
+    gpui::hsla(hue / 360.0, saturation, lightness, 1.0)
+}
+
+/// The tone at slider position `p` (0 is Default, 1 the lowest level, `last` the highest):
+/// Default stays the quiet ink, the levels run up the effort colors.
+fn effort_tone_at(p: f32, last: f32, quiet: Hsla, dark_surface: bool) -> Hsla {
+    if p <= 1.0 {
+        return mix(quiet, effort_tone(0.0, dark_surface), p.max(0.0));
+    }
+    let span = (last - 1.0).max(1.0);
+    effort_tone((p - 1.0) / span, dark_surface)
+}
+
+/// A soft glow of `tone`, `size` px across.
+fn effort_glow(tone: Hsla, size: f32, alpha: f32) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: tone.opacity(alpha),
+        offset: gpui::point(px(0.0), px(0.0)),
+        blur_radius: px(size),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// The effort slider under the agent menu, across both columns: Default, then each level the
+/// chosen model (or the app's own default model) takes. The knob glides between stops; the
+/// filled track, its glow and the picked word take a hotter color the higher the level.
+/// Click a stop or drag across them; the menu stays open so the slide shows.
 fn agent_effort_row(
     state: &AppState,
     app: &str,
@@ -1452,63 +1584,246 @@ fn agent_effort_row(
 ) -> Option<Div> {
     let levels = effort_levels(state, app)?;
     let chosen = chosen_effort(state, app);
+    let choices: Vec<Option<String>> = std::iter::once(None)
+        .chain(levels.into_iter().map(Some))
+        .collect();
+    let stops = choices.len();
+    let picked = choices.iter().position(|c| *c == chosen).unwrap_or(0);
+    let last = (stops - 1) as f32;
+    let cell = 1.0 / stops as f32;
+    let dark = palette.dark_surface;
+    let quiet = palette.ink_muted;
+    let rail = palette.pill_border;
+    let knob = if dark { hex(0xf6f8fc) } else { gpui::white() };
+
+    // Track, fill, stop dots and knob, all placed from the eased knob position.
+    let track = tween(
+        SharedString::from(format!("effort-knob-{}", agent_kind_key(app))),
+        picked as f32,
+        move |p| {
+            let energy = if last > 0.0 { p / last } else { 0.0 };
+            let tone = effort_tone_at(p, last, quiet, dark);
+            let start = effort_tone_at(p.min(1.0), last, quiet, dark);
+            let lit = p.clamp(0.0, 1.0);
+            let mut layer = div().absolute().top_0().left_0().size_full().child(
+                div()
+                    .absolute()
+                    .top(px(12.0))
+                    .left(gpui::relative(cell * 0.5))
+                    .w(gpui::relative(1.0 - cell))
+                    .h(px(4.0))
+                    .rounded(px(2.0))
+                    .bg(rail),
+            );
+            if p > 0.001 {
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .left(gpui::relative(cell * 0.5))
+                        .w(gpui::relative(cell * p))
+                        .h(px(4.0))
+                        .rounded(px(2.0))
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(start.opacity(0.55 + 0.45 * lit), 0.0),
+                            linear_color_stop(tone, 1.0),
+                        ))
+                        .shadow(effort_glow(tone, 4.0 + 12.0 * energy, 0.25 + 0.5 * energy)),
+                );
+            }
+            for index in 0..stops {
+                let at = index as f32;
+                let on = at <= p + 0.01;
+                let dot = if on && index > 0 {
+                    effort_tone_at(at, last, quiet, dark)
+                } else {
+                    rail
+                };
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .top(px(12.0))
+                        .left(gpui::relative(cell * (at + 0.5)))
+                        .ml(px(-2.0))
+                        .size(px(4.0))
+                        .rounded_full()
+                        .bg(dot),
+                );
+            }
+            let size = 14.0 + 4.0 * energy;
+            layer.child(
+                div()
+                    .absolute()
+                    .top(px(14.0 - size * 0.5))
+                    .left(gpui::relative(cell * (p + 0.5)))
+                    .ml(px(-size * 0.5))
+                    .size(px(size))
+                    .rounded_full()
+                    .bg(knob)
+                    .border_2()
+                    .border_color(tone)
+                    .shadow(effort_glow(tone, 6.0 + 14.0 * energy, 0.3 + 0.5 * energy)),
+            )
+        },
+    )
+    .duration(MotionSpec::SELECT_SLIDE);
+
+    // One cell per stop over the track: its word, the click and the drag.
     let ring = theme.sapphire_ink.opacity(0.14);
-    let mut row = div()
+    let mut cells = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
         .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0))
-        .mt(px(8.0))
-        .pt(px(8.0))
-        .border_t_1()
-        .border_color(palette.pill_border)
-        .child(
-            div()
-                .px(px(6.0))
-                .text_size(px(11.0))
-                .text_color(palette.ink_muted)
-                .child("Effort"),
-        );
-    let choices = std::iter::once(None).chain(levels.into_iter().map(Some));
-    for (index, effort) in choices.enumerate() {
-        let active = effort == chosen;
+        .flex_row();
+    for (index, effort) in choices.into_iter().enumerate() {
+        let active = index == picked;
         let label = effort
             .as_deref()
             .map_or("Default".to_string(), effort_label);
-        let cb = on_event.cloned();
-        let app = app.to_string();
-        let mut item = div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "nv-age-{index}"
-            ))))
-            .relative()
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(9.0))
-            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .tab_index(0)
-            .focus_visible(move |s| s.bg(ring))
-            .child(crate::components::control_wash(9.0, false, theme))
-            .on_click(move |_, _, _| {
+        let tone = effort_tone_at(index as f32, last, quiet, dark);
+        let ink = palette.ink_mid;
+        let select = {
+            let cb = on_event.cloned();
+            let app = app.to_string();
+            move || {
                 if let Some(h) = &cb {
                     h(StageEvent::SelectAgentEffort {
                         app: app.clone(),
                         effort: effort.clone(),
                     });
                 }
-            });
-        item = picked_option(item, active, true, palette, theme);
-        row = row.child(
-            item.child(option_words(active, 0.0, palette, theme, move |_| {
-                vec![label.into_any_element()]
-            })),
+            }
+        };
+        let drag = select.clone();
+        cells = cells.child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "nv-age-{index}"
+                ))))
+                .flex_1()
+                .h_full()
+                .rounded(px(9.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_end()
+                .pb(px(3.0))
+                .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(move |s| s.bg(ring))
+                .on_click(move |_, _, _| select())
+                .on_mouse_move(move |event, _, _| {
+                    if !active && event.pressed_button == Some(MouseButton::Left) {
+                        drag();
+                    }
+                })
+                .child(tween_on("effort-word", active, move |t| {
+                    steady_words(
+                        label,
+                        picked_weight(t, (FontWeight::MEDIUM, FontWeight::SEMIBOLD)),
+                        FontWeight::SEMIBOLD,
+                    )
+                    .text_size(px(11.0))
+                    .text_color(mix(ink, tone, t))
+                })),
         );
     }
-    Some(row)
+
+    Some(
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(8.0))
+            .pt(px(8.0))
+            // The divider belongs to the row, so it fades out with it for an app with no levels.
+            .border_t_1()
+            .border_color(palette.pill_border)
+            .child(
+                // Level with the track, not the words under it.
+                div()
+                    .mt(px(6.0))
+                    .px(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(palette.ink_muted)
+                    .child("Effort"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .relative()
+                    .h(px(46.0))
+                    .child(track)
+                    .child(cells),
+            ),
+    )
 }
+
+/// How long the pointer rests on an agent row before its models show.
+pub(crate) const AGENT_HOVER_REST: std::time::Duration = std::time::Duration::from_millis(90);
+
+/// The agent menu's width: the same for every app, so pointing at another never resizes it.
+const AGENT_MENU_W: f32 = 474.0;
+
+/// The agent menu's height, with room for a margin below it; it opens above the card when the
+/// window has less room than this under the card.
+const AGENT_MENU_H: f32 = 310.0;
+
+/// The effort row's height, kept even for an app with no choice of effort.
+const AGENT_EFFORT_H: f32 = 54.0;
+
+/// The row under the effort levels for the "Can view video and audio" note.
+const AGENT_NOTE_H: f32 = 20.0;
+
+/// The agent apps with models of their own, by settings key, with the name the menu uses.
+const AGENT_KINDS: [(&str, &str); 3] = [
+    ("claude-code", "Claude Code"),
+    ("codex", "Codex"),
+    ("agy", "Antigravity"),
+];
+
+/// One of several layers filling its parent, picked by `key`; when the key changes the old
+/// layer fades out over the new one fading in (`key_fade`), so a swap never pops.
+fn cross_fade_layers(
+    id: &'static str,
+    key: &'static str,
+    layers: Vec<(&'static str, Option<AnyElement>)>,
+) -> crate::motion::KeyFade<&'static str> {
+    key_fade(id, key, move |previous, key, t| {
+        let mut stack = div().absolute().inset_0();
+        let mut layers = layers;
+        for (kind, opacity) in [(previous, 1.0 - t), (Some(key), t)] {
+            let Some(kind) = kind else { continue };
+            if opacity <= 0.001 {
+                continue;
+            }
+            let Some(layer) = layers
+                .iter_mut()
+                .find(|(k, _)| *k == kind)
+                .and_then(|(_, l)| l.take())
+            else {
+                continue;
+            };
+            stack = stack.child(
+                div()
+                    .id(SharedString::from(format!("{id}-{kind}")))
+                    .absolute()
+                    .inset_0()
+                    .opacity(opacity)
+                    .child(layer),
+            );
+        }
+        stack
+    })
+    .duration(AGENT_FADE)
+}
+
+/// How long one app's models take to fade into another's.
+const AGENT_FADE: std::time::Duration = std::time::Duration::from_millis(140);
 
 /// The models beside the agent menu for `app`: Default first, then the app's own list by its
 /// own names. Each is a button the keyboard reaches; the list scrolls past the menu's height.
@@ -1526,22 +1841,21 @@ fn agent_model_column(
         .get(kind)
         .map(|list| list.models.clone())
         .unwrap_or_default();
-    let choices = std::iter::once((None, "Default".to_string()))
-        .chain(listed.into_iter().map(|m| (Some(m.id), m.name)));
+    let choices = std::iter::once((None, "Default".to_string(), false)).chain(
+        listed
+            .into_iter()
+            .map(|m| (Some(m.id), m.name, m.watches_video)),
+    );
     let ring = theme.sapphire_ink.opacity(0.14);
     let mut column = div()
         .id("nv-ag-models")
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .w(px(196.0))
-        .max_h(px(184.0))
+        .size_full()
         .overflow_y_scroll()
-        .mr(px(6.0))
-        .pr(px(6.0))
-        .border_r_1()
-        .border_color(palette.pill_border);
-    for (index, (model, name)) in choices.enumerate() {
+        .pr(px(6.0));
+    for (index, (model, name, watches_video)) in choices.enumerate() {
         let active = model == chosen;
         let cb = on_event.cloned();
         let app = app.to_string();
@@ -1560,13 +1874,12 @@ fn agent_model_column(
                 palette.ink
             })
             .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            .font_weight(FontWeight::MEDIUM)
             .flex()
+            .flex_row()
             .items_center()
+            .justify_between()
+            .gap(px(8.0))
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(move |s| s.bg(ring))
@@ -1580,10 +1893,35 @@ fn agent_model_column(
                 }
             });
         item = picked_option(item, active, false, palette, theme);
+        let active_note_ink = option_ink(palette, theme).1.opacity(0.75);
+        let video_note = watches_video.then(|| {
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(if active {
+                    active_note_ink
+                } else {
+                    palette.ink_muted
+                })
+                .child("Video")
+        });
         column = column.child(
-            item.child(option_words(active, 0.0, palette, theme, move |_| {
-                vec![div().truncate().child(name).into_any_element()]
-            })),
+            item.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(option_words(active, 0.0, palette, theme, move |_| {
+                        vec![
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(name.clone())
+                                .into_any_element(),
+                        ]
+                    })),
+            )
+            .children(video_note),
         );
     }
     column
@@ -1627,9 +1965,7 @@ fn render_prompt_card(
             on_focus_prompt,
         ));
 
-    if let Some(files) = attachments_row(state, palette, on_event) {
-        card = card.child(files.px(px(10.0)));
-    }
+    card = card.child(attachments_row(state, palette, on_event));
 
     let mut chips = div()
         .flex()
@@ -1970,14 +2306,28 @@ fn start_ready(state: &AppState) -> bool {
     !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty()
 }
 
+/// The files row of the prompt card. It fades in with the first file and out with the last
+/// (keeping the names it showed), while the card eases its height.
 fn attachments_row(
     state: &AppState,
     palette: DockPalette,
     on_event: Option<&StageEventHandler>,
-) -> Option<Div> {
-    if state.new_video_attachments.is_empty() {
-        return None;
-    }
+) -> crate::motion::PresenceKeep<Vec<String>> {
+    let names =
+        (!state.new_video_attachments.is_empty()).then(|| state.new_video_attachments.clone());
+    let on_event = on_event.cloned();
+    presence_keep("nv-attachments", names, move |names, t| {
+        attachment_chips(&names, palette, on_event)
+            .px(px(10.0))
+            .opacity(t)
+    })
+}
+
+fn attachment_chips(
+    names: &[String],
+    palette: DockPalette,
+    on_event: Option<StageEventHandler>,
+) -> Div {
     let mut row = div()
         .w_full()
         .flex()
@@ -1986,8 +2336,8 @@ fn attachments_row(
         .items_center()
         .gap(px(6.0));
 
-    for (idx, name) in state.new_video_attachments.iter().enumerate() {
-        let cb = on_event.cloned();
+    for (idx, name) in names.iter().enumerate() {
+        let cb = on_event.clone();
         // Each chip fades and rises in once, when its file is added.
         let arrival = ElementId::Name(SharedString::from(format!("nv-att-in-{name}")));
         row = row.child(
@@ -2021,7 +2371,7 @@ fn attachments_row(
             .rise(MotionSpec::ITEM_RISE_PX),
         );
     }
-    Some(row)
+    row
 }
 
 /// Where a prompt-card menu opens: under the card (distance from the top of the stage) or, on a
@@ -2053,7 +2403,12 @@ fn render_floating_popover_layer(
 
     let t = popover_t.clamp(0.0, 1.0);
     let rise_px = (1.0 - t) * 8.0;
-    let sheet_el = render_active_popover(state, palette, theme, fonts, on_event)?;
+    let sheet_el = render_active_popover(state, palette, theme, fonts, on_event)?
+        // Where the open menu sits, for the steady-menu check in `tests/headless_render.rs`.
+        .child(crate::motion::remember_place(format!(
+            "steady:{:?}",
+            state.new_video_popover
+        )));
 
     let max_pop_w = (window_w - 32.0).max(240.0);
     let cb_dismiss = on_event.cloned();
@@ -2151,7 +2506,7 @@ fn option_words(
     gap: f32,
     palette: DockPalette,
     theme: &KinoTheme,
-    content: impl FnOnce(f32) -> Vec<AnyElement> + 'static,
+    content: impl Fn(f32) -> Vec<AnyElement> + 'static,
 ) -> crate::motion::Tween {
     let ink = option_ink(palette, theme);
     tween_on("picked-ink", active, move |t| {
@@ -2197,11 +2552,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -2248,11 +2599,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -2327,11 +2674,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -2372,11 +2715,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -2388,27 +2727,23 @@ fn render_active_popover(
                             h(StageEvent::SelectNewVideoAgent(val.clone()));
                         }
                     });
-                // Pointing at an app, or Right on it from the keyboard, shows its models.
-                let models_for = (app != "Auto").then(|| app.to_string());
+                // Resting the pointer on an app, or Right on it from the keyboard, shows its
+                // models (Auto shows Claude Code's: it starts Claude Code).
                 let (cb_hover, cb_key) = (on_event.cloned(), on_event.cloned());
-                let key_for = models_for.clone();
+                let (hover_for, key_for) = (app.to_string(), app.to_string());
                 row = row
                     .tab_index(0)
                     .focus_visible(move |s| s.bg(ring))
                     .on_hover(move |hovered, _, _| {
                         if let (true, Some(h)) = (*hovered, &cb_hover) {
-                            h(StageEvent::ShowAgentModels(models_for.clone()));
+                            h(StageEvent::PointAgentModels(hover_for.clone()));
                         }
                     })
                     // Right is bound to the workspace's StepForward, and bindings run
                     // before key listeners, so the focused row takes that action.
-                    .on_action(move |_: &crate::state::StepForward, _, cx| {
-                        match (&cb_key, &key_for) {
-                            (Some(h), Some(app)) => {
-                                h(StageEvent::ShowAgentModels(Some(app.clone())))
-                            }
-                            _ => cx.propagate(),
-                        }
+                    .on_action(move |_: &crate::state::StepForward, _, cx| match &cb_key {
+                        Some(h) => h(StageEvent::ShowAgentModels(key_for.clone())),
+                        None => cx.propagate(),
                     });
 
                 row = picked_option(row, active, false, palette, theme);
@@ -2462,22 +2797,85 @@ fn render_active_popover(
                             h(StageEvent::OpenMcpSettings);
                         }
                     })
-                    .child("Connect external agent (MCP)"),
+                    .child("Set up another agent..."),
             );
 
             // The pointed-at app's models sit on the left, so the app list never moves under
-            // the pointer (the menu is held to the card's right edge).
-            let shown = state.new_video_model_app.as_deref();
-            let models = shown.map(|app| agent_model_column(state, app, palette, theme, on_event));
+            // the pointer (the menu is held to the card's right edge). The menu keeps one size
+            // for every app: the model column and the effort row always hold their room, and
+            // their contents cross-fade from one app's to the next.
+            let selected = state.settings.selected_agent_app.clone();
+            let shown = state.new_video_model_app.clone().unwrap_or(selected);
+            let shown_kind = agent_kind_key(&shown);
+            let mut model_layers = Vec::new();
+            let mut effort_layers = Vec::new();
+            for (kind, name) in AGENT_KINDS {
+                let app = if kind == shown_kind {
+                    shown.as_str()
+                } else {
+                    name
+                };
+                model_layers.push((
+                    kind,
+                    agent_model_column(state, app, palette, theme, on_event).into_any_element(),
+                ));
+                effort_layers.push((
+                    kind,
+                    agent_effort_row(state, app, palette, theme, on_event)
+                        .map(IntoElement::into_any_element),
+                ));
+            }
+            let models = div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .mr(px(6.0))
+                .border_r_1()
+                .border_color(palette.pill_border)
+                .child(cross_fade_layers(
+                    "nv-ag-models-fade",
+                    shown_kind,
+                    model_layers
+                        .into_iter()
+                        .map(|(k, l)| (k, Some(l)))
+                        .collect(),
+                ));
             let efforts =
-                shown.and_then(|app| agent_effort_row(state, app, palette, theme, on_event));
+                div()
+                    .relative()
+                    .h(px(AGENT_EFFORT_H))
+                    .mt(px(8.0))
+                    .child(cross_fade_layers(
+                        "nv-ag-effort-fade",
+                        shown_kind,
+                        effort_layers,
+                    ));
+            // The note keeps its row for every model, so picking one never resizes the menu.
+            let watches = chosen_model(state, &shown).is_some_and(|m| m.watches_video);
+            let watch_note = div()
+                .h(px(AGENT_NOTE_H))
+                .px(px(6.0))
+                .child(crate::motion::presence(
+                    "nv-ag-watch-note",
+                    watches,
+                    move |t| {
+                        div()
+                            .pt(px(6.0))
+                            .opacity(t)
+                            .text_size(px(11.0))
+                            .text_color(palette.ink_muted)
+                            .child("Can view video and audio")
+                    },
+                ));
             Some(
                 menu_shell(theme, palette, 18.0)
+                    .w(px(AGENT_MENU_W))
                     .p(px(10.0))
                     .flex()
                     .flex_col()
-                    .child(div().flex().flex_row().children(models).child(list))
-                    .children(efforts),
+                    .child(div().flex().flex_row().child(models).child(list))
+                    .child(efforts)
+                    .child(watch_note),
             )
         }
     }
@@ -2486,6 +2884,42 @@ fn render_active_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_card_grows_a_line_at_a_time_up_to_its_cap() {
+        let short = "a short idea";
+        assert_eq!(prompt_extra_height(short, 716.0, 500.0), 0.0);
+        // The owner's three-line prompt, with a link that wraps after `/`.
+        let three = "make a 30 second trailer for my project kino (this editor). record b-roll. \
+            use https://www.youtube.com/watch?v=KLCxwlMBoOE&list=RDKLCxwlMBoOE&start_radio=1&t=1026s \
+            (scorned-rawthang) for the trailer music. make sure it is hella well edited and cool as shit";
+        assert_eq!(prompt_wrapped_lines(three, 716.0), 3);
+        assert_eq!(prompt_extra_height(three, 716.0, 500.0), PROMPT_LINE_H);
+        // Long prompts stop at the cap, and never past the room below the card.
+        let long = three.repeat(4);
+        assert_eq!(
+            prompt_extra_height(&long, 716.0, 500.0),
+            4.0 * PROMPT_LINE_H
+        );
+        assert_eq!(prompt_extra_height(&long, 716.0, 50.0), 2.0 * PROMPT_LINE_H);
+        assert_eq!(prompt_wrapped_lines("one\ntwo\n", 716.0), 3);
+    }
+
+    #[test]
+    fn effort_slider_keeps_default_quiet_and_heats_up_with_each_level() {
+        let quiet = hex(0x888888);
+        assert_eq!(effort_tone_at(0.0, 5.0, quiet, true), quiet);
+        // Low, Medium, High, XHigh, Max: each hotter (further round the hue wheel).
+        let hues: Vec<f32> = (1..=5)
+            .map(|p| effort_tone_at(p as f32, 5.0, quiet, true).h)
+            .collect();
+        assert!(hues.windows(2).all(|w| w[1] > w[0]), "{hues:?}");
+        // One level only: picked, it leaves the quiet ink for the first effort color.
+        assert_eq!(
+            effort_tone_at(1.0, 1.0, quiet, true),
+            effort_tone(0.0, true)
+        );
+    }
 
     #[test]
     fn starts_light_circles_the_rounded_edge_without_jumps() {

@@ -252,6 +252,7 @@ const NOTES_ACTIONS_ALL: &[&str] = &[
     "deck",
     "checkpoint",
     "answer",
+    "wait",
     "helper",
     "release",
     "judge",
@@ -277,6 +278,7 @@ fn note_action_usage(action: &str) -> Option<&'static str> {
         "brief" => Some("brief [fields={...}] [log=[...]] [no_playback=...]"),
         "checkpoint" => Some("checkpoint id=<board|rough|color|sound> [all=true] [words=...]"),
         "answer" => Some("answer id=C1 rev=4 words=... read_as=approve"),
+        "wait" => Some("wait id=C1 seconds=50"),
         _ => None,
     }
 }

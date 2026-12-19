@@ -16,9 +16,28 @@ use gpui::WindowBackgroundAppearance;
 
 use crate::PlatformError;
 
-/// macOS Screen Recording privacy settings URL (allowlisted in `desktop/agent-connect.mjs`).
+/// macOS Privacy & Security System Settings deep links (allowlisted for the permissions flow).
 pub const SCREEN_RECORDING_PRIVACY_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+pub const INPUT_MONITORING_PRIVACY_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+pub const ACCESSIBILITY_PRIVACY_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+pub const MICROPHONE_PRIVACY_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+pub const FILES_AND_FOLDERS_PRIVACY_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
+pub const NOTIFICATIONS_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+const ALLOWED_SYSTEM_SETTINGS_URLS: &[&str] = &[
+    SCREEN_RECORDING_PRIVACY_URL,
+    INPUT_MONITORING_PRIVACY_URL,
+    ACCESSIBILITY_PRIVACY_URL,
+    MICROPHONE_PRIVACY_URL,
+    FILES_AND_FOLDERS_PRIVACY_URL,
+    NOTIFICATIONS_SETTINGS_URL,
+];
 
 const MAX_DESKTOP_LINK_LEN: usize = 8192;
 const MAX_EXTERNAL_URL_LEN: usize = 4096;
@@ -511,7 +530,7 @@ pub fn is_allowed_external_url(url: &str) -> bool {
         return false;
     }
 
-    if url == SCREEN_RECORDING_PRIVACY_URL {
+    if ALLOWED_SYSTEM_SETTINGS_URLS.contains(&url) {
         return true;
     }
 
@@ -1138,8 +1157,13 @@ mod tests {
             "cursor://anysphere.cursor-deeplink/mcp/install?name=kino"
         ));
         assert!(is_allowed_external_url("vscode:mcp/install?name=kino"));
-        // Allowed macOS Screen Recording privacy URL
+        // Allowed macOS Privacy & Notifications System Settings URLs
         assert!(is_allowed_external_url(SCREEN_RECORDING_PRIVACY_URL));
+        assert!(is_allowed_external_url(INPUT_MONITORING_PRIVACY_URL));
+        assert!(is_allowed_external_url(ACCESSIBILITY_PRIVACY_URL));
+        assert!(is_allowed_external_url(MICROPHONE_PRIVACY_URL));
+        assert!(is_allowed_external_url(FILES_AND_FOLDERS_PRIVACY_URL));
+        assert!(is_allowed_external_url(NOTIFICATIONS_SETTINGS_URL));
 
         // Rejected URLs
         assert!(!is_allowed_external_url("http://youtube.com/watch?v=123"));

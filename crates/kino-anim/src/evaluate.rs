@@ -3092,8 +3092,249 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
     Ok(evaluated)
 }
 
-/// Evaluates all layers of `scene` at `time` (`engine/animation.js evaluateScene`).
+/// Parsed configuration for subtle, safe-clamped `scene.drift` hold motion on hero media layers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneDriftConfig {
+    /// Peak scale delta (clamped to `0.0..=0.06`).
+    pub scale_amount: f64,
+    /// Peak horizontal pan fraction of frame width (clamped to `0.0..=0.02`).
+    pub pan_frac: f64,
+    /// Explicit direction (`"in"`, `"out"`, `"pan-left"`, `"pan-right"`, `"auto"`).
+    pub direction: SceneDriftDirection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneDriftDirection {
+    Auto,
+    In,
+    Out,
+    PanLeft,
+    PanRight,
+}
+
+fn scene_has_reduced_motion(scene: &Scene) -> bool {
+    scene
+        .extra
+        .get("reducedMotion")
+        .or_else(|| scene.extra.get("reduced_motion"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Parses `scene.drift` into a safe-clamped `SceneDriftConfig`, returning `None` when disabled
+/// or when `reducedMotion` is set on the scene or drift object.
+pub fn parse_scene_drift(scene: &Scene) -> Option<SceneDriftConfig> {
+    if scene_has_reduced_motion(scene) {
+        return None;
+    }
+    let raw = scene.drift.as_ref()?;
+    match raw {
+        Value::Null | Value::Bool(false) => None,
+        Value::Bool(true) => Some(SceneDriftConfig {
+            scale_amount: 0.03,
+            pan_frac: 0.01,
+            direction: SceneDriftDirection::Auto,
+        }),
+        Value::Number(n) => {
+            let amt = n.as_f64().unwrap_or(0.0).clamp(0.0, 0.06);
+            if amt <= 1e-6 {
+                return None;
+            }
+            Some(SceneDriftConfig {
+                scale_amount: amt,
+                pan_frac: (amt * 0.35).min(0.02),
+                direction: SceneDriftDirection::Auto,
+            })
+        }
+        Value::Object(obj) => {
+            if obj.get("enabled").and_then(Value::as_bool) == Some(false) {
+                return None;
+            }
+            if obj
+                .get("reducedMotion")
+                .or_else(|| obj.get("reduced_motion"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return None;
+            }
+            let amt = obj
+                .get("amount")
+                .or_else(|| obj.get("scale"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.03)
+                .clamp(0.0, 0.06);
+            let pan = obj
+                .get("pan")
+                .or_else(|| obj.get("panFrac"))
+                .and_then(Value::as_f64)
+                .unwrap_or((amt * 0.35).min(0.02))
+                .clamp(0.0, 0.02);
+            if amt <= 1e-6 && pan <= 1e-6 {
+                return None;
+            }
+            let dir = match obj.get("direction").and_then(Value::as_str) {
+                Some("in") => SceneDriftDirection::In,
+                Some("out") => SceneDriftDirection::Out,
+                Some("pan-left") => SceneDriftDirection::PanLeft,
+                Some("pan-right") => SceneDriftDirection::PanRight,
+                _ => SceneDriftDirection::Auto,
+            };
+            Some(SceneDriftConfig {
+                scale_amount: amt,
+                pan_frac: pan,
+                direction: dir,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn is_ui_or_text_role(layer: &Layer) -> bool {
+    if let Some(role) = layer.role {
+        return matches!(
+            role,
+            kino_schema::LayerRole::Ui
+                | kino_schema::LayerRole::Logo
+                | kino_schema::LayerRole::Cta
+                | kino_schema::LayerRole::Label
+                | kino_schema::LayerRole::Caption
+                | kino_schema::LayerRole::Headline
+                | kino_schema::LayerRole::Subhead
+                | kino_schema::LayerRole::Body
+        );
+    }
+    let Some(role) = layer.extra.get("role").and_then(Value::as_str) else {
+        return false;
+    };
+    matches!(
+        role.to_ascii_lowercase().as_str(),
+        "ui" | "card"
+            | "logo"
+            | "icon"
+            | "button"
+            | "badge"
+            | "screen"
+            | "caption"
+            | "text"
+            | "headline"
+            | "subhead"
+            | "body"
+            | "cta"
+            | "label"
+    )
+}
+
+fn has_transform_or_drift_animation(layer: &Layer) -> bool {
+    layer.animations.iter().any(|a| {
+        if a.id().contains("drift") || a.name().to_ascii_lowercase().contains("drift") {
+            return true;
+        }
+        match a {
+            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => t
+                .from
+                .keys()
+                .chain(t.to.keys())
+                .any(|k| matches!(k.as_str(), "scaleX" | "scaleY" | "x" | "y" | "rotation")),
+            _ => false,
+        }
+    })
+}
+
+/// Applies subtle, safe-clamped `scene.drift` hold motion to a single evaluated layer.
+/// Only affects visible, large non-UI/non-text `Image`/`Video` layers without explicit
+/// transform animations or scripted moves. Skipped completely when `reduced_motion` is true.
+pub fn apply_scene_drift(
+    layer: &mut Layer,
+    scene: &Scene,
+    layer_index: usize,
+    time: f64,
+    reduced_motion: bool,
+) {
+    if reduced_motion || !time.is_finite() {
+        return;
+    }
+    let Some(cfg) = parse_scene_drift(scene) else {
+        return;
+    };
+    // Strictly non-UI / non-text media layers only.
+    if !matches!(layer.layer_type, LayerType::Image | LayerType::Video)
+        || layer.recording.is_some()
+        || layer.move_ref.is_some()
+        || is_ui_or_text_role(layer)
+        || has_transform_or_drift_animation(layer)
+        || !layer.visible
+        || layer.opacity <= 0.0
+    {
+        return;
+    }
+    // Skip tiny thumbnails/stickers; hold drift is for full or hero media frames.
+    if layer.width < scene.width * 0.45 || layer.height < scene.height * 0.45 {
+        return;
+    }
+    let t_norm = if scene.duration > 0.0 && scene.duration.is_finite() {
+        (time / scene.duration).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // Smoothstep hold curve: gentle start and settle, never jerky or pulsing.
+    let ease = t_norm * t_norm * (3.0 - 2.0 * t_norm);
+    let dir = match cfg.direction {
+        SceneDriftDirection::Auto => {
+            if layer_index.is_multiple_of(2) {
+                SceneDriftDirection::In
+            } else {
+                SceneDriftDirection::Out
+            }
+        }
+        other => other,
+    };
+
+    let (scale_factor, pan_sign) = match dir {
+        SceneDriftDirection::In => (1.0 + cfg.scale_amount * ease, 0.0),
+        SceneDriftDirection::Out => (1.0 + cfg.scale_amount * (1.0 - ease), 0.0),
+        SceneDriftDirection::PanLeft => (1.0 + cfg.scale_amount.max(cfg.pan_frac * 2.2), -1.0),
+        SceneDriftDirection::PanRight => (1.0 + cfg.scale_amount.max(cfg.pan_frac * 2.2), 1.0),
+        SceneDriftDirection::Auto => (1.0 + cfg.scale_amount * ease, 0.0),
+    };
+
+    let orig_w = layer.width;
+    let orig_h = layer.height;
+    let new_sx = layer.scale_x * scale_factor;
+    let new_sy = layer.scale_y * scale_factor;
+    let extra_w = orig_w * (scale_factor - 1.0);
+    let extra_h = orig_h * (scale_factor - 1.0);
+
+    // Keep centered when zooming so no background gap opens.
+    let mut dx = -extra_w * 0.5;
+    let dy = -extra_h * 0.5;
+    if pan_sign != 0.0 {
+        let max_pan = (extra_w * 0.45).min(scene.width * cfg.pan_frac);
+        dx += pan_sign * max_pan * (ease - 0.5) * 2.0;
+    }
+
+    // Clamp position so scaled media still covers its original frame footprint.
+    let min_dx = -extra_w;
+    dx = dx.clamp(min_dx, 0.0);
+
+    layer.x += dx;
+    layer.y += dy;
+    layer.scale_x = new_sx;
+    layer.scale_y = new_sy;
+}
+
+/// Evaluates all layers of `scene` at `time` (`engine/animation.js evaluateScene`),
+/// applying subtle `scene.drift` hold motion to eligible media layers when enabled.
 pub fn evaluate_scene(scene: &Scene, time: f64) -> Result<Scene, AnimError> {
+    evaluate_scene_with_reduced_motion(scene, time, false)
+}
+
+/// Evaluates all layers of `scene` at `time` with an explicit `reduced_motion` override.
+pub fn evaluate_scene_with_reduced_motion(
+    scene: &Scene,
+    time: f64,
+    reduced_motion: bool,
+) -> Result<Scene, AnimError> {
     if !time.is_finite() {
         return Err(AnimError::InvalidParameter(
             "time must be a finite number".to_string(),
@@ -3111,7 +3352,9 @@ pub fn evaluate_scene(scene: &Scene, time: f64) -> Result<Scene, AnimError> {
             text_unit_bounds: None,
             fonts: None,
         };
-        layers.push(evaluate_layer(layer, time, &ctx)?);
+        let mut state = evaluate_layer(layer, time, &ctx)?;
+        apply_scene_drift(&mut state, scene, unit_index, time, reduced_motion);
+        layers.push(state);
     }
     evaluated.layers = layers;
     Ok(evaluated)

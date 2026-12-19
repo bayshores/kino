@@ -5828,6 +5828,7 @@ mod tests {
 
     #[tokio::test]
     async fn soundtrack_agent_path_search_measure_note_choice_and_song_drop_drafting() {
+        let _exclusive = crate::tests::perf_gate().write().await;
         let _gate = stub_gate().lock().await;
         let _reset = StubReset;
         let ws = TempDir::new("agent-path");
@@ -6479,6 +6480,7 @@ mod tests {
 
     #[tokio::test]
     async fn stub_http_handles_openverse_failure_falling_back_to_archive() {
+        let _perf = crate::tests::perf_gate().read().await;
         let _gate = stub_gate().lock().await;
         let _reset = StubReset;
         let ws = TempDir::new("archive-fallback");
@@ -6567,6 +6569,7 @@ mod tests {
 
     #[tokio::test]
     async fn download_refuses_disallowed_302_redirect_before_connecting_and_caps_chunked_stream() {
+        let _perf = crate::tests::perf_gate().read().await;
         let _gate = stub_gate().lock().await;
         let _reset = StubReset;
         let ws = TempDir::new("redirect-and-chunked");
