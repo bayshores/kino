@@ -2199,7 +2199,7 @@ thread_local! {
     > = std::cell::RefCell::default();
 }
 
-fn strip_picture(path: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+pub(crate) fn strip_picture(path: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
     if let Some(found) = STRIPS.with(|strips| strips.borrow().get(path).cloned()) {
         return found;
     }

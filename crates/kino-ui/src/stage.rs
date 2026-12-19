@@ -739,6 +739,22 @@ fn render_video_canvas(
         },
     ));
 
+    // With nothing built yet, the waiting field shows what the agent works with; the first real
+    // frame replaces it.
+    let board = render_material_board(state, theme, fonts, frame_w, frame_h);
+    let show_board = board.is_some();
+    frame = frame.child(crate::motion::presence(
+        "stage-material",
+        show_board,
+        move |t| {
+            board
+                .unwrap_or_else(div)
+                .absolute()
+                .inset_0()
+                .when(t < 1.0, |el| el.opacity(t))
+        },
+    ));
+
     // Guides ease in and out when switched; each is built while hidden so it can leave.
     let grid = render_grid_overlay();
     frame = frame.child(crate::motion::presence(
@@ -862,6 +878,163 @@ fn render_scene_chip(
 }
 
 /// The dark field shown until the first frame of the video is drawn.
+/// One thing the agent works with, as a card on the empty stage.
+struct MaterialCard {
+    title: String,
+    detail: String,
+    strip: Option<String>,
+}
+
+/// Cards on the empty stage at most: three rows of three.
+const MATERIAL_SHOWN: usize = 9;
+
+/// True when the running step's reason names this card (its title without the file ending).
+fn material_in_use(title: &str, reason: &str) -> bool {
+    let stem = title
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.len() <= 4)
+        .map_or(title, |(stem, _)| stem)
+        .trim()
+        .to_lowercase();
+    stem.chars().count() >= 3 && reason.to_lowercase().contains(&stem)
+}
+
+/// While a video has nothing built yet: the references the agent saved (with their frame
+/// strips), what its searches found and the files it brought in, the one in use ringed.
+/// `None` when the video has content or there is nothing to show.
+fn render_material_board(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    frame_w: f32,
+    frame_h: f32,
+) -> Option<Div> {
+    if !state.video_empty() {
+        return None;
+    }
+    let mut cards: Vec<MaterialCard> = Vec::new();
+    for saved in &state.studying.saved {
+        cards.push(MaterialCard {
+            title: saved.title.clone(),
+            detail: saved.take.clone(),
+            strip: saved.strip_path.clone(),
+        });
+    }
+    for found in &state.studying.found {
+        let detail = [found.maker.as_str(), found.length_label.as_str()]
+            .iter()
+            .filter(|w| !w.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        cards.push(MaterialCard {
+            title: found.title.clone(),
+            detail,
+            strip: None,
+        });
+    }
+    for media in &state.media {
+        let detail = [media.kind_label.as_str(), media.duration_label.as_str()]
+            .iter()
+            .filter(|w| !w.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        cards.push(MaterialCard {
+            title: media.name.clone(),
+            detail,
+            strip: None,
+        });
+    }
+    if cards.is_empty() {
+        return None;
+    }
+    // The newest come last in each list; the board keeps the first few of each kind in order.
+    cards.truncate(MATERIAL_SHOWN);
+    let reason = state
+        .live_steps
+        .iter()
+        .rev()
+        .find(|s| !s.done)
+        .map(|s| s.detail.clone())
+        .unwrap_or_default();
+
+    let pad = (frame_w * 0.05).clamp(16.0, 40.0);
+    let gap = 10.0;
+    let columns = if frame_w < 520.0 { 2.0 } else { 3.0 };
+    let card_w = ((frame_w - pad * 2.0 - gap * (columns - 1.0)) / columns).max(80.0);
+    let strip_h = (card_w / 6.0 * 1.6).min(frame_h * 0.18);
+    let mut grid = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(gap));
+    for (ix, card) in cards.iter().enumerate() {
+        let in_use = !reason.is_empty() && material_in_use(&card.title, &reason);
+        let mut tile = div()
+            .w(px(card_w))
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .bg(hexa(0xffffff0d))
+            .border_1()
+            .border_color(if in_use { theme.ok } else { hexa(0xffffff14) })
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .overflow_hidden();
+        if let Some(picture) = card.strip.as_deref().and_then(crate::drawer::strip_picture) {
+            tile = tile.child(
+                img(picture)
+                    .w_full()
+                    .h(px(strip_h))
+                    .rounded(px(6.0))
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
+        tile = tile.child(
+            div()
+                .w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hex(0xf3f5f9))
+                .child(card.title.clone()),
+        );
+        if !card.detail.is_empty() {
+            tile = tile.child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(11.5))
+                    .text_color(hexa(0xf3f5f999))
+                    .child(card.detail.clone()),
+            );
+        }
+        grid = grid.child(
+            crate::motion::entrance(gpui::SharedString::from(format!("material-{ix}")), tile)
+                .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+        );
+    }
+    Some(
+        div()
+            .size_full()
+            .p(px(pad))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(grid),
+    )
+}
+
 fn render_waiting_field(radius: f32) -> Div {
     div().size_full().rounded(px(radius)).bg(linear_gradient(
         160.0,
@@ -2045,4 +2218,20 @@ pub fn build_voice_trailing(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::material_in_use;
+
+    #[test]
+    fn material_in_use_matches_the_name_without_its_ending() {
+        assert!(material_in_use(
+            "scorned.mp3",
+            "beats of Scorned for the cuts"
+        ));
+        assert!(!material_in_use("city-rain.mp4", "beats of scorned"));
+        // Too short a name never rings.
+        assert!(!material_in_use("a.mp4", "a cut"));
+    }
 }

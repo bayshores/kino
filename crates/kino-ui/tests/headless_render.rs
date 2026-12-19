@@ -318,6 +318,59 @@ fn main() {
             800,
         ),
         (
+            "stage-material",
+            {
+                use kino_ui::state::{FoundRef, MediaItem, WorkStep};
+                let mut s = AppState::demo_populated();
+                s.layers.clear();
+                for scene in &mut s.scenes {
+                    scene.empty = true;
+                }
+                s.voice.working = true;
+                s.studying.found = vec![
+                    FoundRef {
+                        id: "r1".into(),
+                        title: "Night drive lyric edit".into(),
+                        maker: "Studio Nine".into(),
+                        length_label: "0:42".into(),
+                        ..Default::default()
+                    },
+                    FoundRef {
+                        id: "r2".into(),
+                        title: "Type on beat promo".into(),
+                        maker: "Hollow".into(),
+                        length_label: "0:30".into(),
+                        ..Default::default()
+                    },
+                ];
+                s.media = vec![
+                    MediaItem {
+                        id: "m1".into(),
+                        name: "scorned.mp3".into(),
+                        kind_label: "Audio".into(),
+                        duration_label: "2:48".into(),
+                        size_label: "4 MB".into(),
+                    },
+                    MediaItem {
+                        id: "m2".into(),
+                        name: "city-rain.mp4".into(),
+                        kind_label: "Video".into(),
+                        duration_label: "0:12".into(),
+                        size_label: "22 MB".into(),
+                    },
+                ];
+                s.live_steps = vec![WorkStep {
+                    summary: "Finding the beats".into(),
+                    detail: "beats of scorned for the cuts".into(),
+                    done: false,
+                    ..Default::default()
+                }];
+                s
+            },
+            1280,
+            800,
+        ),
+        (
             "stage-zoomed",
             {
                 let mut s = AppState::demo_populated();

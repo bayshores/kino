@@ -218,7 +218,10 @@ How to read it:
   agent apps that hide tool names (Antigravity `call_mcp_tool`) still show the real step; older rows
   fold, replies fold into a step chip. Evidence: `crates/kino-ui/src/live_bridge.rs`
   (`live_steps_follow_this_turn_and_end_with_the_running_call`), `crates/kino-agent/src/crew.rs`,
-  `crates/kino-ui/tests/headless_render.rs` (`drawer-live-steps`). Gap: not yet watched in a real agent run.
+  `crates/kino-ui/tests/headless_render.rs` (`drawer-live-steps`). While the video is still empty,
+  the stage shows the references and media the agent works with, the one its running step names
+  ringed (`stage-material`, `material_in_use_matches_the_name_without_its_ending`). Gap: not yet
+  watched in a real agent run.
 - **Model per agent app (native Home agent menu)**: Verified with a stand-in `agy` and the three apps asked
   live once on 2026-12-18. Pointing at an app (or Right on it) shows Default and the app's own models: Claude
   Code's `initialize` control answer, Codex `model/list` over `app-server`, `agy models`. Kept a day per binary
