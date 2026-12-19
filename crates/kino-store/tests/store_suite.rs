@@ -1148,6 +1148,18 @@ async fn dashboard_forgiving_load_crash_recovery_share_redaction_and_runtime_fil
     assert_eq!(dash.take_share_link(&q_id).unwrap().url, secret_url);
     assert!(dash.take_share_link(&q_id).is_none());
 
+    // Two processes on one file (the app and an agent's `kino mcp`): each reads the other's
+    // change, and a save never puts an older copy back over it.
+    let agent = DashboardStateStore::open(&agent_dir).expect("second process");
+    agent.set_hold(false, "").await.expect("release hold");
+    assert!(!dash.hold().on);
+    let mut changed = dash.settings();
+    changed.channels = false;
+    dash.replace_settings(changed).await.expect("save settings");
+    assert!(!agent.settings().channels);
+    let on_disk = DashboardStateStore::open(&agent_dir).expect("reopen");
+    assert!(!on_disk.hold().on && !on_disk.settings().channels);
+
     // Review key & event replay
     let rk = dash.mint_review_key();
     assert!(dash.valid_review_key(&rk));

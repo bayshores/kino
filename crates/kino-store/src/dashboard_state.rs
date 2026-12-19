@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::atomic::{FILE_MODE, current_uid, write_atomic, write_atomic_fast};
+use crate::atomic::{
+    FILE_MODE, FileStamp, current_uid, ensure_private_dir, file_stamp, write_atomic,
+    write_atomic_fast,
+};
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
 use crate::shares::{
@@ -194,6 +197,9 @@ pub struct DashboardEvent {
 
 struct DashboardInner {
     saved: DashboardFile,
+    /// The file as `saved` was read or written: another process's write changes it, and `saved`
+    /// is read again (the app and each agent's `kino mcp` share this file).
+    stamp: Option<FileStamp>,
     dropped_warnings: Vec<String>,
     recovered_approvals: usize,
     boot: String,
@@ -224,6 +230,58 @@ fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Read `dashboard.json` with forgiving settings load (`kino_schema::load_settings`): the saved
+/// state and the settings it dropped, or None when the file is missing or not JSON.
+fn read_dashboard_file(file: &Path) -> Option<(DashboardFile, Vec<String>)> {
+    let text = fs::read_to_string(file).ok()?;
+    let stored = serde_json::from_str::<Value>(&text).ok()?;
+    let (settings, dropped) = match stored.get("settings") {
+        Some(v) => load_settings(v),
+        None => (DashboardSettings::default(), Vec::new()),
+    };
+    let approvals: Vec<ApprovalRecord> = stored
+        .get("approvals")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| serde_json::from_value::<ApprovalRecord>(item.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let highest = approvals
+        .iter()
+        .map(|e| parse_q_number(&e.id))
+        .max()
+        .unwrap_or(0);
+    let stored_next = stored
+        .get("nextApproval")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+    let hold = stored.get("hold");
+    let hold = HoldState {
+        on: hold
+            .and_then(|h| h.get("on"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        since: hold
+            .and_then(|h| h.get("since"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        note: hold
+            .and_then(|h| h.get("note"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    };
+    let saved = DashboardFile {
+        settings,
+        approvals,
+        next_approval: stored_next.max(highest + 1),
+        hold,
+    };
+    Some((saved, dropped))
+}
+
 impl DashboardStateStore {
     /// Open `agent/dashboard.json` with forgiving settings load (`kino_schema::load_settings`)
     /// and automatic crash recovery of mid-flight `allowed` approvals.
@@ -231,77 +289,19 @@ impl DashboardStateStore {
         let dir = agent_directory.as_ref().to_path_buf();
         let file = dir.join("dashboard.json");
 
-        let mut saved = DashboardFile::default();
-        let mut dropped_warnings = Vec::new();
+        let stamp = file_stamp(&file)?;
+        let (mut saved, dropped_warnings) = read_dashboard_file(&file).unwrap_or_default();
+        // Crash recovery: mid-flight allowed entries without a result are marked failed.
         let mut recovered_approvals = 0usize;
-
-        if let Ok(text) = fs::read_to_string(&file)
-            && let Ok(stored) = serde_json::from_str::<Value>(&text)
-        {
-            let (settings, dropped) = match stored.get("settings") {
-                Some(v) => load_settings(v),
-                None => (DashboardSettings::default(), Vec::new()),
-            };
-            dropped_warnings = dropped;
-
-            let mut approvals: Vec<ApprovalRecord> = stored
-                .get("approvals")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|item| {
-                            serde_json::from_value::<ApprovalRecord>(item.clone()).ok()
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            // Crash recovery: mid-flight allowed entries without a result are marked failed.
-            for entry in &mut approvals {
-                if entry.status == "allowed" && !entry.resend && entry.result.is_none() {
-                    entry.result = Some(ApprovalResult {
-                        text: "The app stopped before the approved action finished.".to_string(),
-                        is_error: true,
-                        job: None,
-                    });
-                    recovered_approvals += 1;
-                }
+        for entry in &mut saved.approvals {
+            if entry.status == "allowed" && !entry.resend && entry.result.is_none() {
+                entry.result = Some(ApprovalResult {
+                    text: "The app stopped before the approved action finished.".to_string(),
+                    is_error: true,
+                    job: None,
+                });
+                recovered_approvals += 1;
             }
-
-            let highest = approvals
-                .iter()
-                .map(|e| parse_q_number(&e.id))
-                .max()
-                .unwrap_or(0);
-            let stored_next = stored
-                .get("nextApproval")
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            let hold = HoldState {
-                on: stored
-                    .get("hold")
-                    .and_then(|h| h.get("on"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                since: stored
-                    .get("hold")
-                    .and_then(|h| h.get("since"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                note: stored
-                    .get("hold")
-                    .and_then(|h| h.get("note"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            };
-
-            saved = DashboardFile {
-                settings,
-                approvals,
-                next_approval: stored_next.max(highest + 1),
-                hold,
-            };
         }
 
         let boot = Uuid::new_v4().to_string()[..8].to_string();
@@ -309,6 +309,7 @@ impl DashboardStateStore {
             file,
             inner: Arc::new(StdMutex::new(DashboardInner {
                 saved,
+                stamp,
                 dropped_warnings,
                 recovered_approvals,
                 boot,
@@ -352,12 +353,45 @@ impl DashboardStateStore {
     }
 
     fn persist_sync(&self) -> StoreResult<()> {
-        let bytes = {
-            let inner = self.inner.lock().expect("dashboard lock poisoned");
-            serde_json::to_vec(&inner.saved)?
-        };
+        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+        let bytes = serde_json::to_vec(&inner.saved)?;
         write_atomic_fast(&self.file, &bytes, FILE_MODE)?;
+        inner.stamp = file_stamp(&self.file)?;
         Ok(())
+    }
+
+    /// Reads the file again when another process wrote it since this one last read or wrote it
+    /// (one file stat when nothing changed).
+    fn refresh(&self) {
+        let Ok(Some(stamp)) = file_stamp(&self.file) else {
+            return;
+        };
+        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+        if inner.stamp == Some(stamp) {
+            return;
+        }
+        if let Some((saved, dropped)) = read_dashboard_file(&self.file) {
+            inner.saved = saved;
+            inner.dropped_warnings = dropped;
+        }
+        inner.stamp = Some(stamp);
+    }
+
+    /// Starts one change: holds `dashboard.json.lock` (other processes wait) and reads the file
+    /// again if another process changed it, so the change is made on the newest state. Keep the
+    /// returned file until the change is saved.
+    fn begin_change(&self) -> StoreResult<fs::File> {
+        if let Some(dir) = self.file.parent() {
+            ensure_private_dir(dir)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.file.with_extension("json.lock"))?;
+        lock.lock()?;
+        self.refresh();
+        Ok(lock)
     }
 
     async fn persist(&self) -> StoreResult<()> {
@@ -426,6 +460,7 @@ impl DashboardStateStore {
     // ---- Settings --------------------------------------------------------------------------
 
     pub fn settings(&self) -> DashboardSettings {
+        self.refresh();
         self.inner
             .lock()
             .expect("dashboard lock poisoned")
@@ -438,6 +473,7 @@ impl DashboardStateStore {
         &self,
         next: DashboardSettings,
     ) -> StoreResult<DashboardSettings> {
+        let _held = self.begin_change()?;
         {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             inner.saved.settings = next.clone();
@@ -453,6 +489,7 @@ impl DashboardStateStore {
     // ---- Hold ------------------------------------------------------------------------------
 
     pub fn hold(&self) -> HoldState {
+        self.refresh();
         self.inner
             .lock()
             .expect("dashboard lock poisoned")
@@ -471,6 +508,7 @@ impl DashboardStateStore {
     /// Update hold state. Returns the new `HoldState` and any previously held project IDs when
     /// releasing an active hold.
     pub async fn set_hold(&self, on: bool, note: &str) -> StoreResult<(HoldState, Vec<String>)> {
+        let _held = self.begin_change()?;
         let (next_hold, released_projects) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let was_on = inner.saved.hold.on;
@@ -509,6 +547,7 @@ impl DashboardStateStore {
         let resend = req.verb == "project"
             && req.input.get("action").and_then(Value::as_str) == Some("import");
 
+        let _held = self.begin_change()?;
         let (decision, needs_persist) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let policies = &inner.saved.settings.approvals;
@@ -675,6 +714,7 @@ impl DashboardStateStore {
         let always = if chat { false } else { ans.always };
         let clean_note: String = ans.note.trim().chars().take(500).collect();
 
+        let held = self.begin_change()?;
         let (snapshot, is_denied, is_resend) = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let idx = inner
@@ -736,6 +776,8 @@ impl DashboardStateStore {
         };
 
         self.persist().await?;
+        // Not held while the approved action runs: it may take long.
+        drop(held);
         if is_denied || is_resend {
             return Ok(snapshot.public_copy());
         }
@@ -754,6 +796,7 @@ impl DashboardStateStore {
             hide_share_secrets(&truncated)
         };
 
+        let _held = self.begin_change()?;
         let public = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let entry = inner
@@ -776,6 +819,7 @@ impl DashboardStateStore {
     /// Withdraw a pending approval. Returns `Ok(None)` when not pending.
     pub async fn cancel_approval(&self, id: &str) -> StoreResult<Option<ApprovalRecord>> {
         let lower = id.to_ascii_lowercase();
+        let _held = self.begin_change()?;
         let canceled = {
             let mut inner = self.inner.lock().expect("dashboard lock poisoned");
             let Some(entry) = inner
@@ -804,6 +848,7 @@ impl DashboardStateStore {
 
     pub fn get_approval(&self, id: &str) -> Option<ApprovalRecord> {
         let lower = id.to_ascii_lowercase();
+        self.refresh();
         self.inner
             .lock()
             .expect("dashboard lock poisoned")
@@ -815,6 +860,7 @@ impl DashboardStateStore {
     }
 
     pub fn approvals(&self, project_id: Option<&str>) -> Vec<ApprovalRecord> {
+        self.refresh();
         self.inner
             .lock()
             .expect("dashboard lock poisoned")
@@ -827,6 +873,7 @@ impl DashboardStateStore {
     }
 
     pub fn pending_count(&self) -> usize {
+        self.refresh();
         self.inner
             .lock()
             .expect("dashboard lock poisoned")
