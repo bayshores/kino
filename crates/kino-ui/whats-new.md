@@ -7,6 +7,9 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Select and copy chat text; Reply quotes a message.
+- Rewind opens in the chat, not a pop-up.
+- Calmer note cards in the chat.
 - Picking an agent keeps its menu open.
 - Approve the storyboard in kino; the agent waits.
 - Project tab removed; Add files is in the menu.

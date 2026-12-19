@@ -302,6 +302,20 @@ pub struct KinoWorkspaceView {
     last_escape_at: Option<Instant>,
 }
 
+/// The note box after Reply on `words`: each line quoted with "> " (long words cut to about
+/// 300 characters), a blank line, then whatever was already written.
+fn reply_draft(words: &str, draft: &str) -> String {
+    const MAX: usize = 300;
+    let words = words.trim();
+    let mut cut: String = words.chars().take(MAX).collect();
+    if cut.len() < words.len() {
+        cut = format!("{}...", cut.trim_end());
+    }
+    let quote: Vec<String> = cut.lines().map(|line| format!("> {line}")).collect();
+    let rest = draft.trim_start();
+    format!("{}\n\n{rest}", quote.join("\n"))
+}
+
 /// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
 /// and its opacity. The rail keeps the box's own width; the full panel keeps `full_w` and
 /// fades with how much of it shows.
@@ -2551,6 +2565,40 @@ impl KinoWorkspaceView {
             DrawerEvent::OpenRewind(message_id) => {
                 self.open_rewind_picker(Some(message_id));
             }
+            DrawerEvent::RewindPick(message_id) => {
+                self.state.overlay = OverlayState::Rewind {
+                    target_message_id: Some(message_id),
+                    selected: 0,
+                    direct: false,
+                };
+            }
+            DrawerEvent::RewindBack => {
+                self.state.overlay = OverlayState::Rewind {
+                    target_message_id: None,
+                    selected: 0,
+                    direct: false,
+                };
+            }
+            DrawerEvent::RewindConfirm { message_id, scope } => {
+                self.confirm_rewind(message_id, scope);
+            }
+            DrawerEvent::RewindCancel => {
+                self.state.overlay = OverlayState::None;
+            }
+            DrawerEvent::CopyMessage(message_id) => {
+                if let Some(text) = self.message_words(&message_id) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.state.status_flash = Some("Copied.".to_string());
+                }
+            }
+            DrawerEvent::ReplyTo(message_id) => {
+                if let Some(text) = self.message_words(&message_id) {
+                    self.chat_draft = reply_draft(&text, &self.chat_draft);
+                    crate::select_text::clear();
+                    self.active_field = ActiveTextField::ChatComposer;
+                    self.pending_focus_window = true;
+                }
+            }
             DrawerEvent::StopAgent => {
                 self.stop_active_agent();
             }
@@ -3836,23 +3884,6 @@ impl KinoWorkspaceView {
                     self.state.status_flash = Some(format!("Confirmed {action_id}."));
                 }
             }
-            OverlayEvent::RewindSelectMessage(message_id) => {
-                self.state.overlay = OverlayState::Rewind {
-                    target_message_id: Some(message_id),
-                    selected: 0,
-                    direct: false,
-                };
-            }
-            OverlayEvent::RewindBack => {
-                self.state.overlay = OverlayState::Rewind {
-                    target_message_id: None,
-                    selected: 0,
-                    direct: false,
-                };
-            }
-            OverlayEvent::RewindConfirm { message_id, scope } => {
-                self.confirm_rewind(message_id, scope);
-            }
         }
     }
 
@@ -3881,6 +3912,10 @@ impl KinoWorkspaceView {
         }
         self.set_new_video_popover(NewVideoPopover::None);
         self.active_field = ActiveTextField::None;
+        // The rewind steps sit in the chat, in place of the note box.
+        self.state.drawer_idle_rail = false;
+        self.state.drawer_open = true;
+        self.state.drawer_tab = DrawerTab::Chat;
         let direct = direct_message_id.is_some();
         self.state.overlay = OverlayState::Rewind {
             target_message_id: direct_message_id,
@@ -3942,8 +3977,10 @@ impl KinoWorkspaceView {
                 if checkpoints.is_empty() {
                     return false;
                 }
+                // The list reads as the chat does, newest at the bottom (index 0), so Up goes
+                // to an older note.
                 match key {
-                    "up" => {
+                    "down" => {
                         let next =
                             (selected as i32 - 1).rem_euclid(checkpoints.len() as i32) as usize;
                         self.state.overlay = OverlayState::Rewind {
@@ -3953,7 +3990,7 @@ impl KinoWorkspaceView {
                         };
                         true
                     }
-                    "down" => {
+                    "up" => {
                         let next = (selected + 1) % checkpoints.len();
                         self.state.overlay = OverlayState::Rewind {
                             target_message_id: None,
@@ -4534,6 +4571,18 @@ impl KinoWorkspaceView {
         })
     }
 
+    /// The words a message's Copy or Reply acts on: those selected in it, or all of it.
+    fn message_words(&self, message_id: &str) -> Option<String> {
+        crate::select_text::selected_in(message_id).or_else(|| {
+            self.state
+                .chat_messages
+                .iter()
+                .find(|m| m.id == message_id)
+                .map(|m| m.text.clone())
+                .filter(|t| !t.trim().is_empty())
+        })
+    }
+
     /// What a list behind a field does when its text changes by cut or paste, as by typing.
     fn after_text_edit(&mut self) {
         match self.active_field {
@@ -4549,6 +4598,11 @@ impl KinoWorkspaceView {
     /// Copy (Cmd+C or Edit > Copy): the focused field's text goes to the clipboard. Fields have
     /// no selection, so it is the whole text.
     fn on_copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        // Words selected in the chat come first.
+        if let Some(words) = crate::select_text::selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(words));
+            return;
+        }
         let Some(text) = self.active_text_mut().map(|t| t.clone()) else {
             cx.propagate();
             return;
@@ -4787,6 +4841,10 @@ impl KinoWorkspaceView {
             );
         if stale_stage_field {
             self.active_field = ActiveTextField::None;
+        }
+        if crate::select_text::clear() {
+            cx.notify();
+            return;
         }
         if self.state.tools_open {
             self.close_tools(true);
@@ -7280,8 +7338,12 @@ mod tests {
                 }
             );
         });
-        // Checkpoints are newest-first: [m-3, m-1]. Down selects m-1, Enter opens step 2.
-        cx.simulate_keystrokes("down enter");
+        // Rewind shows in the chat, so the chat opens.
+        view.read_with(cx, |v, _| {
+            assert!(v.state.drawer_open && v.state.drawer_tab == DrawerTab::Chat);
+        });
+        // The list reads newest at the bottom: [m-1, m-3]. Up selects m-1, Enter opens step 2.
+        cx.simulate_keystrokes("up enter");
         view.read_with(cx, |v, _| {
             assert_eq!(
                 v.state.overlay,
@@ -7327,5 +7389,18 @@ mod tests {
         // Escape closes directly instead of stepping back to the list.
         cx.simulate_keystrokes("escape");
         view.read_with(cx, |v, _| assert_eq!(v.state.overlay, OverlayState::None));
+
+        // Reply quotes the message in the note box and puts the caret there.
+        view.update_in(cx, |v, window, cx| {
+            v.chat_draft = "and".to_string();
+            v.handle_drawer_event(DrawerEvent::ReplyTo("m-1".to_string()), window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.chat_draft.starts_with("> "));
+            assert!(v.chat_draft.ends_with("\n\nand"));
+            assert_eq!(v.active_field, ActiveTextField::ChatComposer);
+        });
+        assert_eq!(reply_draft("a\nb", ""), "> a\n> b\n\n");
+        assert!(reply_draft(&"x".repeat(400), "").ends_with("x...\n\n"));
     }
 }

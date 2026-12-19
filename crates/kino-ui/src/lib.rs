@@ -16,6 +16,8 @@ pub mod notices;
 pub mod overlays;
 pub mod projects;
 pub mod reference;
+pub mod rewind_inline;
+pub mod select_text;
 pub mod settings;
 pub mod shell;
 pub mod sound_waves;

@@ -778,10 +778,13 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
-            "overlay-rewind-list",
+            "chat-rewind-list",
             {
                 let mut s = AppState::demo_populated();
                 s.project.rev = 5;
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
                 s.overlay = OverlayState::Rewind {
                     target_message_id: None,
                     selected: 0,
@@ -794,10 +797,13 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
-            "overlay-rewind-scope",
+            "chat-rewind-scope",
             {
                 let mut s = AppState::demo_populated();
                 s.project.rev = 5;
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
                 s.overlay = OverlayState::Rewind {
                     target_message_id: Some("m-1".to_string()),
                     selected: 0,
@@ -810,10 +816,13 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
-            "overlay-rewind-scope-light",
+            "chat-rewind-scope-light",
             {
                 let mut s = AppState::demo_populated();
                 s.project.rev = 5;
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
                 s.overlay = OverlayState::Rewind {
                     target_message_id: Some("m-1".to_string()),
                     selected: 0,

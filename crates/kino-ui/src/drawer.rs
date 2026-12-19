@@ -19,8 +19,8 @@ use crate::input::render_editable_multiline;
 use crate::live_bridge::NoteActionKind;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, CrewMember, DrawerTab, FoundRef, InspectedFrame,
-    MaterialNeed, NeedsItem, NoteRow, NoteStatus, StoppedEdit, StudyingView, ToggleDrawer,
-    ToolCallItem, UndoTurn, WorkStep, format_agent_label, format_short_time,
+    MaterialNeed, NeedsItem, NoteRow, NoteStatus, OverlayState, StoppedEdit, StudyingView,
+    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -101,8 +101,23 @@ pub enum DrawerEvent {
     RetryAgent,
     /// Open Settings > Agents to set up the agent app.
     OpenAgentSettings,
-    /// Open the rewind dialog directly on a user note.
+    /// Open the rewind steps directly on a user note.
     OpenRewind(String),
+    /// Rewind, step 1: the note picked to roll back to.
+    RewindPick(String),
+    /// Rewind, step 2: back to the list of notes.
+    RewindBack,
+    /// Rewind, step 2: roll back to the note, as `scope` says.
+    RewindConfirm {
+        message_id: String,
+        scope: crate::state::RewindScope,
+    },
+    /// Leave the rewind steps without rolling back.
+    RewindCancel,
+    /// Copy a message (or the words selected in it).
+    CopyMessage(String),
+    /// Quote a message (or the words selected in it) in the note being written.
+    ReplyTo(String),
     ToggleRawCalls,
     UndoTurn,
     /// Opens a turn for review (marks what it changed), or closes the review.
@@ -805,9 +820,10 @@ where
         .filter(|m| !state.chat_notes_only || m.is_frame_note)
         .collect();
 
-    let mut list = div()
+    let list = div()
         .id("drawer-chat-scroll")
-        .track_scroll(&follow_chat_feed(state))
+        .track_scroll(&follow_chat_feed(state));
+    let mut list = crate::select_text::track_drag(list)
         .flex_1()
         .min_h(px(72.0))
         .w_full()
@@ -854,8 +870,14 @@ where
                 .child(empty_copy),
         );
     } else {
+        // While rewinding, the note it would roll back to is marked and every message from it on
+        // (which the rewind takes away) fades.
+        let rewind_from = rewind_mark(state);
+        let mut fading = false;
         // A new message fades and rises in once; all of them arrive together, never one by one.
         for msg in visible {
+            let marked = rewind_from.is_some_and(|id| id == msg.id);
+            fading |= marked;
             list = list.child(
                 crate::motion::entrance(
                     SharedString::from(format!("chat-msg-{}", msg.id)),
@@ -863,10 +885,12 @@ where
                         msg,
                         state.notes_view.note_for(&msg.id),
                         &state.open_steps,
+                        marked,
                         theme,
                         fonts,
                         on_event.clone(),
-                    ),
+                    )
+                    .when(fading && !marked, |d| d.opacity(0.4)),
                 )
                 .duration(crate::motion::MotionSpec::ITEM_ENTER)
                 .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
@@ -983,9 +1007,44 @@ where
         .flex_col()
         .child(header)
         .child(list)
-        .child(render_chat_composer(
-            state, theme, fonts, width, input, on_event,
-        ))
+        .child(
+            if let OverlayState::Rewind {
+                target_message_id,
+                selected,
+                direct,
+            } = &state.overlay
+            {
+                crate::rewind_inline::render(
+                    state,
+                    target_message_id.as_deref(),
+                    *selected,
+                    *direct,
+                    theme,
+                    fonts,
+                    on_event,
+                )
+            } else {
+                render_chat_composer(state, theme, fonts, width, input, on_event)
+            },
+        )
+}
+
+/// The note a rewind in progress would roll back to: the one picked, or the highlighted one.
+fn rewind_mark(state: &AppState) -> Option<&str> {
+    let OverlayState::Rewind {
+        target_message_id,
+        selected,
+        ..
+    } = &state.overlay
+    else {
+        return None;
+    };
+    target_message_id.as_deref().or_else(|| {
+        let notes = crate::overlays::rewindable_messages(state);
+        notes
+            .get((*selected).min(notes.len().saturating_sub(1)))
+            .map(|m| m.id.as_str())
+    })
 }
 
 /// A list of steps, one line each: the mark (a bar when done, an orange dot when it failed, the
@@ -1115,6 +1174,7 @@ fn render_chat_message<F>(
     msg: &ChatMessage,
     note: Option<&NoteRow>,
     open_steps: &std::collections::HashSet<String>,
+    rewind_marked: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -1124,12 +1184,10 @@ where
 {
     let note_line = note.map(|n| render_note_line(n, theme, fonts, on_event.clone()));
     let sender = if msg.is_user { "You" } else { "kino" };
-    let sender_color = if !msg.is_user {
-        quiet_ink(theme)
-    } else if theme.mode == ThemeMode::Dark {
-        hex(0x80c8ff)
+    let sender_color = if msg.is_user {
+        theme.fg1
     } else {
-        theme.accent
+        quiet_ink(theme)
     };
 
     let mut left_meta = div()
@@ -1192,6 +1250,49 @@ where
     }
 
     let mut right_meta = div().flex().flex_row().items_center().gap(px(8.0));
+    // Copy and Reply show while the pointer is on the message, or while words in it are
+    // selected; they act on the selected words, or on the whole message.
+    let group = SharedString::from(format!("chat-row-{}", msg.id));
+    let selected_here = crate::select_text::selected_in(&msg.id).is_some();
+    let quiet_action = |id: &str, label: &'static str, event: DrawerEvent| {
+        let on_click = on_event.clone();
+        let group = group.clone();
+        div()
+            .id(SharedString::from(format!("chat-{id}-{}", msg.id)))
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(6.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(Geometry::TEXT_MONO_CHIP))
+            .text_color(theme.fg2)
+            .cursor_pointer()
+            .when(!selected_here, |d| {
+                d.opacity(0.0)
+                    .group_hover(group.clone(), |s| s.opacity(1.0))
+            })
+            .child(crate::components::control_wash(6.0, false, theme))
+            // On press, before the chat list's press drops the selected words it acts on.
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(event.clone(), window, cx);
+            })
+            .child(label)
+    };
+    if msg.id != "streaming" && !msg.text.is_empty() {
+        right_meta = right_meta
+            .child(quiet_action(
+                "copy",
+                "Copy",
+                DrawerEvent::CopyMessage(msg.id.clone()),
+            ))
+            .child(quiet_action(
+                "reply",
+                "Reply",
+                DrawerEvent::ReplyTo(msg.id.clone()),
+            ));
+    }
     // Quiet rewind trigger on persisted user notes (matches Claude Code CLI rewind).
     if msg.is_user && !msg.id.starts_with("note-") && msg.id != "streaming" {
         let on_rewind = on_event.clone();
@@ -1233,7 +1334,6 @@ where
         .child(left_meta)
         .child(right_meta);
 
-    // Non-ChatGPT Director Notes turn (F4 luminous sapphire bar for user, F9 cue-sheet for agent)
     let mut inner = div()
         .flex_1()
         .min_w(px(0.0))
@@ -1245,7 +1345,11 @@ where
             div()
                 .text_size(px(13.5))
                 .text_color(if msg.is_user { theme.fg0 } else { theme.fg_mid })
-                .child(msg.text.clone()),
+                .child(crate::select_text::selectable(
+                    msg.id.clone(),
+                    msg.text.clone(),
+                    theme.accent.opacity(0.32),
+                )),
         );
 
     if !msg.work_steps.is_empty() {
@@ -1299,31 +1403,37 @@ where
     }
 
     if msg.is_user {
-        // A note's bar eases from blue to green once the person says it is done.
-        let done = note.is_some_and(|n| n.status == NoteStatus::Done);
-        let (open_col, done_col) = (theme.accent, theme.ok);
-        let bar = crate::motion::tween_on(
-            SharedString::from(format!("chat-bar-{}", msg.id)),
-            done,
-            move |t| {
-                div()
-                    .w(px(2.5))
-                    .h_full()
-                    .rounded(px(999.0))
-                    .bg(crate::motion::mix(open_col, done_col, t))
-            },
-        );
+        // Your notes sit on the same quiet surface as the box you type them in; kino's replies
+        // are plain text beside them. While rewinding, the note it rolls back to gets a ring
+        // (the border is always there, so marking it never moves anything).
         div()
+            .group(group.clone())
+            .w_full()
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(14.0))
+            .bg(theme.fg0.opacity(if theme.mode == ThemeMode::Dark {
+                0.05
+            } else {
+                0.04
+            }))
+            .border_1()
+            .border_color(if rewind_marked {
+                theme.fg0.opacity(0.32)
+            } else {
+                theme.fg0.opacity(0.0)
+            })
+            .flex()
+            .flex_col()
+            .child(inner)
+    } else {
+        div()
+            .group(group.clone())
             .w_full()
             .py(px(6.0))
             .flex()
-            .flex_row()
-            .items_stretch()
-            .gap(px(10.0))
-            .child(div().flex().flex_shrink_0().child(bar))
+            .flex_col()
             .child(inner)
-    } else {
-        div().w_full().py(px(6.0)).flex().flex_col().child(inner)
     }
 }
 
@@ -1969,7 +2079,7 @@ thread_local! {
 /// Send and the gaps between them.
 const COMPOSER_ROW_CHROME_W: f32 = 250.0;
 /// Space at each side of the chat box.
-const COMPOSER_INSET: f32 = 16.0;
+pub(crate) const COMPOSER_INSET: f32 = 16.0;
 /// Rough width of one typed character in the composer, to tell when a note needs more room.
 const COMPOSER_CHAR_W: f32 = 7.4;
 
