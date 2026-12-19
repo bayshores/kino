@@ -81,6 +81,68 @@ const DOCK_CTRL_H: f32 = 32.0;
 /// Prompt card size at full width.
 const CARD_MAX_W: f32 = 760.0;
 const CARD_H: f32 = 126.0;
+/// One line of the prompt's 16 px text.
+const PROMPT_LINE_H: f32 = 22.5;
+/// The prompt box shows this many lines before its words scroll.
+const PROMPT_MAX_LINES: usize = 6;
+/// A little wider than the average letter of the 16 px prompt type, so the guess never falls short.
+const PROMPT_CHAR_W: f32 = 7.4;
+
+thread_local! {
+    /// The prompt box's scroll position and the prompt length it last showed.
+    static PROMPT_SCROLL: (gpui::ScrollHandle, std::cell::Cell<usize>) =
+        (gpui::ScrollHandle::new(), std::cell::Cell::new(0));
+}
+
+/// How many lines `text` takes wrapped at `line_w`, word by word (a word wider than the line
+/// breaks anywhere), from a letter width a little wider than the real one.
+fn prompt_wrapped_lines(text: &str, line_w: f32) -> usize {
+    let per_line = ((line_w / PROMPT_CHAR_W).floor() as usize).max(1);
+    text.split('\n')
+        .map(|line| {
+            let mut lines = 1;
+            let mut used = 0usize;
+            // Pieces the text may wrap between: words, and links split after `/` and `?`.
+            let mut pieces = Vec::new();
+            for word in line.split(' ') {
+                let mut glued = false;
+                let mut rest = word;
+                while let Some(at) = rest.find(['/', '?']).filter(|at| at + 1 < rest.len()) {
+                    pieces.push((&rest[..=at], glued));
+                    rest = &rest[at + 1..];
+                    glued = true;
+                }
+                pieces.push((rest, glued));
+            }
+            for (piece, glued) in pieces {
+                let len = piece.chars().count();
+                let gap = usize::from(used > 0 && !glued);
+                let need = used + gap + len;
+                if need <= per_line {
+                    used = need;
+                } else if len <= per_line {
+                    lines += 1;
+                    used = len;
+                } else {
+                    // A piece wider than a line fills what is left and runs on to further lines.
+                    let total = used + gap + len;
+                    lines += (total - 1) / per_line;
+                    used = (total - 1) % per_line + 1;
+                }
+            }
+            lines
+        })
+        .sum()
+}
+
+/// Height the card adds for a prompt longer than the two lines it starts with, at most
+/// `PROMPT_MAX_LINES` lines and never more than `spare`.
+fn prompt_extra_height(text: &str, line_w: f32, spare: f32) -> f32 {
+    let lines = prompt_wrapped_lines(text, line_w).min(PROMPT_MAX_LINES);
+    let extra = lines.saturating_sub(2) as f32 * PROMPT_LINE_H;
+    extra.min((spare / PROMPT_LINE_H).floor() * PROMPT_LINE_H)
+}
+
 /// The Start button's width in the card's control row: the word alone, no icon.
 const START_W: f32 = 62.0;
 
@@ -543,6 +605,12 @@ pub fn render_new_video_with_motion(
     let group_h = below_h + if show_hero { hero_h + hero_gap } else { 0.0 };
     let group_top = top_limit + ((room - group_h) * 0.4).max(0.0);
     let composer_top = group_top + if show_hero { hero_h + hero_gap } else { 0.0 };
+
+    // A long prompt grows the card downward, a line at a time, so nothing above it moves.
+    // Past the lines that fit, the words scroll inside the box.
+    let below_card = if show_chips { chips_gap + chips_h } else { 0.0 };
+    let spare = (bottom_limit - composer_top - card_h - below_card).max(0.0);
+    let card_h = card_h + prompt_extra_height(&state.new_video_prompt, card_w - 44.0, spare);
 
     // A soft dark band behind the prompt and the starters: bright streaks in a photo must
     // not cross the words. It fades to nothing above and below, so it has no edge.
@@ -1036,6 +1104,16 @@ fn render_prompt_input_box(
         theme,
     );
 
+    // Words past the box's lines scroll; each change to them brings the end (the caret) back
+    // into view.
+    let scroll = PROMPT_SCROLL.with(|(handle, seen)| {
+        let len = state.new_video_prompt.len();
+        if seen.replace(len) != len {
+            handle.scroll_to_bottom();
+        }
+        handle.clone()
+    });
+
     div()
         .id("nv-prompt-input")
         .w_full()
@@ -1045,7 +1123,8 @@ fn render_prompt_input_box(
         .py(px(8.0))
         .text_color(palette.ink)
         .text_size(px(16.0))
-        .overflow_hidden()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
         .flex()
         .flex_row()
         .items_start()
@@ -2642,6 +2721,26 @@ fn render_active_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_card_grows_a_line_at_a_time_up_to_its_cap() {
+        let short = "a short idea";
+        assert_eq!(prompt_extra_height(short, 716.0, 500.0), 0.0);
+        // The owner's three-line prompt, with a link that wraps after `/`.
+        let three = "make a 30 second trailer for my project kino (this editor). record b-roll. \
+            use https://www.youtube.com/watch?v=KLCxwlMBoOE&list=RDKLCxwlMBoOE&start_radio=1&t=1026s \
+            (scorned-rawthang) for the trailer music. make sure it is hella well edited and cool as shit";
+        assert_eq!(prompt_wrapped_lines(three, 716.0), 3);
+        assert_eq!(prompt_extra_height(three, 716.0, 500.0), PROMPT_LINE_H);
+        // Long prompts stop at the cap, and never past the room below the card.
+        let long = three.repeat(4);
+        assert_eq!(
+            prompt_extra_height(&long, 716.0, 500.0),
+            4.0 * PROMPT_LINE_H
+        );
+        assert_eq!(prompt_extra_height(&long, 716.0, 50.0), 2.0 * PROMPT_LINE_H);
+        assert_eq!(prompt_wrapped_lines("one\ntwo\n", 716.0), 3);
+    }
 
     #[test]
     fn effort_slider_keeps_default_quiet_and_heats_up_with_each_level() {
