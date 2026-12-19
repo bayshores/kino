@@ -1673,5 +1673,44 @@ mod tests {
         assert!(fallback.text.contains("framing"));
         assert!(fallback.text.contains("recording"));
         assert_single_json_next(fallback.next.as_deref());
+
+        let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
+        assert_eq!(unknown.data["name"], json!("workflow"));
+        assert!(
+            unknown
+                .text
+                .contains("Embedded guides: direction, framing, recording.")
+        );
+        assert_single_json_next(unknown.next.as_deref());
+    }
+
+    #[test]
+    fn op_examples_are_valid_objects_accepted_by_translator_where_applicable() {
+        let mut doc = kino_schema::create_document();
+        doc.scenes.push(kino_schema::create_scene_with_id("s1"));
+        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
+        let mut checked_any = 0usize;
+        for op in ENGINE_OPERATION_TYPES {
+            let resp = topic_op(Some(op), "").expect("op doc");
+            let example = &resp.data["example"];
+            assert!(example.is_object(), "{op} example must be object");
+            assert_eq!(example["op"], *op, "{op} example op mismatch");
+            // Validate self-contained creation ops directly through translate_operations_all.
+            if matches!(*op, "add_layer" | "add_scene" | "update_scene") {
+                let mut resolver = crate::refs::RefResolver::new(&doc, &codes);
+                let translated = crate::translate::translate_operations_all(
+                    &doc,
+                    &mut resolver,
+                    "s1",
+                    std::slice::from_ref(example),
+                );
+                assert!(
+                    translated.is_ok(),
+                    "{op} example failed translate_operations_all: {example} -> {translated:?}"
+                );
+                checked_any += 1;
+            }
+        }
+        assert!(checked_any >= 3);
     }
 }

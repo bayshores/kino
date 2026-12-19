@@ -367,21 +367,37 @@ mod tests {
     #[test]
     fn agent_error_into_response_always_includes_valid_json_next() {
         let cases = vec![
-            AgentError::InvalidInput("Unknown library topic \"foo\".".into()),
-            AgentError::InvalidInput("Unknown operation \"bar\".".into()),
-            AgentError::InvalidInput("Bad value.".into()),
-            AgentError::NotFound("Project \"p1\" not found.".into()),
-            AgentError::NotFound("Unknown operation \"baz\".".into()),
-            AgentError::NotFound("Scene \"s9\" not found.".into()),
-            AgentError::Held("paused".into()),
-            AgentError::Stopped("waiting".into()),
-            AgentError::Locked("busy".into()),
-            AgentError::Internal("boom".into()),
+            (
+                AgentError::InvalidInput("Unknown library topic \"foo\".".into()),
+                "library {\"topic\":\"topics\"}",
+            ),
+            (
+                AgentError::InvalidInput("Unknown operation \"bar\".".into()),
+                "library {\"topic\":\"op\"}",
+            ),
+            (AgentError::InvalidInput("Bad value.".into()), "status {}"),
+            (
+                AgentError::NotFound("Project \"p1\" not found.".into()),
+                "project {\"action\":\"list\"}",
+            ),
+            (
+                AgentError::NotFound("Unknown operation \"baz\".".into()),
+                "library {\"topic\":\"op\"}",
+            ),
+            (
+                AgentError::NotFound("Scene \"s9\" not found.".into()),
+                "status {}",
+            ),
+            (AgentError::Held("paused".into()), "status {}"),
+            (AgentError::Stopped("waiting".into()), "status {}"),
+            (AgentError::Locked("busy".into()), "status {}"),
+            (AgentError::Internal("boom".into()), "status {}"),
         ];
-        for err in cases {
+        for (err, expected_next) in cases {
             let resp = err.into_response();
             assert!(!resp.ok);
             assert_single_json_next(resp.next.as_deref());
+            assert_eq!(resp.next.as_deref(), Some(expected_next));
         }
     }
 }

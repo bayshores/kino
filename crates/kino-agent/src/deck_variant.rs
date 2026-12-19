@@ -872,7 +872,7 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             } else {
                 1.0
             }
-            * if recent.contains(tag) {
+            * if recent.contains(&tag.to_ascii_lowercase()) {
                 RECENT_WEIGHT
             } else {
                 1.0
@@ -939,7 +939,7 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             let entries: Vec<(&str, f64)> = usable
                 .iter()
                 .map(|sheet| {
-                    let weight = if recent.contains(&sheet.name) {
+                    let weight = if recent.contains(&sheet.name.to_ascii_lowercase()) {
                         RECENT_WEIGHT
                     } else {
                         1.0
@@ -986,7 +986,7 @@ pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> V
             .map(|tag| {
                 (
                     tag,
-                    if recent.contains(tag) {
+                    if recent.contains(&tag.to_ascii_lowercase()) {
                         RECENT_WEIGHT
                     } else {
                         1.0
@@ -1197,20 +1197,20 @@ pub(crate) fn shares_material(recent: &RecentDeckEntry, media: &[String], story:
     !story.is_empty() && recent.story.as_ref().and_then(Value::as_str) == Some(story)
 }
 
-/// Deck card and structure-effect tags from the newest `max_projects` house memory records.
+/// Deck card and structure-effect tags from the newest `max_projects` house memory records,
+/// lowercased for case-insensitive matching.
 pub(crate) fn house_tags(
     house: &[kino_store::HouseMemoryRecord],
     max_projects: usize,
 ) -> HashSet<String> {
-    let mut sorted: Vec<&kino_store::HouseMemoryRecord> = house.iter().collect();
-    sorted.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+    let sorted = crate::direction_lock::sort_house_newest_first(house);
     let mut tags = HashSet::new();
     for record in sorted.into_iter().take(max_projects) {
         if let Some(cards) = record.extra.get("deckCards").and_then(Value::as_array) {
             for tag in cards.iter().filter_map(Value::as_str) {
-                let trimmed = tag.trim();
-                if !trimmed.is_empty() {
-                    tags.insert(trimmed.to_string());
+                let lower = tag.trim().to_ascii_lowercase();
+                if !lower.is_empty() {
+                    tags.insert(lower);
                 }
             }
         }
@@ -1225,10 +1225,10 @@ pub(crate) fn house_tags(
                     .get("tag")
                     .and_then(Value::as_str)
                     .or_else(|| eff.as_str())
-                    .map(str::trim)
+                    .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty())
                 {
-                    tags.insert(tag.to_string());
+                    tags.insert(tag);
                 }
             }
         }
@@ -1250,8 +1250,12 @@ pub(crate) fn recent_tags(
                 .used
                 .iter()
                 .filter_map(Value::as_str)
-                .map(str::to_string);
-            entry.cards.iter().cloned().chain(used)
+                .map(|s| s.trim().to_ascii_lowercase());
+            entry
+                .cards
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .chain(used)
         })
         .collect()
 }
@@ -1917,11 +1921,16 @@ mod tests {
                 vec!["whip-pan"],
                 "film-burn",
             ),
-            rec("p2", "2026-02-01T00:00:00Z", vec!["mask-wipe"], "rgb-split"),
+            rec(
+                "p2",
+                "2026-02-01T10:00:00-08:00",
+                vec!["Mask-Wipe"],
+                "RGB-Split",
+            ),
             rec(
                 "p3",
                 "2026-03-01T00:00:00Z",
-                vec!["type-words"],
+                vec!["Type-Words"],
                 "motion-blur",
             ),
             rec("p4", "2026-04-01T00:00:00Z", vec!["slow-push"], "particles"),

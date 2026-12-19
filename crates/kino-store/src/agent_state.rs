@@ -5,7 +5,7 @@
 //! Ported 1:1 from `backend/agent/state.mjs`, `backend/agent/service.mjs`,
 //! `backend/house-memory.mjs`, and `backend/agent/taste-log.mjs`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -865,18 +865,21 @@ pub struct HouseMemoryRecord {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// House memory store (`<dataRoot>/house/`) with mtime-keyed read cache.
+pub const HOUSE_MAX_FILES: usize = 64;
+pub const HOUSE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// House memory store (`<dataRoot>/house/`) with bounded LRU mtime-keyed cache and disk retention.
 #[derive(Debug, Clone)]
 pub struct HouseMemory {
     directory: PathBuf,
-    cache: Arc<StdMutex<HashMap<PathBuf, (FileStamp, HouseMemoryRecord)>>>,
+    cache: Arc<StdMutex<LruMap<PathBuf, (FileStamp, HouseMemoryRecord)>>>,
 }
 
 impl HouseMemory {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            cache: Arc::new(StdMutex::new(HashMap::new())),
+            cache: Arc::new(StdMutex::new(LruMap::new(HOUSE_MAX_FILES))),
         }
     }
 
@@ -889,7 +892,45 @@ impl HouseMemory {
             .join(format!("{}.json", percent_encode_component(project_id)))
     }
 
-    /// Save a project's house memory record atomically (`0o600`), capping moments at `HOUSE_MAX`.
+    fn prune_disk(&self, keep_path: &Path, max_files: usize, max_bytes: u64) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(&self.directory) else {
+            return Vec::new();
+        };
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                files.push((path, meta.len(), mtime));
+            }
+        }
+        files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+        let mut total_bytes: u64 = files.iter().map(|(_, len, _)| *len).sum();
+        let mut remaining = files.len();
+        let mut removed = Vec::new();
+        for (path, len, _) in files {
+            if remaining <= max_files && total_bytes <= max_bytes {
+                break;
+            }
+            if path == keep_path {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(len);
+                remaining = remaining.saturating_sub(1);
+                removed.push(path);
+            }
+        }
+        removed
+    }
+
+    /// Save a project's house memory record atomically (`0o600`), capping moments at `HOUSE_MAX`
+    /// and pruning oldest house files beyond `HOUSE_MAX_FILES` / `HOUSE_MAX_BYTES`.
     pub fn record(&self, mut entry: HouseMemoryRecord) -> StoreResult<()> {
         if entry.moments.len() > HOUSE_MAX {
             entry.moments.truncate(HOUSE_MAX);
@@ -904,10 +945,12 @@ impl HouseMemory {
         let target = self.file_of(&entry.project_id);
         let bytes = serde_json::to_vec(&entry)?;
         let stamp = write_atomic_fast(&target, &bytes, FILE_MODE)?;
-        self.cache
-            .lock()
-            .expect("house cache poisoned")
-            .insert(target, (stamp, entry));
+        let removed = self.prune_disk(&target, HOUSE_MAX_FILES, HOUSE_MAX_BYTES);
+        let mut cache = self.cache.lock().expect("house cache poisoned");
+        for path in removed {
+            cache.remove(&path);
+        }
+        cache.insert(target, (stamp, entry));
         Ok(())
     }
 
@@ -1057,5 +1100,43 @@ impl TasteLog {
             }
         }
         Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn house_memory_bounds_disk_files_and_cache_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("kino-house-cap-{}", uuid::Uuid::new_v4()));
+        let house = HouseMemory::new(&dir);
+        for i in 0..(HOUSE_MAX_FILES + 4) {
+            house
+                .record(HouseMemoryRecord {
+                    project_id: format!("p-{i:03}"),
+                    name: format!("Proj {i}"),
+                    family: String::new(),
+                    rev: 1,
+                    sig_version: 2,
+                    saved_at: String::new(),
+                    moments: Vec::new(),
+                    struct_version: None,
+                    structure: None,
+                    type_version: None,
+                    type_sig: None,
+                    extra: BTreeMap::new(),
+                })
+                .expect("record");
+        }
+        let disk_count = fs::read_dir(&dir)
+            .expect("read house dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+            .count();
+        assert_eq!(disk_count, HOUSE_MAX_FILES);
+        let cache_len = house.cache.lock().expect("lock").len();
+        assert!(cache_len <= HOUSE_MAX_FILES, "cache_len={cache_len}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

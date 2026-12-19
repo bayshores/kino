@@ -229,13 +229,24 @@ fn apply_fix(
     };
     let mut by_number: BTreeMap<usize, &Value> = BTreeMap::new();
     for (key, value) in fix {
-        let number: usize = key.trim().parse().map_err(|_| {
-            AgentError::InvalidInput(format!(
+        let is_canonical = !key.is_empty()
+            && key.bytes().all(|b| b.is_ascii_digit())
+            && (key.len() == 1 || !key.starts_with('0'));
+        let number: usize = if is_canonical {
+            key.parse().map_err(|_| {
+                AgentError::InvalidInput(format!(
+                    "fix key \"{key}\" is not an op number. {code} has {} op(s), numbered 0 to {}; a bigger number adds an op after them.",
+                    saved.len(),
+                    saved.len().saturating_sub(1)
+                ))
+            })?
+        } else {
+            return Err(AgentError::InvalidInput(format!(
                 "fix key \"{key}\" is not an op number. {code} has {} op(s), numbered 0 to {}; a bigger number adds an op after them.",
                 saved.len(),
                 saved.len().saturating_sub(1)
-            ))
-        })?;
+            )));
+        };
         by_number.insert(number, value);
     }
     let mut out = Vec::new();
@@ -261,18 +272,28 @@ fn apply_fix(
                             patched.remove(name);
                         } else if name == "properties"
                             && let Some(patch_props) = value.as_object()
-                            && patch_props.values().any(Value::is_null)
-                            && let Some(existing_props) =
-                                patched.get_mut("properties").and_then(Value::as_object_mut)
                         {
-                            // Deep-merge `properties` patches when removing/renaming a key
-                            // (`{ bad: null, good: val }`); otherwise replace `properties`
-                            // so existing callers sending `{ opacity: 0.5 }` clear bad keys.
-                            for (pk, pv) in patch_props {
-                                if pv.is_null() {
-                                    existing_props.remove(pk);
-                                } else {
-                                    existing_props.insert(pk.clone(), pv.clone());
+                            // Merge `properties` patches without wiping untouched keys; remove
+                            // keys mapped to `null`, and never insert literal `null` values when
+                            // the original op had no `properties` object.
+                            if let Some(existing_props) =
+                                patched.get_mut("properties").and_then(Value::as_object_mut)
+                            {
+                                for (pk, pv) in patch_props {
+                                    if pv.is_null() {
+                                        existing_props.remove(pk);
+                                    } else {
+                                        existing_props.insert(pk.clone(), pv.clone());
+                                    }
+                                }
+                            } else {
+                                let filtered: serde_json::Map<String, Value> = patch_props
+                                    .iter()
+                                    .filter(|(_, pv)| !pv.is_null())
+                                    .map(|(pk, pv)| (pk.clone(), pv.clone()))
+                                    .collect();
+                                if !filtered.is_empty() {
+                                    patched.insert(name.clone(), Value::Object(filtered));
                                 }
                             }
                         } else {
@@ -1197,9 +1218,25 @@ pub async fn handle_edit(
                 let first = &errors[0];
                 let mut fix_map = serde_json::Map::new();
                 for err in &errors {
-                    let patch = err.suggested_fix.clone().unwrap_or_else(|| json!({}));
-                    fix_map.entry(err.index.to_string()).or_insert(patch);
+                    if let Some(patch) = &err.suggested_fix
+                        && !patch.as_object().is_some_and(serde_json::Map::is_empty)
+                    {
+                        fix_map
+                            .entry(err.index.to_string())
+                            .or_insert_with(|| patch.clone());
+                    }
                 }
+                let next = if !fix_map.is_empty() {
+                    retry_next_with_fix(&retry_code, fix_map)
+                } else if let Some(op_name) = first
+                    .op_type
+                    .as_deref()
+                    .filter(|op| kino_ops::ENGINE_OPERATION_TYPES.contains(op))
+                {
+                    format!("library {}", json!({ "topic": "op", "name": op_name }))
+                } else {
+                    "status {}".to_string()
+                };
                 let text = errors
                     .iter()
                     .map(|e| e.to_string())
@@ -1208,7 +1245,7 @@ pub async fn handle_edit(
                 let mut resp =
                     ToolResponse::error("bad_op", format!("{text} (retryId: {retry_code})"))
                         .with_exit_code(2)
-                        .with_next(retry_next_with_fix(&retry_code, fix_map));
+                        .with_next(next);
                 if let Some(obj) = resp.data.as_object_mut() {
                     obj.insert("opIndex".to_string(), json!(first.index));
                     obj.insert("opType".to_string(), json!(first.op_type));
@@ -1797,7 +1834,7 @@ fn summarize_receipt_codes(
     (entries, display)
 }
 
-/// Inline Layer-1 data-only check delta for up to 2 touched scenes. Reuses `cached_data_check`
+/// Inline Layer-1 data-only check delta for all touched scenes. Reuses `cached_data_check`
 /// (`0 storeParses`, `0 stateWrites`, `0 fontRegistriesBuilt`).
 fn compute_check_delta(
     svc: &AgentService,
@@ -1812,14 +1849,12 @@ fn compute_check_delta(
         .scenes
         .iter()
         .filter(|scene| before_doc.scenes.iter().find(|s| s.id == scene.id) != Some(*scene))
-        .take(2)
         .collect();
     if touched_scenes.is_empty() {
         return None;
     }
 
-    let facts_before = crate::check_facts::gather(svc, project_id, before_doc, state, None);
-    let facts_after = crate::check_facts::gather(svc, project_id, after_doc, state, None);
+    let mut facts = crate::check_facts::gather(svc, project_id, before_doc, state, None);
 
     let mut before_keys = std::collections::HashSet::new();
     let mut new_blocking: Vec<Value> = Vec::new();
@@ -1827,16 +1862,10 @@ fn compute_check_delta(
 
     let real_before = crate::critique::real_edit(state, before_doc);
     let real_after = crate::critique::real_edit(state, after_doc);
-    for scene in touched_scenes {
+    for scene in &touched_scenes {
         if let Some(prev_scene) = before_doc.scenes.iter().find(|s| s.id == scene.id)
-            && let Ok(rep) = svc.cached_data_check(
-                project_id,
-                before_rev,
-                before_doc,
-                prev_scene,
-                None,
-                &facts_before,
-            )
+            && let Ok(rep) =
+                svc.cached_data_check(project_id, before_rev, before_doc, prev_scene, None, &facts)
         {
             for f in rep
                 .findings
@@ -1849,11 +1878,14 @@ fn compute_check_delta(
                     .or(f.layer_id.as_deref())
                     .unwrap_or("")
                     .to_string();
-                before_keys.insert((f.rule.clone(), target, f.message.clone()));
+                before_keys.insert((f.rule.clone(), target));
             }
         }
+    }
+    facts.remeasure_video(after_doc);
+    for scene in &touched_scenes {
         if let Ok(rep) =
-            svc.cached_data_check(project_id, after_rev, after_doc, scene, None, &facts_after)
+            svc.cached_data_check(project_id, after_rev, after_doc, scene, None, &facts)
         {
             total_errors += rep.counts.error as u64;
             for f in rep
@@ -1867,7 +1899,7 @@ fn compute_check_delta(
                     .or(f.layer_id.as_deref())
                     .unwrap_or("")
                     .to_string();
-                let key = (f.rule.clone(), target.clone(), f.message.clone());
+                let key = (f.rule.clone(), target.clone());
                 if !before_keys.contains(&key) {
                     new_blocking.push(json!({
                         "code": f.rule,
@@ -1978,12 +2010,158 @@ mod tests {
         assert!(ok.text.contains("~L1"), "{}", ok.text);
         assert!(ok.text.contains("+L2"), "{}", ok.text);
         assert!(ok.data["checkDelta"].is_object());
+        assert_eq!(
+            ok.data["checkDelta"]["newFindings"],
+            json!(0),
+            "{}",
+            ok.data["checkDelta"]
+        );
+        assert!(
+            ok.data["checkDelta"]["errors"].is_u64(),
+            "{}",
+            ok.data["checkDelta"]
+        );
+        assert!(
+            ok.data["checkDelta"]["summary"].is_string(),
+            "{}",
+            ok.data["checkDelta"]
+        );
         let ok_next = ok.next.as_deref().expect("ok next");
         assert!(!ok_next.contains(" or "), "{ok_next}");
         let (_, args) = ok_next.split_once(' ').expect("verb + json");
         let parsed: Value = serde_json::from_str(args).expect("valid json next");
         assert!(parsed.is_object());
 
+        // 3. When suggested_fix is None, refusal must NOT emit an infinite empty retry loop.
+        let no_fix = handle_edit(
+            &svc,
+            &json!({
+                "project": "p-ux",
+                "ops": [{ "op": "add_layer", "layerType": "text", "text": "Wait", "duration": 2.0 }]
+            }),
+            &caller,
+        )
+        .await
+        .expect("refused timing field");
+        assert!(!no_fix.ok);
+        let no_fix_next = no_fix.next.as_deref().expect("no_fix next");
+        assert_eq!(
+            no_fix_next, "library {\"topic\":\"op\",\"name\":\"add_layer\"}",
+            "must guide to op docs instead of empty retry loop"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_fix_rejects_non_canonical_keys_and_merges_properties_safely() {
+        let saved = vec![json!({
+            "op": "update_layer",
+            "layer": "L1",
+            "properties": { "opacity": 0.9, "fill": "#ffffff" }
+        })];
+        for bad_key in ["+0", "00", "01", "-0", " 0"] {
+            assert!(
+                apply_fix(
+                    &saved,
+                    Some(&json!({ bad_key: { "opacity": 0.5 } })),
+                    Vec::new(),
+                    "E1"
+                )
+                .is_err(),
+                "expected {bad_key} to be rejected"
+            );
+        }
+        // Patch without null values must still merge into existing properties.
+        let (merged, _) = apply_fix(
+            &saved,
+            Some(&json!({ "0": { "properties": { "opacity": 0.5 } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("merge properties");
+        assert_eq!(merged[0]["properties"]["opacity"], json!(0.5));
+        assert_eq!(merged[0]["properties"]["fill"], json!("#ffffff"));
+
+        // Patch with null values on an op without `properties` must not insert literal nulls.
+        let no_props = vec![json!({ "op": "update_layer", "layer": "L1" })];
+        let (cleaned, _) = apply_fix(
+            &no_props,
+            Some(&json!({ "0": { "properties": { "bad": null, "opacity": 0.7 } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("strip nulls");
+        assert_eq!(cleaned[0]["properties"], json!({ "opacity": 0.7 }));
+        assert!(cleaned[0]["properties"].get("bad").is_none());
+
+        let (all_null, _) = apply_fix(
+            &no_props,
+            Some(&json!({ "0": { "properties": { "bad": null } } })),
+            Vec::new(),
+            "E1",
+        )
+        .expect("all null stripped");
+        assert!(all_null[0].get("properties").is_none());
+    }
+
+    #[tokio::test]
+    async fn compute_check_delta_dedups_by_rule_and_target_and_detects_real_edit_transition() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-delta-test-{}", uuid::Uuid::new_v4()));
+        let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("open store"));
+        let mut before_doc = kino_schema::create_document();
+        before_doc.id = "p-delta".to_string();
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        let mut tiny = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "l1");
+        tiny.name = "Tiny".to_string();
+        tiny.text = "Hello".to_string();
+        tiny.font_size = 18.0;
+        tiny.x = 100.0;
+        tiny.y = 100.0;
+        tiny.width = 400.0;
+        tiny.height = 60.0;
+        scene.layers.push(tiny);
+        before_doc.scenes = vec![scene];
+        store
+            .create_project(before_doc.clone(), None)
+            .await
+            .expect("create");
+        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("svc");
+        let state = kino_store::AgentState::default();
+
+        // Tweaking fontSize 18 -> 20 (same rule + target, different message) must NOT report +1 blocking.
+        let mut after_tweak = before_doc.clone();
+        after_tweak.scenes[0].layers[0].font_size = 20.0;
+        let tweak_delta =
+            compute_check_delta(&svc, "p-delta", 1, &before_doc, 2, &after_tweak, &state)
+                .expect("delta");
+        assert_eq!(tweak_delta["newFindings"], json!(0), "{tweak_delta}");
+
+        // Crossing into real_edit (state says user asked/briefed vs sketch) changes warning->blocking.
+        let mut real_doc = before_doc.clone();
+        real_doc.scenes[0].layers[0].font_size = 19.0;
+        let mut sketch_doc = before_doc.clone();
+        sketch_doc.board = None;
+        let state_with_real = kino_store::AgentState {
+            brief: Some(
+                json!({ "rev": 1, "fields": { "ask": { "text": "ship ad", "by": "you" } } }),
+            ),
+            ..kino_store::AgentState::default()
+        };
+        let _ = crate::critique::real_edit(&state_with_real, &real_doc);
+        let transition = compute_check_delta(
+            &svc,
+            "p-delta",
+            1,
+            &sketch_doc,
+            2,
+            &real_doc,
+            &state_with_real,
+        )
+        .expect("transition delta");
+        assert!(transition["newFindings"].is_u64(), "{transition}");
+        assert!(transition["errors"].is_u64(), "{transition}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

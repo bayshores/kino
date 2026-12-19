@@ -58,13 +58,28 @@ fn kind_faces(kind: &str) -> Option<KindFaces> {
     })
 }
 
+/// Sort house memory records newest-first using parsed RFC3339 timestamps (falling back to
+/// lexicographic string order only when a timestamp cannot be parsed).
+pub(crate) fn sort_house_newest_first(house: &[HouseMemoryRecord]) -> Vec<&HouseMemoryRecord> {
+    let mut sorted: Vec<&HouseMemoryRecord> = house.iter().collect();
+    sorted.sort_by(|a, b| {
+        let ta = chrono::DateTime::parse_from_rfc3339(&a.saved_at)
+            .ok()
+            .map(|dt| dt.timestamp_millis());
+        let tb = chrono::DateTime::parse_from_rfc3339(&b.saved_at)
+            .ok()
+            .map(|dt| dt.timestamp_millis());
+        tb.cmp(&ta).then_with(|| b.saved_at.cmp(&a.saved_at))
+    });
+    sorted
+}
+
 /// Lowercased font families recorded in the newest `max_projects` house memory records.
 pub(crate) fn recent_house_fonts(
     house: &[HouseMemoryRecord],
     max_projects: usize,
 ) -> HashSet<String> {
-    let mut sorted: Vec<&HouseMemoryRecord> = house.iter().collect();
-    sorted.sort_by(|a, b| b.saved_at.cmp(&a.saved_at));
+    let sorted = sort_house_newest_first(house);
     let mut used = HashSet::new();
     for record in sorted.into_iter().take(max_projects) {
         if let Some(fam) = record
@@ -201,6 +216,9 @@ pub(crate) fn sketch_picked_fonts(state: &AgentState) -> Option<(String, Option<
                 if let Some(disp) = display {
                     return Some((disp, caption));
                 }
+                // Explicit `fonts` object without a display font (e.g. caption-only) must not
+                // promote the caption font to display.
+                return None;
             }
             for key in ["fontFamily", "font"] {
                 if let Some(s) = option
@@ -212,21 +230,42 @@ pub(crate) fn sketch_picked_fonts(state: &AgentState) -> Option<(String, Option<
                     return Some((s.to_string(), None));
                 }
             }
-            // Fonts carried inside the picked option's ops.
+            // Fonts carried inside the picked option's ops (never promote caption-only ops to display).
             if let Some(ops) = option.get("ops").and_then(Value::as_array) {
-                let mut picked_fonts = Vec::new();
+                let mut display_fonts = Vec::new();
+                let mut caption_fonts = Vec::new();
                 for op in ops {
+                    let is_caption_op = ["name", "role", "id"]
+                        .into_iter()
+                        .filter_map(|k| {
+                            op.pointer(&format!("/layer/{k}"))
+                                .or_else(|| op.pointer(&format!("/properties/{k}")))
+                                .or_else(|| op.get(k))
+                                .and_then(Value::as_str)
+                        })
+                        .any(|s| {
+                            let lower = s.to_ascii_lowercase();
+                            lower.contains("caption") || lower.contains("subtitle")
+                        });
                     for fam in fonts_from_op(op) {
-                        if !picked_fonts
+                        let target = if is_caption_op {
+                            &mut caption_fonts
+                        } else {
+                            &mut display_fonts
+                        };
+                        if !target
                             .iter()
                             .any(|existing: &String| existing.eq_ignore_ascii_case(&fam))
                         {
-                            picked_fonts.push(fam);
+                            target.push(fam);
                         }
                     }
                 }
-                if let Some(display) = picked_fonts.first().cloned() {
-                    let caption = picked_fonts.get(1).cloned();
+                if let Some(display) = display_fonts.first().cloned() {
+                    let caption = caption_fonts
+                        .into_iter()
+                        .find(|c| !c.eq_ignore_ascii_case(&display))
+                        .or_else(|| display_fonts.get(1).cloned());
                     return Some((display, caption));
                 }
             }
@@ -703,6 +742,83 @@ mod tests {
         let fonts = &call["input"]["fields"]["style"]["fonts"];
         assert_eq!(fonts["display"]["family"], json!("Bodoni Moda"));
         assert_eq!(fonts["caption"]["family"], json!("Familjen Grotesk"));
+
+        // Caption-only fonts object must NOT promote caption font to display.
+        let mut cap_obj = briefed(json!({ "idea": "drift lines", "signatures": [{ "beat": 3 }] }));
+        cap_obj.extra.insert(
+            "tries".to_string(),
+            json!([{
+                "id": "T2",
+                "kind": "sketch",
+                "status": "picked",
+                "pick": "A",
+                "options": [{
+                    "letter": "A",
+                    "fonts": { "caption": { "family": "Inter" } },
+                    "ops": [{ "op": "add_layer", "layer": { "name": "Title", "fontFamily": "Syne" } }]
+                }]
+            }]),
+        );
+        assert_eq!(sketch_picked_fonts(&cap_obj), None);
+
+        // Caption-only op must NOT promote caption font to display.
+        let mut cap_ops = briefed(json!({ "idea": "drift lines", "signatures": [{ "beat": 3 }] }));
+        cap_ops.extra.insert(
+            "tries".to_string(),
+            json!([{
+                "id": "T3",
+                "kind": "sketch",
+                "status": "picked",
+                "pick": "A",
+                "options": [{
+                    "letter": "A",
+                    "ops": [{ "op": "update_layer", "name": "CaptionLine", "properties": { "fontFamily": "Inter" } }]
+                }]
+            }]),
+        );
+        assert_eq!(sketch_picked_fonts(&cap_ops), None);
+
+        // Unpicked sketch must be ignored.
+        let mut unpicked = briefed(json!({ "idea": "drift lines", "signatures": [{ "beat": 3 }] }));
+        unpicked.extra.insert(
+            "tries".to_string(),
+            json!([{
+                "id": "T4",
+                "kind": "sketch",
+                "status": "open",
+                "options": [{ "letter": "A", "fonts": { "display": { "family": "Syne" } } }]
+            }]),
+        );
+        assert_eq!(sketch_picked_fonts(&unpicked), None);
+    }
+
+    #[test]
+    fn sort_house_newest_first_handles_mixed_timezone_offsets() {
+        let rec = |id: &str, saved_at: &str| HouseMemoryRecord {
+            project_id: id.to_string(),
+            name: id.to_string(),
+            family: id.to_string(),
+            rev: 1,
+            sig_version: 2,
+            saved_at: saved_at.to_string(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: None,
+            type_sig: None,
+            extra: Default::default(),
+        };
+        let house = vec![
+            rec("utc-noon", "2026-01-01T12:00:00Z"),
+            // 10:00-08:00 == 18:00Z, which is NEWER than 12:00Z even though "10" < "12" lexicographically.
+            rec("la-morning", "2026-01-01T10:00:00-08:00"),
+            rec("tokyo-old", "2026-01-01T19:00:00+09:00"), // 10:00Z (oldest)
+        ];
+        let ordered: Vec<&str> = sort_house_newest_first(&house)
+            .into_iter()
+            .map(|r| r.project_id.as_str())
+            .collect();
+        assert_eq!(ordered, vec!["la-morning", "utc-noon", "tokyo-old"]);
     }
 
     #[test]

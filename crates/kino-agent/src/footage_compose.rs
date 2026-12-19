@@ -1976,6 +1976,62 @@ pub(crate) fn run_grouped_auto_fixes(
                 let after_blockers = count_blocking(&checked.findings, real);
                 let any_blocking_candidate = candidates.iter().any(|g| g.blocks);
                 if any_blocking_candidate && after_blockers >= before_blockers {
+                    if candidates.len() > 1 {
+                        // Drop blocking candidates that fail to reduce blockers on their own;
+                        // if every candidate helps alone (pairwise swap), pop the last blocking
+                        // candidate and keep searching the remaining batch.
+                        let mut fail_alone: HashSet<usize> = HashSet::new();
+                        for (idx, group) in candidates.iter().enumerate() {
+                            if !group.blocks {
+                                continue;
+                            }
+                            let reduces_alone =
+                                match kino_ops::apply_operations(&base, &group.ops, &op_ctx) {
+                                    Ok(alone) => {
+                                        facts.remeasure_video(&alone.document);
+                                        check_scene_for_finish(
+                                            &alone.document,
+                                            scene_id,
+                                            fps,
+                                            fonts,
+                                            media,
+                                            facts,
+                                            use_pixels,
+                                        )
+                                        .map(|(found, _)| {
+                                            count_blocking(&found.findings, real) < before_blockers
+                                        })
+                                        .unwrap_or(false)
+                                    }
+                                    Err(_) => false,
+                                };
+                            if !reduces_alone {
+                                fail_alone.insert(idx);
+                            }
+                        }
+                        if fail_alone.is_empty()
+                            && let Some(last_blocking) = candidates.iter().rposition(|g| g.blocks)
+                        {
+                            fail_alone.insert(last_blocking);
+                        }
+                        if fail_alone.len() < candidates.len() {
+                            let mut remaining = Vec::with_capacity(candidates.len());
+                            for (idx, group) in candidates.into_iter().enumerate() {
+                                if fail_alone.contains(&idx) {
+                                    dropped.push(GroupedDrop {
+                                        rule: group.rule,
+                                        target_id: group.target_id,
+                                        reason: GroupedDropReason::NoBlockerDrop,
+                                    });
+                                } else {
+                                    remaining.push(group);
+                                }
+                            }
+                            candidates = remaining;
+                            facts.remeasure_video(&base);
+                            continue;
+                        }
+                    }
                     for group in candidates.drain(..) {
                         dropped.push(GroupedDrop {
                             rule: group.rule,
@@ -2515,5 +2571,108 @@ mod tests {
         assert!(!fixed_lines.is_empty());
         // Ensure both text layers were updated or backed cleanly in the resulting document.
         assert_eq!(after_doc.scenes[0].id, scene_id);
+    }
+
+    #[tokio::test]
+    async fn run_grouped_auto_fixes_honors_skip_ops_and_preserves_blocking_invariant() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-grouped-skip-{}", uuid::Uuid::new_v4()));
+        let svc =
+            crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("service");
+        let caller = crate::CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "Grouped Skip" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [
+                    { "op": "update_scene", "properties": { "duration": 3.0, "background": "#ffffff" } },
+                    {
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text", "name": "TinyText", "text": "Hello",
+                            "x": 120, "y": 200, "width": 600, "height": 80,
+                            "fontFamily": "Inter", "fontSize": 18, "fontWeight": 500,
+                            "fill": "#f0f0f0"
+                        }
+                    }
+                ]
+            }),
+            caller,
+        )
+        .await
+        .expect("edit");
+
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("get")
+            .expect("entry");
+        let doc = (*entry.document).clone();
+        let scene_id = doc.scenes[0].id.clone();
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let codes = assign_codes(&state.codes, &doc, &Default::default());
+        let fonts = kino_text::FontRegistry::with_bundled();
+        let mut facts = crate::check_facts::gather(&svc, &pid, &doc, &state, Some(&fonts));
+
+        // Passing skip_ops covering fix op types prevents applying any of those fixes.
+        let skipped = run_grouped_auto_fixes(
+            doc.clone(),
+            &scene_id,
+            None,
+            &codes,
+            &fonts,
+            None,
+            &mut facts,
+            &["update_layer", "update_scene", "add_layer", "add_animation"],
+            true,
+            false,
+        )
+        .expect("run skipped");
+        assert_eq!(
+            skipped.kept_ops, 0,
+            "skip_ops must block matching auto-fix ops: {:?}",
+            skipped.kept
+        );
+
+        // Without skip_ops, solver runs and either strictly reduces blockers or drops with a reason.
+        let before_rep = check_scene_for_finish(&doc, &scene_id, None, &fonts, None, &facts, false)
+            .expect("before check")
+            .0;
+        let before_blockers = count_blocking(&before_rep.findings, true);
+        let ran = run_grouped_auto_fixes(
+            doc,
+            &scene_id,
+            None,
+            &codes,
+            &fonts,
+            None,
+            &mut facts,
+            &[],
+            true,
+            false,
+        )
+        .expect("run full");
+        let after_blockers = count_blocking(&ran.report.findings, true);
+        assert!(
+            after_blockers <= before_blockers,
+            "grouped solver must never increase blockers: {before_blockers} -> {after_blockers}"
+        );
+        if ran.kept_ops == 0 && before_blockers > 0 {
+            assert!(
+                !ran.dropped.is_empty(),
+                "if no fix kept on a blocking scene, dropped must explain why"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

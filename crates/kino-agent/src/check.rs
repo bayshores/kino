@@ -1653,12 +1653,25 @@ pub async fn handle_check(
                 .await?;
             doc = updated.entry.document;
             rev = updated.entry.revision;
-            // Reuse the grouped solver's final reports when no mix trims or rule filter ran.
-            if mix_trimmed.is_none()
+            // Reuse the grouped solver's final reports when no concurrent merge, mix trims, or
+            // rule filter ran. Still populate return-likeness cache on the pixel fast path.
+            if updated.merged != Some(true)
+                && mix_trimmed.is_none()
                 && options.codes.is_none()
                 && trial.reports.len() == scene_ids.len()
                 && (!options.pixels || trial.used_pixels)
             {
+                if options.pixels
+                    && trial.used_pixels
+                    && let Some(scene) = returns_scene_of(&doc, target_scene_id.as_deref())
+                {
+                    let _ = ends_likeness_for(
+                        &doc,
+                        scene,
+                        &media,
+                        (project_id.clone(), rev, scene.id.clone()),
+                    );
+                }
                 reports = trial.reports;
             } else {
                 // The check again on the fixed revision, with the same options (pixels too).

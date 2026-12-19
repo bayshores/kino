@@ -1406,8 +1406,8 @@ fn translate_one_op(
                         .to_string(),
                 ),
                 suggestions: Vec::new(),
-                example: Some(ex.clone()),
-                suggested_fix: Some(ex),
+                example: Some(ex),
+                suggested_fix: None,
             });
         }
     };
@@ -1426,8 +1426,8 @@ fn translate_one_op(
                 message: "Operation is missing \"op\" (or \"type\").".to_string(),
                 fix_hint: Some("Add \"op\": \"add_layer\" (or another valid op).".to_string()),
                 suggestions: Vec::new(),
-                example: Some(ex.clone()),
-                suggested_fix: Some(ex),
+                example: Some(ex),
+                suggested_fix: None,
             });
         }
     };
@@ -1566,7 +1566,11 @@ fn translate_one_op(
             .remove("properties")
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
-        let keep_top = ["type", "sceneId", "layerId", "layerType", "animations"];
+        let keep_top: &[&str] = if op_type == "add_layer" {
+            &["type", "sceneId", "layerId", "layerType", "animations"]
+        } else {
+            &["type", "sceneId", "layerId", "layerType"]
+        };
         let extra_keys: Vec<String> = obj
             .keys()
             .filter(|k| !keep_top.contains(&k.as_str()))
@@ -1594,19 +1598,31 @@ fn translate_one_op(
                     index: raw_idx,
                     op_type: Some(op_type),
                     message: "update_layer does not take animations directly.".to_string(),
-                    fix_hint: Some("Use a separate add_animation op instead.".to_string()),
+                    fix_hint: Some(
+                        "Remove \"animations\" from update_layer and send a separate add_animation op instead."
+                            .to_string(),
+                    ),
                     suggestions: vec!["add_animation".to_string()],
-                    example: Some(ex.clone()),
-                    suggested_fix: Some(ex),
+                    example: Some(ex),
+                    suggested_fix: None,
+                });
+            } else if op_type == "add_layer"
+                && ["start", "duration", "end", "delay"].contains(&k.as_str())
+            {
+                return Err(TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message: format!(
+                        "\"{k}\" is not a valid field of {op_type}. A layer has no start, duration, end, or delay; remove \"{k}\" and attach an add_animation op instead."
+                    ),
+                    fix_hint: Some(format!(
+                        "Remove \"{k}\" from add_layer and add an add_animation op for timing."
+                    )),
+                    suggestions: Vec::new(),
+                    example: None,
+                    suggested_fix: None,
                 });
             } else {
-                let timed_hint = if op_type == "add_layer"
-                    && ["start", "duration", "end", "delay"].contains(&k.as_str())
-                {
-                    " A layer has no start or duration; attach an add_animation op instead."
-                } else {
-                    ""
-                };
                 let names: Vec<String> = LAYER_PROPERTY_NAMES
                     .iter()
                     .map(|n| (*n).to_string())
@@ -1627,9 +1643,7 @@ fn translate_one_op(
                 return Err(TranslationError {
                     index: raw_idx,
                     op_type: Some(op_type.clone()),
-                    message: format!(
-                        "\"{k}\" is not a valid field of {op_type}.{timed_hint}{did_you_mean}"
-                    ),
+                    message: format!("\"{k}\" is not a valid field of {op_type}.{did_you_mean}"),
                     fix_hint: Some(
                         "Move layer properties into \"properties\" or remove unknown keys."
                             .to_string(),
@@ -2167,5 +2181,53 @@ mod tests {
         );
         assert_eq!(errs[1].index, 2);
         assert_eq!(errs[1].suggested_fix, Some(json!({ "op": "add_layer" })));
+
+        // Round-trip valid suggested_fix patches back through translate_operations_all.
+        let mut fixed_ops = raw_ops.clone();
+        fixed_ops[0] =
+            json!({ "op": "update_layer", "layer": "L1", "properties": { "fontSize": 48 } });
+        fixed_ops[2] = json!({ "op": "add_layer", "layerType": "text", "text": "Hi" });
+        let mut rt_resolver = RefResolver::new(&doc, &codes);
+        assert!(translate_operations_all(&doc, &mut rt_resolver, "s1", &fixed_ops).is_ok());
+
+        // Empty ops returns Ok(empty).
+        let mut empty_resolver = RefResolver::new(&doc, &codes);
+        let empty = translate_operations_all(&doc, &mut empty_resolver, "s1", &[])
+            .expect("empty ops should succeed");
+        assert!(empty.operations.is_empty());
+
+        // Non-object op, missing op, update_layer+animations, and add_layer timing fields must
+        // NOT emit destructive or dummy suggested_fix patches.
+        let bad_ops = vec![
+            json!("not an object"),
+            json!({ "layerType": "text", "text": "NoOp" }),
+            json!({ "op": "update_layer", "layer": "L1", "properties": { "opacity": 0.5 }, "animations": [] }),
+            json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "duration": 2.0 }),
+        ];
+        let mut bad_resolver = RefResolver::new(&doc, &codes);
+        let bad_errs = translate_operations_all(&doc, &mut bad_resolver, "s1", &bad_ops)
+            .expect_err("all four ops should be refused");
+        assert_eq!(bad_errs.len(), 4, "{bad_errs:?}");
+        for err in &bad_errs {
+            assert_eq!(err.suggested_fix, None, "unexpected suggested_fix: {err:?}");
+        }
+        assert!(
+            bad_errs[3].suggestions.is_empty(),
+            "timing field must not map to unrelated layer property: {:?}",
+            bad_errs[3]
+        );
+        assert!(bad_errs[3].message.contains("add_animation"));
+
+        // Cascading batch check: referencing a layer created by an earlier valid op in the same
+        // batch must succeed without emitting a bogus error.
+        let cascade_ops = vec![
+            json!({ "op": "add_layer", "id": "new_card", "layerType": "rectangle" }),
+            json!({ "op": "update_layer", "layer": "new_card", "properties": { "opacity": 0.5 } }),
+        ];
+        let mut cas_resolver = RefResolver::new(&doc, &codes);
+        assert!(
+            translate_operations_all(&doc, &mut cas_resolver, "s1", &cascade_ops).is_ok(),
+            "later op referencing layer created earlier in batch must succeed"
+        );
     }
 }

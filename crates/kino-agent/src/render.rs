@@ -235,9 +235,14 @@ pub(crate) fn frame_quality(
     })
 }
 
-/// Compute layout, structure, and type signatures for a completed final render and persist them
-/// into `<data>/house/` via `HouseMemory::record`. Returns an error string on failure so callers
-/// can warn without failing the render receipt.
+/// Record house memory only for full final video renders, never still exports (`png`/`jpeg`).
+fn should_record_house_memory(is_final: bool, format: ExportOutputFormat) -> bool {
+    is_final && format.is_video()
+}
+
+/// Compute layout, structure, and type signatures for a completed final video render and persist
+/// them into `<data>/house/` via `HouseMemory::record`. Returns an error string on failure so
+/// callers can warn without failing the render receipt.
 pub(crate) async fn record_house_memory(
     svc: &AgentService,
     doc: &Document,
@@ -280,7 +285,7 @@ pub(crate) async fn record_house_memory(
         .and_then(|t| serde_json::to_value(t).ok());
     let mut extra = std::collections::BTreeMap::new();
     let mut used_fonts: Vec<String> = Vec::new();
-    if let Some(scene) = doc.scenes.iter().find(|s| s.id == scene_id) {
+    for scene in doc.scenes.iter().filter(|s| !s.is_component) {
         for layer in &scene.layers {
             if layer.layer_type != LayerType::Text {
                 continue;
@@ -311,21 +316,33 @@ pub(crate) async fn record_house_memory(
     if let Ok(state) = svc.agent_state().read(&doc.id).await
         && let Some(deck) = &state.deck
     {
-        let mut tags: Vec<String> = deck
-            .get("cards")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|c| c.get("tag").and_then(Value::as_str).or_else(|| c.as_str()))
-            .map(str::to_string)
-            .collect();
-        if let Some(sp) = deck
-            .get("setPiece")
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            tags.push(sp.to_string());
+        let mut tags: Vec<String> = Vec::new();
+        let mut push_tag = |raw: &str| {
+            let lower = raw.trim().to_ascii_lowercase();
+            if !lower.is_empty() && !tags.contains(&lower) {
+                tags.push(lower);
+            }
+        };
+        if let Some(cards) = deck.get("cards").and_then(Value::as_array) {
+            for card in cards {
+                if let Some(tag) = card
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .or_else(|| card.as_str())
+                {
+                    push_tag(tag);
+                }
+            }
+        }
+        if let Some(sp) = deck.get("setPiece") {
+            if let Some(name) = sp.get("name").and_then(Value::as_str) {
+                push_tag(name);
+            }
+            if let Some(sp_tags) = sp.get("tags").and_then(Value::as_array) {
+                for tag in sp_tags.iter().filter_map(Value::as_str) {
+                    push_tag(tag);
+                }
+            }
         }
         if !tags.is_empty() {
             extra.insert("deckCards".to_string(), json!(tags));
@@ -937,6 +954,7 @@ async fn action_queue(
     let lottie_quality = matches!(format, ExportOutputFormat::Lottie)
         && (frame_quality.motion_blur > 0.0 || frame_quality.dither);
     let scene_clone = scene.clone();
+    let record_house = should_record_house_memory(is_final, format);
     let doc_for_house = Arc::clone(&doc);
     let scene_id_bg = scene.id.clone();
 
@@ -1010,7 +1028,7 @@ async fn action_queue(
                             .push(format!("credits file not written: {e}")),
                     }
                 }
-                if is_final
+                if record_house
                     && let Err(e) =
                         record_house_memory(&svc_bg, &doc_for_house, &scene_id_bg, rev).await
                 {
@@ -1676,7 +1694,7 @@ mod tests {
                         { "tag": "slow-push", "group": "camera" },
                         { "tag": "type-words", "group": "type" }
                     ],
-                    "setPiece": { "kind": "technique", "name": "split-screen", "tags": ["split-screen"] }
+                    "setPiece": { "kind": "technique", "name": "Split-Screen", "tags": ["Dual-Frame"] }
                 }));
             })
             .await
@@ -1700,15 +1718,44 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&house_file).expect("read house"))
                 .expect("parse house");
         assert_eq!(raw["projectId"], json!(pid_a));
-        assert!(raw["moments"].is_array());
-        assert!(raw["type"].is_object());
+        assert!(
+            raw["moments"].as_array().is_some_and(|m| !m.is_empty()),
+            "expected non-empty moments, got {}",
+            raw["moments"]
+        );
+        assert!(
+            raw["type"]["family"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "expected type.family, got {}",
+            raw["type"]
+        );
         assert_eq!(
             raw["fonts"],
             json!(["big shoulders", "bricolage grotesque"])
         );
         assert_eq!(
             raw["deckCards"],
-            json!(["mask-wipe", "slow-push", "type-words", "split-screen"])
+            json!([
+                "mask-wipe",
+                "slow-push",
+                "type-words",
+                "split-screen",
+                "dual-frame"
+            ])
+        );
+
+        // Still exports (png/jpeg) must NOT record HouseMemory even when quality is final.
+        assert!(should_record_house_memory(true, ExportOutputFormat::Mp4));
+        assert!(!should_record_house_memory(true, ExportOutputFormat::Png));
+        assert!(!should_record_house_memory(false, ExportOutputFormat::Mp4));
+
+        // Project A excludes itself from HouseMemory::others.
+        assert!(
+            svc.house()
+                .others(&pid_a, Some("Alpha Campaign"))
+                .is_empty(),
+            "HouseMemory::others must exclude the querying project"
         );
 
         // Project B reads HouseMemory::others and rotates away from Project A's font pair and deck.
@@ -1735,6 +1782,7 @@ mod tests {
         assert!(tags.contains("slow-push"));
         assert!(tags.contains("type-words"));
         assert!(tags.contains("split-screen"));
+        assert!(tags.contains("dual-frame"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

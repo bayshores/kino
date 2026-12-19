@@ -4074,15 +4074,22 @@ mod tests {
         // The edit is finished before it is saved: check's safe fixes, what is left, and the
         // next call; the receipt keeps 2 lines of the plan.
         let finished = &built.data["finished"];
-        let expected_next = if finished["errors"].as_u64().unwrap_or(0) > 0 {
-            "check {\"fix\":\"auto\"}"
-        } else {
-            "look {\"mode\":\"review\"}"
-        };
+        // The synthetic 320x180 clip upscaled to 1920x1080 always leaves at least one
+        // `soft_upscale` error regardless of which seeded deck treatment the project UUID deals,
+        // so finished.next must deterministically route to check {fix:"auto"}.
         assert!(
-            finished["errors"].is_u64()
-                && finished["fixed"].is_u64()
-                && finished["next"].as_str() == Some(expected_next)
+            finished["errors"].as_u64().is_some_and(|n| n >= 1)
+                && finished["left"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.as_str().is_some_and(|s| s.contains("soft_upscale")))
+                }),
+            "{}",
+            built.data
+        );
+        assert!(
+            finished["fixed"].is_u64()
+                && finished["next"].as_str() == Some("check {\"fix\":\"auto\"}")
                 && built.data["plan"].as_array().is_some_and(|p| p.len() == 2),
             "{}",
             built.data

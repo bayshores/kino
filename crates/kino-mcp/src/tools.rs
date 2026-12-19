@@ -502,6 +502,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                         ("scene", str_prop()),
                         ("page", int_min(1)),
                         ("full", bool_prop_desc("Repeat unchanged layers")),
+                        ("fresh", bool_prop_desc("Skip delta")),
                     ],
                     &[],
                 ),
@@ -1410,13 +1411,32 @@ fn parse_coerced_bool(raw: &str) -> Option<bool> {
     }
 }
 
+fn has_canonical_int_digits(digits: &str) -> bool {
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits.len() == 1 || !digits.starts_with('0'))
+}
+
 fn parse_coerced_integer(raw: &str) -> Option<Value> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.starts_with('+') {
         return None;
     }
-    if let Ok(i) = trimmed.parse::<i64>() {
+    let unsigned = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    if !unsigned.contains('.') && !unsigned.contains('e') && !unsigned.contains('E') {
+        if !has_canonical_int_digits(unsigned) {
+            return None;
+        }
+        let i = trimmed.parse::<i64>().ok()?;
+        if !(MIN_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&i) {
+            return None;
+        }
         return Some(Value::Number(serde_json::Number::from(i)));
+    }
+    if let Some((int_part, _)) = unsigned.split_once('.')
+        && !has_canonical_int_digits(int_part)
+    {
+        return None;
     }
     let f = trimmed.parse::<f64>().ok()?;
     if !f.is_finite()
@@ -1990,15 +2010,13 @@ fn effective_response_text(response: &ToolResponse) -> String {
     else {
         return base.to_string();
     };
-    if base.contains(&format!("next: {next}")) {
-        return base.to_string();
-    }
     let last_line_is_next = base
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .is_some_and(|l| l.trim_start().starts_with("next: "));
-    if last_line_is_next || base.trim_start().starts_with('{') {
+    let trimmed = base.trim_start();
+    if last_line_is_next || trimmed.starts_with('{') || trimmed.starts_with('[') {
         return base.to_string();
     }
     if base.is_empty() {
@@ -2098,16 +2116,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // New Rust catalog hash after reclaiming prose tokens, syncing enums, and declaring check/inspect keys.
-        assert_eq!(tools_hash(&tools), "427fc5c869a7d4bf");
+        // New Rust catalog hash after declaring status.fresh alongside reclaimed prose tokens and synced enums.
+        assert_eq!(tools_hash(&tools), "06fea0fd35ea7e72");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_043);
-        assert_eq!(report.definition_tokens, 4_783);
+        assert_eq!(report.definition_chars, 10_097);
+        assert_eq!(report.definition_tokens, 4_809);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));
@@ -2140,11 +2158,12 @@ mod tests {
             "ok\nnext: look {mode:\"review\"}"
         );
 
+        // Early `next:` line does not suppress the canonical trailing `next:` line (matches kino-cli).
         let already_inline =
             ToolResponse::ok(json!({}), "next: check {}\nlong body").with_next("check {}");
         assert_eq!(
             tool_result_from_response(&already_inline)["content"][0]["text"],
-            "next: check {}\nlong body"
+            "next: check {}\nlong body\nnext: check {}"
         );
 
         let other_final_next =
@@ -2177,6 +2196,83 @@ mod tests {
             tool_result_from_response(&json_text)["content"][0]["text"],
             r#"{"ok":true}"#
         );
+
+        let array_text = ToolResponse::ok(json!({}), r#"[1,2,3]"#).with_next("status {}");
+        assert_eq!(
+            tool_result_from_response(&array_text)["content"][0]["text"],
+            r#"[1,2,3]"#
+        );
+
+        // Mentioning "next: <call>" inside prose body must not suppress the trailing next line.
+        let quoted = ToolResponse::ok(
+            json!({}),
+            "Note said: next: status {} yesterday.\nStill needs review.",
+        )
+        .with_next("status {}");
+        assert_eq!(
+            tool_result_from_response(&quoted)["content"][0]["text"],
+            "Note said: next: status {} yesterday.\nStill needs review.\nnext: status {}"
+        );
+
+        // Existing trailing next line is not duplicated.
+        let trailing = ToolResponse::ok(json!({}), "done\nnext: look {\"mode\":\"sheet\"}")
+            .with_next("status {}");
+        assert_eq!(
+            tool_result_from_response(&trailing)["content"][0]["text"],
+            "done\nnext: look {\"mode\":\"sheet\"}"
+        );
+    }
+
+    #[test]
+    fn mcp_library_topics_match_agent_library_topics() {
+        assert_eq!(
+            LIBRARY_TOPICS,
+            kino_agent::library::MCP_LIBRARY_TOPICS.as_slice()
+        );
+    }
+
+    #[test]
+    fn status_schema_declares_fresh_and_coercion_rejects_non_canonical_and_unsafe_ints() {
+        let tools = default_agent_tools();
+        let status_schema = tools[0].get("inputSchema").unwrap();
+        let inspect_schema = tools[4].get("inputSchema").unwrap();
+
+        let v = validate_tool_input("status", status_schema, &json!({"fresh": "true"})).unwrap();
+        assert_eq!(v["fresh"], true);
+
+        // Canonical zero works when allowed by schema, and safe bounds pass/fail properly.
+        assert_eq!(parse_coerced_integer("0"), Some(json!(0)));
+        assert_eq!(
+            parse_coerced_integer("9007199254740991"),
+            Some(json!(9007199254740991_i64))
+        );
+        assert_eq!(
+            parse_coerced_integer("-9007199254740991"),
+            Some(json!(-9007199254740991_i64))
+        );
+        for bad in [
+            "+5",
+            "+0",
+            "00",
+            "05",
+            "-00",
+            "00.0",
+            "+3.0",
+            "9007199254740993",
+            "-9007199254740993",
+            "1e999",
+        ] {
+            assert_eq!(
+                parse_coerced_integer(bad),
+                None,
+                "expected {bad} to be rejected by parse_coerced_integer"
+            );
+        }
+        // Negative integer string checked against min=1 bound on status.page.
+        assert!(validate_tool_input("status", status_schema, &json!({"page": "-2"})).is_err());
+        // Empty string coerced to 1-element array keeps its string value cleanly without panicking.
+        let v = validate_tool_input("inspect", inspect_schema, &json!({"targets": ""})).unwrap();
+        assert_eq!(v["targets"], json!([""]));
     }
 
     #[test]

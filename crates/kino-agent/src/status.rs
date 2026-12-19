@@ -72,18 +72,17 @@ fn delta_cache() -> &'static Mutex<DeltaCache> {
     CACHE.get_or_init(|| Mutex::new(DeltaCache::default()))
 }
 
-fn delta_key(svc: &AgentService, caller: &CallerContext) -> DeltaKey {
+fn delta_key(svc: &AgentService, caller: &CallerContext) -> Option<DeltaKey> {
     let session = caller
         .session_id
         .as_deref()
         .filter(|s| !s.is_empty())
-        .or_else(|| caller.agent_id.as_deref().filter(|s| !s.is_empty()))
-        .unwrap_or(caller.channel.as_str())
+        .or_else(|| caller.agent_id.as_deref().filter(|s| !s.is_empty()))?
         .to_string();
-    DeltaKey {
+    Some(DeltaKey {
         data_dir: svc.config().data_dir.clone(),
         session,
-    }
+    })
 }
 
 fn hash_layer(layer: &Layer) -> u64 {
@@ -109,6 +108,30 @@ fn hash_scene_layers(scene: &Scene) -> (u64, HashMap<String, u64>) {
     (all_hasher.finish(), by_id)
 }
 
+fn is_video_record(rec: &kino_store::MediaRecord) -> bool {
+    if rec.id.is_empty() {
+        return false;
+    }
+    let kind = rec
+        .mime
+        .as_deref()
+        .or_else(|| rec.extra.get("kind").and_then(Value::as_str))
+        .or_else(|| rec.extra.get("mimeType").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let name = rec
+        .name
+        .as_deref()
+        .or_else(|| rec.extra.get("filename").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    kind.contains("video")
+        || name.ends_with(".mp4")
+        || name.ends_with(".mov")
+        || name.ends_with(".webm")
+        || name.ends_with(".m4v")
+}
+
 fn first_video_media_id(svc: &AgentService, doc: &Document) -> Option<String> {
     for scene in &doc.scenes {
         for layer in &scene.layers {
@@ -119,33 +142,45 @@ fn first_video_media_id(svc: &AgentService, doc: &Document) -> Option<String> {
             }
         }
     }
-    svc.media().read_all_records().ok().and_then(|records| {
-        records.into_iter().find_map(|rec| {
-            let kind = rec
-                .mime
-                .as_deref()
-                .or_else(|| rec.extra.get("kind").and_then(Value::as_str))
-                .or_else(|| rec.extra.get("mimeType").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let name = rec
-                .name
-                .as_deref()
-                .or_else(|| rec.extra.get("filename").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let is_video = kind.contains("video")
-                || name.ends_with(".mp4")
-                || name.ends_with(".mov")
-                || name.ends_with(".webm")
-                || name.ends_with(".m4v");
-            if is_video && !rec.id.is_empty() {
-                Some(rec.id)
-            } else {
-                None
-            }
-        })
-    })
+    // Check media already referenced by this project first without scanning media_root.
+    for id in kino_store::document_media_ids(doc) {
+        if let Ok(Some(rec)) = svc.media().read_record(&id)
+            && kino_store::media_allowed_in(&rec, &doc.id)
+            && is_video_record(&rec)
+        {
+            return Some(rec.id);
+        }
+    }
+    // Fall back to scanning media_root for unreferenced video uploaded to this project,
+    // strictly filtering by media_allowed_in and stopping at the first match.
+    let id_is_plain_ascii = !doc.id.is_empty()
+        && doc
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let entries = std::fs::read_dir(svc.media().media_root()).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.ends_with(".json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        if id_is_plain_ascii && !text.contains(&doc.id) {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_str::<kino_store::MediaRecord>(&text)
+            && kino_store::media_allowed_in(&rec, &doc.id)
+            && is_video_record(&rec)
+        {
+            return Some(rec.id);
+        }
+    }
+    None
 }
 
 fn empty_scene_next(svc: &AgentService, doc: &Document) -> String {
@@ -497,15 +532,18 @@ pub async fn handle_status(
 
     // Active scene layer list (paginated unless full=true), with in-memory per-session delta
     // collapsing so repeated status calls at the same project/rev/layers stay compact.
+    // Callers without a session_id or agent_id skip delta collapsing so agents never collide.
     let fresh = input.get("fresh").and_then(Value::as_bool).unwrap_or(false);
     let (all_layers_hash, layer_hashes) = hash_scene_layers(focus);
     let d_key = delta_key(svc, caller);
     let prev_snapshot = if !full && !fresh && clamped_page_req(page) == 1 {
-        delta_cache()
-            .lock()
-            .ok()
-            .and_then(|c| c.get(&d_key))
-            .filter(|snap| snap.project_id == project_id && snap.scene_id == focus.id)
+        d_key.as_ref().and_then(|key| {
+            delta_cache()
+                .lock()
+                .ok()
+                .and_then(|c| c.get(key))
+                .filter(|snap| snap.project_id == project_id && snap.scene_id == focus.id)
+        })
     } else {
         None
     };
@@ -588,9 +626,11 @@ pub async fn handle_status(
         }
     }
 
-    if let Ok(mut cache) = delta_cache().lock() {
+    if let Some(key) = d_key
+        && let Ok(mut cache) = delta_cache().lock()
+    {
         cache.insert(
-            d_key,
+            key,
             DeltaSnapshot {
                 project_id: project_id.clone(),
                 rev: entry.revision,
@@ -620,30 +660,29 @@ pub async fn handle_status(
     lines.push(direction);
     lines.push(format!("step: {step}"));
 
-    // Past the build: every gate left before the final render, also driving `next:`.
-    let to_final_line = crate::final_gates::status_to_final_line(
-        svc,
-        &project_id,
-        entry.revision,
-        doc,
-        (&state, &settings),
-        &facts,
-    );
-    let open_final_gates = if let Some(line) = &to_final_line {
-        lines.push(line.clone());
-        crate::final_gates::final_gates(
-            svc,
-            &project_id,
-            entry.revision,
-            doc,
-            &state,
-            &settings,
-            Some(&facts),
-        )
-        .ok()
-    } else {
-        None
-    };
+    // Past the build: every gate left before the final render, computed once and also driving `next:`.
+    let prebuild = state.stops.iter().any(|round| round["status"] == "waiting")
+        || crate::order::open_stops(&state, &settings, doc)
+            .iter()
+            .any(|(kind, _)| *kind == "board");
+    let open_final_gates =
+        if crate::final_gates::has_layers(doc) && state.checked.is_some() && !prebuild {
+            crate::final_gates::final_gates(
+                svc,
+                &project_id,
+                entry.revision,
+                doc,
+                &state,
+                &settings,
+                Some(&facts),
+            )
+            .ok()
+        } else {
+            None
+        };
+    if let Some(gates) = &open_final_gates {
+        lines.push(crate::final_gates::to_final_line(gates));
+    }
 
     // The deck (service-deck.mjs deckFor): dealt here when due, saved by the service's one write.
     let deck = crate::deck_notes::deck_for(svc, &project_id, doc, &state).await;
@@ -801,6 +840,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_status_collapses_unchanged_layers_with_zero_state_writes() {
+        let _perf = crate::tests::perf_gate().write().await;
         let dir = std::env::temp_dir().join(format!("kino-status-delta-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -819,21 +859,29 @@ mod tests {
             .await
             .expect("create project");
 
-        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("svc");
-        let caller = CallerContext {
-            session_id: Some("sess-delta-test".to_string()),
+        let svc = AgentService::new(store.clone(), crate::ServiceConfig::new(&dir)).expect("svc");
+        let caller_a = CallerContext {
+            session_id: Some("sess-delta-a".to_string()),
             ..CallerContext::for_channel("test")
         };
+        let caller_b = CallerContext {
+            session_id: Some("sess-delta-b".to_string()),
+            ..CallerContext::for_channel("test")
+        };
+        let anon_caller = CallerContext::for_channel("shared-chan");
 
-        let first = handle_status(&svc, &json!({ "project": "p-delta" }), &caller)
+        let before_first = global_perf_counters().snapshot();
+        let first = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_a)
             .await
             .expect("first status");
+        let first_delta = global_perf_counters().snapshot().delta(&before_first);
+        assert_eq!(first_delta.state_writes, 0);
         assert!(first.text.contains("Title"), "{}", first.text);
         assert!(first.data.get("delta").is_none());
         assert_single_json_next(first.next.as_deref());
 
         let before = global_perf_counters().snapshot();
-        let second = handle_status(&svc, &json!({ "project": "p-delta" }), &caller)
+        let second = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_a)
             .await
             .expect("second status");
         let delta = global_perf_counters().snapshot().delta(&before);
@@ -845,6 +893,70 @@ mod tests {
         );
         assert_eq!(second.data["delta"]["unchanged"], json!(true));
         assert_single_json_next(second.next.as_deref());
+
+        // Separate session must NOT collapse against caller_a's snapshot.
+        let other_sess = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_b)
+            .await
+            .expect("caller_b status");
+        assert!(other_sess.text.contains("Title"), "{}", other_sess.text);
+        assert!(other_sess.data.get("delta").is_none());
+
+        // Anonymous callers without session_id or agent_id skip delta collapsing entirely.
+        let anon1 = handle_status(&svc, &json!({ "project": "p-delta" }), &anon_caller)
+            .await
+            .expect("anon1 status");
+        let anon2 = handle_status(&svc, &json!({ "project": "p-delta" }), &anon_caller)
+            .await
+            .expect("anon2 status");
+        assert!(anon1.data.get("delta").is_none());
+        assert!(anon2.data.get("delta").is_none());
+        assert!(anon2.text.contains("Title"), "{}", anon2.text);
+
+        // full: true and fresh: true both override collapsed delta output.
+        let full_resp = handle_status(
+            &svc,
+            &json!({ "project": "p-delta", "full": true }),
+            &caller_a,
+        )
+        .await
+        .expect("full status");
+        assert!(full_resp.text.contains("Title"), "{}", full_resp.text);
+        assert!(full_resp.data.get("delta").is_none());
+
+        let fresh_resp = handle_status(
+            &svc,
+            &json!({ "project": "p-delta", "fresh": true }),
+            &caller_a,
+        )
+        .await
+        .expect("fresh status");
+        assert!(fresh_resp.text.contains("Title"), "{}", fresh_resp.text);
+        assert!(fresh_resp.data.get("delta").is_none());
+
+        // Editing a layer invalidates the delta snapshot and surfaces only the changed layer.
+        let entry = store
+            .get_project_readonly("p-delta")
+            .await
+            .expect("get")
+            .expect("exists");
+        let mut updated_doc = (*entry.document).clone();
+        updated_doc.scenes[0].layers[0].text = "Updated".to_string();
+        store
+            .update_project(
+                "p-delta",
+                updated_doc,
+                entry.revision,
+                kino_store::UpdateProjectOptions::default(),
+            )
+            .await
+            .expect("update project");
+        let after_edit = handle_status(&svc, &json!({ "project": "p-delta" }), &caller_a)
+            .await
+            .expect("after edit status");
+        assert!(after_edit.text.contains("Updated"), "{}", after_edit.text);
+        assert_eq!(after_edit.data["delta"]["unchanged"], json!(false));
+        assert_eq!(after_edit.data["delta"]["changed"], json!(1));
+        assert_eq!(after_edit.data["delta"]["omitted"], json!(1));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -869,7 +981,48 @@ mod tests {
         assert_single_json_next(Some(&text_next));
         assert!(text_next.contains("\"beats\""), "{text_next}");
 
-        // With video media present, routes directly to compose footage.
+        // Non-video media (image/audio) in p-vid must still route to compose beats.
+        let img_id = format!("{}.png", uuid::Uuid::new_v4());
+        let img_rec = kino_store::MediaRecord {
+            id: img_id.clone(),
+            src: Some(format!("/api/media/{img_id}")),
+            name: Some("photo.png".to_string()),
+            mime: Some("image/png".to_string()),
+            size: Some(8),
+            project_id: Some("p-vid".to_string()),
+            used_in_projects: None,
+            extra: Default::default(),
+        };
+        svc.media()
+            .write_record(&img_id, &img_rec)
+            .await
+            .expect("write image record");
+        let img_next = empty_scene_next(&svc, &doc);
+        assert!(img_next.contains("\"beats\""), "{img_next}");
+
+        // Video media belonging only to p-other must NOT leak into p-vid's next suggestion.
+        let other_media_id = format!("{}.mp4", uuid::Uuid::new_v4());
+        let other_rec = kino_store::MediaRecord {
+            id: other_media_id.clone(),
+            src: Some(format!("/api/media/{other_media_id}")),
+            name: Some("other.mp4".to_string()),
+            mime: Some("video/mp4".to_string()),
+            size: Some(8),
+            project_id: Some("p-other".to_string()),
+            used_in_projects: None,
+            extra: Default::default(),
+        };
+        svc.media()
+            .write_record(&other_media_id, &other_rec)
+            .await
+            .expect("write other video record");
+        let isolated_next = empty_scene_next(&svc, &doc);
+        assert!(
+            isolated_next.contains("\"beats\"") && !isolated_next.contains(&other_media_id),
+            "cross-project leak: {isolated_next}"
+        );
+
+        // With video media allowed in p-vid, routes directly to compose footage.
         let media_id = format!("{}.mp4", uuid::Uuid::new_v4());
         let rec = kino_store::MediaRecord {
             id: media_id.clone(),

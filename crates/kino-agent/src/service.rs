@@ -183,6 +183,10 @@ fn safe_path_segment(raw: &str) -> String {
 }
 
 fn prune_spill_dir(dir: &Path) {
+    prune_spill_dir_with_limits(dir, MAX_SPILL_FILES_PER_DIR, MAX_SPILL_BYTES_PER_DIR);
+}
+
+fn prune_spill_dir_with_limits(dir: &Path, max_files: usize, max_bytes: u64) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
@@ -196,11 +200,11 @@ fn prune_spill_dir(dir: &Path) {
             files.push((path, meta.len(), mtime));
         }
     }
-    files.sort_by_key(|(_, _, mtime)| *mtime);
+    files.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
     let mut total_bytes: u64 = files.iter().map(|(_, len, _)| *len).sum();
     let mut remaining = files.len();
     for (path, len, _) in files {
-        if remaining <= MAX_SPILL_FILES_PER_DIR && total_bytes <= MAX_SPILL_BYTES_PER_DIR {
+        if remaining <= max_files && total_bytes <= max_bytes {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
@@ -241,7 +245,7 @@ pub fn enforce_token_budget_with_spill(
     let out_dir = data_dir.join("agent").join("out").join(bucket);
     let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
     let ts = Utc::now().timestamp_millis();
-    let file_path = out_dir.join(format!("{}-{ts}-{seq}.txt", verb.as_str()));
+    let file_path = out_dir.join(format!("{}-{ts}-{seq:06}.txt", verb.as_str()));
 
     let spilled_path = if std::fs::create_dir_all(&out_dir).is_ok()
         && std::fs::write(&file_path, resp.text.as_bytes()).is_ok()
@@ -252,7 +256,7 @@ pub fn enforce_token_budget_with_spill(
         None
     };
 
-    let head = truncate_chars_utf8(&resp.text, SPILL_HEAD_CHARS).to_string();
+    let was_json = looks_like_json(&resp.text);
     let suffix = match &spilled_path {
         Some(path) => {
             if let Some(obj) = resp.data.as_object_mut() {
@@ -267,15 +271,33 @@ pub fn enforce_token_budget_with_spill(
             format!("\n... (truncated to stay within 8,000-token budget; {tokens} tokens)")
         }
     };
-    let prefix = if looks_like_json(&head)
-        && let Some(n) = saved_next.as_deref()
-        && !n.trim().is_empty()
-    {
-        format!("next: {n}\n")
+    let header = if was_json {
+        match &spilled_path {
+            Some(path) => format!(
+                "Response exceeded {MAX_RESPONSE_TOKENS}-token limit ({tokens} tokens); full JSON saved to {path}.\n"
+            ),
+            None => format!(
+                "Response exceeded {MAX_RESPONSE_TOKENS}-token limit ({tokens} tokens); JSON preview truncated.\n"
+            ),
+        }
     } else {
         String::new()
     };
-    resp.text = format!("{prefix}{head}{suffix}");
+    let next_line = match saved_next
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(n) => format!("\nnext: {n}"),
+        None => String::new(),
+    };
+    // Keep prefix + preview + suffix + trailing `next:` strictly inside MAX_RESPONSE_TOKENS.
+    let max_total_chars = ((MAX_RESPONSE_TOKENS as f64) * PROSE_CHARS_PER_TOKEN).floor() as usize;
+    let overhead_chars =
+        header.chars().count() + suffix.chars().count() + next_line.chars().count();
+    let head_budget = SPILL_HEAD_CHARS.min(max_total_chars.saturating_sub(overhead_chars));
+    let head = truncate_chars_utf8(&resp.text, head_budget);
+    resp.text = format!("{header}{head}{suffix}{next_line}");
     resp.next = saved_next;
     resp
 }
@@ -629,24 +651,78 @@ mod tests {
         let out = enforce_token_budget_with_spill(resp, &dir, Some("proj-1"), ToolVerb::Inspect);
         assert_eq!(out.next.as_deref(), Some("status {}"));
         assert!(
-            out.text.starts_with("next: status {}\n"),
-            "spilled JSON must surface next: in text header: {}",
+            !looks_like_json(&out.text),
+            "spilled JSON must return a prose header, not malformed JSON: {}",
             &out.text[..out.text.len().min(80)]
         );
+        assert!(
+            out.text.ends_with("\nnext: status {}"),
+            "spilled JSON must keep next: as trailing line: {}",
+            &out.text[out.text.len().saturating_sub(80)..]
+        );
         assert!(estimate_text_tokens(&out.text) <= MAX_RESPONSE_TOKENS);
-        let path = out.data["spilledTo"].as_str().expect("spilledTo path");
-        let saved = std::fs::read_to_string(path).expect("read spilled file");
+        let first_path = PathBuf::from(out.data["spilledTo"].as_str().expect("spilledTo path"));
+        let saved = std::fs::read_to_string(&first_path).expect("read spilled file");
         assert_eq!(saved, big);
 
-        // Exceed retention cap and confirm oldest-first cleanup bounds directory count.
-        for _ in 0..(MAX_SPILL_FILES_PER_DIR + 6) {
+        // Even with a huge `next:` string, total spilled response stays inside MAX_RESPONSE_TOKENS.
+        let huge_next = format!("edit {{\"note\":\"{}\"}}", "n".repeat(4_000));
+        let out_huge = enforce_token_budget_with_spill(
+            ToolResponse::ok(json!({}), big.clone()).with_next(huge_next),
+            &dir,
+            Some("proj-1"),
+            ToolVerb::Inspect,
+        );
+        assert!(
+            estimate_text_tokens(&out_huge.text) <= MAX_RESPONSE_TOKENS,
+            "tokens={}",
+            estimate_text_tokens(&out_huge.text)
+        );
+
+        // Exceed retention cap and confirm the *oldest* files were deleted and newest kept.
+        let mut paths = vec![
+            first_path,
+            PathBuf::from(out_huge.data["spilledTo"].as_str().expect("huge path")),
+        ];
+        for _ in 0..(MAX_SPILL_FILES_PER_DIR + 4) {
             let r = ToolResponse::ok(json!({}), big.clone());
-            let _ = enforce_token_budget_with_spill(r, &dir, Some("proj-1"), ToolVerb::Inspect);
+            let spilled =
+                enforce_token_budget_with_spill(r, &dir, Some("proj-1"), ToolVerb::Inspect);
+            paths.push(PathBuf::from(
+                spilled.data["spilledTo"].as_str().expect("spilled path"),
+            ));
         }
-        let count = std::fs::read_dir(dir.join("agent/out/proj-1"))
+        let spill_dir = dir.join("agent/out/proj-1");
+        let count = std::fs::read_dir(&spill_dir)
             .expect("read spill dir")
             .count();
-        assert!(count <= MAX_SPILL_FILES_PER_DIR, "count={count}");
+        assert_eq!(count, MAX_SPILL_FILES_PER_DIR, "count={count}");
+        let dropped_count = paths.len() - MAX_SPILL_FILES_PER_DIR;
+        for old in &paths[..dropped_count] {
+            assert!(
+                !old.exists(),
+                "oldest spill file should be deleted: {old:?}"
+            );
+        }
+        for recent in &paths[dropped_count..] {
+            assert!(
+                recent.exists(),
+                "newest spill file should be kept: {recent:?}"
+            );
+        }
+
+        // Byte-cap pruning also deletes oldest files first.
+        let byte_dir = dir.join("byte-cap");
+        std::fs::create_dir_all(&byte_dir).expect("mkdir byte_dir");
+        let b1 = byte_dir.join("001.txt");
+        let b2 = byte_dir.join("002.txt");
+        let b3 = byte_dir.join("003.txt");
+        std::fs::write(&b1, vec![b'a'; 100]).expect("b1");
+        std::fs::write(&b2, vec![b'b'; 100]).expect("b2");
+        std::fs::write(&b3, vec![b'c'; 100]).expect("b3");
+        prune_spill_dir_with_limits(&byte_dir, 10, 200);
+        assert!(!b1.exists(), "oldest file must be evicted for byte cap");
+        assert!(b2.exists() && b3.exists(), "newest files must be retained");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
