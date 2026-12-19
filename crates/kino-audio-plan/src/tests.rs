@@ -1920,3 +1920,64 @@ fn sequence_supports_all_transition_types() {
     // 7 * 3.0 - (0 + 0.5 + 0.4 + 0.5 + 0.5 + 0.5) = 18.6
     assert!((rep.duration - 18.6).abs() < 1e-3);
 }
+
+#[test]
+fn auto_mix_plan_levels_voice_sets_music_bed_ducks_and_respects_locks() {
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let voice = make_audio_layer("vo", "Voiceover", "vo.wav", 1.0, 5.0);
+    let mut locked_voice = make_audio_layer("vo-locked", "Locked Voice", "vo2.wav", 6.0, 2.0);
+    locked_voice
+        .extra
+        .insert("volumeLocked".into(), serde_json::json!(true));
+    let mut music = make_audio_layer("bgm", "Music", "song.mp3", 0.0, 10.0);
+    music.volume = 1.0;
+    doc.scenes[0].layers.extend([voice, locked_voice, music]);
+
+    let mut voice_lufs = HashMap::new();
+    voice_lufs.insert("vo".to_string(), -22.0);
+    voice_lufs.insert("vo-locked".to_string(), -24.0);
+    let mut music_lufs = HashMap::new();
+    music_lufs.insert("bgm".to_string(), -12.0);
+
+    let receipt = crate::auto_mix_plan(
+        &mut doc,
+        &sid,
+        &crate::AutoMixOptions {
+            voice_lufs,
+            music_lufs,
+            locked_layers: std::collections::HashSet::new(),
+            speech_spans: HashMap::new(),
+            target_voice_lufs: crate::mix::VOICE_TARGET_LUFS,
+        },
+    )
+    .expect("auto_mix_plan succeeds");
+
+    let vo = doc.scenes[0].layers.iter().find(|l| l.id == "vo").unwrap();
+    assert_eq!(vo.voice_level, Some(-16.0));
+    assert!((vo.voice_lift.unwrap_or(0.0) - 6.0).abs() < 0.2);
+
+    let vo_locked = doc.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "vo-locked")
+        .unwrap();
+    assert!(vo_locked.voice_level.is_none());
+    assert!(vo_locked.voice_lift.is_none());
+
+    let bgm = doc.scenes[0].layers.iter().find(|l| l.id == "bgm").unwrap();
+    assert!(
+        bgm.volume < 1.0 && bgm.volume >= crate::mix::DIP_FLOOR,
+        "music bed should be lowered under speech, got {}",
+        bgm.volume
+    );
+    assert!(
+        receipt.ducked_music.contains(&"bgm".to_string()),
+        "music overlapping speech should be ducked"
+    );
+    assert!(
+        bgm.animations
+            .iter()
+            .any(|a| a.name().contains("Duck") || a.name().contains("duck")),
+        "ducking animations should be added to overlapping music"
+    );
+}

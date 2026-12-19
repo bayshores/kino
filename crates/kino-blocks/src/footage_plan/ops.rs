@@ -946,10 +946,9 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
     }
     if let Some(music) = present(plan, "music") {
         let start = f(music, "start");
-        let length = round(jmin(
-            duration - start,
-            f(music, "duration") - f(music, "offset"),
-        ));
+        let offset = f(music, "offset").max(0.0);
+        let source_dur = f(music, "duration");
+        let length = round(jmin(duration - start, source_dur - offset));
         let level = music.get("volume").cloned().unwrap_or(Value::Null);
         let mut properties = Map::new();
         if let Some(src) = music.get("src") {
@@ -965,12 +964,95 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
         );
         properties.insert("mediaDuration".into(), num(length));
         properties.insert("volume".into(), level.clone());
+
+        // Derive music fade-in, fade-out, and ending ease from `plan_fit_music` + `song_ending_plan`
+        // rather than hardcoded 0.6 s / 1.8 s fades.
+        let bpm = music
+            .get("bpm")
+            .and_then(Value::as_f64)
+            .or_else(|| plan.get("bpm").and_then(Value::as_f64))
+            .filter(|v| v.is_finite() && *v > 20.0);
+        let beat_sec = bpm.map(|b| 60.0 / b).unwrap_or(0.5);
+        let bar_sec = beat_sec * 4.0;
+        let payoff = music
+            .get("payoff")
+            .and_then(Value::as_f64)
+            .or_else(|| music.get("drop").and_then(Value::as_f64))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(0.0);
+        let fps = plan
+            .get("fps")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(30.0);
+
+        let fit_input = kino_audio_plan::music::FitMusicPlanInput {
+            sections: Vec::new(),
+            seams: Vec::new(),
+            seconds: source_dur.max(length),
+            whole: false,
+            bar: bar_sec,
+            beat: beat_sec,
+            downbeat: offset % bar_sec,
+            payoff,
+            turn: None,
+            end: start + length,
+            bars: None,
+            drop: None,
+            plan: kino_audio_plan::music::FitMusicPlanKind::Stop,
+            pinned: false,
+            roomy: None,
+            free: false,
+            floor: (start + (length * 0.5).max(0.5)).min(start + length),
+            fps,
+        };
+        let fit_plan = kino_audio_plan::plan_fit_music(&fit_input).ok();
+        let ending_plan = kino_audio_plan::song_ending_plan(
+            payoff,
+            bar_sec,
+            beat_sec,
+            start + length,
+            start,
+            start + source_dur.max(length),
+            (start + (length * 0.5).max(0.5)).min(start + length),
+            fps,
+        );
+
+        let fade_in = fit_plan
+            .as_ref()
+            .and_then(|fp| fp.pieces.first())
+            .map(|p| p.fade_in)
+            .filter(|&d| d.is_finite() && d > 0.05)
+            .unwrap_or_else(|| round((beat_sec * 0.5).clamp(0.15, 0.5)));
+        let fade_in = round(fade_in.min((length * 0.2).max(0.1)));
+
+        let (fade_out_start, fade_out_dur, fade_out_ease) = if let Some(ring) = &ending_plan.ring {
+            let dur = round(
+                ring.tail
+                    .clamp(
+                        kino_audio_plan::music::RING_MIN,
+                        kino_audio_plan::music::RING_MAX,
+                    )
+                    .min((length * 0.35).max(0.2)),
+            );
+            let out_start = round((ring.at).clamp(start, (start + length - dur).max(start)));
+            (out_start, dur, kino_audio_plan::music::RING_EASE)
+        } else if ending_plan.taken {
+            let dur = round((beat_sec * 0.75).clamp(0.25, 0.55).min(length * 0.25));
+            let out_start = round((ending_plan.end - dur).max(start));
+            (out_start, dur, "ease-in")
+        } else {
+            let dur = round((beat_sec * 2.0).clamp(0.3, (length * 0.25).min(1.2)));
+            let out_start = round((start + length - dur).max(start));
+            (out_start, dur, "quart-out")
+        };
+
         push(
             &mut ops,
             json!({"op": "add_layer", "layerType": "audio", "name": "music", "properties": properties,
             "animations": [
-                {"kind": "in", "name": "Music in", "start": num(start), "duration": 0.6, "easing": "ease-out", "from": {"volume": 0}, "to": {"volume": level}},
-                {"kind": "out", "name": "Music out", "start": num(round(start + length - 1.8)), "duration": 1.8, "easing": "ease-in", "from": {"volume": level}, "to": {"volume": 0}},
+                {"kind": "in", "name": "Music in", "start": num(start), "duration": num(fade_in), "easing": "ease-out", "from": {"volume": 0}, "to": {"volume": level}},
+                {"kind": "out", "name": "Music out", "start": num(fade_out_start), "duration": num(fade_out_dur), "easing": fade_out_ease, "from": {"volume": level}, "to": {"volume": 0}},
             ]}),
         );
         if !speech_layers.is_empty() {
@@ -984,6 +1066,69 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
         }
         // The song's beats become the project's rhythm and beat cues.
         push(&mut ops, json!({"op": "detect_beats", "layer": "music"}));
+
+        // Opt-out song-fitted sound design on strong hits when real audio/SFX assets exist.
+        let sound_design_enabled = plan.get("soundDesign").and_then(Value::as_bool) != Some(false)
+            && plan.get("noSoundDesign").and_then(Value::as_bool) != Some(true);
+        if sound_design_enabled {
+            let strong_hits: Vec<f64> = plan
+                .get("hits")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|h| {
+                    if let Some(t) = h.as_f64() {
+                        Some(t)
+                    } else {
+                        let w = h.get("weight").and_then(Value::as_f64).unwrap_or(1.0);
+                        (w >= kino_audio_plan::music::STRONG_WEIGHT)
+                            .then(|| h.get("at").and_then(Value::as_f64))
+                            .flatten()
+                    }
+                })
+                .filter(|t| t.is_finite() && *t >= start && *t < start + length)
+                .collect();
+
+            let real_sfx: Vec<Value> = plan
+                .get("sfx")
+                .or_else(|| plan.get("sounds"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|s| {
+                    s.get("src")
+                        .and_then(Value::as_str)
+                        .is_some_and(|src| !src.trim().is_empty())
+                })
+                .cloned()
+                .collect();
+
+            if !real_sfx.is_empty() && !strong_hits.is_empty() {
+                push(
+                    &mut ops,
+                    json!({
+                        "op": "place_sounds",
+                        "at": "all",
+                        "sounds": real_sfx,
+                        "hits": strong_hits.iter().map(|&t| num(round(t))).collect::<Vec<_>>(),
+                    }),
+                );
+            }
+
+            if plan.get("songMoves").and_then(Value::as_bool) != Some(false)
+                && let Some(&peak_hit) = strong_hits.first()
+            {
+                push(
+                    &mut ops,
+                    json!({
+                        "op": "song_move",
+                        "layer": "music",
+                        "at": num(round(peak_hit)),
+                        "kind": "cut-out",
+                    }),
+                );
+            }
+        }
     }
 
     // ---- the title, the captions and the end card ------------------------------------------------

@@ -99,10 +99,11 @@ pub use formats::{
 };
 pub use looks::{
     COLOR_ROLES, DURATIONS, EASING_TOKENS, FEELS, LOOK_NAMES, LookMotion, LookPalette, LookSpacing,
-    LookSpec, LookTypography, ResolvedStyle, TYPE_STEPS, TimingAnchor, TimingContext,
-    animation_window, backdrop_layers, duration_from_token, duration_of, easing_of, feel_of,
-    headline_floor, hold_motion, last_entrance_end, look_of, parse_at, read_seconds, resolve_at,
-    screen_push, seeded_look, seeded_rng, style_for, type_floor, with_alpha,
+    LookSpec, LookTypography, ResolvedStyle, STYLE_POOL_NAMES, TYPE_STEPS, TimingAnchor,
+    TimingContext, animation_window, backdrop_layers, duration_from_token, duration_of, easing_of,
+    feel_of, headline_floor, hold_motion, is_light_palette, last_entrance_end, look_of, parse_at,
+    read_seconds, resolve_at, screen_push, seeded_look, seeded_rng, seeded_style_look, style_for,
+    type_floor, with_alpha,
 };
 pub use trace::{
     FLAT_ERROR, TraceBackground, TraceOptions, TraceResult, TraceSuggest, TracedPath,

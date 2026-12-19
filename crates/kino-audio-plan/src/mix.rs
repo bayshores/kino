@@ -3669,3 +3669,241 @@ fn duck_once(
         joined: None,
     })
 }
+
+fn default_voice_target_lufs() -> f64 {
+    VOICE_TARGET_LUFS
+}
+
+/// Options for [`auto_mix_plan`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMixOptions {
+    /// Measured integrated loudness (LUFS) for voice layers, keyed by layer ID.
+    #[serde(default)]
+    pub voice_lufs: HashMap<String, f64>,
+    /// Measured integrated loudness (LUFS) for music layers, keyed by layer ID.
+    #[serde(default)]
+    pub music_lufs: HashMap<String, f64>,
+    /// Layer IDs whose volume is explicitly locked by the caller (left untouched).
+    #[serde(default)]
+    pub locked_layers: HashSet<String>,
+    /// Optional speech intervals per voice layer ID (falls back to audible ranges).
+    #[serde(default)]
+    pub speech_spans: HashMap<String, Vec<TimeSpan>>,
+    /// Target voice loudness in LUFS (defaults to `VOICE_TARGET_LUFS`, -16.0 LUFS).
+    #[serde(default = "default_voice_target_lufs")]
+    pub target_voice_lufs: f64,
+}
+
+impl Default for AutoMixOptions {
+    fn default() -> Self {
+        Self {
+            voice_lufs: HashMap::new(),
+            music_lufs: HashMap::new(),
+            locked_layers: HashSet::new(),
+            speech_spans: HashMap::new(),
+            target_voice_lufs: VOICE_TARGET_LUFS,
+        }
+    }
+}
+
+/// Receipt returned by [`auto_mix_plan`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMixReceipt {
+    pub leveled_voices: Vec<(String, f64)>,
+    pub leveled_music: Vec<(String, f64)>,
+    pub ducked_music: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+fn is_layer_volume_locked(layer: &Layer, locked_ids: &HashSet<String>) -> bool {
+    locked_ids.contains(&layer.id)
+        || layer
+            .extra
+            .get("volumeLocked")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+}
+
+fn is_sfx_layer(layer: &Layer) -> bool {
+    let lower_id = layer.id.to_ascii_lowercase();
+    let lower_name = layer.name.to_ascii_lowercase();
+    ["sfx-", "hit-", "flash-", "whoosh-", "riser-"]
+        .iter()
+        .any(|p| lower_id.starts_with(p) || lower_name.starts_with(p))
+}
+
+fn spans_overlap(a: &[TimeSpan], b: &[TimeSpan]) -> bool {
+    a.iter().any(|sa| {
+        b.iter()
+            .any(|sb| sa.start < sb.end - 0.01 && sb.start < sa.end - 0.01)
+    })
+}
+
+/// Pure deterministic automatic mix pass for a scene:
+/// 1. Levels unlocked voice layers toward `VOICE_TARGET_LUFS` (-16 LUFS).
+/// 2. Sets unlocked music beds relative to speech via `line_over_music`.
+/// 3. Applies anti-churn `apply_duck_audio` wherever speech and music overlap.
+pub fn auto_mix_plan(
+    document: &mut Document,
+    scene_id: &str,
+    options: &AutoMixOptions,
+) -> Result<AutoMixReceipt, AudioPlanError> {
+    let Some(scene_idx) = document.scenes.iter().position(|s| s.id == scene_id) else {
+        return Err(AudioPlanError::Plan(format!(
+            "scene \"{scene_id}\" not found for auto_mix_plan"
+        )));
+    };
+    let mut receipt = AutoMixReceipt::default();
+    let target_lufs = if options.target_voice_lufs.is_finite() {
+        options.target_voice_lufs
+    } else {
+        VOICE_TARGET_LUFS
+    };
+
+    let scene_duration = document.scenes[scene_idx].duration;
+    let scene_snapshot = document.scenes[scene_idx].clone();
+    let mut voice_ids: Vec<(String, Vec<TimeSpan>)> = Vec::new();
+    let mut music_ids: Vec<(String, Vec<TimeSpan>)> = Vec::new();
+
+    for layer in &mut document.scenes[scene_idx].layers {
+        let locked = is_layer_volume_locked(layer, &options.locked_layers);
+        let has_words = options.speech_spans.contains_key(&layer.id)
+            || options.voice_lufs.contains_key(&layer.id);
+        let is_music = crate::common::is_music_layer(layer, &scene_snapshot, None, has_words);
+        let is_audio_like = matches!(layer.layer_type, LayerType::Audio | LayerType::Video);
+        if !is_audio_like || is_sfx_layer(layer) {
+            continue;
+        }
+        let spans = options
+            .speech_spans
+            .get(&layer.id)
+            .cloned()
+            .unwrap_or_else(|| {
+                audible_ranges(&scene_snapshot.layers, layer, scene_duration)
+                    .into_iter()
+                    .map(|r| TimeSpan {
+                        start: r.start,
+                        end: r.end,
+                    })
+                    .collect()
+            });
+        let active_spans = if spans.is_empty() && scene_duration > 0.0 {
+            vec![TimeSpan {
+                start: 0.0,
+                end: scene_duration,
+            }]
+        } else {
+            spans
+        };
+
+        if is_music {
+            if !locked {
+                music_ids.push((layer.id.clone(), active_spans));
+            }
+            continue;
+        }
+
+        let is_voice = matches!(layer.layer_type, LayerType::Audio)
+            || options.voice_lufs.contains_key(&layer.id)
+            || options.speech_spans.contains_key(&layer.id);
+        if !is_voice {
+            continue;
+        }
+
+        voice_ids.push((layer.id.clone(), active_spans));
+        if locked {
+            continue;
+        }
+        if let Some(&measured) = options.voice_lufs.get(&layer.id)
+            && let Some(gain_db) = level_gain(measured, target_lufs, MAX_LEVEL_DB)
+        {
+            layer.voice_level = Some(round1(target_lufs));
+            layer.voice_lift = Some(gain_db);
+            receipt.leveled_voices.push((layer.id.clone(), gain_db));
+            if gain_db.abs() > 0.05 {
+                receipt.notes.push(format!(
+                    "voice {} leveled {:+.1} dB toward {:.1} LUFS",
+                    layer.name, gain_db, target_lufs
+                ));
+            }
+        }
+    }
+
+    let has_voice = !voice_ids.is_empty();
+    let mut duck_jobs: Vec<(String, Vec<String>)> = Vec::new();
+
+    for (music_id, music_spans) in music_ids {
+        let under: Vec<String> = voice_ids
+            .iter()
+            .filter(|(_, v_spans)| spans_overlap(&music_spans, v_spans))
+            .map(|(vid, _)| vid.clone())
+            .collect();
+
+        if has_voice
+            && let Some(layer) = document.scenes[scene_idx]
+                .layers
+                .iter_mut()
+                .find(|l| l.id == music_id)
+        {
+            let new_vol = if let Some(&m_lufs) = options.music_lufs.get(&music_id) {
+                let result = line_over_music(
+                    LineOverMusicInput {
+                        line: target_lufs,
+                        around: Some(m_lufs),
+                        under: m_lufs,
+                        ceiling: None,
+                    },
+                    None,
+                    false,
+                );
+                if let Some(res) = result
+                    && res.dip_db.is_finite()
+                {
+                    (layer.volume * 10f64.powf(res.dip_db / 20.0)).clamp(DIP_FLOOR, 1.0)
+                } else {
+                    BED_VOLUME
+                }
+            } else if layer.volume >= 0.99 {
+                BED_VOLUME
+            } else {
+                layer.volume
+            };
+            let rounded = (new_vol * 1000.0).round() / 1000.0;
+            if (rounded - layer.volume).abs() > 1e-4 {
+                layer.volume = rounded;
+                receipt.leveled_music.push((music_id.clone(), rounded));
+                receipt.notes.push(format!(
+                    "music {} set to bed volume {:.2} under speech",
+                    layer.name, rounded
+                ));
+            }
+        }
+
+        if !under.is_empty() {
+            duck_jobs.push((music_id, under));
+        }
+    }
+
+    for (music_id, under) in duck_jobs {
+        let op = DuckAudioOp {
+            scene_id: scene_id.to_string(),
+            layer_id: music_id.clone(),
+            under,
+            to: None,
+            fade: None,
+            fade_up: None,
+            replace: true,
+            own_line: false,
+            payoff_stop: false,
+            join: None,
+            speech: HashMap::new(),
+            levels: HashMap::new(),
+        };
+        apply_duck_audio(document, &op)?;
+        receipt.ducked_music.push(music_id);
+    }
+
+    Ok(receipt)
+}

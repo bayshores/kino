@@ -38,9 +38,7 @@ pub fn pace_named(name: &str) -> Option<Pace> {
 }
 
 pub const FREE_BEAT: f64 = 0.6;
-const RUN_LEAST: f64 = 3.0;
-const PHRASE: i64 = 16;
-const ENDING: i64 = 8;
+const DEFAULT_BEATS_PER_BAR: i64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Phrase {
@@ -49,40 +47,188 @@ pub struct Phrase {
     pub beats: f64,
 }
 
-/// `phrasePlan(pace, count)`.
-pub fn phrase_plan(pace: &str, count: i64) -> Vec<Phrase> {
-    let Some(base) = pace_named(pace).map(|p| p.beats) else {
+/// Inputs for the 2-bar phrase-varying rhythm arc solver.
+#[derive(Debug, Clone, Default)]
+pub struct RhythmArcInput<'a> {
+    pub pace: &'a str,
+    pub total_beats: i64,
+    pub beats_per_bar: i64,
+    pub beat_times: &'a [f64],
+    pub onsets: &'a [f64],
+    pub sections: &'a [Section],
+    pub seed: u32,
+}
+
+fn arc_hash(mut x: u32) -> u32 {
+    x = (x ^ 0x9e37_79b9).wrapping_mul(0x85eb_ca6b);
+    x = (x ^ (x >> 15)).wrapping_mul(0xc2b2_ae35);
+    x ^ (x >> 13)
+}
+
+/// Solve a deterministic 2-bar phrase-varying rhythm arc over `total_beats`.
+///
+/// Reads `song_shape` sections, local onset density, and seeded motifs so that no two consecutive
+/// 2-bar phrases share the same inter-cut beat spacing.
+pub fn solve_rhythm_arc(input: &RhythmArcInput<'_>) -> Vec<Phrase> {
+    let Some(base) = pace_named(input.pace).map(|p| p.beats) else {
         return Vec::new();
     };
+    let count = input.total_beats;
     if count <= 0 {
         return Vec::new();
     }
-    let fast = jmax(1.0, base / 2.0);
-    let end_from = if count >= 12 {
-        (((count - ENDING) as f64) / 4.0).ceil() as i64 * 4
+    let bpb = if input.beats_per_bar > 0 {
+        input.beats_per_bar
+    } else {
+        DEFAULT_BEATS_PER_BAR
+    };
+    let two_bars = (bpb * 2).max(2);
+    // Split short passages into two distinct phrases when possible so even brief edits vary.
+    let step = if count > two_bars {
+        two_bars
+    } else if count >= 4 {
+        count / 2
     } else {
         count
     };
-    let calm_to = PHRASE.min(end_from);
-    let mut phrases: Vec<Phrase> = Vec::new();
-    let mut add = |from: i64, to: i64, beats: f64| {
-        if to <= from {
-            return;
-        }
-        match phrases.last_mut() {
-            Some(last) if last.beats == beats => last.to = to,
-            _ => phrases.push(Phrase { from, to, beats }),
-        }
-    };
-    let calm = if end_from > PHRASE && calm_to as f64 / (base * 2.0) >= RUN_LEAST {
-        base * 2.0
+
+    // Allowed inter-cut beat spacings ordered from fastest to widest.
+    // Velocity favors tighter upper bounds; promo breathes wider across 1 to 4 beats.
+    let pool: &[f64] = if base <= 1.0 {
+        &[1.0, 2.0, 3.0]
     } else {
-        base
+        &[1.0, 2.0, 3.0, 4.0]
     };
-    add(0, calm_to, calm);
-    add(calm_to, end_from, base);
-    add(end_from, count, fast);
+
+    // Seeded tension/release motifs (indexes into `pool`) so adjacent phrases always contrast.
+    const MOTIFS: [[usize; 4]; 4] = [[2, 0, 3, 1], [3, 1, 2, 0], [1, 3, 0, 2], [2, 1, 3, 0]];
+    let motif = &MOTIFS[(arc_hash(input.seed) as usize) % MOTIFS.len()];
+
+    // Median onset density per phrase window when beat_times & onsets are present.
+    let window_density = |from_b: i64, to_b: i64| -> Option<f64> {
+        if input.onsets.is_empty() || input.beat_times.is_empty() {
+            return None;
+        }
+        let fi = from_b.max(0) as usize;
+        let ti = (to_b.max(from_b + 1) as usize).min(input.beat_times.len().saturating_sub(1));
+        if fi >= input.beat_times.len() || ti <= fi {
+            return None;
+        }
+        let t0 = input.beat_times[fi];
+        let t1 = input.beat_times[ti];
+        if !(t1 > t0) {
+            return None;
+        }
+        let hits = input
+            .onsets
+            .iter()
+            .filter(|&&o| o >= t0 - 0.02 && o < t1 - 0.02)
+            .count();
+        Some(hits as f64 / (ti - fi) as f64)
+    };
+
+    let mut windows: Vec<(i64, i64)> = Vec::new();
+    let mut cur = 0i64;
+    while cur < count {
+        let end = (cur + step).min(count);
+        windows.push((cur, end));
+        cur = end;
+    }
+
+    let densities: Vec<f64> = windows
+        .iter()
+        .filter_map(|&(f, t)| window_density(f, t))
+        .collect();
+    let median_density = if densities.is_empty() {
+        None
+    } else {
+        let mut sorted = densities;
+        sorted.sort_by(|a, b| order(a - b));
+        Some(sorted[sorted.len() / 2])
+    };
+
+    let mut phrases: Vec<Phrase> = Vec::with_capacity(windows.len());
+    let mut prev_beats: Option<f64> = None;
+
+    for (idx, &(from, to)) in windows.iter().enumerate() {
+        let section = if !input.sections.is_empty() && !input.beat_times.is_empty() {
+            let mid_b = (((from + to) / 2).max(0) as usize).min(input.beat_times.len() - 1);
+            let t_mid = input.beat_times[mid_b];
+            input
+                .sections
+                .iter()
+                .find(|s| t_mid >= s.from - 1e-6 && t_mid < s.to - 1e-6)
+        } else {
+            None
+        };
+
+        let is_final = idx + 1 == windows.len() && windows.len() >= 3;
+        let energy = section.map_or(0.5, |s| s.energy);
+        let smooth = section.is_some_and(|s| s.smooth);
+        let dense_ratio = match (window_density(from, to), median_density) {
+            (Some(d), Some(med)) if med > 1e-6 => d / med,
+            _ => 1.0,
+        };
+
+        let preferred: f64 = if is_final {
+            1.0
+        } else if smooth || energy < 1.0 / 3.0 {
+            let wide = pool[pool.len() - 1];
+            let next_wide = pool[pool.len().saturating_sub(2)];
+            if idx % 2 == 0 { wide } else { next_wide }
+        } else if energy >= 2.0 / 3.0 || dense_ratio >= 1.35 {
+            if idx % 2 == 0 { 1.0 } else { 2.0 }
+        } else {
+            let pick = motif[(idx + (arc_hash(input.seed.wrapping_add(idx as u32)) as usize % 2))
+                % motif.len()];
+            pool[pick % pool.len()]
+        };
+
+        // Never repeat the immediately preceding 2-bar phrase's inter-cut spacing.
+        let beats = if prev_beats == Some(preferred) {
+            let candidates: Vec<f64> = pool
+                .iter()
+                .copied()
+                .filter(|&v| prev_beats != Some(v))
+                .collect();
+            let h = arc_hash(input.seed.wrapping_mul(31).wrapping_add(idx as u32)) as usize;
+            // Pick the closest different spacing biased toward the section energy, alternating deterministically.
+            if smooth || energy < 1.0 / 3.0 {
+                candidates
+                    .into_iter()
+                    .max_by(|a, b| order(*a - *b))
+                    .unwrap_or(preferred)
+            } else if energy >= 2.0 / 3.0 || dense_ratio >= 1.35 {
+                candidates
+                    .into_iter()
+                    .min_by(|a, b| order(*a - *b))
+                    .unwrap_or(preferred)
+            } else {
+                candidates[h % candidates.len()]
+            }
+        } else {
+            preferred
+        };
+
+        phrases.push(Phrase { from, to, beats });
+        prev_beats = Some(beats);
+    }
+
     phrases
+}
+
+/// `phrasePlan(pace, count)`: deterministic 2-bar phrase-varying rhythm arc.
+pub fn phrase_plan(pace: &str, count: i64) -> Vec<Phrase> {
+    let seed = if pace == "velocity" { 2 } else { 1 };
+    solve_rhythm_arc(&RhythmArcInput {
+        pace,
+        total_beats: count,
+        beats_per_bar: DEFAULT_BEATS_PER_BAR,
+        beat_times: &[],
+        onsets: &[],
+        sections: &[],
+        seed,
+    })
 }
 
 /// `rateAt(phrases, at)`: {beats, until}.

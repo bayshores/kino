@@ -58,9 +58,10 @@ pub use decode::{
     resample_planar_stereo,
 };
 pub use dsp::{
-    AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig, LevelLine,
-    MixerConfig, MixerTrack, SmoothedBiquad, StereoBiquad, TruePeakLimiter, VoiceCleanupChain,
-    db_to_linear, equal_power_fade_in, equal_power_fade_out, linear_to_db, pan_gains,
+    AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig,
+    CUT_MICRO_FADE_SECONDS, LevelLine, MixerConfig, MixerTrack, SmoothedBiquad, StereoBiquad,
+    TruePeakLimiter, VoiceCleanupChain, apply_true_peak_guard, db_to_linear, equal_power_fade_in,
+    equal_power_fade_out, linear_to_db, pan_gains,
 };
 pub use export::{
     ExportAudioCodec, ExportStats, FfmpegAudioExportOptions, WavSampleFormat,

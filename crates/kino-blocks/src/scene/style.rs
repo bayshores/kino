@@ -112,6 +112,111 @@ pub const LOOKS: [Look; 5] = [
     },
 ];
 
+/// Expanded light, warm paper, tinted editorial, and high-contrast looks paired with curated
+/// bundled font combinations (`Inter`, `Montserrat`, `Noto Serif`).
+pub const EXPANDED_LOOKS: [Look; 7] = [
+    Look {
+        name: "paper",
+        display: ("Noto Serif", 700.0),
+        body: ("Inter", 400.0),
+        sizes: [128.0, 92.0, 70.0, 38.0, 30.0, 30.0],
+        portrait: [140.0, 108.0, 94.0, 42.0, 36.0, 34.0],
+        colors: ["#F6F1E7", "#EAE2D3", "#1C1915", "#C44D34", "#2E6151"],
+        feel: "smooth",
+        intensity: None,
+        background: "rule",
+        tracking: -0.015,
+    },
+    Look {
+        name: "daylight",
+        display: ("Inter", 700.0),
+        body: ("Inter", 400.0),
+        sizes: [136.0, 96.0, 72.0, 40.0, 32.0, 30.0],
+        portrait: [150.0, 112.0, 96.0, 44.0, 36.0, 34.0],
+        colors: ["#F7F8FA", "#EAEEF4", "#11151E", "#175CD3", "#D94832"],
+        feel: "snappy",
+        intensity: None,
+        background: "solid",
+        tracking: -0.025,
+    },
+    Look {
+        name: "linen",
+        display: ("Noto Serif", 400.0),
+        body: ("Inter", 400.0),
+        sizes: [120.0, 88.0, 68.0, 38.0, 30.0, 30.0],
+        portrait: [132.0, 104.0, 92.0, 42.0, 36.0, 34.0],
+        colors: ["#F1ECE3", "#E5DDD0", "#231F1A", "#3D6B62", "#A85E44"],
+        feel: "calm",
+        intensity: None,
+        background: "glow",
+        tracking: 0.0,
+    },
+    Look {
+        name: "sage",
+        display: ("Montserrat", 600.0),
+        body: ("Noto Serif", 400.0),
+        sizes: [128.0, 92.0, 70.0, 38.0, 30.0, 30.0],
+        portrait: [140.0, 108.0, 94.0, 42.0, 36.0, 34.0],
+        colors: ["#E8EEE9", "#DAE3DC", "#16231C", "#225546", "#BA563B"],
+        feel: "smooth",
+        intensity: None,
+        background: "rule",
+        tracking: -0.015,
+    },
+    Look {
+        name: "cobalt",
+        display: ("Inter", 700.0),
+        body: ("Inter", 500.0),
+        sizes: [132.0, 92.0, 70.0, 38.0, 30.0, 30.0],
+        portrait: [144.0, 108.0, 94.0, 42.0, 36.0, 34.0],
+        colors: ["#ECF1F8", "#DFE7F2", "#10203A", "#1D4ED8", "#C2410C"],
+        feel: "snappy",
+        intensity: None,
+        background: "band",
+        tracking: -0.02,
+    },
+    Look {
+        name: "contrast",
+        display: ("Montserrat", 700.0),
+        body: ("Inter", 500.0),
+        sizes: [152.0, 108.0, 78.0, 42.0, 34.0, 30.0],
+        portrait: [162.0, 120.0, 98.0, 46.0, 38.0, 34.0],
+        colors: ["#0B0B0C", "#18181B", "#FFFFFF", "#FF4A2B", "#14B8A6"],
+        feel: "snappy",
+        intensity: Some(0.9),
+        background: "block",
+        tracking: -0.03,
+    },
+    Look {
+        name: "poster",
+        display: ("Montserrat", 700.0),
+        body: ("Inter", 500.0),
+        sizes: [148.0, 106.0, 76.0, 40.0, 32.0, 30.0],
+        portrait: [158.0, 118.0, 96.0, 44.0, 38.0, 34.0],
+        colors: ["#FFFDF7", "#F0EBE0", "#111111", "#C82333", "#0F4C5C"],
+        feel: "snappy",
+        intensity: Some(0.85),
+        background: "block",
+        tracking: -0.025,
+    },
+];
+
+/// Every built-in look name (5 classic dark + 7 expanded light, paper, tinted, high-contrast).
+pub const ALL_LOOK_NAMES: [&str; 12] = [
+    "crisp",
+    "editorial",
+    "bold",
+    "calm",
+    "data",
+    "paper",
+    "daylight",
+    "linen",
+    "sage",
+    "cobalt",
+    "contrast",
+    "poster",
+];
+
 impl Look {
     /// The families of its fonts, headline then body (`look.fonts`).
     pub fn families(&self) -> [&'static str; 2] {
@@ -119,7 +224,7 @@ impl Look {
     }
 }
 
-/// The look a project gets when nothing names one: its seed picks among them.
+/// The look a project gets when nothing names one: its seed picks across the full light/dark pool.
 pub fn look_for_seed(seed: f64) -> &'static str {
     let seed = if seed.is_finite() {
         seed.trunc() as i64 as u32
@@ -128,18 +233,33 @@ pub fn look_for_seed(seed: f64) -> &'static str {
     };
     let mut hash = (seed ^ 0x9e37_79b9).wrapping_mul(0x85eb_ca6b);
     hash = (hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35);
-    LOOKS[((hash ^ (hash >> 13)) as usize) % LOOKS.len()].name
+    ALL_LOOK_NAMES[((hash ^ (hash >> 13)) as usize) % ALL_LOOK_NAMES.len()]
 }
 
-/// A look by name.
+/// A deterministic motion feel chosen from `seed`.
+pub fn feel_for_seed(seed: f64) -> &'static str {
+    let seed = if seed.is_finite() {
+        seed.trunc() as i64 as u32
+    } else {
+        0
+    };
+    let mut hash = (seed ^ 0x517c_c1b7).wrapping_mul(0x27d4_eb2d);
+    hash = (hash ^ (hash >> 15)).wrapping_mul(0x1656_67b1);
+    FEELS[((hash ^ (hash >> 13)) as usize) % FEELS.len()]
+}
+
+/// A look by name (searches both classic `LOOKS` and `EXPANDED_LOOKS`).
 pub fn look_named(name: &str) -> Result<&'static Look, BlocksError> {
-    LOOKS.iter().find(|look| look.name == name).ok_or_else(|| {
-        let names: Vec<&str> = LOOKS.iter().map(|look| look.name).collect();
-        BlocksError::Recipe(format!(
-            "Unknown look \"{name}\". Looks: {}.",
-            names.join(", ")
-        ))
-    })
+    LOOKS
+        .iter()
+        .chain(EXPANDED_LOOKS.iter())
+        .find(|look| look.name == name)
+        .ok_or_else(|| {
+            BlocksError::Recipe(format!(
+                "Unknown look \"{name}\". Looks: {}.",
+                ALL_LOOK_NAMES.join(", ")
+            ))
+        })
 }
 
 /// The smallest headline and body sizes the recipes draw at in this frame.

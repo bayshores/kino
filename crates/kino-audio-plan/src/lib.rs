@@ -57,14 +57,14 @@ pub use keep_line::{
     apply_keep_line, find_line, kept_ranges, lower_kept_line, match_key,
 };
 pub use mix::{
-    BedSpec, DuckAudioOp, DuckAudioReceipt, LineOverMusicInput, LineOverMusicResult,
-    LineWaysResult, LoudnessCurve, MixWindow, apply_duck_audio, bed_loudness, clear_volume,
-    cue_rise, duck_depth, duck_stretches, earlier_dips, ending_text, heard_loudness,
-    keep_line_stretches, kept_lines_of, level_at, level_gain, leveled_loudness, leveled_voice,
-    lift_cap, line_evening, line_over_music, line_ways, loud_spans, loudest_heard, loudness_over,
-    momentary_over, noise_under, presence_text, quiet_share, quiet_text, section_cues, song_dips,
-    song_ending_readout, song_presence, voice_leveling, voice_lines, volume_fall, ways_text,
-    with_own_level, without_dips,
+    AutoMixOptions, AutoMixReceipt, BedSpec, DuckAudioOp, DuckAudioReceipt, LineOverMusicInput,
+    LineOverMusicResult, LineWaysResult, LoudnessCurve, MixWindow, apply_duck_audio, auto_mix_plan,
+    bed_loudness, clear_volume, cue_rise, duck_depth, duck_stretches, earlier_dips, ending_text,
+    heard_loudness, keep_line_stretches, kept_lines_of, level_at, level_gain, leveled_loudness,
+    leveled_voice, lift_cap, line_evening, line_over_music, line_ways, loud_spans, loudest_heard,
+    loudness_over, momentary_over, noise_under, presence_text, quiet_share, quiet_text,
+    section_cues, song_dips, song_ending_readout, song_presence, voice_leveling, voice_lines,
+    volume_fall, ways_text, with_own_level, without_dips,
 };
 pub use music::{
     FitMusicOp, FitMusicPlan, FitMusicReceipt, MusicMap, SongMoveOp, SongMovesReceipt,

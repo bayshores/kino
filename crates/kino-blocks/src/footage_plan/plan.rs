@@ -13,8 +13,8 @@ use super::moments::{
     KEEP_BAR, M, Moment, face_center, marked_subject, opening_moment, rank_moments, samples_in,
 };
 use super::pace::{
-    FREE_BEAT, Pace, Passage, Phrase, Song, accent_times, burst_passages, pace_named, phrase_plan,
-    rate_at, runs_json, runs_of, song_sections,
+    FREE_BEAT, Pace, Passage, Phrase, RhythmArcInput, Song, accent_times, burst_passages,
+    pace_named, phrase_plan, rate_at, runs_json, runs_of, solve_rhythm_arc, song_sections,
 };
 use super::treatments::{Style, deck_tags, edit_style};
 use super::{jmax, jmin, js_num, len16, max_of, order, round, slice16, whole};
@@ -513,10 +513,28 @@ impl Planner {
             }
         };
         if self.phrases.is_none() {
-            self.phrases = Some(phrase_plan(
-                pace.line_name(),
-                (self.last_index - run_from).max(1),
-            ));
+            let count = (self.last_index - run_from).max(1);
+            let beat_times: Vec<f64> = (0..=count).map(|i| beats.at(run_from + i)).collect();
+            let sections = self
+                .song
+                .as_ref()
+                .map_or(&[][..], |s| s.sections.as_slice());
+            let seed = ((self.last_index as u32) ^ (run_from as u32).wrapping_mul(31))
+                .wrapping_add(if pace.line_name() == "velocity" { 2 } else { 1 });
+            let arc = solve_rhythm_arc(&RhythmArcInput {
+                pace: pace.line_name(),
+                total_beats: count,
+                beats_per_bar: 4,
+                beat_times: &beat_times,
+                onsets: &[],
+                sections,
+                seed,
+            });
+            self.phrases = Some(if arc.is_empty() {
+                phrase_plan(pace.line_name(), count)
+            } else {
+                arc
+            });
         }
         if index < run_from {
             let to = jmin(
