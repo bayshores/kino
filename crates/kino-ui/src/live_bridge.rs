@@ -305,6 +305,8 @@ pub struct WorkspaceSyncPayload {
     pub brief_summary: String,
     pub plan_steps: Vec<String>,
     pub live_steps: Vec<WorkStep>,
+    /// What the agent opened this turn, for the stage before the first picture.
+    pub desk: Vec<crate::desk::DeskEntry>,
     pub plan_progress: Option<PlanProgress>,
     pub chat_messages: Vec<ChatMessage>,
     pub activity_turns: Vec<ActivityTurn>,
@@ -454,6 +456,7 @@ impl WorkspaceSyncPayload {
             state.brief_summary = self.brief_summary.clone();
             state.plan_steps = self.plan_steps.clone();
             state.live_steps = self.live_steps.clone();
+            state.desk = self.desk.clone();
             state.plan_progress = self.plan_progress.clone();
             state.chat_messages = self.chat_messages.clone();
             state.activity_turns = self.activity_turns.clone();
@@ -543,6 +546,7 @@ impl WorkspaceSyncPayload {
             state.brief_summary.clear();
             state.plan_steps.clear();
             state.live_steps.clear();
+            state.desk.clear();
             state.plan_progress = None;
             state.chat_messages.clear();
             state.activity_turns.clear();
@@ -704,6 +708,10 @@ struct BridgeRuntimeState {
     agent_missing: HashMap<String, String>,
     /// True while a background task asks the agent apps for their models (one at a time).
     asking_models: Arc<std::sync::atomic::AtomicBool>,
+    /// The desk's file previews, kept by path, size and modified time.
+    desk_files: crate::desk::FileCache,
+    /// When the desk first saw a song or reference.
+    desk_seen: crate::desk::SeenClock,
 }
 
 /// Maximum other projects whose waiting stop is remembered (cleared when full).
@@ -791,6 +799,8 @@ impl BridgeRuntimeState {
             active_stage_theme_id: None,
             updater: None,
             links: None,
+            desk_files: Default::default(),
+            desk_seen: Default::default(),
         }
     }
 
@@ -1152,6 +1162,7 @@ pub fn build_clean_empty_state(
         brief_summary: String::new(),
         plan_steps: Vec::new(),
         live_steps: Vec::new(),
+        desk: Vec::new(),
         plan_progress: None,
         open_steps: std::collections::HashSet::new(),
         layers: Vec::new(),
@@ -3939,6 +3950,7 @@ async fn build_workspace_snapshot_inner(
     let mut work_started_at_ms: Option<i64> = None;
     let mut work_phase = String::new();
     let mut live_steps = Vec::new();
+    let mut desk = Vec::new();
     let mut plan_progress = None;
     // kino's own record of every call, whichever agent app made it (in memory, at most 48).
     let crew_snap = service.crew().snapshot();
@@ -3996,12 +4008,22 @@ async fn build_workspace_snapshot_inner(
                 .run_started_at_ms
                 .or_else(|| last_user_at_ms(thread.as_ref()));
             let running_kino = running_call_line(&crew_snap, &pid);
-            let active_provider = t
-                .active_tool
-                .as_deref()
-                .filter(|name| !is_kino_wrapper_tool(name))
-                .and_then(known_tool_words)
-                .map(str::to_string);
+            // The running agent-app call in the agent's own words ("Look for the song"), else
+            // the plain words for its tool.
+            let running_said = t
+                .live_tools
+                .iter()
+                .rev()
+                .find(|tc| tc.status == "running" && !is_kino_wrapper_tool(&tc.name))
+                .and_then(|tc| tc.summary.clone())
+                .filter(|said| !said.trim().is_empty());
+            let active_provider = running_said.or_else(|| {
+                t.active_tool
+                    .as_deref()
+                    .filter(|name| !is_kino_wrapper_tool(name))
+                    .and_then(known_tool_words)
+                    .map(str::to_string)
+            });
             work_phase = running_kino
                 .as_deref()
                 .map(|s| s.trim_end_matches("...").to_string())
@@ -4029,6 +4051,7 @@ async fn build_workspace_snapshot_inner(
             &pid,
             last_user_at_ms(thread.as_ref()),
         );
+
         chat_messages =
             project_chat_messages(thread.as_ref(), &agent_state, &crew_snap.calls, &pid);
         notes_view = project_notes_view(&agent_state, &chat_messages);
@@ -4067,7 +4090,19 @@ async fn build_workspace_snapshot_inner(
         decision = project_open_decision(service, &pid, &agent_state);
 
         // Media records used in this project.
-        media = project_media_items(service, &pid);
+        let media_records = service.media().read_all_records().unwrap_or_default();
+        if stage_awaiting_visuals(&layers) {
+            desk = desk_entries(
+                bridge_state,
+                &crew_snap,
+                thread.as_ref(),
+                &pid,
+                &studying,
+                &media_records,
+                service,
+            );
+        }
+        media = project_media_items(media_records, &pid);
         // A check that points at a file says the file's name, not its internal address.
         if checks.iter().any(|c| c.detail.contains("/api/media/")) {
             let names: Vec<(String, String)> = media
@@ -4265,6 +4300,7 @@ async fn build_workspace_snapshot_inner(
         brief_summary,
         plan_steps,
         live_steps,
+        desk,
         plan_progress,
         chat_messages,
         activity_turns,
@@ -4649,7 +4685,159 @@ fn call_step(call: &kino_agent::crew::CrewCall) -> WorkStep {
         result: call.result.clone().unwrap_or_default(),
         failed: !call.ok,
         at_ms: iso_ms(&call.at),
+        ..Default::default()
     }
+}
+
+/// One agent-app tool call as a step: the plain words for the tool, the agent's own reason, what
+/// it touched and the macOS-guarded places it reached. `None` for kino's own calls (tracked by
+/// `call_step`) and for a call that names nothing.
+fn provider_step(tc: &kino_agent::chat::ToolCallSummary) -> Option<WorkStep> {
+    if is_kino_wrapper_tool(&tc.name) {
+        return None;
+    }
+    let said = tc.summary.clone().unwrap_or_default();
+    let target = tc.target.clone().unwrap_or_default();
+    let summary = match known_tool_words(&tc.name) {
+        Some(words) => words.to_string(),
+        None if !said.is_empty() || !target.is_empty() => tool_words(&tc.name),
+        None => return None,
+    };
+    let places = kino_agent::tool_target::protected_places(&target)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    Some(WorkStep {
+        summary,
+        done: tc.finished_at.is_some() || tc.status != "running",
+        detail: said,
+        result: String::new(),
+        failed: tc.status == "failed",
+        at_ms: tc
+            .finished_at
+            .as_deref()
+            .or(Some(&tc.started_at))
+            .and_then(iso_ms),
+        target,
+        places,
+    })
+}
+
+/// Whether the open video has no layer that draws a picture yet (the stage shows the desk).
+fn stage_awaiting_visuals(layers: &[TimelineLayer]) -> bool {
+    !layers.iter().any(|l| l.kind != LayerKind::Audio)
+}
+
+/// The desk for this turn: the person's note, then each file, picture, command or search the
+/// agent app opened, each kino call, and the songs, pictures and references brought in.
+#[allow(clippy::too_many_arguments)]
+fn desk_entries(
+    bridge_state: &mut BridgeRuntimeState,
+    snap: &kino_agent::crew::CrewSnapshot,
+    thread: Option<&kino_agent::chat::ChatThread>,
+    project_id: &str,
+    studying: &StudyingView,
+    media: &[kino_store::MediaRecord],
+    service: &AgentService,
+) -> Vec<crate::desk::DeskEntry> {
+    use crate::desk::{DeskEntry, DeskItem};
+    let since = last_user_at_ms(thread);
+    let now = now_epoch_ms() as i64;
+    let brief = thread
+        .and_then(|t| t.messages.iter().rev().find(|m| m.role == ChatRole::User))
+        .map(|m| DeskEntry {
+            key: format!("brief-{}", m.id),
+            item: DeskItem::Brief {
+                text: m.text.clone(),
+            },
+        });
+    let mut moments: Vec<(i64, DeskEntry)> = Vec::new();
+    if let Some(t) = thread.filter(|t| t.state.is_alive()) {
+        for tc in &t.live_tools {
+            let Some(step) = provider_step(tc) else {
+                continue;
+            };
+            let key = format!("tool-{}-{}", tc.started_at, tc.name);
+            let at = iso_ms(&tc.started_at).unwrap_or(now);
+            if let Some(entry) = crate::desk::tool_entry(
+                key,
+                &step.summary,
+                &step.detail,
+                &step.target,
+                !step.done,
+                &mut bridge_state.desk_files,
+            ) {
+                moments.push((at, entry));
+            }
+        }
+    }
+    for call in snap.calls.iter().filter(|c| {
+        c.project_id.as_deref() == Some(project_id)
+            && since.is_none_or(|s| iso_ms(&c.at).unwrap_or(0) >= s)
+    }) {
+        let words = tool_words(&call.verb);
+        let said = call.why.clone().filter(|w| !w.trim().is_empty());
+        moments.push((
+            iso_ms(&call.at).unwrap_or(now),
+            DeskEntry {
+                key: format!("call-{}-{}", call.at, call.verb),
+                item: DeskItem::Words {
+                    target: if said.is_some() {
+                        words.clone()
+                    } else {
+                        String::new()
+                    },
+                    said: said.unwrap_or(words),
+                },
+            },
+        ));
+    }
+    for rec in media
+        .iter()
+        .filter(|rec| kino_store::media_allowed_in(rec, project_id))
+    {
+        let mime = rec.mime.as_deref().unwrap_or_default();
+        let name = rec.name.clone().unwrap_or_else(|| rec.id.clone());
+        let key = format!("media-{}", rec.id);
+        let item = if mime.starts_with("audio/") {
+            DeskItem::Sound {
+                name,
+                src: format!("/api/media/{}", rec.id),
+                peaks: Vec::new(),
+            }
+        } else if mime.starts_with("image/") && !mime.contains("svg") {
+            DeskItem::Picture {
+                name,
+                path: service
+                    .media()
+                    .media_path(&rec.id)
+                    .to_string_lossy()
+                    .into_owned(),
+            }
+        } else {
+            continue;
+        };
+        let at = bridge_state.desk_seen.at(&key, now);
+        moments.push((at, DeskEntry { key, item }));
+    }
+    for saved in &studying.saved {
+        let Some(strip) = saved.strip_path.clone() else {
+            continue;
+        };
+        let key = format!("ref-{}", saved.id);
+        let at = bridge_state.desk_seen.at(&key, now);
+        moments.push((
+            at,
+            DeskEntry {
+                key,
+                item: DeskItem::Reference {
+                    title: saved.title.clone(),
+                    strip,
+                },
+            },
+        ));
+    }
+    crate::desk::arrange(brief, moments)
 }
 
 /// The project's finished calls after `after_ms` and up to `until_ms`, oldest first.
@@ -4695,27 +4883,10 @@ fn live_work_steps(
         && t.state.is_alive()
     {
         for tc in &t.live_tools {
-            if is_kino_wrapper_tool(&tc.name) {
-                continue;
-            }
-            let Some(words) = known_tool_words(&tc.name) else {
+            let Some(step) = provider_step(tc) else {
                 continue;
             };
-            let done = tc.finished_at.is_some() || tc.status != "running";
-            let failed = tc.status == "failed";
-            let step = WorkStep {
-                summary: words.to_string(),
-                done,
-                detail: tc.summary.clone().unwrap_or_default(),
-                result: String::new(),
-                failed,
-                at_ms: tc
-                    .finished_at
-                    .as_deref()
-                    .or(Some(&tc.started_at))
-                    .and_then(iso_ms),
-            };
-            if done {
+            if step.done {
                 finished.push(step);
             } else {
                 running.push(step);
@@ -4782,24 +4953,16 @@ fn project_chat_messages(
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "Agent".to_string())
             };
-            let recorded = if is_user || at_ms.is_none() {
+            let mut work_steps = if is_user || at_ms.is_none() {
                 Vec::new()
             } else {
                 call_steps(calls, project_id, after_ms, at_ms)
             };
-            // After a restart kino's record is gone: the agent app's own list stands in.
-            let work_steps: Vec<WorkStep> = if is_user || !recorded.is_empty() {
-                recorded
-            } else {
-                m.tool_calls
-                    .iter()
-                    .map(|tc| WorkStep {
-                        summary: tc.summary.clone().unwrap_or_else(|| tool_words(&tc.name)),
-                        done: tc.finished_at.is_some() || tc.status != "running",
-                        ..Default::default()
-                    })
-                    .collect()
-            };
+            // The agent app's calls kept with the reply (those that reached guarded places).
+            if !is_user {
+                work_steps.extend(m.tool_calls.iter().filter_map(provider_step));
+                work_steps.sort_by_key(|s| s.at_ms.unwrap_or(0));
+            }
             out.push(ChatMessage {
                 id: m.id.clone(),
                 sender,
@@ -5284,10 +5447,7 @@ fn project_stops(
         .collect()
 }
 
-fn project_media_items(service: &AgentService, project_id: &str) -> Vec<MediaItem> {
-    let Ok(records) = service.media().read_all_records() else {
-        return Vec::new();
-    };
+fn project_media_items(records: Vec<kino_store::MediaRecord>, project_id: &str) -> Vec<MediaItem> {
     records
         .into_iter()
         .filter(|rec| kino_store::media_allowed_in(rec, project_id))
@@ -7510,6 +7670,7 @@ mod tests {
             brief_summary: state.brief_summary.clone(),
             plan_steps: state.plan_steps.clone(),
             live_steps: state.live_steps.clone(),
+            desk: state.desk.clone(),
             plan_progress: state.plan_progress.clone(),
             chat_messages: state.chat_messages.clone(),
             activity_turns: state.activity_turns.clone(),
@@ -7830,6 +7991,7 @@ mod tests {
                     name: "read_file".into(),
                     status: "done".into(),
                     summary: None,
+                    target: None,
                     started_at: "2026-12-18T10:01:00Z".into(),
                     finished_at: Some("2026-12-18T10:01:02Z".into()),
                 },
@@ -7837,13 +7999,15 @@ mod tests {
                     name: "call_mcp_tool".into(),
                     status: "done".into(),
                     summary: None,
+                    target: None,
                     started_at: "2026-12-18T10:01:03Z".into(),
                     finished_at: Some("2026-12-18T10:01:04Z".into()),
                 },
                 kino_agent::chat::ToolCallSummary {
                     name: "run_command".into(),
                     status: "running".into(),
-                    summary: None,
+                    summary: Some("Look for the song".into()),
+                    target: Some("ls -la ~/Downloads ~/Music".into()),
                     started_at: "2026-12-18T10:01:05Z".into(),
                     finished_at: None,
                 },
@@ -7862,6 +8026,9 @@ mod tests {
         let words: Vec<&str> = steps.iter().map(|s| s.summary.as_str()).collect();
         assert_eq!(words, ["Reading a file", "Running a command"]);
         assert!(steps[0].done && !steps[1].done);
+        assert_eq!(steps[1].detail, "Look for the song");
+        assert_eq!(steps[1].target, "ls -la ~/Downloads ~/Music");
+        assert_eq!(steps[1].places, ["Downloads", "Music"]);
 
         thread.state = ChatRunState::Ended;
         assert!(live_work_steps(&snap, Some(&thread), "p1", None).is_empty());

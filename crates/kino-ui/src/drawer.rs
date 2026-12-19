@@ -965,6 +965,7 @@ where
                     &state.live_steps,
                     crate::state::LIVE_STEPS_ID,
                     state.open_steps.contains(crate::state::LIVE_STEPS_ID),
+                    &state.open_steps,
                     theme,
                     fonts,
                     on_event.clone(),
@@ -1395,13 +1396,74 @@ fn rewind_mark(state: &AppState) -> Option<&str> {
     })
 }
 
-/// A list of steps, one line each: the mark (a bar when done, an orange dot when it failed, the
-/// meter while it runs), the plain words with the agent's reason, and what the call did. Past
-/// `WORK_STEPS_SHOWN`, older steps fold into a "+N earlier" chip until `open`.
+/// Place names as one phrase: "Music", "Music and Desktop", "Music, Downloads and Desktop".
+pub(crate) fn join_places(places: &[String]) -> String {
+    match places {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The line under a step or a reply that reached macOS-guarded places: an orange bar and
+/// "Looking in Music and Downloads" (with what macOS may do while it runs).
+fn places_line(places: &[String], running: bool, theme: &KinoTheme) -> Div {
+    let mut words = format!(
+        "{} {}",
+        if running { "Looking in" } else { "Looked in" },
+        join_places(places)
+    );
+    if running {
+        words.push_str(". macOS may ask you to allow kino.");
+    }
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(2.0))
+                .flex_shrink_0()
+                .rounded(px(1.0))
+                .bg(theme.needs_orange),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(12.0))
+                .text_color(if running {
+                    theme.needs_orange
+                } else {
+                    theme.fg_mid
+                })
+                .child(words),
+        )
+}
+
+/// Every guarded place a reply's steps reached, each once, in the order they came.
+fn reply_places(steps: &[WorkStep]) -> Vec<String> {
+    let mut places: Vec<String> = Vec::new();
+    for place in steps.iter().flat_map(|s| s.places.iter()) {
+        if !places.contains(place) {
+            places.push(place.clone());
+        }
+    }
+    places
+}
+
+/// A list of steps, one line each: the mark (a bar when done, orange when it failed, the meter
+/// while it runs), the agent's own reason (or the plain words for the tool), and what the call
+/// touched. A click on a step with a command or path shows it whole. A step that reached a
+/// macOS-guarded place says so under it. Past `WORK_STEPS_SHOWN`, older steps fold into a
+/// "+N earlier" chip until `open`.
+#[allow(clippy::too_many_arguments)]
 fn render_step_rows<F>(
     steps: &[WorkStep],
     list_id: &str,
     open: bool,
+    open_steps: &std::collections::HashSet<String>,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -1418,6 +1480,7 @@ where
     let mut rows = div().w_full().flex().flex_col().gap(px(5.0));
     if hidden > 0 || (open && steps.len() > shown) {
         let id = list_id.to_string();
+        let on_more = on_event.clone();
         let words = if open {
             "Show less".to_string()
         } else {
@@ -1430,7 +1493,7 @@ where
                     .cursor_pointer()
                     .child(crate::components::control_wash(6.0, false, theme))
                     .on_click(move |_, window, cx| {
-                        on_event(DrawerEvent::ToggleWorkSteps(id.clone()), window, cx);
+                        on_more(DrawerEvent::ToggleWorkSteps(id.clone()), window, cx);
                     })
                     .child(words),
             ),
@@ -1448,21 +1511,48 @@ where
         } else {
             div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(theme.ok)
         };
-        // The words stay whole; the reason after them gives way with an ellipsis.
+        // The agent's own reason leads when it gave one for a command or file; kino's calls keep
+        // their plain words ("Editing: fix the title"). What the call touched follows, dim, and
+        // gives way with an ellipsis.
+        let ink = if step.done { theme.fg_mid } else { theme.fg0 };
+        let has_target = !step.target.is_empty();
+        let lead = if !step.detail.is_empty() && has_target {
+            step.detail.clone()
+        } else {
+            step.summary.clone()
+        };
         let mut line = div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
             .flex_row()
+            .items_baseline()
+            .gap(px(6.0))
             .text_size(px(12.5))
             .child(
                 div()
                     .flex_shrink_0()
+                    .max_w(gpui::relative(0.86))
+                    .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_color(if step.done { theme.fg_mid } else { theme.fg0 })
-                    .child(step.summary.clone()),
+                    .text_ellipsis()
+                    .text_color(ink)
+                    .child(lead),
             );
-        if !step.detail.is_empty() {
+        if has_target {
+            line = line.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(fonts.code_mono.clone())
+                    .text_size(px(11.5))
+                    .text_color(quiet_ink(theme))
+                    .child(step.target_label()),
+            );
+        } else if !step.detail.is_empty() {
             line = line.child(
                 div()
                     .flex_1()
@@ -1471,10 +1561,13 @@ where
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(quiet_ink(theme))
-                    .child(format!(": {}", step.detail)),
+                    .child(step.detail.clone()),
             );
         }
+        let step_key = format!("{list_id}#{ix}");
+        let expanded = has_target && open_steps.contains(&step_key);
         let mut row = div()
+            .id(SharedString::from(format!("step-row-{step_key}")))
             .w_full()
             .flex()
             .flex_row()
@@ -1499,9 +1592,39 @@ where
                     .child(step.result.clone()),
             );
         }
+        if has_target {
+            let toggle = on_event.clone();
+            let key = step_key.clone();
+            row = row.cursor_pointer().on_click(move |_, window, cx| {
+                toggle(DrawerEvent::ToggleWorkSteps(key.clone()), window, cx);
+            });
+        }
+        // Under the line: the whole command or path when opened, then the guarded places.
+        let mut block = div().w_full().flex().flex_col().gap(px(4.0)).child(row);
+        if expanded {
+            block = block.child(
+                div()
+                    .pl(px(22.0))
+                    .font_family(fonts.code_mono.clone())
+                    .text_size(px(11.5))
+                    .text_color(theme.fg_mid)
+                    .child(crate::select_text::selectable(
+                        format!("step-target-{step_key}"),
+                        step.target.clone(),
+                        theme.accent.opacity(0.32),
+                    )),
+            );
+        }
+        if !step.places.is_empty() {
+            block = block.child(div().pl(px(22.0)).child(places_line(
+                &step.places,
+                !step.done,
+                theme,
+            )));
+        }
         // A new step fades and rises in once.
         rows = rows.child(
-            crate::motion::entrance(SharedString::from(format!("step-{list_id}-{ix}")), row)
+            crate::motion::entrance(SharedString::from(format!("step-{list_id}-{ix}")), block)
                 .duration(crate::motion::MotionSpec::ITEM_ENTER)
                 .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
         );
@@ -1737,10 +1860,16 @@ where
                 &msg.work_steps,
                 &msg.id,
                 true,
+                open_steps,
                 theme,
                 fonts,
                 on_event.clone(),
             ));
+        }
+        // What the agent reached outside the project stays in sight after the turn.
+        let places = reply_places(&msg.work_steps);
+        if !places.is_empty() && !msg.is_user {
+            steps_box = steps_box.child(places_line(&places, false, theme));
         }
         inner = inner.child(steps_box);
     }

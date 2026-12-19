@@ -140,6 +140,7 @@ pub mod subject_op;
 pub mod timeline_edit;
 mod timeline_ops;
 mod times;
+pub mod tool_target;
 pub mod trace_op;
 mod track_op;
 mod transcripts;

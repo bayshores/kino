@@ -52,11 +52,47 @@ pub enum ChatRole {
 pub struct ToolCallSummary {
     pub name: String,
     pub status: String,
+    /// The agent's own one-line reason for the call, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// What the call touches: a command, path, pattern, query or URL (secrets masked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub started_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
+}
+
+/// The turn's calls that reached a macOS-guarded place (Downloads, Music, Google Drive...).
+fn calls_reaching_protected_places(calls: &[ToolCallSummary]) -> Vec<ToolCallSummary> {
+    calls
+        .iter()
+        .filter(|call| {
+            call.target
+                .as_deref()
+                .is_some_and(|target| !crate::tool_target::protected_places(target).is_empty())
+        })
+        .cloned()
+        .collect()
+}
+
+/// Keeps a finished turn's guarded-place calls on its last agent message, so the chat can still
+/// say which places the agent opened after the live step list is gone.
+fn keep_reached_calls(messages: &mut [ChatMessage], reached: Vec<ToolCallSummary>) {
+    if reached.is_empty() {
+        return;
+    }
+    let turn = messages
+        .iter()
+        .rposition(|m| m.role == ChatRole::User)
+        .map_or(0, |i| i + 1);
+    if let Some(last) = messages[turn..]
+        .iter_mut()
+        .rev()
+        .find(|m| m.role == ChatRole::Agent && m.tool_calls.is_empty())
+    {
+        last.tool_calls = reached;
+    }
 }
 
 /// Resolution status of a chat permission request.
@@ -671,6 +707,8 @@ impl ChatManager {
             if let Some(mut thread) = self.load_thread(chat_id)? {
                 thread.state = ChatRunState::Cancelled;
                 thread.active_tool = None;
+                let reached = calls_reaching_protected_places(&thread.live_tools);
+                keep_reached_calls(&mut thread.messages, reached);
                 thread.live_tools.clear();
                 thread.run_started_at_ms = None;
                 thread.streaming_words.clear();
@@ -927,11 +965,12 @@ impl ChatManager {
             ChatStreamEvent::Thinking => {
                 self.mark_thinking(svc, chat_id)?;
             }
-            ChatStreamEvent::Tool { name } => {
+            ChatStreamEvent::Tool { name, said, target } => {
                 let summary = ToolCallSummary {
                     name: name.clone(),
                     status: "running".to_string(),
-                    summary: None,
+                    summary: said.clone(),
+                    target: target.clone(),
                     started_at: Utc::now().to_rfc3339(),
                     finished_at: None,
                 };
@@ -1008,6 +1047,7 @@ impl ChatManager {
             ChatRunState::Failed
         };
         thread.active_tool = None;
+        let reached = calls_reaching_protected_places(&thread.live_tools);
         thread.live_tools.clear();
         thread.run_started_at_ms = None;
         thread.streaming_words.clear();
@@ -1042,6 +1082,7 @@ impl ChatManager {
                 appended = Some(msg);
             }
         }
+        keep_reached_calls(&mut thread.messages, reached);
         if !ok && error.is_some_and(|e| e.contains("could not find this chat")) {
             thread.session = None;
         }
@@ -1250,6 +1291,26 @@ mod tests {
         assert_eq!(resolved.status, PermissionStatus::Approved);
         let _ = events.try_recv().unwrap();
 
+        // A call into a guarded folder stays on the turn's agent message after the run ends.
+        mgr.apply_provider_event(
+            &svc,
+            &thread.id,
+            &ChatStreamEvent::Said {
+                text: "Looking for the song.".to_string(),
+            },
+        )
+        .expect("said");
+        mgr.apply_provider_event(
+            &svc,
+            &thread.id,
+            &ChatStreamEvent::Tool {
+                name: "run_command".to_string(),
+                said: Some("Find the song".to_string()),
+                target: Some("ls ~/Music ~/Downloads".to_string()),
+            },
+        )
+        .expect("tool");
+
         // Cancel active run via Tokio watch handle
         assert!(mgr.cancel_run(&svc, &thread.id).expect("cancel run"));
         assert!(*cancel_rx.borrow());
@@ -1263,7 +1324,11 @@ mod tests {
             .expect("lookup by project")
             .expect("thread exists");
         assert_eq!(reloaded.id, thread.id);
-        assert_eq!(reloaded.messages.len(), 1);
+        assert_eq!(reloaded.messages.len(), 2);
+        let kept = &reloaded.messages[1].tool_calls;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].summary.as_deref(), Some("Find the song"));
+        assert_eq!(kept[0].target.as_deref(), Some("ls ~/Music ~/Downloads"));
         assert_eq!(reloaded.permissions.len(), 1);
         assert_eq!(reloaded.permissions[0].status, PermissionStatus::Approved);
 

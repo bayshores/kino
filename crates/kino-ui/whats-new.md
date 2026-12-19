@@ -7,6 +7,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-19
 
+- The stage shows what the agent opens as it works.
+- Steps say why, and which Mac folders they reach.
 - Chat formats Markdown headings, lists, and links.
 - Timeline button appears once the timeline is ready.
 - Performance presets save cleanly; Max glows warm.

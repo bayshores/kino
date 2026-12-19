@@ -7772,12 +7772,22 @@ impl KinoWorkspaceView {
     /// window is in front with the timeline open; the answer redraws the clips
     /// (`LiveEvent::SoundPeaks`).
     fn request_sound_peaks(&mut self) {
-        if self.sound_peaks_job
-            || !self.window_active
-            || !self.state.timeline_open
-            || !self.state.timeline_ready()
-            || !self.video_on_screen()
-        {
+        if self.sound_peaks_job || !self.window_active {
+            return;
+        }
+        // A song on the stage's desk first: the desk shows it while there is no picture yet.
+        let desk_song = self.state.desk.iter().find_map(|entry| match &entry.item {
+            crate::desk::DeskItem::Sound { src, .. } if !self.sound_peaks.has(src) => {
+                Some(src.clone())
+            }
+            _ => None,
+        });
+        if let (Some(src), Some(bridge)) = (desk_song, &self.live_bridge) {
+            bridge.request_sound_peaks(src);
+            self.sound_peaks_job = true;
+            return;
+        }
+        if !self.state.timeline_open || !self.state.timeline_ready() || !self.video_on_screen() {
             return;
         }
         let (Some(bridge), Some(doc)) = (&self.live_bridge, &self.active_document) else {
@@ -7804,6 +7814,19 @@ impl KinoWorkspaceView {
         if let Some(src) = wanted {
             bridge.request_sound_peaks(src);
             self.sound_peaks_job = true;
+        }
+    }
+
+    /// Gives each song on the stage's desk its wave from the kept peaks (the bridge sends them
+    /// without, so this runs again after each sync; at most `DESK_MAX` songs).
+    fn refresh_desk_sounds(&mut self) {
+        for entry in &mut self.state.desk {
+            if let crate::desk::DeskItem::Sound { src, peaks, .. } = &mut entry.item
+                && peaks.is_empty()
+                && let Some(kept) = self.sound_peaks.peaks(src)
+            {
+                *peaks = crate::desk::wave_bars(&kept.peaks, crate::desk::WAVE_BARS);
+            }
         }
     }
 
@@ -8157,6 +8180,7 @@ impl Render for KinoWorkspaceView {
             }
         }
         self.schedule_viewing_send(cx);
+        self.refresh_desk_sounds();
         self.refresh_sound_waves();
         self.request_sound_peaks();
         if self.pending_focus_window {
