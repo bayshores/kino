@@ -2411,6 +2411,11 @@ impl KinoWorkspaceView {
             DrawerEvent::SetChatNotesOnly(notes_only) => {
                 self.state.chat_notes_only = notes_only;
             }
+            DrawerEvent::ToggleWorkSteps(id) => {
+                if !self.state.open_steps.remove(&id) {
+                    self.state.open_steps.insert(id);
+                }
+            }
             DrawerEvent::FocusComposer => {
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }

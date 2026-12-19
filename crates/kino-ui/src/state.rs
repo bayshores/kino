@@ -790,12 +790,37 @@ pub fn format_file_size(bytes: u64) -> String {
     }
 }
 
-/// Collapsible step summary rendered inside an agent `Chat` message.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One step the agent took: one kino call, in plain words, shown in `Notes`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkStep {
+    /// What the call does, in plain words ("Editing").
     pub summary: String,
     pub done: bool,
+    /// The agent's own reason for the call (its `why`).
+    #[serde(default)]
+    pub detail: String,
+    /// What the call did ("4 changes, 2 new").
+    #[serde(default)]
+    pub result: String,
+    #[serde(default)]
+    pub failed: bool,
+    /// When the call finished, in Unix milliseconds.
+    #[serde(default)]
+    pub at_ms: Option<i64>,
 }
+
+/// Where the agent is in its plan: steps ticked off, steps in all, and the next step's words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanProgress {
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+}
+
+/// Steps shown before older ones fold into a "+N earlier" chip.
+pub const WORK_STEPS_SHOWN: usize = 6;
+/// The id that opens the live step list's older steps in `AppState::open_steps`.
+pub const LIVE_STEPS_ID: &str = "live";
 
 /// Entry inside Drawer -> `Chat` (merges chat and frame-pinned notes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1267,6 +1292,11 @@ pub struct AppState {
     pub project: ProjectMeta,
     pub brief_summary: String,
     pub plan_steps: Vec<String>,
+    /// The steps the agent has taken this turn, oldest first; the running one last.
+    pub live_steps: Vec<WorkStep>,
+    pub plan_progress: Option<PlanProgress>,
+    /// Step lists opened in full (a message id, or `LIVE_STEPS_ID`).
+    pub open_steps: std::collections::HashSet<String>,
     pub layers: Vec<TimelineLayer>,
     /// The open video's spoken sentences (every scene), from the voices' kept transcripts.
     #[serde(default)]
@@ -1487,6 +1517,9 @@ impl AppState {
             project: project.clone(),
             brief_summary: String::new(),
             plan_steps: Vec::new(),
+            live_steps: Vec::new(),
+            plan_progress: None,
+            open_steps: std::collections::HashSet::new(),
             layers: Vec::new(),
             spoken: Vec::new(),
             held_parts: Vec::new(),
@@ -1690,10 +1723,12 @@ impl AppState {
                     WorkStep {
                         summary: "Added opening title typography".to_string(),
                         done: true,
+                        ..Default::default()
                     },
                     WorkStep {
                         summary: "Synced Pulse Bed 120 BPM".to_string(),
                         done: true,
+                        ..Default::default()
                     },
                 ],
             },

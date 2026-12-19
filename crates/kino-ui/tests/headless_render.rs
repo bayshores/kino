@@ -493,6 +493,65 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
+            // The agent mid-turn: plan step, eight calls (two folded), a failed check, the running
+            // look; an earlier reply's steps opened from their chip.
+            "drawer-live-steps",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Chat;
+                s.voice.working = true;
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 1,
+                    total: 5,
+                    current: "Find the song".into(),
+                });
+                let step = |summary: &str, detail: &str, result: &str, failed: bool| {
+                    kino_ui::state::WorkStep {
+                        summary: summary.into(),
+                        done: true,
+                        detail: detail.into(),
+                        result: result.into(),
+                        failed,
+                        at_ms: None,
+                    }
+                };
+                s.live_steps = vec![
+                    step("Reading the video", "start the trailer", "", false),
+                    step("Writing the plan", "five steps", "", false),
+                    step("Looking up moves", "reference trailers", "", false),
+                    step(
+                        "Setting up the project",
+                        "import the song",
+                        "Scorned.m4a",
+                        false,
+                    ),
+                    step(
+                        "Editing",
+                        "cut the intro to the drop",
+                        "6 changes, 4 new",
+                        false,
+                    ),
+                    step(
+                        "Checking the video",
+                        "before the first look",
+                        "2 errors",
+                        true,
+                    ),
+                    step("Editing", "fix the title overlap", "2 changes", false),
+                    kino_ui::state::WorkStep {
+                        summary: "Looking at frames".into(),
+                        detail: "see the first 8 seconds against the beat".into(),
+                        ..Default::default()
+                    },
+                ];
+                s.open_steps.insert("m-2".into());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
             // A range pointed at on the timeline, and the note box about it.
             "timeline-pointed-range",
             {

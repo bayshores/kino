@@ -213,6 +213,12 @@ How to read it:
   Evidence: `backend/agent-chat.test.mjs`, `backend/agent-providers.test.mjs`, `backend/crew-launch.integration.test.mjs`,
   `frontend/dashboardLive.test.js`, `tests/dashboard-crew-browser.test.mjs`. Gap: Antigravity keeps what the person
   allowed in its own settings and their own MCP servers ([docs/connect-an-agent.md](docs/connect-an-agent.md#in-the-kino-app)).
+- **Live step list in Notes (native app)**: Partly verified. Each kino call the agent makes this
+  turn is a row (plain words, the agent's reason, what it did), read from kino's own call record, so
+  agent apps that hide tool names (Antigravity `call_mcp_tool`) still show the real step; older rows
+  fold, replies fold into a step chip. Evidence: `crates/kino-ui/src/live_bridge.rs`
+  (`live_steps_follow_this_turn_and_end_with_the_running_call`), `crates/kino-agent/src/crew.rs`,
+  `crates/kino-ui/tests/headless_render.rs` (`drawer-live-steps`). Gap: not yet watched in a real agent run.
 - **Model per agent app (native Home agent menu)**: Verified with a stand-in `agy` and the three apps asked
   live once on 2026-12-18. Pointing at an app (or Right on it) shows Default and the app's own models: Claude
   Code's `initialize` control answer, Codex `model/list` over `app-server`, `agy models`. Kept a day per binary

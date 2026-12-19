@@ -436,6 +436,11 @@ pub async fn dispatch(
         verb.as_str(),
         why_hint,
         result.as_ref().is_ok_and(|r| r.ok),
+        result
+            .as_ref()
+            .ok()
+            .filter(|r| r.ok)
+            .and_then(|r| crate::crew::call_result_line(verb.as_str(), &r.data)),
     );
 
     let mut resp = result?;

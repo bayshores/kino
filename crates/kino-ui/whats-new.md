@@ -9,6 +9,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 - New videos start on a clean stage, no blank clip.
 - Video-capable models watch your video and audio.
+- Notes lists each step the agent takes, and why.
 - Simpler Settings: five sections, extras in Advanced.
 - Effort is a slider that glows hotter as it rises.
 - Top bar groups keep their boxes on every screen.

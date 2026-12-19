@@ -21,7 +21,7 @@ use crate::state::{
     ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, FoundRef,
     InspectedFrame, MaterialNeed, MediaItem, NeedsItem, NoteRow, NoteStatus, QualityCheck,
     RenderRecord, StopCheckpoint, StoppedEdit, StudyingView, ToggleDrawer, ToolCallItem, UndoTurn,
-    ViewerComment, format_agent_label, format_short_time,
+    ViewerComment, WorkStep, format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -44,12 +44,45 @@ pub struct DrawerInputState<'a> {
 /// One left and right edge for everything in the panel.
 const PANEL_INSET: f32 = 20.0;
 
+thread_local! {
+    /// Where the Notes feed is scrolled to.
+    static CHAT_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
+    /// What the feed held when last drawn, so a new message or step can follow it down.
+    static CHAT_FEED_KEY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Follows the Notes feed down when a message or step arrives, unless the person has scrolled
+/// up to read (more than a line from the end).
+fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
+    let scroll = CHAT_SCROLL.with(|handle| handle.clone());
+    let key = text_key(&format!(
+        "{}|{}|{}|{}",
+        state.chat_messages.len(),
+        state
+            .chat_messages
+            .last()
+            .map(|m| m.id.as_str())
+            .unwrap_or(""),
+        state.live_steps.len(),
+        state.live_steps.iter().filter(|s| s.done).count(),
+    ));
+    if CHAT_FEED_KEY.with(|last| last.replace(key)) != key {
+        let from_end = f32::from(scroll.max_offset().y) + f32::from(scroll.offset().y);
+        if from_end.abs() < 48.0 {
+            scroll.scroll_to_bottom();
+        }
+    }
+    scroll
+}
+
 /// Interactive events emitted by controls inside the 3-View Drawer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawerEvent {
     ExpandRail,
     SelectTab(DrawerTab),
     SetChatNotesOnly(bool),
+    /// Opens a step list in full, or folds it again (a message id, or the live list's id).
+    ToggleWorkSteps(String),
     FocusComposer,
     SendChat,
     ToggleCommentOnFrame,
@@ -741,6 +774,7 @@ where
 
     let mut list = div()
         .id("drawer-chat-scroll")
+        .track_scroll(&follow_chat_feed(state))
         .flex_1()
         .min_h(px(72.0))
         .w_full()
@@ -795,6 +829,7 @@ where
                     render_chat_message(
                         msg,
                         state.notes_view.note_for(&msg.id),
+                        &state.open_steps,
                         theme,
                         fonts,
                         on_event.clone(),
@@ -812,7 +847,58 @@ where
     let headline = state.voice.headline.trim();
     let idle_line = !any_working && headline == "Ready when you are.";
     let hold_line = state.held && !any_working && headline.starts_with("On hold.");
-    if !state.chat_notes_only && !headline.is_empty() && !idle_line && !hold_line {
+    // While the agent works, each kino call it made this turn is a row, the running one last.
+    let live_list = any_working && !state.live_steps.is_empty();
+    if !state.chat_notes_only && live_list {
+        let mut label_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(11.5))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(quiet_ink(theme))
+                    .child("Now"),
+            );
+        if let Some(plan) = state.plan_progress.as_ref().filter(|p| p.total > 0) {
+            let step_no = (plan.done + 1).min(plan.total);
+            let words = if plan.current.is_empty() {
+                format!("Step {step_no} of {}", plan.total)
+            } else {
+                format!("Step {step_no} of {} · {}", plan.total, plan.current)
+            };
+            label_row = label_row.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_color(theme.fg2)
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(words),
+            );
+        }
+        list = list.child(
+            div()
+                .w_full()
+                .py(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(label_row)
+                .child(render_step_rows(
+                    &state.live_steps,
+                    crate::state::LIVE_STEPS_ID,
+                    state.open_steps.contains(crate::state::LIVE_STEPS_ID),
+                    theme,
+                    fonts,
+                    on_event.clone(),
+                )),
+        );
+    } else if !state.chat_notes_only && !headline.is_empty() && !idle_line && !hold_line {
         list = list.child(
             div()
                 .w_full()
@@ -859,6 +945,121 @@ where
         ))
 }
 
+/// A list of steps, one line each: the mark (a bar when done, an orange dot when it failed, the
+/// meter while it runs), the plain words with the agent's reason, and what the call did. Past
+/// `WORK_STEPS_SHOWN`, older steps fold into a "+N earlier" chip until `open`.
+fn render_step_rows<F>(
+    steps: &[WorkStep],
+    list_id: &str,
+    open: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let shown = crate::state::WORK_STEPS_SHOWN;
+    let hidden = if open {
+        0
+    } else {
+        steps.len().saturating_sub(shown)
+    };
+    let mut rows = div().w_full().flex().flex_col().gap(px(5.0));
+    if hidden > 0 || (open && steps.len() > shown) {
+        let id = list_id.to_string();
+        let words = if open {
+            "Fewer".to_string()
+        } else {
+            format!("+{hidden} earlier")
+        };
+        rows = rows.child(
+            div().flex().child(
+                note_chip(0, theme, fonts)
+                    .id(SharedString::from(format!("steps-more-{list_id}")))
+                    .cursor_pointer()
+                    .child(crate::components::control_wash(6.0, false, theme))
+                    .on_click(move |_, window, cx| {
+                        on_event(DrawerEvent::ToggleWorkSteps(id.clone()), window, cx);
+                    })
+                    .child(words),
+            ),
+        );
+    }
+    for (ix, step) in steps.iter().enumerate().skip(hidden) {
+        let mark = if !step.done {
+            crate::components::status_meter(crate::components::MeterMode::Working, theme.ok)
+        } else if step.failed {
+            div()
+                .w(px(6.0))
+                .h(px(6.0))
+                .mx(px(2.0))
+                .rounded(px(999.0))
+                .bg(theme.needs_orange)
+        } else {
+            div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(theme.ok)
+        };
+        // The words stay whole; the reason after them gives way with an ellipsis.
+        let mut line = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(if step.done { theme.fg_mid } else { theme.fg0 })
+                    .child(step.summary.clone()),
+            );
+        if !step.detail.is_empty() {
+            line = line.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(quiet_ink(theme))
+                    .child(format!(" · {}", step.detail)),
+            );
+        }
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(12.0))
+                    .flex()
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(mark),
+            )
+            .child(line);
+        if !step.result.is_empty() {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(Geometry::TEXT_MONO_CHIP))
+                    .text_color(quiet_ink(theme))
+                    .child(step.result.clone()),
+            );
+        }
+        // A new step fades and rises in once.
+        rows = rows.child(
+            crate::motion::entrance(SharedString::from(format!("step-{list_id}-{ix}")), row)
+                .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+        );
+    }
+    rows
+}
+
 /// A short key for a line of words, so an element can be told apart when its words change.
 fn text_key(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -870,6 +1071,7 @@ fn text_key(text: &str) -> u64 {
 fn render_chat_message<F>(
     msg: &ChatMessage,
     note: Option<&NoteRow>,
+    open_steps: &std::collections::HashSet<String>,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -902,7 +1104,7 @@ where
         );
 
     if let Some(secs) = msg.frame_time_secs {
-        let on_seek = on_event;
+        let on_seek = on_event.clone();
         let chip = if crate::theme::matte_look() {
             div()
                 .font_family(fonts.display.clone())
@@ -978,95 +1180,48 @@ where
         );
 
     if !msg.work_steps.is_empty() {
-        let done = msg.work_steps.iter().filter(|s| s.done).count();
+        // A finished reply folds its steps into one chip ("14 steps · 3 min"); a click opens them.
+        let open = open_steps.contains(&msg.id);
         let total = msg.work_steps.len();
-        let all_done = done == total;
-        let summary = if all_done {
-            format!("{total} {} done", if total == 1 { "step" } else { "steps" })
-        } else {
-            format!("{done} of {total} steps")
-        };
-        let proof_mat = OpticalMaterial::LiquidGlass {
-            sheet: false,
-            over_stage: false,
-        };
-
+        let mut words = format!("{total} {}", if total == 1 { "step" } else { "steps" });
+        let times: Vec<i64> = msg.work_steps.iter().filter_map(|s| s.at_ms).collect();
+        if let (Some(first), Some(last)) = (times.iter().min(), times.iter().max()) {
+            let mins = (last - first) / 60_000;
+            if mins >= 1 {
+                words.push_str(&format!(" · {mins} min"));
+            }
+        }
+        let failed = msg.work_steps.iter().filter(|s| s.failed).count();
+        if failed > 0 {
+            words.push_str(&format!(" · {failed} failed"));
+        }
+        let msg_id = msg.id.clone();
+        let on_toggle = on_event.clone();
+        let chip = note_chip(if open { 1 } else { 0 }, theme, fonts)
+            .id(SharedString::from(format!("steps-chip-{}", msg.id)))
+            .cursor_pointer()
+            .child(crate::components::control_wash(6.0, false, theme))
+            .on_click(move |_, window, cx| {
+                on_toggle(DrawerEvent::ToggleWorkSteps(msg_id.clone()), window, cx);
+            })
+            .child(words);
         let mut steps_box = div()
             .w_full()
-            .mt(px(6.0))
-            .p(px(if crate::theme::matte_look() {
-                0.0
-            } else {
-                14.0
-            }))
-            .rounded(px(18.0))
-            .relative()
-            .shadow(optical_drop_shadows(proof_mat, false, theme))
+            .mt(px(4.0))
             .flex()
             .flex_col()
-            .gap(px(7.0))
-            .child(optical_surface_backdrop(proof_mat, 18.0, theme))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .font_family(fonts.display.clone())
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.fg0)
-                            .child("Work steps"),
-                    )
-                    .child(badge_chip(
-                        summary,
-                        if all_done {
-                            ChipTone::Ok
-                        } else {
-                            ChipTone::Neutral
-                        },
-                        theme,
-                        fonts,
-                    )),
-            );
-
-        for (step_ix, step) in msg.work_steps.iter().enumerate() {
-            // A step turning done eases its bar from blue to green.
-            let (todo_col, done_col) = (theme.accent, theme.ok);
-            let bar = crate::motion::tween_on(
-                SharedString::from(format!("step-bar-{}-{step_ix}", msg.id)),
-                step.done,
-                move |t| {
-                    div()
-                        .w(px(10.0))
-                        .h(px(2.5))
-                        .rounded(px(999.0))
-                        .flex_shrink_0()
-                        .bg(crate::motion::mix(todo_col, done_col, t))
-                },
-            );
-            steps_box = steps_box.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(bar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(12.5))
-                            .text_color(theme.fg_mid)
-                            .child(step.summary.clone()),
-                    ),
-            );
+            .gap(px(6.0))
+            .child(div().flex().child(chip));
+        if open {
+            steps_box = steps_box.child(render_step_rows(
+                &msg.work_steps,
+                &msg.id,
+                true,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
         }
-
         inner = inner.child(steps_box);
     }
 
