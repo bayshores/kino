@@ -24,7 +24,7 @@ use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
     AboutKino, AppScreen, AppState, BundledFonts, CheckForUpdates, CloseWindow, CopyText, CutText,
     DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoYourVideo, HideApp, HideOtherApps,
-    KinoWorkspaceView, MinimizeWindow, OpenLicenses, OpenPalette, OpenProjectPage,
+    KinoWorkspaceView, MinimizeWindow, OpenLicenses, OpenPalette, OpenPermissions, OpenProjectPage,
     OpenReleaseNotes, OpenTools, OverlayState, PasteText, RedoTurn, SettingsSection, ShowAllApps,
     StageMode, StartRender, StepBack, StepForward, ThemeMode, ThemePreference, ToggleDrawer,
     ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
@@ -262,6 +262,23 @@ fn build_fixture(name: &str) -> AppState {
             s.screen = AppScreen::Settings(SettingsSection::General);
             s
         }
+        "permissions" => {
+            let mut s = AppState::demo_populated();
+            s.overlay = OverlayState::Permissions;
+            s.permissions = kino_platform::MacPermissionsSnapshot {
+                screen_recording: kino_platform::PermissionStatus::Allowed,
+                input_monitoring: kino_platform::PermissionStatus::NotAsked,
+                accessibility: kino_platform::PermissionStatus::Allowed,
+                microphone: kino_platform::PermissionStatus::NotAsked,
+                notifications: kino_platform::PermissionStatus::Denied,
+                desktop: kino_platform::FolderStatus::Allowed,
+                documents: kino_platform::FolderStatus::NotChecked,
+                downloads: kino_platform::FolderStatus::Denied,
+            };
+            s.permissions_pending_restart = vec![kino_platform::PermissionKind::InputMonitoring];
+            s.permissions_can_relaunch = true;
+            s
+        }
         // Activity with two found sounds to mark use or no.
         "studying" => {
             use kino_ui::state::FoundRef;
@@ -418,6 +435,7 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::action("Check for Updates...", CheckForUpdates),
                 MenuItem::separator(),
                 MenuItem::action("Settings...", GoSettings),
+                MenuItem::action("Mac Permissions...", OpenPermissions),
                 MenuItem::separator(),
                 MenuItem::action("Hide kino", HideApp),
                 MenuItem::action("Hide Others", HideOtherApps),
@@ -716,6 +734,7 @@ fn open_workspace_window(
                 if let Some(bridge) = live_bridge {
                     view.attach_live_bridge(bridge, cx);
                     view.turn_on_sound();
+                    view.open_permissions_if_needed(cx);
                 }
                 view
             })

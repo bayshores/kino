@@ -14,6 +14,7 @@ pub mod motion;
 pub mod new_video;
 pub mod notices;
 pub mod overlays;
+pub mod permissions;
 pub mod projects;
 pub mod reference;
 pub mod rewind_inline;
@@ -71,9 +72,9 @@ pub use input::{
     render_editable_multiline, text_caret,
 };
 pub use live_bridge::{
-    LiveDesktopBridge, LiveEvent, UiCommand, WorkspaceSyncPayload, build_clean_empty_state,
-    build_workspace_snapshot, read_panel_sizes, read_whats_new_seen, save_panel_sizes,
-    save_whats_new_seen,
+    LiveDesktopBridge, LiveEvent, PermissionsPrefs, UiCommand, WorkspaceSyncPayload,
+    build_clean_empty_state, build_workspace_snapshot, read_panel_sizes, read_permissions_prefs,
+    read_whats_new_seen, save_panel_sizes, save_permissions_prefs, save_whats_new_seen,
 };
 pub use new_video::{
     NEW_VIDEO_STARTERS, PromptFocusHandler, clear_stage_theme_asset_cache,
@@ -101,15 +102,15 @@ pub use state::{
     DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects, GoSettings, GoYourVideo,
     HideApp, HideOtherApps, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem,
     MinimizeWindow, NeedOption, NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView,
-    OpenLicenses, OpenPalette, OpenProjectPage, OpenReleaseNotes, OpenTools, OverlayState,
-    PanelSizes, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck,
-    ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord, STAGE_THEMES,
-    SceneSummary, SettingsSection, SettingsState, ShareLinkItem, ShowAllApps, StageBackgroundMode,
-    StageMode, StageMotionMode, StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint,
-    StoppedEdit, StoryboardShot, TimelineLayer, ToggleDrawer, ToggleFollowAgent, ToggleFullScreen,
-    TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn,
-    ViewerComment, VoiceState, WorkStep, ZoomWindow, format_agent_label, format_short_time,
-    format_timecode, stage_theme_by_id,
+    OpenLicenses, OpenPalette, OpenPermissions, OpenProjectPage, OpenReleaseNotes, OpenTools,
+    OverlayState, PanelSizes, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter,
+    QualityCheck, ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord,
+    STAGE_THEMES, SceneSummary, SettingsSection, SettingsState, ShareLinkItem, ShowAllApps,
+    StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta, StartRender, StepBack,
+    StepForward, StopCheckpoint, StoppedEdit, StoryboardShot, TimelineLayer, ToggleDrawer,
+    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
+    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};

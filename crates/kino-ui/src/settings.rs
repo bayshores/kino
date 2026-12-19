@@ -95,6 +95,7 @@ pub enum SettingsEvent {
     /// Frames at once, memory kept free and helper agents, set together.
     SetPerformancePreset(PerfPreset),
     OpenSystemScreenRecording,
+    OpenPermissions,
     CopyBrewInstallCommand,
     // Notify
     ToggleNotifyQuiet,

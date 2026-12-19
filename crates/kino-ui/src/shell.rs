@@ -57,10 +57,10 @@ use crate::state::{
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
     CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoYourVideo, NewVideoPopover,
-    OpenLicenses, OpenPalette, OpenTools, OverlayState, PasteText, ReactionKind, ReactionMark,
-    SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
-    StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme,
-    ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OverlayState, PasteText, ReactionKind,
+    ReactionMark, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender,
+    StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
+    ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
@@ -332,6 +332,8 @@ pub struct KinoWorkspaceView {
     tool_clip_task: Option<Task<()>>,
     /// Timestamp of the last bare Escape on the video screen, for double-Esc Rewind.
     last_escape_at: Option<Instant>,
+    /// Live 1-second macOS permission watcher; only runs while `OverlayState::Permissions` is open.
+    permissions_watch_task: Option<Task<()>>,
 }
 
 /// The note box after Reply on `words`: each line quoted with "> " (long words cut to about
@@ -541,6 +543,7 @@ impl KinoWorkspaceView {
             tool_clip_wanted: None,
             tool_clip_task: None,
             last_escape_at: None,
+            permissions_watch_task: None,
         }
     }
 
@@ -1086,6 +1089,88 @@ impl KinoWorkspaceView {
                 }
             });
         }));
+    }
+
+    /// Opens the macOS permissions flow on launch when core permissions are missing and the user
+    /// has not previously dismissed it.
+    pub fn open_permissions_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") || kino_platform::is_outside_blocked() {
+            return;
+        }
+        self.refresh_permissions();
+        if !self.state.permissions_prompt_dismissed
+            && self.state.permissions.has_missing_core()
+            && self.state.overlay == OverlayState::None
+        {
+            self.open_permissions(cx);
+        }
+    }
+
+    /// Opens the macOS permissions sheet and starts live detection while it is visible.
+    pub fn open_permissions(&mut self, cx: &mut Context<Self>) {
+        self.refresh_permissions();
+        self.state.overlay = OverlayState::Permissions;
+        self.start_permissions_watcher(cx);
+        cx.notify();
+    }
+
+    fn refresh_permissions(&mut self) -> bool {
+        if !cfg!(target_os = "macos") || kino_platform::is_outside_blocked() {
+            return false;
+        }
+        let next = kino_platform::check_permissions(&self.state.permissions_folders_checked);
+        let changed = self.state.permissions != next;
+        self.state.permissions = next;
+        self.state.settings.screen_rec_ok = self.state.permissions.screen_recording.is_ready();
+        let notify_now = crate::state::NotifyState::from_platform(
+            kino_platform::notify::notification_permission(),
+        );
+        self.state.settings.notify_permission = notify_now;
+        self.state.permissions_pending_restart.retain(|&kind| {
+            self.state.permissions.status(kind) != kino_platform::PermissionStatus::Allowed
+        });
+        changed
+    }
+
+    fn start_permissions_watcher(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") || kino_platform::is_outside_blocked() {
+            return;
+        }
+        self.permissions_watch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if view.state.overlay != OverlayState::Permissions {
+                            view.permissions_watch_task = None;
+                            return false;
+                        }
+                        if view.refresh_permissions() {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn persist_permissions_prefs(&self) {
+        let prefs = crate::live_bridge::PermissionsPrefs {
+            dismissed: self.state.permissions_prompt_dismissed,
+            checked_folders: self
+                .state
+                .permissions_folders_checked
+                .iter()
+                .map(|f| f.id().to_string())
+                .collect(),
+        };
+        self.send_bridge_cmd(UiCommand::SavePermissionsPrefs(prefs));
     }
 
     /// macOS answers the permission request a moment later: read it again for a few seconds so
@@ -4010,6 +4095,9 @@ impl KinoWorkspaceView {
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
                 );
             }
+            SettingsEvent::OpenPermissions => {
+                self.open_permissions(cx);
+            }
             SettingsEvent::CopyBrewInstallCommand => {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     "brew install ffmpeg gifski".to_string(),
@@ -4085,6 +4173,7 @@ impl KinoWorkspaceView {
         match event {
             OverlayEvent::Close => {
                 self.state.overlay = OverlayState::None;
+                self.permissions_watch_task = None;
                 if matches!(
                     self.active_field,
                     ActiveTextField::PaletteQuery | ActiveTextField::ShareLabel
@@ -4158,6 +4247,79 @@ impl KinoWorkspaceView {
                 } else {
                     self.state.status_flash = Some(format!("Confirmed {action_id}."));
                 }
+            }
+            OverlayEvent::RequestPermission(kind) => {
+                match kino_platform::request_permission(kind) {
+                    Ok(status) => {
+                        if kind.needs_restart_after_grant()
+                            && status != kino_platform::PermissionStatus::Allowed
+                            && !self.state.permissions_pending_restart.contains(&kind)
+                        {
+                            self.state.permissions_pending_restart.push(kind);
+                        }
+                        self.refresh_permissions();
+                        if self.permissions_watch_task.is_none() {
+                            self.start_permissions_watcher(cx);
+                        }
+                    }
+                    Err(err) => {
+                        self.state.status_flash = Some(err.to_string());
+                    }
+                }
+            }
+            OverlayEvent::OpenPermissionSettings(kind) => {
+                if kind.needs_restart_after_grant()
+                    && !self.state.permissions_pending_restart.contains(&kind)
+                {
+                    self.state.permissions_pending_restart.push(kind);
+                }
+                if let Err(err) = kino_platform::open_permission_settings(kind) {
+                    self.state.status_flash = Some(err.to_string());
+                }
+            }
+            OverlayEvent::RequestFolderAccess(folder) => {
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { kino_platform::request_folder_access(folder) })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        match result {
+                            Ok(status) => {
+                                view.state.permissions.set_folder_status(folder, status);
+                                if !view.state.permissions_folders_checked.contains(&folder) {
+                                    view.state.permissions_folders_checked.push(folder);
+                                    view.persist_permissions_prefs();
+                                }
+                            }
+                            Err(err) => {
+                                view.state.status_flash = Some(err.to_string());
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            OverlayEvent::OpenFolderSettings => {
+                if let Err(err) = kino_platform::open_folder_settings() {
+                    self.state.status_flash = Some(err.to_string());
+                }
+            }
+            OverlayEvent::RecheckPermissions => {
+                self.refresh_permissions();
+            }
+            OverlayEvent::RelaunchApp => match kino_platform::relaunch_current_app() {
+                Ok(()) => cx.quit(),
+                Err(err) => {
+                    self.state.status_flash = Some(err.to_string());
+                }
+            },
+            OverlayEvent::SkipPermissions => {
+                self.state.permissions_prompt_dismissed = true;
+                self.persist_permissions_prefs();
+                self.state.overlay = OverlayState::None;
+                self.permissions_watch_task = None;
             }
         }
     }
@@ -4470,6 +4632,7 @@ impl KinoWorkspaceView {
             "boxes" => self.show_bounds = !self.show_bounds,
             "rewind" => self.open_rewind_picker(None),
             "shortcuts" => self.state.overlay = OverlayState::Shortcuts,
+            "permissions" => self.open_permissions(cx),
             typed => {
                 if let Some(note) = crate::overlays::hold_note(typed) {
                     // "hold keep the logo": hold agent writes with the person's note for them.
@@ -4974,6 +5137,10 @@ impl KinoWorkspaceView {
             self.state.overlay = OverlayState::Shortcuts;
         }
         cx.notify();
+    }
+
+    fn on_open_permissions(&mut self, _: &OpenPermissions, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_permissions(cx);
     }
 
     fn on_go_your_video(&mut self, _: &GoYourVideo, _: &mut Window, cx: &mut Context<Self>) {
@@ -7326,6 +7493,7 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_start_render))
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_toggle_shortcuts))
+            .on_action(cx.listener(Self::on_open_permissions))
             .on_action(cx.listener(Self::on_go_your_video))
             .on_action(cx.listener(Self::on_go_crew_or_agents))
             .on_action(cx.listener(Self::on_go_projects))

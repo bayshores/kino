@@ -76,6 +76,8 @@ pub enum UiCommand {
     MarkWhatsNewSeen(String),
     /// Saves the user's dragged panel sizes in the app's UI preferences.
     SavePanelSizes(crate::state::PanelSizes),
+    /// Saves the macOS permissions onboarding dismissal and checked folder list.
+    SavePermissionsPrefs(PermissionsPrefs),
     /// The agent menu opened: send each app's kept model list, and ask the apps whose list is
     /// missing, a day old or from an older binary, in the background.
     RefreshAgentModels,
@@ -603,6 +605,18 @@ pub enum LiveEvent {
     },
 }
 
+/// Persisted macOS permissions onboarding state (`<data_dir>/agent/ui-prefs.json`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionsPrefs {
+    /// True once the user finished or skipped the launch permissions flow.
+    #[serde(default)]
+    pub dismissed: bool,
+    /// Folder ids (`"desktop"`, `"documents"`, `"downloads"`) already probed by the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked_folders: Vec<String>,
+}
+
 /// Lightweight persisted UI preference file (`<data_dir>/agent/ui-prefs.json`) for fields
 /// not stored inside `DashboardSettings` (theme override and active Rotate-mode stage edition).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -623,6 +637,9 @@ struct UiPrefsFile {
     /// User-adjusted editor panel sizes (in logical pixels).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     panel_sizes: Option<crate::state::PanelSizes>,
+    /// macOS permissions onboarding dismissal and previously probed folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permissions: Option<PermissionsPrefs>,
 }
 
 /// Live event-driven bridge between GPUI (`KinoWorkspaceView`) and `AgentService`.
@@ -1204,6 +1221,11 @@ pub fn build_clean_empty_state(
         status_flash: None,
         crash_log: None,
         whats_new_card: false,
+        permissions: kino_platform::MacPermissionsSnapshot::not_required(),
+        permissions_pending_restart: Vec::new(),
+        permissions_prompt_dismissed: false,
+        permissions_folders_checked: Vec::new(),
+        permissions_can_relaunch: false,
     }
 }
 
@@ -1407,6 +1429,24 @@ pub fn save_panel_sizes(data_dir: &Path, sizes: &crate::state::PanelSizes) -> Re
         .map_err(|e| format!("save ui-prefs failed: {e}"))
 }
 
+/// Reads saved macOS permissions onboarding preferences, if any.
+pub fn read_permissions_prefs(data_dir: &Path) -> PermissionsPrefs {
+    read_ui_prefs_file(data_dir)
+        .and_then(|prefs| prefs.permissions)
+        .unwrap_or_default()
+}
+
+/// Keeps `perms` in `<data_dir>/agent/ui-prefs.json`; the other preferences stay.
+pub fn save_permissions_prefs(data_dir: &Path, perms: &PermissionsPrefs) -> Result<(), String> {
+    let path = data_dir.join("agent").join("ui-prefs.json");
+    let mut prefs = read_ui_prefs_file(data_dir).unwrap_or_default();
+    prefs.permissions = Some(perms.clone());
+    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
+    write_atomic_fast(&path, &bytes, FILE_MODE)
+        .map(|_| ())
+        .map_err(|e| format!("save ui-prefs failed: {e}"))
+}
+
 /// The saved "Check automatically" switch for updates (on unless the person turned it off).
 fn read_persisted_auto_check(data_dir: &Path) -> bool {
     read_ui_prefs_file(data_dir)
@@ -1442,6 +1482,7 @@ fn write_persisted_ui_prefs(
         auto_check_updates: auto_check_updates.or(existing.auto_check_updates),
         whats_new_seen: existing.whats_new_seen,
         panel_sizes: existing.panel_sizes,
+        permissions: existing.permissions,
     };
     let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
     write_atomic_fast(&path, &bytes, FILE_MODE)
@@ -2725,6 +2766,12 @@ async fn handle_ui_command(
 
         UiCommand::SavePanelSizes(sizes) => {
             if let Err(err) = save_panel_sizes(&service.config().data_dir, &sizes) {
+                push_event(queue, notify, LiveEvent::ErrorFlash(err));
+            }
+        }
+
+        UiCommand::SavePermissionsPrefs(perms) => {
+            if let Err(err) = save_permissions_prefs(&service.config().data_dir, &perms) {
                 push_event(queue, notify, LiveEvent::ErrorFlash(err));
             }
         }
@@ -7862,6 +7909,34 @@ mod tests {
         .expect("write ui prefs");
         assert_eq!(read_panel_sizes(&dir), saved);
         assert_eq!(read_persisted_theme_mode(&dir), Some(ThemeMode::Light));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn permissions_prefs_persist_and_survive_ui_prefs_updates() {
+        let dir = std::env::temp_dir().join(format!("kino-perm-prefs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        assert_eq!(read_permissions_prefs(&dir), PermissionsPrefs::default());
+
+        let saved = PermissionsPrefs {
+            dismissed: true,
+            checked_folders: vec!["desktop".to_string(), "downloads".to_string()],
+        };
+        save_permissions_prefs(&dir, &saved).expect("save permissions prefs");
+        assert_eq!(read_permissions_prefs(&dir), saved);
+
+        // Saving theme/settings prefs must never erase permissions prefs.
+        write_persisted_ui_prefs(
+            &dir,
+            ThemeMode::Dark,
+            ThemePreference::Dark,
+            Some("rain-glass"),
+            Some(true),
+        )
+        .expect("write ui prefs");
+        assert_eq!(read_permissions_prefs(&dir), saved);
 
         let _ = fs::remove_dir_all(&dir);
     }

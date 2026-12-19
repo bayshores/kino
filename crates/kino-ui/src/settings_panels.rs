@@ -1465,7 +1465,7 @@ where
         )
         .into_any_element(),
     };
-    rows()
+    let mut list = rows()
         .child(setting_row(
             "Tell me when an agent finishes",
             Some("While kino is in the background.".into()),
@@ -1479,7 +1479,41 @@ where
             ),
             theme,
         ))
-        .child(setting_row("macOS notifications", None, permission, theme))
+        .child(setting_row("macOS notifications", None, permission, theme));
+
+    if cfg!(target_os = "macos") {
+        let total = state.permissions.core_total_count();
+        let allowed = state.permissions.core_allowed_count();
+        let ready = state.permissions.all_core_ready();
+        let summary = if total == 0 {
+            "Screen Recording, Input Monitoring, Accessibility, Microphone, and folders."
+                .to_string()
+        } else if ready {
+            "All core permissions are enabled.".to_string()
+        } else {
+            format!("{allowed} of {total} core permissions enabled.")
+        };
+        let label = if ready || total == 0 {
+            "Manage"
+        } else {
+            "Set up"
+        };
+        list = list.child(setting_row(
+            "Mac permissions",
+            Some(summary.into()),
+            button(
+                "alerts-open-permissions",
+                label,
+                !ready && total > 0,
+                SettingsEvent::OpenPermissions,
+                theme,
+                on_event,
+            ),
+            theme,
+        ));
+    }
+
+    list
 }
 
 // ============================================================================
@@ -1566,13 +1600,16 @@ where
             ),
         ))
         .child(setting_row(
-            "Screen recording",
-            Some("macOS asks for permission first.".into()),
+            "Mac permissions",
+            Some(
+                "Screen Recording, Input Monitoring, Accessibility, Microphone, and folders."
+                    .into(),
+            ),
             button(
                 "render-sys-screenrec",
-                "Open System Settings",
+                "Check permissions",
                 false,
-                SettingsEvent::OpenSystemScreenRecording,
+                SettingsEvent::OpenPermissions,
                 theme,
                 on_event,
             ),

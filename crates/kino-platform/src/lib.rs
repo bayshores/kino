@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod helpers;
 pub mod media_keys;
 pub mod notify;
+pub mod permissions;
 pub mod script_host;
 pub mod shell;
 pub mod update_package;
@@ -60,6 +61,11 @@ pub use helpers::{
 };
 pub use media_keys::{
     MediaKeyAction, NowPlaying, disable_media_keys, set_now_playing, start_media_keys,
+};
+pub use permissions::{
+    FolderKind, FolderStatus, MacPermissionsSnapshot, PermissionKind, PermissionStatus,
+    check_permissions, open_folder_settings, open_permission_settings, relaunch_current_app,
+    request_folder_access, request_permission,
 };
 pub use script_host::{
     DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,

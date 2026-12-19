@@ -25,6 +25,7 @@ actions!(
         StartRender,
         OpenPalette,
         ToggleShortcuts,
+        OpenPermissions,
         GoYourVideo,
         GoProjects,
         OpenTools,
@@ -406,6 +407,7 @@ pub enum OverlayState {
         query: String,
     },
     Shortcuts,
+    Permissions,
     Share,
     Confirm {
         title: String,
@@ -1458,6 +1460,21 @@ pub struct AppState {
     /// Home shows the What's new card (whats_new.rs) until the person closes it.
     #[serde(default)]
     pub whats_new_card: bool,
+    /// Live macOS privacy permission state (not persisted; refreshed from macOS).
+    #[serde(default)]
+    pub permissions: kino_platform::MacPermissionsSnapshot,
+    /// Permissions the user opened System Settings for that require relaunching kino.
+    #[serde(default)]
+    pub permissions_pending_restart: Vec<kino_platform::PermissionKind>,
+    /// True once the user clicked Done or Skip for now on the launch permissions flow.
+    #[serde(default)]
+    pub permissions_prompt_dismissed: bool,
+    /// Folders previously probed by the user (safe to re-verify without prompting again).
+    #[serde(default)]
+    pub permissions_folders_checked: Vec<kino_platform::FolderKind>,
+    /// True when kino runs from a `.app` bundle and can relaunch itself cleanly.
+    #[serde(default)]
+    pub permissions_can_relaunch: bool,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1637,6 +1654,11 @@ impl AppState {
             status_flash: None,
             crash_log: None,
             whats_new_card: false,
+            permissions: kino_platform::MacPermissionsSnapshot::not_required(),
+            permissions_pending_restart: Vec::new(),
+            permissions_prompt_dismissed: false,
+            permissions_folders_checked: Vec::new(),
+            permissions_can_relaunch: false,
         }
     }
 

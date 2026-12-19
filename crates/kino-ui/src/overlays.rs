@@ -176,6 +176,12 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             keys: Some("?"),
         },
         PaletteCommand {
+            id: "permissions",
+            words: "permissions",
+            hint: "Check and allow macOS permissions",
+            keys: None,
+        },
+        PaletteCommand {
             id: "safe",
             words: "safe area",
             hint: "Toggle action and title safe guides",
@@ -240,6 +246,13 @@ pub enum OverlayEvent {
     AddFiles,
     StartExport(String),
     ConfirmAction(String),
+    RequestPermission(kino_platform::PermissionKind),
+    OpenPermissionSettings(kino_platform::PermissionKind),
+    RequestFolderAccess(kino_platform::FolderKind),
+    OpenFolderSettings,
+    RecheckPermissions,
+    RelaunchApp,
+    SkipPermissions,
 }
 
 /// One action offered in step 2 of Rewind.
@@ -330,7 +343,7 @@ fn menu_dim() -> f32 {
 
 /// The surface of a menu or dialog. `travel_y` is the open and close motion: the sheet sits
 /// that many pixels off its resting place (0 at rest).
-fn overlay_glass_sheet(theme: &KinoTheme, radius: f32, travel_y: f32) -> Div {
+pub(crate) fn overlay_glass_sheet(theme: &KinoTheme, radius: f32, travel_y: f32) -> Div {
     let backing = if crate::theme::matte_look() {
         theme.bg2
     } else {
@@ -473,6 +486,9 @@ where
         )),
         OverlayState::Shortcuts => Some(render_shortcuts(
             window_w, window_h, theme, fonts, travel_y, on_event,
+        )),
+        OverlayState::Permissions => Some(crate::permissions::render_permissions_overlay(
+            state, window_w, window_h, theme, fonts, travel_y, on_event,
         )),
         OverlayState::Share => Some(render_share_popover(
             state,

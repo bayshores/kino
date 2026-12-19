@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Built-in Mac permissions setup with live checks.
 - New Settings: live tiles that open in place.
 - Real Claude, Codex, Antigravity, Cursor logos.
 - Drag panel edges to resize; double-click to reset.

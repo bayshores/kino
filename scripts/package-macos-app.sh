@@ -12,7 +12,7 @@ SKIP_BUILD=0
 SKIP_SCRIPT_HOST=0
 BUNDLE_FFMPEG=0
 SYMLINK_FFMPEG=0
-SIGN_IDENTITY="-"
+SIGN_IDENTITY="auto"
 VERSION_OVERRIDE=""
 
 usage() {
@@ -26,7 +26,7 @@ Options:
   --skip-script-host        Skip building or bundling Helpers/kino-script-host
   --bundle-ffmpeg           Copy static ffmpeg, ffprobe, and gifski into Contents/Helpers/ (checks otool -L)
   --symlink-ffmpeg          Dev-only: symlink ffmpeg, ffprobe, and gifski (skips strict external-link guarantee)
-  --sign <identity>         Codesign identity (default: "-" for ad-hoc signing)
+  --sign <identity>         Codesign identity: auto (default, steady local cert), "-", or cert name
   --version <ver>           Override CFBundleShortVersionString and CFBundleVersion
   -h, --help                Show this help text
 EOF
@@ -415,25 +415,53 @@ if [[ -n "${ORT_DYLIB_SRC}" ]]; then
 fi
 
 # 6. Code signing (sign nested Mach-O helpers and Frameworks first, then deep-sign the .app bundle)
+resolve_sign_identity() {
+  if [[ "${SIGN_IDENTITY}" != "auto" ]]; then
+    printf '%s\n' "${SIGN_IDENTITY}"
+    return 0
+  fi
+  if [[ -n "${KINO_SIGN_IDENTITY:-}" ]]; then
+    printf '%s\n' "${KINO_SIGN_IDENTITY}"
+    return 0
+  fi
+  if command -v security >/dev/null 2>&1; then
+    local identities=""
+    identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    local picked=""
+    for pattern in '"kino local dev"' '"Apple Development:' '"Developer ID Application:'; do
+      picked="$(printf '%s\n' "${identities}" | grep -F "${pattern}" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+      if [[ -n "${picked}" ]]; then
+        printf '%s\n' "${picked}"
+        return 0
+      fi
+    done
+  fi
+  printf '%s\n' "-"
+}
+
+RESOLVED_SIGN_IDENTITY="$(resolve_sign_identity)"
+if [[ "${RESOLVED_SIGN_IDENTITY}" == "-" && "${SIGN_IDENTITY}" == "auto" ]]; then
+  echo "note: no steady local signing certificate found; falling back to ad-hoc signing (-)."
+  echo "      macOS may ask for permissions again after rebuilds. Run scripts/setup-local-signing.sh once to fix this."
+fi
+
 sign_item() {
   local target="$1"
   local deep_flag="${2:-}"
-  if [[ "${SIGN_IDENTITY}" != "-" ]]; then
-    if [[ -n "${deep_flag}" ]]; then
-      codesign --force --deep --options runtime --timestamp --entitlements "${ENTITLEMENTS_SRC}" --sign "${SIGN_IDENTITY}" "${target}"
-    else
-      codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS_SRC}" --sign "${SIGN_IDENTITY}" "${target}"
-    fi
+  local args=(--force)
+  if [[ -n "${deep_flag}" ]]; then
+    args+=(--deep)
+  fi
+  if [[ "${RESOLVED_SIGN_IDENTITY}" == "-" ]]; then
+    codesign "${args[@]}" --sign - "${target}"
+  elif [[ "${RESOLVED_SIGN_IDENTITY}" == "Developer ID Application:"* ]]; then
+    codesign "${args[@]}" --options runtime --timestamp --entitlements "${ENTITLEMENTS_SRC}" --sign "${RESOLVED_SIGN_IDENTITY}" "${target}"
   else
-    if [[ -n "${deep_flag}" ]]; then
-      codesign --force --deep --sign - "${target}"
-    else
-      codesign --force --sign - "${target}"
-    fi
+    codesign "${args[@]}" --options runtime --entitlements "${ENTITLEMENTS_SRC}" --sign "${RESOLVED_SIGN_IDENTITY}" "${target}"
   fi
 }
 
-echo "==> Signing ${OUT_PATH} (identity: ${SIGN_IDENTITY})..."
+echo "==> Signing ${OUT_PATH} (identity: ${RESOLVED_SIGN_IDENTITY})..."
 shopt -s nullglob
 if [[ -d "${CONTENTS_DIR}/Frameworks" ]]; then
   for fw_file in "${CONTENTS_DIR}/Frameworks"/*.dylib; do
