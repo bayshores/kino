@@ -515,6 +515,12 @@ pub fn render_live_stage(
             working: state.voice.working,
             held: state.held,
         });
+    if caption.is_some() {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::AgentActivityStatus,
+            "stage-voice-caption",
+        );
+    }
     let caption_left = frame_x + inset;
     let caption_top = frame_y + inset;
     panel = panel.child(crate::motion::presence_keep(

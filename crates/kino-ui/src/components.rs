@@ -2917,6 +2917,28 @@ pub fn director_notes_mark(color: Hsla) -> Div {
     })
 }
 
+/// Compact edit-history mark: three horizontal edit tracks with a crisp vertical cut notch.
+pub fn edits_history_mark(color: Hsla) -> Div {
+    vector_mark(12.0, 12.0, move |origin, window| {
+        let mut bars = PathBuilder::stroke(px(1.35));
+        bars.move_to(point(origin.x + px(1.5), origin.y + px(2.75)));
+        bars.line_to(point(origin.x + px(9.0), origin.y + px(2.75)));
+        bars.move_to(point(origin.x + px(1.5), origin.y + px(6.0)));
+        bars.line_to(point(origin.x + px(10.5), origin.y + px(6.0)));
+        bars.move_to(point(origin.x + px(1.5), origin.y + px(9.25)));
+        bars.line_to(point(origin.x + px(6.5), origin.y + px(9.25)));
+        if let Ok(path) = bars.build() {
+            window.paint_path(path, color);
+        }
+        let mut notch = PathBuilder::stroke(px(1.35));
+        notch.move_to(point(origin.x + px(9.5), origin.y + px(7.6)));
+        notch.line_to(point(origin.x + px(9.5), origin.y + px(10.9)));
+        if let Ok(path) = notch.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// A padlock for `Lock <time>`: closed and filled when `locked`, open when not.
 pub fn lock_clamp_mark(color: Hsla, locked: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
