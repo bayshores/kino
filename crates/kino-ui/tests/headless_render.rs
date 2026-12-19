@@ -303,6 +303,21 @@ fn main() {
             800,
         ),
         (
+            "workspace-new-empty",
+            {
+                let mut s = AppState::demo_populated();
+                s.layers.clear();
+                for scene in &mut s.scenes {
+                    scene.empty = true;
+                }
+                s.voice.headline = "Reading the brief".to_string();
+                s.voice.working = true;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
             "stage-zoomed",
             {
                 let mut s = AppState::demo_populated();

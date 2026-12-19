@@ -236,6 +236,10 @@ pub struct KinoWorkspaceView {
     /// and centers over the stage column instead of covering timeline tracks.
     toast_stage_box: Option<(f32, f32, f32)>,
     last_timeline_open: bool,
+    /// How much of the timeline shows (0 to 1): none while the open video has nothing built yet.
+    timeline_shown_anim: AnimatedFloat,
+    /// The video `timeline_shown_anim` was last set for: a different video snaps, no glide.
+    timeline_shown_for: String,
     last_overlay: OverlayState,
     page_reveal: SurfaceReveal,
     /// The old theme's last frame while the new theme opens or closes as a circle.
@@ -426,6 +430,8 @@ impl KinoWorkspaceView {
             toast_shown: None,
             toast_stage_box: None,
             last_timeline_open: initial_timeline_open,
+            timeline_shown_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
+            timeline_shown_for: String::new(),
             last_overlay: initial_overlay,
             page_reveal: SurfaceReveal::screen_fade(),
             theme_wipe: None,
@@ -959,7 +965,8 @@ impl KinoWorkspaceView {
             return;
         };
         let shown_height = self.stage_frame_size.get().1 * self.stage_scale;
-        if !self.video_on_screen() || shown_height < 1.0 {
+        // A video with nothing built yet shows the waiting stage, so its blank frame is not drawn.
+        if !self.video_on_screen() || shown_height < 1.0 || self.state.video_empty() {
             return;
         }
         if let Some(sound) = &mut self.sound
@@ -4714,6 +4721,20 @@ impl KinoWorkspaceView {
         )
     }
 
+    /// How much of the timeline to show (0 to 1). A new video with nothing built yet has none;
+    /// it glides in with the agent's first edit. Opening another video snaps.
+    fn timeline_shown(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
+        let target = if self.state.video_empty() { 0.0 } else { 1.0 };
+        if self.timeline_shown_for != self.state.project.id {
+            self.timeline_shown_for = self.state.project.id.clone();
+            self.timeline_shown_anim.snap(target);
+        } else {
+            self.timeline_shown_anim
+                .animate_to(target, Instant::now(), reduce_motion);
+        }
+        self.timeline_shown_anim.sample(window, reduce_motion)
+    }
+
     fn render_timeline_interactive(
         &self,
         theme: &KinoTheme,
@@ -4940,8 +4961,9 @@ impl KinoWorkspaceView {
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
-        let timeline_h = timeline_h * keep;
-        let timeline_gap = gap * keep;
+        let shown = self.timeline_shown(window, reduce_motion);
+        let timeline_h = timeline_h * keep * shown;
+        let timeline_gap = gap * keep * shown;
 
         // The stage takes every pixel the timeline leaves: panels fill the page frame.
         let stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
@@ -5165,8 +5187,9 @@ impl KinoWorkspaceView {
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
-        let timeline_h = timeline_h * keep;
-        let timeline_gap = stack_gap * keep;
+        let shown = self.timeline_shown(window, reduce_motion);
+        let timeline_h = timeline_h * keep * shown;
+        let timeline_gap = stack_gap * keep * shown;
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
@@ -5510,7 +5533,7 @@ impl KinoWorkspaceView {
                 on_event: Some(self.stage_event_handler()),
             },
         );
-        let timeline_h = timeline_h * keep;
+        let timeline_h = timeline_h * keep * self.timeline_shown(window, reduce_motion);
 
         let mut scroll_body = div()
             .id("narrow-workspace-scroll")
@@ -6743,6 +6766,8 @@ mod tests {
         let mut state = AppState::demo_populated();
         state.settings.reduce_motion = true;
         state.scenes = crate::live_bridge::scenes_from_document(&doc);
+        // A new scene counts as empty; the video is not empty while any scene has a layer.
+        assert!(state.scenes[0].empty && !state.scenes[1].empty && !state.video_empty());
         state.storyboard = crate::live_bridge::storyboard_from_document(&doc);
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut view =

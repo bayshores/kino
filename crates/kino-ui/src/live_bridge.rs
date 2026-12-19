@@ -4921,6 +4921,8 @@ pub(crate) fn scenes_from_document(doc: &Document) -> Vec<SceneSummary> {
                 s.name.clone()
             },
             duration_secs: s.duration.max(0.1),
+            empty: s.layers.is_empty()
+                && matches!(&s.background, kino_schema::Paint::Solid(c) if c.eq_ignore_ascii_case("#ffffff")),
         })
         .collect()
 }

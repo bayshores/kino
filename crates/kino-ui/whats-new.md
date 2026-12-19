@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- New videos start on a clean stage, no blank clip.
 - Video-capable models watch your video and audio.
 - Simpler Settings: five sections, extras in Advanced.
 - Effort is a slider that glows hotter as it rises.

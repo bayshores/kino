@@ -302,6 +302,9 @@ pub struct SceneSummary {
     pub id: String,
     pub name: String,
     pub duration_secs: f64,
+    /// Nothing built in it yet: no layers and the new scene's plain background.
+    #[serde(default)]
+    pub empty: bool,
 }
 
 /// Guest comment received on a share link.
@@ -1399,6 +1402,12 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// The open video has nothing built yet (a new project before the agent's first edit):
+    /// the stage waits instead of showing a blank frame, and the timeline stays away.
+    pub fn video_empty(&self) -> bool {
+        !self.scenes.is_empty() && self.scenes.iter().all(|s| s.empty)
+    }
+
     /// Returns `true` when 2 or more active agents are running, enabling the automatic Crew bar.
     pub fn show_crew_bar(&self) -> bool {
         self.crew.len() >= 2
@@ -1516,6 +1525,7 @@ impl AppState {
                 id: "scene-1".to_string(),
                 name: "Main scene".to_string(),
                 duration_secs: 1.0,
+                empty: false,
             }],
             active_scene_index: 0,
             stage_zoom_pct: 0,

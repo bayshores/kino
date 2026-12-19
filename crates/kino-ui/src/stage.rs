@@ -479,7 +479,10 @@ pub fn render_live_stage(
                 )),
         );
 
-    if !below {
+    // A video with nothing built yet has nothing to play: no bar, no scrim, until the agent's
+    // first edit, when both ease in.
+    let playable = !state.video_empty();
+    if !below && playable {
         // Soft scrim so the glass bar reads over bright footage.
         panel = panel.child(
             div()
@@ -556,7 +559,13 @@ pub fn render_live_stage(
         ));
     }
 
-    panel.child(bar_slot).into_any_element()
+    panel
+        .child(crate::motion::presence(
+            "stage-transport",
+            playable,
+            move |t| bar_slot.when(t < 1.0, |el| el.opacity(t)),
+        ))
+        .into_any_element()
 }
 
 /// The agent's current line in the stage's top-left corner: plain text on a flat dark block
@@ -701,6 +710,8 @@ fn render_video_canvas(
         .justify_center();
 
     // The first real frame fades in once over the stand-in, which fades out on top of it.
+    // A video with nothing built yet keeps the stand-in rather than a blank frame.
+    let video_image = video_image.filter(|_| !state.video_empty());
     let has_image = video_image.is_some();
     if let Some(image) = video_image {
         frame = frame.child(
