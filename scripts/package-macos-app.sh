@@ -428,7 +428,7 @@ resolve_sign_identity() {
     local identities=""
     identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
     local picked=""
-    for pattern in '"kino local dev"' '"Apple Development:' '"Developer ID Application:'; do
+    for pattern in '"Developer ID Application:' '"Apple Development:' '"kino local dev"'; do
       picked="$(printf '%s\n' "${identities}" | grep -F "${pattern}" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
       if [[ -n "${picked}" ]]; then
         printf '%s\n' "${picked}"

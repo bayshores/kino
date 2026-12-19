@@ -5,6 +5,20 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
+## 2026-12-19
+
+- One live status meter and a cleaner Edits view.
+- The stage shows what the agent opens as it works.
+- Steps say why, and which Mac folders they reach.
+- Chat formats Markdown headings, lists, and links.
+- Timeline button appears once the timeline is ready.
+- Performance presets save cleanly; Max glows warm.
+- Cleaner caption swaps without overlapping text.
+- One videos picker on Home instead of two.
+- Smoother Settings panel opening and closing.
+- One animated theme switch in Settings.
+- Select, copy, cut, and navigate text in boxes.
+
 ## 2026-12-18
 
 - Live agent progress on a clean stage, one chat.

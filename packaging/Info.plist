@@ -50,10 +50,22 @@
   <key>NSScreenCaptureUsageDescription</key>
   <string>kino captures your screen only when an agent screen recording is explicitly requested.</string>
   <key>NSDesktopFolderUsageDescription</key>
-  <string>kino accesses your Desktop folder when importing footage or exporting rendered videos there.</string>
+  <string>Your kino agent wants to look in your Desktop folder, or kino is importing footage or saving a video there. kino's chat shows what the agent opens and why.</string>
   <key>NSDocumentsFolderUsageDescription</key>
-  <string>kino accesses your Documents folder when importing footage or exporting rendered videos there.</string>
+  <string>Your kino agent wants to look in your Documents folder, or kino is importing footage or saving a video there. kino's chat shows what the agent opens and why.</string>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>kino accesses your Downloads folder when importing footage, exporting videos, or saving agent extensions.</string>
+  <string>Your kino agent wants to look in your Downloads folder, or kino is importing footage or saving a video there. kino's chat shows what the agent opens and why.</string>
+  <key>NSAppleMusicUsageDescription</key>
+  <string>Your kino agent wants to look in your Music library for a song you asked for. kino's chat shows what it opens and why.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Your kino agent wants to look in your Photos library for a picture or clip you asked for. kino's chat shows what it opens and why.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Your kino agent wants to look on an external drive for something you asked for. kino's chat shows what it opens and why.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Your kino agent wants to look on a network drive for something you asked for. kino's chat shows what it opens and why.</string>
+  <key>NSFileProviderDomainUsageDescription</key>
+  <string>Your kino agent wants to look in a cloud folder (such as Google Drive, Dropbox or iCloud Drive) for something you asked for. kino's chat shows what it opens and why.</string>
+  <key>NSAppDataUsageDescription</key>
+  <string>Your kino agent wants to look in another app's files for something you asked for. kino's chat shows what it opens and why.</string>
 </dict>
 </plist>

@@ -14,7 +14,8 @@ use kino_agent::connections::AgentLink;
 use kino_agent::setup::SingleClient;
 
 use crate::motion::{
-    MotionSpec, hover_tween, key_fade, mix, slide_probe, sliding_thumb, text_swap, tween, tween_on,
+    MotionSpec, hover_tween, key_fade, loop_canvas, mix, slide_probe, sliding_thumb, text_swap,
+    tween, tween_on,
 };
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::settings::{
@@ -150,6 +151,7 @@ fn theme_tile<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::ThemePicker, "theme-tile");
     let dark = theme.mode.is_dark();
     let follow = state.settings.theme_preference == ThemePreference::System;
     let (_, main_h) = main_size(rect);
@@ -1624,15 +1626,40 @@ fn performance_tile<F>(state: &AppState, theme: &KinoTheme, on_event: &F) -> Til
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::PerformancePresets,
+        "performance-tile",
+    );
     let picked = PerfPreset::of(&state.settings);
     let hovered = PERF_HOVER.with(|h| h.get());
     let shown = hovered.or(picked);
     let caption = shown.map_or("Your own mix", PerfPreset::caption);
     let needle = shown.map_or(0.5, PerfPreset::needle);
 
-    let mut row = div().w_full().flex_1().flex().flex_row().gap(px(10.0));
+    // Clear PERF_HOVER only when the pointer leaves the whole row, so moving across the 10px
+    // gap between Quiet, Balanced, and Max never flickers back to "Your own mix".
+    let mut row = div()
+        .id("settings-perf-row")
+        .w_full()
+        .flex_1()
+        .flex()
+        .flex_row()
+        .gap(px(10.0))
+        .on_hover(|over, window, _| {
+            if !*over {
+                let changed = PERF_HOVER.with(|cell| {
+                    let had = cell.get().is_some();
+                    cell.set(None);
+                    had
+                });
+                if changed {
+                    window.refresh();
+                }
+            }
+        });
     for preset in PerfPreset::ALL {
         let on = picked == Some(preset);
+        let is_max = preset == PerfPreset::Max;
         let key = preset.label();
         let theme_copy = *theme;
         let on_click = send(on_event, SettingsEvent::SetPerformancePreset(preset));
@@ -1646,37 +1673,64 @@ where
                     } else {
                         mix(theme.bg0, theme.bg2, 0.75 + 0.25 * h)
                     };
-                    let ink = mix(theme.fg0, theme.bg0, t);
-                    div()
+                    let fill_bg = if is_max {
+                        off_bg
+                    } else {
+                        mix(off_bg, theme.fg0, t)
+                    };
+                    let ink = if is_max {
+                        mix(theme.fg0, hex(0xffffff), t)
+                    } else {
+                        mix(theme.fg0, theme.bg0, t)
+                    };
+                    let icon_ink = if is_max {
+                        mix(theme.fg0, hex(0xfde68a), t)
+                    } else {
+                        ink
+                    };
+                    let dark_mode = theme.mode.is_dark();
+                    let mut card = div()
                         .id(sid(format!("perf-{key}")))
+                        .relative()
                         .size_full()
                         .rounded(px(12.0))
-                        .bg(mix(off_bg, theme.fg0, t))
+                        .bg(fill_bg)
                         .cursor_pointer()
                         .on_hover(move |over, window, _| {
-                            PERF_HOVER.with(|cell| {
-                                let now = cell.get();
-                                if *over {
+                            if *over {
+                                let changed = PERF_HOVER.with(|cell| {
+                                    let prev = cell.get();
                                     cell.set(Some(preset));
-                                } else if now == Some(preset) {
-                                    cell.set(None);
+                                    prev != Some(preset)
+                                });
+                                if changed {
+                                    window.refresh();
                                 }
-                            });
-                            window.refresh();
+                            }
                         })
                         .on_click(on_click)
                         .p(px(12.0))
                         .flex()
                         .flex_col()
                         .justify_between()
-                        .text_color(ink)
-                        .child(icon(preset.icon(), 18.0, ink))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(key),
-                        )
+                        .text_color(ink);
+                    if is_max {
+                        card = card.child(loop_canvas(
+                            "settings-perf-max-glow",
+                            on || t > 0.01,
+                            move |bounds, age, still, window| {
+                                crate::components::paint_luminous_bezel_surface(
+                                    bounds, 12.0, age, still, t, dark_mode, window,
+                                );
+                            },
+                        ));
+                    }
+                    card.child(icon(preset.icon(), 18.0, icon_ink)).child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(key),
+                    )
                 })
                 .duration(Duration::from_millis(220))
             },
@@ -2020,6 +2074,10 @@ fn shortcuts_tile<F>(theme: &KinoTheme, fonts: &BundledFonts, on_event: &F) -> T
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::ShortcutsAccess,
+        "shortcuts-tile",
+    );
     let key_row = |cap: &'static str, what: &'static str| {
         div()
             .flex()

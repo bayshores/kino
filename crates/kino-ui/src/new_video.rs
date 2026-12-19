@@ -854,6 +854,12 @@ fn render_vault_pull_pill(
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let active_count = state.projects.iter().filter(|p| !p.trashed).count();
+    if !state.home_vault_open {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::ProjectPicker,
+            "home-vault-pill",
+        );
+    }
     let label = match active_count {
         0 => "Your videos".to_string(),
         1 => "Your video".to_string(),
@@ -1116,11 +1122,11 @@ fn render_prompt_input_box(
         theme,
     );
 
-    // Words past the box's lines scroll; each change to them brings the end (the caret) back
-    // into view.
+    // Words past the box's lines scroll; each change made at the end brings the caret back into
+    // view without jumping away when editing earlier lines.
     let scroll = PROMPT_SCROLL.with(|(handle, seen)| {
         let len = state.new_video_prompt.len();
-        if seen.replace(len) != len {
+        if seen.replace(len) != len && crate::input::caret_at_end(len) {
             handle.scroll_to_bottom();
         }
         handle.clone()
@@ -2014,6 +2020,9 @@ fn start_video_button(
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
+    if !state.home_vault_open {
+        crate::ui_rules::claim_control(crate::ui_rules::ControlRole::NewVideoAction, "nv-submit");
+    }
     let enabled = start_ready(state);
     let matte = crate::theme::matte_look();
     let radius = if matte { 7.0 } else { 999.0 };

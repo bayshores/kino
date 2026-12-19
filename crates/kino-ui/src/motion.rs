@@ -1095,6 +1095,101 @@ pub struct Spark {
 /// Draws a `SparkCanvas`: its area, where it is, and the window.
 type SparkDraw = Box<dyn Fn(Bounds<Pixels>, Spark, &mut Window)>;
 
+/// A drawing that loops continuously while `active` is true (and stops asking for frames the
+/// instant `active` turns false or Reduce Motion is on). It fills its parent, so add it as a
+/// child of the control.
+pub struct LoopCanvas {
+    id: ElementId,
+    active: bool,
+    draw: LoopDraw,
+}
+
+type LoopDraw = Box<dyn Fn(Bounds<Pixels>, Option<f32>, bool, &mut Window)>;
+
+/// Builds a looping animation canvas that runs only while `active` is true.
+/// Passes `(bounds, age_secs, reduce_motion, window)` to `draw`.
+/// When `active` is false, passes `None` for `age_secs` and requests zero frames.
+/// When Reduce Motion is on, passes `Some(0.0)` and `still = true` with zero extra frames.
+pub fn loop_canvas(
+    id: impl Into<ElementId>,
+    active: bool,
+    draw: impl Fn(Bounds<Pixels>, Option<f32>, bool, &mut Window) + 'static,
+) -> LoopCanvas {
+    LoopCanvas {
+        id: id.into(),
+        active,
+        draw: Box::new(draw),
+    }
+}
+
+impl Element for LoopCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(fill_parent_style(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let active = self.active;
+        let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
+            let at = match (active, state.unwrap_or_default().0) {
+                (true, Some(at)) => Some(at),
+                (true, None) => Some(Instant::now()),
+                (false, _) => None,
+            };
+            (at, ArmedAt(at))
+        });
+        let reduce = motion_reduced(cx);
+        let age = armed_at.map(|at| {
+            if reduce {
+                0.0
+            } else {
+                at.elapsed().as_secs_f32()
+            }
+        });
+        if !reduce && age.is_some() {
+            window.request_animation_frame();
+        }
+        (self.draw)(bounds, age, reduce, window);
+    }
+}
+
 /// Builds a drawing that plays for `burst` seconds when `armed` turns on and keeps playing
 /// while hovered. It fills its parent, so add it as a child of the control.
 pub fn spark_canvas(
@@ -1617,6 +1712,15 @@ mod tests {
         assert_eq!(grow_window(card, page, 1.0), page);
         let mid = grow_window(card, page, 0.5);
         assert!(mid.size.width > card.size.width && mid.size.width < page.size.width);
+        let bled_mask = grow_window(card, dilate(page, 48.0), 0.99);
+        let clean_frame = grow_window(card, page, 0.99);
+        assert!(bled_mask.size.width > clean_frame.size.width);
+        assert!(clean_frame.size.width <= page.size.width);
+
+        let kept = presence_keep("k", Some(1u8), |_, _| gpui::div())
+            .durations(MotionSpec::DIALOG_ENTER, Duration::from_millis(140));
+        assert_eq!(kept.enter, MotionSpec::DIALOG_ENTER);
+        assert_eq!(kept.exit, Duration::from_millis(140));
 
         let menu = rect(100.0, 50.0, 300.0, 200.0);
         let first = unfold_window(menu, MenuCorner::TopRight, 0.0);
@@ -2634,6 +2738,23 @@ pub fn text_swap_progress(started_at: Instant, now: Instant) -> (f32, bool) {
     (EASE_OUT.sample(raw), true)
 }
 
+/// Opacity and vertical offset for a non-overlapping two-phase text swap:
+/// - Exit phase (`0.0..=0.45`): old words fade out and drift up `-4px`.
+/// - Enter phase (`0.45..=1.0`): new words fade in and settle from `+4px`.
+///
+/// Returns `(old_alpha, old_y, new_alpha, new_y)`. Old and new are never visible together.
+pub fn text_swap_phases(progress: f32) -> (f32, f32, f32, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let split = 0.45;
+    if p < split {
+        let t = (p / split).clamp(0.0, 1.0);
+        (1.0 - t, -4.0 * t, 0.0, 4.0)
+    } else {
+        let t = ((p - split) / (1.0 - split)).clamp(0.0, 1.0);
+        (0.0, -4.0, t, 4.0 * (1.0 - t))
+    }
+}
+
 impl Element for TextSwap {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -2691,32 +2812,35 @@ impl Element for TextSwap {
             None => (None, 1.0),
         };
 
-        let travel = MotionSpec::TEXT_SWAP_PX;
-        let mut label = gpui::div().relative().whitespace_nowrap();
+        let mut label = gpui::div().relative().whitespace_nowrap().overflow_hidden();
         label = match previous {
-            Some(previous) if progress < 1.0 => label
+            Some(previous) if progress < 1.0 => {
+                let (old_alpha, old_y, new_alpha, new_y) = text_swap_phases(progress);
                 // The label's width glides from the old words' to the new words', so what sits
                 // beside it slides instead of jumping.
-                .w(lerp_px(
+                let mut el = label.w(lerp_px(
                     words_width(&previous, window),
                     words_width(&text, window),
                     progress,
-                ))
-                .child(
-                    gpui::div()
-                        .absolute()
-                        .left_0()
-                        .top(gpui::px(-travel * progress))
-                        .opacity(1.0 - progress)
-                        .child(previous),
-                )
-                .child(
+                ));
+                if old_alpha > 0.001 {
+                    el = el.child(
+                        gpui::div()
+                            .absolute()
+                            .left_0()
+                            .top(gpui::px(old_y))
+                            .opacity(old_alpha)
+                            .child(previous),
+                    );
+                }
+                el.child(
                     gpui::div()
                         .relative()
-                        .top(gpui::px(travel * (1.0 - progress)))
-                        .opacity(progress)
+                        .top(gpui::px(new_y))
+                        .opacity(new_alpha)
                         .child(text),
-                ),
+                )
+            }
             _ => label.child(text),
         };
         let mut element = label.into_any_element();
@@ -2912,6 +3036,15 @@ mod state_change_tests {
             text_swap_progress(start, start + MotionSpec::TEXT_SWAP),
             (1.0, false)
         );
+        // Old and new text are never simultaneously visible at any progress point.
+        for step in 0..=100 {
+            let p = step as f32 / 100.0;
+            let (old_alpha, _, new_alpha, _) = text_swap_phases(p);
+            assert!(
+                !(old_alpha > 0.01 && new_alpha > 0.01),
+                "overlapping text at p={p}: old={old_alpha}, new={new_alpha}"
+            );
+        }
     }
 
     #[test]
@@ -3139,6 +3272,8 @@ mod key_fade_tests {
 pub struct PresenceKeep<T> {
     id: ElementId,
     value: Option<T>,
+    enter: Duration,
+    exit: Duration,
     build: Option<Box<dyn FnOnce(T, f32) -> AnyElement>>,
 }
 
@@ -3151,7 +3286,18 @@ pub fn presence_keep<T: Clone + 'static, E: IntoElement>(
     PresenceKeep {
         id: id.into(),
         value,
+        enter: MotionSpec::ITEM_ENTER,
+        exit: MotionSpec::POP_LEAVE,
         build: Some(Box::new(move |value, t| build(value, t).into_any_element())),
+    }
+}
+
+impl<T> PresenceKeep<T> {
+    /// Sets the enter and exit durations used by the inner `presence`.
+    pub fn durations(mut self, enter: Duration, exit: Duration) -> Self {
+        self.enter = enter;
+        self.exit = exit;
+        self
     }
 }
 
@@ -3192,6 +3338,7 @@ impl<T: Clone + 'static> Element for PresenceKeep<T> {
         let start = if seen_before { 0.0 } else { 1.0 };
         let mut element = match kept {
             Some(value) => presence("keep", shown, move |t| build(value, t))
+                .durations(self.enter, self.exit)
                 .from(start)
                 .into_any_element(),
             None => gpui::Styled::absolute(gpui::div()).into_any_element(),
@@ -3500,7 +3647,7 @@ impl GrowClip {
 
 impl Element for GrowClip {
     type RequestLayoutState = AnyElement;
-    type PrepaintState = Option<Bounds<Pixels>>;
+    type PrepaintState = Option<(Bounds<Pixels>, Bounds<Pixels>)>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -3534,12 +3681,13 @@ impl Element for GrowClip {
             element.prepaint(window, cx);
             return None;
         }
-        let shown = grow_window(self.from, dilate(bounds, self.bleed), self.progress);
-        // Hitboxes outside the window are clipped too, so the page takes no clicks there yet.
-        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+        let mask = grow_window(self.from, dilate(bounds, self.bleed), self.progress);
+        let frame = grow_window(self.from, bounds, self.progress);
+        // Hitboxes outside the mask are clipped too, so the page takes no clicks there yet.
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             element.prepaint(window, cx)
         });
-        Some(shown)
+        Some((mask, frame))
     }
 
     fn paint(
@@ -3552,15 +3700,15 @@ impl Element for GrowClip {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(shown) = *shown else {
+        let Some((mask, frame)) = *shown else {
             element.paint(window, cx);
             return;
         };
         let radius = gpui::Corners::all(gpui::px(self.radius));
-        window.with_content_mask(Some(gpui::ContentMask { bounds: shown }), |window| {
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             if let Some(fill) = self.fill {
                 window.paint_quad(gpui::quad(
-                    shown,
+                    frame,
                     radius,
                     fill,
                     gpui::px(0.0),
@@ -3573,7 +3721,7 @@ impl Element for GrowClip {
         if let Some(rim) = self.rim {
             let fade = (1.0 - self.progress).clamp(0.0, 1.0).sqrt();
             window.paint_quad(gpui::quad(
-                shown,
+                frame,
                 radius,
                 gpui::transparent_black(),
                 gpui::px(1.0),

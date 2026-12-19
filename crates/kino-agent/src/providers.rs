@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::tool_target::{redact_secrets, said_and_target, short_target};
 use kino_store::{ensure_private_dir, write_atomic};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
@@ -217,6 +218,12 @@ pub enum ChatStreamEvent {
     Thinking,
     Tool {
         name: String,
+        /// The agent's own one-line reason for the call, when it gave one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+        /// What the call touches: a command, path, pattern, query or URL (secrets masked).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
     },
     ToolDone {
         ok: bool,
@@ -506,7 +513,9 @@ pub fn parse_claude_stream_line(line: &str) -> Vec<ChatStreamEvent> {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    events.push(ChatStreamEvent::Tool { name });
+                    let input = part.get("input").unwrap_or(&Value::Null);
+                    let (said, target) = said_and_target(input);
+                    events.push(ChatStreamEvent::Tool { name, said, target });
                 }
             }
             events
@@ -656,19 +665,43 @@ pub fn parse_codex_stream_line(line: &str) -> Vec<ChatStreamEvent> {
                 Some("mcp_tool_call") => {
                     let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
                     let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
+                    let (said, target) =
+                        said_and_target(item.get("arguments").unwrap_or(&Value::Null));
                     vec![ChatStreamEvent::Tool {
                         name: format!("{server}.{tool}"),
+                        said,
+                        target,
                     }]
                 }
-                Some("command_execution") => vec![ChatStreamEvent::Tool {
-                    name: "shell".to_string(),
-                }],
-                Some("web_search") => vec![ChatStreamEvent::Tool {
-                    name: "web search".to_string(),
-                }],
-                Some("file_change") => vec![ChatStreamEvent::Tool {
-                    name: "file change".to_string(),
-                }],
+                Some("command_execution") => {
+                    let (said, target) = said_and_target(item);
+                    vec![ChatStreamEvent::Tool {
+                        name: "shell".to_string(),
+                        said,
+                        target,
+                    }]
+                }
+                Some("web_search") => {
+                    let (said, target) = said_and_target(item);
+                    vec![ChatStreamEvent::Tool {
+                        name: "web search".to_string(),
+                        said,
+                        target,
+                    }]
+                }
+                Some("file_change") => {
+                    let first = item
+                        .get("changes")
+                        .and_then(Value::as_array)
+                        .and_then(|changes| changes.first())
+                        .unwrap_or(&Value::Null);
+                    let (_, target) = said_and_target(first);
+                    vec![ChatStreamEvent::Tool {
+                        name: "file change".to_string(),
+                        said: None,
+                        target,
+                    }]
+                }
                 _ => Vec::new(),
             }
         }
@@ -846,6 +879,30 @@ impl TurnStreamParser {
         }
         out
     }
+}
+
+/// The reason and target of one ACP `tool_call` update: `rawInput` (or `args`) first, then the
+/// first `locations` path, then the title when it is not just the tool name.
+fn acp_tool_said_and_target(update: &Value) -> (Option<String>, Option<String>) {
+    let input = update
+        .get("rawInput")
+        .or_else(|| update.get("args"))
+        .unwrap_or(&Value::Null);
+    let (said, target) = said_and_target(input);
+    let target = target.or_else(|| {
+        let location = update
+            .get("locations")
+            .and_then(Value::as_array)
+            .and_then(|places| places.first())
+            .unwrap_or(&Value::Null);
+        said_and_target(location).1
+    });
+    let target = target.or_else(|| {
+        let title = update.get("title").and_then(Value::as_str)?.trim();
+        let name = update.get("name").and_then(Value::as_str).unwrap_or("");
+        (!title.is_empty() && title != name).then(|| short_target(&redact_secrets(title)))
+    });
+    (said, target)
 }
 
 /// Strict permission allowlist for `agy acp` `session/request_permission`.
@@ -1102,7 +1159,12 @@ where
                                                 .unwrap_or("tool")
                                                 .to_string(),
                                         };
-                                        on_event(ChatStreamEvent::Tool { name: tool_name });
+                                        let (said, target) = acp_tool_said_and_target(update);
+                                        on_event(ChatStreamEvent::Tool {
+                                            name: tool_name,
+                                            said,
+                                            target,
+                                        });
                                     }
                                     Some("tool_call_update") => {
                                         if let Some(status) =
@@ -1916,7 +1978,7 @@ mod tests {
             "\n",
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}"#,
             "\n",
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world"},{"type":"tool_use","name":"mcp__kino__status"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world"},{"type":"tool_use","name":"Bash","input":{"command":"ls ~/Music","description":"Look for the song"}}]}}"#,
             "\n",
             r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello world"}"#,
             "\n"
@@ -1935,7 +1997,9 @@ mod tests {
                     text: "Hello world".to_string()
                 },
                 ChatStreamEvent::Tool {
-                    name: "mcp__kino__status".to_string()
+                    name: "Bash".to_string(),
+                    said: Some("Look for the song".to_string()),
+                    target: Some("ls ~/Music".to_string()),
                 },
                 ChatStreamEvent::End {
                     ok: true,
@@ -1967,7 +2031,9 @@ mod tests {
         let stream = concat!(
             r#"{"type":"thread.started","thread_id":"th-99"}"#,
             "\n",
-            r#"{"type":"item.started","item":{"type":"mcp_tool_call","server":"kino","tool":"edit"}}"#,
+            r#"{"type":"item.started","item":{"type":"mcp_tool_call","server":"kino","tool":"edit","arguments":{"why":"Add the title"}}}"#,
+            "\n",
+            r#"{"type":"item.started","item":{"type":"command_execution","command":"bash -lc 'ls ~/Downloads'"}}"#,
             "\n",
             r#"{"type":"item.completed","item":{"type":"agent_message","text":"Done editing."}}"#,
             "\n",
@@ -1975,7 +2041,7 @@ mod tests {
             "\n"
         );
         let events = parser.push(stream);
-        assert_eq!(events.len(), 4);
+        assert_eq!(events.len(), 5);
         assert_eq!(
             events[0],
             ChatStreamEvent::Session {
@@ -1985,11 +2051,21 @@ mod tests {
         assert_eq!(
             events[1],
             ChatStreamEvent::Tool {
-                name: "kino.edit".to_string()
+                name: "kino.edit".to_string(),
+                said: Some("Add the title".to_string()),
+                target: None,
             }
         );
         assert_eq!(
-            events[3],
+            events[2],
+            ChatStreamEvent::Tool {
+                name: "shell".to_string(),
+                said: None,
+                target: Some("bash -lc 'ls ~/Downloads'".to_string()),
+            }
+        );
+        assert_eq!(
+            events[4],
             ChatStreamEvent::End {
                 ok: true,
                 text: "Done editing.".to_string(),
@@ -2083,6 +2159,24 @@ mod tests {
             let prompt_req: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(prompt_req["method"], "session/prompt");
 
+            // A tool call shaped exactly like a captured `agy acp` 1.6.1 run_command update.
+            let tool_call = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": "acp-sess-1", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "call_74047", "name": "run_command",
+                    "args": { "CommandLine": "ls -la ~/Downloads ~/Music", "WaitMsBeforeAsync": 5000,
+                              "toolSummary": "Look for the song" },
+                    "status": "in_progress", "kind": "execute", "title": "ls -la ~/Downloads ~/Music",
+                    "rawInput": { "CommandLine": "ls -la ~/Downloads ~/Music", "WaitMsBeforeAsync": 5000,
+                                  "toolSummary": "Look for the song" }
+                } }
+            });
+            agent_to_client
+                .write_all(format!("{tool_call}\n").as_bytes())
+                .await
+                .unwrap();
+
             // Send streaming notification
             let chunk = json!({
                 "jsonrpc": "2.0",
@@ -2175,6 +2269,11 @@ mod tests {
         assert!(result.ok);
         assert_eq!(result.session.as_deref(), Some("acp-sess-1"));
         assert_eq!(result.text, "Working on your scene.");
+        assert!(seen.contains(&ChatStreamEvent::Tool {
+            name: "run_command".to_string(),
+            said: Some("Look for the song".to_string()),
+            target: Some("ls -la ~/Downloads ~/Music".to_string()),
+        }));
         assert!(seen.iter().any(|e| matches!(
             e,
             ChatStreamEvent::PermissionRequest { tool_name, allowed: true, .. } if tool_name == "mcp_kino_app_edit"

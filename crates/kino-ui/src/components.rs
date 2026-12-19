@@ -280,6 +280,190 @@ fn paint_rounded_rim(
     });
 }
 
+/// Slow, unhurried studio-lighting orbital period for luminous anodized keycaps.
+pub const MAX_BEZEL_PERIOD_SECS: f32 = 7.0;
+/// Precision outer bezel thickness (px) framing the recessed anodized obsidian cap.
+pub const MAX_BEZEL_WIDTH: f32 = 1.5;
+
+/// Computed parameters for `paint_luminous_bezel_surface`, exposed for unit tests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LuminousBezelParams {
+    pub angle_deg: f32,
+    pub theta: f32,
+    pub outer_alpha: f32,
+    pub bezel_width: f32,
+}
+
+/// Computes calm orbital lighting and restrained outer spill for a luminous bezel surface.
+pub fn luminous_bezel_params(
+    age: Option<f32>,
+    still: bool,
+    strength: f32,
+    dark_mode: bool,
+) -> LuminousBezelParams {
+    let s = strength.clamp(0.0, 1.0);
+    let base_theta = 135.0_f32.to_radians();
+    let (theta, breathe) = if still {
+        (base_theta, 0.5)
+    } else {
+        let elapsed = age.unwrap_or(0.0).max(0.0);
+        let t = (elapsed / MAX_BEZEL_PERIOD_SECS) * std::f32::consts::TAU + base_theta;
+        (t, 0.5 + 0.5 * (t * 0.5).sin())
+    };
+    let angle_deg = theta.to_degrees().rem_euclid(360.0);
+    let outer_alpha = if dark_mode {
+        (0.20 + 0.06 * breathe) * s
+    } else {
+        (0.13 + 0.05 * breathe) * s
+    };
+    LuminousBezelParams {
+        angle_deg,
+        theta,
+        outer_alpha,
+        bezel_width: MAX_BEZEL_WIDTH,
+    }
+}
+
+/// Paints a hardware-grade anodized obsidian keycap framed by a precision 1.5px multi-tone
+/// illuminated bezel (champagne gold, burnished amber, deep ember, smoked bronze) and
+/// GPU-blurred subsurface glow. Zero radar sweeps, zero neon orange haze, zero purple.
+pub fn paint_luminous_bezel_surface(
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    age: Option<f32>,
+    still: bool,
+    strength: f32,
+    dark_mode: bool,
+    window: &mut Window,
+) {
+    if age.is_none() {
+        return;
+    }
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.005 {
+        return;
+    }
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 4.0 || h <= 4.0 {
+        return;
+    }
+
+    let p = luminous_bezel_params(age, still, s, dark_mode);
+    let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+    let corners = Corners::all(px(r));
+    let dx = p.theta.cos();
+    let dy = p.theta.sin();
+
+    // Warm studio metal palette (no purple).
+    let champagne = hex(0xf6d279);
+    let amber = hex(0xe37b2c);
+    let ember = hex(0xb84323);
+    let smoked_bronze = hex(0x3d2418);
+
+    // 1. Restrained outer ambient aura (tight warm spill, never neon fog).
+    let outer_shadows = [
+        BoxShadow {
+            color: amber.opacity(p.outer_alpha),
+            offset: point(px(dx * 2.0), px(dy * 2.0)),
+            blur_radius: px(10.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: ember.opacity(p.outer_alpha * 0.72),
+            offset: point(px(-dx * 1.5), px(-dy * 1.5)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ];
+    window.paint_drop_shadows(bounds, corners, &outer_shadows);
+
+    // 2. Precision 1.5px 4-tone illuminated bezel (three layered directional passes).
+    let bezel_passes = [
+        (p.angle_deg, champagne.opacity(s), smoked_bronze.opacity(s)),
+        (
+            (p.angle_deg + 75.0).rem_euclid(360.0),
+            amber.opacity(0.72 * s),
+            amber.opacity(0.0),
+        ),
+        (
+            (p.angle_deg + 195.0).rem_euclid(360.0),
+            ember.opacity(0.42 * s),
+            ember.opacity(0.0),
+        ),
+    ];
+    for (angle, c0, c1) in bezel_passes {
+        window.paint_quad(PaintQuad {
+            bounds,
+            corner_radii: corners,
+            background: linear_gradient(
+                angle,
+                linear_color_stop(c0, 0.0),
+                linear_color_stop(c1, 1.0),
+            ),
+            border_widths: Edges::all(px(0.0)),
+            border_color: transparent_black(),
+            border_style: BorderStyle::Solid,
+        });
+    }
+
+    // 3. Recessed deep anodized obsidian cap.
+    let bezel = p.bezel_width;
+    let inner = Bounds::new(
+        point(bounds.origin.x + px(bezel), bounds.origin.y + px(bezel)),
+        size(
+            px((w - bezel * 2.0).max(0.0)),
+            px((h - bezel * 2.0).max(0.0)),
+        ),
+    );
+    let inner_corners = Corners::all(px((r - bezel).max(0.0)));
+    let (cap_top, cap_bottom) = if dark_mode {
+        (hex(0x1b1816).opacity(s), hex(0x110f0e).opacity(s))
+    } else {
+        (hex(0x1f1b19).opacity(s), hex(0x131110).opacity(s))
+    };
+    window.paint_quad(PaintQuad {
+        bounds: inner,
+        corner_radii: inner_corners,
+        background: linear_gradient(
+            180.0,
+            linear_color_stop(cap_top, 0.0),
+            linear_color_stop(cap_bottom, 1.0),
+        ),
+        border_widths: Edges::all(px(0.0)),
+        border_color: transparent_black(),
+        border_style: BorderStyle::Solid,
+    });
+
+    // 4. Subsurface GPU-blurred internal glow + crisp 1px top inner bevel catchlight.
+    let insets = [
+        BoxShadow {
+            color: hex(0xf5a623).opacity(0.26 * s),
+            offset: point(px(dx * 4.5), px(dy * 3.5)),
+            blur_radius: px(14.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+        BoxShadow {
+            color: hex(0xc84b24).opacity(0.18 * s),
+            offset: point(px(-dx * 3.5), px(-dy * 3.0)),
+            blur_radius: px(16.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+        BoxShadow {
+            color: hex(0xfff8eb).opacity(0.11 * s),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(1.5),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+    ];
+    window.paint_inset_shadows(inner, inner_corners, &insets);
+}
+
 /// Paints the full multi-layer optical material stack directly into `window` at `bounds`.
 /// Reusable both via `optical_surface_backdrop` and inside custom canvas primitives (sliders,
 /// timeline clips, playhead pills).
@@ -2733,6 +2917,28 @@ pub fn director_notes_mark(color: Hsla) -> Div {
     })
 }
 
+/// Compact edit-history mark: three horizontal edit tracks with a crisp vertical cut notch.
+pub fn edits_history_mark(color: Hsla) -> Div {
+    vector_mark(12.0, 12.0, move |origin, window| {
+        let mut bars = PathBuilder::stroke(px(1.35));
+        bars.move_to(point(origin.x + px(1.5), origin.y + px(2.75)));
+        bars.line_to(point(origin.x + px(9.0), origin.y + px(2.75)));
+        bars.move_to(point(origin.x + px(1.5), origin.y + px(6.0)));
+        bars.line_to(point(origin.x + px(10.5), origin.y + px(6.0)));
+        bars.move_to(point(origin.x + px(1.5), origin.y + px(9.25)));
+        bars.line_to(point(origin.x + px(6.5), origin.y + px(9.25)));
+        if let Ok(path) = bars.build() {
+            window.paint_path(path, color);
+        }
+        let mut notch = PathBuilder::stroke(px(1.35));
+        notch.move_to(point(origin.x + px(9.5), origin.y + px(7.6)));
+        notch.line_to(point(origin.x + px(9.5), origin.y + px(10.9)));
+        if let Ok(path) = notch.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// A padlock for `Lock <time>`: closed and filled when `locked`, open when not.
 pub fn lock_clamp_mark(color: Hsla, locked: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
@@ -3504,5 +3710,34 @@ mod tests {
             levels,
             (0..4).map(|i| meter_bar_level(8, i)).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn luminous_bezel_stays_calm_and_restrained() {
+        let period = MAX_BEZEL_PERIOD_SECS;
+        assert!(period >= 5.0, "bezel period must stay calm: {period}");
+
+        let dark = luminous_bezel_params(Some(1.5), false, 1.0, true);
+        let light = luminous_bezel_params(Some(1.5), false, 1.0, false);
+        assert!(
+            dark.bezel_width <= 2.0,
+            "bezel must stay crisp and thin: {}",
+            dark.bezel_width
+        );
+        assert!(
+            dark.outer_alpha <= 0.30,
+            "dark halo too loud: {}",
+            dark.outer_alpha
+        );
+        assert!(
+            light.outer_alpha <= 0.22,
+            "light halo too loud: {}",
+            light.outer_alpha
+        );
+
+        let still_a = luminous_bezel_params(Some(0.0), true, 1.0, true);
+        let still_b = luminous_bezel_params(Some(3.7), true, 1.0, true);
+        assert_eq!(still_a.angle_deg, 135.0);
+        assert_eq!(still_a.angle_deg, still_b.angle_deg);
     }
 }

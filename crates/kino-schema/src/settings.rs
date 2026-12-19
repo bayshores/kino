@@ -38,6 +38,7 @@ impl SettingsBounds {
     };
     pub const FRAMES_AT_ONCE: NumericBound = NumericBound { min: 1, max: 8 };
     pub const KEEP_FREE_PERCENT: NumericBound = NumericBound { min: 5, max: 60 };
+    pub const MAX_HELPER_AGENTS: NumericBound = NumericBound { min: 1, max: 6 };
     pub const GRAPHICS_NAME: NumericBound = NumericBound { min: 1, max: 120 };
     pub const SCRIM_OPACITY: NumericBound = NumericBound { min: 0, max: 70 };
 }
@@ -209,6 +210,10 @@ impl Default for ExportSettings {
     }
 }
 
+fn default_max_helper_agents() -> u8 {
+    2
+}
+
 /// Render and preview cache compute settings (`settings.compute`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,6 +223,8 @@ pub struct ComputeSettings {
     pub graphics: String,
     pub frames_at_once: FramesAtOnce,
     pub keep_free_percent: u64,
+    #[serde(default = "default_max_helper_agents")]
+    pub max_helper_agents: u8,
     pub render_cache_megabytes: u64,
     pub preview_cache: bool,
     pub preview_cache_megabytes: u64,
@@ -233,6 +240,7 @@ impl Default for ComputeSettings {
             graphics: "auto".to_string(),
             frames_at_once: FramesAtOnce::default(),
             keep_free_percent: 20,
+            max_helper_agents: default_max_helper_agents(),
             render_cache_megabytes: 512,
             preview_cache: true,
             preview_cache_megabytes: 2048,
@@ -676,6 +684,16 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             Some(n) => settings.compute.keep_free_percent = n,
                             None => {
                                 dropped.push("compute.keepFreePercent: out of bounds".to_string())
+                            }
+                        },
+                        "maxHelperAgents" => match field_val.as_u64().filter(|&n| {
+                            (SettingsBounds::MAX_HELPER_AGENTS.min
+                                ..=SettingsBounds::MAX_HELPER_AGENTS.max)
+                                .contains(&n)
+                        }) {
+                            Some(n) => settings.compute.max_helper_agents = n as u8,
+                            None => {
+                                dropped.push("compute.maxHelperAgents: out of bounds".to_string())
                             }
                         },
                         "renderCacheMegabytes" => match field_val.as_u64().filter(|&n| {

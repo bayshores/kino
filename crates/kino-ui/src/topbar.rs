@@ -7,9 +7,7 @@
 //!   Pause agent shows its words; the others keep their width and show theirs in a tag below
 //!   on hover, so the row never shifts under the pointer.
 //! - Right (pixel-locked): `[Stage Edition]` on Home or `[Export]` on Your Video +
-//!   pixel-locked `[Theme | Settings]` glass pod on every screen.
-
-use std::time::Duration;
+//!   pixel-locked `[Settings]` glass pod on every screen.
 
 use gpui::{
     AnyElement, App, Div, FontWeight, Hsla, MouseButton, Stateful, Window, deferred, div, hsla,
@@ -20,18 +18,16 @@ use crate::components::{
     CrystalTone, OpticalMaterial, chevron_down_mark, crystal_button, crystal_button_words,
     director_notes_mark, export_gate_mark, follow_reticle_mark, liquid_glass_pod,
     liquid_glass_stage_pod, morphing_glass_control, optical_drop_shadows, optical_surface_backdrop,
-    page_shelter, pause_blades_mark, settings_sliders_mark, stage_edition_mark, theme_half_mark,
+    page_shelter, pause_blades_mark, settings_sliders_mark, stage_edition_mark,
     timeline_tracks_mark,
 };
 use crate::motion::{
-    SizeAxis, ease_size, key_fade, mix, presence, presence_keep, presence_w, text_swap, tween,
-    tween_on,
+    SizeAxis, ease_size, key_fade, mix, presence_keep, presence_w, text_swap, tween, tween_on,
 };
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
     ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoYourVideo, OverlayState,
-    StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent, ToggleTheme,
-    ToggleTimeline,
+    StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent, ToggleTimeline,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
@@ -39,8 +35,6 @@ use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 const POD_H: f32 = 38.0;
 /// Your Video center pod height housing `34x34` circular jewel controls (`px=5, gap=5`).
 const CENTER_POD_H: f32 = 44.0;
-/// Pixel-locked width of `[Theme | Settings]` capsule (`5 + 28 + 4 + 28 + 5 = 70px`).
-const UTILITY_POD_W: f32 = 70.0;
 /// Width of the idle Export pod, so it can ease to the progress pod's width.
 const EXPORT_IDLE_W: f32 = 100.0;
 
@@ -164,7 +158,6 @@ pub enum TopbarEvent {
     CycleStageEdition,
     OpenUpdates,
     OpenCrewActivity,
-    ToggleTheme,
     ToggleRenderMenu,
     OpenRenders,
     StopRecording,
@@ -217,7 +210,6 @@ pub fn render_topbar_with_fullscreen(
             | TopbarEvent::OpenUpdates => {
                 window.dispatch_action(Box::new(GoSettings), cx);
             }
-            TopbarEvent::ToggleTheme => window.dispatch_action(Box::new(ToggleTheme), cx),
             TopbarEvent::ToggleRenderMenu => window.dispatch_action(Box::new(StartRender), cx),
             TopbarEvent::ToggleHold
             | TopbarEvent::ToggleShare
@@ -399,9 +391,10 @@ where
     };
 
     let on_brand = on_event.clone();
-    let switcher_active = matches!(state.overlay, OverlayState::ProjectSwitcher);
+    let allow_switcher = !is_home && state.screen != AppScreen::Projects;
+    let switcher_active = allow_switcher && matches!(state.overlay, OverlayState::ProjectSwitcher);
 
-    palette
+    let pod = palette
         .pod(theme, "pod-left")
         .px(px(12.0))
         .gap(px(6.0))
@@ -418,14 +411,45 @@ where
                 .child(palette.wash(999.0))
                 .on_click(move |_, window, cx| on_brand(TopbarEvent::GoHome, window, cx))
                 .child("kino"),
-        )
-        .child(render_context_switcher(
+        );
+
+    if allow_switcher {
+        pod.child(render_context_switcher(
             context_label,
             max_w,
             switcher_active,
             palette,
             on_event,
         ))
+    } else {
+        pod.child(render_static_context_label(context_label, max_w, palette))
+    }
+}
+
+fn render_static_context_label(title: String, max_w: f32, palette: PodPalette) -> Stateful<Div> {
+    let matte = crate::theme::matte_look();
+    let radius = if matte { 7.0 } else { 999.0 };
+    div()
+        .id("topbar-context-label")
+        .h(px(28.0))
+        .max_w(px(max_w))
+        .px(px(9.0))
+        .rounded(px(radius))
+        .flex()
+        .flex_row()
+        .items_center()
+        .text_color(palette.fg_mid)
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(text_swap("switcher-words", title)),
+        )
 }
 
 fn render_context_switcher<F>(
@@ -438,6 +462,10 @@ fn render_context_switcher<F>(
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::ProjectPicker,
+        "topbar-project-switcher",
+    );
     let matte = crate::theme::matte_look();
     let lit_bg = if matte {
         // Matte look: the open menu's button is a quiet neutral block, not a blue pill.
@@ -574,7 +602,9 @@ where
     })
     .on_click(move |_, window, cx| on_follow_click(TopbarEvent::ToggleFollowAgent, window, cx));
 
-    let timeline_icon_color = if state.timeline_open || hover.timeline > 0.05 {
+    let timeline_ready = state.timeline_ready();
+    let timeline_hover = if timeline_ready { hover.timeline } else { 0.0 };
+    let timeline_icon_color = if state.timeline_open || timeline_hover > 0.05 {
         theme.fg0
     } else {
         theme.fg_mid
@@ -635,6 +665,19 @@ where
 
     // Who is working is shown in Director notes, not as name chips in the topbar.
     let _ = fonts;
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::PauseAgent, "topbar-hold");
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::FollowAgent,
+        "topbar-follow-agent",
+    );
+    if timeline_ready {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::ToggleTimeline,
+            "topbar-timeline",
+        );
+    }
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::ToggleNotes, "topbar-chat");
+    let theme_timeline = *theme;
     div().flex().flex_row().items_center().child(
         liquid_glass_pod(theme, 999.0)
             .h(px(CENTER_POD_H))
@@ -647,12 +690,15 @@ where
                 hover.follow,
                 theme,
             ))
-            .child(with_hover_tag(
-                timeline_btn,
-                timeline_label,
-                hover.timeline,
-                theme,
-            ))
+            .child(presence_w("topbar-timeline-in", timeline_ready, move |t| {
+                with_hover_tag(
+                    timeline_btn,
+                    timeline_label,
+                    timeline_hover,
+                    &theme_timeline,
+                )
+                .when(t < 1.0, |el| el.opacity(t))
+            }))
             .child(with_hover_tag(notes_btn, notes_label, hover.notes, theme)),
     )
 }
@@ -697,21 +743,22 @@ fn with_hover_tag(button: impl IntoElement, label: &'static str, t: f32, theme: 
     )
 }
 
-/// Pixel-locked right utility capsule (`[Theme | Settings]`) present on EVERY screen.
-/// Fixed `70x38px` (`px=5, gap=4`) housing `28x28` circular buttons so the active Sapphire
-/// Settings ring always has 5px breathing margin and never clips against the right capsule wall.
+/// Pixel-locked right utility capsule (`[Settings]`) present on EVERY screen.
+/// Fixed `38x38px` (`px=5`) housing a `28x28` circular button so the active Sapphire
+/// Settings ring always has 5px breathing margin.
 fn render_utility_capsule<F>(
     settings_active: bool,
     palette: PodPalette,
     theme: &KinoTheme,
     on_event: F,
-) -> crate::motion::Tween
+) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let on_theme = on_event.clone();
-    let on_settings = on_event;
-
+    crate::ui_rules::claim_control(
+        crate::ui_rules::ControlRole::SettingsAccess,
+        "topbar-settings",
+    );
     let mut settings_btn = div()
         .id("topbar-settings")
         .relative()
@@ -722,7 +769,7 @@ where
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .on_click(move |_, window, cx| on_settings(TopbarEvent::OpenSettings, window, cx));
+        .on_click(move |_, window, cx| on_event(TopbarEvent::OpenSettings, window, cx));
 
     // The sapphire disc and the ink ease in and out when Settings opens or closes.
     let theme_c = *theme;
@@ -747,46 +794,16 @@ where
             settings_sliders_mark(mix(quiet_ink, lit_ink, settle(t)))
         }));
 
-    // Home over its photo looks the same in the dark and the light theme, so the theme
-    // button is left out there: a button that changes nothing on screen reads as broken.
-    // It fades while the pod eases to its new width.
-    let show_theme = !palette.over_stage;
-    let theme_ink = palette.fg0;
-    let theme_btn = div()
-        .id("topbar-theme")
-        .w(px(28.0))
-        .h(px(28.0))
-        .rounded(px(999.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .child(palette.wash(999.0))
-        .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
-        .child(
-            tween_on("theme-mark-turn", theme.mode.is_light(), move |t| {
-                theme_half_mark(theme_ink, t)
-            })
-            .duration(Duration::from_millis(320)),
-        );
-    let pod = palette
+    palette
         .pod(theme, "pod-utility")
+        .w(px(POD_H))
         .px(px(5.0))
-        .gap(px(4.0))
         .justify_center()
         .flex_shrink_0()
-        .child(presence("topbar-theme-in", show_theme, move |t| {
-            theme_btn.when(t < 1.0, |btn| btn.opacity(t))
-        }))
-        .child(settings_btn);
-    tween(
-        "pod-utility-w",
-        if show_theme { UTILITY_POD_W } else { POD_H },
-        move |w| pod.w(px(w)),
-    )
+        .child(settings_btn)
 }
 
-/// Right pods on Unified Home: `[Stage Edition] [Theme | Settings]`.
+/// Right pods on Unified Home: `[Stage Edition] [Settings]`.
 fn render_home_right_pods<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -807,6 +824,10 @@ where
         .flex_shrink_0();
 
     if state.settings.stage_mode != StageBackgroundMode::Plain {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::StageBackdrop,
+            "topbar-stage-edition",
+        );
         let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
         let on_cycle = on_event.clone();
         let on_right_click = on_event.clone();
@@ -852,7 +873,7 @@ where
 }
 
 /// Right pods on Secondary screens (`Settings`, `Projects`):
-/// Keeps `[Theme | Settings]` pixel-locked on the far right, ALWAYS keeps `"Back to stage"`
+/// Keeps `[Settings]` pixel-locked on the far right, ALWAYS keeps `"Back to stage"`
 /// reachable (even while an export is running), and shows active render progress alongside it.
 #[allow(clippy::too_many_arguments)]
 fn render_secondary_right_pods<F>(
@@ -916,7 +937,7 @@ where
     ))
 }
 
-/// Right pods on `Your Video`: optional Needs / Rec pill + AuroFlow Sapphire `[Export]` + `[Theme | Settings]`.
+/// Right pods on `Your Video`: optional Needs / Rec pill + AuroFlow Sapphire `[Export]` + `[Settings]`.
 fn render_editing_right_pods<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -1024,6 +1045,7 @@ where
     };
 
     let busy = active_render.is_some();
+    crate::ui_rules::claim_control(crate::ui_rules::ControlRole::ExportVideo, "topbar-render");
     let pod = if let Some(render) = active_render {
         let pct = render.progress_pct.min(100);
         let label = if tight {

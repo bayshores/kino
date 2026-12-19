@@ -25,10 +25,10 @@ use kino_ui::{
     AboutKino, AppScreen, AppState, BundledFonts, CheckForUpdates, CloseWindow, CopyText, CutText,
     DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoYourVideo, HideApp, HideOtherApps,
     KinoWorkspaceView, MinimizeWindow, OpenLicenses, OpenPalette, OpenPermissions, OpenProjectPage,
-    OpenReleaseNotes, OpenTools, OverlayState, PasteText, RedoTurn, SettingsSection, ShowAllApps,
-    StageMode, StartRender, StepBack, StepForward, ThemeMode, ThemePreference, ToggleDrawer,
-    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
-    UndoTurn, ZoomWindow, capture_workspace_png, register_bundled_fonts,
+    OpenReleaseNotes, OpenTools, OverlayState, PasteText, RedoTurn, SelectAll, SettingsSection,
+    ShowAllApps, StageMode, StartRender, StepBack, StepForward, ThemeMode, ThemePreference,
+    ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme,
+    ToggleTimeline, UndoTurn, ZoomWindow, capture_workspace_png, register_bundled_fonts,
     register_workspace_keybindings,
 };
 
@@ -244,6 +244,8 @@ fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
 fn build_fixture(name: &str) -> AppState {
     match name.to_ascii_lowercase().as_str() {
         "empty" | "empty-1s" => AppState::demo_empty_1s(),
+        "agent-working" => AppState::demo_agent_working(true),
+        "agent-working-file" => AppState::demo_agent_working(false),
         "new" | "new-video" => AppState::demo_new_video(DockLayout::TahoeGlass),
         "decision" | "try" => AppState::demo_decision_try(),
         "reference" | "sound" => AppState::demo_reference_sound(),
@@ -466,6 +468,7 @@ fn build_app_menus() -> Vec<Menu> {
                 MenuItem::os_action("Cut", CutText, OsAction::Cut),
                 MenuItem::os_action("Copy", CopyText, OsAction::Copy),
                 MenuItem::os_action("Paste", PasteText, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Command Palette...", OpenPalette),
             ],

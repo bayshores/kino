@@ -577,7 +577,7 @@ fn main() {
                         detail: detail.into(),
                         result: result.into(),
                         failed,
-                        at_ms: None,
+                        ..Default::default()
                     }
                 };
                 s.live_steps = vec![
@@ -617,155 +617,18 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
-            // Brand-new project right after sending the first prompt: animated startup canvas
-            // on the stage, expanded Plan checklist and live steps in the single tabless chat.
+            // Brand-new project while the agent works: the stage desk shows what it opens (the
+            // newest, a search of guarded folders, in front) and the chat says what each call
+            // touched.
             "stage-startup-working",
-            {
-                let mut s = AppState::demo_empty_1s();
-                s.stage_mode = StageMode::Live;
-                s.drawer_open = true;
-                s.scenes.clear();
-                s.layers.clear();
-                s.media.clear();
-                s.project.title = "Launch teaser".into();
-                s.voice.working = true;
-                s.voice.work_phase = "Researching visual pacing".into();
-                s.chat_messages = vec![kino_ui::state::ChatMessage {
-                    id: "m-1".into(),
-                    sender: "You".into(),
-                    is_user: true,
-                    text: "Make a kinetic 15-second launch teaser with bold type and crisp cuts."
-                        .into(),
-                    timestamp_label: "10:15 PM".into(),
-                    frame_time_secs: None,
-                    is_frame_note: false,
-                    work_steps: Vec::new(),
-                    project_rev: None,
-                }];
-                s.plan_progress = Some(kino_ui::state::PlanProgress {
-                    done: 1,
-                    total: 4,
-                    current: "Research pacing and pick fonts".into(),
-                    steps: vec![
-                        kino_ui::state::PlanStepItem {
-                            text: "Set up 1080p canvas at 30 fps".into(),
-                            done: true,
-                        },
-                        kino_ui::state::PlanStepItem {
-                            text: "Research pacing and pick fonts".into(),
-                            done: false,
-                        },
-                        kino_ui::state::PlanStepItem {
-                            text: "Build Act 1 typography reveal".into(),
-                            done: false,
-                        },
-                        kino_ui::state::PlanStepItem {
-                            text: "Inspect frames and render preview".into(),
-                            done: false,
-                        },
-                    ],
-                });
-                s.live_steps = vec![
-                    kino_ui::state::WorkStep {
-                        summary: "Setting up the project".into(),
-                        done: true,
-                        detail: "1920x1080 at 30 fps".into(),
-                        result: "ready".into(),
-                        failed: false,
-                        at_ms: None,
-                    },
-                    kino_ui::state::WorkStep {
-                        summary: "Writing the plan".into(),
-                        done: true,
-                        detail: "4 steps".into(),
-                        result: String::new(),
-                        failed: false,
-                        at_ms: None,
-                    },
-                    kino_ui::state::WorkStep {
-                        summary: "Looking up moves".into(),
-                        done: false,
-                        detail: "Kinetic launch openers and clean serif pairings".into(),
-                        result: String::new(),
-                        failed: false,
-                        at_ms: None,
-                    },
-                ];
-                s.open_steps.insert(kino_ui::state::PLAN_STEPS_ID.into());
-                s
-            },
+            AppState::demo_agent_working(true),
             1280,
             800,
             ThemeMode::Dark,
         ),
         (
             "stage-startup-working-light",
-            {
-                let mut s = AppState::demo_empty_1s();
-                s.stage_mode = StageMode::Live;
-                s.drawer_open = true;
-                s.scenes.clear();
-                s.layers.clear();
-                s.media.clear();
-                s.project.title = "Launch teaser".into();
-                s.voice.working = true;
-                s.voice.work_phase = "Researching visual pacing".into();
-                s.chat_messages = vec![kino_ui::state::ChatMessage {
-                    id: "m-1".into(),
-                    sender: "You".into(),
-                    is_user: true,
-                    text: "Make a kinetic 15-second launch teaser with bold type and crisp cuts."
-                        .into(),
-                    timestamp_label: "10:15 PM".into(),
-                    frame_time_secs: None,
-                    is_frame_note: false,
-                    work_steps: Vec::new(),
-                    project_rev: None,
-                }];
-                s.plan_progress = Some(kino_ui::state::PlanProgress {
-                    done: 1,
-                    total: 4,
-                    current: "Research pacing and pick fonts".into(),
-                    steps: vec![
-                        kino_ui::state::PlanStepItem {
-                            text: "Set up 1080p canvas at 30 fps".into(),
-                            done: true,
-                        },
-                        kino_ui::state::PlanStepItem {
-                            text: "Research pacing and pick fonts".into(),
-                            done: false,
-                        },
-                        kino_ui::state::PlanStepItem {
-                            text: "Build Act 1 typography reveal".into(),
-                            done: false,
-                        },
-                        kino_ui::state::PlanStepItem {
-                            text: "Inspect frames and render preview".into(),
-                            done: false,
-                        },
-                    ],
-                });
-                s.live_steps = vec![
-                    kino_ui::state::WorkStep {
-                        summary: "Setting up the project".into(),
-                        done: true,
-                        detail: "1920x1080 at 30 fps".into(),
-                        result: "ready".into(),
-                        failed: false,
-                        at_ms: None,
-                    },
-                    kino_ui::state::WorkStep {
-                        summary: "Looking up moves".into(),
-                        done: false,
-                        detail: "Kinetic launch openers and clean serif pairings".into(),
-                        result: String::new(),
-                        failed: false,
-                        at_ms: None,
-                    },
-                ];
-                s.open_steps.insert(kino_ui::state::PLAN_STEPS_ID.into());
-                s
-            },
+            AppState::demo_agent_working(false),
             1280,
             800,
             ThemeMode::Light,
@@ -1192,6 +1055,61 @@ fn main() {
             800,
             ThemeMode::Dark,
         ),
+        (
+            "chat-markdown",
+            {
+                use kino_ui::ChatMessage;
+                let mut s = AppState::demo_populated();
+                s.crew.clear();
+                s.drawer_open = true;
+                s.drawer_tab = DrawerTab::Chat;
+                s.chat_messages = vec![
+                    ChatMessage {
+                        id: "md-u1".to_string(),
+                        sender: "You".to_string(),
+                        is_user: true,
+                        text: "> Check the final export levels\n\nExport a 1080p draft and summarize the stems.".to_string(),
+                        timestamp_label: "02:04".to_string(),
+                        frame_time_secs: None,
+                        is_frame_note: false,
+                        work_steps: Vec::new(),
+                        project_rev: Some(4),
+                    },
+                    ChatMessage {
+                        id: "md-a1".to_string(),
+                        sender: "Agent".to_string(),
+                        is_user: false,
+                        text: "\
+### Output file
+- **Video:** [out.mp4](file:///Users/seane/Library/Application%20Support/kino/data/agent/chat/2ea4a0eba404/work/out.mp4) (1920×1080, 30 fps, `H.264 High` at 20.1 Mbps)
+- **Measured audio:** `-11.3 LUFS` integrated, `-1.3 dBTP` true peak
+
+### What is inside (built by [build_audio.py](file:///Users/seane/work/scripts/build_audio.py) and [render_plates.py](file:///Users/seane/work/scripts/render_plates.py))
+1. Audio mix (*4 live stems* in kino): Scorned cut
+2. Visual plates rendered at `60 fps`
+
+| Stem | Level |
+| :--- | ---: |
+| Music | `-12.0 dB` |
+| SFX | `-6.5 dB` |
+
+```sh
+ffmpeg -i out.mp4 -af ebur128 -f null -
+```"
+                        .to_string(),
+                        timestamp_label: "02:06".to_string(),
+                        frame_time_secs: None,
+                        is_frame_note: false,
+                        work_steps: Vec::new(),
+                        project_rev: None,
+                    },
+                ];
+                s
+            },
+            1440,
+            900,
+            ThemeMode::Dark,
+        ),
     ];
 
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
@@ -1253,6 +1171,7 @@ fn main() {
     let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
 
     steady_menus();
+    every_screen_has_no_redundant_controls();
 }
 
 /// The Home menus keep one place and size whatever the pointer rests on or picks (AGENTS.md,
@@ -1380,5 +1299,137 @@ fn assert_one_place(key: &str, names: &[String], states: Vec<AppState>) {
             f32::from(place.origin.y) >= 0.0 && bottom <= 800.0 && right <= 1280.0,
             "{key} runs out of the 1280x800 window for {name}: {place:?}"
         );
+    }
+}
+
+fn every_screen_has_no_redundant_controls() {
+    let cases = [
+        ("home", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::NewVideo;
+            s.home_vault_open = false;
+            s
+        }),
+        ("home-vault", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::NewVideo;
+            s.home_vault_open = true;
+            s
+        }),
+        ("your-video", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s
+        }),
+        ("your-video-working-drawer-open", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s.drawer_open = true;
+            s.drawer_idle_rail = false;
+            s.drawer_tab = DrawerTab::Chat;
+            s.voice.working = true;
+            s.voice.work_phase = "Thinking".to_string();
+            s.voice.headline = "Thinking".to_string();
+            s.voice.work_started_at_ms = Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64 - 165_000)
+                    .unwrap_or(0),
+            );
+            s.live_steps = vec![
+                kino_ui::state::WorkStep {
+                    summary: "Detect exact BPM and downbeat phase".into(),
+                    target: "python3".into(),
+                    done: true,
+                    ..Default::default()
+                },
+                kino_ui::state::WorkStep {
+                    summary: "Reading a file".into(),
+                    target: "features.md".into(),
+                    done: true,
+                    ..Default::default()
+                },
+                kino_ui::state::WorkStep {
+                    summary: "List footage durations and brand texture assets".into(),
+                    target: "ffprobe".into(),
+                    done: true,
+                    ..Default::default()
+                },
+            ];
+            s
+        }),
+        ("your-video-working-drawer-closed", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s.drawer_open = false;
+            s.drawer_idle_rail = true;
+            s.drawer_pinned = false;
+            s.voice.working = true;
+            s.voice.work_phase = "Thinking".to_string();
+            s.voice.headline = "Thinking".to_string();
+            s
+        }),
+        ("your-video-edits-open", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s.drawer_open = true;
+            s.drawer_idle_rail = false;
+            s.drawer_tab = DrawerTab::Chat;
+            s.open_steps.insert("edits".to_string());
+            s
+        }),
+        ("projects", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Projects;
+            s
+        }),
+        ("settings", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Settings(SettingsSection::General);
+            s
+        }),
+        ("settings-performance", {
+            let mut s = AppState::demo_populated();
+            s.screen = AppScreen::Settings(SettingsSection::Performance);
+            s
+        }),
+    ];
+
+    let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
+    if let Some(dir) = &keep_dir {
+        fs::create_dir_all(dir).expect("create snapshot dir");
+    }
+    for (name, base_state) in cases {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let mut state = base_state.clone();
+            state.settings.theme_mode = mode;
+            state.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+            let tag = mode.label().to_ascii_lowercase();
+            let filename = format!("r6-{name}-{tag}.png");
+            let out_path = match &keep_dir {
+                Some(dir) => dir.join(&filename),
+                None => std::env::temp_dir().join(&filename),
+            };
+            capture_workspace_png(state, 1280, 800, &out_path).unwrap_or_else(|e| {
+                panic!(
+                    "screen '{name}' ({}) failed to render cleanly (or hit R6 duplicate controls): {e}",
+                    mode.label()
+                )
+            });
+            let (pw, ph, bytes) = verify_png(&out_path, 1280, 800);
+            println!("headless_render [r6-{name} / {tag}]: {pw}x{ph} ({bytes} bytes)");
+            if keep_dir.is_none() {
+                let _ = fs::remove_file(&out_path);
+            }
+        }
     }
 }

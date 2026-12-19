@@ -1,7 +1,7 @@
 # Bundled fonts
 
-Inter's normal faces were converted from the matching Fontsource WOFF files to
-TrueType without changing their outlines. Inter's italic faces, Montserrat's
+Inter's normal and italic (400, 600) faces were converted from the matching Fontsource WOFF/WOFF2 files to
+TrueType without changing their outlines. The remaining Inter italic weights, Montserrat's
 faces, and Noto Serif's normal/italic faces are the original Fontsource WOFF2
 files. Fontkit reads those
 bytes in both the browser and export service; exports contain the shaped glyph
