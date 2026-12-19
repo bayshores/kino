@@ -2203,14 +2203,14 @@ fn normalize_minimal_shot(
 
     let explicit_cue = num(shot.get("cue")).filter(|c| *c >= 0.0);
     let cue = explicit_cue.unwrap_or_else(|| r3(*cursor));
-    let raw_dur = num(shot.get("dur"))
-        .filter(|d| *d > 0.0)
-        .unwrap_or_else(|| r3((remaining_time / remaining_shots).max(0.5)));
+    let explicit_dur = num(shot.get("dur")).filter(|d| *d > 0.0);
+    let raw_dur = explicit_dur.unwrap_or_else(|| r3((remaining_time / remaining_shots).max(0.5)));
 
     let dur = if explicit_cue.is_none()
+        && explicit_dur.is_none()
         && let Some(rhythm) = doc.rhythm.as_ref().filter(|r| r.bpm > 0.0)
     {
-        if is_last && shot.get("dur").is_none_or(Value::is_null) && scene_duration > cue + 0.1 {
+        if is_last && scene_duration > cue + 0.1 {
             r3(scene_duration - cue)
         } else {
             let snapped_end = snap_to_rhythm(cue + raw_dur, cue + 0.25, rhythm);
@@ -2225,11 +2225,11 @@ fn normalize_minimal_shot(
         r3(raw_dur)
     };
 
-    shot.entry("cue").or_insert_with(|| json!(cue));
-    if explicit_cue.is_none() && doc.rhythm.is_some() {
+    if explicit_cue.is_none() {
+        shot.insert("cue".into(), json!(cue));
+    }
+    if explicit_dur.is_none() {
         shot.insert("dur".into(), json!(dur));
-    } else {
-        shot.entry("dur").or_insert_with(|| json!(dur));
     }
     *cursor = r3(cue + dur);
 
@@ -3696,7 +3696,7 @@ mod tests {
             kino_schema::BoardSound::None("none".into())
         );
 
-        // 2. Beat-snapped minimal shots when document.rhythm exists.
+        // 2. Rhythm board: omitted dur snaps onto beat grid; explicit valid dur is preserved.
         let mut rdoc = kino_schema::create_document();
         rdoc.name = "Rhythm Board".into();
         rdoc.rhythm = Some(Rhythm {
@@ -3714,18 +3714,53 @@ mod tests {
         let rop = json!({
             "op": "board",
             "shots": [
-                { "dur": 1.35, "text": "Beat one", "move": "drift" },
-                { "text": "Beat two" }
+                { "dur": 1.35, "text": "Explicit dur", "move": "drift" },
+                { "text": "Auto remaining" }
             ]
         });
         let mut rnotes = Vec::new();
         save_board(&mut rdoc, &rop, &rctx, &mut rnotes).expect("rhythm board");
         let rsaved = rdoc.board.as_ref().expect("saved rhythm board");
         assert_eq!(rsaved.shots[0].cue, 0.0);
-        assert_eq!(rsaved.shots[0].dur, 1.5); // snapped 1.35 -> 1.5 beat
-        assert_eq!(rsaved.shots[1].cue, 1.5);
-        assert_eq!(rsaved.shots[1].dur, 2.5); // fills remaining 4.0s with zero gap
+        assert_eq!(rsaved.shots[0].dur, 1.35); // explicit valid dur preserved
+        assert_eq!(rsaved.shots[1].cue, 1.35);
+        assert_eq!(rsaved.shots[1].dur, 2.65); // fills remaining 4.0s with zero gap
         assert_eq!(rsaved.shots[0].pacing, kino_schema::BoardPacing::BeatCut);
+
+        // Omitted dur across 3 shots on 120 BPM snaps internal cut points to the 0.5s beat grid.
+        let snap_op = json!({
+            "op": "board",
+            "shots": [
+                { "text": "Beat A" },
+                { "text": "Beat B" },
+                { "text": "Beat C" }
+            ]
+        });
+        let mut snotes = Vec::new();
+        save_board(&mut rdoc, &snap_op, &rctx, &mut snotes).expect("rhythm snap board");
+        let ssaved = rdoc.board.as_ref().expect("saved snap board");
+        assert_eq!(ssaved.shots[0].cue, 0.0);
+        assert_eq!(ssaved.shots[0].dur, 1.5); // 4.0/3 = 1.333 -> snapped 1.5s
+        assert_eq!(ssaved.shots[1].cue, 1.5);
+        assert_eq!(ssaved.shots[1].dur, 1.5); // 1.5 + 1.25 -> snapped 3.0s
+        assert_eq!(ssaved.shots[2].cue, 3.0);
+        assert_eq!(ssaved.shots[2].dur, 1.0); // fills remaining 4.0s
+
+        // Invalid negative/zero cue and dur are replaced with valid sequential fallbacks.
+        let bad_op = json!({
+            "op": "board",
+            "shots": [
+                { "cue": -1, "dur": 0, "text": "Fix me" },
+                { "cue": -5, "dur": -2, "text": "Fix me too" }
+            ]
+        });
+        let mut bnotes = Vec::new();
+        save_board(&mut doc, &bad_op, &ctx, &mut bnotes).expect("invalid cue/dur replaced");
+        let bsaved = doc.board.as_ref().expect("saved fixed board");
+        assert_eq!(bsaved.shots[0].cue, 0.0);
+        assert!(bsaved.shots[0].dur > 0.0);
+        assert_eq!(bsaved.shots[1].cue, bsaved.shots[0].dur);
+        assert!(bsaved.shots[1].dur > 0.0);
 
         // 3. Full 12-field shot object continues to pass unchanged.
         let full = json!({

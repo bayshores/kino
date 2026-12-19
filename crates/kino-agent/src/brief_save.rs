@@ -722,7 +722,7 @@ pub(crate) fn seed_from_ask(
         Regex::new(r"(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b").unwrap()
     });
     static NEVER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:no|don't|do not|avoid|without)\s+([a-z0-9 ,'-]{2,60}?)(?:[.!?\n]|$)")
+        Regex::new(r"(?i)(?:^|[.!?\n,;]\s*)(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48}?)(?:[.!?\n,;]|$)")
             .unwrap()
     });
 
@@ -825,9 +825,26 @@ pub(crate) fn seed_from_ask(
     };
 
     let never = NEVER_RE
-        .captures(&cleaned)
-        .and_then(|c| c.get(1))
-        .map(|m| trim_to_limit(&format!("avoid {}", m.as_str().trim()), TEXT_LIMIT))
+        .captures_iter(&cleaned)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
+        .find(|phrase| {
+            let low = phrase.to_ascii_lowercase();
+            !phrase.is_empty()
+                && ![
+                    "idea",
+                    "clue",
+                    "worries",
+                    "worry",
+                    "problem",
+                    "doubt",
+                    "matter",
+                    "preference",
+                    "rush",
+                ]
+                .iter()
+                .any(|filler| low == *filler || low.starts_with(&format!("{filler} ")))
+        })
+        .map(|phrase| trim_to_limit(&format!("avoid {phrase}"), TEXT_LIMIT))
         .filter(|s| s.len() > 6)
         .unwrap_or_else(|| "none said (no clashing overlays or clutter)".to_string());
 
@@ -2499,6 +2516,13 @@ mod tests {
         let brief2 = state2.brief.as_ref().expect("brief2");
         assert_eq!(brief2["fields"]["plays_on"]["named"], "landscape");
         assert!(missing_lines(Some(brief2)).is_empty());
+
+        // Conversational "no idea, ..." must not pollute `never`.
+        let (conv_lines, _) = seed_from_ask("I have no idea, make a cool trailer", None, None);
+        let conv_never = conv_lines.iter().find(|(k, _)| k == "never").unwrap().1["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(conv_never, "none said (no clashing overlays or clutter)");
 
         // next_move routes minimal briefs straight to auto A/B/C sketches before playback.
         let (step, call) = next_move(
