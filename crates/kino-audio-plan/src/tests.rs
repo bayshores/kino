@@ -1980,4 +1980,45 @@ fn auto_mix_plan_levels_voice_sets_music_bed_ducks_and_respects_locks() {
             .any(|a| a.name().contains("Duck") || a.name().contains("duck")),
         "ducking animations should be added to overlapping music"
     );
+
+    // Muted music (volume == 0.0) must stay muted and never clamp up to DIP_FLOOR.
+    let (mut muted_doc, msid) = make_doc_with_scene(10.0);
+    let m_voice = make_audio_layer("vo", "Voiceover", "vo.wav", 1.0, 4.0);
+    let mut m_music = make_audio_layer("bgm-muted", "Music", "song.mp3", 0.0, 10.0);
+    m_music.volume = 0.0;
+    muted_doc.scenes[0].layers.extend([m_voice, m_music]);
+    let mut m_lufs = HashMap::new();
+    m_lufs.insert("bgm-muted".to_string(), -10.0);
+    let mut locked = std::collections::HashSet::new();
+    locked.insert("vo".to_string());
+    let mut speech_spans = HashMap::new();
+    speech_spans.insert(
+        "vo".to_string(),
+        vec![TimeSpan {
+            start: 1.5,
+            end: 3.5,
+        }],
+    );
+    let muted_receipt = crate::auto_mix_plan(
+        &mut muted_doc,
+        &msid,
+        &crate::AutoMixOptions {
+            voice_lufs: HashMap::new(),
+            music_lufs: m_lufs,
+            locked_layers: locked,
+            speech_spans,
+            target_voice_lufs: crate::mix::VOICE_TARGET_LUFS,
+        },
+    )
+    .expect("auto_mix_plan succeeds on muted music");
+    let bgm_muted = muted_doc.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "bgm-muted")
+        .unwrap();
+    assert_eq!(bgm_muted.volume, 0.0, "muted music must not be unmuted");
+    assert!(muted_receipt.leveled_voices.is_empty());
+
+    // Invalid scene_id returns an error cleanly.
+    assert!(crate::auto_mix_plan(&mut doc, "no-such-scene", &Default::default()).is_err());
 }

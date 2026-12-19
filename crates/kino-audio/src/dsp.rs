@@ -1549,11 +1549,19 @@ pub fn apply_true_peak_guard(audio: &mut StereoAudio, ceiling_db: f64) -> f64 {
 
     let mut max_peak = 0.0_f64;
     for i in 0..len {
-        let l = (audio.left[i] as f64).abs();
-        let r = (audio.right[i] as f64).abs();
-        max_peak = max_peak.max(l).max(r);
+        let mut l = audio.left[i] as f64;
+        let mut r = audio.right[i] as f64;
+        if !l.is_finite() {
+            l = 0.0;
+            audio.left[i] = 0.0;
+        }
+        if !r.is_finite() {
+            r = 0.0;
+            audio.right[i] = 0.0;
+        }
+        max_peak = max_peak.max(l.abs()).max(r.abs());
     }
-    if max_peak <= ceiling_lin {
+    if max_peak <= ceiling_lin || !max_peak.is_finite() {
         return 0.0;
     }
 
@@ -1571,8 +1579,16 @@ pub fn apply_true_peak_guard(audio: &mut StereoAudio, ceiling_db: f64) -> f64 {
         };
         let (mut l, mut r) = limiter.process_sample(in_l, in_r);
         if i >= latency && out_l.len() < len {
-            l = l.clamp(-ceiling_lin, ceiling_lin);
-            r = r.clamp(-ceiling_lin, ceiling_lin);
+            l = if l.is_finite() {
+                l.clamp(-ceiling_lin, ceiling_lin)
+            } else {
+                0.0
+            };
+            r = if r.is_finite() {
+                r.clamp(-ceiling_lin, ceiling_lin)
+            } else {
+                0.0
+            };
             out_l.push(l as f32);
             out_r.push(r as f32);
         }
@@ -1580,5 +1596,10 @@ pub fn apply_true_peak_guard(audio: &mut StereoAudio, ceiling_db: f64) -> f64 {
 
     audio.left = out_l;
     audio.right = out_r;
-    linear_to_db(ceiling_lin / max_peak).min(0.0)
+    let ratio = ceiling_lin / max_peak;
+    if ratio.is_finite() && ratio > 0.0 {
+        linear_to_db(ratio).min(0.0)
+    } else {
+        0.0
+    }
 }

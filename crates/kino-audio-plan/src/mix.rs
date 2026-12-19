@@ -3847,6 +3847,10 @@ pub fn auto_mix_plan(
                 .iter_mut()
                 .find(|l| l.id == music_id)
         {
+            // Never silently unmute a muted music layer (volume <= 0.0).
+            if layer.volume <= 0.0 {
+                continue;
+            }
             let new_vol = if let Some(&m_lufs) = options.music_lufs.get(&music_id) {
                 let result = line_over_music(
                     LineOverMusicInput {

@@ -914,7 +914,7 @@ fn cut_micro_fades_eliminate_clicks_on_zero_fade_tracks() {
     };
     let mut mixer = AudioMixer::new(cfg);
     mixer.add_track(
-        MixerTrack::new("raw-cut", dc)
+        MixerTrack::new("raw-cut", dc.clone())
             .with_start(0.1)
             .with_duration(0.5)
             .with_fades(0.0, 0.0),
@@ -949,6 +949,21 @@ fn cut_micro_fades_eliminate_clicks_on_zero_fade_tracks() {
         .map(|w| (w[1] - w[0]).abs())
         .fold(0.0_f32, f32::max);
     assert!(max_step < 0.02, "hard click detected: max step {max_step}");
+
+    // Short clip (< 30 ms) caps overlapping micro-fades cleanly at dur * 0.5 with finite samples.
+    let mut short_mixer = AudioMixer::new(cfg);
+    short_mixer.add_track(
+        MixerTrack::new("short-cut", dc)
+            .with_start(0.01)
+            .with_duration(0.02)
+            .with_fades(0.0, 0.0),
+    );
+    let short_out = short_mixer.render_all(0.04);
+    assert!(short_out.left.iter().all(|s| s.is_finite()));
+    let s_mid = (0.02 * sr as f64).round() as usize;
+    let s_start = (0.01 * sr as f64).round() as usize;
+    assert!(short_out.left[s_start].abs() < 0.1);
+    assert!(short_out.left[s_mid] > 0.7);
 }
 
 #[test]
@@ -968,4 +983,13 @@ fn apply_true_peak_guard_clamps_overshoot_to_minus_1_dbtp() {
         peak <= ceiling_lin + 1e-5,
         "peak {peak} exceeded -1.0 dBTP ceiling {ceiling_lin}"
     );
+
+    // Non-finite samples (NaN / Inf) are sanitized safely without returning NaN.
+    let mut poisoned = synth_stereo_sine(OUTPUT_SAMPLE_RATE, 0.05, 440.0, 440.0, 1.2);
+    poisoned.left[10] = f32::NAN;
+    poisoned.right[20] = f32::INFINITY;
+    let p_atten = apply_true_peak_guard(&mut poisoned, TRUE_PEAK_TARGET_DBTP);
+    assert!(p_atten.is_finite());
+    assert!(poisoned.left.iter().all(|s| s.is_finite()));
+    assert!(poisoned.right.iter().all(|s| s.is_finite()));
 }

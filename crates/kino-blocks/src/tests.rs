@@ -872,7 +872,60 @@ fn rhythm_arc_varies_every_consecutive_two_bar_phrase_deterministically() {
 
 #[test]
 fn footage_ops_uses_song_fitted_fades_and_opt_out_sound_design() {
+    let empty_clips = serde_json::Map::new();
     let plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 12.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 12.0, "in": 0.0, "duration": 12.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0, "volume": 0.8 },
+        "hits": [
+            { "at": 0.0, "weight": 0.99 },
+            { "at": 6.0, "weight": 0.95 },
+            { "at": 2.0, "weight": 0.7 }
+        ],
+        "sfx": [{ "src": "whoosh.wav", "kind": "whoosh" }],
+    });
+    let ops = crate::footage_plan::footage_ops(&plan, &empty_clips, None);
+    let music_op = ops
+        .iter()
+        .find(|o| o.get("name").and_then(|v| v.as_str()) == Some("music"))
+        .expect("music layer op");
+    let anims = music_op["animations"].as_array().unwrap();
+    let fade_in = anims[0]["duration"].as_f64().unwrap();
+    let fade_out = anims[1]["duration"].as_f64().unwrap();
+    let fade_out_ease = anims[1]["easing"].as_str().unwrap();
+    assert!(
+        fade_in.is_finite() && (0.05..=0.5).contains(&fade_in),
+        "fade_in out of song-fitted bounds: {fade_in}"
+    );
+    assert!(
+        fade_out.is_finite() && (0.25..=1.2).contains(&fade_out),
+        "fade_out out of song-fitted bounds: {fade_out}"
+    );
+    assert!(
+        matches!(fade_out_ease, "quart-out" | "ease-in"),
+        "unexpected fade_out easing: {fade_out_ease}"
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("place_sounds")),
+        "expected place_sounds when real sfx and strong hits are present"
+    );
+    // song_move must pick the strongest non-opening peak hit (6.0 s), never t = 0.0.
+    let song_move = ops
+        .iter()
+        .find(|o| o.get("op").and_then(|v| v.as_str()) == Some("song_move"))
+        .expect("expected song_move on peak hit");
+    assert_eq!(song_move["at"].as_f64(), Some(6.0));
+
+    // (a) Real SFX present + soundDesign: false must suppress place_sounds and song_move.
+    let opt_out_plan = json!({
         "width": 1920,
         "height": 1080,
         "fps": 30,
@@ -885,30 +938,21 @@ fn footage_ops_uses_song_fitted_fades_and_opt_out_sound_design() {
         "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0, "volume": 0.8 },
         "hits": [{ "at": 4.0, "weight": 0.9 }],
         "sfx": [{ "src": "whoosh.wav", "kind": "whoosh" }],
+        "soundDesign": false,
     });
-    let empty_clips = serde_json::Map::new();
-    let ops = crate::footage_plan::footage_ops(&plan, &empty_clips, None);
-    let music_op = ops
-        .iter()
-        .find(|o| o.get("name").and_then(|v| v.as_str()) == Some("music"))
-        .expect("music layer op");
-    let anims = music_op["animations"].as_array().unwrap();
-    let fade_in = anims[0]["duration"].as_f64().unwrap();
-    let fade_out = anims[1]["duration"].as_f64().unwrap();
-    assert_ne!(fade_in, 0.6, "hardcoded 0.6 s fade-in must be replaced");
-    assert_ne!(fade_out, 1.8, "hardcoded 1.8 s fade-out must be replaced");
+    let opt_out_ops = crate::footage_plan::footage_ops(&opt_out_plan, &empty_clips, None);
     assert!(
-        ops.iter()
-            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("place_sounds")),
-        "expected place_sounds when real sfx and strong hits are present"
+        !opt_out_ops
+            .iter()
+            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("place_sounds"))
     );
     assert!(
-        ops.iter()
-            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("song_move")),
-        "expected song_move on strong hit"
+        !opt_out_ops
+            .iter()
+            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("song_move"))
     );
 
-    // Without real SFX assets, no fake place_sounds op should be invented.
+    // (b) No SFX assets + default soundDesign must not invent fake place_sounds ops.
     let no_sfx_plan = json!({
         "width": 1920,
         "height": 1080,
@@ -921,7 +965,6 @@ fn footage_ops_uses_song_fitted_fades_and_opt_out_sound_design() {
         ],
         "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0, "volume": 0.8 },
         "hits": [{ "at": 4.0, "weight": 0.9 }],
-        "soundDesign": false,
     });
     let no_sfx_ops = crate::footage_plan::footage_ops(&no_sfx_plan, &empty_clips, None);
     assert!(
@@ -929,9 +972,56 @@ fn footage_ops_uses_song_fitted_fades_and_opt_out_sound_design() {
             .iter()
             .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("place_sounds"))
     );
-    assert!(
-        !no_sfx_ops
-            .iter()
-            .any(|o| o.get("op").and_then(|v| v.as_str()) == Some("song_move"))
+
+    // Omitted music.volume defaults to a finite numeric volume (never JSON null).
+    let no_vol_plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 10.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 10.0, "in": 0.0, "duration": 10.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 0.0, "duration": 20.0 },
+    });
+    let no_vol_ops = crate::footage_plan::footage_ops(&no_vol_plan, &empty_clips, None);
+    let no_vol_music = no_vol_ops
+        .iter()
+        .find(|o| o.get("name").and_then(|v| v.as_str()) == Some("music"))
+        .unwrap();
+    assert_eq!(no_vol_music["properties"]["volume"].as_f64(), Some(1.0));
+    assert_eq!(
+        no_vol_music["animations"][0]["to"]["volume"].as_f64(),
+        Some(1.0)
     );
+    assert_eq!(
+        no_vol_music["animations"][1]["from"]["volume"].as_f64(),
+        Some(1.0)
+    );
+
+    // offset >= source duration produces mediaDuration == 0 and no zero/negative fades.
+    let past_end_plan = json!({
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "duration": 10.0,
+        "bpm": 120.0,
+        "shots": [
+            { "n": 1, "src": "a.mp4", "start": 0.0, "dur": 10.0, "in": 0.0, "duration": 10.0,
+              "layout": { "kind": "fill", "main": { "x": 0, "y": 0, "width": 1920, "height": 1080 } } }
+        ],
+        "music": { "src": "song.mp3", "start": 0.0, "offset": 25.0, "duration": 20.0, "volume": 0.8 },
+    });
+    let past_end_ops = crate::footage_plan::footage_ops(&past_end_plan, &empty_clips, None);
+    let past_end_music = past_end_ops
+        .iter()
+        .find(|o| o.get("name").and_then(|v| v.as_str()) == Some("music"))
+        .unwrap();
+    assert_eq!(
+        past_end_music["properties"]["mediaDuration"].as_f64(),
+        Some(0.0)
+    );
+    assert!(past_end_music["animations"].as_array().unwrap().is_empty());
 }
