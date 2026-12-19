@@ -1902,14 +1902,25 @@ where
             };
             let label_right = label_left + label_w_est;
             // In the matte look the playhead head sits below the tick numbers, so no label hides.
-            let under_pill =
-                !matte && label_left < pill_right + 6.0 && label_right > pill_left - 6.0;
-            let under_chip = new_chip_w > 0.0 && label_right > track_w - new_chip_w - 8.0;
-            if !under_pill && !under_chip {
+            // A label fades out as the playhead pill (or the "N new" chip) comes within 12 px,
+            // instead of popping away as the playhead moves past it.
+            let from_pill = if matte {
+                12.0
+            } else {
+                (label_left - (pill_right + 6.0)).max((pill_left - 6.0) - label_right)
+            };
+            let from_chip = if new_chip_w > 0.0 {
+                (track_w - new_chip_w - 8.0) - label_right
+            } else {
+                12.0
+            };
+            let shown = (from_pill.min(from_chip) / 12.0).clamp(0.0, 1.0);
+            if shown > 0.01 {
                 lane = lane.child(
                     div()
                         .absolute()
                         .left(px(label_left))
+                        .opacity(shown)
                         .top(px(if matte { 6.0 } else { 9.0 }))
                         .font_family(fonts.display.clone())
                         .text_size(px(10.5))
@@ -2342,8 +2353,17 @@ where
                         .px(px(8.0))
                         .rounded(px(7.0))
                         .relative()
-                        .when(sel > 0.001 && !matte, |el| {
-                            el.border_1().border_color(fade(theme.sapphire_rim, sel))
+                        // The rim is always drawn over the chip and fades in, so picking a
+                        // shot never shifts its words by a border's width.
+                        .when(!matte, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(7.0))
+                                    .border_1()
+                                    .border_color(fade(theme.sapphire_rim, sel)),
+                            )
                         })
                         .when(sel > 0.001 && matte, |el| {
                             el.rounded(px(5.0)).bg(theme.fg0.opacity(0.15 * sel))
@@ -2361,17 +2381,23 @@ where
                         .child(
                             div()
                                 .w_full()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
                                 .text_size(px(11.0))
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
                                 .text_color(mix(theme.fg_mid, theme.fg0, sel))
-                                .child(title),
+                                .child(crate::components::steady_weight(
+                                    crate::components::picked_weight(
+                                        sel,
+                                        (FontWeight::MEDIUM, FontWeight::SEMIBOLD),
+                                    ),
+                                    FontWeight::SEMIBOLD,
+                                    move || {
+                                        div()
+                                            .w_full()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(title.clone())
+                                    },
+                                )),
                         )
                 },
             ));

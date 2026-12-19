@@ -1145,7 +1145,8 @@ pub fn state_backdrop(
 }
 
 /// A two-state control's words: while `active` changes, the ink mixes from `off_ink` to
-/// `on_ink` and the weight switches halfway. At rest the words take the control's own style.
+/// `on_ink` and the weight switches halfway, without changing the words' width. At rest the
+/// words take the control's own ink.
 pub fn state_label(
     label: SharedString,
     active: bool,
@@ -1153,13 +1154,75 @@ pub fn state_label(
     weight: (FontWeight, FontWeight),
 ) -> Tween {
     tween_on("state-ink", active, move |t| {
-        let mut words = div().child(label);
+        let mut words = steady_words(label, picked_weight(t, weight), weight.1);
         if t > 0.001 && t < 0.999 {
-            words = words
-                .text_color(mix(ink.0, ink.1, t))
-                .font_weight(if t >= 0.5 { weight.1 } else { weight.0 });
+            words = words.text_color(mix(ink.0, ink.1, t));
         }
         words
+    })
+}
+
+/// The weight of words `t` of the way to picked: the light one until halfway, then the heavy.
+pub fn picked_weight(t: f32, (light, heavy): (FontWeight, FontWeight)) -> FontWeight {
+    if t >= 0.5 { heavy } else { light }
+}
+
+/// Content whose weight changes (picked words turn bold) without its box changing width: an
+/// invisible copy built in the heaviest weight holds the room, and the shown copy sits over it,
+/// held to its left edge. `build` makes the content and is called twice. Every menu option,
+/// chip and tab whose weight follows a state uses this (checked by `ui_rules`).
+pub fn steady_weight<E: IntoElement>(
+    weight: FontWeight,
+    heaviest: FontWeight,
+    build: impl Fn() -> E,
+) -> Div {
+    // Each copy gets its own id, so stateful content (a text swap) keeps one state per copy.
+    div()
+        .relative()
+        .child(
+            div()
+                .id("steady-room")
+                .font_weight(heaviest)
+                .opacity(0.0)
+                .child(build()),
+        )
+        .child(
+            div()
+                .id("steady-shown")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .font_weight(weight)
+                .child(build()),
+        )
+}
+
+/// Words in `weight` that take the room they would in `heaviest` (see `steady_weight`).
+pub fn steady_words(
+    text: impl Into<SharedString>,
+    weight: FontWeight,
+    heaviest: FontWeight,
+) -> Div {
+    let text: SharedString = text.into();
+    steady_weight(weight, heaviest, move || {
+        div().whitespace_nowrap().child(text.clone())
+    })
+}
+
+/// An outline over its parent that fades in when `on` and out when not. It takes no room, so a
+/// selected card or a focused field never shifts by the border's width. The parent must be
+/// `relative()`; `id` keeps the fade apart from other rims in the same parent.
+pub fn steady_rim(id: impl Into<ElementId>, on: bool, radius: f32, color: Hsla) -> Tween {
+    tween_on(id, on, move |t| {
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .border_1()
+            .border_color(color.opacity(color.a * t))
     })
 }
 
@@ -1180,9 +1243,30 @@ pub fn crystal_button(
     height: f32,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
+    // New words cross-fade and the button eases to their width, so a count or a status that
+    // changes never makes the button (or its neighbors) jump.
+    let label: SharedString = label.into();
+    crystal_button_words(
+        id,
+        crate::motion::text_swap("state-label", label),
+        tone,
+        height,
+        theme,
+    )
+}
+
+/// `crystal_button` with its words built by the caller (for words that change often, such as a
+/// running clock, which must hold their room instead of cross-fading).
+pub fn crystal_button_words(
+    id: impl Into<ElementId>,
+    words: impl IntoElement,
+    tone: CrystalTone,
+    height: f32,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
     let (mat, fg) = crystal_look(tone, theme);
     let tall = height >= Geometry::BTN_PRIMARY_H;
-    let label: SharedString = label.into();
+    let words = words.into_any_element();
     let look_theme = *theme;
 
     div()
@@ -1226,13 +1310,13 @@ pub fn crystal_button(
             "state-ink",
             tone,
             move |old, tone, t| {
-                let mut words = div().child(label);
+                let mut ink = div().child(words);
                 if let Some(old) = old {
                     let from = crystal_look(old, &look_theme).1;
                     let to = crystal_look(tone, &look_theme).1;
-                    words = words.text_color(mix(from, to, t));
+                    ink = ink.text_color(mix(from, to, t));
                 }
-                words
+                ink
             },
         ))
 }
@@ -1330,11 +1414,7 @@ pub fn morphing_glass_control(
         .gap(px(if show_label { 6.0 * t } else { 0.0 }))
         .text_color(fg)
         .text_size(px(12.0))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer();
 
     if let Some(mat) = backdrop_mat {
@@ -1690,11 +1770,7 @@ pub fn compact_button(
         .gap(px(Geometry::GAP))
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
         .child(state_backdrop(
@@ -1865,11 +1941,7 @@ pub fn segment_item(
         .justify_center()
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::BOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer();
 
@@ -2495,6 +2567,20 @@ pub fn chevron_down_mark(color: Hsla) -> Div {
     })
 }
 
+/// A `10x10` cross for close buttons.
+pub fn close_cross_mark(color: Hsla) -> Div {
+    vector_mark(10.0, 10.0, move |origin, window| {
+        let mut pb = PathBuilder::stroke(px(1.5));
+        pb.move_to(point(origin.x + px(1.0), origin.y + px(1.0)));
+        pb.line_to(point(origin.x + px(9.0), origin.y + px(9.0)));
+        pb.move_to(point(origin.x + px(9.0), origin.y + px(1.0)));
+        pb.line_to(point(origin.x + px(1.0), origin.y + px(9.0)));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, color);
+        }
+    })
+}
+
 /// Crisp wide `9x5` upward chevron for the Pull-Up Videos Vault pill.
 pub fn chevron_up_mark(color: Hsla) -> Div {
     vector_mark(10.0, 6.0, move |origin, window| {
@@ -2716,13 +2802,25 @@ fn paint_padlock(origin: Point<Pixels>, shut: f32, color: Hsla, window: &mut Win
 
 /// A clockwise circular arrow for `Redo beat`.
 pub fn redo_prism_mark(color: Hsla) -> Div {
+    circle_arrow_mark(color, false)
+}
+
+/// The same arrow turning the other way, for `Undo` beside it.
+pub fn undo_prism_mark(color: Hsla) -> Div {
+    circle_arrow_mark(color, true)
+}
+
+fn circle_arrow_mark(color: Hsla, mirrored: bool) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
         let (cx, cy, r) = (7.0_f32, 7.2_f32, 4.6_f32);
         let on_ring = |degrees: f32| {
             let a = degrees.to_radians();
             (cx + r * a.cos(), cy + r * a.sin())
         };
-        let at = |(x, y): (f32, f32)| point(origin.x + px(x), origin.y + px(y));
+        let at = |(x, y): (f32, f32)| {
+            let x = if mirrored { 14.0 - x } else { x };
+            point(origin.x + px(x), origin.y + px(y))
+        };
         let mut ring = PathBuilder::stroke(px(1.5));
         ring.move_to(at(on_ring(20.0)));
         let mut degrees = 20.0;

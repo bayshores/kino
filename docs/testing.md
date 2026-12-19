@@ -72,6 +72,9 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png
 Pass `--drive <script>` to exercise clicks, drags, shortcuts, and motion strips offscreen, or set
 `KINO_KEEP_SNAPSHOT_DIR=/tmp/kino-snaps` during `headless_render` to inspect every rendered screen.
 
+`ui_rules` (a `kino-ui` unit test) reads the UI source for layout that shifts on hover or pick.
+A line that must break a rule says why: `// steady-layout: allow <reason>`.
+
 ## Packaging verification
 
 Build and verify the macOS app bundle without touching `/Applications/kino.app`:

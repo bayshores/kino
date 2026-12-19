@@ -97,6 +97,58 @@ pub fn drive_workspace(
     drive_workspace_with(state, width, height, steps, out_dir, |_, _| {})
 }
 
+/// Draws the workspace offscreen once per state in one window (motion settled, no pictures
+/// saved) and gives where the `remember_place` element `key` was drawn each time; `None` when it
+/// was not drawn. Used to check that a menu keeps its place across hover and pick states.
+pub fn places_across_states(
+    states: Vec<AppState>,
+    width: f32,
+    height: f32,
+    key: &str,
+) -> Result<Vec<Option<gpui::Bounds<gpui::Pixels>>>, String> {
+    let mut states = states.into_iter();
+    let Some(first) = states.next() else {
+        return Ok(Vec::new());
+    };
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(width), px(height)), move |_, cx: &mut App| {
+            let fonts = register_bundled_fonts(cx);
+            cx.new(|cx| {
+                register_workspace_keybindings(cx);
+                KinoWorkspaceView::new(first, fonts, None, cx)
+            })
+        })
+        .map_err(|err| format!("open headless window: {err}"))?
+        .into();
+    let mut places = Vec::new();
+    let mut next = None;
+    loop {
+        if let Some(state) = next.take() {
+            cx.update_window(window, |root, _, cx| {
+                if let Ok(view) = root.downcast::<KinoWorkspaceView>() {
+                    view.update(cx, |view, cx| {
+                        view.state = state;
+                        cx.notify();
+                    });
+                }
+            })
+            .map_err(|err| format!("set state: {err}"))?;
+        }
+        crate::motion::forget_place(key);
+        draw(&mut cx, window)?;
+        places.push(crate::motion::remembered_place(key));
+        match states.next() {
+            Some(state) => next = Some(state),
+            None => return Ok(places),
+        }
+    }
+}
+
 /// The same, with a step that prepares the view before the first frame (for example attaching
 /// the engine link, so the script plays on a real workspace folder).
 pub fn drive_workspace_with(

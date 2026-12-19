@@ -220,17 +220,25 @@ where
         .overflow_hidden()
         .child(render_tab_bar(state, theme, fonts, on_event.clone()));
 
-    if let Some(first_need) = state.needs_items.first() {
-        // The card fades and rises in when a new item needs the person.
-        shell = shell.child(
+    // The card fades and rises in when a new item needs the person, and its height eases open
+    // and shut, so the panel below slides instead of jumping.
+    let first_need = state
+        .needs_items
+        .first()
+        .map(|item| (item.clone(), state.needs_items.len()));
+    let (need_theme, need_fonts) = (*theme, fonts.clone());
+    shell = shell.child(crate::motion::presence_keep_h(
+        "needs-you-room",
+        first_need,
+        move |(item, count), t| {
             crate::motion::entrance(
-                SharedString::from(format!("needs-you-{}", first_need.id)),
-                render_needs_you_card(first_need, state.needs_items.len(), theme, fonts, on_event),
+                SharedString::from(format!("needs-you-{}", item.id)),
+                render_needs_you_card(&item, count, &need_theme, &need_fonts, on_event).opacity(t),
             )
             .duration(crate::motion::MotionSpec::ITEM_ENTER)
-            .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-        );
-    }
+            .rise(crate::motion::MotionSpec::ITEM_RISE_PX)
+        },
+    ));
 
     let (body_alpha, body_rise) = input.body_reveal.unwrap_or((1.0, 0.0));
     shell
@@ -534,7 +542,6 @@ where
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
             .font_family(fonts.display.clone())
             .text_size(px(14.0))
             .font_weight(FontWeight::SEMIBOLD)
@@ -551,20 +558,35 @@ where
         } else {
             None
         };
-        if let Some((n, tone)) = count {
-            let ink = match tone {
-                2 => theme.err,
-                1 => theme.needs_orange,
-                _ => theme.fg2,
-            };
-            item = item.child(
-                div()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink)
-                    .child(n.to_string()),
-            );
-        }
+        // The count eases its room in and out and its digits ease their width, so the tab
+        // words and the tabs beside it do not jump when a check opens or an agent joins.
+        let inks = (theme.err, theme.needs_orange, theme.fg2);
+        item = item.child(crate::motion::presence_keep(
+            SharedString::from(format!("drawer-tab-count-{}", tab.label())),
+            count,
+            move |(n, tone), t| {
+                let ink = match tone {
+                    2 => inks.0,
+                    1 => inks.1,
+                    _ => inks.2,
+                };
+                crate::motion::ease_size(
+                    "drawer-tab-count-room",
+                    crate::motion::SizeAxis::Width,
+                    t,
+                    div()
+                        .ml(px(5.0))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ink)
+                        .opacity(t)
+                        .child(crate::motion::text_swap(
+                            "drawer-tab-count-words",
+                            n.to_string(),
+                        )),
+                )
+            },
+        ));
         if active {
             item = item.child(crate::motion::slide_probe(tab_line().absolute().inset_0()));
         }
@@ -656,13 +678,13 @@ where
             div()
                 .flex()
                 .mr(px(-status_gap))
-                .child(crate::motion::presence(
+                .child(crate::motion::presence_w(
                     "chat-status",
                     show_status,
                     move |t| status_chip.opacity(t),
                 )),
         );
-    if !state.locked_beats.is_empty() {
+    {
         let sea_fg = if matte {
             theme.ok
         } else if theme.mode == ThemeMode::Dark {
@@ -670,37 +692,55 @@ where
         } else {
             hex(0x0f5e42)
         };
-        header_left = header_left.child(
-            note_chip(2, theme, fonts)
-                .child(lock_clamp_mark(sea_fg, true))
-                .child(format!("{} locked", state.locked_beats.len())),
-        );
+        // The chip's room glides in as the first beat locks, and its count words ease their
+        // width when the number grows.
+        let locked = (!state.locked_beats.is_empty()).then_some(state.locked_beats.len());
+        let (lock_theme, lock_fonts) = (*theme, fonts.clone());
+        header_left = header_left.child(crate::motion::presence_keep(
+            "chat-locked",
+            locked,
+            move |count, t| {
+                crate::motion::ease_size(
+                    "chat-locked-room",
+                    crate::motion::SizeAxis::Width,
+                    t,
+                    note_chip(2, &lock_theme, &lock_fonts)
+                        .opacity(t)
+                        .child(lock_clamp_mark(sea_fg, true))
+                        .child(crate::motion::text_swap(
+                            "chat-locked-words",
+                            format!("{count} locked"),
+                        )),
+                )
+            },
+        ));
     }
 
     let on_notes = on_event.clone();
     let notes_only = state.chat_notes_only;
     // The filter is offered only when there is a frame note to filter to.
     let show_filter = notes_only || state.chat_messages.iter().any(|m| m.is_frame_note);
-    let mut header_right =
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .when(show_filter, |d| {
-                d.child(
-                    note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
-                        .id("chat-filter-notes")
-                        .when(matte, |d| d.px(px(8.0)))
-                        .cursor_pointer()
-                        .child(crate::components::control_wash(6.0, false, theme))
-                        .on_click(move |_, window, cx| {
-                            on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
-                        })
-                        .child("Frame notes"),
-                )
-            });
-    // Stop fades in and out with the work. The gap before it travels with it.
+    // Each chip here eases its room in and out, with the 4 px before it inside that room, so the
+    // others glide instead of jumping.
+    let filter_chip = note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
+        .id("chat-filter-notes")
+        .when(matte, |d| d.px(px(8.0)))
+        .cursor_pointer()
+        .child(crate::components::control_wash(6.0, false, theme))
+        .on_click(move |_, window, cx| {
+            on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
+        })
+        .child("Frame notes");
+    let mut header_right = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .child(crate::motion::presence_w(
+            "chat-frame-notes",
+            show_filter,
+            move |t| filter_chip.ml(px(4.0)).opacity(t),
+        ));
+    // Stop fades in and out with the work.
     let on_stop = on_event.clone();
     let stop_chip = note_chip(0, theme, fonts)
         .id("chat-stop-agent")
@@ -709,10 +749,10 @@ where
         .child(crate::components::control_wash(6.0, false, theme))
         .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
         .child("Stop");
-    let stop_gap = if show_filter { 4.0 } else { 0.0 };
-    let stop_chip = stop_chip.ml(px(stop_gap));
-    header_right = header_right.child(div().flex().ml(px(-stop_gap)).child(
-        crate::motion::presence("chat-stop", any_working, move |t| stop_chip.opacity(t)),
+    header_right = header_right.child(crate::motion::presence_w(
+        "chat-stop",
+        any_working,
+        move |t| stop_chip.ml(px(4.0)).opacity(t),
     ));
 
     // No agent: try again, or set the agent app up in Settings.
@@ -733,7 +773,7 @@ where
         .child(crate::components::control_wash(6.0, false, theme))
         .on_click(move |_, window, cx| on_setup(DrawerEvent::OpenAgentSettings, window, cx))
         .child(format!("Set up {agent_name}"));
-    header_right = header_right.child(crate::motion::presence(
+    header_right = header_right.child(crate::motion::presence_w(
         "chat-no-agent",
         no_agent,
         move |t| {
@@ -741,6 +781,7 @@ where
                 .flex()
                 .flex_row()
                 .gap(px(4.0))
+                .ml(px(4.0))
                 .opacity(t)
                 .child(retry_chip)
                 .child(setup_chip)
@@ -898,39 +939,49 @@ where
                     on_event.clone(),
                 )),
         );
-    } else if !state.chat_notes_only && !headline.is_empty() && !idle_line && !hold_line {
-        list = list.child(
+    }
+    let shown_headline =
+        (!live_list && !state.chat_notes_only && !headline.is_empty() && !idle_line && !hold_line)
+            .then(|| (headline.to_string(), any_working));
+    let (headline_ink, headline_words, headline_font) =
+        (quiet_ink(theme), theme.fg_mid, fonts.display.clone());
+    // The line's room eases open and shut, so the messages above it never jump.
+    list = list.child(crate::motion::presence_keep_h(
+        "chat-headline-block",
+        shown_headline,
+        move |(headline, working), t| {
             div()
                 .w_full()
                 .py(px(6.0))
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
+                .opacity(t)
                 .child(
                     div()
-                        .font_family(fonts.display.clone())
+                        .font_family(headline_font)
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(quiet_ink(theme))
+                        .text_color(headline_ink)
                         .child(crate::motion::text_swap(
                             "chat-headline-label",
-                            if any_working { "Now" } else { "Next up" },
+                            if working { "Now" } else { "Next up" },
                         )),
                 )
                 // New words fade in when the line changes; the line wraps, so no cross-fade.
                 .child(
                     crate::motion::entrance(
-                        SharedString::from(format!("chat-headline-{}", text_key(headline))),
+                        SharedString::from(format!("chat-headline-{}", text_key(&headline))),
                         div()
                             .text_size(px(13.0))
-                            .text_color(theme.fg_mid)
-                            .child(headline.to_string()),
+                            .text_color(headline_words)
+                            .child(headline),
                     )
                     .duration(crate::motion::MotionSpec::ITEM_ENTER)
                     .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-                ),
-        );
-    }
+                )
+        },
+    ));
 
     div()
         .flex_1()
@@ -1770,8 +1821,13 @@ where
     // narrow gap gets the full width, with the tools and Send on a row under it.
     let one_row_text_w = (width - COMPOSER_ROW_CHROME_W).max(40.0);
     let note = input.composer_text;
-    let stacked =
-        note.contains('\n') || note.chars().count() as f32 * COMPOSER_CHAR_W > one_row_text_w;
+    // Once stacked it stays stacked until the note is clearly short again (80% of the row), so
+    // typing or deleting around the limit does not flip the box back and forth.
+    let note_w = note.chars().count() as f32 * COMPOSER_CHAR_W;
+    let stacked = note.contains('\n')
+        || note_w > one_row_text_w
+        || (COMPOSER_STACKED.with(|held| held.get()) && note_w > one_row_text_w * 0.8);
+    COMPOSER_STACKED.with(|held| held.set(stacked));
     let chips = (!state.chat_tools.is_empty())
         .then(|| render_tool_chips(&state.chat_tools, theme, fonts, on_event));
     if !stacked && chips.is_none() {
@@ -1847,6 +1903,11 @@ fn ease_tones(
     })
 }
 
+thread_local! {
+    /// Whether the composer was stacked on the last frame (see the hysteresis where it is read).
+    static COMPOSER_STACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Width the one-row composer spends on everything but the note: side padding, the tools,
 /// Send and the gaps between them.
 const COMPOSER_ROW_CHROME_W: f32 = 250.0;
@@ -1873,22 +1934,20 @@ where
 
     let mut container = div().flex_1().min_h(px(0.0)).w_full().flex().flex_col();
 
-    if !state.crew.is_empty() {
-        container = container.child(render_crew_strip(
-            &state.crew,
-            theme,
-            fonts,
-            on_event.clone(),
-        ));
-    }
-    if !state.studying.is_empty() {
-        container = container.child(render_studying(
-            &state.studying,
-            theme,
-            fonts,
-            on_event.clone(),
-        ));
-    }
+    // The crew strip and the references open and close by height, so the turns below them slide.
+    let crew_strip = render_crew_strip(&state.crew, theme, fonts, on_event.clone());
+    container = container.child(crate::motion::presence_h(
+        "activity-crew",
+        !state.crew.is_empty(),
+        move |t| crew_strip.opacity(t),
+    ));
+    let studying = (!state.studying.is_empty())
+        .then(|| render_studying(&state.studying, theme, fonts, on_event.clone()));
+    container = container.child(crate::motion::presence_h(
+        "activity-studying",
+        studying.is_some(),
+        move |t| div().w_full().opacity(t).children(studying),
+    ));
 
     // The filter line (`/`) shows while it has the caret or words, and eases in and out.
     let filter_shown = filter_focused || !state.activity_filter.is_empty();
@@ -2044,6 +2103,10 @@ where
         } else {
             compact_button(hold_id, "Pause", false, theme)
         }
+        // Pause and Paused share one width, so the buttons beside them never shift.
+        .w(px(74.0))
+        .ml(px(Geometry::GAP))
+        .justify_center()
         .on_click(move |_, window, cx| {
             on_hold(DrawerEvent::CrewHold(member_id_hold.clone()), window, cx);
         });
@@ -2069,21 +2132,23 @@ where
             )
             .child(hold_btn);
 
-        if member.working {
-            let member_id_stop = member.id.clone();
-            let on_stop = on_event.clone();
-            actions = actions.child(
-                compact_button(
-                    SharedString::from(format!("crew-stop-{}", member.id)),
-                    "Stop",
-                    false,
-                    theme,
-                )
-                .on_click(move |_, window, cx| {
-                    on_stop(DrawerEvent::CrewStop(member_id_stop.clone()), window, cx);
-                }),
-            );
-        }
+        // Stop eases its room in and out with the work; the gap before it travels with it.
+        let member_id_stop = member.id.clone();
+        let on_stop = on_event.clone();
+        let stop = compact_button(
+            SharedString::from(format!("crew-stop-{}", member.id)),
+            "Stop",
+            false,
+            theme,
+        )
+        .on_click(move |_, window, cx| {
+            on_stop(DrawerEvent::CrewStop(member_id_stop.clone()), window, cx);
+        });
+        actions = actions.gap(px(0.0)).child(crate::motion::presence_w(
+            SharedString::from(format!("crew-stop-room-{}", member.id)),
+            member.working,
+            move |t| stop.ml(px(Geometry::GAP)).opacity(t),
+        ));
 
         strip = strip.child(render_crew_row(
             member,
@@ -2221,7 +2286,7 @@ fn render_studying<F>(
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
-) -> impl IntoElement
+) -> impl IntoElement + use<F>
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -2601,16 +2666,13 @@ where
         over_stage: false,
     };
 
-    let mut section = div()
+    let section = div()
         .w_full()
         .rounded(px(16.0))
         .relative()
-        .when(reviewed, |d| {
-            // The flat look has no inner padding of its own, so the rim gets some room.
-            d.border_1()
-                .border_color(theme.accent)
-                .when(matte, |d| d.px(px(10.0)))
-        })
+        // The flat look has no inner padding of its own, so the rim gets room: every turn keeps
+        // 10 px each side and reaches 10 px out, so opening one moves nothing.
+        .when(matte, |d| d.mx(px(-10.0)).px(px(10.0)))
         .shadow(optical_drop_shadows(turn_mat, false, theme))
         .flex()
         .flex_col()
@@ -2618,10 +2680,11 @@ where
         .child(optical_surface_backdrop(turn_mat, 16.0, theme))
         .child(turn_header);
 
+    let mut opened = div().w_full().flex().flex_col();
     if turn.expanded {
         // Opening a turn fades its saves in.
         for call in &turn.calls {
-            section = section.child(
+            opened = opened.child(
                 crate::motion::entrance(
                     SharedString::from(format!("turn-call-{}", call.id)),
                     render_tool_call(
@@ -2640,7 +2703,7 @@ where
         }
         // The frames the agent rendered to look at, newest look per scene.
         if !turn.looked.is_empty() {
-            section = section.child(render_inspected_frames(
+            opened = opened.child(render_inspected_frames(
                 &turn.looked,
                 theme,
                 fonts,
@@ -2650,7 +2713,7 @@ where
         // "Details" adds each save's tool and timing. It sits with the saves it explains.
         if !turn.calls.is_empty() {
             let on_raw = on_event.clone();
-            section = section.child(
+            opened = opened.child(
                 div().w_full().flex().justify_start().child(
                     compact_button(
                         "activity-raw-toggle",
@@ -2665,7 +2728,19 @@ where
         }
     }
 
-    section
+    // The saves open and close by height, so the turns below slide instead of jumping.
+    let section = section.child(crate::motion::presence_h(
+        SharedString::from(format!("turn-open-{}", turn.id)),
+        turn.expanded,
+        move |t| opened.opacity(t),
+    ));
+    // The rim over the turn fades in while it is open for review; it takes no room.
+    section.child(crate::components::steady_rim(
+        SharedString::from(format!("turn-rim-{}", turn.id)),
+        reviewed,
+        16.0,
+        theme.accent,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2743,13 +2818,24 @@ where
         .when(crate::theme::matte_look() && ends_in_button, |d| {
             d.mr(px(-12.0))
         })
-        .when(raw_calls, |el| {
-            el.child(
-                div()
-                    .font_family(fonts.display.clone())
-                    .text_size(px(Geometry::TEXT_MONO_CHIP))
-                    .text_color(theme.fg2)
-                    .child(call.duration_label.clone()),
+        .child({
+            // The timing eases its room in and out with "Details".
+            let (display, ink, label) = (
+                fonts.display.clone(),
+                theme.fg2,
+                call.duration_label.clone(),
+            );
+            crate::motion::presence_w(
+                SharedString::from(format!("call-duration-{}", call.id)),
+                raw_calls,
+                move |t| {
+                    div()
+                        .font_family(display)
+                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                        .text_color(ink)
+                        .opacity(t)
+                        .child(label)
+                },
             )
         });
 

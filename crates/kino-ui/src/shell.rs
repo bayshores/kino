@@ -283,6 +283,9 @@ pub struct KinoWorkspaceView {
     overlay_at_press: Option<OverlayState>,
     /// The same, for the Home screen's small menus (frame size, frame rate, agent).
     new_video_popover_at_press: Option<NewVideoPopover>,
+    /// Waits out the pointer's rest on an agent menu row before its models show; replaced (and so
+    /// cancelled) when the pointer moves to another row.
+    agent_hover_task: Option<Task<()>>,
     closing_overlay: Option<(OverlayState, Instant)>,
     /// The tool browser was open when the mouse button went down (see `overlay_at_press`).
     tools_open_at_press: Option<bool>,
@@ -476,6 +479,7 @@ impl KinoWorkspaceView {
             meter_live: false,
             overlay_at_press: None,
             new_video_popover_at_press: None,
+            agent_hover_task: None,
             closing_overlay: None,
             tools_open_at_press: None,
             tool_cursor: None,
@@ -2949,13 +2953,33 @@ impl KinoWorkspaceView {
                 };
                 if next == NewVideoPopover::Agent {
                     // Show the selected app's models; ask the apps for fresh lists if stale.
-                    self.state.new_video_model_app = None;
+                    self.state.new_video_model_app =
+                        Some(self.state.settings.selected_agent_app.clone());
                     self.send_bridge_cmd(UiCommand::RefreshAgentModels);
                 }
                 self.set_new_video_popover(next);
             }
             StageEvent::ShowAgentModels(app) => {
-                self.state.new_video_model_app = app;
+                self.agent_hover_task = None;
+                self.state.new_video_model_app = Some(app);
+            }
+            StageEvent::PointAgentModels(app) => {
+                if self.state.new_video_model_app.as_deref() == Some(app.as_str()) {
+                    self.agent_hover_task = None;
+                    return;
+                }
+                self.agent_hover_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(crate::new_video::AGENT_HOVER_REST)
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.agent_hover_task = None;
+                        if view.state.new_video_popover == NewVideoPopover::Agent {
+                            view.state.new_video_model_app = Some(app);
+                            cx.notify();
+                        }
+                    });
+                }));
             }
             StageEvent::SelectAgentModel { app, model } => {
                 let kind = crate::new_video::agent_kind_key(&app);
@@ -6490,34 +6514,55 @@ impl Render for KinoWorkspaceView {
 
         let on_home = self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo;
-        let mut crash_bottom = if on_home { 96.0 } else { 28.0 };
-        if self.state.crash_log.is_some() {
-            root = root.child(render_crash_notice(
-                crash_bottom,
-                &theme,
-                cx.listener(|view, _, _, cx| {
-                    if let Some(log) = view.state.crash_log.take()
-                        && let Err(err) = kino_platform::reveal_in_finder(&log)
-                    {
-                        view.state.status_flash = Some(format!("Could not show the log: {err}"));
-                    }
-                    cx.notify();
-                }),
-                cx.listener(|view, _, _, cx| {
-                    view.state.crash_log = None;
-                    cx.notify();
-                }),
+        let crash_base = if on_home { 96.0 } else { 28.0 };
+        {
+            // The notice fades in and out (it keeps its look while it fades away).
+            let notice_theme = theme;
+            let on_show = cx.listener(|view, _, _, cx| {
+                if let Some(log) = view.state.crash_log.take()
+                    && let Err(err) = kino_platform::reveal_in_finder(&log)
+                {
+                    view.state.status_flash = Some(format!("Could not show the log: {err}"));
+                }
+                cx.notify();
+            });
+            let on_dismiss = cx.listener(|view, _, _, cx| {
+                view.state.crash_log = None;
+                cx.notify();
+            });
+            root = root.child(crate::motion::presence_keep(
+                "crash-notice",
+                self.state.crash_log.clone(),
+                move |_, t| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(t)
+                        .child(render_crash_notice(
+                            crash_base,
+                            &notice_theme,
+                            on_show,
+                            on_dismiss,
+                        ))
+                },
             ));
-            // A toast shown meanwhile sits just above the notice.
-            crash_bottom += 46.0;
         }
         if let Some((text, alpha)) = toast {
-            let (left, right, bottom) = match self.toast_stage_box {
-                Some((l, r, b)) => (l, r, b.max(crash_bottom)),
-                None => (0.0, 0.0, crash_bottom),
+            let (left, right, floor) = match self.toast_stage_box {
+                Some((l, r, b)) => (l, r, Some(b)),
+                None => (0.0, 0.0, None),
             };
-            root = root.child(render_status_toast_in(
-                &text, alpha, left, right, bottom, &theme,
+            // A toast shown while the crash notice is up sits just above it; it glides up and
+            // down when the notice comes and goes instead of jumping 46 points.
+            let toast_theme = theme;
+            root = root.child(crate::motion::tween_on(
+                "crash-lift",
+                self.state.crash_log.is_some(),
+                move |t| {
+                    let lifted = crash_base + 46.0 * t;
+                    let bottom = floor.map_or(lifted, |b| b.max(lifted));
+                    render_status_toast_in(&text, alpha, left, right, bottom, &toast_theme)
+                },
             ));
         }
         if let Some(note) = self.flying_note(&theme) {

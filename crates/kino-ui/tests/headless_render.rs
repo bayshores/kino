@@ -990,4 +990,134 @@ fn main() {
         }
     }
     let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
+
+    steady_menus();
+}
+
+/// The Home menus keep one place and size whatever the pointer rests on or picks (AGENTS.md,
+/// "UI stays put"): each is drawn in every state and its box must not move by half a pixel.
+fn steady_menus() {
+    use kino_ui::NewVideoPopover;
+    use kino_ui::state::{AgentModelChoice, AgentModelList};
+
+    let list = |models: usize, efforts: &[&str]| AgentModelList {
+        models: (0..models)
+            .map(|n| AgentModelChoice {
+                id: format!("model-{n}"),
+                name: format!("Model number {n}"),
+                efforts: efforts.iter().map(|e| e.to_string()).collect(),
+                watches_video: n % 2 == 1,
+            })
+            .collect(),
+        default_efforts: efforts.iter().map(|e| e.to_string()).collect(),
+    };
+    let mut base = AppState::demo_new_video(DockLayout::TahoeGlass);
+    base.agent_model_lists = [
+        (
+            "claude-code",
+            list(4, &["low", "medium", "high", "xhigh", "max"]),
+        ),
+        (
+            "codex",
+            list(
+                6,
+                &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+            ),
+        ),
+        ("agy", list(5, &[])),
+    ]
+    .into_iter()
+    .map(|(k, l)| (k.to_string(), l))
+    .collect();
+
+    let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
+    let mut cases: Vec<(NewVideoPopover, String, AppState)> = Vec::new();
+    for selected in apps {
+        for shown in apps {
+            let mut s = base.clone();
+            s.new_video_popover = NewVideoPopover::Agent;
+            s.settings.selected_agent_app = selected.to_string();
+            s.new_video_model_app = Some(shown.to_string());
+            cases.push((NewVideoPopover::Agent, format!("{selected} / {shown}"), s));
+        }
+    }
+    for aspect in ["16:9", "9:16", "1:1", "4:5"] {
+        for resolution in ["720p", "1080p", "4K"] {
+            let mut s = base.clone();
+            s.new_video_popover = NewVideoPopover::Format;
+            s.new_video_aspect = aspect.to_string();
+            s.new_video_resolution = resolution.to_string();
+            cases.push((NewVideoPopover::Format, format!("{aspect} {resolution}"), s));
+        }
+    }
+    for fps in [24, 25, 30, 50, 60] {
+        let mut s = base.clone();
+        s.new_video_popover = NewVideoPopover::Fps;
+        s.new_video_fps = fps;
+        cases.push((NewVideoPopover::Fps, format!("{fps} fps"), s));
+    }
+
+    let started = std::time::Instant::now();
+    for menu in [
+        NewVideoPopover::Agent,
+        NewVideoPopover::Format,
+        NewVideoPopover::Fps,
+    ] {
+        let key = format!("steady:{menu:?}");
+        let (names, states): (Vec<_>, Vec<_>) = cases
+            .iter()
+            .filter(|(m, _, _)| *m == menu)
+            .map(|(_, name, state)| (name.clone(), state.clone()))
+            .unzip();
+        assert_one_place(&key, &names, states);
+    }
+
+    // The command palette keeps one box whether many, a few or no commands match what is typed.
+    let queries = ["", "re", "pla", "export", "zzzzzz"];
+    let states: Vec<AppState> = queries
+        .iter()
+        .map(|query| {
+            let mut s = base.clone();
+            s.overlay = kino_ui::state::OverlayState::Palette {
+                query: query.to_string(),
+            };
+            s
+        })
+        .collect();
+    let names: Vec<String> = queries.iter().map(|q| format!("typed \"{q}\"")).collect();
+    assert_one_place("steady:Palette", &names, states);
+
+    println!(
+        "headless_render [steady menus]: agent, format, frame rate and command palette hold still ({:.1} s)",
+        started.elapsed().as_secs_f32()
+    );
+}
+
+/// Draws `states` in one window and asserts the `remember_place` box `key` never moves or resizes.
+fn assert_one_place(key: &str, names: &[String], states: Vec<AppState>) {
+    let places =
+        kino_ui::drive::places_across_states(states, 1280.0, 800.0, key).expect("draw menu states");
+    let first = places[0].unwrap_or_else(|| panic!("{key} was not drawn for {}", names[0]));
+    for (name, place) in names.iter().zip(&places) {
+        let place = place.unwrap_or_else(|| panic!("{key} was not drawn for {name}"));
+        let moved = [
+            place.origin.x - first.origin.x,
+            place.origin.y - first.origin.y,
+            place.size.width - first.size.width,
+            place.size.height - first.size.height,
+        ]
+        .into_iter()
+        .any(|d| f32::from(d).abs() > 0.5);
+        assert!(
+            !moved,
+            "{key} moved: {} at {first:?}, {name} at {place:?}",
+            names[0]
+        );
+        let bottom = f32::from(place.origin.y + place.size.height);
+        let right = f32::from(place.origin.x + place.size.width);
+        assert!(
+            f32::from(place.origin.y) >= 0.0 && bottom <= 800.0 && right <= 1280.0,
+            "{key} runs out of the 1280x800 window for {name}: {place:?}"
+        );
+    }
 }
