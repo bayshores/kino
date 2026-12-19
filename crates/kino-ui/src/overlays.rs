@@ -1891,11 +1891,9 @@ where
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(px(Geometry::TEXT_BODY))
-                                .font_weight(if is_selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
+                                // The picked row shows by its fill and ink; one weight keeps
+                                // the cut-off point of long messages still.
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(row_ink)
                                 .child(preview),
                         );
