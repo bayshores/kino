@@ -1135,6 +1135,19 @@ mod tests {
             .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
             .count();
         assert_eq!(disk_count, HOUSE_MAX_FILES);
+        let evicted_count = 4;
+        for i in 0..evicted_count {
+            assert!(
+                !house.file_of(&format!("p-{i:03}")).exists(),
+                "oldest house file p-{i:03} should have been evicted"
+            );
+        }
+        for i in evicted_count..(HOUSE_MAX_FILES + evicted_count) {
+            assert!(
+                house.file_of(&format!("p-{i:03}")).exists(),
+                "recent house file p-{i:03} should have been retained"
+            );
+        }
         let cache_len = house.cache.lock().expect("lock").len();
         assert!(cache_len <= HOUSE_MAX_FILES, "cache_len={cache_len}");
         let _ = fs::remove_dir_all(&dir);

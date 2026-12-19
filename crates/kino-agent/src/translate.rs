@@ -2182,11 +2182,32 @@ mod tests {
         assert_eq!(errs[1].index, 2);
         assert_eq!(errs[1].suggested_fix, Some(json!({ "op": "add_layer" })));
 
-        // Round-trip valid suggested_fix patches back through translate_operations_all.
+        // Round-trip the actual suggested_fix patches returned by translate_operations_all.
         let mut fixed_ops = raw_ops.clone();
-        fixed_ops[0] =
-            json!({ "op": "update_layer", "layer": "L1", "properties": { "fontSize": 48 } });
-        fixed_ops[2] = json!({ "op": "add_layer", "layerType": "text", "text": "Hi" });
+        for err in &errs {
+            let patch = err
+                .suggested_fix
+                .as_ref()
+                .and_then(Value::as_object)
+                .expect("expected object suggested_fix");
+            let op_obj = fixed_ops[err.index].as_object_mut().expect("op object");
+            for (k, v) in patch {
+                if k == "properties"
+                    && let Some(pp) = v.as_object()
+                    && let Some(ep) = op_obj.get_mut("properties").and_then(Value::as_object_mut)
+                {
+                    for (pk, pv) in pp {
+                        if pv.is_null() {
+                            ep.remove(pk);
+                        } else {
+                            ep.insert(pk.clone(), pv.clone());
+                        }
+                    }
+                } else {
+                    op_obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
         let mut rt_resolver = RefResolver::new(&doc, &codes);
         assert!(translate_operations_all(&doc, &mut rt_resolver, "s1", &fixed_ops).is_ok());
 

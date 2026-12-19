@@ -2138,18 +2138,41 @@ mod tests {
                 .expect("delta");
         assert_eq!(tweak_delta["newFindings"], json!(0), "{tweak_delta}");
 
-        // Crossing into real_edit (state says user asked/briefed vs sketch) changes warning->blocking.
-        let mut real_doc = before_doc.clone();
-        real_doc.scenes[0].layers[0].font_size = 19.0;
+        // Crossing from rough/sketch (9 layers) to real_edit (10 layers, 16s, briefed) flips
+        // existing warnings into blocking findings, so compute_check_delta must report +newFindings.
         let mut sketch_doc = before_doc.clone();
-        sketch_doc.board = None;
+        sketch_doc.scenes[0].duration = 16.0;
+        for i in 0..8 {
+            let mut pad = kino_schema::create_layer_with_id(
+                kino_schema::LayerType::Rectangle,
+                format!("pad{i}"),
+            );
+            pad.name = format!("Pad{i}");
+            pad.x = (i as f64) * 10.0;
+            pad.y = 500.0;
+            pad.width = 20.0;
+            pad.height = 20.0;
+            pad.fill = kino_schema::Paint::Solid("#222222".to_string());
+            sketch_doc.scenes[0].layers.push(pad);
+        }
+        let mut real_doc = sketch_doc.clone();
+        let mut tenth =
+            kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "pad8");
+        tenth.name = "Pad8".to_string();
+        tenth.x = 90.0;
+        tenth.y = 500.0;
+        tenth.width = 20.0;
+        tenth.height = 20.0;
+        tenth.fill = kino_schema::Paint::Solid("#222222".to_string());
+        real_doc.scenes[0].layers.push(tenth);
         let state_with_real = kino_store::AgentState {
             brief: Some(
                 json!({ "rev": 1, "fields": { "ask": { "text": "ship ad", "by": "you" } } }),
             ),
             ..kino_store::AgentState::default()
         };
-        let _ = crate::critique::real_edit(&state_with_real, &real_doc);
+        assert!(!crate::critique::real_edit(&state_with_real, &sketch_doc));
+        assert!(crate::critique::real_edit(&state_with_real, &real_doc));
         let transition = compute_check_delta(
             &svc,
             "p-delta",
@@ -2160,8 +2183,16 @@ mod tests {
             &state_with_real,
         )
         .expect("transition delta");
-        assert!(transition["newFindings"].is_u64(), "{transition}");
-        assert!(transition["errors"].is_u64(), "{transition}");
+        assert!(
+            transition["newFindings"].as_u64().is_some_and(|n| n >= 1),
+            "expected warnings to promote to blocking when crossing into real_edit: {transition}"
+        );
+        assert!(
+            transition["summary"]
+                .as_str()
+                .is_some_and(|s| s.contains("blocking")),
+            "{transition}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

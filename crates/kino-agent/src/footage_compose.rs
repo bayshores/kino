@@ -2644,11 +2644,16 @@ mod tests {
             skipped.kept
         );
 
-        // Without skip_ops, solver runs and either strictly reduces blockers or drops with a reason.
+        // Without skip_ops, solver runs on a scene with real blockers and reduces them strictly
+        // (and any skipped candidate reports a valid GroupedDropReason).
         let before_rep = check_scene_for_finish(&doc, &scene_id, None, &fonts, None, &facts, false)
             .expect("before check")
             .0;
         let before_blockers = count_blocking(&before_rep.findings, true);
+        assert!(
+            before_blockers > 0,
+            "fixture must have at least one blocking finding"
+        );
         let ran = run_grouped_auto_fixes(
             doc,
             &scene_id,
@@ -2664,15 +2669,23 @@ mod tests {
         .expect("run full");
         let after_blockers = count_blocking(&ran.report.findings, true);
         assert!(
-            after_blockers <= before_blockers,
-            "grouped solver must never increase blockers: {before_blockers} -> {after_blockers}"
+            after_blockers < before_blockers,
+            "expected grouped solver to reduce blockers on fixable scene: {before_blockers} -> {after_blockers} (kept={:?}, dropped={:?})",
+            ran.kept,
+            ran.dropped
         );
-        if ran.kept_ops == 0 && before_blockers > 0 {
-            assert!(
-                !ran.dropped.is_empty(),
-                "if no fix kept on a blocking scene, dropped must explain why"
-            );
-        }
+        assert!(ran.kept_ops > 0, "expected at least one fix op applied");
+        assert!(
+            ran.dropped.iter().all(|d| matches!(
+                d.reason,
+                GroupedDropReason::Refused(_)
+                    | GroupedDropReason::NotCleared
+                    | GroupedDropReason::WouldAdd(_, _)
+                    | GroupedDropReason::NoBlockerDrop
+            )),
+            "unexpected drop reasons: {:?}",
+            ran.dropped
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
