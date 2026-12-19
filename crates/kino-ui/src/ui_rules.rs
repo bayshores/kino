@@ -474,4 +474,165 @@ mod tests {
         claim_control(ControlRole::SettingsAccess, "topbar-settings");
         assert!(finish_screen_audit().is_empty());
     }
+
+    /// R7: detect cheap CSS-style repeating radar/shimmer slice sweeps inside a function.
+    fn repeating_radar_sweep(lines: &[String], i: usize) -> bool {
+        let line = &lines[i];
+        let is_slice_loop = line.contains("while at < end") || line.contains("while x <");
+        if !is_slice_loop {
+            return false;
+        }
+        // Check the enclosing function up to 35 lines above the loop for repeating cycle timing.
+        let mut start = i.saturating_sub(35);
+        for j in (start..=i).rev() {
+            let trimmed = lines[j].trim_start();
+            if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") {
+                start = j;
+                break;
+            }
+        }
+        let body = &lines[start..=i];
+        body.iter()
+            .any(|l| !is_comment(l) && (l.contains("age % ") || l.contains(".fract()")))
+    }
+
+    /// R7: detect raw `linear_gradient(` painted directly inside a `loop_canvas(` callback
+    /// outside `components.rs`.
+    fn raw_looping_gradient(file: &str, lines: &[String], i: usize) -> bool {
+        if file == "components.rs" || !lines[i].contains("loop_canvas(") {
+            return false;
+        }
+        block(lines, i, 25)
+            .iter()
+            .any(|l| !is_comment(l) && l.contains("linear_gradient("))
+    }
+
+    /// R7: detect loud neon outer drop shadows (`opacity(0.4..0.9)`) inside a looping bezel.
+    fn loud_bezel_halo(lines: &[String], i: usize) -> bool {
+        if !lines[i].contains("fn paint_luminous_bezel_surface") {
+            return false;
+        }
+        let end = lines.len().min(i + 80);
+        let body = &lines[i..end];
+        body.iter().any(|l| {
+            !is_comment(l)
+                && l.contains("outer_shadows")
+                && [
+                    ".opacity(0.4",
+                    ".opacity(0.5",
+                    ".opacity(0.6",
+                    ".opacity(0.7",
+                    ".opacity(0.8",
+                    ".opacity(0.9",
+                ]
+                .iter()
+                .any(|p| l.contains(p))
+        })
+    }
+
+    /// R7: extract `const MAX_BEZEL_PERIOD_SECS: f32 = <num>;` and require >= 5.0 seconds.
+    fn check_calm_bezel_period(src_text: &str) -> Result<(), String> {
+        let marker = "MAX_BEZEL_PERIOD_SECS: f32 = ";
+        let Some(at) = src_text.find(marker) else {
+            return Err("missing MAX_BEZEL_PERIOD_SECS constant".to_string());
+        };
+        let rest = &src_text[at + marker.len()..];
+        let num_str: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let secs: f32 = num_str
+            .parse()
+            .map_err(|_| format!("invalid MAX_BEZEL_PERIOD_SECS: {num_str}"))?;
+        if secs < 5.0 {
+            return Err(format!(
+                "MAX_BEZEL_PERIOD_SECS={secs}s is too frantic (must be >= 5.0s)"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn no_cheap_gradients_or_radar_sweeps() {
+        let all = sources();
+        let mut bad = Vec::new();
+        for source in &all {
+            let uses_loop_canvas = source.file != "motion.rs"
+                && source
+                    .lines
+                    .iter()
+                    .any(|l| !is_comment(l) && l.contains("loop_canvas("));
+            for i in 0..source.lines.len() {
+                if is_comment(&source.lines[i]) || allowed(&source.lines, i) {
+                    continue;
+                }
+                if repeating_radar_sweep(&source.lines, i) {
+                    bad.push(format!(
+                        "  {}:{}: repeating radar/shimmer slice sweep",
+                        source.file,
+                        i + 1
+                    ));
+                }
+                if uses_loop_canvas
+                    && (source.lines[i].contains("while at < end")
+                        || source.lines[i].contains("while x <"))
+                {
+                    bad.push(format!(
+                        "  {}:{}: slice-sweep loop in a file using loop_canvas",
+                        source.file,
+                        i + 1
+                    ));
+                }
+                if raw_looping_gradient(&source.file, &source.lines, i) {
+                    bad.push(format!(
+                        "  {}:{}: raw linear_gradient inside loop_canvas (use components::paint_luminous_bezel_surface)",
+                        source.file,
+                        i + 1
+                    ));
+                }
+                if loud_bezel_halo(&source.lines, i) {
+                    bad.push(format!(
+                        "  {}:{}: loud outer halo opacity in paint_luminous_bezel_surface",
+                        source.file,
+                        i + 1
+                    ));
+                }
+            }
+        }
+        assert_none(
+            "R7: cheap CSS-style radar sweeps and raw unlayered animated gradients are banned. \
+             Use recessed optical surfaces with thin illuminated bezels and GPU inset shadows \
+             (components::paint_luminous_bezel_surface).",
+            bad,
+        );
+
+        let components_src = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .join("components.rs"),
+        )
+        .expect("read components.rs");
+        check_calm_bezel_period(&components_src).expect("calm bezel period");
+
+        // Synthetic tests proving R7 catches bad patterns and passes good ones.
+        let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
+        let radar = lines(
+            "fn bad_sweep(age: f32) {\n    let cycle = (age % 2.8) / 2.8;\n    while at < end {\n        at = next;\n    }\n}",
+        );
+        assert!(repeating_radar_sweep(&radar, 2));
+
+        let one_shot = lines(
+            "fn paint_start_band(age: f32) {\n    if age >= 1.3 { return; }\n    while at < end {\n        at = next;\n    }\n}",
+        );
+        assert!(!repeating_radar_sweep(&one_shot, 2));
+
+        let raw_grad = lines(
+            "card.child(loop_canvas(\"glow\", true, move |b, _, _, w| {\n    w.paint_quad(fill(b, linear_gradient(120.0, a, b)));\n}));",
+        );
+        assert!(raw_looping_gradient("settings_tiles.rs", &raw_grad, 0));
+        assert!(!raw_looping_gradient("components.rs", &raw_grad, 0));
+
+        assert!(check_calm_bezel_period("pub const MAX_BEZEL_PERIOD_SECS: f32 = 2.0;").is_err());
+        assert!(check_calm_bezel_period("pub const MAX_BEZEL_PERIOD_SECS: f32 = 7.0;").is_ok());
+    }
 }

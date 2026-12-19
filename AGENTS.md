@@ -85,6 +85,11 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   job at once (for example, two theme switches or two project pickers). Register controls with
   `ui_rules::claim_control`; debug builds and `every_screen_has_no_redundant_controls` fail if
   a screen duplicates a role.
+- No cheap gradients or radar sweeps (Rule R7): never paint repeating slice-sweep shimmers or
+  raw unlayered animated gradients on buttons or tiles. Animated highlight states must route
+  through optical primitives in `components.rs` (such as `paint_luminous_bezel_surface`: thin
+  illuminated bezel, recessed anodized cap, GPU inset glow, calm period >= 5s). Enforced by
+  `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test.
 - When a tool or op changes, update `skills/kino/SKILL.md` and `skills/kino/references/fields.md`
   in the same change and keep its examples runnable (checked by `.github/workflows/ci.yml` and
   `kino-cli` op-sheet sync tests).

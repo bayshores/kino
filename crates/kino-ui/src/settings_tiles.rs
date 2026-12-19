@@ -1622,116 +1622,6 @@ thread_local! {
     static PERF_HOVER: Cell<Option<PerfPreset>> = const { Cell::new(None) };
 }
 
-fn paint_max_glow(
-    bounds: Bounds<Pixels>,
-    age: Option<f32>,
-    still: bool,
-    t: f32,
-    window: &mut Window,
-) {
-    let Some(age) = age else { return };
-    if t <= 0.005 {
-        return;
-    }
-    let radius = 12.0;
-    let phase = if still {
-        0.0
-    } else {
-        age * std::f32::consts::TAU / 3.2
-    };
-    let breathe = if still { 0.5 } else { 0.5 + 0.5 * phase.sin() };
-    let glow = t * (0.70 + 0.30 * breathe);
-
-    // Warm solar palette (gold -> tangerine -> ember). No purple.
-    let gold = hex(0xfbbf24);
-    let tangerine = hex(0xf97316);
-    let ember = hex(0xef4444);
-
-    let shadows = [
-        gpui::BoxShadow {
-            color: mix(gold, tangerine, 0.25 + 0.25 * breathe).opacity(0.66 * glow),
-            offset: gpui::point(px(phase.cos() * 2.5), px(phase.sin() * 2.0)),
-            blur_radius: px(10.0 + 4.0 * breathe),
-            spread_radius: px(0.4 + 0.8 * breathe),
-            inset: false,
-        },
-        gpui::BoxShadow {
-            color: mix(tangerine, ember, 0.35 + 0.30 * (1.0 - breathe)).opacity(0.58 * glow),
-            offset: gpui::point(px(-phase.cos() * 2.5), px(-phase.sin() * 2.0 + 1.0)),
-            blur_radius: px(12.0 + 5.0 * breathe),
-            spread_radius: px(0.4 + 0.6 * breathe),
-            inset: false,
-        },
-    ];
-    window.paint_drop_shadows(bounds, gpui::Corners::all(px(radius)), &shadows);
-
-    let angle = if still {
-        135.0
-    } else {
-        125.0 + 35.0 * phase.sin()
-    };
-    let shift = if still {
-        0.5
-    } else {
-        0.5 + 0.5 * (phase * 0.7).cos()
-    };
-    let c0 = mix(gold, hex(0xfde047), shift * 0.45).opacity(t);
-    let c1 = mix(tangerine, ember, 0.22 + 0.38 * (1.0 - shift)).opacity(t);
-    window.paint_quad(
-        gpui::fill(
-            bounds,
-            linear_gradient(
-                angle,
-                linear_color_stop(c0, 0.0),
-                linear_color_stop(c1, 1.0),
-            ),
-        )
-        .corner_radii(px(radius)),
-    );
-
-    if still {
-        return;
-    }
-    // Gentle warm highlight sheen sweeping diagonally across the face every 2.8 seconds.
-    let cycle = (age % 2.8) / 2.8;
-    if cycle > 0.55 {
-        return;
-    }
-    let p = cycle / 0.55;
-    let p = p * p * (3.0 - 2.0 * p);
-    let x0 = f32::from(bounds.origin.x);
-    let y0 = f32::from(bounds.origin.y);
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
-    let r = radius.min(h * 0.5);
-    let half = 20.0;
-    let mid = x0 - half + (w + 2.0 * half) * p;
-    let fade = (PI * p).sin();
-    let slice = 2.0;
-    let mut at = (mid - half).max(x0);
-    let end = (mid + half).min(x0 + w);
-    while at < end {
-        let next = (at + slice).min(end);
-        let d = ((at + next) * 0.5 - mid) / half;
-        let alpha = 0.28 * t * fade * (1.0 - d * d).max(0.0).powf(1.5);
-        let from_edge = ((at + next) * 0.5 - x0).min(x0 + w - (at + next) * 0.5);
-        let inset = if from_edge < r {
-            let dx = r - from_edge;
-            r - (r * r - dx * dx).max(0.0).sqrt()
-        } else {
-            0.0
-        };
-        window.paint_quad(gpui::fill(
-            Bounds::new(
-                gpui::point(px(at), px(y0 + inset)),
-                gpui::size(px(next - at), px(h - 2.0 * inset)),
-            ),
-            hex(0xfffbeb).opacity(alpha),
-        ));
-        at = next;
-    }
-}
-
 fn performance_tile<F>(state: &AppState, theme: &KinoTheme, on_event: &F) -> TileBody
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
@@ -1789,10 +1679,16 @@ where
                         mix(off_bg, theme.fg0, t)
                     };
                     let ink = if is_max {
-                        mix(theme.fg0, hex(0x0e0e10), t)
+                        mix(theme.fg0, hex(0xffffff), t)
                     } else {
                         mix(theme.fg0, theme.bg0, t)
                     };
+                    let icon_ink = if is_max {
+                        mix(theme.fg0, hex(0xfde68a), t)
+                    } else {
+                        ink
+                    };
+                    let dark_mode = theme.mode.is_dark();
                     let mut card = div()
                         .id(sid(format!("perf-{key}")))
                         .relative()
@@ -1823,11 +1719,13 @@ where
                             "settings-perf-max-glow",
                             on || t > 0.01,
                             move |bounds, age, still, window| {
-                                paint_max_glow(bounds, age, still, t, window);
+                                crate::components::paint_luminous_bezel_surface(
+                                    bounds, 12.0, age, still, t, dark_mode, window,
+                                );
                             },
                         ));
                     }
-                    card.child(icon(preset.icon(), 18.0, ink)).child(
+                    card.child(icon(preset.icon(), 18.0, icon_ink)).child(
                         div()
                             .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
