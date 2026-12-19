@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-19
+
+The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.2-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
+
+### Added
+- Material desk stage: while building a new video, the stage shows what the agent opens (prompt, files, song waveform, searches) and chat steps say why each call ran and which macOS-guarded folders it reached.
+- Markdown formatting in chat: headings, lists, inline code, tables, code blocks, and clickable file and web links.
+- Full text selection and editing across inputs: `Cmd+A`, pointer drag selection, range-based Cut/Copy/Paste/Replace, vertical arrow navigation, and Rule R8 guardrails.
+- Dedicated Edit history view in the Notes drawer with a sculpted `Edits` toggle (icon and turn count), `Edit history` header, `Back to chat` button, and framed turn cards.
+- UI quality gates: Rule R6 duplicate-control audit (`ControlRole`, wired into `headless_render` in Dark and Light mode), Rule R7 optical bezel gate banning cheap radar sweeps, and Rule R8 input selection gate.
+
+### Changed
+- Consolidated live agent status to a single animated 4-bar meter and phase word in the drawer header (`Thinking` / `Working`), hiding the stage caption meter whenever the drawer is open (including compact and narrow layouts).
+- Sculpted the drawer header with aligned `26px` micro-pills, consistent left-edge wrapping, and subtle bottom divider.
+- Replaced the flat `Max` gradient with an anodized illuminated bezel keycap using GPU inset shadows and a calm 7-second cycle.
+- Timeline button stays hidden until the timeline is ready and opens automatically once ready.
+
+### Fixed
+- Persisted `compute.maxHelperAgents` (`1..=6`) across restarts, fixed `TextSwap` overlap during caption swaps, fixed `settings-perf-row` hover flicker, and removed the duplicate project switcher on Home and Videos.
+- Smoothed Settings panel open/close motion, removed the old top-bar theme toggle, and wired the circular wipe animation into Settings' theme switch.
+- Fixed clipped `View` and `Undo` buttons inside expanded Edit history cards.
+- Preferred Developer ID signing in local macOS builds so macOS permissions stay valid across rebuilds.
+
 ## [0.2.1] - 2026-12-19
 
 The native Mac app (Rust), signed and notarized for Apple silicon: `kino-0.2.1-mac-arm64.dmg`, with the zip and `kino-update.json` that in-app updates read.
