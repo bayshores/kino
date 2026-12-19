@@ -763,6 +763,12 @@ pub struct VoiceState {
     pub can_undo: bool,
     pub inline_confirm_prompt: Option<String>,
     pub active_render: Option<ActiveRender>,
+    /// Unix timestamp (ms) when the current agent turn began, for live elapsed duration.
+    #[serde(default)]
+    pub work_started_at_ms: Option<i64>,
+    /// Short phase label while working (e.g. "Starting Agy", "Thinking", "Searching library").
+    #[serde(default)]
+    pub work_phase: String,
 }
 
 /// Active export/render progress displayed in Topbar `Render` and under-stage `Voice`.
@@ -838,18 +844,30 @@ pub struct WorkStep {
     pub at_ms: Option<i64>,
 }
 
-/// Where the agent is in its plan: steps ticked off, steps in all, and the next step's words.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One step in the agent's plan checklist.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStepItem {
+    pub text: String,
+    pub done: bool,
+}
+
+/// Where the agent is in its plan: steps ticked off, steps in all, the next step's words,
+/// and the full ordered checklist.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanProgress {
     pub done: usize,
     pub total: usize,
     pub current: String,
+    #[serde(default)]
+    pub steps: Vec<PlanStepItem>,
 }
 
 /// Steps shown before older ones fold into a "+N earlier" chip.
 pub const WORK_STEPS_SHOWN: usize = 6;
 /// The id that opens the live step list's older steps in `AppState::open_steps`.
 pub const LIVE_STEPS_ID: &str = "live";
+/// The id that expands the full plan checklist in `AppState::open_steps`.
+pub const PLAN_STEPS_ID: &str = "plan";
 
 /// Entry inside Drawer -> `Chat` (merges chat and frame-pinned notes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1516,6 +1534,16 @@ impl AppState {
         !self.scenes.is_empty() && self.scenes.iter().all(|s| s.empty)
     }
 
+    /// True when the active stage has no visual layers to show yet (either completely empty, or
+    /// the agent is actively building and has only added audio tracks or a blank scene so far).
+    pub fn stage_awaiting_visuals(&self) -> bool {
+        if self.video_empty() {
+            return true;
+        }
+        let has_visual_layer = self.layers.iter().any(|l| l.kind != LayerKind::Audio);
+        !has_visual_layer && (self.voice.working || self.crew.iter().any(|c| c.working))
+    }
+
     /// Returns `true` when 2 or more active agents are running, enabling the automatic Crew bar.
     pub fn show_crew_bar(&self) -> bool {
         self.crew.len() >= 2
@@ -1609,6 +1637,8 @@ impl AppState {
                 can_undo: false,
                 inline_confirm_prompt: None,
                 active_render: None,
+                work_started_at_ms: None,
+                work_phase: String::new(),
             },
             chat_messages: Vec::new(),
             activity_turns: Vec::new(),
@@ -1724,6 +1754,8 @@ impl AppState {
             can_undo: true,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: None,
+            work_phase: "Editing".to_string(),
         };
         state.layers = vec![
             TimelineLayer {
@@ -2058,6 +2090,8 @@ impl AppState {
             can_undo: true,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: None,
+            work_phase: String::new(),
         };
         state.decision = Some(DecisionPayload {
             kind: DecisionKind::TrySketch,
@@ -2111,6 +2145,8 @@ impl AppState {
             can_undo: true,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: None,
+            work_phase: String::new(),
         };
         state.reference = Some(ReferencePayload {
             title: "Build Up".to_string(),

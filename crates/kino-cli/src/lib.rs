@@ -421,19 +421,26 @@ async fn run_top_subcommand(argv: &[String]) -> i32 {
             }
         }
         TopSubcommand::Mcp(args) => {
-            let service = match AgentService::open(ServiceConfig::new(data_dir)) {
+            let service = match AgentService::open(ServiceConfig::new(data_dir.clone())) {
                 Ok(s) => Arc::new(s),
                 Err(err) => {
                     eprintln!("Failed to open kino workspace: {err}");
                     return 1;
                 }
             };
+            let backend: Arc<dyn kino_mcp::protocol::ToolBackend> =
+                Arc::new(crate::client::LiveOrLocalToolBackend::new(
+                    Arc::clone(&service),
+                    data_dir,
+                    args.base_url.clone(),
+                    args.token.clone(),
+                ));
             let cfg = McpServerConfig {
                 base_url: args.base_url,
                 token: args.token,
                 client_name: args.client_name,
             };
-            match kino_mcp::run_stdio(service, cfg).await {
+            match kino_mcp::run_stdio_with_backend(service, backend, cfg).await {
                 Ok(()) => 0,
                 Err(err) => {
                     eprintln!("{err}");

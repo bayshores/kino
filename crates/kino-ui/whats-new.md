@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Live agent progress on a clean stage, one chat.
 - Select, move, trim, and delete timeline clips.
 - Built-in Mac permissions setup with live checks.
 - New Settings: live tiles that open in place.

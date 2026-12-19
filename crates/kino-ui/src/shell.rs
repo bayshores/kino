@@ -2773,12 +2773,39 @@ impl KinoWorkspaceView {
         self.state.drawer_open = true;
         self.state.drawer_idle_rail = false;
         self.state.drawer_tab = DrawerTab::Chat;
+        // Clear any leftover state from the previously open video immediately so the new project
+        // opens clean and responsive before the bridge sync arrives.
+        self.state.chat_messages.clear();
+        self.state.live_steps.clear();
+        self.state.plan_progress = None;
+        self.state.plan_steps.clear();
+        self.state.layers.clear();
+        self.state.media.clear();
+        self.state.studying = crate::state::StudyingView::default();
+        self.state.scenes = vec![crate::state::SceneSummary {
+            id: "scene-1".to_string(),
+            name: "Scene 1".to_string(),
+            duration_secs: 1.0,
+            empty: true,
+        }];
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let agent_label = self.state.settings.selected_agent_app.trim();
+        let start_phase = if agent_label.is_empty() {
+            "Starting agent".to_string()
+        } else {
+            format!("Starting {agent_label}")
+        };
         self.state.voice = VoiceState {
             working: true,
-            headline: "Building your first scene...".to_string(),
+            headline: format!("{start_phase}..."),
             can_undo: false,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: now_ms,
+            work_phase: start_phase,
         };
         if !prompt.is_empty() {
             let next_id = self.state.chat_messages.len() + 1;
@@ -2844,7 +2871,13 @@ impl KinoWorkspaceView {
             work_steps: Vec::new(),
             project_rev: Some(self.state.project.rev),
         });
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
         self.state.voice.working = true;
+        self.state.voice.work_started_at_ms = now_ms;
+        self.state.voice.work_phase = "Working on your note".to_string();
         self.state.voice.headline = "Working on your note...".to_string();
         // Timeline items selected via "Ask Agent" accompany the note so the agent knows which
         // clips/shots to edit, while the user's bubble stays concise.
@@ -7588,7 +7621,7 @@ impl KinoWorkspaceView {
         if !self.meter_live || self.meter_task.is_some() {
             return;
         }
-        let step = Duration::from_millis(crate::components::METER_STEP_MS);
+        let step = Duration::from_millis(crate::components::WORKING_ANIM_TICK_MS);
         self.meter_task = Some(cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(step).await;
@@ -7620,8 +7653,7 @@ impl KinoWorkspaceView {
             && self.state.stage_mode != StageMode::NewVideo
             && self.state.overlay == OverlayState::None
             && self.state.drawer_open
-            && !(self.state.drawer_idle_rail && !self.state.drawer_pinned)
-            && self.state.drawer_tab == DrawerTab::Chat;
+            && !(self.state.drawer_idle_rail && !self.state.drawer_pinned);
         if !chat_box_shows {
             self.close_tools(false);
         }

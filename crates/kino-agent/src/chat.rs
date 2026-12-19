@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use chrono::Utc;
+use chrono::{DateTime, Local, Utc};
 use kino_store::{ensure_private_dir, write_atomic};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,27 @@ pub struct ChatThread {
     pub next_message: u64,
     #[serde(default = "default_one")]
     pub next_permission: u64,
+    /// In-memory tool calls observed during the active turn (never persisted to disk).
+    #[serde(skip)]
+    pub live_tools: Vec<ToolCallSummary>,
+    /// Unix timestamp (ms) when the current turn started (in-memory only).
+    #[serde(skip)]
+    pub run_started_at_ms: Option<i64>,
+}
+
+/// Formats an RFC 3339 timestamp string in the user's local clock (e.g. `10:43 PM`).
+/// Falls back to the raw `HH:MM` slice if parsing fails.
+pub fn format_local_time(iso: &str) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(iso.trim()) {
+        return dt.with_timezone(&Local).format("%-I:%M %p").to_string();
+    }
+    if let Some(t_pos) = iso.find('T') {
+        let after_t = &iso[t_pos + 1..];
+        if after_t.len() >= 5 {
+            return after_t[..5].to_string();
+        }
+    }
+    iso.chars().take(16).collect()
 }
 
 fn default_one() -> u64 {
@@ -408,6 +429,8 @@ impl ChatManager {
             waiting: 0,
             next_message: 1,
             next_permission: 1,
+            live_tools: Vec::new(),
+            run_started_at_ms: None,
         };
 
         self.save_thread(&thread)?;
@@ -553,6 +576,8 @@ impl ChatManager {
         thread.session = None;
         thread.state = ChatRunState::Idle;
         thread.active_tool = None;
+        thread.live_tools.clear();
+        thread.run_started_at_ms = None;
         thread.streaming_words.clear();
         thread.error = None;
         thread.last_reply = None;
@@ -621,6 +646,8 @@ impl ChatManager {
         thread.state = ChatRunState::Starting;
         thread.error = None;
         thread.active_tool = None;
+        thread.live_tools.clear();
+        thread.run_started_at_ms = Some(Utc::now().timestamp_millis());
         thread.streaming_words.clear();
         thread.updated_at = Utc::now().to_rfc3339();
         self.save_thread(&thread)?;
@@ -644,6 +671,8 @@ impl ChatManager {
             if let Some(mut thread) = self.load_thread(chat_id)? {
                 thread.state = ChatRunState::Cancelled;
                 thread.active_tool = None;
+                thread.live_tools.clear();
+                thread.run_started_at_ms = None;
                 thread.streaming_words.clear();
                 thread.updated_at = Utc::now().to_rfc3339();
                 self.save_thread(&thread)?;
@@ -677,6 +706,13 @@ impl ChatManager {
         }
         let mut thread = self.require_thread(chat_id)?;
         thread.state = ChatRunState::Running;
+        let now = Utc::now().to_rfc3339();
+        for tool in &mut thread.live_tools {
+            if tool.finished_at.is_none() && tool.status == "running" {
+                tool.status = "done".to_string();
+                tool.finished_at = Some(now.clone());
+            }
+        }
         thread.streaming_words.push_str(delta);
         if thread.streaming_words.len() > MAX_MESSAGE_BYTES {
             let drop_to = thread
@@ -703,9 +739,22 @@ impl ChatManager {
         chat_id: &str,
         summary: ToolCallSummary,
     ) -> Result<(), AgentError> {
+        const MAX_LIVE_TOOLS: usize = 32;
         let mut thread = self.require_thread(chat_id)?;
         thread.state = ChatRunState::Running;
         thread.active_tool = Some(summary.name.clone());
+        let now = Utc::now().to_rfc3339();
+        for prev in &mut thread.live_tools {
+            if prev.finished_at.is_none() && prev.status == "running" {
+                prev.status = "done".to_string();
+                prev.finished_at = Some(now.clone());
+            }
+        }
+        thread.live_tools.push(summary.clone());
+        if thread.live_tools.len() > MAX_LIVE_TOOLS {
+            let excess = thread.live_tools.len() - MAX_LIVE_TOOLS;
+            thread.live_tools.drain(..excess);
+        }
         let project_id = thread.project_id.clone();
         self.cache_thread(thread);
         svc.emit_event(json!({
@@ -713,6 +762,66 @@ impl ChatManager {
             "projectId": project_id,
             "id": chat_id,
             "tool": summary,
+        }));
+        Ok(())
+    }
+
+    /// Mark the latest active provider tool call done or failed and emit a `chat-tool` event.
+    pub fn finish_tool_call(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        ok: bool,
+    ) -> Result<(), AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        let now = Utc::now().to_rfc3339();
+        let mut changed = false;
+        if let Some(last) = thread
+            .live_tools
+            .iter_mut()
+            .rev()
+            .find(|t| t.finished_at.is_none() && t.status == "running")
+        {
+            last.status = if ok {
+                "done".to_string()
+            } else {
+                "failed".to_string()
+            };
+            last.finished_at = Some(now);
+            changed = true;
+        }
+        if thread.active_tool.take().is_some() {
+            changed = true;
+        }
+        let project_id = thread.project_id.clone();
+        self.cache_thread(thread);
+        if changed {
+            svc.emit_event(json!({
+                "type": "chat-tool",
+                "projectId": project_id,
+                "id": chat_id,
+                "done": true,
+                "ok": ok,
+            }));
+        }
+        Ok(())
+    }
+
+    /// Transition a `Starting` thread to `Running` when thinking tokens begin, so the UI stops
+    /// showing "Starting..." as soon as the model is actively reasoning.
+    pub fn mark_thinking(&self, svc: &AgentService, chat_id: &str) -> Result<(), AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        if thread.state != ChatRunState::Starting {
+            return Ok(());
+        }
+        thread.state = ChatRunState::Running;
+        let project_id = thread.project_id.clone();
+        self.cache_thread(thread);
+        svc.emit_event(json!({
+            "type": "chat-state",
+            "projectId": project_id,
+            "id": chat_id,
+            "state": "running",
         }));
         Ok(())
     }
@@ -815,6 +924,9 @@ impl ChatManager {
             ChatStreamEvent::Said { text } => {
                 self.append_agent_message(svc, chat_id, text, None, None, Vec::new())?;
             }
+            ChatStreamEvent::Thinking => {
+                self.mark_thinking(svc, chat_id)?;
+            }
             ChatStreamEvent::Tool { name } => {
                 let summary = ToolCallSummary {
                     name: name.clone(),
@@ -824,6 +936,9 @@ impl ChatManager {
                     finished_at: None,
                 };
                 self.record_tool_call(svc, chat_id, summary)?;
+            }
+            ChatStreamEvent::ToolDone { ok } => {
+                self.finish_tool_call(svc, chat_id, *ok)?;
             }
             ChatStreamEvent::PermissionRequest {
                 tool_name,
@@ -893,6 +1008,8 @@ impl ChatManager {
             ChatRunState::Failed
         };
         thread.active_tool = None;
+        thread.live_tools.clear();
+        thread.run_started_at_ms = None;
         thread.streaming_words.clear();
         thread.error = if ok || was_cancelled {
             None

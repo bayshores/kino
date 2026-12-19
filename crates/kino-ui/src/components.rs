@@ -2935,9 +2935,21 @@ pub fn meter_bar_level(step: u64, index: usize) -> f32 {
     0.2 + (x % 1000) as f32 / 1000.0 * 0.8
 }
 
-/// The agent's state as a shape instead of a colored dot in a pill: four small bars that step
-/// while it works, stand as a pause sign while held, and lie flat when ready. The workspace
-/// redraws about seven times a second while the agent works, which steps the bars.
+/// Smoothly interpolated bar height for `status_meter` at continuous time `t_secs`.
+fn smooth_meter_level(t_secs: f32, index: usize) -> f32 {
+    let step_secs = METER_STEP_MS as f32 / 1000.0;
+    let pos = (t_secs / step_secs).max(0.0);
+    let step = pos.floor() as u64;
+    let frac = pos - pos.floor();
+    // Smoothstep interpolation between deterministic steps for silky motion with zero snapping.
+    let s = frac * frac * (3.0 - 2.0 * frac);
+    let a = meter_bar_level(step, index);
+    let b = meter_bar_level(step.wrapping_add(1), index);
+    a + (b - a) * s
+}
+
+/// The agent's state as a shape instead of a colored dot in a pill: four small bars that glide
+/// smoothly while it works, stand as a pause sign while held, and lie flat when ready.
 pub fn status_meter(mode: MeterMode, color: Hsla) -> Div {
     const BARS: usize = 4;
     const BAR_W: f32 = 2.0;
@@ -2945,10 +2957,10 @@ pub fn status_meter(mode: MeterMode, color: Hsla) -> Div {
     const H: f32 = 11.0;
     let w = BARS as f32 * BAR_W + (BARS as f32 - 1.0) * GAP;
     vector_mark(w, H, move |origin, window| {
-        let step = (meter_clock().elapsed().as_millis() / METER_STEP_MS as u128) as u64;
+        let t_secs = animation_clock_secs();
         for i in 0..BARS {
             let level = match mode {
-                MeterMode::Working => meter_bar_level(step, i),
+                MeterMode::Working => smooth_meter_level(t_secs, i),
                 MeterMode::Paused => {
                     if i == 1 || i == 2 {
                         1.0
@@ -2982,6 +2994,15 @@ pub fn status_meter(mode: MeterMode, color: Hsla) -> Div {
 
 /// How long one step of the working meter lasts.
 pub const METER_STEP_MS: u64 = 180;
+
+/// Smooth frame tick interval (~30 fps) used strictly while the agent is working and visible.
+pub const WORKING_ANIM_TICK_MS: u64 = 33;
+
+/// Continuous elapsed seconds for live working animations (status meter, startup stage sheen,
+/// active progress shimmer). Zero allocation; driven only while the workspace schedules ticks.
+pub fn animation_clock_secs() -> f32 {
+    meter_clock().elapsed().as_secs_f32()
+}
 
 fn meter_clock() -> std::time::Instant {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

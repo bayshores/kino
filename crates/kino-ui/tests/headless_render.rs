@@ -547,6 +547,28 @@ fn main() {
                     done: 1,
                     total: 5,
                     current: "Find the song".into(),
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Read the brief and study references".into(),
+                            done: true,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Find the song".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build Act 1 opening cut".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Mix audio and sound effects".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Inspect frames and export final MP4".into(),
+                            done: false,
+                        },
+                    ],
                 });
                 let step = |summary: &str, detail: &str, result: &str, failed: bool| {
                     kino_ui::state::WorkStep {
@@ -593,6 +615,160 @@ fn main() {
             1280,
             800,
             ThemeMode::Dark,
+        ),
+        (
+            // Brand-new project right after sending the first prompt: animated startup canvas
+            // on the stage, expanded Plan checklist and live steps in the single tabless chat.
+            "stage-startup-working",
+            {
+                let mut s = AppState::demo_empty_1s();
+                s.stage_mode = StageMode::Live;
+                s.drawer_open = true;
+                s.scenes.clear();
+                s.layers.clear();
+                s.media.clear();
+                s.project.title = "Launch teaser".into();
+                s.voice.working = true;
+                s.voice.work_phase = "Researching visual pacing".into();
+                s.chat_messages = vec![kino_ui::state::ChatMessage {
+                    id: "m-1".into(),
+                    sender: "You".into(),
+                    is_user: true,
+                    text: "Make a kinetic 15-second launch teaser with bold type and crisp cuts."
+                        .into(),
+                    timestamp_label: "10:15 PM".into(),
+                    frame_time_secs: None,
+                    is_frame_note: false,
+                    work_steps: Vec::new(),
+                    project_rev: None,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 1,
+                    total: 4,
+                    current: "Research pacing and pick fonts".into(),
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Set up 1080p canvas at 30 fps".into(),
+                            done: true,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Research pacing and pick fonts".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build Act 1 typography reveal".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Inspect frames and render preview".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Setting up the project".into(),
+                        done: true,
+                        detail: "1920x1080 at 30 fps".into(),
+                        result: "ready".into(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Writing the plan".into(),
+                        done: true,
+                        detail: "4 steps".into(),
+                        result: String::new(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Looking up moves".into(),
+                        done: false,
+                        detail: "Kinetic launch openers and clean serif pairings".into(),
+                        result: String::new(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                ];
+                s.open_steps.insert(kino_ui::state::PLAN_STEPS_ID.into());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "stage-startup-working-light",
+            {
+                let mut s = AppState::demo_empty_1s();
+                s.stage_mode = StageMode::Live;
+                s.drawer_open = true;
+                s.scenes.clear();
+                s.layers.clear();
+                s.media.clear();
+                s.project.title = "Launch teaser".into();
+                s.voice.working = true;
+                s.voice.work_phase = "Researching visual pacing".into();
+                s.chat_messages = vec![kino_ui::state::ChatMessage {
+                    id: "m-1".into(),
+                    sender: "You".into(),
+                    is_user: true,
+                    text: "Make a kinetic 15-second launch teaser with bold type and crisp cuts."
+                        .into(),
+                    timestamp_label: "10:15 PM".into(),
+                    frame_time_secs: None,
+                    is_frame_note: false,
+                    work_steps: Vec::new(),
+                    project_rev: None,
+                }];
+                s.plan_progress = Some(kino_ui::state::PlanProgress {
+                    done: 1,
+                    total: 4,
+                    current: "Research pacing and pick fonts".into(),
+                    steps: vec![
+                        kino_ui::state::PlanStepItem {
+                            text: "Set up 1080p canvas at 30 fps".into(),
+                            done: true,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Research pacing and pick fonts".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Build Act 1 typography reveal".into(),
+                            done: false,
+                        },
+                        kino_ui::state::PlanStepItem {
+                            text: "Inspect frames and render preview".into(),
+                            done: false,
+                        },
+                    ],
+                });
+                s.live_steps = vec![
+                    kino_ui::state::WorkStep {
+                        summary: "Setting up the project".into(),
+                        done: true,
+                        detail: "1920x1080 at 30 fps".into(),
+                        result: "ready".into(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                    kino_ui::state::WorkStep {
+                        summary: "Looking up moves".into(),
+                        done: false,
+                        detail: "Kinetic launch openers and clean serif pairings".into(),
+                        result: String::new(),
+                        failed: false,
+                        at_ms: None,
+                    },
+                ];
+                s.open_steps.insert(kino_ui::state::PLAN_STEPS_ID.into());
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
         ),
         (
             // A range pointed at on the timeline, and the note box about it.

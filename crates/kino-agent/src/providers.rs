@@ -214,8 +214,12 @@ pub enum ChatStreamEvent {
     Said {
         text: String,
     },
+    Thinking,
     Tool {
         name: String,
+    },
+    ToolDone {
+        ok: bool,
     },
     Problem {
         text: String,
@@ -430,20 +434,54 @@ pub fn parse_claude_stream_line(line: &str) -> Vec<ChatStreamEvent> {
             Vec::new()
         }
         "stream_event" => {
-            let delta = parsed
-                .get("event")
-                .filter(|ev| ev.get("type").and_then(Value::as_str) == Some("content_block_delta"))
-                .and_then(|ev| ev.get("delta"));
-            if let Some(delta) = delta
-                && delta.get("type").and_then(Value::as_str) == Some("text_delta")
-                && let Some(text) = delta.get("text").and_then(Value::as_str)
-                && !text.is_empty()
+            let ev = parsed.get("event");
+            let ev_type = ev.and_then(|e| e.get("type")).and_then(Value::as_str);
+            if ev_type == Some("content_block_start")
+                && ev
+                    .and_then(|e| e.get("content_block"))
+                    .and_then(|b| b.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("thinking")
             {
-                return vec![ChatStreamEvent::Words {
-                    text: text.to_string(),
-                }];
+                return vec![ChatStreamEvent::Thinking];
+            }
+            let delta = ev
+                .filter(|e| e.get("type").and_then(Value::as_str) == Some("content_block_delta"))
+                .and_then(|e| e.get("delta"));
+            if let Some(delta) = delta {
+                let delta_type = delta.get("type").and_then(Value::as_str);
+                if delta_type == Some("text_delta")
+                    && let Some(text) = delta.get("text").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    return vec![ChatStreamEvent::Words {
+                        text: text.to_string(),
+                    }];
+                }
+                if delta_type == Some("thinking_delta") {
+                    return vec![ChatStreamEvent::Thinking];
+                }
             }
             Vec::new()
+        }
+        "user" => {
+            let content = parsed
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut events = Vec::new();
+            for part in &content {
+                if part.get("type").and_then(Value::as_str) == Some("tool_result") {
+                    let ok = !part
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    events.push(ChatStreamEvent::ToolDone { ok });
+                }
+            }
+            events
         }
         "assistant" => {
             let content = parsed
@@ -590,14 +628,23 @@ pub fn parse_codex_stream_line(line: &str) -> Vec<ChatStreamEvent> {
             Vec::new()
         }
         "item.completed" => {
-            if let Some(item) = parsed.get("item")
-                && item.get("type").and_then(Value::as_str) == Some("agent_message")
-                && let Some(text) = item.get("text").and_then(Value::as_str)
-                && !text.trim().is_empty()
-            {
-                return vec![ChatStreamEvent::Said {
-                    text: text.to_string(),
-                }];
+            if let Some(item) = parsed.get("item") {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("agent_message") => {
+                        if let Some(text) = item.get("text").and_then(Value::as_str)
+                            && !text.trim().is_empty()
+                        {
+                            return vec![ChatStreamEvent::Said {
+                                text: text.to_string(),
+                            }];
+                        }
+                    }
+                    Some("mcp_tool_call" | "command_execution" | "web_search" | "file_change") => {
+                        let ok = item.get("status").and_then(Value::as_str) != Some("failed");
+                        return vec![ChatStreamEvent::ToolDone { ok }];
+                    }
+                    _ => {}
+                }
             }
             Vec::new()
         }
@@ -1022,6 +1069,9 @@ where
                                             });
                                         }
                                     }
+                                    Some("agent_thought_chunk") => {
+                                        on_event(ChatStreamEvent::Thinking);
+                                    }
                                     Some("tool_call") => {
                                         if !active_text.trim().is_empty() {
                                             *last_said = active_text.clone();
@@ -1030,14 +1080,39 @@ where
                                             });
                                         }
                                         active_text.clear();
-                                        let tool_name = update
+                                        let raw_name = update
                                             .get("name")
-                                            .or_else(|| update.get("title"))
-                                            .or_else(|| update.get("kind"))
                                             .and_then(Value::as_str)
-                                            .unwrap_or("tool")
-                                            .to_string();
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        let raw_title = update
+                                            .get("title")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        let tool_name = match (raw_name, raw_title) {
+                                            (Some("call_mcp_tool"), Some(title)) => {
+                                                title.to_string()
+                                            }
+                                            (Some(name), _) => name.to_string(),
+                                            (None, Some(title)) => title.to_string(),
+                                            (None, None) => update
+                                                .get("kind")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("tool")
+                                                .to_string(),
+                                        };
                                         on_event(ChatStreamEvent::Tool { name: tool_name });
+                                    }
+                                    Some("tool_call_update") => {
+                                        if let Some(status) =
+                                            update.get("status").and_then(Value::as_str)
+                                            && matches!(status, "completed" | "failed" | "error")
+                                        {
+                                            on_event(ChatStreamEvent::ToolDone {
+                                                ok: status == "completed",
+                                            });
+                                        }
                                     }
                                     _ => {}
                                 }

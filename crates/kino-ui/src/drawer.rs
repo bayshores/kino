@@ -1,13 +1,13 @@
 //! The Director notes panel beside the stage, plus its quiet `36px` idle edge rail.
 //!
-//! Three views share one header: notes (the conversation), Activity and Project. The open view's
-//! name is the title; the other two are quiet links beside it.
-//! - Automatic `Crew` control strip inside `Activity` only when 2 or more agents run.
-//! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
-//! - No duplicate Render button inside `Project`.
+//! One unified tabless stream carries chat notes, live agent work, the expandable plan,
+//! references being studied, multi-agent Crew controls (when 2+ agents run), and inline
+//! edit history when needed.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
+    AnyElement, App, BorderStyle, Bounds, Corners, Div, Edges, FontWeight, Hsla, PaintQuad,
+    SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::*, px, size, transparent_black,
 };
 
 use crate::components::{
@@ -184,7 +184,9 @@ pub fn render_drawer(
     )
 }
 
-/// Renders the 2-view drawer or its slim `36px` idle-folded edge rail, routing every click through `on_event`.
+/// Renders the consolidated chat + live activity drawer or its slim `36px` idle-folded edge rail,
+/// routing every click through `on_event`. No tab bar is shown because chat and activity share one
+/// unified stream.
 pub fn render_drawer_with<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -200,16 +202,7 @@ where
         return render_drawer_rail_with(state, theme, fonts, on_event);
     }
 
-    let body = match state.drawer_tab {
-        DrawerTab::Chat => render_chat_view(state, theme, fonts, width, input, on_event.clone()),
-        DrawerTab::Activity => render_activity_view(
-            state,
-            theme,
-            fonts,
-            input.activity_filter_focused,
-            on_event.clone(),
-        ),
-    };
+    let body = render_chat_view(state, theme, fonts, width, input, on_event.clone());
 
     let dark = theme.mode == ThemeMode::Dark;
     let mut shell = div()
@@ -229,8 +222,7 @@ where
         })
         .flex()
         .flex_col()
-        .overflow_hidden()
-        .child(render_tab_bar(state, theme, fonts, on_event.clone()));
+        .overflow_hidden();
 
     // The card fades and rises in when a new item needs the person, and its height eases open
     // and shut, so the panel below slides instead of jumping.
@@ -507,118 +499,30 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         .whitespace_nowrap()
 }
 
-/// Panel header: the three views, always in the same order and the same place. The open one
-/// is bright and carries a line that slides to the next pick.
-fn render_tab_bar<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let quiet = quiet_ink(theme);
-    let hover_fg = theme.fg0;
-    let line_color = theme.fg0;
-    let tab_line = move || {
-        div()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .child(div().w_full().h(px(2.0)).bg(line_color))
-    };
-    let (thumb, collector) = crate::motion::sliding_thumb("drawer-tab-line", move |size| {
-        tab_line().w(size.width).h(size.height).into_any_element()
-    });
+// ============================================================================
+// Unified Stream: Chat + Live Work + Plan + Activity + Composer
+// ============================================================================
 
-    let mut tabs = div()
-        .relative()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(22.0))
-        .child(thumb);
+/// The id that expands past edit turns inline in `AppState::open_steps`.
+const EDITS_HISTORY_ID: &str = "edits";
 
-    for tab in DrawerTab::ALL {
-        let active = state.drawer_tab == tab;
-        let label = match tab {
-            DrawerTab::Chat => "Notes",
-            _ => tab.label(),
-        };
-        let on_tab = on_event.clone();
-        let mut item = div()
-            .id(SharedString::from(format!("drawer-tab-{}", tab.label())))
-            .relative()
-            .h(px(34.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .font_family(fonts.display.clone())
-            .text_size(px(14.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .when(!active, |el| el.hover(move |s| s.text_color(hover_fg)))
-            .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
-            .child(label);
-
-        let count = if tab == DrawerTab::Activity && state.show_crew_bar() {
-            Some((state.crew.len(), 0))
-        } else {
-            None
-        };
-        // The count eases its room in and out and its digits ease their width, so the tab
-        // words and the tabs beside it do not jump when a check opens or an agent joins.
-        let inks = (theme.err, theme.needs_orange, theme.fg2);
-        item = item.child(crate::motion::presence_keep(
-            SharedString::from(format!("drawer-tab-count-{}", tab.label())),
-            count,
-            move |(n, tone), t| {
-                let ink = match tone {
-                    2 => inks.0,
-                    1 => inks.1,
-                    _ => inks.2,
-                };
-                crate::motion::ease_size(
-                    "drawer-tab-count-room",
-                    crate::motion::SizeAxis::Width,
-                    t,
-                    div()
-                        .ml(px(5.0))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(ink)
-                        .opacity(t)
-                        .child(crate::motion::text_swap(
-                            "drawer-tab-count-words",
-                            n.to_string(),
-                        )),
-                )
-            },
-        ));
-        if active {
-            item = item.child(crate::motion::slide_probe(tab_line().absolute().inset_0()));
-        }
-        // The open tab's ink eases up and the one left behind eases down.
-        let lit = theme.fg0;
-        tabs = tabs.child(crate::motion::tween_on(
-            SharedString::from(format!("drawer-tab-ink-{}", tab.label())),
-            active,
-            move |t| item.text_color(crate::motion::mix(quiet, lit, t)),
-        ));
+/// Formats elapsed milliseconds since `started_at_ms` ("12s", "1m 08s"); `None` under 2 seconds.
+fn format_live_elapsed(started_at_ms: Option<i64>) -> Option<String> {
+    let start = started_at_ms?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())?;
+    let secs = ((now_ms - start).max(0) / 1000) as u64;
+    if secs < 2 {
+        return None;
     }
-
-    div()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(PANEL_INSET))
-        .pt(px(10.0))
-        .pb(px(6.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(tabs.child(collector))
+    if secs < 60 {
+        Some(format!("{secs}s"))
+    } else {
+        Some(format!("{}m {:02}s", secs / 60, secs % 60))
+    }
 }
-
-// ============================================================================
-// View 1: Chat (messages + inline frame-pinned notes + composer)
-// ============================================================================
 
 fn render_chat_view<F>(
     state: &AppState,
@@ -647,19 +551,20 @@ where
         ("Ready", quiet_ink(theme))
     };
     let matte = crate::theme::matte_look();
-    let status_mark = if matte {
-        let mode = if state.held {
-            crate::components::MeterMode::Paused
-        } else if any_working {
-            crate::components::MeterMode::Working
-        } else {
-            crate::components::MeterMode::Ready
-        };
-        crate::components::status_meter(mode, dot)
+    let mode = if state.held {
+        crate::components::MeterMode::Paused
+    } else if any_working {
+        crate::components::MeterMode::Working
     } else {
-        div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(dot)
+        crate::components::MeterMode::Ready
     };
-    let row_gap = if matte { 16.0 } else { 4.0 };
+    let status_mark = crate::components::status_meter(mode, dot);
+    let elapsed_label = if any_working && !state.held {
+        format_live_elapsed(state.voice.work_started_at_ms)
+    } else {
+        None
+    };
+    let row_gap = if matte { 14.0 } else { 6.0 };
     // An idle panel says nothing: the status shows only while working, paused or stuck.
     let show_status = state.held || any_working || no_agent;
     // The status chip fades in and out, and its words cross-fade between Working and Paused.
@@ -669,11 +574,20 @@ where
     } else {
         row_gap
     };
-    let status_chip = note_chip(0, theme, fonts)
+    let mut status_chip = note_chip(0, theme, fonts)
         .when(matte, |d| d.text_color(theme.fg_mid))
         .mr(px(status_gap))
         .child(status_mark)
         .child(crate::motion::text_swap("chat-status-words", status_text));
+    if let Some(elapsed) = elapsed_label {
+        status_chip = status_chip.child(
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(11.5))
+                .text_color(quiet_ink(theme))
+                .child(elapsed),
+        );
+    }
     let mut header_left = div()
         .flex()
         .flex_row()
@@ -745,6 +659,33 @@ where
             show_filter,
             move |t| filter_chip.ml(px(4.0)).opacity(t),
         ));
+
+    // When both chat messages and edit turns exist, a quiet Edits toggle lets the user inspect or
+    // revert any turn inline without a separate tab.
+    let edits_open = state.open_steps.contains(EDITS_HISTORY_ID)
+        || state.reviewed_turn.is_some()
+        || !state.activity_filter.is_empty();
+    let show_edits_toggle = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
+    let on_edits = on_event.clone();
+    let edits_chip = note_chip(if edits_open { 1 } else { 0 }, theme, fonts)
+        .id("chat-toggle-edits")
+        .when(matte, |d| d.px(px(8.0)))
+        .cursor_pointer()
+        .child(crate::components::control_wash(6.0, false, theme))
+        .on_click(move |_, window, cx| {
+            on_edits(
+                DrawerEvent::ToggleWorkSteps(EDITS_HISTORY_ID.to_string()),
+                window,
+                cx,
+            );
+        })
+        .child("Edits");
+    header_right = header_right.child(crate::motion::presence_w(
+        "chat-edits-toggle",
+        show_edits_toggle,
+        move |t| edits_chip.ml(px(4.0)).opacity(t),
+    ));
+
     // Stop stays in the header only while the user is typing (when the composer button is Send).
     // While the composer is empty and working, the primary Stop button sits right in the composer.
     // It eases its room in and out, so the chips beside it glide.
@@ -797,8 +738,12 @@ where
         },
     ));
 
-    let header_has_content =
-        show_status || show_filter || any_working || no_agent || !state.locked_beats.is_empty();
+    let header_has_content = show_status
+        || show_filter
+        || show_edits_toggle
+        || any_working
+        || no_agent
+        || !state.locked_beats.is_empty();
     let header = div()
         .w_full()
         .flex_shrink_0()
@@ -813,7 +758,44 @@ where
         .child(header_right.when(matte, |d| d.mr(px(-8.0))).flex_shrink_0());
     // The header's padding eases open and shut as its chips come and go.
     let header = crate::motion::tween_on("chat-header-pad", header_has_content, move |t| {
-        header.pt(px(10.0 * t)).pb(px(8.0 * t))
+        header.pt(px(12.0 * t)).pb(px(6.0 * t))
+    });
+
+    // Multi-agent Crew strip eases in automatically when 2+ agents run.
+    let crew_strip = render_crew_strip(&state.crew, theme, fonts, on_event.clone());
+    let crew_slot = crate::motion::presence_h("activity-crew", state.show_crew_bar(), move |t| {
+        crew_strip.opacity(t)
+    });
+
+    // Filter line (`/`) eases in when focused or populated.
+    let filter_shown = input.activity_filter_focused || !state.activity_filter.is_empty();
+    let filter_text = state.activity_filter.clone();
+    let filter_theme = *theme;
+    let filter_cb = on_event.clone();
+    let filter_focused = input.activity_filter_focused;
+    let filter_slot = crate::motion::presence("activity-filter", filter_shown, move |t| {
+        div()
+            .id("activity-filter")
+            .mx(px(if matte { PANEL_INSET } else { 12.0 }))
+            .mb(px(8.0 * t))
+            .h(px(30.0 * t))
+            .opacity(t)
+            .overflow_hidden()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .rounded(px(8.0))
+            .bg(filter_theme.bg2)
+            .cursor_text()
+            .text_size(px(13.0))
+            .child(crate::input::render_editable_line(
+                &filter_text,
+                "Filter edits",
+                filter_focused,
+                filter_theme.fg2,
+                &filter_theme,
+            ))
+            .on_click(move |_, window, cx| filter_cb(DrawerEvent::FocusActivityFilter, window, cx))
     });
 
     let visible: Vec<&ChatMessage> = state
@@ -831,7 +813,8 @@ where
         .w_full()
         .overflow_y_scroll()
         .px(px(PANEL_INSET))
-        .py(px(8.0))
+        .pt(px(if header_has_content { 6.0 } else { 14.0 }))
+        .pb(px(12.0))
         .flex()
         .flex_col()
         .gap(px(10.0));
@@ -858,7 +841,20 @@ where
         );
     }
 
-    if visible.is_empty() {
+    // References and sounds the agent is currently studying fold smoothly into the stream.
+    let studying = (!state.studying.is_empty() && !state.chat_notes_only)
+        .then(|| render_studying(&state.studying, theme, fonts, on_event.clone()));
+    list = list.child(crate::motion::presence_h(
+        "activity-studying",
+        studying.is_some(),
+        move |t| div().w_full().opacity(t).children(studying),
+    ));
+
+    let show_turns_inline = !state.chat_notes_only
+        && !state.activity_turns.is_empty()
+        && (visible.is_empty() || edits_open);
+
+    if visible.is_empty() && !show_turns_inline && !any_working {
         let empty_copy = if state.chat_notes_only {
             "No frame notes on this cut yet."
         } else {
@@ -871,7 +867,7 @@ where
                 .text_color(theme.fg1)
                 .child(empty_copy),
         );
-    } else {
+    } else if !visible.is_empty() {
         // While rewinding, the note it would roll back to is marked and every message from it on
         // (which the rewind takes away) fades.
         let rewind_from = rewind_mark(state);
@@ -900,54 +896,69 @@ where
         }
     }
 
-    // What the agent is doing now, or what it suggests next, closes the feed.
-    // The idle line ("Ready when you are.") and the pause notice (already shown as `Paused`
-    // in the header) are not next steps, so they are left out here.
-    let headline = state.voice.headline.trim();
-    let idle_line = !any_working && headline == "Ready when you are.";
-    let hold_line = state.held && !any_working && headline.starts_with("On hold.");
-    // While the agent works, each kino call it made this turn is a row, the running one last.
-    let live_list = any_working && !state.live_steps.is_empty();
-    if !state.chat_notes_only && live_list {
-        let mut label_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .font_family(fonts.display.clone())
-            .text_size(px(11.5))
-            .child(
+    // Inline turn history when external agents edited the project or the user toggled Edits.
+    if show_turns_inline {
+        let turns: Vec<&ActivityTurn> = state
+            .activity_turns
+            .iter()
+            .filter(|turn| turn_matches_filter(turn, &state.activity_filter))
+            .collect();
+        if turns.is_empty() && !state.activity_filter.is_empty() {
+            list = list.child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(quiet_ink(theme))
-                    .child("Now"),
+                    .py(px(8.0))
+                    .text_size(px(13.0))
+                    .text_color(theme.fg1)
+                    .child("No matching edits"),
             );
-        if let Some(plan) = state.plan_progress.as_ref().filter(|p| p.total > 0) {
-            let step_no = (plan.done + 1).min(plan.total);
-            let words = if plan.current.is_empty() {
-                format!("Step {step_no} of {}", plan.total)
-            } else {
-                format!("Step {step_no} of {}: {}", plan.total, plan.current)
-            };
-            label_row = label_row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_color(theme.fg2)
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(words),
-            );
+        } else {
+            for turn in turns {
+                list = list.child(
+                    crate::motion::entrance(
+                        SharedString::from(format!("activity-turn-{}", turn.id)),
+                        render_activity_turn(
+                            turn,
+                            state.reviewed_turn.as_deref() == Some(turn.id.as_str()),
+                            state.activity_raw_calls,
+                            state.show_crew_bar(),
+                            theme,
+                            fonts,
+                            on_event.clone(),
+                        ),
+                    )
+                    .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                    .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+                );
+            }
         }
-        list = list.child(
-            div()
+    }
+
+    // Live work block: expandable animated Plan card + real-time tool steps + active thinking row.
+    if !state.chat_notes_only {
+        if let Some(plan) = state.plan_progress.as_ref().filter(|p| p.total > 0)
+            && (any_working || plan.done < plan.total)
+        {
+            list = list.child(render_plan_card(
+                plan,
+                state.open_steps.contains(crate::state::PLAN_STEPS_ID),
+                any_working,
+                state.held,
+                state.settings.reduce_motion,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
+        }
+
+        let has_running_step = state.live_steps.iter().any(|s| !s.done);
+        let live_list = any_working && !state.live_steps.is_empty();
+        if live_list {
+            let mut work_block = div()
                 .w_full()
-                .py(px(6.0))
+                .py(px(4.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(label_row)
                 .child(render_step_rows(
                     &state.live_steps,
                     crate::state::LIVE_STEPS_ID,
@@ -955,51 +966,80 @@ where
                     theme,
                     fonts,
                     on_event.clone(),
-                )),
-        );
-    }
-    let shown_headline =
-        (!live_list && !state.chat_notes_only && !headline.is_empty() && !idle_line && !hold_line)
-            .then(|| (headline.to_string(), any_working));
-    let (headline_ink, headline_words, headline_font) =
-        (quiet_ink(theme), theme.fg_mid, fonts.display.clone());
-    // The line's room eases open and shut, so the messages above it never jump.
-    list = list.child(crate::motion::presence_keep_h(
-        "chat-headline-block",
-        shown_headline,
-        move |(headline, working), t| {
-            div()
-                .w_full()
-                .py(px(6.0))
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .opacity(t)
-                .child(
+                ));
+            // Between tool calls, show a live active thinking row so the panel never looks frozen.
+            if !has_running_step && !state.held {
+                let phase = if !state.voice.work_phase.trim().is_empty() {
+                    state.voice.work_phase.clone()
+                } else {
+                    "Thinking".to_string()
+                };
+                work_block = work_block.child(render_active_phase_row(phase, theme, fonts));
+            }
+            list = list.child(work_block);
+        } else if any_working && !state.held {
+            let phase = if !state.voice.work_phase.trim().is_empty() {
+                state.voice.work_phase.clone()
+            } else {
+                let h = state.voice.headline.trim().trim_end_matches("...");
+                if h.is_empty() || h == "Ready when you are." {
+                    "Working".to_string()
+                } else {
+                    h.to_string()
+                }
+            };
+            list = list.child(
+                div()
+                    .w_full()
+                    .py(px(4.0))
+                    .child(render_active_phase_row(phase, theme, fonts)),
+            );
+        } else {
+            // When idle, show a suggested next step if one exists.
+            let headline = state.voice.headline.trim();
+            let idle_line = headline == "Ready when you are.";
+            let hold_line = state.held && headline.starts_with("On hold.");
+            let shown_headline =
+                (!headline.is_empty() && !idle_line && !hold_line).then(|| headline.to_string());
+            let (headline_ink, headline_words, headline_font) =
+                (quiet_ink(theme), theme.fg_mid, fonts.display.clone());
+            list = list.child(crate::motion::presence_keep_h(
+                "chat-headline-block",
+                shown_headline,
+                move |headline, t| {
                     div()
-                        .font_family(headline_font)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(headline_ink)
-                        .child(crate::motion::text_swap(
-                            "chat-headline-label",
-                            if working { "Now" } else { "Next up" },
-                        )),
-                )
-                // New words fade in when the line changes; the line wraps, so no cross-fade.
-                .child(
-                    crate::motion::entrance(
-                        SharedString::from(format!("chat-headline-{}", text_key(&headline))),
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(headline_words)
-                            .child(headline),
-                    )
-                    .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                    .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-                )
-        },
-    ));
+                        .w_full()
+                        .py(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .opacity(t)
+                        .child(
+                            div()
+                                .font_family(headline_font)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(headline_ink)
+                                .child("Next up"),
+                        )
+                        .child(
+                            crate::motion::entrance(
+                                SharedString::from(format!(
+                                    "chat-headline-{}",
+                                    text_key(&headline)
+                                )),
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(headline_words)
+                                    .child(headline),
+                            )
+                            .duration(crate::motion::MotionSpec::ITEM_ENTER)
+                            .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
+                        )
+                },
+            ));
+        }
+    }
 
     div()
         .flex_1()
@@ -1008,6 +1048,8 @@ where
         .flex()
         .flex_col()
         .child(header)
+        .child(crew_slot)
+        .child(filter_slot)
         .child(list)
         .child(
             if let OverlayState::Rewind {
@@ -1029,6 +1071,308 @@ where
                 render_chat_composer(state, theme, fonts, width, input, on_event)
             },
         )
+}
+
+/// Live animated thinking/starting row shown while the agent is actively working between calls.
+fn render_active_phase_row(phase: String, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+    div()
+        .w_full()
+        .py(px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(14.0))
+                .flex()
+                .flex_shrink_0()
+                .justify_center()
+                .child(crate::components::status_meter(
+                    crate::components::MeterMode::Working,
+                    theme.ok,
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg0)
+                .child(crate::motion::text_swap("chat-live-phase", phase)),
+        )
+}
+
+/// Interactive, animated Plan card in the live feed: shows smoothly-eased progress, the full
+/// readable active step without mid-word truncation, and expands cleanly to show every step.
+#[allow(clippy::too_many_arguments)]
+fn render_plan_card<F>(
+    plan: &crate::state::PlanProgress,
+    expanded: bool,
+    working: bool,
+    held: bool,
+    reduce_motion: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let dark = theme.mode == ThemeMode::Dark;
+    let step_no = (plan.done + 1).min(plan.total);
+    let frac = if plan.done >= plan.total {
+        1.0
+    } else {
+        ((plan.done as f32 + 0.25) / plan.total as f32).clamp(0.08, 1.0)
+    };
+    let track_bg = if dark {
+        hexa(0xffffff14)
+    } else {
+        hexa(0x12161f14)
+    };
+    let fill_col = if held { theme.needs_orange } else { theme.ok };
+    let sheen_col = if dark {
+        hexa(0xffffff55)
+    } else {
+        hexa(0xffffffaa)
+    };
+    let animate = working && !held && !reduce_motion && plan.done < plan.total;
+    let card_bg = theme.fg0.opacity(if dark { 0.04 } else { 0.035 });
+    let has_steps = !plan.steps.is_empty();
+
+    let on_toggle = on_event.clone();
+    let header = div()
+        .id("drawer-plan-toggle")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .when(has_steps, |d| {
+            d.cursor_pointer().on_click(move |_, window, cx| {
+                on_toggle(
+                    DrawerEvent::ToggleWorkSteps(crate::state::PLAN_STEPS_ID.to_string()),
+                    window,
+                    cx,
+                );
+            })
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child("Plan"),
+                )
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(11.5))
+                        .text_color(quiet_ink(theme))
+                        .child(crate::motion::text_swap(
+                            "drawer-plan-count",
+                            format!("{step_no} / {}", plan.total),
+                        )),
+                ),
+        )
+        .when(has_steps, |d| {
+            d.child(
+                div()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(11.0))
+                    .text_color(quiet_ink(theme))
+                    .child(crate::motion::text_swap(
+                        "drawer-plan-toggle-words",
+                        if expanded { "Hide" } else { "All steps" },
+                    )),
+            )
+        });
+
+    let progress_bar = crate::motion::tween("drawer-plan-progress", frac, move |eased| {
+        let pct = eased.clamp(0.0, 1.0);
+        div()
+            .w_full()
+            .h(px(3.0))
+            .rounded(px(999.0))
+            .bg(track_bg)
+            .overflow_hidden()
+            .relative()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let total_w = f32::from(bounds.size.width);
+                        let fill_w = (total_w * pct).max(6.0);
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                bounds.origin,
+                                size(px(fill_w), bounds.size.height),
+                            ),
+                            corner_radii: Corners::all(bounds.size.height * 0.5),
+                            background: fill_col.into(),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                        if animate && fill_w > 18.0 {
+                            let t = crate::components::animation_clock_secs();
+                            let cycle = (t / 1.8).fract();
+                            let s = cycle * cycle * (3.0 - 2.0 * cycle);
+                            let glow_w = (fill_w * 0.48).clamp(24.0, 68.0);
+                            let half = glow_w * 0.5;
+                            let cx = -half + (fill_w + glow_w) * s;
+                            window.paint_quad(PaintQuad {
+                                bounds: Bounds::new(
+                                    point(bounds.origin.x + px(cx - half), bounds.origin.y),
+                                    size(px(half), bounds.size.height),
+                                ),
+                                corner_radii: Corners::all(px(0.0)),
+                                background: linear_gradient(
+                                    90.0,
+                                    linear_color_stop(sheen_col.opacity(0.0), 0.0),
+                                    linear_color_stop(sheen_col, 1.0),
+                                ),
+                                border_widths: Edges::all(px(0.0)),
+                                border_color: transparent_black(),
+                                border_style: BorderStyle::Solid,
+                            });
+                            window.paint_quad(PaintQuad {
+                                bounds: Bounds::new(
+                                    point(bounds.origin.x + px(cx), bounds.origin.y),
+                                    size(px(half), bounds.size.height),
+                                ),
+                                corner_radii: Corners::all(px(0.0)),
+                                background: linear_gradient(
+                                    90.0,
+                                    linear_color_stop(sheen_col, 0.0),
+                                    linear_color_stop(sheen_col.opacity(0.0), 1.0),
+                                ),
+                                border_widths: Edges::all(px(0.0)),
+                                border_color: transparent_black(),
+                                border_style: BorderStyle::Solid,
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+    })
+    .duration(crate::motion::MotionSpec::PANEL_GLIDE);
+
+    let active_idx = plan.steps.iter().position(|s| !s.done);
+    let expanded_steps = (expanded && has_steps).then(|| {
+        (
+            plan.steps.clone(),
+            active_idx,
+            working && !held,
+            theme.ok,
+            theme.fg0,
+            theme.fg_mid,
+            theme.fg2,
+        )
+    });
+
+    let mut card = div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(12.0))
+        .bg(card_bg)
+        .border_1()
+        .border_color(theme.line_soft)
+        .flex()
+        .flex_col()
+        .gap(px(7.0))
+        .child(header)
+        .child(progress_bar);
+
+    if !expanded && !plan.current.is_empty() {
+        card = card.child(
+            div()
+                .w_full()
+                .text_size(px(12.5))
+                .text_color(theme.fg0)
+                .child(plan.current.clone()),
+        );
+    }
+
+    card = card.child(crate::motion::presence_keep_h(
+        "drawer-plan-checklist",
+        expanded_steps,
+        move |(steps, active_ix, is_working, ok, fg0, fg_mid, fg2), t| {
+            let mut col = div()
+                .w_full()
+                .pt(px(2.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .opacity(t);
+            for (idx, step) in steps.into_iter().enumerate() {
+                let is_active = active_ix == Some(idx);
+                let mark = if step.done {
+                    div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(ok)
+                } else if is_active && is_working {
+                    crate::components::status_meter(crate::components::MeterMode::Working, ok)
+                } else if is_active {
+                    div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(fg0)
+                } else {
+                    div()
+                        .w(px(10.0))
+                        .h(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(fg2.opacity(0.35))
+                };
+                let ink = if step.done {
+                    fg_mid
+                } else if is_active {
+                    fg0
+                } else {
+                    fg2
+                };
+                col = col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w(px(14.0))
+                                .h(px(18.0))
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .child(mark),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(12.5))
+                                .text_color(ink)
+                                .child(step.text),
+                        ),
+                );
+            }
+            col
+        },
+    ));
+
+    card
 }
 
 /// The note a rewind in progress would roll back to: the one picked, or the highlighted one.
@@ -1095,9 +1439,8 @@ where
             crate::components::status_meter(crate::components::MeterMode::Working, theme.ok)
         } else if step.failed {
             div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .mx(px(2.0))
+                .w(px(10.0))
+                .h(px(2.5))
                 .rounded(px(999.0))
                 .bg(theme.needs_orange)
         } else {
@@ -1137,7 +1480,7 @@ where
             .gap(px(8.0))
             .child(
                 div()
-                    .w(px(12.0))
+                    .w(px(14.0))
                     .flex()
                     .flex_shrink_0()
                     .justify_center()
@@ -2142,134 +2485,8 @@ pub(crate) const COMPOSER_INSET: f32 = 16.0;
 const COMPOSER_CHAR_W: f32 = 7.4;
 
 // ============================================================================
-// View 2: Activity (automatic multi-agent Crew strip + turns + inline diff)
+// Inline Activity Sections (Crew strip, Studying references, Turn history)
 // ============================================================================
-
-fn render_activity_view<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    filter_focused: bool,
-    on_event: F,
-) -> Div
-where
-    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let matte = crate::theme::matte_look();
-
-    let mut container = div().flex_1().min_h(px(0.0)).w_full().flex().flex_col();
-
-    // The crew strip and the references open and close by height, so the turns below them slide.
-    let crew_strip = render_crew_strip(&state.crew, theme, fonts, on_event.clone());
-    container = container.child(crate::motion::presence_h(
-        "activity-crew",
-        !state.crew.is_empty(),
-        move |t| crew_strip.opacity(t),
-    ));
-    let studying = (!state.studying.is_empty())
-        .then(|| render_studying(&state.studying, theme, fonts, on_event.clone()));
-    container = container.child(crate::motion::presence_h(
-        "activity-studying",
-        studying.is_some(),
-        move |t| div().w_full().opacity(t).children(studying),
-    ));
-
-    // The filter line (`/`) shows while it has the caret or words, and eases in and out.
-    let filter_shown = filter_focused || !state.activity_filter.is_empty();
-    let filter_text = state.activity_filter.clone();
-    let filter_theme = *theme;
-    let filter_cb = on_event.clone();
-    container = container.child(crate::motion::presence(
-        "activity-filter",
-        filter_shown,
-        move |t| {
-            div()
-                .id("activity-filter")
-                .mx(px(if matte { PANEL_INSET } else { 12.0 }))
-                .mb(px(8.0 * t))
-                .h(px(30.0 * t))
-                .opacity(t)
-                .overflow_hidden()
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .rounded(px(8.0))
-                .bg(filter_theme.bg2)
-                .cursor_text()
-                .text_size(px(13.0))
-                .child(crate::input::render_editable_line(
-                    &filter_text,
-                    "Filter",
-                    filter_focused,
-                    filter_theme.fg2,
-                    &filter_theme,
-                ))
-                .on_click(move |_, window, cx| {
-                    filter_cb(DrawerEvent::FocusActivityFilter, window, cx)
-                })
-        },
-    ));
-    let turns: Vec<&ActivityTurn> = state
-        .activity_turns
-        .iter()
-        .filter(|turn| turn_matches_filter(turn, &state.activity_filter))
-        .collect();
-
-    let mut list = div()
-        .id("drawer-activity-scroll")
-        .flex_1()
-        .min_h(px(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .px(px(if matte { PANEL_INSET } else { 12.0 }))
-        .pt(px(if matte { 4.0 } else { 0.0 }))
-        .pb(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(if matte { 0.0 } else { 10.0 }));
-
-    if state.activity_turns.is_empty() {
-        list = list.child(
-            div()
-                .py(px(12.0))
-                .when(!matte, |d| d.px(px(8.0)))
-                .text_size(px(13.5))
-                .text_color(theme.fg1)
-                .child("Edits appear here as the agent works."),
-        );
-    } else if turns.is_empty() {
-        list = list.child(
-            div()
-                .py(px(12.0))
-                .when(!matte, |d| d.px(px(8.0)))
-                .text_size(px(13.5))
-                .text_color(theme.fg1)
-                .child("No matches"),
-        );
-    } else {
-        // A new turn fades and rises in once.
-        for turn in turns {
-            list = list.child(
-                crate::motion::entrance(
-                    SharedString::from(format!("activity-turn-{}", turn.id)),
-                    render_activity_turn(
-                        turn,
-                        state.reviewed_turn.as_deref() == Some(turn.id.as_str()),
-                        state.activity_raw_calls,
-                        state.show_crew_bar(),
-                        theme,
-                        fonts,
-                        on_event.clone(),
-                    ),
-                )
-                .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-            );
-        }
-    }
-
-    container.child(list)
-}
 
 fn render_crew_strip<F>(
     crew: &[CrewMember],

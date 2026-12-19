@@ -1019,7 +1019,13 @@ async fn agent_verb_handler(
     let verb = ToolVerb::from_str(&verb_str)?;
     let mut input = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
 
-    let mut caller = CallerContext::for_channel("http");
+    let channel = headers
+        .get("x-kino-channel")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http");
+    let mut caller = CallerContext::for_channel(channel);
     caller.session_id = headers
         .get(HEADER_SESSION)
         .and_then(|v| v.to_str().ok())
@@ -1030,6 +1036,14 @@ async fn agent_verb_handler(
         .map(str::to_string);
     caller.agent_id = headers
         .get(HEADER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    caller.agent_name = headers
+        .get("x-kino-agent-name")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    caller.cwd = headers
+        .get("x-kino-cwd")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kino_agent::chat::ChatRole;
+use kino_agent::chat::{ChatRole, ChatRunState};
 use kino_agent::check::handle_check;
 use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
@@ -49,10 +49,10 @@ use crate::state::{
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
     FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption,
     NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote,
-    PlanProgress, ProjectMeta, ProjectsFilter, QualityCheck, REACTION_MARK_LAG_SECS, ReactionKind,
-    ReactionMark, RenderRecord, SavedRefView, SceneSummary, SettingsState, ShareLinkItem,
-    StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot,
-    StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
+    PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter, QualityCheck, REACTION_MARK_LAG_SECS,
+    ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary, SettingsState,
+    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoppedEdit,
+    StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
     format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
@@ -1164,6 +1164,8 @@ pub fn build_clean_empty_state(
             can_undo: false,
             inline_confirm_prompt: None,
             active_render: None,
+            work_started_at_ms: None,
+            work_phase: String::new(),
         },
         chat_messages: Vec::new(),
         activity_turns: Vec::new(),
@@ -3934,6 +3936,8 @@ async fn build_workspace_snapshot_inner(
     let mut active_render: Option<ActiveRender> = None;
     let mut chat_working = false;
     let mut chat_headline: Option<String> = None;
+    let mut work_started_at_ms: Option<i64> = None;
+    let mut work_phase = String::new();
     let mut live_steps = Vec::new();
     let mut plan_progress = None;
     // kino's own record of every call, whichever agent app made it (in memory, at most 48).
@@ -3988,21 +3992,43 @@ async fn build_workspace_snapshot_inner(
             && t.state.is_alive()
         {
             chat_working = true;
-            // Some agent apps name every kino call alike ("call_mcp_tool"): kino's own record of
-            // the running call says which tool it is and why.
-            chat_headline = t
+            work_started_at_ms = t
+                .run_started_at_ms
+                .or_else(|| last_user_at_ms(thread.as_ref()));
+            let running_kino = running_call_line(&crew_snap, &pid);
+            let active_provider = t
                 .active_tool
                 .as_deref()
+                .filter(|name| !is_kino_wrapper_tool(name))
                 .and_then(known_tool_words)
-                .map(|words| format!("{words}..."))
-                .or_else(|| running_call_line(&crew_snap, &pid))
+                .map(str::to_string);
+            work_phase = running_kino
+                .as_deref()
+                .map(|s| s.trim_end_matches("...").to_string())
+                .or_else(|| active_provider.clone())
+                .unwrap_or_else(|| match t.state {
+                    ChatRunState::Starting => format!("Starting {}", t.app.label()),
+                    _ => "Thinking".to_string(),
+                });
+            // Some agent apps name every kino call alike ("call_mcp_tool"): kino's own record of
+            // the running call says which tool it is and why.
+            chat_headline = running_kino
+                .or_else(|| active_provider.map(|words| format!("{words}...")))
                 .or_else(|| {
                     (!t.streaming_words.trim().is_empty())
                         .then(|| truncate_line(&t.streaming_words, 96))
                 })
-                .or_else(|| Some("Agent is working...".to_string()));
+                .or_else(|| match t.state {
+                    ChatRunState::Starting => Some(format!("Starting {}...", t.app.label())),
+                    _ => Some("Thinking...".to_string()),
+                });
         }
-        live_steps = live_work_steps(&crew_snap, &pid, last_user_at_ms(thread.as_ref()));
+        live_steps = live_work_steps(
+            &crew_snap,
+            thread.as_ref(),
+            &pid,
+            last_user_at_ms(thread.as_ref()),
+        );
         chat_messages =
             project_chat_messages(thread.as_ref(), &agent_state, &crew_snap.calls, &pid);
         notes_view = project_notes_view(&agent_state, &chat_messages);
@@ -4159,12 +4185,21 @@ async fn build_workspace_snapshot_inner(
     };
 
     let can_undo = active_project.as_ref().is_some_and(|p| p.rev > 1);
+    if work_phase.is_empty() && any_crew_working {
+        work_phase = crew
+            .iter()
+            .find(|c| c.working)
+            .map(|c| c.status.clone())
+            .unwrap_or_else(|| "Working".to_string());
+    }
     let voice = VoiceState {
         working,
         headline,
         can_undo,
         inline_confirm_prompt: None,
         active_render,
+        work_started_at_ms,
+        work_phase,
     };
 
     let stop_enabled = |key: &str| {
@@ -4555,17 +4590,29 @@ fn known_tool_words(name: &str) -> Option<&'static str> {
         "inspect" => "Inspecting layers",
         "history" => "Checking history",
         "notes" => "Writing the plan",
-        "Bash" => "Running a command",
-        "Read" => "Reading a file",
-        "Write" | "Edit" => "Writing a file",
-        "Grep" | "Glob" => "Searching files",
-        "WebSearch" | "WebFetch" => "Searching the web",
+        "Bash" | "shell" | "run_shell" | "run_command" => "Running a command",
+        "Read" | "read_file" | "view_file" | "read_resource" => "Reading a file",
+        "Write" | "Edit" | "write_file" | "edit_file" | "file change" => "Writing a file",
+        "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir" | "list_resources" => {
+            "Searching files"
+        }
+        "WebSearch" | "WebFetch" | "web search" | "search_web" | "read_url_content" => {
+            "Searching the web"
+        }
         "ToolSearch" => "Loading tools",
-        "shell" | "run_shell" => "Running a command",
-        "web search" => "Searching the web",
-        "file change" => "Writing a file",
+        "invoke_subagent" => "Running helper",
         _ => return None,
     })
+}
+
+/// True when a provider tool name is a kino MCP wrapper already tracked in detail by `crew_snap`.
+fn is_kino_wrapper_tool(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed == "call_mcp_tool"
+        || trimmed == "tool"
+        || kino_verb(trimmed).is_some()
+        || trimmed.starts_with("mcp__kino")
+        || trimmed.starts_with("mcp_kino")
 }
 
 /// Plain words for a call: the known words, else its name without underscores.
@@ -4633,20 +4680,56 @@ fn last_user_at_ms(thread: Option<&kino_agent::chat::ChatThread>) -> Option<i64>
         .and_then(|m| iso_ms(&m.at))
 }
 
-/// The steps of this turn: finished calls since `since_ms`, then each call still running.
+/// The steps of this turn: finished kino calls and non-kino provider tool calls since `since_ms`,
+/// followed by each call currently running.
 fn live_work_steps(
     snap: &kino_agent::crew::CrewSnapshot,
+    thread: Option<&kino_agent::chat::ChatThread>,
     project_id: &str,
     since_ms: Option<i64>,
 ) -> Vec<WorkStep> {
-    let mut steps = call_steps(&snap.calls, project_id, since_ms, None);
-    for presence in snap
-        .live
-        .iter()
-        .filter(|p| p.project_id.as_deref() == Some(project_id) && p.running > 0)
+    let mut finished = call_steps(&snap.calls, project_id, since_ms, None);
+    let mut running = Vec::new();
+
+    if let Some(t) = thread
+        && t.state.is_alive()
     {
+        for tc in &t.live_tools {
+            if is_kino_wrapper_tool(&tc.name) {
+                continue;
+            }
+            let Some(words) = known_tool_words(&tc.name) else {
+                continue;
+            };
+            let done = tc.finished_at.is_some() || tc.status != "running";
+            let failed = tc.status == "failed";
+            let step = WorkStep {
+                summary: words.to_string(),
+                done,
+                detail: tc.summary.clone().unwrap_or_default(),
+                result: String::new(),
+                failed,
+                at_ms: tc
+                    .finished_at
+                    .as_deref()
+                    .or(Some(&tc.started_at))
+                    .and_then(iso_ms),
+            };
+            if done {
+                finished.push(step);
+            } else {
+                running.push(step);
+            }
+        }
+    }
+
+    finished.sort_by_key(|s| s.at_ms.unwrap_or(0));
+
+    for presence in snap.live.iter().filter(|p| {
+        p.name != "Desktop" && p.project_id.as_deref() == Some(project_id) && p.running > 0
+    }) {
         if let Some(tool) = presence.active_tool.as_deref() {
-            steps.push(WorkStep {
+            running.push(WorkStep {
                 summary: tool_words(tool),
                 done: false,
                 detail: presence.why.clone().unwrap_or_default(),
@@ -4654,13 +4737,18 @@ fn live_work_steps(
             });
         }
     }
-    steps
+
+    finished.extend(running);
+    finished
 }
 
 /// The running kino call on the project as one line ("Editing: fade the title in...").
 fn running_call_line(snap: &kino_agent::crew::CrewSnapshot, project_id: &str) -> Option<String> {
     let presence = snap.live.iter().find(|p| {
-        p.project_id.as_deref() == Some(project_id) && p.running > 0 && p.active_tool.is_some()
+        p.name != "Desktop"
+            && p.project_id.as_deref() == Some(project_id)
+            && p.running > 0
+            && p.active_tool.is_some()
     })?;
     let words = tool_words(presence.active_tool.as_deref()?);
     Some(
@@ -5436,10 +5524,19 @@ fn extract_plan_progress(state: &AgentState) -> Option<PlanProgress> {
         .position(|d| !d)
         .and_then(|i| names.get(i).cloned())
         .unwrap_or_default();
+    let items: Vec<PlanStepItem> = names
+        .iter()
+        .enumerate()
+        .map(|(i, text)| PlanStepItem {
+            text: text.clone(),
+            done: done_flags.get(i).copied().unwrap_or(false),
+        })
+        .collect();
     Some(PlanProgress {
         done,
         total,
         current,
+        steps: items,
     })
 }
 
@@ -6274,17 +6371,34 @@ fn derive_project_title(prompt: &str, starter: Option<&str>) -> String {
     } else {
         return "New video".to_string();
     };
-    let clean: String = candidate
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(48)
-        .collect();
-    if clean.is_empty() {
-        "New video".to_string()
+    let normalized = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "New video".to_string();
+    }
+    let first_sentence = normalized
+        .split(['.', '!', '?', '\n'])
+        .next()
+        .map(str::trim)
+        .filter(|s| s.chars().count() >= 10)
+        .unwrap_or(&normalized);
+    if first_sentence.chars().count() <= 48 {
+        return first_sentence.to_string();
+    }
+    let mut out = String::new();
+    for word in first_sentence.split_whitespace() {
+        let next_len = out.chars().count() + usize::from(!out.is_empty()) + word.chars().count();
+        if next_len > 48 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() {
+        first_sentence.chars().take(48).collect()
     } else {
-        clean
+        out
     }
 }
 
@@ -6410,13 +6524,7 @@ fn model_lists(cache: &ModelCache) -> BTreeMap<String, crate::state::AgentModelL
 }
 
 fn format_iso_hhmm(iso: &str) -> String {
-    if let Some(t_pos) = iso.find('T') {
-        let after_t = &iso[t_pos + 1..];
-        if after_t.len() >= 5 {
-            return after_t[..5].to_string();
-        }
-    }
-    iso.chars().take(16).collect()
+    kino_agent::chat::format_local_time(iso)
 }
 
 /// Seconds since 1970 for a UTC timestamp such as `2026-12-11T15:27:03.120Z`.
@@ -7684,7 +7792,7 @@ mod tests {
             ],
         };
         let since = iso_ms("2026-12-18T10:05:00.100Z");
-        let steps = live_work_steps(&snap, "p1", since);
+        let steps = live_work_steps(&snap, None, "p1", since);
         let words: Vec<&str> = steps.iter().map(|s| s.summary.as_str()).collect();
         assert_eq!(
             words,
@@ -7697,6 +7805,77 @@ mod tests {
             running_call_line(&snap, "p1").as_deref(),
             Some("Looking at frames: see the cut...")
         );
+    }
+
+    #[test]
+    fn live_work_steps_merges_agy_tools_skips_mcp_wrappers_and_titles_break_on_words() {
+        let mut thread = kino_agent::chat::ChatThread {
+            version: 1,
+            id: "c1".into(),
+            app: ProviderKind::Agy,
+            session: None,
+            agent_session: "s1".into(),
+            project_id: Some("p1".into()),
+            created_at: "2026-12-18T10:00:00Z".into(),
+            updated_at: "2026-12-18T10:00:00Z".into(),
+            messages: Vec::new(),
+            permissions: Vec::new(),
+            routing: Default::default(),
+            state: ChatRunState::Running,
+            active_tool: Some("run_command".into()),
+            streaming_words: String::new(),
+            error: None,
+            last_reply: None,
+            waiting: 0,
+            next_message: 1,
+            next_permission: 1,
+            live_tools: vec![
+                kino_agent::chat::ToolCallSummary {
+                    name: "read_file".into(),
+                    status: "done".into(),
+                    summary: None,
+                    started_at: "2026-12-18T10:01:00Z".into(),
+                    finished_at: Some("2026-12-18T10:01:02Z".into()),
+                },
+                kino_agent::chat::ToolCallSummary {
+                    name: "call_mcp_tool".into(),
+                    status: "done".into(),
+                    summary: None,
+                    started_at: "2026-12-18T10:01:03Z".into(),
+                    finished_at: Some("2026-12-18T10:01:04Z".into()),
+                },
+                kino_agent::chat::ToolCallSummary {
+                    name: "run_command".into(),
+                    status: "running".into(),
+                    summary: None,
+                    started_at: "2026-12-18T10:01:05Z".into(),
+                    finished_at: None,
+                },
+            ],
+            run_started_at_ms: None,
+        };
+        let snap = kino_agent::crew::CrewSnapshot {
+            rules: Default::default(),
+            members: Vec::new(),
+            live: Vec::new(),
+            locks: Vec::new(),
+            activity: Vec::new(),
+            calls: Vec::new(),
+        };
+        let steps = live_work_steps(&snap, Some(&thread), "p1", None);
+        let words: Vec<&str> = steps.iter().map(|s| s.summary.as_str()).collect();
+        assert_eq!(words, ["Reading a file", "Running a command"]);
+        assert!(steps[0].done && !steps[1].done);
+
+        thread.state = ChatRunState::Ended;
+        assert!(live_work_steps(&snap, Some(&thread), "p1", None).is_empty());
+
+        let title = derive_project_title(
+            "make me a trailer for my app godspeed which is found in ~/Code/learnharness. should be 40-50 seconds long.",
+            None,
+        );
+        assert_eq!(title, "make me a trailer for my app godspeed which is");
+        assert!(!title.ends_with(" f"));
     }
 
     #[test]

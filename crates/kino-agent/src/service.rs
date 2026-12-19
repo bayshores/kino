@@ -430,18 +430,20 @@ pub async fn dispatch(
         layer_hint,
         time_hint,
     );
-    svc.crew().record_call(
-        &member,
-        project_id.as_deref(),
-        verb.as_str(),
-        why_hint,
-        result.as_ref().is_ok_and(|r| r.ok),
-        result
-            .as_ref()
-            .ok()
-            .filter(|r| r.ok)
-            .and_then(|r| crate::crew::call_result_line(verb.as_str(), &r.data)),
-    );
+    if caller.channel != "desktop" {
+        svc.crew().record_call(
+            &member,
+            project_id.as_deref(),
+            verb.as_str(),
+            why_hint,
+            result.as_ref().is_ok_and(|r| r.ok),
+            result
+                .as_ref()
+                .ok()
+                .filter(|r| r.ok)
+                .and_then(|r| crate::crew::call_result_line(verb.as_str(), &r.data)),
+        );
+    }
 
     let mut resp = result?;
 
