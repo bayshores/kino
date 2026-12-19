@@ -1236,6 +1236,75 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                     } else {
                         Severity::Warn
                     };
+                    let mid = (r.from + r.to) / 2;
+                    let sb = Rect::new(
+                        subj.x0[mid] as f64,
+                        subj.y0[mid] as f64,
+                        subj.x1[mid] as f64,
+                        subj.y1[mid] as f64,
+                    );
+                    let ob = box_at(ov, mid);
+                    let pad = 20.0;
+                    let mx = view.width * 0.06;
+                    let my = view.height * 0.06;
+                    let move_fix = if view.covers_frame(ov) {
+                        None
+                    } else {
+                        let candidates = [
+                            (sb.x0 - pad - ob.x1, 0.0),
+                            (sb.x1 + pad - ob.x0, 0.0),
+                            (0.0, sb.y0 - pad - ob.y1),
+                            (0.0, sb.y1 + pad - ob.y0),
+                        ];
+                        let in_bounds = |dx: f64, dy: f64| {
+                            let nx0 = ob.x0 + dx;
+                            let ny0 = ob.y0 + dy;
+                            let nx1 = ob.x1 + dx;
+                            let ny1 = ob.y1 + dy;
+                            nx0 >= mx
+                                && ny0 >= my
+                                && nx1 <= view.width - mx
+                                && ny1 <= view.height - my
+                        };
+                        candidates
+                            .into_iter()
+                            .filter(|&(dx, dy)| in_bounds(dx, dy))
+                            .min_by(|a, b| {
+                                (a.0 * a.0 + a.1 * a.1).total_cmp(&(b.0 * b.0 + b.1 * b.1))
+                            })
+                            .or_else(|| {
+                                let clamped = candidates.into_iter().map(|(dx, dy)| {
+                                    let min_dx = mx - ob.x0;
+                                    let max_dx = (view.width - mx - ob.x1).max(min_dx);
+                                    let min_dy = my - ob.y0;
+                                    let max_dy = (view.height - my - ob.y1).max(min_dy);
+                                    (dx.clamp(min_dx, max_dx), dy.clamp(min_dy, max_dy))
+                                });
+                                let sa = area(sb).max(1.0);
+                                clamped
+                                    .filter(|&(dx, dy)| {
+                                        let shifted = Rect::new(
+                                            ob.x0 + dx,
+                                            ob.y0 + dy,
+                                            ob.x1 + dx,
+                                            ob.y1 + dy,
+                                        );
+                                        area(intersection(sb, shifted)) / sa <= 0.25
+                                    })
+                                    .min_by(|a, b| {
+                                        (a.0 * a.0 + a.1 * a.1).total_cmp(&(b.0 * b.0 + b.1 * b.1))
+                                    })
+                            })
+                            .map(|(dx, dy)| FixSpec::Move {
+                                item_id: ov.id.clone(),
+                                dx: dx.round(),
+                                dy: dy.round(),
+                                auto: true,
+                                why: Some(
+                                    "moved overlay into negative space beside subject".to_string(),
+                                ),
+                            })
+                    };
                     out.push(
                         Finding::new(
                             "overlay_covers_subject",
@@ -1250,9 +1319,11 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                         .with_item(ov.id.clone())
                         .with_other(bg.id.clone())
                         .with_span(start, end)
-                        .with_fix(FixSpec::hint(
-                            "Move the overlay into negative space beside the subject.",
-                        )),
+                        .with_fix(move_fix.unwrap_or_else(|| {
+                            FixSpec::hint(
+                                "Move the overlay into negative space beside the subject.",
+                            )
+                        })),
                     );
                     break;
                 }

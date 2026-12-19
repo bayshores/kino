@@ -369,7 +369,7 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                             item_id: item.id.clone(),
                             text: "Reframe the clip so the marked subject stays inside the frame."
                                 .to_string(),
-                            auto: false,
+                            auto: true,
                         }),
                     );
                     continue;
@@ -414,7 +414,7 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
                     .with_fix(FixSpec::FrameShot {
                         item_id: item.id.clone(),
                         text: "Adjust crop or pan to keep the face inside the frame.".to_string(),
-                        auto: false,
+                        auto: true,
                     }),
                 );
                 continue;
@@ -1182,7 +1182,7 @@ pub fn check_head_cut_off(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
                         item_id: item.id.clone(),
                         text: "Tilt or pan the crop upward so the person's head stays in frame."
                             .to_string(),
-                        auto: false,
+                        auto: true,
                     }),
                 );
                 break;
@@ -1207,7 +1207,7 @@ pub fn check_head_cut_off(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
                     item_id: item.id.clone(),
                     text: "Tilt or pan the crop upward so the person's head stays in frame."
                         .to_string(),
-                    auto: false,
+                    auto: true,
                 }),
             );
         }

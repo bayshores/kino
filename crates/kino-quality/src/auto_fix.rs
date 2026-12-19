@@ -706,29 +706,249 @@ fn translate_fix(
                     Some("Put a solid plate under the text (add_layer a rectangle, then move_layers below it).".to_string()),
                 );
             }
+            let sf = scene_field(&scene.id);
             let name = free_layer_id(scene, &format!("{}-plate", layer.id));
-            let add_op = json!({
+            let plate_opacity = opacity.clamp(0.0, 1.0);
+            let base_layer_opacity = if layer.opacity > 0.0 {
+                layer.opacity
+            } else {
+                1.0
+            };
+            let scale_opacity = |v: f64| -> f64 {
+                round3((v / base_layer_opacity).clamp(0.0, 1.0) * plate_opacity)
+            };
+            let mut taken_anims: HashSet<String> = scene
+                .layers
+                .iter()
+                .flat_map(|l| l.animations.iter().map(|a| a.id().to_string()))
+                .collect();
+            let mut next_anim_id = |suffix: &str| -> String {
+                let id = free_unique_id(&taken_anims, &format!("{name}.{suffix}"));
+                taken_anims.insert(id.clone());
+                id
+            };
+            let mut timing_ops: Vec<Value> = Vec::new();
+            let mut copied_timing = false;
+            let mut initial_visible = layer.visible;
+            let scale_opacity_keys =
+                |keys: &[kino_schema::AnimationKey]| -> Option<Vec<kino_schema::AnimationKey>> {
+                    if !keys.iter().any(|k| k.value.contains_key("opacity")) {
+                        return None;
+                    }
+                    let mut out = Vec::with_capacity(keys.len());
+                    for k in keys {
+                        if let Some(op_v) = k.value.get("opacity").and_then(Value::as_f64) {
+                            let mut entry = k.clone();
+                            entry.value.clear();
+                            entry
+                                .value
+                                .insert("opacity".to_string(), json!(scale_opacity(op_v)));
+                            out.push(entry);
+                        }
+                    }
+                    (!out.is_empty()).then_some(out)
+                };
+            let push_anim = |ops: &mut Vec<Value>, anim: Value| {
+                let mut op = json!({
+                    "op": "add_animation",
+                    "layerId": name,
+                    "animation": anim
+                });
+                if let Some(ref sid) = sf {
+                    op["sceneId"] = json!(sid);
+                }
+                ops.push(op);
+            };
+            for anim in &layer.animations {
+                match anim {
+                    Animation::Show(s) if s.enabled != Some(false) => {
+                        copied_timing = true;
+                        push_anim(
+                            &mut timing_ops,
+                            json!({
+                                "id": next_anim_id("show"),
+                                "kind": "show",
+                                "name": "Show",
+                                "start": round3(s.start)
+                            }),
+                        );
+                    }
+                    Animation::Hide(h) if h.enabled != Some(false) => {
+                        copied_timing = true;
+                        push_anim(
+                            &mut timing_ops,
+                            json!({
+                                "id": next_anim_id("hide"),
+                                "kind": "hide",
+                                "name": "Hide",
+                                "start": round3(h.start)
+                            }),
+                        );
+                    }
+                    Animation::In(t) if t.enabled != Some(false) => {
+                        copied_timing = true;
+                        let from_op = t
+                            .from
+                            .get("opacity")
+                            .and_then(Value::as_f64)
+                            .map(scale_opacity)
+                            .unwrap_or(0.0);
+                        let to_op =
+                            t.to.get("opacity")
+                                .and_then(Value::as_f64)
+                                .map(scale_opacity)
+                                .unwrap_or_else(|| round3(plate_opacity));
+                        let mut body = json!({
+                            "id": next_anim_id("in"),
+                            "kind": "in",
+                            "name": "Plate in",
+                            "start": round3(t.start),
+                            "duration": round3(t.duration),
+                            "easing": t.easing,
+                            "from": { "opacity": from_op },
+                            "to": { "opacity": to_op }
+                        });
+                        if let Some(fill_mode) = &t.fill {
+                            body["fill"] = json!(fill_mode);
+                        }
+                        if let Some(keys) = t.keys.as_deref().and_then(scale_opacity_keys) {
+                            body["keys"] = json!(keys);
+                        }
+                        push_anim(&mut timing_ops, body);
+                    }
+                    Animation::Out(t) if t.enabled != Some(false) => {
+                        copied_timing = true;
+                        let from_op = t
+                            .from
+                            .get("opacity")
+                            .and_then(Value::as_f64)
+                            .map(scale_opacity)
+                            .unwrap_or_else(|| round3(plate_opacity));
+                        let to_op =
+                            t.to.get("opacity")
+                                .and_then(Value::as_f64)
+                                .map(scale_opacity)
+                                .unwrap_or(0.0);
+                        let mut body = json!({
+                            "id": next_anim_id("out"),
+                            "kind": "out",
+                            "name": "Plate out",
+                            "start": round3(t.start),
+                            "duration": round3(t.duration),
+                            "easing": t.easing,
+                            "from": { "opacity": from_op },
+                            "to": { "opacity": to_op }
+                        });
+                        if let Some(fill_mode) = &t.fill {
+                            body["fill"] = json!(fill_mode);
+                        }
+                        if let Some(keys) = t.keys.as_deref().and_then(scale_opacity_keys) {
+                            body["keys"] = json!(keys);
+                        }
+                        push_anim(&mut timing_ops, body);
+                    }
+                    Animation::Custom(t) if t.enabled != Some(false) => {
+                        let has_op_bounds =
+                            t.from.contains_key("opacity") || t.to.contains_key("opacity");
+                        let scaled_keys = t.keys.as_deref().and_then(scale_opacity_keys);
+                        if !has_op_bounds && scaled_keys.is_none() {
+                            continue;
+                        }
+                        copied_timing = true;
+                        let mut from_map = Map::new();
+                        let mut to_map = Map::new();
+                        if let Some(v) = t.from.get("opacity").and_then(Value::as_f64) {
+                            from_map.insert("opacity".to_string(), json!(scale_opacity(v)));
+                        }
+                        if let Some(v) = t.to.get("opacity").and_then(Value::as_f64) {
+                            to_map.insert("opacity".to_string(), json!(scale_opacity(v)));
+                        }
+                        let mut body = json!({
+                            "id": next_anim_id("opacity"),
+                            "kind": "custom",
+                            "name": "Plate opacity",
+                            "start": round3(t.start),
+                            "duration": round3(t.duration),
+                            "easing": t.easing,
+                            "from": from_map,
+                            "to": to_map
+                        });
+                        if let Some(fill_mode) = &t.fill {
+                            body["fill"] = json!(fill_mode);
+                        }
+                        if let Some(keys) = scaled_keys {
+                            body["keys"] = json!(keys);
+                        }
+                        push_anim(&mut timing_ops, body);
+                    }
+                    _ => {}
+                }
+            }
+            // Fallback: if no direct visibility/opacity animations were copied, mirror the
+            // item's sampled visible span so the plate never lingers as a static box.
+            if !copied_timing
+                && let Some(item) = view.item_by_id(item_id)
+                && !item.samples.opacity.is_empty()
+                && !view.times.is_empty()
+            {
+                let first_vis = item.samples.opacity.iter().position(|&o| o > 0.01);
+                let last_vis = item.samples.opacity.iter().rposition(|&o| o > 0.01);
+                if let (Some(first), Some(last)) = (first_vis, last_vis) {
+                    if first > 0 {
+                        initial_visible = false;
+                        push_anim(
+                            &mut timing_ops,
+                            json!({
+                                "id": next_anim_id("show"),
+                                "kind": "show",
+                                "name": "Show",
+                                "start": round3(view.times[first])
+                            }),
+                        );
+                    }
+                    if last + 1 < view.times.len() {
+                        push_anim(
+                            &mut timing_ops,
+                            json!({
+                                "id": next_anim_id("hide"),
+                                "kind": "hide",
+                                "name": "Hide",
+                                "start": round3(view.times[last + 1])
+                            }),
+                        );
+                    }
+                }
+            }
+            let mut add_op = json!({
                 "op": "add_layer",
                 "layerType": "rectangle",
                 "properties": {
+                    "id": name,
                     "name": name,
                     "role": "decor",
+                    "visible": initial_visible,
                     "x": box_rect.x0,
                     "y": box_rect.y0,
                     "width": box_rect.width(),
                     "height": box_rect.height(),
                     "fill": fill,
-                    "opacity": opacity,
+                    "opacity": round3(plate_opacity),
                     "radius": radius
                 }
             });
-            let move_op = json!({
+            let mut move_op = json!({
                 "op": "move_layers",
                 "layerIds": [name],
                 "position": "below",
                 "referenceId": layer.id
             });
-            (vec![add_op, move_op], *auto, None)
+            if let Some(ref sid) = sf {
+                add_op["sceneId"] = json!(sid);
+                move_op["sceneId"] = json!(sid);
+            }
+            let mut ops = vec![add_op, move_op];
+            ops.extend(timing_ops);
+            (ops, *auto, None)
         }
 
         FixSpec::Motion {

@@ -137,6 +137,24 @@ pub const TASTE_RULES: &[&str] = &[
 /// Warnings while editing that become hard gates at final render (`FINAL_GATES`).
 pub const FINAL_GATES: &[&str] = &["signature_missing", "effect_fit"];
 
+/// Warn-severity technical defects that still hard-block final renders on real edits.
+/// All other Warn rules remain active in findings/receipts as advisory notes so subjective
+/// or prose-only warnings do not trigger waiver spam.
+pub const TECHNICAL_WARN_GATES: &[&str] = &[
+    "damaged_clip",
+    "script_layer_empty",
+    "render_artifact",
+    "frozen_screen",
+    "screen_unreadable",
+    "type_covered",
+    "cut_off_at_rest",
+    "head_cut_off",
+    "mute_word",
+    "music_hard_stop",
+    "voice_under_bed",
+    "speech_unplayed",
+];
+
 /// Style rules silenced when a backed wanted technique is present in `style.backed`.
 pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("soft_cuts", &["dissolve", "fade-black"]),
@@ -1410,7 +1428,15 @@ pub fn rule_of(code: &str) -> Option<&'static RuleSpec> {
     RULES.iter().find(|r| r.code == code)
 }
 
-/// True if a finding blocks a final render (`engine/quality/index.js blocksFinal`).
+/// True if a finding blocks a final render.
+///
+/// Final renders hard-block on:
+/// - any unwaived `Severity::Error` technical defect
+/// - explicit `FINAL_GATES` (or `finding.final_gate == true`)
+/// - `TECHNICAL_WARN_GATES` when checking a real edit (`real == true`)
+///
+/// Subjective or prose-only `Severity::Warn` rules remain active in findings/receipts
+/// as advisory notes instead of forcing waiver loops.
 pub fn blocks_final(finding: &Finding, real: bool) -> bool {
     if finding.waived {
         return false;
@@ -1419,9 +1445,13 @@ pub fn blocks_final(finding: &Finding, real: bool) -> bool {
         return true;
     }
     if finding.severity == Severity::Warn {
-        let is_taste = TASTE_RULES.contains(&finding.rule.as_str());
         let is_final_gate = finding.final_gate || FINAL_GATES.contains(&finding.rule.as_str());
-        return (real && !is_taste) || is_final_gate;
+        if is_final_gate {
+            return true;
+        }
+        let is_taste = TASTE_RULES.contains(&finding.rule.as_str());
+        let is_technical_warn = TECHNICAL_WARN_GATES.contains(&finding.rule.as_str());
+        return real && !is_taste && is_technical_warn;
     }
     false
 }

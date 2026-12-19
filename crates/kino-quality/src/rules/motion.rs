@@ -2307,6 +2307,10 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         }
         let item = motion.as_ref().and_then(|m| view.item_by_id(&m.item_id));
         let fix = if let Some(m) = &motion {
+            let can_snap = off.abs() <= 0.070 + 1e-6
+                && m.tween_indices
+                    .iter()
+                    .all(|&i| view.tweens[i].start - off >= -1e-6);
             FixSpec::Tweens {
                 changes: m
                     .tween_indices
@@ -2322,7 +2326,7 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                         }
                     })
                     .collect(),
-                auto: false,
+                auto: can_snap,
             }
         } else {
             FixSpec::hint(format!("Move the cut to {}s.", sec(nearest)))

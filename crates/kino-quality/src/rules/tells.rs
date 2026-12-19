@@ -427,6 +427,21 @@ pub fn check_stacked_label(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             let horiz_overlap = lb.x0 < hb.x1 && lb.x1 > hb.x0;
             if horiz_overlap && gap >= -4.0 && gap <= head_size * 1.4 {
                 reported.insert(label.id.clone());
+                let fix = if matches!(label.role.as_deref(), Some("caption" | "logo")) {
+                    let dy = -(head_size * 1.6 - gap).max(24.0).round();
+                    FixSpec::Move {
+                        item_id: label.id.clone(),
+                        dx: 0.0,
+                        dy,
+                        auto: true,
+                        why: Some("separated label vertically from the headline".to_string()),
+                    }
+                } else {
+                    FixSpec::DeleteItem {
+                        item_id: label.id.clone(),
+                        auto: true,
+                    }
+                };
                 out.push(
                     Finding::new(
                         "stacked_label",
@@ -441,9 +456,7 @@ pub fn check_stacked_label(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
                     .with_item(label.id.clone())
                     .with_other(head.id.clone())
                     .with_time(mid)
-                    .with_fix(FixSpec::hint(
-                        "Remove the eyebrow/kicker label or separate it spatially from the headline.",
-                    )),
+                    .with_fix(fix),
                 );
             }
         }
