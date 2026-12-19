@@ -16,6 +16,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - One videos picker on Home instead of two.
 - Smoother Settings panel opening and closing.
 - One animated theme switch in Settings.
+- Select, copy, cut, and navigate text in boxes.
 
 ## 2026-12-18
 

@@ -1122,11 +1122,11 @@ fn render_prompt_input_box(
         theme,
     );
 
-    // Words past the box's lines scroll; each change to them brings the end (the caret) back
-    // into view.
+    // Words past the box's lines scroll; each change made at the end brings the caret back into
+    // view without jumping away when editing earlier lines.
     let scroll = PROMPT_SCROLL.with(|(handle, seen)| {
         let len = state.new_video_prompt.len();
-        if seen.replace(len) != len {
+        if seen.replace(len) != len && crate::input::caret_at_end(len) {
             handle.scroll_to_bottom();
         }
         handle.clone()

@@ -45,6 +45,7 @@ actions!(
         CutText,
         CopyText,
         PasteText,
+        SelectAll,
         CloseWindow,
     ]
 );

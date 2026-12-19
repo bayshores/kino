@@ -635,4 +635,169 @@ mod tests {
         assert!(check_calm_bezel_period("pub const MAX_BEZEL_PERIOD_SECS: f32 = 2.0;").is_err());
         assert!(check_calm_bezel_period("pub const MAX_BEZEL_PERIOD_SECS: f32 = 7.0;").is_ok());
     }
+
+    /// R8: detect editable text field regressions (bypassing `input.rs`, missing `SelectAll`,
+    /// whole-field cut/paste fallbacks, or missing pointer drag hooks).
+    fn check_input_edit_surface(
+        shell_src: &str,
+        input_src: &str,
+        app_main_src: &str,
+    ) -> Vec<String> {
+        let mut bad = Vec::new();
+        for (needle, msg) in [
+            (
+                "KeyBinding::new(\"cmd-a\", SelectAll, None)",
+                "shell.rs must bind cmd-a to SelectAll globally",
+            ),
+            (
+                "KeyBinding::new(\"cmd-x\", CutText, None)",
+                "shell.rs must bind cmd-x to CutText globally",
+            ),
+            (
+                "KeyBinding::new(\"cmd-c\", CopyText, None)",
+                "shell.rs must bind cmd-c to CopyText globally",
+            ),
+            (
+                "KeyBinding::new(\"cmd-v\", PasteText, None)",
+                "shell.rs must bind cmd-v to PasteText globally",
+            ),
+            (
+                ".on_action(cx.listener(Self::on_select_all))",
+                "shell.rs must handle SelectAll on the workspace root",
+            ),
+            (
+                "crate::input::select_all(",
+                "shell.rs on_select_all must delegate to input::select_all",
+            ),
+            (
+                "crate::input::selected_text(",
+                "shell.rs on_copy_text must delegate to input::selected_text",
+            ),
+            (
+                "crate::input::cut_selected(",
+                "shell.rs on_cut_text must delegate to input::cut_selected",
+            ),
+            (
+                "crate::input::paste_into(",
+                "shell.rs on_paste_text must delegate to input::paste_into",
+            ),
+            (
+                "crate::input::drag_to(",
+                "shell.rs must track pointer selection drags across the workspace root",
+            ),
+            (
+                "crate::input::stop_drag()",
+                "shell.rs must end pointer selection drags on mouse up",
+            ),
+        ] {
+            if !shell_src.contains(needle) {
+                bad.push(format!("  {msg} (missing `{needle}`)"));
+            }
+        }
+        if shell_src.contains("self.active_text_mut().map(std::mem::take)") {
+            bad.push("  shell.rs on_cut_text must cut only the active selection, not std::mem::take the whole field".to_string());
+        }
+        for (needle, msg) in [
+            ("pub fn select_all(", "input.rs must expose select_all"),
+            (
+                "pub fn selected_text(",
+                "input.rs must expose selected_text",
+            ),
+            ("pub fn cut_selected(", "input.rs must expose cut_selected"),
+            ("pub fn paste_into(", "input.rs must expose paste_into"),
+            (
+                "with_highlights(",
+                "input.rs must paint selection highlights via StyledText::with_highlights",
+            ),
+            (
+                ".on_mouse_down(",
+                "input.rs must handle pointer click/drag/double/triple-click selection",
+            ),
+        ] {
+            if !input_src.contains(needle) {
+                bad.push(format!("  {msg} (missing `{needle}`)"));
+            }
+        }
+        if !app_main_src.contains("OsAction::SelectAll") {
+            bad.push("  kino-app Edit menu must wire OsAction::SelectAll".to_string());
+        }
+        bad
+    }
+
+    #[test]
+    fn every_text_field_uses_selectable_input() {
+        let all = sources();
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let shell_src = fs::read_to_string(src_dir.join("shell.rs")).expect("read shell.rs");
+        let input_src = fs::read_to_string(src_dir.join("input.rs")).expect("read input.rs");
+        let app_main_src = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../kino-app/src/main.rs"),
+        )
+        .expect("read kino-app/src/main.rs");
+
+        // No file outside input.rs may draw a hand-rolled text caret.
+        let raw_carets = hits(
+            &all.iter()
+                .filter(|s| s.file != "input.rs")
+                .map(|s| Source {
+                    file: s.file.clone(),
+                    lines: s.lines.clone(),
+                })
+                .collect::<Vec<_>>(),
+            |lines, i| lines[i].contains("text_caret("),
+        );
+        assert_none(
+            "R8: editable text fields must render through input::render_editable_line or \
+             input::render_editable_multiline (never raw text_caret outside input.rs).",
+            raw_carets,
+        );
+
+        // Every ActiveTextField variant must be wired in both active_text_mut and on_key_down.
+        let mut missing_fields = Vec::new();
+        let active_text_fn = shell_src
+            .find("fn active_text_mut(")
+            .map(|start| {
+                let rest = &shell_src[start..];
+                let end = rest.find("fn message_words(").unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .unwrap_or("");
+        let on_key_fn = shell_src
+            .find("fn on_key_down(")
+            .map(|start| {
+                let rest = &shell_src[start..];
+                let end = rest.find("fn submit_active_field(").unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .unwrap_or("");
+        for &field in crate::input::ActiveTextField::ALL {
+            let pat = format!("ActiveTextField::{field:?}");
+            if !active_text_fn.contains(&pat) {
+                missing_fields.push(format!("  {pat} missing from shell.rs active_text_mut"));
+            }
+            if !on_key_fn.contains(&pat) {
+                missing_fields.push(format!("  {pat} missing from shell.rs on_key_down"));
+            }
+        }
+        assert_none(
+            "R8: every ActiveTextField variant must be wired in shell.rs active_text_mut and on_key_down.",
+            missing_fields,
+        );
+
+        // Verify the selection, clipboard, menu, and pointer drag surface stays intact.
+        let surface_bad = check_input_edit_surface(&shell_src, &input_src, &app_main_src);
+        assert_none(
+            "R8: editable text inputs must support Cmd+A, selection highlighting, range cut/copy/paste, \
+             and pointer drag selection everywhere in the app.",
+            surface_bad,
+        );
+
+        // Synthetic checks proving R8 catches regressions.
+        assert!(!check_input_edit_surface("", "", "").is_empty());
+        assert!(
+            check_input_edit_surface("self.active_text_mut().map(std::mem::take)", "", "")
+                .iter()
+                .any(|e| e.contains("std::mem::take"))
+        );
+    }
 }

@@ -58,9 +58,9 @@ use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CheckForUpdates, CloseOverlay, CopyText,
     CutText, DecisionKind, DrawerTab, GoProjects, GoSettings, GoYourVideo, NewVideoPopover,
     OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OverlayState, PasteText, ReactionKind,
-    ReactionMark, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode, StartRender,
-    StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
-    ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    ReactionMark, SelectAll, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode,
+    StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay,
+    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
@@ -142,6 +142,7 @@ pub fn register_workspace_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-x", CutText, None),
         KeyBinding::new("cmd-c", CopyText, None),
         KeyBinding::new("cmd-v", PasteText, None),
+        KeyBinding::new("cmd-a", SelectAll, None),
         KeyBinding::new("cmd-shift-z", RedoTurn, None),
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
@@ -2187,6 +2188,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.active_field = field;
+        crate::input::focus_changed(field);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -2236,16 +2238,6 @@ impl KinoWorkspaceView {
             if video && (mods.platform || mods.control) && !mods.alt {
                 let k = event.keystroke.key.as_str();
                 let handled = match (k, mods.shift) {
-                    ("a", false) if self.state.timeline_open && self.state.timeline_ready() => {
-                        for layer in &mut self.state.layers {
-                            layer.selected = true;
-                        }
-                        for shot in &mut self.state.storyboard {
-                            shot.selected = false;
-                        }
-                        self.timeline_selection_active = !self.state.layers.is_empty();
-                        true
-                    }
                     ("d", false) if self.timeline_selection_active => {
                         self.handle_timeline_event(TimelineEvent::DuplicateSelected, cx);
                         true
@@ -2609,6 +2601,10 @@ impl KinoWorkspaceView {
 
         match outcome {
             TextKeyOutcome::Ignored => {}
+            TextKeyOutcome::SelectionChanged => {
+                cx.stop_propagation();
+                cx.notify();
+            }
             TextKeyOutcome::Changed => {
                 cx.stop_propagation();
                 if field == ActiveTextField::NewVideoPrompt
@@ -2650,6 +2646,7 @@ impl KinoWorkspaceView {
                     self.state.overlay = OverlayState::None;
                 }
                 self.active_field = ActiveTextField::None;
+                crate::input::focus_changed(ActiveTextField::None);
                 if field == ActiveTextField::ToolSearch {
                     self.close_tools(true);
                 } else if field == ActiveTextField::ChatComposer {
@@ -6050,51 +6047,87 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Copy (Cmd+C or Edit > Copy): the focused field's text goes to the clipboard. Fields have
-    /// no selection, so it is the whole text.
+    /// Select All (Cmd+A or Edit > Select All): selects all text inside the focused field, or
+    /// all timeline layers when no text field is focused and the timeline is open.
+    fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if self.active_field.is_active() {
+            let field = self.active_field;
+            if let Some(text) = self.active_text_mut() {
+                let text_ref: &str = text.as_str();
+                crate::input::select_all(field, text_ref);
+                cx.notify();
+            }
+            return;
+        }
+        if self.video_on_screen() && self.state.timeline_open && self.state.timeline_ready() {
+            for layer in &mut self.state.layers {
+                layer.selected = true;
+            }
+            for shot in &mut self.state.storyboard {
+                shot.selected = false;
+            }
+            self.timeline_selection_active = !self.state.layers.is_empty();
+            cx.notify();
+        }
+    }
+
+    /// Copy (Cmd+C or Edit > Copy): copies the active text selection from chat or the focused
+    /// field to the clipboard.
     fn on_copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
         // Words selected in the chat come first.
         if let Some(words) = crate::select_text::selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(words));
             return;
         }
-        let Some(text) = self.active_text_mut().map(|t| t.clone()) else {
+        let field = self.active_field;
+        if !field.is_active() {
             cx.propagate();
             return;
-        };
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+        let Some(selected) = self
+            .active_text_mut()
+            .and_then(|t| crate::input::selected_text(field, t.as_str()))
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(selected));
     }
 
-    /// Cut (Cmd+X or Edit > Cut): the focused field's text goes to the clipboard and the field
-    /// empties.
+    /// Cut (Cmd+X or Edit > Cut): cuts only the active selection from the focused field to the
+    /// clipboard.
     fn on_cut_text(&mut self, _: &CutText, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = self.active_text_mut().map(std::mem::take) else {
+        let field = self.active_field;
+        if !field.is_active() {
             cx.propagate();
             return;
-        };
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.after_text_edit();
-            cx.notify();
         }
+        let Some(cut) = self
+            .active_text_mut()
+            .and_then(|t| crate::input::cut_selected(field, t))
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(cut));
+        self.after_text_edit();
+        cx.notify();
     }
 
-    /// Paste (Cmd+V or Edit > Paste) at the end of the focused field; a one-line field turns
-    /// line breaks into spaces.
+    /// Paste (Cmd+V or Edit > Paste) at the caret of the focused field, replacing any active
+    /// selection; a one-line field turns line breaks into spaces.
     fn on_paste_text(&mut self, _: &PasteText, _: &mut Window, cx: &mut Context<Self>) {
-        let single_line = self.active_field.is_single_line();
+        let field = self.active_field;
         let pasted = cx.read_from_clipboard().and_then(|item| item.text());
-        let Some(field) = self.active_text_mut() else {
+        if !field.is_active() {
             cx.propagate();
             return;
+        }
+        let Some(raw) = pasted else {
+            return;
         };
-        let cleaned = pasted
-            .map(|text| crate::input::sanitize_pasted_text(&text, single_line))
-            .unwrap_or_default();
-        if !cleaned.is_empty() {
-            field.push_str(&cleaned);
+        let changed = self
+            .active_text_mut()
+            .is_some_and(|text| crate::input::paste_into(field, text, &raw));
+        if changed {
             self.after_text_edit();
             cx.notify();
         }
@@ -8647,9 +8680,18 @@ impl Render for KinoWorkspaceView {
                     cx.notify();
                 },
             ))
+            .on_mouse_move(cx.listener(|_, ev: &gpui::MouseMoveEvent, window, _| {
+                if crate::input::drag_to(
+                    ev.position,
+                    ev.pressed_button == Some(gpui::MouseButton::Left),
+                ) {
+                    window.refresh();
+                }
+            }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|view, _, _, cx| {
+                    crate::input::stop_drag();
                     view.overlay_at_press = None;
                     view.tools_open_at_press = None;
                     if let Some(drag) = view.timeline_drag.take() {
@@ -8701,6 +8743,7 @@ impl Render for KinoWorkspaceView {
             .on_action(cx.listener(Self::on_cut_text))
             .on_action(cx.listener(Self::on_copy_text))
             .on_action(cx.listener(Self::on_paste_text))
+            .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_redo_turn))
             .on_action(cx.listener(Self::on_about))
             .on_action(cx.listener(Self::on_window_command::<HideApp>))
@@ -8993,16 +9036,17 @@ mod tests {
             assert!(!v.state.tools_open);
             assert_eq!(v.active_field, ActiveTextField::ChatComposer);
         });
-        // Cut, copy and paste in the note: Cmd+X empties it into the clipboard, Cmd+V puts it back.
+        // Cut, copy and paste in the note: Cmd+A selects all, Cmd+X cuts into the clipboard,
+        // Cmd+V puts it back at the caret.
         view.update(cx, |v, _| v.chat_draft = "warmer colors".to_string());
-        cx.simulate_keystrokes("cmd-x");
+        cx.simulate_keystrokes("cmd-a cmd-x");
         view.read_with(cx, |v, _| assert_eq!(v.chat_draft, ""));
         cx.simulate_keystrokes("cmd-v cmd-v");
         view.read_with(cx, |v, _| {
             assert_eq!(v.chat_draft, "warmer colorswarmer colors")
         });
         view.update(cx, |v, _| v.chat_draft = "slower".to_string());
-        cx.simulate_keystrokes("cmd-c");
+        cx.simulate_keystrokes("cmd-a cmd-c");
         view.read_with(cx, |v, _| assert_eq!(v.chat_draft, "slower"));
         assert_eq!(
             cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
@@ -9906,6 +9950,68 @@ mod tests {
             assert!(v.state.timeline_open);
             assert!(v.auto_timeline_applied);
             assert!(!v.timeline_user_toggled);
+        });
+    }
+
+    #[gpui::test]
+    fn prompt_box_supports_select_all_range_cut_copy_paste_and_replace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::NewVideo;
+        state.new_video_prompt = "make me a trailer".to_string();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.focus_text_field(ActiveTextField::NewVideoPrompt, window, cx);
+        });
+        cx.refresh().ok();
+
+        // Cmd+A selects the entire prompt and Cmd+C copies it.
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("make me a trailer")
+        );
+
+        // With no selection, Cmd+C and Cmd+X leave the prompt and clipboard untouched.
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".to_string()));
+        cx.simulate_keystrokes("right cmd-c cmd-x");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.new_video_prompt, "make me a trailer");
+        });
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("keep")
+        );
+
+        // Select just the last word ("trailer"), cut it, jump to start, paste it there.
+        cx.simulate_keystrokes("alt-shift-left cmd-x");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.new_video_prompt, "make me a ");
+        });
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("trailer")
+        );
+        cx.simulate_keystrokes("home cmd-v");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.new_video_prompt, "trailermake me a ");
+        });
+
+        // Cmd+A followed by typing replaces the whole prompt.
+        cx.simulate_keystrokes("cmd-a n e w");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.new_video_prompt, "new");
+        });
+
+        // Cmd+A followed by Backspace clears the whole prompt.
+        cx.simulate_keystrokes("cmd-a backspace");
+        view.read_with(cx, |v, _| {
+            assert!(v.state.new_video_prompt.is_empty());
         });
     }
 }

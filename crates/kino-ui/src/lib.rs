@@ -70,8 +70,9 @@ pub use drawer::{
 };
 pub use drive::{DriveStep, drive_workspace, drive_workspace_with, parse_drive_script};
 pub use input::{
-    ActiveTextField, TextKeyOutcome, apply_key_down, input_border_color, render_editable_line,
-    render_editable_multiline, text_caret,
+    ActiveTextField, TextKeyOutcome, apply_key_down, caret_at_end, caret_pos, cut_selected,
+    drag_to, focus_changed, input_border_color, paste_into, render_editable_line,
+    render_editable_multiline, select_all, selected_text, selection_range, stop_drag, text_caret,
 };
 pub use live_bridge::{
     LiveDesktopBridge, LiveEvent, PermissionsPrefs, UiCommand, WorkspaceSyncPayload,
@@ -107,12 +108,12 @@ pub use state::{
     OpenLicenses, OpenPalette, OpenPermissions, OpenProjectPage, OpenReleaseNotes, OpenTools,
     OverlayState, PanelSizes, PasteText, PinnedStageNote, ProjectMeta, ProjectsFilter,
     QualityCheck, ReactionKind, ReactionMark, RedoTurn, ReferencePayload, RenderRecord,
-    STAGE_THEMES, SceneSummary, SettingsSection, SettingsState, ShareLinkItem, ShowAllApps,
-    StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta, StartRender, StepBack,
-    StepForward, StopCheckpoint, StoppedEdit, StoryboardShot, TimelineLayer, ToggleDrawer,
-    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
-    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
-    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
+    STAGE_THEMES, SceneSummary, SelectAll, SettingsSection, SettingsState, ShareLinkItem,
+    ShowAllApps, StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta, StartRender,
+    StepBack, StepForward, StopCheckpoint, StoppedEdit, StoryboardShot, TimelineLayer,
+    ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme,
+    ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep,
+    ZoomWindow, format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};
