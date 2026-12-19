@@ -3,10 +3,17 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use kino_anim::{animation_tree_entries, box_style_patch, create_component_instance};
+use kino_anim::{
+    StaggerItem, StaggerOrder, StaggerPart, animation_playback_length, animation_tree_entries,
+    box_style_patch, create_component_instance, stagger_plan,
+};
+use kino_geom::{
+    BoundingBox, best_contrast_fill, cover_box, frame_scale, parse_css_color,
+    place_without_overlap, safe_area, seeded_style_for_project,
+};
 use kino_schema::{
-    Animation, Document, FillRule, Layer, LayerType, MAX_VOLUME, MaskMode, Scene, create_layer,
-    create_scene, is_valid_id, parse_document_value,
+    Animation, Document, FillRule, FrameRate, Layer, LayerType, MAX_VOLUME, MaskMode, Paint, Scene,
+    create_layer, create_scene, is_valid_id, parse_document_value,
 };
 use kino_text::{FontRegistry, merge_axes, normalize_axes};
 use serde::{Deserialize, Serialize};
@@ -14,10 +21,10 @@ use serde_json::{Map, Value};
 
 use crate::OpsError;
 use crate::animations::{
-    add_layer_animation, animation_list_problem, apply_animation_group_op,
-    background_animation_problem, delete_layer_animation, is_animation_group_op,
-    rename_scene_animation, scene_animation_problem, stagger_scene_animations,
-    update_layer_animation, update_scene_animations,
+    add_layer_animation_with_context, animation_list_problem, apply_animation_group_op,
+    background_animation_problem, build_timing_context, delete_layer_animation,
+    is_animation_group_op, rename_scene_animation, scene_animation_problem,
+    stagger_scene_animations, update_layer_animation, update_scene_animations,
 };
 use crate::audio_ops::{apply_audio_caption_operation, is_audio_caption_op, song_piece_operations};
 use crate::bulk::{BulkMediaRecord, apply_bulk_create, parse_csv, plan_bulk_create};
@@ -34,10 +41,11 @@ use crate::grouping::{
 use crate::helpers::{
     SoundLevelData, apply_json_patch_to_layer, apply_poses, apply_project_update,
     apply_style_text_range, board_span_before, color_filter_steps, convert_layer_to_shape,
-    fit_new_text, follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length,
-    frame_shot, kept_waivers, normalize_letterbox_value, normalize_scene_finish_value,
-    normalize_shutter_angle, outline_text_layers, patch_text_layer, refresh_behavior_links,
-    script_patch, settle_deleted_moves, with_doodle, with_waiver, without_waiver,
+    extract_focus_anchor, fit_new_text, follow_board_length, follow_clip_timing,
+    follow_last_layers, follow_scene_length, frame_shot, kept_waivers, normalize_letterbox_value,
+    normalize_scene_finish_value, normalize_shutter_angle, outline_text_layers, patch_text_layer,
+    refresh_behavior_links, script_patch, settle_deleted_moves, with_doodle, with_waiver,
+    without_waiver,
 };
 use crate::masking::{create_mask, remove_masks, validate_mask_fields};
 use crate::transform::{
@@ -258,12 +266,368 @@ fn carry_presets(
         .collect()
 }
 
+/// Tracked entrance animation added within a single `apply_operations` batch for auto-staggering.
+#[derive(Debug, Clone)]
+struct BatchEntrance {
+    scene_id: String,
+    layer_id: String,
+    anim_id: String,
+    start_ms: i64,
+    priority: u8,
+    position: usize,
+    length: f64,
+}
+
+fn semantic_stagger_priority(layer: &Layer) -> u8 {
+    if let Some(role) = layer.role {
+        return match role {
+            kino_schema::LayerRole::Headline | kino_schema::LayerRole::Hero => 0,
+            kino_schema::LayerRole::Subhead => 1,
+            kino_schema::LayerRole::Body => 2,
+            kino_schema::LayerRole::Cta | kino_schema::LayerRole::Logo => 3,
+            kino_schema::LayerRole::Caption | kino_schema::LayerRole::Label => 4,
+            kino_schema::LayerRole::Decor
+            | kino_schema::LayerRole::Background
+            | kino_schema::LayerRole::Ui => 5,
+        };
+    }
+    if let Some(role) = layer.extra.get("role").and_then(Value::as_str) {
+        return match role.to_ascii_lowercase().as_str() {
+            "display" | "hero" | "title" | "headline" => 0,
+            "subhead" | "subtitle" => 1,
+            "body" | "callout" => 2,
+            "accent" | "button" | "badge" | "cta" | "logo" => 3,
+            "caption" | "label" | "eyebrow" => 4,
+            _ => 5,
+        };
+    }
+    match layer.layer_type {
+        LayerType::Text => {
+            if layer.font_size >= 72.0 {
+                0
+            } else if layer.font_size >= 48.0 {
+                1
+            } else {
+                2
+            }
+        }
+        LayerType::Rectangle | LayerType::Ellipse | LayerType::Star | LayerType::Path => 3,
+        LayerType::Image | LayerType::Video => 5,
+        _ => 4,
+    }
+}
+
+fn apply_batch_auto_stagger(document: &mut Document, entries: &[BatchEntrance]) {
+    if entries.len() < 2 {
+        return;
+    }
+    let mut groups: BTreeMap<(String, i64), Vec<&BatchEntrance>> = BTreeMap::new();
+    for entry in entries {
+        groups
+            .entry((entry.scene_id.clone(), entry.start_ms))
+            .or_default()
+            .push(entry);
+    }
+    for ((scene_id, _start_ms), mut group) in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        // Only stagger when at least two distinct sibling layers share this start time.
+        let unique_layers: HashSet<&str> = group.iter().map(|e| e.layer_id.as_str()).collect();
+        if unique_layers.len() < 2 {
+            continue;
+        }
+        let Some(scene) = document.scenes.iter_mut().find(|s| s.id == scene_id) else {
+            continue;
+        };
+        group.sort_by_key(|e| (e.priority, e.position));
+        let items: Vec<StaggerItem> = group
+            .iter()
+            .enumerate()
+            .map(|(order_pos, e)| StaggerItem {
+                key: format!("{}:{}", e.layer_id, e.anim_id),
+                label: e.layer_id.clone(),
+                position: order_pos,
+                parts: vec![StaggerPart {
+                    layer_id: e.layer_id.clone(),
+                    animation_id: e.anim_id.clone(),
+                    start: e.start_ms as f64 / 1000.0,
+                    duration: Some(e.length),
+                    length: e.length,
+                }],
+            })
+            .collect();
+        let desired_delay = 0.07;
+        let mut plan = stagger_plan(
+            &items,
+            desired_delay,
+            StaggerOrder::Timeline,
+            0,
+            scene.duration,
+        );
+        if plan.problem.is_some()
+            && let Some(longest) = plan.longest_delay
+            && longest > 0.0
+        {
+            plan = stagger_plan(
+                &items,
+                longest.min(desired_delay),
+                StaggerOrder::Timeline,
+                0,
+                scene.duration,
+            );
+        }
+        if plan.problem.is_some() || plan.changes.is_empty() {
+            continue;
+        }
+        let orig_start = group[0].start_ms as f64 / 1000.0;
+        for change in plan.changes {
+            let delta = change.start - orig_start;
+            if delta.abs() <= 1e-6 {
+                continue;
+            }
+            if let Some(layer) = scene.layers.iter_mut().find(|l| l.id == change.layer_id) {
+                for anim in &mut layer.animations {
+                    if anim.id() == change.animation_id {
+                        match anim {
+                            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+                                t.start = change.start;
+                            }
+                            Animation::Show(v) | Animation::Hide(v) => v.start = change.start,
+                            Animation::Effect(e) => e.start = change.start,
+                            _ => {}
+                        }
+                    } else if let Animation::Show(v) = anim
+                        && (v.start - orig_start).abs() <= 1e-3
+                    {
+                        // Shift companion `show_before_entrance` marker with the entrance.
+                        v.start = change.start;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn scene_bg_hex(scene: &Scene) -> Option<String> {
+    match &scene.background {
+        Paint::Solid(s) => parse_css_color(s).map(|_| s.clone()),
+        Paint::Gradient(g) => g.stops.first().map(|s| s.color.clone()),
+    }
+}
+
+fn role_scaled_font_size(role: Option<&str>, width: f64, height: f64) -> f64 {
+    let base = match role.map(|r| r.to_ascii_lowercase()).as_deref() {
+        Some("display") | Some("hero") => 128.0,
+        Some("headline") | Some("title") => 88.0,
+        Some("subhead") | Some("subtitle") => 64.0,
+        Some("caption") | Some("label") | Some("eyebrow") => 30.0,
+        _ => 44.0,
+    };
+    (base * frame_scale(width, height)).round().max(18.0)
+}
+
+fn layers_temporally_overlap(a: &Layer, b: &Layer, scene_dur: f64) -> bool {
+    let span_of = |l: &Layer| -> (f64, f64) {
+        if l.media_duration > 0.0 {
+            (l.media_start, l.media_start + l.media_duration)
+        } else {
+            let mut s = f64::INFINITY;
+            let mut e = f64::NEG_INFINITY;
+            for anim in &l.animations {
+                let st = anim.start();
+                if st.is_finite() {
+                    s = s.min(st);
+                    e = e.max(
+                        st + animation_playback_length(l, anim, None)
+                            .unwrap_or(0.0)
+                            .max(0.0),
+                    );
+                }
+            }
+            if s.is_finite() && e.is_finite() && e > s {
+                (s, e)
+            } else {
+                (0.0, scene_dur.max(0.1))
+            }
+        }
+    };
+    let (a0, a1) = span_of(a);
+    let (b0, b1) = span_of(b);
+    a0 < b1 && b0 < a1
+}
+
+fn lookup_clip_duration(ctx: &OperationContext<'_>, src: &str) -> Option<f64> {
+    if let Some(rec) = ctx.media_by_src.get(src)
+        && let Some(d) = rec.duration
+        && d > 0.0
+    {
+        return Some(d);
+    }
+    if let Some(id) = media_id_from_source(src)
+        && let Some(rec) = ctx.media_by_id.get(&id)
+        && let Some(d) = rec.duration
+        && d > 0.0
+    {
+        return Some(d);
+    }
+    None
+}
+
+fn apply_smart_add_layer_defaults(
+    added: &mut Layer,
+    props: &Map<String, Value>,
+    scene: &Scene,
+    doc_id: &str,
+    ctx: &OperationContext<'_>,
+) {
+    let palette = seeded_style_for_project(doc_id, &[], &[]);
+    match added.layer_type {
+        LayerType::Video | LayerType::Image => {
+            if !props.contains_key("radius") {
+                added.radius = 0.0;
+            }
+            let pos_omitted = !props.contains_key("x") && !props.contains_key("y");
+            let size_omitted = !props.contains_key("width") && !props.contains_key("height");
+            if pos_omitted && size_omitted {
+                let src_w = props
+                    .get("mediaWidth")
+                    .or_else(|| added.extra.get("mediaWidth"))
+                    .and_then(Value::as_f64);
+                let src_h = props
+                    .get("mediaHeight")
+                    .or_else(|| added.extra.get("mediaHeight"))
+                    .and_then(Value::as_f64);
+                if let (Some(sw), Some(sh)) = (src_w, src_h)
+                    && sw > 0.0
+                    && sh > 0.0
+                {
+                    let focus = extract_focus_anchor(added);
+                    let (x, y, w, h) = cover_box(sw, sh, scene.width, scene.height, focus, 1.0);
+                    added.x = x;
+                    added.y = y;
+                    added.width = w;
+                    added.height = h;
+                } else {
+                    added.x = 0.0;
+                    added.y = 0.0;
+                    added.width = scene.width;
+                    added.height = scene.height;
+                }
+            }
+            if added.layer_type == LayerType::Video {
+                let clip_dur = lookup_clip_duration(ctx, &added.src);
+                let max_scene_span = (scene.duration - added.media_start.max(0.0)).max(0.0);
+                let bound = match (clip_dur, max_scene_span > 0.0) {
+                    (Some(cd), true) if cd > 0.0 => Some(cd.min(max_scene_span)),
+                    (Some(cd), false) if cd > 0.0 => Some(cd),
+                    (None, true) => Some(max_scene_span),
+                    _ => None,
+                };
+                if let Some(limit) = bound
+                    && (!props.contains_key("mediaDuration")
+                        || added.media_duration <= 0.0
+                        || added.media_duration > limit)
+                {
+                    added.media_duration = (limit * 1000.0).round() / 1000.0;
+                }
+            }
+        }
+        LayerType::Text => {
+            if !props.contains_key("fill") {
+                let bg_hex = scene_bg_hex(scene).unwrap_or_else(|| palette.bg.to_string());
+                let best = best_contrast_fill(
+                    &bg_hex,
+                    &[
+                        palette.text,
+                        palette.muted,
+                        palette.accent,
+                        "#111113",
+                        "#F6F6F4",
+                    ],
+                );
+                added.fill = Paint::Solid(best);
+            }
+            if !props.contains_key("fontSize") {
+                let role_str = match added.role {
+                    Some(kino_schema::LayerRole::Hero) => Some("hero"),
+                    Some(kino_schema::LayerRole::Headline) => Some("headline"),
+                    Some(kino_schema::LayerRole::Subhead) => Some("subhead"),
+                    Some(kino_schema::LayerRole::Caption) => Some("caption"),
+                    Some(kino_schema::LayerRole::Label) => Some("label"),
+                    Some(kino_schema::LayerRole::Body) => Some("body"),
+                    _ => props
+                        .get("role")
+                        .or_else(|| added.extra.get("role"))
+                        .and_then(Value::as_str),
+                };
+                added.font_size = role_scaled_font_size(role_str, scene.width, scene.height);
+            }
+        }
+        LayerType::Rectangle | LayerType::Ellipse | LayerType::Star
+            if !props.contains_key("fill") =>
+        {
+            let shape_count = scene
+                .layers
+                .iter()
+                .filter(|l| {
+                    matches!(
+                        l.layer_type,
+                        LayerType::Rectangle | LayerType::Ellipse | LayerType::Star
+                    )
+                })
+                .count();
+            let color = match (added.layer_type, shape_count % 3) {
+                (LayerType::Star, _) => palette.accent2,
+                (_, 0) => palette.accent,
+                (_, 1) => palette.surface,
+                _ => palette.accent2,
+            };
+            added.fill = Paint::Solid(color.to_string());
+        }
+        _ => {}
+    }
+}
+
+fn place_new_text_without_overlap(added: &mut Layer, scene: &Scene) {
+    let safe = safe_area(scene.width, scene.height);
+    let occupied: Vec<BoundingBox> = scene
+        .layers
+        .iter()
+        .filter(|other| {
+            other.layer_type == LayerType::Text
+                && other.visible
+                && layers_temporally_overlap(added, other, scene.duration)
+        })
+        .map(|other| BoundingBox {
+            x: other.x,
+            y: other.y,
+            width: other.width.max(1.0),
+            height: other.height.max(1.0),
+        })
+        .collect();
+    let (px, py) = place_without_overlap(
+        safe.x,
+        safe.y,
+        added.width.max(1.0),
+        added.height.max(1.0),
+        &safe,
+        &occupied,
+        (16.0 * frame_scale(scene.width, scene.height))
+            .round()
+            .max(8.0),
+    );
+    added.x = px;
+    added.y = py;
+}
+
 fn apply_single_operation(
     document: &mut Document,
     op_index: usize,
     op: &Map<String, Value>,
     ctx: &OperationContext<'_>,
     reports: &mut Vec<OperationReport>,
+    batch_entrances: &mut Vec<BatchEntrance>,
 ) -> Result<(), OpsError> {
     let op_type = op.get("type").and_then(Value::as_str).ok_or_else(|| {
         OpsError::Operation("Each operation must have a string type.".to_string())
@@ -304,11 +668,43 @@ fn apply_single_operation(
             let mut added = create_scene();
             added.canvas_x = Some(cx);
             added.canvas_y = Some(cy);
-            if let Some(props) = op.get("properties").and_then(Value::as_object) {
+
+            // Smart defaults only for fields omitted in the op payload.
+            let props = op.get("properties").and_then(Value::as_object);
+            let has = |k: &str| props.is_some_and(|p| p.contains_key(k) && !p[k].is_null());
+            let (default_w, default_h) = document
+                .scenes
+                .last()
+                .map(|s| (s.width, s.height))
+                .unwrap_or((1920.0, 1080.0));
+            if !has("width") {
+                added.width = default_w;
+            }
+            if !has("height") {
+                added.height = default_h;
+            }
+            if !has("background") {
+                let palette = seeded_style_for_project(&document.id, &[], &[]);
+                added.background = Paint::Solid(palette.bg.to_string());
+            }
+            if let Some(fps_val) = props.and_then(|p| p.get("fps")).filter(|v| !v.is_null()) {
+                let parsed = fps_val
+                    .as_f64()
+                    .and_then(FrameRate::from_f64)
+                    .ok_or_else(|| OpsError::Operation("add_scene invalid fps.".to_string()))?;
+                document.fps = Some(parsed);
+            } else if document.fps.is_none() {
+                document.fps = Some(FrameRate::FPS_30);
+            }
+
+            if let Some(props) = props {
                 let mut val =
                     serde_json::to_value(&added).map_err(|e| OpsError::Operation(e.to_string()))?;
                 if let Some(obj) = val.as_object_mut() {
                     for (k, v) in props {
+                        if k == "fps" {
+                            continue;
+                        }
                         if v.is_null() {
                             obj.remove(k);
                         } else {
@@ -619,7 +1015,20 @@ fn apply_single_operation(
                 base.id = custom_id.to_string();
             }
             let mut added = apply_json_patch_to_layer(&base, &props)?;
+            apply_smart_add_layer_defaults(
+                &mut added,
+                &props,
+                &document.scenes[scene_idx],
+                &document.id,
+                ctx,
+            );
             added = fit_new_text(added, &props, &document.scenes[scene_idx], ctx.fonts);
+            if added.layer_type == LayerType::Text
+                && !props.contains_key("x")
+                && !props.contains_key("y")
+            {
+                place_new_text_without_overlap(&mut added, &document.scenes[scene_idx]);
+            }
             if let Some(ref pval) = poses {
                 apply_poses(&mut added, pval)?;
             }
@@ -1413,14 +1822,43 @@ fn apply_single_operation(
             return Ok(());
         }
         "add_animation" => {
-            let scene_snap = document.scenes[scene_idx].clone();
+            let doc_snap = document.clone();
+            let scene_snap = doc_snap.scenes[scene_idx].clone();
+            let timing = build_timing_context(&doc_snap, &scene_snap);
             let layer = &mut document.scenes[scene_idx].layers[layer_idx];
-            if let Some(rep) = add_layer_animation(&scene_snap, layer, op)? {
+            let prev_ids: HashSet<String> = layer
+                .animations
+                .iter()
+                .map(|a| a.id().to_string())
+                .collect();
+            if let Some(rep) = add_layer_animation_with_context(&scene_snap, layer, op, &timing)? {
                 reports.push(OperationReport {
                     operation_index: Some(op_index),
                     operation_type: op_type.to_string(),
                     scene_id: Some(scene_id.clone()),
                     report: rep,
+                });
+            }
+            let allow_stagger = op.get("autoStagger").and_then(Value::as_bool) != Some(false)
+                && op.get("noStagger").and_then(Value::as_bool) != Some(true);
+            if allow_stagger
+                && let Some(new_anim) = layer
+                    .animations
+                    .iter()
+                    .find(|a| !prev_ids.contains(a.id()) && matches!(a, Animation::In(_)))
+            {
+                let start_ms = (new_anim.start() * 1000.0).round() as i64;
+                let len = animation_playback_length(layer, new_anim, ctx.fonts)
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                batch_entrances.push(BatchEntrance {
+                    scene_id: scene_id.clone(),
+                    layer_id: layer.id.clone(),
+                    anim_id: new_anim.id().to_string(),
+                    start_ms,
+                    priority: semantic_stagger_priority(layer),
+                    position: op_index,
+                    length: len,
                 });
             }
             return Ok(());
@@ -1491,14 +1929,23 @@ pub fn apply_operations(
         .map(|s| (s.id.clone(), s.duration))
         .collect();
 
+    let mut batch_entrances: Vec<BatchEntrance> = Vec::new();
     for (op_index, given) in operations.iter().enumerate() {
         for expanded in song_piece_operations(&document, given) {
             let obj = expanded.as_object().ok_or_else(|| {
                 OpsError::Operation("Each operation must be an object.".to_string())
             })?;
-            apply_single_operation(&mut document, op_index, obj, ctx, &mut reports)?;
+            apply_single_operation(
+                &mut document,
+                op_index,
+                obj,
+                ctx,
+                &mut reports,
+                &mut batch_entrances,
+            )?;
         }
     }
+    apply_batch_auto_stagger(&mut document, &batch_entrances);
 
     if let Some(bf) = follow_board_length(&mut document, board_before.as_ref()) {
         reports.push(OperationReport {

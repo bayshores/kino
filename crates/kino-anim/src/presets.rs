@@ -311,10 +311,22 @@ pub struct GeneratedPresetValues {
     pub discrete: Option<DiscreteSpec>,
 }
 
-/// Computes `from`/`to` endpoints for a catalog preset against `source` layer (`engine/presetCatalog.js`).
+/// Computes `from`/`to` endpoints for a catalog preset against `source` layer (`engine/presetCatalog.js`),
+/// scaling default `slide`/`blur-slide`/`whip` travel distances by `frame_scale(1920, 1080) = 1.0`.
 pub fn preset_values(
     preset: &PresetMetadata,
     source: &Layer,
+) -> Result<GeneratedPresetValues, AnimError> {
+    preset_values_for_frame(preset, source, 1920.0, 1080.0)
+}
+
+/// Computes `from`/`to` endpoints for a catalog preset against `source` layer, scaling default
+/// `slide`/`blur-slide`/`whip` travel distances proportionally to `kino_geom::frame_scale(frame_w, frame_h)`.
+pub fn preset_values_for_frame(
+    preset: &PresetMetadata,
+    source: &Layer,
+    frame_w: f64,
+    frame_h: f64,
 ) -> Result<GeneratedPresetValues, AnimError> {
     let preset = normalize_preset(preset)?;
     if source.layer_type == LayerType::Audio && preset.id == "fade" {
@@ -442,7 +454,20 @@ pub fn preset_values(
         } else {
             layer.width
         };
-        let distance = extent * num_param("distance", 100.0) / 100.0;
+        let canvas_scale = kino_geom::frame_scale(frame_w, frame_h).clamp(0.25, 4.0);
+        let def_pct = preset_definition(id)
+            .and_then(|d| d.parameters.get("distance"))
+            .and_then(Value::as_f64)
+            .unwrap_or(100.0);
+        let pct = num_param("distance", def_pct);
+        let distance = if preset.text == Some(true) {
+            line * pct / 100.0
+        } else if id != "mask" && (pct - def_pct).abs() <= 1e-6 {
+            let base_px = if id == "whip" { 180.0 } else { 84.0 };
+            (base_px * canvas_scale).round()
+        } else {
+            extent * pct / 100.0
+        };
         let sign = if dir == "up" || dir == "left" {
             1.0
         } else {
@@ -604,17 +629,15 @@ fn preset_default_easing(preset: &PresetMetadata) -> String {
     if let Some(ep) = effect_preset_definition(&preset.id) {
         return ep.easing.clone();
     }
-    if preset.id == "whip" {
-        return if preset.mode == "out" {
-            "ease-in".to_string()
-        } else {
-            "expo-out".to_string()
-        };
+    if matches!(preset.id.as_str(), "appear" | "blink") {
+        return "linear".to_string();
     }
-    if matches!(preset.id.as_str(), "appear" | "fade" | "blink") {
-        "linear".to_string()
-    } else {
-        "smooth".to_string()
+    if preset.mode == "out" {
+        return "ease-in".to_string();
+    }
+    match preset.id.as_str() {
+        "fade" => "quart-out".to_string(),
+        _ => "expo-out".to_string(),
     }
 }
 
@@ -623,14 +646,18 @@ fn preset_default_duration(preset: &PresetMetadata, is_text: bool) -> f64 {
         return ep.duration;
     }
     if preset.id == "custom-text" || (is_text && preset.id == "mask") {
-        return 0.5;
+        return 0.42;
     }
     match preset.id.as_str() {
-        "appear" | "fade" | "blink" => 0.5,
-        "grow" | "shrink" => 0.7,
-        "rotate" => 1.05,
-        "whip" => 0.35,
-        _ => 0.8,
+        "appear" | "blink" => 0.32,
+        "fade" => 0.32,
+        "whip" => 0.34,
+        "slide" => 0.38,
+        "blur-slide" => 0.40,
+        "grow" | "shrink" => 0.38,
+        "rotate" => 0.42,
+        "blur" | "mask" | "wipe" => 0.40,
+        _ => 0.38,
     }
 }
 
@@ -681,12 +708,26 @@ fn geom_paint_to_schema(paint: &GeomPaint) -> Paint {
     }
 }
 
-/// Builds a preset `Animation` for `preset_id` on `layer` at `start` (`engine/animationPresets.js`).
+/// Builds a preset `Animation` for `preset_id` on `layer` at `start` (`engine/animationPresets.js`),
+/// using a 1920x1080 reference frame scale.
 pub fn preset_animation(
     preset_id: &str,
     layer: &Layer,
     start: f64,
     id: impl Into<String>,
+) -> Result<Animation, AnimError> {
+    preset_animation_for_frame(preset_id, layer, start, id, 1920.0, 1080.0)
+}
+
+/// Builds a preset `Animation` for `preset_id` on `layer` at `start`, scaling default travel
+/// distances to `kino_geom::frame_scale(frame_w, frame_h)`.
+pub fn preset_animation_for_frame(
+    preset_id: &str,
+    layer: &Layer,
+    start: f64,
+    id: impl Into<String>,
+    frame_w: f64,
+    frame_h: f64,
 ) -> Result<Animation, AnimError> {
     let layer = effective_box_style(layer);
     if !start.is_finite() || start < 0.0 {
@@ -699,7 +740,7 @@ pub fn preset_animation(
     if let Some(preset) =
         resolve_preset(preset_id, None, &BTreeMap::new(), is_text.then_some(true))?
     {
-        let generated = preset_values(&preset, &layer)?;
+        let generated = preset_values_for_frame(&preset, &layer, frame_w, frame_h)?;
         let custom_text = preset.id == "custom-text";
         let mask_text = is_text && preset.id == "mask";
         let timed = TimedAnimation {
@@ -779,8 +820,8 @@ pub fn preset_animation(
 
     let mut from = BTreeMap::new();
     let mut to = BTreeMap::new();
-    let mut duration = 0.6;
-    let mut easing = "smooth";
+    let mut duration = 0.38;
+    let mut easing = "expo-out";
     let mut kind = entry.2;
     let mut anchor = None;
 
@@ -807,8 +848,8 @@ pub fn preset_animation(
         "opacity" => {
             from.insert("opacity".into(), json!(0.0));
             to.insert("opacity".into(), json!(shown_opacity(&layer)));
-            duration = 0.5;
-            easing = "linear";
+            duration = 0.32;
+            easing = "quart-out";
         }
         "blur" => {
             from.insert("blur".into(), json!(layer.blur + 12.0));

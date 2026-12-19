@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use kino_geom::{Affine2D, Point};
 use kino_schema::{
-    Animation, Board, Document, EasingSpec, Layer, LayerMove, LayerType, Paint, SceneMove,
-    TimedAnimation, VideoType, create_document, create_layer_with_id, create_scene_with_id,
+    Animation, Board, Cue, CueKind, Document, EasingSpec, FrameRate, Layer, LayerMove, LayerType,
+    Paint, Rhythm, SceneMove, TextResize, TimedAnimation, VideoType, create_document,
+    create_layer_with_id, create_scene_with_id,
 };
 use kino_text::{FontRegistrationMetadata, FontRegistry, FontStyle as KtFontStyle};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::*;
 
@@ -694,7 +695,7 @@ fn split_layer_and_replace_media_and_frame_shot() {
     assert_eq!(l2.media_offset, 2.5);
     assert_eq!(l2.media_duration, 1.5);
 
-    // replace_media + frame_shot (portrait clip in landscape scene -> blur-fill backdrop).
+    // replace_media + frame_shot (portrait clip in landscape scene -> full-frame focal cover, no blur-fill card).
     let mut ctx = OperationContext::default();
     ctx.media_by_id.insert(
         "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.mp4".to_string(),
@@ -730,11 +731,17 @@ fn split_layer_and_replace_media_and_frame_shot() {
     )
     .expect("replace_media + frame_shot");
 
-    assert_eq!(framed.document.scenes[0].layers.len(), 2);
-    assert_eq!(framed.document.scenes[0].layers[0].id, "v1-blur");
-    assert!(framed.document.scenes[0].layers[0].blur > 0.0);
+    let scene = &framed.document.scenes[0];
+    assert_eq!(scene.layers.len(), 1);
+    let v1 = &scene.layers[0];
+    assert_eq!(v1.id, "v1");
+    assert_eq!(v1.radius, 0.0);
+    assert!(v1.shadow.is_none());
+    assert!(v1.width >= scene.width && v1.height >= scene.height);
+    assert!(v1.x <= 0.0 && v1.x + v1.width >= scene.width);
+    assert!(v1.y <= 0.0 && v1.y + v1.height >= scene.height);
     assert_eq!(
-        framed.document.scenes[0].layers[1].src,
+        v1.src,
         "/api/media/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.mp4"
     );
 }
@@ -1995,4 +2002,307 @@ fn audio_ops_fit_music_place_sounds_song_move_and_piece_propagation() {
             piece.volume
         );
     }
+}
+
+#[test]
+fn smart_add_scene_defaults_and_explicit_overrides() {
+    // Schema default remains untouched (640x360, #ffffff).
+    let schema_scene = create_scene_with_id("raw");
+    assert_eq!(schema_scene.width, 640.0);
+    assert_eq!(schema_scene.height, 360.0);
+    assert_eq!(schema_scene.background, Paint::Solid("#ffffff".to_string()));
+
+    // Empty document + minimal add_scene gets 1920x1080, 30fps, seeded background.
+    let mut empty = create_document();
+    empty.id = "proj-smart-defaults".to_string();
+    empty.fps = None;
+    empty.scenes.clear();
+    let ctx = OperationContext::default();
+    let res = apply_operations(
+        &empty,
+        &[
+            json!({ "type": "add_scene", "properties": { "id": "s1", "name": "Intro" } }),
+            json!({ "type": "add_scene", "properties": { "id": "s2", "name": "Inherited" } }),
+            json!({
+                "type": "add_scene",
+                "properties": {
+                    "id": "s3",
+                    "name": "Explicit",
+                    "width": 1080.0,
+                    "height": 1920.0,
+                    "fps": 24,
+                    "background": "#123456"
+                }
+            }),
+        ],
+        &ctx,
+    )
+    .expect("add_scene smart defaults");
+
+    let s1 = &res.document.scenes[0];
+    let s2 = &res.document.scenes[1];
+    let s3 = &res.document.scenes[2];
+    let expected_bg = kino_geom::seeded_style_for_project(&empty.id, &[], &[]).bg;
+    assert_eq!((s1.width, s1.height), (1920.0, 1080.0));
+    assert_eq!(s1.background, Paint::Solid(expected_bg.to_string()));
+    assert_eq!((s2.width, s2.height), (1920.0, 1080.0));
+    assert_eq!((s3.width, s3.height), (1080.0, 1920.0));
+    assert_eq!(s3.background, Paint::Solid("#123456".to_string()));
+    assert_eq!(res.document.fps.unwrap().as_f64(), 24.0);
+}
+
+#[test]
+fn smart_add_layer_defaults_media_text_and_shapes() {
+    let mut doc = create_document();
+    doc.id = "proj-layer-defaults".to_string();
+    let mut scene = create_scene_with_id("s1");
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = 5.0;
+    scene.background = Paint::Solid("#0E0F11".to_string());
+    doc.scenes = vec![scene];
+
+    let mut ctx = OperationContext::default();
+    ctx.media_by_id.insert(
+        "cccccccc-cccc-cccc-cccc-cccccccccccc.mp4".to_string(),
+        UploadedMediaRecord {
+            id: "cccccccc-cccc-cccc-cccc-cccccccccccc.mp4".to_string(),
+            src: "/api/media/cccccccc-cccc-cccc-cccc-cccccccccccc.mp4".to_string(),
+            mime: "video/mp4".to_string(),
+            name: Some("Clip.mp4".to_string()),
+            duration: Some(3.2),
+            animated: None,
+            frame_count: None,
+            measurement_succeeded: Some(true),
+            log: None,
+        },
+    );
+
+    let res = apply_operations(
+        &doc,
+        &[
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "video",
+                "properties": {
+                    "id": "v1",
+                    "src": "/api/media/cccccccc-cccc-cccc-cccc-cccccccccccc.mp4",
+                    "mediaWidth": 1080.0,
+                    "mediaHeight": 1920.0,
+                    "mediaDuration": 99.0
+                }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "text",
+                "properties": { "id": "t1", "text": "Headline", "role": "headline" }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "text",
+                "properties": { "id": "t2", "text": "Subtitle", "role": "subhead" }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "rectangle",
+                "properties": { "id": "r1" }
+            }),
+        ],
+        &ctx,
+    )
+    .expect("smart add_layer");
+
+    let layers = &res.document.scenes[0].layers;
+    let v1 = layers.iter().find(|l| l.id == "v1").unwrap();
+    assert_eq!(v1.radius, 0.0);
+    assert!(v1.width >= 1920.0 && v1.height >= 1080.0);
+    assert!((v1.media_duration - 3.2).abs() < 1e-6);
+
+    let t1 = layers.iter().find(|l| l.id == "t1").unwrap();
+    let t2 = layers.iter().find(|l| l.id == "t2").unwrap();
+    assert!(t1.font_size > t2.font_size);
+    let Paint::Solid(ref t1_fill) = t1.fill else {
+        panic!("expected solid text fill");
+    };
+    let fg = kino_geom::parse_css_color(t1_fill).unwrap();
+    let bg = kino_geom::parse_css_color("#0E0F11").unwrap();
+    assert!(
+        kino_geom::apca_contrast([fg.r, fg.g, fg.b], [bg.r, bg.g, bg.b]).abs() >= 60.0,
+        "text fill {t1_fill} lacked APCA contrast on #0E0F11"
+    );
+    // Second text placed clear of the first inside safe area.
+    let safe = kino_geom::safe_area(1920.0, 1080.0);
+    assert!(t2.x >= safe.x && t2.y >= safe.y);
+    let overlap_x = (t1.x + t1.width).min(t2.x + t2.width) - t1.x.max(t2.x);
+    let overlap_y = (t1.y + t1.height).min(t2.y + t2.height) - t1.y.max(t2.y);
+    assert!(
+        overlap_x <= 0.0 || overlap_y <= 0.0,
+        "expected non-overlapping text placement"
+    );
+
+    let r1 = layers.iter().find(|l| l.id == "r1").unwrap();
+    assert_ne!(r1.fill, Paint::Solid("#6c7cff".to_string()));
+}
+
+#[test]
+fn frame_shot_accepts_image_and_video_with_focus_and_no_blur_card() {
+    let mut scene = create_scene_with_id("s1");
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = 4.0;
+
+    let mut img = create_layer_with_id(LayerType::Image, "img1");
+    img.radius = 24.0;
+    img.extra.insert("focus".to_string(), json!([0.5, 0.15]));
+    let mut img_center = create_layer_with_id(LayerType::Image, "img2");
+    img_center
+        .extra
+        .insert("focus".to_string(), json!([0.5, 0.85]));
+
+    let taken = std::collections::HashSet::new();
+    let top_shot = frame_shot(&scene, &img, 1080.0, 1920.0, &taken).expect("image frame_shot");
+    let bot_shot =
+        frame_shot(&scene, &img_center, 1080.0, 1920.0, &taken).expect("image frame_shot");
+    assert_eq!(top_shot.kind, "fill");
+    assert!(top_shot.backdrop.is_none());
+    assert_eq!(top_shot.patch.get("radius"), Some(&json!(0.0)));
+    assert_eq!(top_shot.patch.get("shadow"), Some(&Value::Null));
+    // Higher subject focus shifts crop vertically relative to lower subject focus.
+    let y_top = top_shot.patch["y"].as_f64().unwrap();
+    let y_bot = bot_shot.patch["y"].as_f64().unwrap();
+    assert!(
+        y_top > y_bot,
+        "expected top focus y ({y_top}) > bottom focus y ({y_bot})"
+    );
+}
+
+#[test]
+fn add_animation_resolves_semantic_anchors_and_auto_staggers_siblings() {
+    let mut doc = create_document();
+    doc.rhythm = Some(Rhythm {
+        bpm: 120.0,
+        offset: 0.25,
+    });
+    doc.fps = Some(FrameRate::FPS_30);
+    doc.cues = Some(vec![Cue {
+        name: "drop".to_string(),
+        time: 2.5,
+        kind: CueKind::Marker,
+        layer: None,
+        media: None,
+        weight: None,
+        band: None,
+        rank: None,
+        downbeat: None,
+        fitted: None,
+        extra: std::collections::BTreeMap::new(),
+    }]);
+    let mut scene = create_scene_with_id("s1");
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = 8.0;
+
+    let mut head = create_layer_with_id(LayerType::Text, "L1");
+    head.font_size = 96.0;
+    head.role = Some(kino_schema::LayerRole::Headline);
+    let mut body = create_layer_with_id(LayerType::Text, "L2");
+    body.font_size = 40.0;
+    body.role = Some(kino_schema::LayerRole::Body);
+    let mut badge = rect_layer("L3", "Badge", 100.0, 500.0, 120.0, 48.0);
+    badge.role = Some(kino_schema::LayerRole::Cta);
+    let cue_box = rect_layer("L4", "Cue", 300.0, 500.0, 120.0, 48.0);
+    scene.layers = vec![head, body, badge, cue_box];
+    doc.scenes = vec![scene];
+
+    let ctx = OperationContext::default();
+    let res = apply_operations(
+        &doc,
+        &[
+            // Add in reverse order at identical beat anchor -> auto-staggered by hierarchy!
+            json!({ "type": "add_animation", "sceneId": "s1", "layerId": "L3", "id": "a3", "preset": "fade-in", "start": "beat:2" }),
+            json!({ "type": "add_animation", "sceneId": "s1", "layerId": "L2", "id": "a2", "preset": "fade-in", "start": "beat:2" }),
+            json!({ "type": "add_animation", "sceneId": "s1", "layerId": "L1", "id": "a1", "preset": "slide-up", "start": "beat:2" }),
+            // Semantic cue + relative anchors.
+            json!({ "type": "add_animation", "sceneId": "s1", "layerId": "L4", "id": "a4", "preset": "fade-in", "start": "cue:drop+0.1", "noStagger": true }),
+        ],
+        &ctx,
+    )
+    .expect("semantic anchors + auto-stagger");
+
+    let s = &res.document.scenes[0];
+    let start_of = |lid: &str, aid: &str| {
+        s.layers
+            .iter()
+            .find(|l| l.id == lid)
+            .unwrap()
+            .animations
+            .iter()
+            .find(|a| a.id() == aid)
+            .unwrap()
+            .start()
+    };
+    let s1 = start_of("L1", "a1");
+    let s2 = start_of("L2", "a2");
+    let s3 = start_of("L3", "a3");
+    let s4 = start_of("L4", "a4");
+    // beat:2 at 120bpm offset 0.25s = 0.75s.
+    assert!(
+        (s1 - 0.75).abs() < 1e-6,
+        "headline should lead at 0.75s, got {s1}"
+    );
+    assert!(
+        (s2 - 0.82).abs() < 1e-6,
+        "body should stagger +0.07s, got {s2}"
+    );
+    assert!(
+        (s3 - 0.89).abs() < 1e-6,
+        "accent should stagger +0.14s, got {s3}"
+    );
+    assert!(
+        (s4 - 2.6).abs() < 1e-6,
+        "cue:drop+0.1 should resolve to 2.6s, got {s4}"
+    );
+
+    // `after:L1` and `with:L1+0.1` resolve against existing layer span.
+    let rel = apply_operations(
+        &res.document,
+        &[
+            json!({ "type": "add_animation", "sceneId": "s1", "layerId": "L4", "id": "a5", "preset": "fade-in", "start": "with:L1+0.1", "noStagger": true }),
+            json!({ "type": "add_animation", "sceneId": "s1", "layerId": "L4", "id": "a6", "preset": "fade-out", "start": "after:L1+0.2", "noStagger": true }),
+        ],
+        &ctx,
+    )
+    .expect("relative anchors");
+    let l4 = rel.document.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "L4")
+        .unwrap();
+    let a5 = l4.animations.iter().find(|a| a.id() == "a5").unwrap();
+    let a6 = l4.animations.iter().find(|a| a.id() == "a6").unwrap();
+    assert!((a5.start() - 0.85).abs() < 1e-6);
+    assert!((a6.start() - (0.75 + 0.38 + 0.2)).abs() < 1e-3);
+}
+
+#[test]
+fn fit_new_text_uses_unified_portrait_safe_area() {
+    let mut scene = create_scene_with_id("p1");
+    scene.width = 1080.0;
+    scene.height = 1920.0;
+    let mut layer = create_layer_with_id(LayerType::Text, "t1");
+    layer.x = 120.0;
+    layer.y = 300.0;
+    layer.font_size = 64.0;
+    layer.text =
+        "A very long headline that definitely wraps past the portrait safe zone width".to_string();
+    let fonts = test_fonts();
+    let props = serde_json::Map::new();
+    let fitted = fit_new_text(layer, &props, &scene, Some(&fonts));
+    let safe = kino_geom::safe_area(1080.0, 1920.0);
+    assert_eq!(fitted.width, safe.width);
+    assert_eq!(fitted.text_resize, TextResize::Height);
 }

@@ -3,14 +3,17 @@
 
 pub mod bounds;
 pub mod expr;
+pub mod layout;
 pub mod matrix;
 pub mod modifiers;
 pub mod paint;
 pub mod path;
 pub mod prng;
 pub mod shapes;
+pub mod style;
 pub mod svg_import;
 pub mod tilt;
+pub mod timing;
 
 use thiserror::Error;
 
@@ -50,6 +53,11 @@ pub use expr::{
     CompiledExpression, ExprContext, STANDARD_EXPR_INPUTS, compile_expression,
     compile_standard_expression, expr_noise2, expr_noise3,
 };
+pub use layout::{
+    PanSlackSolution, SAFE_ZONE_LANDSCAPE, SAFE_ZONE_PORTRAIT, SAFE_ZONE_SQUARE, SafeZone,
+    balanced_wrap, cover_box, frame_scale, is_portrait_frame, is_square_frame,
+    place_without_overlap, safe_area, safe_zone_for, solve_cover_pan_slack,
+};
 pub use matrix::{
     Affine2D, DecomposedTransform, FixedPoint, HierarchyNode, LayerTransform, MAX_SIZE,
     MIN_DRAG_SIZE, MIN_FIELD_SIZE, Point, ResizeOptions, Size2D, SizeFieldKey, SizeFieldPatch,
@@ -88,6 +96,10 @@ pub use shapes::{
     convert_to_shape_path, ellipse_contours, rectangle_contours, resolved_corner_radii,
     shape_contours, shape_path, star_contours,
 };
+pub use style::{
+    FontPair, STYLE_PALETTES, StylePalette, StyleTone, apca_contrast, best_contrast_fill,
+    ensure_apca_contrast, project_seed, seeded_style_for_project, seeded_style_palette,
+};
 pub use svg_import::{
     ImportedSvgDocument, ImportedSvgItem, ImportedSvgKind, MAX_DEPTH, MAX_ELEMENTS,
     MAX_IMPORTED_ITEMS, MAX_SOURCE_BYTES, SVG_NS, SvgImportOptions, TextAlign, TextStyleDelta,
@@ -99,4 +111,8 @@ pub use tilt::{
     tilt_is_backface, tilt_is_visible, tilt_matrix4_around_pivot, tilt_matrix4_local, tilt_pivot,
     tilt_project, tilt_project_depth, tilt_quad_corners, tilt_visible_part, tilted_bounds,
     triangle_matrix,
+};
+pub use timing::{
+    TimingAnchor, TimingContext, TimingCue, TimingSpan, parse_at, parse_at_str, resolve_at,
+    resolve_at_value,
 };

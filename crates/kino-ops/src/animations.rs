@@ -13,9 +13,10 @@ use kino_anim::{
     BACKGROUND_OWNER_ID, EffectKind, EvalContext, StaggerItem, StaggerOrder, StaggerPart,
     animation_playback_length, animation_tree_entries, background_layer, create_effect_animation,
     effect_definition, flatten_animations, normalize_preset, ordered_visibility_operations,
-    preset_animation, preset_values, resizable_sides, resolve_initial_animations, resolve_preset,
-    stagger_plan,
+    preset_animation_for_frame, preset_values, preset_values_for_frame, resizable_sides,
+    resolve_initial_animations, resolve_preset, stagger_plan,
 };
+use kino_geom::{TimingContext, TimingCue, TimingSpan, resolve_at_value};
 use kino_schema::{
     Animation, ComposedAnimation, Document, EasingSpec, KeepStill, Layer, LayerType, ResizeAnchor,
     Scene, SceneMove, VisibilityAnimation, is_valid_id, parse_document_value,
@@ -1947,7 +1948,7 @@ fn with_animation_defaults(raw: &Value) -> Value {
         };
         out.insert(
             "easing".to_string(),
-            Value::String(if only_fades { "linear" } else { "smooth" }.to_string()),
+            Value::String(if only_fades { "quart-out" } else { "expo-out" }.to_string()),
         );
     }
     if let Some(arr) = obj.get("animations").and_then(Value::as_array) {
@@ -1959,12 +1960,118 @@ fn with_animation_defaults(raw: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Execute `add_animation` (`engine/operationAnimations.js addLayerAnimation`).
-/// Returns optional report value (e.g. `handDrawn` easing note).
+/// Build a semantic `TimingContext` from a document and scene (beats, cues, fps, layer spans).
+pub fn build_timing_context<'a>(document: &'a Document, scene: &'a Scene) -> TimingContext<'a> {
+    let fps = document.fps.map(|f| f.as_f64()).unwrap_or(30.0);
+    let (bpm, beat_offset) = match document.rhythm.as_ref() {
+        Some(r) => (Some(r.bpm), r.offset),
+        None => (None, 0.0),
+    };
+    let cues: Vec<TimingCue<'a>> = document
+        .cues
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|c| TimingCue {
+            name: c.name.as_str(),
+            time: c.time,
+        })
+        .collect();
+    let mut layer_spans: Vec<(&'a str, TimingSpan)> = Vec::new();
+    let mut last_end = 0.0_f64;
+    for l in &scene.layers {
+        let mut s = f64::INFINITY;
+        let mut e = f64::NEG_INFINITY;
+        for a in &l.animations {
+            let st = a.start();
+            let len = animation_playback_length(l, a, None).unwrap_or(0.0);
+            if st.is_finite() {
+                s = s.min(st);
+                let end = st + len.max(0.0);
+                if end.is_finite() {
+                    e = e.max(end);
+                }
+            }
+        }
+        if s.is_finite() && e.is_finite() {
+            layer_spans.push((l.id.as_str(), TimingSpan { start: s, end: e }));
+            last_end = last_end.max(e);
+        }
+    }
+    TimingContext {
+        scene_duration: scene.duration,
+        fps,
+        bpm,
+        beat_offset,
+        beats_per_bar: 4.0,
+        cues,
+        last_end,
+        layer_spans,
+    }
+}
+
+fn scene_only_timing_context(scene: &Scene) -> TimingContext<'_> {
+    let mut layer_spans = Vec::new();
+    let mut last_end = 0.0_f64;
+    for l in &scene.layers {
+        let mut s = f64::INFINITY;
+        let mut e = f64::NEG_INFINITY;
+        for a in &l.animations {
+            let st = a.start();
+            let len = animation_playback_length(l, a, None).unwrap_or(0.0);
+            if st.is_finite() {
+                s = s.min(st);
+                let end = st + len.max(0.0);
+                if end.is_finite() {
+                    e = e.max(end);
+                }
+            }
+        }
+        if s.is_finite() && e.is_finite() {
+            layer_spans.push((l.id.as_str(), TimingSpan { start: s, end: e }));
+            last_end = last_end.max(e);
+        }
+    }
+    TimingContext {
+        scene_duration: scene.duration,
+        fps: 30.0,
+        bpm: None,
+        beat_offset: 0.0,
+        beats_per_bar: 4.0,
+        cues: Vec::new(),
+        last_end,
+        layer_spans,
+    }
+}
+
+fn resolve_start_value(raw: Option<&Value>, timing: &TimingContext<'_>) -> Result<f64, OpsError> {
+    let Some(val) = raw else {
+        return Ok(0.0);
+    };
+    if let Some(n) = val.as_f64() {
+        return Ok(if n.is_finite() && n >= 0.0 { n } else { 0.0 });
+    }
+    resolve_at_value(val, timing).map_err(|e| OpsError::Operation(e.to_string()))
+}
+
+/// Execute `add_animation` (`engine/operationAnimations.js addLayerAnimation`) using scene-local timing.
 pub fn add_layer_animation(
     scene: &Scene,
     layer: &mut Layer,
     op: &Map<String, Value>,
+) -> Result<Option<Value>, OpsError> {
+    let timing = scene_only_timing_context(scene);
+    add_layer_animation_with_context(scene, layer, op, &timing)
+}
+
+/// Execute `add_animation` with document-level semantic timing resolution (`beat:`, `bar:`, `cue:`,
+/// `after:<id>`, `with:<id>+offset`, `f12`, or plain seconds) and canvas-scaled preset distances.
+/// Returns optional report value (e.g. `handDrawn` easing note).
+pub fn add_layer_animation_with_context(
+    scene: &Scene,
+    layer: &mut Layer,
+    op: &Map<String, Value>,
+    timing: &TimingContext<'_>,
 ) -> Result<Option<Value>, OpsError> {
     let mut report: Option<Value> = None;
     let raw_anim_opt = op.get("animation");
@@ -1980,13 +2087,26 @@ pub fn add_layer_animation(
         })
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+    let resolved_op_start = if op.contains_key("start") {
+        Some(resolve_start_value(op.get("start"), timing)?)
+    } else {
+        None
+    };
+
     let mut added: Animation = if let Some(raw_val) = raw_anim_opt {
-        let defaulted = with_animation_defaults(raw_val);
+        let mut defaulted = with_animation_defaults(raw_val);
+        if let Some(obj) = defaulted.as_object_mut()
+            && let Some(raw_start) = obj.get("start").cloned()
+            && raw_start.is_string()
+        {
+            let st = resolve_start_value(Some(&raw_start), timing)?;
+            obj.insert("start".to_string(), Value::from(st));
+        }
         let parsed: Animation = serde_json::from_value(defaulted)
             .map_err(|e| OpsError::Operation(format!("Invalid animation: {e}")))?;
         with_animation_id(&parsed, anim_id)
     } else if let Some(effect_key) = op.get("effect").and_then(Value::as_str) {
-        let start = op.get("start").and_then(Value::as_f64).unwrap_or(0.0);
+        let start = resolved_op_start.unwrap_or(0.0);
         let params: BTreeMap<String, Value> = op
             .get("parameters")
             .and_then(Value::as_object)
@@ -2005,7 +2125,7 @@ pub fn add_layer_animation(
             .get("preset")
             .and_then(Value::as_str)
             .unwrap_or("fade-in");
-        let start = op.get("start").and_then(Value::as_f64).unwrap_or(0.0);
+        let start = resolved_op_start.unwrap_or(0.0);
         let mode = op.get("mode").and_then(Value::as_str);
         let params: BTreeMap<String, Value> = op
             .get("parameters")
@@ -2018,9 +2138,18 @@ pub fn add_layer_animation(
                 resolve_preset(preset_id, mode, &params, is_text.then_some(true))
                     .map_err(|e| OpsError::Operation(e.to_string()))?
             {
-                let mut base = preset_animation(preset_id, layer, start, &anim_id)
-                    .map_err(|e| OpsError::Operation(e.to_string()))?;
-                if let Ok(generated) = preset_values(&resolved_preset, layer) {
+                let mut base = preset_animation_for_frame(
+                    preset_id,
+                    layer,
+                    start,
+                    &anim_id,
+                    scene.width,
+                    scene.height,
+                )
+                .map_err(|e| OpsError::Operation(e.to_string()))?;
+                if let Ok(generated) =
+                    preset_values_for_frame(&resolved_preset, layer, scene.width, scene.height)
+                {
                     if let Animation::In(ref mut t)
                     | Animation::Out(ref mut t)
                     | Animation::Custom(ref mut t) = base
@@ -2043,11 +2172,18 @@ pub fn add_layer_animation(
                 }
                 base
             } else {
-                preset_animation(preset_id, layer, start, &anim_id)
-                    .map_err(|e| OpsError::Operation(e.to_string()))?
+                preset_animation_for_frame(
+                    preset_id,
+                    layer,
+                    start,
+                    &anim_id,
+                    scene.width,
+                    scene.height,
+                )
+                .map_err(|e| OpsError::Operation(e.to_string()))?
             }
         } else {
-            preset_animation(preset_id, layer, start, &anim_id)
+            preset_animation_for_frame(preset_id, layer, start, &anim_id, scene.width, scene.height)
                 .map_err(|e| OpsError::Operation(e.to_string()))?
         }
     };
@@ -2232,7 +2368,7 @@ pub fn add_layer_animation(
         if is_ranged {
             let full = raw_anim_opt;
             if full.is_none()
-                && let Some(st) = op.get("start").and_then(Value::as_f64)
+                && let Some(st) = resolved_op_start
             {
                 eff.start = st.min((scene.duration - 0.001).max(0.0));
                 if !op.contains_key("duration") {
