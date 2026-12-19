@@ -1138,8 +1138,7 @@ impl Geometry {
     pub fn max_drawer_width_wide(inner_w: f32, side_gap: f32) -> f32 {
         (inner_w - side_gap - Self::STAGE_MIN_W_WIDE)
             .min(inner_w * 0.55)
-            .min(Self::DRAWER_MAX_W)
-            .max(Self::DRAWER_MIN_W_WIDE)
+            .clamp(Self::DRAWER_MIN_W_WIDE, Self::DRAWER_MAX_W)
     }
 
     /// Effective right drawer width on wide desktops. `None` returns the responsive default.
