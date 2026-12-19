@@ -179,6 +179,8 @@ pub struct KinoWorkspaceView {
     pub shot_note_draft: String,
     pub pack_path_draft: String,
     pub browse_packs_open: bool,
+    /// Whether Settings has asked which agents are connected yet, for its Agents tile.
+    settings_asked_connections: bool,
     pub palette_selected_index: usize,
     pub timeline_zoom: f32,
     pub loop_playback: bool,
@@ -426,6 +428,7 @@ impl KinoWorkspaceView {
             shot_note_draft: String::new(),
             pack_path_draft: String::new(),
             browse_packs_open: false,
+            settings_asked_connections: false,
             palette_selected_index: 0,
             timeline_zoom: 1.0,
             loop_playback: true,
@@ -2660,8 +2663,7 @@ impl KinoWorkspaceView {
             }
             TopbarEvent::OpenUpdates => {
                 self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Settings(SettingsSection::General);
-                crate::settings::scroll_settings_to_updates();
+                self.state.screen = AppScreen::Settings(SettingsSection::Updates);
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::OpenCrewActivity => {
@@ -3895,6 +3897,13 @@ impl KinoWorkspaceView {
             SettingsEvent::InstallCommand => {
                 self.send_bridge_cmd(UiCommand::InstallCommand);
             }
+            SettingsEvent::SetPerformancePreset(preset) => {
+                let (frames, free_mem, helpers) = preset.values();
+                self.state.settings.render_frames_at_once = frames;
+                self.state.settings.render_free_mem_pct = free_mem;
+                self.state.settings.max_helper_agents = helpers;
+                self.send_settings_sync();
+            }
             SettingsEvent::SetMaxHelperAgents(max_helpers) => {
                 self.state.settings.max_helper_agents = max_helpers.clamp(1, 6);
                 self.send_settings_sync();
@@ -5029,8 +5038,7 @@ impl KinoWorkspaceView {
     /// "About kino": the Updates section names the version that is running.
     fn on_about(&mut self, _: &AboutKino, _: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Settings(SettingsSection::General);
-        crate::settings::scroll_settings_to_updates();
+        self.state.screen = AppScreen::Settings(SettingsSection::Updates);
         self.sync_ambient_player(cx);
         cx.notify();
     }
@@ -5089,8 +5097,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Settings(SettingsSection::General);
-        crate::settings::scroll_settings_to_updates();
+        self.state.screen = AppScreen::Settings(SettingsSection::Updates);
         self.sync_ambient_player(cx);
         self.send_bridge_cmd(UiCommand::CheckForUpdates);
         cx.notify();
@@ -5181,6 +5188,12 @@ impl KinoWorkspaceView {
             } else {
                 self.last_escape_at = Some(Instant::now());
             }
+            cx.notify();
+        } else if let AppScreen::Settings(section) = self.state.screen
+            && section != SettingsSection::General
+        {
+            // An open Settings panel shrinks back into its tile first.
+            self.state.screen = AppScreen::Settings(SettingsSection::General);
             cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
             // Nothing is open on top: Escape leaves Settings or the videos screen.
@@ -5350,12 +5363,17 @@ impl KinoWorkspaceView {
                 .into_any_element()
             }
             AppScreen::Settings(_) => {
+                if !self.settings_asked_connections && self.state.connections.is_none() {
+                    self.settings_asked_connections = true;
+                    self.send_bridge_cmd(UiCommand::ReadConnections);
+                }
                 let entity = cx.entity().clone();
                 render_settings_with(
                     &self.state,
                     theme,
                     &self.fonts,
                     viewport_w,
+                    body_h,
                     self.browse_packs_open,
                     move |event, _window, cx| {
                         entity.update(cx, |view, cx| {
@@ -7403,8 +7421,7 @@ impl Render for KinoWorkspaceView {
                 &self.fonts,
                 cx.listener(|view, _, _, cx| {
                     view.close_whats_new();
-                    view.state.screen = AppScreen::Settings(SettingsSection::General);
-                    crate::settings::scroll_settings_to_updates();
+                    view.state.screen = AppScreen::Settings(SettingsSection::Updates);
                     view.sync_ambient_player(cx);
                     cx.notify();
                 }),

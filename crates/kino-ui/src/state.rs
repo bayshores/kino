@@ -60,34 +60,36 @@ pub enum AppScreen {
     Settings(SettingsSection),
 }
 
-/// The five left-nav sections inside `Settings`. Everyday choices come first; expert ones
-/// all live in `Advanced`.
+/// Which part of `Settings` is open. `General` is the page of tiles; every other value is the
+/// tile whose full options are open over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsSection {
     #[default]
     General,
+    Theme,
+    Home,
     Agents,
     Video,
     AskFirst,
-    Advanced,
+    Alerts,
+    Performance,
+    Storage,
+    Updates,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 5] = [
-        Self::General,
-        Self::Agents,
-        Self::Video,
-        Self::AskFirst,
-        Self::Advanced,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
-            Self::General => "General",
+            Self::General => "Settings",
+            Self::Theme => "Theme",
+            Self::Home => "Home",
             Self::Agents => "Agents",
             Self::Video => "Video",
-            Self::AskFirst => "Ask me first",
-            Self::Advanced => "Advanced",
+            Self::AskFirst => "Stop to check",
+            Self::Alerts => "Alerts",
+            Self::Performance => "Performance",
+            Self::Storage => "Storage",
+            Self::Updates => "Updates",
         }
     }
 }

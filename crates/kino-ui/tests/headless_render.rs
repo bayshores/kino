@@ -425,7 +425,7 @@ fn main() {
             "settings-advanced",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Advanced);
+                s.screen = AppScreen::Settings(SettingsSection::Performance);
                 s.settings.render_cache_used_bytes = 248_000_000;
                 s.settings.preview_cache_used_bytes = 94_000_000;
                 s.settings.frame_cache_used_bytes = 42_000_000;
