@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Menus and panels stay still while you point and pick.
 - Long prompts grow the box instead of hiding lines.
 - Close, Undo and Shortcuts sit where you look.
 - Effort is a slider that glows hotter as it rises.

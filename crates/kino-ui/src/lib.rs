@@ -30,6 +30,8 @@ pub mod timeline;
 pub mod tool_browser;
 pub mod topbar;
 pub mod turn_review;
+#[cfg(test)]
+mod ui_rules;
 pub mod viewing_log;
 pub mod whats_new;
 

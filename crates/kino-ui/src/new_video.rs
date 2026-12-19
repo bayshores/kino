@@ -20,11 +20,12 @@ use serde::Deserialize;
 
 use crate::components::{
     CrystalTone, OpticalMaterial, agent_app_mark, aspect_icon_mark, chevron_down_mark,
-    chevron_up_mark, optical_surface_backdrop,
+    chevron_up_mark, optical_surface_backdrop, picked_weight, steady_weight, steady_words,
 };
 use crate::input::render_editable_multiline;
 use crate::motion::{
-    MotionSpec, Spark, entrance, mix, presence, spark_canvas, text_swap, tween, tween_on, wipe,
+    MotionSpec, Spark, entrance, key_fade, mix, presence, spark_canvas, text_swap, tween, tween_on,
+    wipe,
 };
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
@@ -1049,37 +1050,41 @@ fn render_starters_rail(
         let words: &'static str = label;
 
         // The picked chip's fill, rim and ink ease between the two looks.
-        rail = rail.child(tween_on(("nv-starter-tone", idx), active, move |t| {
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "nv-starter-{idx}"
-                ))))
-                .h(px(if matte { 30.0 } else { 34.0 }))
-                .px(px(if matte { 11.0 } else { 15.0 }))
-                .rounded(px(if matte { 7.0 } else { 999.0 }))
-                .bg(mix(off.0, on.0, t))
-                .border_1()
-                .border_color(mix(off.1, on.1, t))
-                .text_color(mix(off.2, on.2, t))
-                .font_family(ui_sans)
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .whitespace_nowrap()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .child(palette.wash(999.0))
-                .on_click(move |_, _, _| {
-                    if let Some(handler) = &cb {
-                        handler(StageEvent::SelectStarter(chosen.clone()));
-                    }
-                })
-                .child(words)
-        }));
+        rail = rail.child(tween_on(
+            SharedString::from(format!("nv-starter-tone-{label}")),
+            active,
+            move |t| {
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "nv-starter-{idx}"
+                    ))))
+                    .h(px(if matte { 30.0 } else { 34.0 }))
+                    .px(px(if matte { 11.0 } else { 15.0 }))
+                    .rounded(px(if matte { 7.0 } else { 999.0 }))
+                    .bg(mix(off.0, on.0, t))
+                    .border_1()
+                    .border_color(mix(off.1, on.1, t))
+                    .text_color(mix(off.2, on.2, t))
+                    .font_family(ui_sans)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(palette.wash(999.0))
+                    .on_click(move |_, _, _| {
+                        if let Some(handler) = &cb {
+                            handler(StageEvent::SelectStarter(chosen.clone()));
+                        }
+                    })
+                    .child(steady_words(
+                        words,
+                        picked_weight(t, (FontWeight::MEDIUM, FontWeight::SEMIBOLD)),
+                        FontWeight::SEMIBOLD,
+                    ))
+            },
+        ));
     }
 
     rail
@@ -1198,23 +1203,25 @@ fn picked_fill(
 }
 
 /// The words and marks of a chip or a menu option, in ink mixed from `ink.0` (quiet) to `ink.1`
-/// (picked); the weight switches halfway. `content` gets the same amount for its marks.
+/// (picked); the weight switches halfway without changing the width (`steady_weight`).
+/// `content` gets the same amount for its marks and is called once per copy.
 fn picked_ink(
     amount: f32,
     gap: f32,
     ink: (Hsla, Hsla),
     weight: (FontWeight, FontWeight),
-    content: impl FnOnce(f32) -> Vec<AnyElement>,
+    content: impl Fn(f32) -> Vec<AnyElement>,
 ) -> Div {
     let t = settle(amount);
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(gap))
-        .text_color(mix(ink.0, ink.1, t))
-        .font_weight(if t >= 0.5 { weight.1 } else { weight.0 })
-        .children(content(t))
+    steady_weight(picked_weight(t, weight), weight.1, move || {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(gap))
+            .children(content(t))
+    })
+    .text_color(mix(ink.0, ink.1, t))
 }
 
 /// A chip's lit amount: it rises with its menu's own fade (`lit` is the menu's open amount while
@@ -1236,7 +1243,7 @@ fn card_chip(
     lit: f32,
     palette: DockPalette,
     theme: &KinoTheme,
-    content: impl FnOnce(f32) -> Vec<AnyElement> + 'static,
+    content: impl Fn(f32) -> Vec<AnyElement> + 'static,
 ) -> Stateful<Div> {
     let matte = crate::theme::matte_look();
     let theme = *theme;
@@ -1299,11 +1306,7 @@ fn card_chip(
             palette.ink
         })
         .text_size(px(12.5))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .flex()
         .flex_row()
@@ -1372,7 +1375,7 @@ fn format_pill(
         move |t| {
             vec![
                 aspect_icon_mark(&aspect, mix(quiet_fg, lit_fg, t)).into_any_element(),
-                text_swap("nv-format-words", words).into_any_element(),
+                text_swap("nv-format-words", words.clone()).into_any_element(),
             ]
         },
     )
@@ -1399,7 +1402,7 @@ fn fps_pill(
         popover_t,
         palette,
         theme,
-        move |_| vec![text_swap("nv-fps-words", words).into_any_element()],
+        move |_| vec![text_swap("nv-fps-words", words.clone()).into_any_element()],
     )
     .on_click(move |_, _, _| {
         if let Some(h) = &cb {
@@ -1435,6 +1438,9 @@ fn agent_pill(
         (Some(name), Some(level)) => Some(format!("{name} {level}")),
         (name, level) => name.or(level),
     };
+    // Always there (empty when the app uses its own), so a new pick cross-fades and the pill's
+    // width glides. An en space stands in for the row's gap before the muted words.
+    let model = model.map(|m| format!("\u{2002}{m}")).unwrap_or_default();
     card_chip(
         "nv-agent-pill",
         active,
@@ -1442,12 +1448,19 @@ fn agent_pill(
         palette,
         theme,
         move |t| {
-            let mut words = vec![text_swap("nv-agent-words", agent_name).into_any_element()];
-            if let Some(name) = model {
-                words.push(div().text_color(quiet_fg).child(name).into_any_element());
-            }
-            words.push(chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element());
-            words
+            vec![
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(text_swap("nv-agent-words", agent_name.clone()))
+                    .child(
+                        div()
+                            .text_color(quiet_fg)
+                            .child(text_swap("nv-agent-model", model.clone())),
+                    )
+                    .into_any_element(),
+                chevron_down_mark(mix(quiet_fg, lit_fg, t)).into_any_element(),
+            ]
         },
     )
     .on_click(move |_, _, _| {
@@ -1701,29 +1714,25 @@ fn agent_effort_row(
                     }
                 })
                 .child(tween_on("effort-word", active, move |t| {
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(if t > 0.5 {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(mix(ink, tone, t))
-                        .child(label)
+                    steady_words(
+                        label,
+                        picked_weight(t, (FontWeight::MEDIUM, FontWeight::SEMIBOLD)),
+                        FontWeight::SEMIBOLD,
+                    )
+                    .text_size(px(11.0))
+                    .text_color(mix(ink, tone, t))
                 })),
         );
     }
 
     Some(
         div()
+            .size_full()
             .flex()
             .flex_row()
             .items_start()
             .gap(px(8.0))
-            .mt(px(8.0))
             .pt(px(8.0))
-            .border_t_1()
-            .border_color(palette.pill_border)
             .child(
                 // Level with the track, not the words under it.
                 div()
@@ -1738,12 +1747,66 @@ fn agent_effort_row(
                     .flex_1()
                     .relative()
                     .h(px(46.0))
-                    .min_w(px(stops as f32 * 58.0))
                     .child(track)
                     .child(cells),
             ),
     )
 }
+
+/// How long the pointer rests on an agent row before its models show.
+pub(crate) const AGENT_HOVER_REST: std::time::Duration = std::time::Duration::from_millis(90);
+
+/// The agent menu's width: the same for every app, so pointing at another never resizes it.
+const AGENT_MENU_W: f32 = 474.0;
+
+/// The effort row's height, kept even for an app with no choice of effort.
+const AGENT_EFFORT_H: f32 = 54.0;
+
+/// The agent apps with models of their own, by settings key, with the name the menu uses.
+const AGENT_KINDS: [(&str, &str); 3] = [
+    ("claude-code", "Claude Code"),
+    ("codex", "Codex"),
+    ("agy", "Antigravity"),
+];
+
+/// One of several layers filling its parent, picked by `key`; when the key changes the old
+/// layer fades out over the new one fading in (`key_fade`), so a swap never pops.
+fn cross_fade_layers(
+    id: &'static str,
+    key: &'static str,
+    layers: Vec<(&'static str, Option<AnyElement>)>,
+) -> crate::motion::KeyFade<&'static str> {
+    key_fade(id, key, move |previous, key, t| {
+        let mut stack = div().absolute().inset_0();
+        let mut layers = layers;
+        for (kind, opacity) in [(previous, 1.0 - t), (Some(key), t)] {
+            let Some(kind) = kind else { continue };
+            if opacity <= 0.001 {
+                continue;
+            }
+            let Some(layer) = layers
+                .iter_mut()
+                .find(|(k, _)| *k == kind)
+                .and_then(|(_, l)| l.take())
+            else {
+                continue;
+            };
+            stack = stack.child(
+                div()
+                    .id(SharedString::from(format!("{id}-{kind}")))
+                    .absolute()
+                    .inset_0()
+                    .opacity(opacity)
+                    .child(layer),
+            );
+        }
+        stack
+    })
+    .duration(AGENT_FADE)
+}
+
+/// How long one app's models take to fade into another's.
+const AGENT_FADE: std::time::Duration = std::time::Duration::from_millis(140);
 
 /// The models beside the agent menu for `app`: Default first, then the app's own list by its
 /// own names. Each is a button the keyboard reaches; the list scrolls past the menu's height.
@@ -1769,13 +1832,9 @@ fn agent_model_column(
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .w(px(196.0))
-        .max_h(px(184.0))
+        .size_full()
         .overflow_y_scroll()
-        .mr(px(6.0))
-        .pr(px(6.0))
-        .border_r_1()
-        .border_color(palette.pill_border);
+        .pr(px(6.0));
     for (index, (model, name)) in choices.enumerate() {
         let active = model == chosen;
         let cb = on_event.cloned();
@@ -1795,11 +1854,7 @@ fn agent_model_column(
                 palette.ink
             })
             .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            .font_weight(FontWeight::MEDIUM)
             .flex()
             .items_center()
             .cursor_pointer()
@@ -1817,7 +1872,7 @@ fn agent_model_column(
         item = picked_option(item, active, false, palette, theme);
         column = column.child(
             item.child(option_words(active, 0.0, palette, theme, move |_| {
-                vec![div().truncate().child(name).into_any_element()]
+                vec![div().truncate().child(name.clone()).into_any_element()]
             })),
         );
     }
@@ -2288,7 +2343,12 @@ fn render_floating_popover_layer(
 
     let t = popover_t.clamp(0.0, 1.0);
     let rise_px = (1.0 - t) * 8.0;
-    let sheet_el = render_active_popover(state, palette, theme, fonts, on_event)?;
+    let sheet_el = render_active_popover(state, palette, theme, fonts, on_event)?
+        // Where the open menu sits, for the steady-menu check in `tests/headless_render.rs`.
+        .child(crate::motion::remember_place(format!(
+            "steady:{:?}",
+            state.new_video_popover
+        )));
 
     let max_pop_w = (window_w - 32.0).max(240.0);
     let cb_dismiss = on_event.cloned();
@@ -2386,7 +2446,7 @@ fn option_words(
     gap: f32,
     palette: DockPalette,
     theme: &KinoTheme,
-    content: impl FnOnce(f32) -> Vec<AnyElement> + 'static,
+    content: impl Fn(f32) -> Vec<AnyElement> + 'static,
 ) -> crate::motion::Tween {
     let ink = option_ink(palette, theme);
     tween_on("picked-ink", active, move |t| {
@@ -2432,11 +2492,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -2483,11 +2539,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -2562,11 +2614,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -2607,11 +2655,7 @@ fn render_active_popover(
                     .rounded(px(10.0))
                     .text_color(fg)
                     .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -2623,27 +2667,23 @@ fn render_active_popover(
                             h(StageEvent::SelectNewVideoAgent(val.clone()));
                         }
                     });
-                // Pointing at an app, or Right on it from the keyboard, shows its models.
-                let models_for = (app != "Auto").then(|| app.to_string());
+                // Resting the pointer on an app, or Right on it from the keyboard, shows its
+                // models (Auto shows Claude Code's: it starts Claude Code).
                 let (cb_hover, cb_key) = (on_event.cloned(), on_event.cloned());
-                let key_for = models_for.clone();
+                let (hover_for, key_for) = (app.to_string(), app.to_string());
                 row = row
                     .tab_index(0)
                     .focus_visible(move |s| s.bg(ring))
                     .on_hover(move |hovered, _, _| {
                         if let (true, Some(h)) = (*hovered, &cb_hover) {
-                            h(StageEvent::ShowAgentModels(models_for.clone()));
+                            h(StageEvent::PointAgentModels(hover_for.clone()));
                         }
                     })
                     // Right is bound to the workspace's StepForward, and bindings run
                     // before key listeners, so the focused row takes that action.
-                    .on_action(move |_: &crate::state::StepForward, _, cx| {
-                        match (&cb_key, &key_for) {
-                            (Some(h), Some(app)) => {
-                                h(StageEvent::ShowAgentModels(Some(app.clone())))
-                            }
-                            _ => cx.propagate(),
-                        }
+                    .on_action(move |_: &crate::state::StepForward, _, cx| match &cb_key {
+                        Some(h) => h(StageEvent::ShowAgentModels(key_for.clone())),
+                        None => cx.propagate(),
                     });
 
                 row = picked_option(row, active, false, palette, theme);
@@ -2701,18 +2741,64 @@ fn render_active_popover(
             );
 
             // The pointed-at app's models sit on the left, so the app list never moves under
-            // the pointer (the menu is held to the card's right edge).
-            let shown = state.new_video_model_app.as_deref();
-            let models = shown.map(|app| agent_model_column(state, app, palette, theme, on_event));
-            let efforts =
-                shown.and_then(|app| agent_effort_row(state, app, palette, theme, on_event));
+            // the pointer (the menu is held to the card's right edge). The menu keeps one size
+            // for every app: the model column and the effort row always hold their room, and
+            // their contents cross-fade from one app's to the next.
+            let selected = state.settings.selected_agent_app.clone();
+            let shown = state.new_video_model_app.clone().unwrap_or(selected);
+            let shown_kind = agent_kind_key(&shown);
+            let mut model_layers = Vec::new();
+            let mut effort_layers = Vec::new();
+            for (kind, name) in AGENT_KINDS {
+                let app = if kind == shown_kind {
+                    shown.as_str()
+                } else {
+                    name
+                };
+                model_layers.push((
+                    kind,
+                    agent_model_column(state, app, palette, theme, on_event).into_any_element(),
+                ));
+                effort_layers.push((
+                    kind,
+                    agent_effort_row(state, app, palette, theme, on_event)
+                        .map(IntoElement::into_any_element),
+                ));
+            }
+            let models = div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .mr(px(6.0))
+                .border_r_1()
+                .border_color(palette.pill_border)
+                .child(cross_fade_layers(
+                    "nv-ag-models-fade",
+                    shown_kind,
+                    model_layers
+                        .into_iter()
+                        .map(|(k, l)| (k, Some(l)))
+                        .collect(),
+                ));
+            let efforts = div()
+                .relative()
+                .h(px(AGENT_EFFORT_H))
+                .mt(px(8.0))
+                .border_t_1()
+                .border_color(palette.pill_border)
+                .child(cross_fade_layers(
+                    "nv-ag-effort-fade",
+                    shown_kind,
+                    effort_layers,
+                ));
             Some(
                 menu_shell(theme, palette, 18.0)
+                    .w(px(AGENT_MENU_W))
                     .p(px(10.0))
                     .flex()
                     .flex_col()
-                    .child(div().flex().flex_row().children(models).child(list))
-                    .children(efforts),
+                    .child(div().flex().flex_row().child(models).child(list))
+                    .child(efforts),
             )
         }
     }

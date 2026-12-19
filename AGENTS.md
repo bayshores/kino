@@ -78,6 +78,9 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   or real data folder.
 - A change people can see in the app gets one short line in `crates/kino-ui/whats-new.md`
   (the app's What's new).
+- UI stays put: hover and picks never move or resize a box. Content changes cross-fade, sizes
+  that must change ease, and picked words keep their width (`components::steady_weight`).
+  `kino-ui`'s `ui_rules` test and the steady-menu check in `headless_render` enforce it.
 - When a tool or op changes, update `skills/kino/SKILL.md` and `skills/kino/references/fields.md`
   in the same change and keep its examples runnable (checked by `.github/workflows/ci.yml` and
   `kino-cli` op-sheet sync tests).

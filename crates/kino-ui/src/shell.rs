@@ -277,6 +277,9 @@ pub struct KinoWorkspaceView {
     overlay_at_press: Option<OverlayState>,
     /// The same, for the Home screen's small menus (frame size, frame rate, agent).
     new_video_popover_at_press: Option<NewVideoPopover>,
+    /// Waits out the pointer's rest on an agent menu row before its models show; replaced (and so
+    /// cancelled) when the pointer moves to another row.
+    agent_hover_task: Option<Task<()>>,
     closing_overlay: Option<(OverlayState, Instant)>,
     /// The tool browser was open when the mouse button went down (see `overlay_at_press`).
     tools_open_at_press: Option<bool>,
@@ -467,6 +470,7 @@ impl KinoWorkspaceView {
             meter_live: false,
             overlay_at_press: None,
             new_video_popover_at_press: None,
+            agent_hover_task: None,
             closing_overlay: None,
             tools_open_at_press: None,
             tool_cursor: None,
@@ -2929,13 +2933,33 @@ impl KinoWorkspaceView {
                 };
                 if next == NewVideoPopover::Agent {
                     // Show the selected app's models; ask the apps for fresh lists if stale.
-                    self.state.new_video_model_app = None;
+                    self.state.new_video_model_app =
+                        Some(self.state.settings.selected_agent_app.clone());
                     self.send_bridge_cmd(UiCommand::RefreshAgentModels);
                 }
                 self.set_new_video_popover(next);
             }
             StageEvent::ShowAgentModels(app) => {
-                self.state.new_video_model_app = app;
+                self.agent_hover_task = None;
+                self.state.new_video_model_app = Some(app);
+            }
+            StageEvent::PointAgentModels(app) => {
+                if self.state.new_video_model_app.as_deref() == Some(app.as_str()) {
+                    self.agent_hover_task = None;
+                    return;
+                }
+                self.agent_hover_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(crate::new_video::AGENT_HOVER_REST)
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.agent_hover_task = None;
+                        if view.state.new_video_popover == NewVideoPopover::Agent {
+                            view.state.new_video_model_app = Some(app);
+                            cx.notify();
+                        }
+                    });
+                }));
             }
             StageEvent::SelectAgentModel { app, model } => {
                 let kind = crate::new_video::agent_kind_key(&app);

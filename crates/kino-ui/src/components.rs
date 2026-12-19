@@ -1145,7 +1145,8 @@ pub fn state_backdrop(
 }
 
 /// A two-state control's words: while `active` changes, the ink mixes from `off_ink` to
-/// `on_ink` and the weight switches halfway. At rest the words take the control's own style.
+/// `on_ink` and the weight switches halfway, without changing the words' width. At rest the
+/// words take the control's own ink.
 pub fn state_label(
     label: SharedString,
     active: bool,
@@ -1153,13 +1154,75 @@ pub fn state_label(
     weight: (FontWeight, FontWeight),
 ) -> Tween {
     tween_on("state-ink", active, move |t| {
-        let mut words = div().child(label);
+        let mut words = steady_words(label, picked_weight(t, weight), weight.1);
         if t > 0.001 && t < 0.999 {
-            words = words
-                .text_color(mix(ink.0, ink.1, t))
-                .font_weight(if t >= 0.5 { weight.1 } else { weight.0 });
+            words = words.text_color(mix(ink.0, ink.1, t));
         }
         words
+    })
+}
+
+/// The weight of words `t` of the way to picked: the light one until halfway, then the heavy.
+pub fn picked_weight(t: f32, (light, heavy): (FontWeight, FontWeight)) -> FontWeight {
+    if t >= 0.5 { heavy } else { light }
+}
+
+/// Content whose weight changes (picked words turn bold) without its box changing width: an
+/// invisible copy built in the heaviest weight holds the room, and the shown copy sits over it,
+/// held to its left edge. `build` makes the content and is called twice. Every menu option,
+/// chip and tab whose weight follows a state uses this (checked by `ui_rules`).
+pub fn steady_weight<E: IntoElement>(
+    weight: FontWeight,
+    heaviest: FontWeight,
+    build: impl Fn() -> E,
+) -> Div {
+    // Each copy gets its own id, so stateful content (a text swap) keeps one state per copy.
+    div()
+        .relative()
+        .child(
+            div()
+                .id("steady-room")
+                .font_weight(heaviest)
+                .opacity(0.0)
+                .child(build()),
+        )
+        .child(
+            div()
+                .id("steady-shown")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .font_weight(weight)
+                .child(build()),
+        )
+}
+
+/// Words in `weight` that take the room they would in `heaviest` (see `steady_weight`).
+pub fn steady_words(
+    text: impl Into<SharedString>,
+    weight: FontWeight,
+    heaviest: FontWeight,
+) -> Div {
+    let text: SharedString = text.into();
+    steady_weight(weight, heaviest, move || {
+        div().whitespace_nowrap().child(text.clone())
+    })
+}
+
+/// An outline over its parent that fades in when `on` and out when not. It takes no room, so a
+/// selected card or a focused field never shifts by the border's width. The parent must be
+/// `relative()`; `id` keeps the fade apart from other rims in the same parent.
+pub fn steady_rim(id: impl Into<ElementId>, on: bool, radius: f32, color: Hsla) -> Tween {
+    tween_on(id, on, move |t| {
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .border_1()
+            .border_color(color.opacity(color.a * t))
     })
 }
 
@@ -1330,11 +1393,7 @@ pub fn morphing_glass_control(
         .gap(px(if show_label { 6.0 * t } else { 0.0 }))
         .text_color(fg)
         .text_size(px(12.0))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer();
 
     if let Some(mat) = backdrop_mat {
@@ -1690,11 +1749,7 @@ pub fn compact_button(
         .gap(px(Geometry::GAP))
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
         .child(state_backdrop(
@@ -1865,11 +1920,7 @@ pub fn segment_item(
         .justify_center()
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::BOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer();
 
