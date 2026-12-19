@@ -1636,8 +1636,41 @@ mod tests {
         assert!(!covers(&bands, 1300.0, 100.0));
         assert!(covers(&bands, 10.0, 890.0));
         assert!(bands.len() <= 2 + 2 * 600);
+        assert!(theme_wipe_inner_bands(window, button, 0.0, 1.0).is_empty());
+        assert!(theme_wipe_inner_bands(window, button, -5.0, 1.0).is_empty());
+        let inner = theme_wipe_inner_bands(window, button, 300.0, 1.0);
+        assert!(covers(&inner, 1300.0, 100.0));
+        assert!(!covers(&inner, 10.0, 890.0));
+        for a in &inner {
+            for b in &bands {
+                let x_overlap = a.origin.x < b.origin.x + b.size.width
+                    && b.origin.x < a.origin.x + a.size.width;
+                let y_overlap = a.origin.y < b.origin.y + b.size.height
+                    && b.origin.y < a.origin.y + a.size.height;
+                assert!(
+                    !(x_overlap && y_overlap),
+                    "inner {a:?} overlapped outer {b:?}"
+                );
+            }
+        }
         let reach = theme_wipe_reach(window, button);
         assert!(theme_wipe_bands(window, button, reach + 1.0, 1.0).is_empty());
+        let full_inner = theme_wipe_inner_bands(window, button, reach + 1.0, 1.0);
+        assert!(covers(&full_inner, 10.0, 890.0));
+        assert_eq!(theme_wipe_radius(100.0, 500.0, 0.0), 100.0);
+        assert_eq!(theme_wipe_radius(100.0, 500.0, 1.0), 500.0);
+        assert_eq!(
+            theme_wipe_duration(600, 0.0, 1000.0),
+            Duration::from_millis(90)
+        );
+        assert_eq!(
+            theme_wipe_duration(600, 500.0, 1000.0),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            theme_wipe_duration(600, 1000.0, 1000.0),
+            Duration::from_millis(600)
+        );
 
         // The editor's panels slide in one after another and land as the growth ends.
         let first = MotionSpec::PANEL_STAGGER;
@@ -3082,6 +3115,53 @@ pub fn theme_wipe_bands(
         out.push(rect(0.0, bottom, w, h));
     }
     out
+}
+
+/// The parts of a `size` window strictly inside a circle of `radius` around `origin`, as
+/// horizontal `band`-tall slices. Uses the same conservative `dy` as [`theme_wipe_bands`] so
+/// inner and outer bands never overlap.
+pub fn theme_wipe_inner_bands(
+    size: Size<Pixels>,
+    origin: Point<Pixels>,
+    radius: f32,
+    band: f32,
+) -> Vec<Bounds<Pixels>> {
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    let (cx, cy) = (f32::from(origin.x), f32::from(origin.y));
+    if radius <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    let band = band.max(0.25);
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds {
+        origin: gpui::point(gpui::px(x0), gpui::px(y0)),
+        size: gpui::size(gpui::px(x1 - x0), gpui::px(y1 - y0)),
+    };
+    let top = (cy - radius).clamp(0.0, h);
+    let bottom = (cy + radius).clamp(0.0, h);
+    let mut out = Vec::new();
+    let mut y0 = top;
+    while y0 < bottom {
+        let y1 = (y0 + band).min(bottom);
+        let dy = (y0 - cy).abs().max((y1 - cy).abs());
+        let half = (radius * radius - dy * dy).max(0.0).sqrt();
+        let (left, right) = ((cx - half).clamp(0.0, w), (cx + half).clamp(0.0, w));
+        if right > left {
+            out.push(rect(left, y0, right, y1));
+        }
+        y0 = y1;
+    }
+    out
+}
+
+/// Eased radius for a theme wipe moving from `start` to `target` at normalized time `t`.
+pub fn theme_wipe_radius(start: f32, target: f32, t: f32) -> f32 {
+    start + (target - start) * THEME_WIPE_EASE.sample(t.clamp(0.0, 1.0))
+}
+
+/// Duration proportional to remaining wipe distance so reversals feel snappy.
+pub fn theme_wipe_duration(base_ms: u64, distance: f32, reach: f32) -> Duration {
+    let frac = (distance / reach.max(1.0)).clamp(0.15, 1.0) as f64;
+    Duration::from_millis((base_ms as f64 * frac).round() as u64)
 }
 
 /// `bounds` grown by `by` on every side.

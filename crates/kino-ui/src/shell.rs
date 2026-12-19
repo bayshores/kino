@@ -238,8 +238,10 @@ pub struct KinoWorkspaceView {
     last_timeline_open: bool,
     last_overlay: OverlayState,
     page_reveal: SurfaceReveal,
-    /// The old theme's last frame while the new theme opens as a circle over it.
+    /// The old theme's last frame while the new theme opens or closes as a circle.
     theme_wipe: Option<ThemeWipe>,
+    /// True when the last rendered frame still had a theme wipe overlay painted into it.
+    last_frame_had_theme_wipe: bool,
     drawer_reveal: SurfaceReveal,
     drawer_width_anim: AnimatedFloat,
     timeline_height_anim: AnimatedFloat,
@@ -427,6 +429,7 @@ impl KinoWorkspaceView {
             last_overlay: initial_overlay,
             page_reveal: SurfaceReveal::screen_fade(),
             theme_wipe: None,
+            last_frame_had_theme_wipe: false,
             drawer_reveal: SurfaceReveal::tab_switch(),
             drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
             timeline_height_anim: AnimatedFloat::settled(
@@ -824,9 +827,13 @@ impl KinoWorkspaceView {
                     state_patch,
                     active_document,
                 } => {
+                    let prev_theme = self.state.settings.theme_mode;
                     state_patch
                         .apply_keeping_newer_settings(&mut self.state, self.settings_rev.get());
                     keep_launch_theme(&mut self.state, self.launch_theme, self.settings_rev.get());
+                    if self.state.settings.theme_mode != prev_theme {
+                        self.clear_theme_wipe(None, cx);
+                    }
                     let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
                     self.tell_notices(cx);
@@ -3384,6 +3391,7 @@ impl KinoWorkspaceView {
                 }
             }
             SettingsEvent::SetThemePreference(pref) => {
+                let prev_mode = self.state.settings.theme_mode;
                 self.state.settings.theme_preference = pref;
                 self.state.settings.theme_mode = match pref {
                     ThemePreference::Dark => ThemeMode::Dark,
@@ -3397,6 +3405,9 @@ impl KinoWorkspaceView {
                         }
                     }
                 };
+                if self.state.settings.theme_mode != prev_mode {
+                    self.clear_theme_wipe(None, cx);
+                }
                 self.send_settings_sync();
             }
             SettingsEvent::SetStageMode(mode) => {
@@ -3819,14 +3830,21 @@ impl KinoWorkspaceView {
                     ThemeMode::Dark => ThemePreference::Dark,
                     ThemeMode::Light => ThemePreference::Light,
                 };
+                self.clear_theme_wipe(None, cx);
                 self.send_appearance_sync();
             }
             "dark" => {
+                if self.state.settings.theme_mode != ThemeMode::Dark {
+                    self.clear_theme_wipe(None, cx);
+                }
                 self.state.settings.theme_mode = ThemeMode::Dark;
                 self.state.settings.theme_preference = ThemePreference::Dark;
                 self.send_appearance_sync();
             }
             "light" => {
+                if self.state.settings.theme_mode != ThemeMode::Light {
+                    self.clear_theme_wipe(None, cx);
+                }
                 self.state.settings.theme_mode = ThemeMode::Light;
                 self.state.settings.theme_preference = ThemePreference::Light;
                 self.send_appearance_sync();
@@ -4011,24 +4029,108 @@ impl KinoWorkspaceView {
         cx.notify();
     }
 
-    /// Switches dark and light. The new theme opens as a circle from the pointer (the button
-    /// just pressed) over the old theme's last frame, as the web dashboard did; with Reduce
-    /// Motion, or if that frame cannot be read, it changes at once.
-    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(old) = self.theme_wipe.take() {
-            cx.drop_image(old.picture, Some(window));
+    fn drop_theme_wipe(wipe: ThemeWipe, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        cx.drop_image(wipe.outer_picture, window.as_deref_mut());
+        if let Some(inner) = wipe.inner_picture {
+            cx.drop_image(inner, window);
         }
-        if !self.state.settings.reduce_motion {
-            let picture = window.render_to_image().ok().and_then(|frame| {
-                rgba_to_render_image(frame.width(), frame.height(), frame.as_raw())
+    }
+
+    fn clear_theme_wipe(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(wipe) = self.theme_wipe.take() {
+            Self::drop_theme_wipe(wipe, window, cx);
+        }
+    }
+
+    fn start_fresh_theme_wipe(&mut self, window: &mut Window) {
+        let size = window.viewport_size();
+        let origin = window.mouse_position();
+        let picture = window
+            .render_to_image()
+            .ok()
+            .and_then(|frame| rgba_to_render_image(frame.width(), frame.height(), frame.as_raw()));
+        if let Some(outer_picture) = picture {
+            self.theme_wipe = Some(ThemeWipe {
+                outer_picture,
+                inner_picture: None,
+                origin,
+                size,
+                dir: ThemeWipeDir::Expand,
+                start_radius: 0.0,
+                last_painted_radius: 0.0,
+                started: Instant::now(),
+                duration: Duration::from_millis(Geometry::THEME_REVEAL_MS),
             });
-            if let Some(picture) = picture {
-                self.theme_wipe = Some(ThemeWipe {
-                    picture,
-                    origin: window.mouse_position(),
-                    started: Instant::now(),
-                });
+        }
+    }
+
+    /// Switches dark and light. The new theme opens as a circle from the pointer over the old
+    /// theme's clean frame. Toggling again mid-wipe reverses the same single circle cleanly
+    /// without capturing a half-wiped overlay frame. With Reduce Motion, or if the frame cannot
+    /// be read, it changes at once.
+    fn flip_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.settings.reduce_motion {
+            self.clear_theme_wipe(Some(window), cx);
+        } else if let Some(mut wipe) = self.theme_wipe.take() {
+            let size = window.viewport_size();
+            let band = 1.0 / window.scale_factor().max(1.0);
+            if size != wipe.size {
+                Self::drop_theme_wipe(wipe, Some(window), cx);
+            } else {
+                let origin = gpui::point(
+                    wipe.origin.x.clamp(px(0.0), size.width),
+                    wipe.origin.y.clamp(px(0.0), size.height),
+                );
+                let reach = crate::motion::theme_wipe_reach(size, origin);
+                match plan_theme_wipe_reverse(wipe.dir, wipe.last_painted_radius, reach, band) {
+                    ThemeWipeTogglePlan::SnapCancel => {
+                        Self::drop_theme_wipe(wipe, Some(window), cx);
+                    }
+                    ThemeWipeTogglePlan::FreshExpand => {
+                        Self::drop_theme_wipe(wipe, Some(window), cx);
+                        self.start_fresh_theme_wipe(window);
+                    }
+                    ThemeWipeTogglePlan::ReverseToRetract { start_radius } => {
+                        let inner = window.render_to_image().ok().and_then(|frame| {
+                            rgba_to_render_image(frame.width(), frame.height(), frame.as_raw())
+                        });
+                        if let Some(inner) = inner {
+                            if let Some(old_inner) = wipe.inner_picture.replace(inner) {
+                                cx.drop_image(old_inner, Some(window));
+                            }
+                            wipe.dir = ThemeWipeDir::Retract;
+                            wipe.start_radius = start_radius;
+                            wipe.last_painted_radius = start_radius;
+                            wipe.started = Instant::now();
+                            wipe.duration = crate::motion::theme_wipe_duration(
+                                Geometry::THEME_REVEAL_MS,
+                                start_radius,
+                                reach,
+                            );
+                            self.theme_wipe = Some(wipe);
+                        } else {
+                            Self::drop_theme_wipe(wipe, Some(window), cx);
+                        }
+                    }
+                    ThemeWipeTogglePlan::ReverseToExpand { start_radius } => {
+                        if let Some(old_inner) = wipe.inner_picture.take() {
+                            cx.drop_image(old_inner, Some(window));
+                        }
+                        wipe.dir = ThemeWipeDir::Expand;
+                        wipe.start_radius = start_radius;
+                        wipe.last_painted_radius = start_radius;
+                        wipe.started = Instant::now();
+                        wipe.duration = crate::motion::theme_wipe_duration(
+                            Geometry::THEME_REVEAL_MS,
+                            (reach - start_radius).max(0.0),
+                            reach,
+                        );
+                        self.theme_wipe = Some(wipe);
+                    }
+                }
             }
+        } else if !self.last_frame_had_theme_wipe {
+            self.start_fresh_theme_wipe(window);
         }
         self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
         self.state.settings.theme_preference = match self.state.settings.theme_mode {
@@ -4037,29 +4139,55 @@ impl KinoWorkspaceView {
         };
     }
 
-    /// While the theme circle opens: the old frame, drawn only outside the circle.
+    /// While the theme circle opens or retracts: paints only the single clean picture inside or
+    /// outside the active radius.
     fn theme_wipe_overlay(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let wipe = self.theme_wipe.as_ref()?;
-        let duration = Duration::from_millis(Geometry::THEME_REVEAL_MS);
-        let t = wipe.started.elapsed().as_secs_f32() / duration.as_secs_f32();
-        if t >= 1.0 {
-            let done = self.theme_wipe.take()?;
-            cx.drop_image(done.picture, Some(window));
+        let size = window.viewport_size();
+        let (done, origin, radius, dir, picture) = {
+            let wipe = self.theme_wipe.as_mut()?;
+            if self.state.settings.reduce_motion || size != wipe.size {
+                (true, wipe.origin, 0.0, wipe.dir, None)
+            } else {
+                let dur = wipe.duration.as_secs_f32().max(0.001);
+                let t = wipe.started.elapsed().as_secs_f32() / dur;
+                if t >= 1.0 {
+                    (true, wipe.origin, 0.0, wipe.dir, None)
+                } else {
+                    let origin = gpui::point(
+                        wipe.origin.x.clamp(px(0.0), size.width),
+                        wipe.origin.y.clamp(px(0.0), size.height),
+                    );
+                    let reach = crate::motion::theme_wipe_reach(size, origin);
+                    let radius = match wipe.dir {
+                        ThemeWipeDir::Expand => {
+                            crate::motion::theme_wipe_radius(wipe.start_radius, reach, t)
+                        }
+                        ThemeWipeDir::Retract => {
+                            crate::motion::theme_wipe_radius(wipe.start_radius, 0.0, t)
+                        }
+                    };
+                    wipe.last_painted_radius = radius;
+                    let pic = match wipe.dir {
+                        ThemeWipeDir::Expand => Some(wipe.outer_picture.clone()),
+                        ThemeWipeDir::Retract => wipe.inner_picture.clone(),
+                    };
+                    (false, origin, radius, wipe.dir, pic)
+                }
+            }
+        };
+        if done {
+            self.clear_theme_wipe(Some(window), cx);
             return None;
         }
+        let Some(picture) = picture else {
+            self.clear_theme_wipe(Some(window), cx);
+            return None;
+        };
         window.request_animation_frame();
-        let picture = wipe.picture.clone();
-        let size = window.viewport_size();
-        let origin = gpui::point(
-            wipe.origin.x.clamp(px(0.0), size.width),
-            wipe.origin.y.clamp(px(0.0), size.height),
-        );
-        let radius = crate::motion::THEME_WIPE_EASE.sample(t)
-            * crate::motion::theme_wipe_reach(size, origin);
         let band = 1.0 / window.scale_factor().max(1.0);
         let whole = gpui::Bounds {
             origin: gpui::point(px(0.0), px(0.0)),
@@ -4069,7 +4197,15 @@ impl KinoWorkspaceView {
             gpui::canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {
-                    for part in crate::motion::theme_wipe_bands(size, origin, radius, band) {
+                    let parts = match dir {
+                        ThemeWipeDir::Expand => {
+                            crate::motion::theme_wipe_bands(size, origin, radius, band)
+                        }
+                        ThemeWipeDir::Retract => {
+                            crate::motion::theme_wipe_inner_bands(size, origin, radius, band)
+                        }
+                    };
+                    for part in parts {
                         let _ = window.paint_image(
                             part,
                             whole,
@@ -6386,7 +6522,9 @@ impl Render for KinoWorkspaceView {
         if let Some(overlay_el) = overlay {
             root = root.child(overlay_el);
         }
-        if let Some(wipe) = self.theme_wipe_overlay(window, cx) {
+        let wipe = self.theme_wipe_overlay(window, cx);
+        self.last_frame_had_theme_wipe = wipe.is_some();
+        if let Some(wipe) = wipe {
             root = root.child(wipe);
         }
 
@@ -6394,11 +6532,57 @@ impl Render for KinoWorkspaceView {
     }
 }
 
-/// The old theme's last frame, drawn outside a growing circle while the new theme opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ThemeWipeDir {
+    Expand,
+    Retract,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ThemeWipeTogglePlan {
+    SnapCancel,
+    FreshExpand,
+    ReverseToRetract { start_radius: f32 },
+    ReverseToExpand { start_radius: f32 },
+}
+
+fn plan_theme_wipe_reverse(
+    dir: ThemeWipeDir,
+    last_painted_radius: f32,
+    reach: f32,
+    band: f32,
+) -> ThemeWipeTogglePlan {
+    match dir {
+        ThemeWipeDir::Expand => {
+            if last_painted_radius <= band {
+                ThemeWipeTogglePlan::SnapCancel
+            } else if last_painted_radius >= reach - band {
+                ThemeWipeTogglePlan::FreshExpand
+            } else {
+                ThemeWipeTogglePlan::ReverseToRetract {
+                    start_radius: (last_painted_radius - band).max(0.0),
+                }
+            }
+        }
+        ThemeWipeDir::Retract => ThemeWipeTogglePlan::ReverseToExpand {
+            start_radius: last_painted_radius.clamp(0.0, reach),
+        },
+    }
+}
+
+/// Interruptible circular theme reveal. Holds the clean starting theme outside the circle and,
+/// when reversed mid-wipe, holds a clean snapshot of the inner circle so fast toggling never
+/// captures concentric half-wiped bands.
 struct ThemeWipe {
-    picture: Arc<RenderImage>,
+    outer_picture: Arc<RenderImage>,
+    inner_picture: Option<Arc<RenderImage>>,
     origin: gpui::Point<gpui::Pixels>,
+    size: gpui::Size<gpui::Pixels>,
+    dir: ThemeWipeDir,
+    start_radius: f32,
+    last_painted_radius: f32,
     started: Instant,
+    duration: Duration,
 }
 
 /// Converts tightly-packed RGBA8 pixel bytes into a GPUI BGRA `RenderImage`.
@@ -6712,6 +6896,46 @@ mod tests {
         assert_eq!(
             crate::overlays::export_choice_label("final-mp4"),
             "Final MP4"
+        );
+    }
+
+    #[test]
+    fn theme_wipe_reverse_plan_handles_fast_toggles_cleanly() {
+        let reach = 1000.0;
+        let band = 0.5;
+        // Same-frame double click before the circle opened snaps cleanly.
+        assert_eq!(
+            plan_theme_wipe_reverse(ThemeWipeDir::Expand, 0.0, reach, band),
+            ThemeWipeTogglePlan::SnapCancel
+        );
+        assert_eq!(
+            plan_theme_wipe_reverse(ThemeWipeDir::Expand, 0.5, reach, band),
+            ThemeWipeTogglePlan::SnapCancel
+        );
+        // Mid-expand reverses to retract strictly inside last painted radius.
+        assert_eq!(
+            plan_theme_wipe_reverse(ThemeWipeDir::Expand, 320.0, reach, band),
+            ThemeWipeTogglePlan::ReverseToRetract {
+                start_radius: 319.5
+            }
+        );
+        // Nearly finished expand starts a fresh clean expand.
+        assert_eq!(
+            plan_theme_wipe_reverse(ThemeWipeDir::Expand, 999.5, reach, band),
+            ThemeWipeTogglePlan::FreshExpand
+        );
+        // Mid-retract reverses back to expand reusing the clean outer snapshot.
+        assert_eq!(
+            plan_theme_wipe_reverse(ThemeWipeDir::Retract, 180.0, reach, band),
+            ThemeWipeTogglePlan::ReverseToExpand {
+                start_radius: 180.0
+            }
+        );
+        assert_eq!(
+            plan_theme_wipe_reverse(ThemeWipeDir::Retract, 1200.0, reach, band),
+            ThemeWipeTogglePlan::ReverseToExpand {
+                start_radius: 1000.0
+            }
         );
     }
 }
