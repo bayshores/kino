@@ -667,9 +667,19 @@ where
     let notes_only = state.chat_notes_only;
     // The filter is offered only when there is a frame note to filter to.
     let show_filter = notes_only || state.chat_messages.iter().any(|m| m.is_frame_note);
-    // Each chip here eases its room in and out, with the 4 px before it inside that room, so the
-    // others glide instead of jumping.
+    // When both chat messages and edit turns exist, a quiet Edits toggle switches cleanly to
+    // the dedicated Edit history view without interrupting the chat stream.
+    let edits_open = state.open_steps.contains(EDITS_HISTORY_ID)
+        || state.reviewed_turn.is_some()
+        || !state.activity_filter.is_empty();
+    let show_edits_toggle = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
+    // Stop stays in the header only while the user is typing (when the composer button is Send).
+    // While the composer is empty and working, the primary Stop button sits right in the composer.
+    let show_header_stop = any_working && !input.composer_text.trim().is_empty();
+    // Each chip adds trailing gap only when another chip follows it, so when the right group wraps
+    // onto a second line its first chip still sits flush with PANEL_INSET.
     let chip_r = if matte { 8.0 } else { 999.0 };
+    let filter_after = show_edits_toggle || show_header_stop || no_agent;
     let filter_chip = note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
         .id("chat-filter-notes")
         .cursor_pointer()
@@ -685,18 +695,13 @@ where
         .child(crate::motion::presence_w(
             "chat-frame-notes",
             show_filter,
-            move |t| filter_chip.ml(px(6.0)).opacity(t),
+            move |t| filter_chip.when(filter_after, |d| d.mr(px(6.0))).opacity(t),
         ));
 
-    // When both chat messages and edit turns exist, a quiet Edits toggle switches cleanly to
-    // the dedicated Edit history view without interrupting the chat stream.
-    let edits_open = state.open_steps.contains(EDITS_HISTORY_ID)
-        || state.reviewed_turn.is_some()
-        || !state.activity_filter.is_empty();
-    let show_edits_toggle = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
     let turn_count = state.activity_turns.len();
     let on_edits = on_event.clone();
     let edits_icon_ink = if edits_open { theme.fg0 } else { theme.fg_mid };
+    let edits_after = show_header_stop || no_agent;
     let edits_chip = note_chip(if edits_open { 1 } else { 0 }, theme, fonts)
         .id("chat-toggle-edits")
         .role(gpui::Role::Button)
@@ -731,13 +736,9 @@ where
     header_right = header_right.child(crate::motion::presence_w(
         "chat-edits-toggle",
         show_edits_toggle,
-        move |t| edits_chip.ml(px(6.0)).opacity(t),
+        move |t| edits_chip.when(edits_after, |d| d.mr(px(6.0))).opacity(t),
     ));
 
-    // Stop stays in the header only while the user is typing (when the composer button is Send).
-    // While the composer is empty and working, the primary Stop button sits right in the composer.
-    // It eases its room in and out, so the chips beside it glide.
-    let show_header_stop = any_working && !input.composer_text.trim().is_empty();
     let on_stop = on_event.clone();
     let stop_chip = note_chip(0, theme, fonts)
         .id("chat-stop-agent")
@@ -749,7 +750,7 @@ where
     header_right = header_right.child(crate::motion::presence_w(
         "chat-stop",
         show_header_stop,
-        move |t| stop_chip.ml(px(6.0)).opacity(t),
+        move |t| stop_chip.when(no_agent, |d| d.mr(px(6.0))).opacity(t),
     ));
 
     // No agent: try again, or set the agent app up in Settings.
@@ -776,7 +777,6 @@ where
                 .flex()
                 .flex_row()
                 .gap(px(6.0))
-                .ml(px(6.0))
                 .opacity(t)
                 .child(retry_chip)
                 .child(setup_chip)
@@ -3435,18 +3435,13 @@ where
         );
     }
 
-    // How long a call took is shown with "Details" only. A trailing text button lines its
-    // word up with the panel's right edge.
-    let ends_in_button = call.can_see || (show_call_undo && call.can_undo);
+    // How long a call took is shown with "Details" only.
     let mut trailing = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(Geometry::GAP))
         .flex_shrink_0()
-        .when(crate::theme::matte_look() && ends_in_button, |d| {
-            d.mr(px(-12.0))
-        })
         .child({
             // The timing eases its room in and out with "Details".
             let (display, ink, label) = (
@@ -3500,11 +3495,7 @@ where
     let top_row = div()
         .w_full()
         .min_h(px(Geometry::ACTIVITY_ROW_MIN_H))
-        .px(px(if crate::theme::matte_look() {
-            0.0
-        } else {
-            12.0
-        }))
+        .px(px(12.0))
         .py(px(6.0))
         .flex()
         .flex_row()

@@ -1171,6 +1171,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
     let _ = fs::remove_file(std::env::temp_dir().join("kino-p7-studying-strip.jpg"));
 
     steady_menus();
+    every_screen_has_no_redundant_controls();
 }
 
 /// The Home menus keep one place and size whatever the pointer rests on or picks (AGENTS.md,
@@ -1301,7 +1302,6 @@ fn assert_one_place(key: &str, names: &[String], states: Vec<AppState>) {
     }
 }
 
-#[test]
 fn every_screen_has_no_redundant_controls() {
     let cases = [
         ("home", {
@@ -1321,24 +1321,51 @@ fn every_screen_has_no_redundant_controls() {
         ("your-video", {
             let mut s = AppState::demo_populated();
             s.screen = AppScreen::YourVideo;
-            s.stage_mode = StageMode::Editing;
+            s.stage_mode = StageMode::Live;
             s
         }),
         ("your-video-working-drawer-open", {
             let mut s = AppState::demo_populated();
             s.screen = AppScreen::YourVideo;
-            s.stage_mode = StageMode::Editing;
+            s.stage_mode = StageMode::Live;
             s.drawer_open = true;
             s.drawer_idle_rail = false;
+            s.drawer_tab = DrawerTab::Chat;
             s.voice.working = true;
             s.voice.work_phase = "Thinking".to_string();
             s.voice.headline = "Thinking".to_string();
+            s.voice.work_started_at_ms = Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64 - 165_000)
+                    .unwrap_or(0),
+            );
+            s.live_steps = vec![
+                kino_ui::state::WorkStep {
+                    summary: "Detect exact BPM and downbeat phase".into(),
+                    target: "python3".into(),
+                    done: true,
+                    ..Default::default()
+                },
+                kino_ui::state::WorkStep {
+                    summary: "Reading a file".into(),
+                    target: "features.md".into(),
+                    done: true,
+                    ..Default::default()
+                },
+                kino_ui::state::WorkStep {
+                    summary: "List footage durations and brand texture assets".into(),
+                    target: "ffprobe".into(),
+                    done: true,
+                    ..Default::default()
+                },
+            ];
             s
         }),
         ("your-video-working-drawer-closed", {
             let mut s = AppState::demo_populated();
             s.screen = AppScreen::YourVideo;
-            s.stage_mode = StageMode::Editing;
+            s.stage_mode = StageMode::Live;
             s.drawer_open = false;
             s.drawer_idle_rail = true;
             s.drawer_pinned = false;
@@ -1350,9 +1377,10 @@ fn every_screen_has_no_redundant_controls() {
         ("your-video-edits-open", {
             let mut s = AppState::demo_populated();
             s.screen = AppScreen::YourVideo;
-            s.stage_mode = StageMode::Editing;
+            s.stage_mode = StageMode::Live;
             s.drawer_open = true;
             s.drawer_idle_rail = false;
+            s.drawer_tab = DrawerTab::Chat;
             s.open_steps.insert("edits".to_string());
             s
         }),
@@ -1373,12 +1401,35 @@ fn every_screen_has_no_redundant_controls() {
         }),
     ];
 
-    for (name, state) in cases {
-        let rendered = kino_ui::render_snapshot_png(&state, 1280, 800, ThemeMode::Dark);
-        assert!(
-            rendered.is_ok(),
-            "screen '{name}' failed to render cleanly (or hit R6 duplicate controls): {:?}",
-            rendered.err()
-        );
+    let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
+    if let Some(dir) = &keep_dir {
+        fs::create_dir_all(dir).expect("create snapshot dir");
+    }
+    for (name, base_state) in cases {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let mut state = base_state.clone();
+            state.settings.theme_mode = mode;
+            state.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+            let tag = mode.label().to_ascii_lowercase();
+            let filename = format!("r6-{name}-{tag}.png");
+            let out_path = match &keep_dir {
+                Some(dir) => dir.join(&filename),
+                None => std::env::temp_dir().join(&filename),
+            };
+            capture_workspace_png(state, 1280, 800, &out_path).unwrap_or_else(|e| {
+                panic!(
+                    "screen '{name}' ({}) failed to render cleanly (or hit R6 duplicate controls): {e}",
+                    mode.label()
+                )
+            });
+            let (pw, ph, bytes) = verify_png(&out_path, 1280, 800);
+            println!("headless_render [r6-{name} / {tag}]: {pw}x{ph} ({bytes} bytes)");
+            if keep_dir.is_none() {
+                let _ = fs::remove_file(&out_path);
+            }
+        }
     }
 }
