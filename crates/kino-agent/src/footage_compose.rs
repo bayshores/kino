@@ -317,6 +317,7 @@ pub(crate) fn prepare(
     } else if let (None, Some(only)) = (op.get("id"), only) {
         op.insert("sceneId".into(), json!(only));
     } else {
+        let auto_scene = op.get("id").is_none();
         let id = match op.remove("id") {
             Some(Value::String(id)) => {
                 let good = (1..=48).contains(&id.len())
@@ -353,6 +354,9 @@ pub(crate) fn prepare(
             .to_string();
         resolver.declare_scene(id.clone(), name);
         op.insert("newSceneId".into(), json!(id));
+        if auto_scene {
+            op.insert("_autoScene".into(), json!(true));
+        }
     }
     op.insert("type".into(), json!(OP));
     Ok(())
@@ -1005,6 +1009,7 @@ fn staying_of(message: &str) -> Option<f64> {
 /// whether the finishing pass matches it to the references first, and the plan in words.
 pub(crate) struct FootageWork {
     pub scene_id: String,
+    pub created_scene_id: Option<String>,
     pub matched: bool,
     pub plan: Vec<String>,
 }
@@ -1016,8 +1021,25 @@ pub(crate) async fn apply(
 ) -> Result<(Reached, FootageWork), String> {
     let empty = Map::new();
     let op = op.as_object().unwrap_or(&empty);
+    let auto_scene = op
+        .get("_autoScene")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let existing_id = op.get("sceneId").and_then(Value::as_str);
-    let existing = existing_id.and_then(|id| doc.scenes.iter().find(|s| s.id == id));
+    let existing = existing_id
+        .and_then(|id| doc.scenes.iter().find(|s| s.id == id))
+        .or_else(|| {
+            // If prepare auto-generated a new scene id before earlier deletes in the same batch
+            // emptied the sole scene, compose into that scene instead of leaving an orphan s1.
+            if existing_id.is_none() && auto_scene {
+                match &doc.scenes[..] {
+                    [scene] if scene.layers.is_empty() || scene.footage.is_some() => Some(scene),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
     if let Some(scene) = existing
         && !scene.layers.is_empty()
         && scene.footage.is_none()
@@ -1502,10 +1524,12 @@ pub(crate) async fn apply(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
+    let created_scene_id = existing.is_none().then(|| scene_id.clone());
     // match:false keeps the footage's own exposure (compose matches it to the references by
     // default, in the finishing pass).
     let work = FootageWork {
         scene_id,
+        created_scene_id,
         matched: op.get("match") != Some(&Value::Bool(false)),
         plan: plan_words,
     };
@@ -2546,6 +2570,7 @@ mod tests {
         let codes = assign_codes(&state.codes, &doc, &Default::default());
         let work = FootageWork {
             scene_id: scene_id.clone(),
+            created_scene_id: None,
             matched: false,
             plan: Vec::new(),
         };
@@ -2687,5 +2712,173 @@ mod tests {
             ran.dropped
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn delete_all_and_compose_footage_in_one_batch_keeps_single_scene_and_focus() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root =
+            std::env::temp_dir().join(format!("kino-compose-single-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let clip = root.join("clip.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=s=320x180:d=8:r=24", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipped: ffmpeg is not on this computer");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let svc = crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("open");
+        let caller = crate::types::CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "SingleScene", "duration": 8.0 }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        svc.call(
+            crate::types::ToolVerb::Project,
+            json!({ "action": "import", "file": clip, "project": pid }),
+            caller.clone(),
+        )
+        .await
+        .expect("import");
+        let added = svc
+            .call(
+                crate::types::ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "add_layer", "id": "old1", "layerType": "text", "text": "Old 1" },
+                        { "op": "add_layer", "id": "old2", "layerType": "text", "text": "Old 2" }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("add old layers");
+        assert!(added.ok, "{}", added.text);
+        let composed = svc
+            .call(
+                crate::types::ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [
+                        { "op": "delete_layer", "layer": "old1" },
+                        { "op": "delete_layer", "layer": "old2" },
+                        { "op": "compose", "footage": ["clip"] }
+                    ]
+                }),
+                caller.clone(),
+            )
+            .await
+            .expect("delete + compose batch");
+        assert!(composed.ok, "{}", composed.text);
+        let doc = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .expect("get")
+            .expect("entry")
+            .document;
+        assert_eq!(
+            doc.scenes.len(),
+            1,
+            "expected single scene, got {:?}",
+            doc.scenes.iter().map(|s| &s.id).collect::<Vec<_>>()
+        );
+        assert!(
+            !doc.scenes[0].layers.is_empty(),
+            "composed scene must contain layers"
+        );
+        let status = svc
+            .call(
+                crate::types::ToolVerb::Status,
+                json!({ "project": pid }),
+                caller,
+            )
+            .await
+            .expect("status");
+        assert!(
+            !status.text.contains("(no layers yet)"),
+            "status must show composed layers: {}",
+            status.text
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn compose_footage_punch_in_never_refuses_its_own_plan_across_seeds() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root =
+            std::env::temp_dir().join(format!("kino-compose-punch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let clip = root.join("moving.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=s=320x180:d=8:r=24", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipped: ffmpeg is not on this computer");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let svc = crate::AgentService::open(crate::ServiceConfig::new(root.clone())).expect("open");
+        let caller = crate::types::CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "PunchSeeds", "duration": 8.0 }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        svc.call(
+            crate::types::ToolVerb::Project,
+            json!({ "action": "import", "file": clip, "project": pid }),
+            caller.clone(),
+        )
+        .await
+        .expect("import");
+        let mut failures = Vec::new();
+        for seed in 1..=32u32 {
+            let res = svc
+                .call(
+                    crate::types::ToolVerb::Edit,
+                    json!({
+                        "project": pid,
+                        "dry_run": true,
+                        "ops": [{
+                            "op": "compose",
+                            "footage": ["moving"],
+                            "seed": seed,
+                            "cards": ["punch-in"],
+                            "match": false
+                        }]
+                    }),
+                    caller.clone(),
+                )
+                .await
+                .expect("edit call");
+            if !res.ok {
+                failures.push(format!("seed={seed}: {}", res.text));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            failures.is_empty(),
+            "compose refused its own plan:\n{}",
+            failures.join("\n")
+        );
     }
 }

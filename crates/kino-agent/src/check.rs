@@ -1829,7 +1829,7 @@ pub async fn handle_check(
         .map(|sid| format!(" · {} only", ref_name(sid, &codes)))
         .unwrap_or_default();
     // What a final render needs beyond the counted findings (finalNeedsNote), on a whole check.
-    let final_note = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
+    let mut final_note = if target_scene_id.is_none() && crate::final_gates::has_layers(&doc) {
         let settings = svc.dashboard_state().settings();
         crate::final_gates::final_needs_note(
             svc,
@@ -1842,7 +1842,18 @@ pub async fn handle_check(
     } else {
         String::new()
     };
-    let final_gates_blocked = !final_note.is_empty();
+    let waiting = crate::stops::waiting_stop(&state);
+    if let Some(stop) = &waiting
+        && !final_note.contains(&stop.id)
+    {
+        let segment = format!("waiting for stop {} ({})", stop.id, stop.kind.as_str());
+        if final_note.is_empty() {
+            final_note = segment;
+        } else {
+            final_note = format!("{final_note}; {segment}");
+        }
+    }
+    let final_gates_blocked = !final_note.is_empty() || waiting.is_some();
     let final_note = if final_note.is_empty() {
         final_note
     } else {
@@ -2579,6 +2590,61 @@ mod tests {
         assert_eq!(
             checked.data["finalRenderBlocked"],
             json!(true),
+            "{}",
+            checked.text
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn check_json_blocks_final_render_when_checkpoint_stop_waits() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-check-stop-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
+        let caller = CallerContext::default();
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "StopCheck", "duration": 10.0 }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        svc.agent_state()
+            .update(&pid, |state| {
+                crate::stops::ask_stop(
+                    state,
+                    crate::stops::StopKind::Board,
+                    "Approve board?",
+                    0,
+                    None,
+                );
+            })
+            .await
+            .expect("open stop");
+        let checked = svc
+            .call(
+                crate::types::ToolVerb::Check,
+                json!({ "project": pid, "pixels": false }),
+                caller,
+            )
+            .await
+            .expect("check");
+        assert_eq!(
+            checked.data["finalGatesBlocked"],
+            json!(true),
+            "{}",
+            checked.text
+        );
+        assert_eq!(
+            checked.data["finalRenderBlocked"],
+            json!(true),
+            "{}",
+            checked.text
+        );
+        assert!(
+            checked.text.contains("waiting for stop C1 (board)"),
             "{}",
             checked.text
         );

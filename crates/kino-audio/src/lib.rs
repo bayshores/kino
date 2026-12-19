@@ -21,6 +21,9 @@ pub const OUTPUT_CHANNELS: usize = 2;
 pub const DEFAULT_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Standard true-peak brickwall ceiling in dBTP (`-1.0 dBTP`).
 pub const TRUE_PEAK_TARGET_DBTP: f64 = -1.0;
+/// Lossy AAC export limiter ceiling in dBTP (`-1.6 dBTP`) to leave 0.6 dB inter-sample headroom
+/// so encoded MP4/AAC stays at or below `-1.0 dBTP`.
+pub const LOSSY_AAC_LIMITER_CEILING_DB: f64 = -1.6;
 /// The master limiter's ceiling a render limits at: the true-peak ceiling (`-1.0`), which
 /// [`dsp::MixerConfig`]'s default uses.
 pub const LIMITER_CEILING_DB: f64 = TRUE_PEAK_TARGET_DBTP;

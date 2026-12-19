@@ -993,3 +993,10 @@ fn apply_true_peak_guard_clamps_overshoot_to_minus_1_dbtp() {
     assert!(poisoned.left.iter().all(|s| s.is_finite()));
     assert!(poisoned.right.iter().all(|s| s.is_finite()));
 }
+
+#[test]
+fn lossy_aac_mixer_config_uses_minus_1_6_dbtp_headroom() {
+    assert_eq!(TRUE_PEAK_TARGET_DBTP, -1.0);
+    assert_eq!(MixerConfig::default().limiter_ceiling_db, -1.0);
+    assert_eq!(MixerConfig::for_lossy_aac().limiter_ceiling_db, -1.6);
+}

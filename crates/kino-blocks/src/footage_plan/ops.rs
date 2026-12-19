@@ -1230,11 +1230,12 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
         && let Some(last) = shots.last()
     {
         let at = f(&end, "at");
-        // The last shot softens and darkens under the end card.
+        // The last shot softens and darkens under the end card. Start right at `at` with the
+        // wordmark so there is no empty blurred frame before the title enters.
         for layer in parts_of(last).into_iter().filter(|l| !l.ends_with("-blur")) {
             let animation = custom(
                 "Soften for the end",
-                at - 0.2,
+                at,
                 0.7,
                 json!({"blur": 0, "opacity": 1}),
                 json!({"blur": num(whole(0.012 * jmax(w, h))), "opacity": 0.4}),
@@ -1250,7 +1251,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
         if truthy(end.get("sub")) {
             op["tagline"] = end["sub"].clone();
         }
-        op["at"] = num(round(at + 0.1));
+        op["at"] = num(round(at));
         push(&mut ops, op);
     }
     // ---- the deck's made graphics (cards.js) ------------------------------------------------------

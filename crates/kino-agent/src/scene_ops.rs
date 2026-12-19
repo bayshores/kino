@@ -50,6 +50,14 @@ pub fn is_scene_op(op_type: &str) -> bool {
     SCENE_OP_TYPES.contains(&op_type)
 }
 
+/// First non-component scene with layers, falling back to the document's first scene.
+pub(crate) fn default_scene(doc: &Document) -> Option<&Scene> {
+    doc.scenes
+        .iter()
+        .find(|s| !s.is_component && !s.layers.is_empty())
+        .or_else(|| doc.scenes.first())
+}
+
 /// What `library {topic:"op"}` says about one of these ops.
 pub fn scene_op_help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {

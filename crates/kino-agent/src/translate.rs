@@ -46,6 +46,94 @@ fn unknown_properties_error(
     }
 }
 
+/// Check whether a JSON value type is compatible with a known layer property so rename patches
+/// never suggest e.g. assigning a boolean into a string enum (`role`) or numeric field.
+fn value_compatible_with_property(prop: &str, value: &Value) -> bool {
+    const BOOL_PROPS: &[&str] = &[
+        "visible",
+        "locked",
+        "lockAspect",
+        "fillEnabled",
+        "clipContent",
+        "aboveLetterbox",
+        "isMask",
+        "isMaskGroup",
+        "maskInvert",
+        "kerning",
+        "ligatures",
+        "tabularNumbers",
+        "perpetual",
+        "allowOverlap",
+        "mediaReverse",
+        "mediaMotionBlur",
+        "componentBackgroundEnabled",
+        "voiceCleanup",
+    ];
+    const NUM_PROPS: &[&str] = &[
+        "x",
+        "y",
+        "width",
+        "height",
+        "rotation",
+        "scaleX",
+        "scaleY",
+        "skewX",
+        "skewY",
+        "rotateX",
+        "rotateY",
+        "perspective",
+        "opacity",
+        "strokeWidth",
+        "radius",
+        "donut",
+        "sweep",
+        "startAngle",
+        "spikes",
+        "starThickness",
+        "blur",
+        "backgroundBlur",
+        "fontSize",
+        "fontWeight",
+        "lineHeight",
+        "letterSpacing",
+        "mediaStart",
+        "mediaDuration",
+        "mediaOffset",
+        "mediaSourceDuration",
+        "mediaSpeed",
+        "volume",
+    ];
+    const STR_PROPS: &[&str] = &[
+        "id",
+        "name",
+        "type",
+        "parentId",
+        "text",
+        "fontFamily",
+        "fontSource",
+        "fontStyle",
+        "textAlign",
+        "verticalAlign",
+        "textResize",
+        "textCase",
+        "blendMode",
+        "strokeAlign",
+        "maskMode",
+        "fillRule",
+        "src",
+        "path",
+        "role",
+        "fill",
+        "stroke",
+    ];
+    match value {
+        Value::Bool(_) => BOOL_PROPS.contains(&prop),
+        Value::Number(_) => !BOOL_PROPS.contains(&prop) && !STR_PROPS.contains(&prop),
+        Value::String(_) => !BOOL_PROPS.contains(&prop) && !NUM_PROPS.contains(&prop),
+        _ => true,
+    }
+}
+
 /// Build a `properties` rename patch `{ properties: { bad: null, good: val } }` when both the
 /// unknown property name and a closest real property name are known.
 fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Option<Value> {
@@ -70,6 +158,9 @@ fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Op
         return None;
     }
     let orig = props.get(&bad)?.clone();
+    if !value_compatible_with_property(good, &orig) {
+        return None;
+    }
     let mut inner = Map::new();
     inner.insert(bad, Value::Null);
     inner.insert(good.clone(), orig);
@@ -85,6 +176,9 @@ fn op_field_rename_fix(
     let good = suggestions.first()?;
     let bad = unknown_op_fields(op_type, op).into_iter().next()?;
     let orig = op.get(&bad)?.clone();
+    if !value_compatible_with_property(good, &orig) {
+        return None;
+    }
     let mut patch = Map::new();
     patch.insert(bad, Value::Null);
     patch.insert(good.clone(), orig);
@@ -428,6 +522,8 @@ fn is_known_layer_prop(key: &str) -> bool {
             | "fontSize"
             | "fontWeight"
             | "fontStyle"
+            | "bold"
+            | "italic"
             | "lineHeight"
             | "letterSpacing"
             | "textAlign"
@@ -613,6 +709,30 @@ pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<Stri
         let normalized = (val / 100.0 * 1000.0).round() / 1000.0;
         fixes.push(format!("opacity {val} -> {normalized}"));
         props.insert("opacity".to_string(), json!(normalized));
+    }
+
+    // Auto-translate boolean text aliases ("bold": true/false, "italic": true/false).
+    if let Some(is_bold) = props.get("bold").and_then(Value::as_bool) {
+        props.remove("bold");
+        if !props.contains_key("fontWeight") {
+            let w = if is_bold { 700 } else { 400 };
+            props.insert("fontWeight".to_string(), json!(w));
+            fixes.push(format!("bold {is_bold} -> fontWeight {w}"));
+        } else {
+            fixes.push(format!("dropped bold {is_bold} (fontWeight already set)"));
+        }
+    }
+    if let Some(is_italic) = props.get("italic").and_then(Value::as_bool) {
+        props.remove("italic");
+        if !props.contains_key("fontStyle") {
+            let style = if is_italic { "italic" } else { "normal" };
+            props.insert("fontStyle".to_string(), json!(style));
+            fixes.push(format!("italic {is_italic} -> fontStyle \"{style}\""));
+        } else {
+            fixes.push(format!(
+                "dropped italic {is_italic} (fontStyle already set)"
+            ));
+        }
     }
 
     // Normalize fontWeight words ("bold" -> 700).
@@ -1945,7 +2065,7 @@ fn translate_one_op(
                 if !default_scene_id.is_empty() {
                     Some(default_scene_id.to_string())
                 } else {
-                    doc.scenes.first().map(|s| s.id.clone())
+                    crate::scene_ops::default_scene(doc).map(|s| s.id.clone())
                 }
             })
             .ok_or_else(|| TranslationError {
@@ -2308,5 +2428,62 @@ mod tests {
         .expect_err("add_layer.at must be refused");
         assert_eq!(at_err[0].suggested_fix, None);
         assert!(at_err[0].message.contains("add_animation"));
+    }
+
+    #[test]
+    fn bold_italic_aliases_translate_and_property_rename_checks_type() {
+        let doc = kino_schema::create_document();
+        let codes = kino_store::AgentCodes::default();
+        let mut resolver = RefResolver::new(&doc, &codes);
+        let res = translate_operations_all(
+            &doc,
+            &mut resolver,
+            "s1",
+            &[json!({
+                "op": "add_layer",
+                "layerType": "text",
+                "text": "Hi",
+                "bold": true,
+                "italic": true
+            })],
+        )
+        .expect("bold and italic aliases should translate");
+        let props = res.operations[0]["properties"].as_object().expect("props");
+        assert_eq!(props.get("fontWeight"), Some(&json!(700)));
+        assert_eq!(props.get("fontStyle"), Some(&json!("italic")));
+        assert!(!props.contains_key("bold"));
+        assert!(!props.contains_key("italic"));
+
+        let mut false_resolver = RefResolver::new(&doc, &codes);
+        let false_res = translate_operations_all(
+            &doc,
+            &mut false_resolver,
+            "s1",
+            &[json!({
+                "op": "add_layer",
+                "layerType": "text",
+                "text": "Regular",
+                "bold": false,
+                "italic": false
+            })],
+        )
+        .expect("bold:false and italic:false should translate");
+        let fprops = false_res.operations[0]["properties"]
+            .as_object()
+            .expect("props");
+        assert_eq!(fprops.get("fontWeight"), Some(&json!(400)));
+        assert_eq!(fprops.get("fontStyle"), Some(&json!("normal")));
+
+        // An unknown boolean property must never suggest a rename patch into string/enum `role`.
+        let mut bool_props = Map::new();
+        bool_props.insert("bol".into(), json!(true));
+        assert_eq!(
+            property_rename_fix(&bool_props, &["role".to_string()]),
+            None
+        );
+        assert_eq!(
+            property_rename_fix(&bool_props, &["visible".to_string()]),
+            Some(json!({ "properties": { "bol": null, "visible": true } }))
+        );
     }
 }

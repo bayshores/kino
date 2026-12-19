@@ -1254,6 +1254,16 @@ impl Default for MixerConfig {
     }
 }
 
+impl MixerConfig {
+    /// Mixer config for lossy AAC export with extra inter-sample peak headroom (`-1.6 dBTP`).
+    pub fn for_lossy_aac() -> Self {
+        Self {
+            limiter_ceiling_db: crate::LOSSY_AAC_LIMITER_CEILING_DB,
+            ..Self::default()
+        }
+    }
+}
+
 /// Multi-track sample-accurate audio mixer supporting both pull-based real-time block rendering
 /// (for live GPUI scrubbing) and streaming offline export.
 #[derive(Debug, Clone)]

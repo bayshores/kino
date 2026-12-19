@@ -845,7 +845,11 @@ pub(crate) async fn apply_agent_ops_all(
                 Ok((reached, work)) => {
                     block_notes.extend(reached.notes);
                     working_doc = reached.document;
-                    engine_ops_applied.push(op.clone());
+                    let mut clean_op = op.clone();
+                    if let Some(obj) = clean_op.as_object_mut() {
+                        obj.remove("_autoScene");
+                    }
+                    engine_ops_applied.push(clean_op);
                     footage = Some(work);
                 }
                 Err(message) => record_refusal(
@@ -1225,7 +1229,7 @@ pub async fn handle_edit(
                 .filter(|fid| entry.document.scenes.iter().any(|s| s.id == *fid))
                 .map(String::from)
         })
-        .or_else(|| entry.document.scenes.first().map(|s| s.id.clone()))
+        .or_else(|| crate::scene_ops::default_scene(&entry.document).map(|s| s.id.clone()))
         .unwrap_or_default();
 
     // 1. Translate ergonomic agent ops + collect ALL batch validation errors before refusing.
@@ -1433,6 +1437,7 @@ pub async fn handle_edit(
             }
         }
     }
+    let created_scene_id = footage.as_ref().and_then(|w| w.created_scene_id.clone());
     let plan = footage.map(|work| {
         let shown = if dry_run { work.plan.len() } else { 2 };
         work.plan.into_iter().take(shown).collect::<Vec<_>>()
@@ -1594,6 +1599,9 @@ pub async fn handle_edit(
         .update(&project_id, |draft| {
             crate::references::note_first_build(draft, building, new_rev);
             draft.codes = new_codes.clone();
+            if let Some(focused) = &created_scene_id {
+                draft.extra.insert("focus".into(), json!(focused));
+            }
             let turn = current_turn(draft, now_ms);
             turn.edits.push(json!({
                 "before": entry.revision,

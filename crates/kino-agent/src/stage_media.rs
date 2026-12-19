@@ -604,13 +604,24 @@ impl ExternalLayerSource for StageMedia {
     }
 }
 
-/// What a scene sounds like: every audible layer with its timing, volume moves and filters.
-pub fn scene_sound(library: &MediaLibrary, scene: &Scene, cache: &DecodedClipCache) -> SceneMix {
+/// What a scene sounds like with a caller-supplied mixer configuration (e.g. `-1.6 dBTP` headroom
+/// for lossy AAC export).
+pub fn scene_sound_with_config(
+    library: &MediaLibrary,
+    scene: &Scene,
+    cache: &DecodedClipCache,
+    config: MixerConfig,
+) -> SceneMix {
     let find = |src: &str| {
         let path = library.media_path(&parse_media_source(src)?.id);
         path.is_file().then_some(path)
     };
-    AudioMixer::from_scene(scene, find, cache, MixerConfig::default())
+    AudioMixer::from_scene(scene, find, cache, config)
+}
+
+/// What a scene sounds like: every audible layer with its timing, volume moves and filters.
+pub fn scene_sound(library: &MediaLibrary, scene: &Scene, cache: &DecodedClipCache) -> SceneMix {
+    scene_sound_with_config(library, scene, cache, MixerConfig::default())
 }
 
 /// A decoder made for a slightly different size still fits: a layer that grows or shrinks over

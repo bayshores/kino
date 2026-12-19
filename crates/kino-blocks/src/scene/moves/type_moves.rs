@@ -2634,8 +2634,10 @@ fn push_through_type(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksErro
         ),
     );
     let settle = 0.5;
-    let next_scale = |key: &str| next.get(key).and_then(Value::as_f64).unwrap_or(1.0);
-    let (nsx, nsy) = (next_scale("scaleX"), next_scale("scaleY"));
+    let (nsx, nsy) = (
+        settle_scale_for_layer(next, "scaleX"),
+        settle_scale_for_layer(next, "scaleY"),
+    );
     ctx.animate_layer(
         next,
         "next",
@@ -2654,4 +2656,55 @@ fn push_through_type(ctx: &mut Ctx, input: &Object) -> Result<Finish, BlocksErro
         end: Some(round(cut + settle)),
         ..Finish::default()
     })
+}
+
+/// Settle scale for `next` in `push-through-type`: respects any existing scaling animation on
+/// `next` (such as Drift at 1.06) so settling back from the zoom never exposes shifted edges.
+fn settle_scale_for_layer(next: &Object, key: &str) -> f64 {
+    let base = next.get(key).and_then(Value::as_f64).unwrap_or(1.0);
+    next.get("animations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|anim| {
+            anim.get("to")
+                .and_then(|to| to.get(key))
+                .and_then(Value::as_f64)
+        })
+        .filter(|v| v.is_finite())
+        .fold(base, f64::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_through_type_settle_scale_preserves_drift_overscan() {
+        let drifting = json!({
+            "id": "shot-2",
+            "scaleX": 1.0,
+            "scaleY": 1.0,
+            "animations": [{
+                "name": "Drift",
+                "from": { "x": 0, "scaleX": 1.06, "scaleY": 1.06 },
+                "to": { "x": -48, "scaleX": 1.06, "scaleY": 1.06 }
+            }]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(settle_scale_for_layer(&drifting, "scaleX") >= 1.06);
+        assert!(settle_scale_for_layer(&drifting, "scaleY") >= 1.06);
+
+        let plain = json!({
+            "id": "shot-2",
+            "animations": []
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(settle_scale_for_layer(&plain, "scaleX"), 1.0);
+        assert_eq!(settle_scale_for_layer(&plain, "scaleY"), 1.0);
+    }
 }

@@ -670,6 +670,8 @@ fn new_asks(value: &Value, current: &Value) -> Result<Vec<String>, Refusal> {
 
 // ---- the save ----------------------------------------------------------------------------------
 
+const RECOVERY_CALL: &str = r#"notes {"action":"brief","ask":"<paste their message>"}"#;
+
 /// The unknown keys of a notes brief call, as the original refuses them, or None.
 pub(crate) fn unknown_keys(input: &Value) -> Option<Refusal> {
     let unknown: Vec<&str> = input
@@ -692,7 +694,8 @@ pub(crate) fn unknown_keys(input: &Value) -> Option<Refusal> {
                 unknown.join(", ")
             ),
         )
-        .with("didYouMean", closest(first, &BRIEF_KEYS[2..])),
+        .with("didYouMean", closest(first, &BRIEF_KEYS[2..]))
+        .with("next", json!(RECOVERY_CALL)),
     )
 }
 
@@ -922,17 +925,25 @@ pub fn brief_changes(
     let empty = Map::new();
     let sent_fields = fields.as_object().unwrap_or(&empty);
     let sent = |key: &str| sent_fields.contains_key(key);
-    let field_ask_only = sent_fields
+    let field_ask = sent_fields
         .get("ask")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
-        .filter(|_| sent_fields.keys().all(|k| k == "ask" || k == "length"));
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
+    let all_shorthand_fields = sent_fields.iter().all(|(k, v)| {
+        k == "ask"
+            || k == "length"
+            || ((BRIEF_FIELDS.contains(&k.as_str()) || k == "about")
+                && v.as_str().is_some_and(|s| !s.trim().is_empty()))
+    });
+    let no_strict_extras = no_playback.is_null()
+        && log.as_array().is_none_or(|l| l.is_empty())
+        && !sent("style")
+        && !sent("treatments")
+        && !sent("controls");
     let minimal_ask = top_ask
-        .filter(|_| {
-            sent_fields.is_empty() || sent_fields.keys().all(|k| k == "ask" || k == "length")
-        })
-        .or(field_ask_only);
+        .or(field_ask)
+        .filter(|_| no_strict_extras && (sent_fields.is_empty() || all_shorthand_fields));
     let picking = sent("treatments") && fields["treatments"].get("pick").is_some();
     let mut lines: Vec<(String, Value)> = sent_fields
         .iter()
@@ -974,9 +985,25 @@ pub fn brief_changes(
         {
             changes.length = Some(next);
         }
+        // Keep any caller-provided shorthand string lines as guessed lines so minimal-intent
+        // saves like {ask, about, audience} accept them without quote refusals.
+        for (name, line) in &lines {
+            if let Some(text) = line["text"].as_str()
+                && current["fields"][name]["by"] != "you"
+            {
+                let clean = trim_to_limit(text, TEXT_LIMIT);
+                if !clean.is_empty() {
+                    changes.lines.push((
+                        name.clone(),
+                        Some(json!({ "text": clean, "by": "guessed" })),
+                    ));
+                }
+            }
+        }
         let (seeded_lines, seeded_len) = seed_from_ask(&clean_ask, None, None);
         for (name, line) in seeded_lines {
-            if current["fields"][&name].is_null() {
+            if current["fields"][&name].is_null() && !changes.lines.iter().any(|(k, _)| k == &name)
+            {
                 changes.lines.push((name, Some(line)));
             }
         }
@@ -1262,7 +1289,13 @@ pub fn brief_changes(
                 .map(|(name, p)| (name.clone(), json!(p.code)))
                 .collect();
             refused.details.insert("lines".into(), Value::Object(names));
+        } else if !refused.message.contains(RECOVERY_CALL) {
+            refused.message.push_str(&format!(" Try: {RECOVERY_CALL}"));
         }
+        refused
+            .details
+            .entry("next".to_string())
+            .or_insert_with(|| json!(RECOVERY_CALL));
         return Err(refused);
     }
 
@@ -2646,6 +2679,56 @@ mod tests {
         assert!(
             syne_at < unbounded_at,
             "expected Syne ranked ahead of recently used Unbounded: {display_offer}"
+        );
+    }
+
+    #[test]
+    fn minimal_intent_fields_with_shorthand_strings_auto_seeds_and_refusals_give_recovery() {
+        let input = json!({
+            "action": "brief",
+            "fields": {
+                "ask": "Cut a calm 15s product teaser for Instagram",
+                "about": "Show our new hardware sensor",
+                "message": "Built for speed"
+            }
+        });
+        let changes = brief_changes(&normalized(None), &input, &[], false, None)
+            .expect("shorthand fields with ask should auto-seed");
+        assert!(changes.auto_seeded);
+        assert_eq!(
+            changes.ask,
+            vec!["Cut a calm 15s product teaser for Instagram"]
+        );
+        let by_name: std::collections::BTreeMap<_, _> = changes
+            .lines
+            .iter()
+            .filter_map(|(k, v)| v.as_ref().map(|val| (k.as_str(), val)))
+            .collect();
+        assert_eq!(by_name["about"]["text"], "Show our new hardware sensor");
+        assert_eq!(by_name["about"]["by"], "guessed");
+        assert_eq!(by_name["message"]["text"], "Built for speed");
+        assert_eq!(by_name["message"]["by"], "guessed");
+        for req in REQUIRED_FIELDS {
+            assert!(by_name.contains_key(req), "missing seeded field {req}");
+        }
+
+        // Refusals include exact valid-JSON recovery call in details.next (and message on single).
+        let bad = json!({ "fields": { "vibe": "punchy" } });
+        let refused = brief_changes(&normalized(None), &bad, &[], false, None).unwrap_err();
+        assert_eq!(
+            refused.details.get("next").and_then(Value::as_str),
+            Some(RECOVERY_CALL)
+        );
+        assert!(
+            refused.message.contains(RECOVERY_CALL),
+            "{}",
+            refused.message
+        );
+
+        let unk = unknown_keys(&json!({ "action": "brief", "brief": {} })).unwrap();
+        assert_eq!(
+            unk.details.get("next").and_then(Value::as_str),
+            Some(RECOVERY_CALL)
         );
     }
 }

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use kino_audio::dsp::MixerConfig;
 use kino_audio::{DecodedClipCache, WavSampleFormat, stream_mixer_to_wav};
 use kino_render_gpu::export::{
     ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat, ExportRuntime,
@@ -30,7 +31,7 @@ use uuid::Uuid;
 use crate::AgentService;
 use crate::check::final_render_blockers;
 use crate::publish::{Sources, credits_text, plays_on_words, publish_line, sources_of};
-use crate::stage_media::{StageMedia, scene_sound};
+use crate::stage_media::{StageMedia, scene_sound_with_config};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// All 9 supported `render` output format names.
@@ -1081,6 +1082,7 @@ async fn action_queue(
                     &loudness_choice,
                     &reference_loudness,
                     None,
+                    job.options.format,
                 )
                 .map_err(|e| RenderError::Render(e.to_string()))?
             {
@@ -1518,8 +1520,16 @@ pub(crate) fn render_stretch(
     let mut leveled = None;
     let choice = crate::loudness::Choice::Auto;
     if let Some(refs) = sound
-        && let Some(facts) = mix_scene_audio(svc, &scene, &wav, &choice, refs, Some((from, to)))
-            .map_err(|e| e.to_string())?
+        && let Some(facts) = mix_scene_audio(
+            svc,
+            &scene,
+            &wav,
+            &choice,
+            refs,
+            Some((from, to)),
+            ExportOutputFormat::Mp4,
+        )
+        .map_err(|e| e.to_string())?
     {
         leveled = facts;
         options.audio = Some(AudioMuxInput {
@@ -1556,8 +1566,16 @@ pub(crate) fn level_stretch(
         .ok_or_else(|| format!("scene {scene_id} is not in this project"))?;
     let wav = clip.with_extension("wav");
     let choice = crate::loudness::Choice::Fixed("asked".to_string(), level);
-    let Some(leveled) = mix_scene_audio(svc, scene, &wav, &choice, refs, Some((from, to)))
-        .map_err(|e| e.to_string())?
+    let Some(leveled) = mix_scene_audio(
+        svc,
+        scene,
+        &wav,
+        &choice,
+        refs,
+        Some((from, to)),
+        ExportOutputFormat::Mp4,
+    )
+    .map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };
@@ -1590,6 +1608,14 @@ pub(crate) fn level_stretch(
     Ok(leveled)
 }
 
+fn mixer_config_for_format(format: ExportOutputFormat) -> MixerConfig {
+    if matches!(format, ExportOutputFormat::Mp4) {
+        MixerConfig::for_lossy_aac()
+    } else {
+        MixerConfig::default()
+    }
+}
+
 /// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
 /// otherwise the loudness facts (`None` inside for loudness off or a silent mix). "auto" follows
 /// `refs`, the saved references' loudness, when one is measured. The level is measured over
@@ -1602,8 +1628,14 @@ fn mix_scene_audio(
     choice: &crate::loudness::Choice,
     refs: &[crate::loudness::RefLoudness],
     window: Option<(f64, f64)>,
+    format: ExportOutputFormat,
 ) -> Result<Option<Option<Value>>, AgentError> {
-    let mix = scene_sound(svc.media(), scene, &DecodedClipCache::default_budget());
+    let mix = scene_sound_with_config(
+        svc.media(),
+        scene,
+        &DecodedClipCache::default_budget(),
+        mixer_config_for_format(format),
+    );
     if !mix.problems.is_empty() {
         return Err(AgentError::Internal(mix.problems.join("; ")));
     }
@@ -1980,5 +2012,17 @@ mod tests {
             dir
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mixer_config_for_mp4_uses_lossy_aac_headroom() {
+        assert_eq!(
+            mixer_config_for_format(ExportOutputFormat::Mp4).limiter_ceiling_db,
+            -1.6
+        );
+        assert_eq!(
+            mixer_config_for_format(ExportOutputFormat::Mov).limiter_ceiling_db,
+            -1.0
+        );
     }
 }

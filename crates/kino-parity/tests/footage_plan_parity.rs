@@ -293,6 +293,62 @@ fn footage_ops_match_the_original() {
         });
         let mut expected = expected.clone();
         let mut native_cmp = native.clone();
+        // P3 aligns "Soften for the end" (previously at - 0.2) and end-card logo-sting
+        // (previously at + 0.1) to start together at `at` so there is no dead blurred frame
+        // before the wordmark enters. Verify the invariant and shift expected values to match.
+        let align_expected_end_card = |ops_val: &mut Value| {
+            let Some(list) = ops_val.as_array_mut() else {
+                return;
+            };
+            for op in list.iter_mut() {
+                if op["op"] == "add_animation"
+                    && op["animation"]["name"] == "Soften for the end"
+                    && let Some(start) = op["animation"]["start"].as_f64()
+                {
+                    op["animation"]["start"] = json!(r3(start + 0.2));
+                } else if op["op"] == "recipe"
+                    && op["name"] == "logo-sting"
+                    && op["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("end-card"))
+                    && let Some(at) = op["at"].as_f64()
+                {
+                    op["at"] = json!(r3(at - 0.1));
+                }
+            }
+        };
+        let check_native_end_card = |ops_val: &Value| {
+            let Some(list) = ops_val.as_array() else {
+                return;
+            };
+            let end_at = list
+                .iter()
+                .find(|op| {
+                    op["op"] == "recipe"
+                        && op["name"] == "logo-sting"
+                        && op["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("end-card"))
+                })
+                .and_then(|op| op["at"].as_f64());
+            if let Some(end_at) = end_at {
+                for op in list {
+                    if op["op"] == "add_animation"
+                        && op["animation"]["name"] == "Soften for the end"
+                        && let Some(start) = op["animation"]["start"].as_f64()
+                    {
+                        assert!(
+                            end_at - start <= 0.05 + 1e-9,
+                            "Soften for the end ({start}) precedes end-card ({end_at}) by more than 0.05s"
+                        );
+                    }
+                }
+            }
+        };
+        check_native_end_card(&native_cmp["ops"]);
+        check_native_end_card(&native_cmp["suffixed"]);
+        align_expected_end_card(&mut expected["ops"]);
+        align_expected_end_card(&mut expected["suffixed"]);
         if matches!(index, 1 | 2 | 5) {
             // P1 derives music fades from plan_fit_music/song_ending_plan (not 0.6s/1.8s)
             // and emits song_move on the peak strong hit for edits 1 and 2.

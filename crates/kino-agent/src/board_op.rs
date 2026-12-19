@@ -1304,10 +1304,13 @@ fn board_footage(
     (fields, file)
 }
 
-/// Convert percent-of-frame-height text sizes (0 < size <= 15) to pixels on scenes >= 360px tall.
+/// Convert percent-of-frame-height text sizes (0 < size <= 15) to pixels on scenes >= 360px tall,
+/// and clamp tiny literal pixel sizes (> 15) up to 3% of frame height on >= 720p scenes.
 fn resolve_text_size(size: f64, frame_height: f64) -> f64 {
     if size.is_finite() && size > 0.0 && size <= 15.0 && frame_height >= 360.0 {
         (size / 100.0) * frame_height
+    } else if size.is_finite() && size > 15.0 && frame_height >= 720.0 {
+        size.max((frame_height * 0.03).round())
     } else {
         size
     }
@@ -3913,5 +3916,14 @@ mod tests {
             panic!("expected text spec");
         };
         assert!((t1.size - 48.0).abs() < 0.1, "got {}", t1.size);
+    }
+
+    #[test]
+    fn resolve_text_size_clamps_tiny_pixel_sizes_on_hd_and_keeps_percent() {
+        assert!((resolve_text_size(5.0, 1080.0) - 54.0).abs() < 1e-6);
+        assert!((resolve_text_size(22.0, 1080.0) - 32.0).abs() < 1e-6);
+        assert!((resolve_text_size(48.0, 1080.0) - 48.0).abs() < 1e-6);
+        assert!((resolve_text_size(18.0, 720.0) - 22.0).abs() < 1e-6);
+        assert!((resolve_text_size(22.0, 480.0) - 22.0).abs() < 1e-6);
     }
 }

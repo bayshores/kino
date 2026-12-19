@@ -262,8 +262,7 @@ fn select_scene<'a>(
     {
         return Ok(scene);
     }
-    doc.scenes
-        .first()
+    crate::scene_ops::default_scene(doc)
         .ok_or_else(|| AgentError::NotFound("Project has no scenes.".to_string()))
 }
 
