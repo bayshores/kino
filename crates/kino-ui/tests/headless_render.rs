@@ -752,6 +752,90 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
+            "settings-agents-agy-disconnected",
+            {
+                use kino_agent::connections::{AgentLink, CommandLink, Connections};
+                use kino_agent::setup::SingleClient;
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Agents);
+                s.connections = Some(Connections {
+                    agents: vec![
+                        (SingleClient::Claude, AgentLink::UpToDate),
+                        (SingleClient::Codex, AgentLink::UpToDate),
+                        (SingleClient::Agy, AgentLink::NotConnected),
+                    ],
+                    command: CommandLink::UpToDate(std::path::PathBuf::from("/usr/local/bin/kino")),
+                });
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "stage-working-stop",
+            {
+                let mut s = AppState::demo_populated();
+                s.voice.working = true;
+                s.voice.headline = "Tightening the opening cut...".to_string();
+                s.drawer_open = true;
+                s.drawer_idle_rail = false;
+                s.drawer_tab = DrawerTab::Chat;
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "overlay-rewind-list",
+            {
+                let mut s = AppState::demo_populated();
+                s.project.rev = 5;
+                s.overlay = OverlayState::Rewind {
+                    target_message_id: None,
+                    selected: 0,
+                    direct: false,
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "overlay-rewind-scope",
+            {
+                let mut s = AppState::demo_populated();
+                s.project.rev = 5;
+                s.overlay = OverlayState::Rewind {
+                    target_message_id: Some("m-1".to_string()),
+                    selected: 0,
+                    direct: false,
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Dark,
+        ),
+        (
+            "overlay-rewind-scope-light",
+            {
+                let mut s = AppState::demo_populated();
+                s.project.rev = 5;
+                s.overlay = OverlayState::Rewind {
+                    target_message_id: Some("m-1".to_string()),
+                    selected: 0,
+                    direct: false,
+                };
+                s
+            },
+            1280,
+            800,
+            ThemeMode::Light,
+        ),
+        (
             "overlay-confirm",
             {
                 let mut s = AppState::demo_populated();

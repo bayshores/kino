@@ -1417,7 +1417,7 @@ where
         .flex_col()
         .gap(px(16.0))
         .child(section_heading("Agents", theme, fonts))
-        .child(group_title("Agent apps", theme, fonts))
+        .child(group_title("Use kino from other apps", theme, fonts))
         .child(render_connections(state, theme, fonts, on_event))
         .child(group_title("How agents work", theme, fonts))
         .child(
@@ -1541,7 +1541,7 @@ where
                 ),
             ),
             AgentLink::NotConnected => (
-                None,
+                Some("Ready in kino. Connect for its own app.".to_string()),
                 button(id, "Connect", true, SettingsEvent::ConnectAgent(client)),
             ),
             AgentLink::NeedsUpdate { why, .. } => (

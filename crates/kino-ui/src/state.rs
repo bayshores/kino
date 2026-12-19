@@ -387,6 +387,14 @@ impl DrawerTab {
     }
 }
 
+/// What a rewind rolls back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RewindScope {
+    VideoAndChat,
+    VideoOnly,
+    ChatOnly,
+}
+
 /// Lightweight overlays rendered above the active screen without navigating away.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverlayState {
@@ -402,6 +410,15 @@ pub enum OverlayState {
         detail: String,
         confirm_label: String,
         action_id: String,
+    },
+    Rewind {
+        /// When `None`, the person is picking which user message to rewind to.
+        /// When `Some(id)`, the person is picking what to rewind.
+        target_message_id: Option<String>,
+        /// Highlighted row in the current step.
+        selected: usize,
+        /// True when opened directly from a message's Rewind click.
+        direct: bool,
     },
     ProjectSwitcher,
     RenderMenu,
@@ -833,6 +850,9 @@ pub struct ChatMessage {
     pub frame_time_secs: Option<f64>,
     pub is_frame_note: bool,
     pub work_steps: Vec<WorkStep>,
+    /// Project revision saved when the user sent this note, for rewind checkpoints.
+    #[serde(default)]
+    pub project_rev: Option<u64>,
 }
 
 /// Single tool call inside Drawer -> `Activity`.
@@ -1709,6 +1729,7 @@ impl AppState {
                 frame_time_secs: None,
                 is_frame_note: false,
                 work_steps: Vec::new(),
+                project_rev: Some(1),
             },
             ChatMessage {
                 id: "m-2".to_string(),
@@ -1731,6 +1752,7 @@ impl AppState {
                         ..Default::default()
                     },
                 ],
+                project_rev: None,
             },
             ChatMessage {
                 id: "m-3".to_string(),
@@ -1741,6 +1763,7 @@ impl AppState {
                 frame_time_secs: Some(4.2),
                 is_frame_note: true,
                 work_steps: Vec::new(),
+                project_rev: Some(2),
             },
         ];
         state.activity_turns = vec![ActivityTurn {

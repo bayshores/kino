@@ -137,6 +137,9 @@ pub struct ChatMessage {
     pub mentions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallSummary>,
+    /// Project revision saved when the user sent this message, for rewind checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_rev: Option<u64>,
 }
 
 /// Full persisted chat thread stored at `<data_dir>/agent/chat/<id>/chat.json`.
@@ -475,12 +478,24 @@ impl ChatManager {
         Ok(thread)
     }
 
-    /// Append a user message, update mention routing, persist, and emit a live event.
+    /// Append a user message without a project revision checkpoint.
     pub fn append_user_message(
         &self,
         svc: &AgentService,
         chat_id: &str,
         text: &str,
+    ) -> Result<ChatMessage, AgentError> {
+        self.append_user_message_at_rev(svc, chat_id, text, None)
+    }
+
+    /// Append a user message with an optional project revision checkpoint, update mention routing,
+    /// persist, and emit a live event.
+    pub fn append_user_message_at_rev(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        text: &str,
+        project_rev: Option<u64>,
     ) -> Result<ChatMessage, AgentError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -499,6 +514,7 @@ impl ChatManager {
             agent_name: None,
             mentions: routing.mentions.clone(),
             tool_calls: Vec::new(),
+            project_rev,
         };
         thread.next_message += 1;
         thread.routing = routing;
@@ -509,6 +525,42 @@ impl ChatManager {
         self.cache_thread(thread.clone());
         self.emit_chat_event(svc, &thread, Some(&msg));
         Ok(msg)
+    }
+
+    /// Rewind a chat thread back to right before `message_id`, removing that user message and
+    /// every later message. Cancels any active run, clears the provider session so the next turn
+    /// starts fresh, and returns the removed user message so its text can be restored into the box.
+    pub fn rewind_to_message(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<ChatMessage, AgentError> {
+        let _ = self.cancel_run(svc, chat_id);
+        let mut thread = self.require_thread(chat_id)?;
+        let Some(idx) = thread.messages.iter().position(|m| m.id == message_id) else {
+            return Err(AgentError::InvalidInput(format!(
+                "Message \"{message_id}\" was not found in this chat."
+            )));
+        };
+        if thread.messages[idx].role != ChatRole::User {
+            return Err(AgentError::InvalidInput(
+                "Can only rewind to one of your own notes.".to_string(),
+            ));
+        }
+        let removed = thread.messages[idx].clone();
+        thread.messages.truncate(idx);
+        thread.session = None;
+        thread.state = ChatRunState::Idle;
+        thread.active_tool = None;
+        thread.streaming_words.clear();
+        thread.error = None;
+        thread.last_reply = None;
+        thread.updated_at = Utc::now().to_rfc3339();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, None);
+        Ok(removed)
     }
 
     /// Append a completed agent message with optional tool-call summaries.
@@ -536,6 +588,7 @@ impl ChatManager {
             agent_name: Some(resolved_name),
             mentions: Vec::new(),
             tool_calls,
+            project_rev: None,
         };
         thread.next_message += 1;
         thread.streaming_words.clear();
@@ -865,6 +918,7 @@ impl ChatManager {
                     agent_name: Some(fallback_agent_name(0)),
                     mentions: Vec::new(),
                     tool_calls: Vec::new(),
+                    project_rev: None,
                 };
                 thread.next_message += 1;
                 thread.messages.push(msg.clone());
@@ -1095,6 +1149,78 @@ mod tests {
         assert_eq!(reloaded.messages.len(), 1);
         assert_eq!(reloaded.permissions.len(), 1);
         assert_eq!(reloaded.permissions[0].status, PermissionStatus::Approved);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn append_with_project_rev_and_rewind_to_message() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-chat-rewind-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
+        let mgr = ChatManager::new(&dir);
+
+        // Old JSON without projectRev deserializes cleanly as None.
+        let legacy: ChatMessage = serde_json::from_value(json!({
+            "id": "m0",
+            "role": "user",
+            "text": "old prompt",
+            "at": "2026-12-18T00:00:00Z"
+        }))
+        .expect("deserialize legacy chat message");
+        assert_eq!(legacy.project_rev, None);
+
+        let thread = mgr
+            .create_thread(&svc, ProviderKind::ClaudeCode, Some("proj-r"))
+            .await
+            .expect("create thread");
+        let m1 = mgr
+            .append_user_message_at_rev(&svc, &thread.id, "First note", Some(1))
+            .expect("m1");
+        assert_eq!(m1.project_rev, Some(1));
+        let a1 = mgr
+            .append_agent_message(&svc, &thread.id, "Done first", None, None, Vec::new())
+            .expect("a1");
+        let m2 = mgr
+            .append_user_message_at_rev(&svc, &thread.id, "Second note", Some(4))
+            .expect("m2");
+        assert_eq!(m2.project_rev, Some(4));
+
+        // Simulate an active provider session and running turn.
+        mgr.apply_provider_event(
+            &svc,
+            &thread.id,
+            &ChatStreamEvent::Session {
+                id: "sess-123".to_string(),
+            },
+        )
+        .expect("set session");
+        let cancel_rx = mgr.start_run(&svc, &thread.id).expect("start run");
+        assert!(mgr.is_running(&thread.id));
+
+        // Reject agent messages and unknown message IDs.
+        assert!(mgr.rewind_to_message(&svc, &thread.id, &a1.id).is_err());
+        assert!(mgr.rewind_to_message(&svc, &thread.id, "m999").is_err());
+
+        // Rewind to m2 cancels the run, clears session, and keeps m1 + a1.
+        let removed = mgr
+            .rewind_to_message(&svc, &thread.id, &m2.id)
+            .expect("rewind to m2");
+        assert_eq!(removed.id, m2.id);
+        assert_eq!(removed.text, "Second note");
+        assert_eq!(removed.project_rev, Some(4));
+        assert!(*cancel_rx.borrow());
+        assert!(!mgr.is_running(&thread.id));
+
+        let reloaded = mgr
+            .load_thread(&thread.id)
+            .expect("load thread")
+            .expect("thread exists");
+        assert_eq!(reloaded.session, None);
+        assert_eq!(reloaded.state, ChatRunState::Idle);
+        assert!(reloaded.last_reply.is_none());
+        let ids: Vec<&str> = reloaded.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec![m1.id.as_str(), a1.id.as_str()]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
