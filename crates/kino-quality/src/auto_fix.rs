@@ -116,6 +116,7 @@ fn find_editable_layer<'a>(
 }
 
 fn shifted_animation_updates(
+    layer_id: &str,
     animations: &[Animation],
     dx: f64,
     dy: f64,
@@ -161,6 +162,7 @@ fn shifted_animation_updates(
                 if !props.is_empty() {
                     let mut op = json!({
                         "op": "update_animation",
+                        "layerId": layer_id,
                         "animationId": anim.id(),
                         "properties": props,
                     });
@@ -172,6 +174,7 @@ fn shifted_animation_updates(
             }
             (Animation::Composed(mc), _) => {
                 ops.extend(shifted_animation_updates(
+                    layer_id,
                     &mc.animations,
                     dx,
                     dy,
@@ -376,6 +379,7 @@ fn translate_fix(
             }
             let mut ops = vec![op];
             ops.extend(shifted_animation_updates(
+                &layer.id,
                 &layer.animations,
                 rx - layer.x,
                 ry - layer.y,
@@ -415,6 +419,7 @@ fn translate_fix(
             }
             let mut ops = vec![op];
             ops.extend(shifted_animation_updates(
+                &layer.id,
                 &layer.animations,
                 rx - layer.x,
                 ry - layer.y,
@@ -494,14 +499,16 @@ fn translate_fix(
                     Some("Update this animation in its component scene.".to_string()),
                 );
             };
-            let from_copy = view
-                .item_by_id(item_id)
-                .is_some_and(|i| i.source.component_path.is_some());
+            let item = view.item_by_id(item_id);
+            let from_copy = item.is_some_and(|i| i.source.component_path.is_some());
             let mut op = json!({
                 "op": "update_animation",
                 "animationId": anim_id,
                 "properties": properties
             });
+            if let Some(it) = item {
+                op["layerId"] = json!(it.source.layer_id);
+            }
             if let Some(sid) = scene_field(&tw.source.scene_id) {
                 op["sceneId"] = json!(sid);
             }
@@ -526,10 +533,8 @@ fn translate_fix(
                         Some("Update these animations in their component scene.".to_string()),
                     );
                 };
-                if view
-                    .item_by_id(&ch.item_id)
-                    .is_some_and(|i| i.source.component_path.is_some())
-                {
+                let item = view.item_by_id(&ch.item_id);
+                if item.is_some_and(|i| i.source.component_path.is_some()) {
                     from_copy = true;
                 }
                 let mut op = json!({
@@ -537,6 +542,9 @@ fn translate_fix(
                     "animationId": anim_id,
                     "properties": ch.properties
                 });
+                if let Some(it) = item {
+                    op["layerId"] = json!(it.source.layer_id);
+                }
                 if let Some(sid) = scene_field(&tw.source.scene_id) {
                     op["sceneId"] = json!(sid);
                 }
@@ -552,7 +560,7 @@ fn translate_fix(
             auto,
             ..
         } => {
-            let Some((scene, _)) = find_editable_layer(item_id, view, doc) else {
+            let Some((scene, layer)) = find_editable_layer(item_id, view, doc) else {
                 return (
                     Vec::new(),
                     false,
@@ -561,6 +569,7 @@ fn translate_fix(
             };
             let mut op = json!({
                 "op": "update_animation",
+                "layerId": layer.id,
                 "animationId": animation_id,
                 "properties": properties
             });
@@ -1035,7 +1044,7 @@ fn translate_fix(
                 _ => "Hold motion",
             };
             let update = |id: &str, properties: Value| {
-                let mut op = json!({ "op": "update_animation", "animationId": id, "properties": properties });
+                let mut op = json!({ "op": "update_animation", "layerId": layer.id, "animationId": id, "properties": properties });
                 if let Some(sid) = &sf {
                     op["sceneId"] = json!(sid);
                 }
@@ -1226,6 +1235,7 @@ fn translate_fix(
                         Animation::Out(t) if t.start + t.duration > *end_t => {
                             ops.push(json!({
                                 "op": "update_animation",
+                                "layerId": layer.id,
                                 "animationId": t.id,
                                 "properties": { "start": round3((end_t - t.duration).max(0.0)) }
                             }));
@@ -1233,6 +1243,7 @@ fn translate_fix(
                         Animation::Hide(h) if h.start > *end_t => {
                             ops.push(json!({
                                 "op": "update_animation",
+                                "layerId": layer.id,
                                 "animationId": h.id,
                                 "properties": { "start": round3(*end_t) }
                             }));
@@ -1270,6 +1281,7 @@ fn translate_fix(
                     {
                         ops.push(json!({
                             "op": "update_animation",
+                            "layerId": layer.id,
                             "animationId": anim.id(),
                             "properties": { "start": round3(anim.start() + delay) }
                         }));

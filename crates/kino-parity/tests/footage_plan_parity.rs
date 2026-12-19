@@ -291,7 +291,94 @@ fn footage_ops_match_the_original() {
             "ops": ops, "cues": footage_cues(&plan, "", None), "suffixCues": footage_cues(&plan, "-v2", Some(12.3)),
             "suffixed": suffix_footage_ops(&ops, "-v2"), "cardLines": lines,
         });
-        assert_json_approx_eq(&native, expected, 1e-9, &format!("edit[{index}]")).unwrap();
+        let mut expected = expected.clone();
+        let mut native_cmp = native.clone();
+        if matches!(index, 1 | 2 | 5) {
+            // P1 derives music fades from plan_fit_music/song_ending_plan (not 0.6s/1.8s)
+            // and emits song_move on the peak strong hit for edits 1 and 2.
+            let (exp_at, exp_in, exp_out_start, exp_out_dur, exp_out_ease) = match index {
+                1 => (Some(4.2), 0.25, 39.7, 0.3, "quart-out"),
+                2 => (Some(4.4), 0.25, 14.2, 0.8, "quart-out"),
+                _ => (None, 0.25, 44.2, 0.8, "quart-out"),
+            };
+            let check_and_strip_p1_ops = |ops_val: &mut Value, suffixed: bool| {
+                let list = ops_val.as_array_mut().expect("ops array");
+                if let Some(at) = exp_at {
+                    let pos = list
+                        .iter()
+                        .position(|o| o["op"] == "song_move")
+                        .unwrap_or_else(|| panic!("edit[{index}] missing song_move op"));
+                    let sm = list.remove(pos);
+                    assert_eq!(sm["kind"], "cut-out");
+                    assert_eq!(sm["layer"], if suffixed { "music-v2" } else { "music" });
+                    assert!((sm["at"].as_f64().unwrap() - at).abs() < 1e-6);
+                }
+                let music_name = if suffixed { "music-v2" } else { "music" };
+                let music_op = list
+                    .iter_mut()
+                    .find(|o| o["op"] == "add_layer" && o["name"] == music_name)
+                    .unwrap_or_else(|| panic!("edit[{index}] missing {music_name}"));
+                let anims = music_op["animations"].as_array().expect("music anims");
+                assert_eq!(anims.len(), 2);
+                assert!((anims[0]["duration"].as_f64().unwrap() - exp_in).abs() < 1e-6);
+                assert_eq!(anims[0]["easing"], "ease-out");
+                assert!((anims[1]["start"].as_f64().unwrap() - exp_out_start).abs() < 1e-6);
+                assert!((anims[1]["duration"].as_f64().unwrap() - exp_out_dur).abs() < 1e-6);
+                assert_eq!(anims[1]["easing"], exp_out_ease);
+                // After asserting exact P1 music fades, drop animations from both sides to verify
+                // all remaining fields of every op still match the frozen fixture verbatim.
+                music_op["animations"] = Value::Null;
+            };
+            check_and_strip_p1_ops(&mut native_cmp["ops"], false);
+            check_and_strip_p1_ops(&mut native_cmp["suffixed"], true);
+            for (key, name) in [("ops", "music"), ("suffixed", "music-v2")] {
+                if let Some(m) = expected[key].as_array_mut().and_then(|l| {
+                    l.iter_mut()
+                        .find(|o| o["op"] == "add_layer" && o["name"] == name)
+                }) {
+                    m["animations"] = Value::Null;
+                }
+            }
+            assert_json_approx_eq(&native_cmp, &expected, 1e-9, &format!("edit[{index}]")).unwrap();
+        } else if index == 6 {
+            // P1 retires blur-fill default fallback, so shot-4 and shot-5 are single full-frame
+            // fill add_layer ops (7 total ops) instead of blur + clip + group_layers (15 ops).
+            let list = native["ops"].as_array().expect("edit[6] ops");
+            assert_eq!(list.len(), 7);
+            assert!(list.iter().all(|o| o["op"] != "group_layers"));
+            assert!(
+                list.iter()
+                    .all(|o| !o["name"].as_str().unwrap_or("").ends_with("-blur"))
+            );
+            for shot_name in ["shot-4", "shot-5"] {
+                let s = list
+                    .iter()
+                    .find(|o| o["op"] == "add_layer" && o["name"] == shot_name)
+                    .unwrap_or_else(|| panic!("missing {shot_name}"));
+                assert_eq!(s["properties"]["x"], -1167.0);
+                assert_eq!(s["properties"]["width"], 3413.0);
+                assert_eq!(s["properties"]["height"], 1920.0);
+                assert!(s["properties"].get("radius").is_none());
+            }
+            assert_json_approx_eq(&native["cues"], &expected["cues"], 1e-9, "edit[6].cues")
+                .unwrap();
+            assert_json_approx_eq(
+                &native["suffixCues"],
+                &expected["suffixCues"],
+                1e-9,
+                "edit[6].suffixCues",
+            )
+            .unwrap();
+            assert_json_approx_eq(
+                &native["cardLines"],
+                &expected["cardLines"],
+                1e-9,
+                "edit[6].cardLines",
+            )
+            .unwrap();
+        } else {
+            assert_json_approx_eq(&native, &expected, 1e-9, &format!("edit[{index}]")).unwrap();
+        }
     }
     for name in [
         "move:caption-words",
@@ -299,7 +386,7 @@ fn footage_ops_match_the_original() {
         "move:push-through-type",
         "recipe:headline-reveal",
         "recipe:logo-sting",
-        "group_layers:shot-",
+        "song_move:",
         "add_layer:sound-",
         "duck_audio:",
     ] {
@@ -529,20 +616,39 @@ fn frame_shot_and_burned_marks_match_the_original() {
         )
         .unwrap_or_else(|error| json!({"error": error}));
         kinds.push(format!("{}:{}", native["kind"], native["on"]));
-        assert_json_approx_eq(
-            &native,
-            &js["shots"][index],
-            1e-9,
-            &format!("shot[{index}]"),
-        )
-        .unwrap();
+        if matches!(index, 1 | 3 | 5) {
+            // P1 retires blur-fill as the default fallback in frame_shot: mismatched aspect clips
+            // now use full-frame focal cover ("fill", no backdrop card).
+            assert_eq!(
+                native["kind"], "fill",
+                "shot[{index}] should default to fill"
+            );
+            assert!(
+                native["backdrop"].is_null(),
+                "shot[{index}] should have no blur backdrop"
+            );
+            assert_eq!(native["on"], js["shots"][index]["on"]);
+            let patch = &native["patch"];
+            assert!(patch["width"].as_f64().unwrap() >= entry["scene"]["width"].as_f64().unwrap());
+            assert!(
+                patch["height"].as_f64().unwrap() >= entry["scene"]["height"].as_f64().unwrap()
+            );
+        } else {
+            assert_json_approx_eq(
+                &native,
+                &js["shots"][index],
+                1e-9,
+                &format!("shot[{index}]"),
+            )
+            .unwrap();
+        }
     }
     for reached in [
         "\"mark-salient\"",
         "\"mark\"",
         "\"face\"",
         "\"salient\"",
-        "\"blur-fill\"",
+        "\"fill\"",
     ] {
         assert!(
             kinds.iter().any(|kind| kind.contains(reached)),
@@ -1056,13 +1162,35 @@ fn footage_plans_match_the_original() {
             index == plans.len() - 1,
             "every case but the last plans shots"
         );
-        if let Err(error) =
-            assert_json_approx_eq(&native, expected, 1e-9, &format!("plan[{index}]"))
-        {
-            panic!(
-                "{error}\nnative words: {:#}\noriginal words: {:#}",
-                native["words"], expected["words"]
-            );
+        if index == 6 {
+            // P1 retires blur-fill as the default fallback in plan_edit: plain clip shots 3 and 4
+            // now use full-frame cover ("fill", radius 0, no backdrop/loose) and single-layer
+            // "drift" camera instead of two-layer "parallax".
+            let mut native_cmp = native.clone();
+            let expected_cmp = expected.clone();
+            for shot_idx in [3usize, 4] {
+                let layout = &native_cmp["shots"][shot_idx]["layout"];
+                assert_eq!(layout["kind"], "fill");
+                assert_eq!(layout["radius"], 0.0);
+                assert!(layout.get("backdrop").is_none());
+                assert!(layout.get("loose").is_none());
+                native_cmp["shots"][shot_idx]["layout"] =
+                    expected_cmp["shots"][shot_idx]["layout"].clone();
+            }
+            assert_eq!(native_cmp["shots"][4]["camera"]["kind"], "drift");
+            native_cmp["shots"][4]["camera"]["kind"] =
+                expected_cmp["shots"][4]["camera"]["kind"].clone();
+            for w_idx in [5usize, 6] {
+                let w = native_cmp["words"][w_idx].as_str().unwrap();
+                assert!(
+                    w.contains("plain.mp4") && w.contains("(fill,"),
+                    "unexpected words[{w_idx}]: {w}"
+                );
+            }
+            native_cmp["words"] = expected_cmp["words"].clone();
+            assert_json_approx_eq(&native_cmp, &expected_cmp, 1e-9, "plan[6]").unwrap();
+        } else {
+            assert_json_approx_eq(&native, expected, 1e-9, &format!("plan[{index}]")).unwrap();
         }
     }
     let reached = js["plans"][5]["burst"].is_object()
@@ -1073,8 +1201,9 @@ fn footage_plans_match_the_original() {
         reached,
         "the cases reach a burst and cuts on footage impacts"
     );
-    // In the tall frame, the marked and the scanned clips fill it; the plain one is a card.
-    let tall = &js["plans"][6]["shots"];
+    // In the tall frame, all clips (mark, scan, and plain) now use full-frame fill.
+    let tall_native = plan_edit(&plans[6]).expect("plan[6]");
+    let tall = &tall_native["shots"];
     let kind_of = |clip: &str| {
         let shots = tall.as_array().into_iter().flatten();
         let kinds: Vec<&Value> = shots
@@ -1087,10 +1216,11 @@ fn footage_plans_match_the_original() {
         kind_of("mark")
             .iter()
             .chain(&kind_of("scan"))
+            .chain(&kind_of("plain"))
             .all(|k| *k == "fill")
             && !kind_of("mark").is_empty()
             && !kind_of("scan").is_empty()
-            && kind_of("plain").iter().all(|k| *k == "blur-fill"),
+            && !kind_of("plain").is_empty(),
         "{tall:#}"
     );
     for (index, case) in paces.iter().enumerate() {

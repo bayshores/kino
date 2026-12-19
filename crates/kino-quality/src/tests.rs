@@ -2244,7 +2244,7 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
     let (_, ops) = held_with(8.0, false, vec![late]);
     assert_eq!(
         ops[1],
-        json!({"op": "update_animation", "animationId": "late", "properties": {"from": {"scaleX": 1.02}}})
+        json!({"op": "update_animation", "layerId": "photo", "animationId": "late", "properties": {"from": {"scaleX": 1.02}}})
     );
 
     // The original's ops on a nested layer (a group turned 90 degrees at scale 2) that already
@@ -2297,14 +2297,14 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
     };
     let finding = Finding::new("held_static", Severity::Warn, "still").with_item("logo");
     let exit = |scale: f64| {
-        json!({"op": "update_animation", "animationId": "exit", "properties": {"keys": [
+        json!({"op": "update_animation", "layerId": "logo", "animationId": "exit", "properties": {"keys": [
             {"t": 0.0, "value": {"scaleX": scale, "x": 120.0}}, {"t": 0.5, "value": {"scaleX": 1.1, "x": 60.0}},
             {"t": 1.0, "value": {"scaleX": 1.0, "x": 0.0}}]}})
     };
     assert_eq!(
         fix_ops_for(&push(true, 10.0), &finding, &view, &doc).ops,
         [
-            json!({"op": "update_animation", "animationId": "zoom", "properties": {"easing": "smooth",
+            json!({"op": "update_animation", "layerId": "logo", "animationId": "zoom", "properties": {"easing": "smooth",
                 "from": {"x": 120.0, "y": 80.0, "scaleX": 1.1, "scaleY": 1.1},
                 "to": {"scaleX": 1.144, "scaleY": 1.144, "x": 120.0, "y": 75.0}}}),
             exit(1.144)
