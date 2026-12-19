@@ -108,6 +108,16 @@ impl FromStr for ToolVerb {
     }
 }
 
+/// Env var set when launching a provider turn whose selected model watches video natively.
+pub const ENV_AGENT_WATCHES_VIDEO: &str = "KINO_AGENT_WATCHES_VIDEO";
+
+/// True when `KINO_AGENT_WATCHES_VIDEO` enables native video watching for this process.
+pub fn env_watches_video() -> bool {
+    std::env::var(ENV_AGENT_WATCHES_VIDEO)
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+}
+
 /// Metadata identifying who invoked an agent verb and how gating/metering applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +131,8 @@ pub struct CallerContext {
     pub cwd: Option<String>,
     pub allow_held: bool,
     pub force_stop: bool,
+    #[serde(default)]
+    pub watches_video: bool,
     pub meter_file: Option<PathBuf>,
     /// Set only when the person allowed this call in the app (approvals::run_approved); never read
     /// from the wire.
@@ -140,6 +152,7 @@ impl Default for CallerContext {
             cwd: None,
             allow_held: false,
             force_stop: false,
+            watches_video: false,
             meter_file: None,
             approved: None,
         }
@@ -151,6 +164,7 @@ impl CallerContext {
     pub fn for_channel(channel: impl Into<String>) -> Self {
         Self {
             channel: channel.into(),
+            watches_video: env_watches_video(),
             ..Self::default()
         }
     }

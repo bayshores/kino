@@ -16,7 +16,7 @@ use chrono::Utc;
 use kino_anim::evaluate_scene;
 use kino_audio::{decode_file, extract_waveform_peaks_default};
 use kino_blocks::safe_area;
-use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, write_still_image};
+use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media, write_still_image};
 use kino_render_gpu::look::{
     CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES, POSTER_SAMPLES,
     POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec, compose_sheet,
@@ -35,7 +35,7 @@ use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// Every `look` mode this app has.
-pub const LOOK_MODES: [&str; 29] = [
+pub const LOOK_MODES: [&str; 30] = [
     "sheet",
     "frame",
     "frames",
@@ -65,6 +65,7 @@ pub const LOOK_MODES: [&str; 29] = [
     "versus",
     "try",
     "heroes",
+    "video",
 ];
 
 pub(crate) fn resolve_project_id(
@@ -341,7 +342,188 @@ fn normalize_mode(raw: &str) -> &str {
         "shots" | "cuts" => "shots",
         "poster" | "thumb" => "poster",
         "proxy" => "proxy",
+        "video" | "watch" => "video",
         _ => raw.trim(),
+    }
+}
+
+/// Whether this `look` call should return a watch-ready video (input `watch` overrides caller).
+fn should_watch_video(caller: &CallerContext, input: &Value) -> bool {
+    input
+        .get("watch")
+        .and_then(Value::as_bool)
+        .unwrap_or(caller.watches_video)
+}
+
+/// Whether the caller explicitly asked to also draw PNG frame/sheet images alongside video.
+fn wants_frames(input: &Value) -> bool {
+    input.get("frames").and_then(Value::as_bool) == Some(true)
+}
+
+/// Directory holding cached watch-ready preview MP4s (one level under `cache/look`, so
+/// `CachePruner::prune_look` bounds total size with oldest-first eviction).
+pub(crate) fn watch_cache_dir(data_dir: &Path) -> PathBuf {
+    CachePruner::new(data_dir).look_dir().join("watch")
+}
+
+fn safe_cache_part(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "item".to_string()
+    } else {
+        cleaned.chars().take(48).collect()
+    }
+}
+
+fn watch_video_path(data_dir: &Path, project_id: &str, rev: u64, scene_id: &str) -> PathBuf {
+    watch_cache_dir(data_dir).join(format!(
+        "{}-r{}-{}.mp4",
+        safe_cache_part(project_id),
+        rev,
+        safe_cache_part(scene_id)
+    ))
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes + 512) / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[derive(Clone, Debug)]
+struct WatchVideoInfo {
+    path: PathBuf,
+    duration: f64,
+    width: u32,
+    height: u32,
+    has_audio: bool,
+    size_bytes: u64,
+}
+
+impl WatchVideoInfo {
+    fn to_json(&self) -> Value {
+        json!({
+            "path": self.path.to_string_lossy(),
+            "duration": (self.duration * 1000.0).round() / 1000.0,
+            "width": self.width,
+            "height": self.height,
+            "hasAudio": self.has_audio,
+            "sizeBytes": self.size_bytes,
+        })
+    }
+
+    fn summary_line(&self, cached: bool) -> String {
+        let audio = if self.has_audio {
+            "with audio"
+        } else {
+            "silent"
+        };
+        let state = if cached { "cached" } else { "ready" };
+        format!(
+            "Watch video {state} at {} ({:.1}s, {}x{}, {audio}, {}).",
+            self.path.display(),
+            self.duration,
+            self.width,
+            self.height,
+            format_bytes(self.size_bytes)
+        )
+    }
+}
+
+fn probe_watch_video(
+    path: &Path,
+    fallback_dur: f64,
+    fallback_w: u32,
+    fallback_h: u32,
+) -> WatchVideoInfo {
+    let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let probed = probe_media(&FfmpegPipeConfig::default(), path).ok();
+    WatchVideoInfo {
+        path: path.to_path_buf(),
+        duration: probed
+            .as_ref()
+            .and_then(|p| p.duration_secs)
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(fallback_dur),
+        width: probed.as_ref().and_then(|p| p.width).unwrap_or(fallback_w),
+        height: probed.as_ref().and_then(|p| p.height).unwrap_or(fallback_h),
+        has_audio: probed.as_ref().is_some_and(|p| p.has_audio),
+        size_bytes,
+    }
+}
+
+async fn ensure_watch_video(
+    svc: &AgentService,
+    project_id: &str,
+    rev: u64,
+    doc: Arc<Document>,
+    scene: &Scene,
+    data_dir: &Path,
+) -> Result<(WatchVideoInfo, bool), AgentError> {
+    let out_path = watch_video_path(data_dir, project_id, rev, &scene.id);
+    let (fallback_w, fallback_h) = crate::render::draft_size(scene);
+    let duration = scene.duration.max(0.1);
+    if fs::metadata(&out_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        let info = probe_watch_video(&out_path, duration, fallback_w, fallback_h);
+        return Ok((info, true));
+    }
+
+    let svc_bg = svc.clone();
+    let scene_id = scene.id.clone();
+    let out_bg = out_path.clone();
+    let data_dir_bg = data_dir.to_path_buf();
+    let rendered = tokio::task::spawn_blocking(move || {
+        let dir = watch_cache_dir(&data_dir_bg);
+        fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!(".watch-{}.mp4", uuid::Uuid::new_v4()));
+        let res = crate::render::render_stretch(
+            &svc_bg,
+            doc,
+            &scene_id,
+            (0.0, duration),
+            &tmp,
+            Some(&[]),
+        );
+        if let Err(err) = res {
+            let _ = fs::remove_file(&tmp);
+            return Err(AgentError::Internal(format!(
+                "Could not render watch video: {err}"
+            )));
+        }
+        fs::rename(&tmp, &out_bg)?;
+        let pruner = CachePruner::new(&data_dir_bg);
+        let now_ms = Utc::now().timestamp_millis().max(0) as u64;
+        let _ = pruner.prune_look(None, None, now_ms);
+        Ok::<_, AgentError>(probe_watch_video(&out_bg, duration, fallback_w, fallback_h))
+    })
+    .await
+    .map_err(|e| AgentError::Internal(format!("watch video worker failed: {e}")))??;
+    Ok((rendered, false))
+}
+
+fn attach_watch_video(answer: &mut ToolResponse, info: &WatchVideoInfo, cached: bool) {
+    if let Some(obj) = answer.data.as_object_mut() {
+        obj.insert("watchVideo".to_string(), info.to_json());
+    }
+    let line = info.summary_line(cached);
+    if !answer.text.contains(&info.path.display().to_string()) {
+        if !answer.text.is_empty() {
+            answer.text.push('\n');
+        }
+        answer.text.push_str(&line);
     }
 }
 
@@ -375,6 +557,21 @@ pub async fn handle_look(
 
     if mode == "proxy" {
         return mode_proxy(svc, &scene, input, &data_dir).await;
+    }
+    let watch = should_watch_video(caller, input);
+    let include_frames = wants_frames(input);
+    if mode == "video" {
+        let (info, cached) =
+            ensure_watch_video(svc, &project_id, rev, Arc::clone(&doc), &scene, &data_dir).await?;
+        let data = json!({
+            "mode": "video",
+            "project": project_id,
+            "rev": rev,
+            "scene": scene.id,
+            "cached": cached,
+            "watchVideo": info.to_json(),
+        });
+        return Ok(ToolResponse::ok(data, info.summary_line(cached)));
     }
     if mode == "viewer" || mode == "critique" {
         let packet = crate::viewer::PacketLook {
@@ -416,6 +613,26 @@ pub async fn handle_look(
             crate::references::record_versus(svc, &project_id, rev).await?;
             answer
         };
+        if mode == "reference" && watch {
+            let ref_file = answer
+                .data
+                .get("ref")
+                .and_then(Value::as_str)
+                .and_then(|id| crate::references::read_record(&data_dir, id))
+                .and_then(|r| r.file)
+                .map(PathBuf::from)
+                .filter(|p| p.is_file());
+            if let Some(video_path) = ref_file {
+                let info = probe_watch_video(&video_path, 0.0, 0, 0);
+                attach_watch_video(&mut answer, &info, true);
+            }
+            if !include_frames {
+                if let Some(obj) = answer.data.as_object_mut() {
+                    obj.remove("path");
+                }
+                return Ok(answer);
+            }
+        }
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
@@ -445,19 +662,29 @@ pub async fn handle_look(
         return Ok(answer);
     }
     if mode == "review" {
+        let watch_only = watch && !include_frames;
         let look = crate::review::ReviewLook {
             svc,
             project_id: &project_id,
             rev,
-            doc,
-            scene,
+            doc: Arc::clone(&doc),
+            scene: scene.clone(),
             codes: &codes,
             state: &state,
             input,
             cli: caller.client.as_deref() == Some("cli"),
+            watch_only,
         };
         let mut answer = Box::pin(crate::review::look_review(look)).await?;
-        attach_pictures(&mut answer, input)?;
+        if watch {
+            let (info, cached) =
+                ensure_watch_video(svc, &project_id, rev, Arc::clone(&doc), &scene, &data_dir)
+                    .await?;
+            attach_watch_video(&mut answer, &info, cached);
+        }
+        if !watch_only {
+            attach_pictures(&mut answer, input)?;
+        }
         return Ok(answer);
     }
     if mode == "board" {
@@ -524,6 +751,46 @@ pub async fn handle_look(
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
+    if mode == "source" && watch && !include_frames {
+        let records = svc.media().read_all_records()?;
+        let found_src = source_clip(
+            &doc,
+            &codes,
+            &records,
+            &project_id,
+            state.extra.get("footage"),
+            mode,
+            input,
+        )
+        .map(|(src, _)| src)
+        .or_else(|| {
+            scene
+                .layers
+                .iter()
+                .find(|l| l.layer_type == LayerType::Video && !l.src.is_empty())
+                .map(|l| l.src.clone())
+        });
+        if let Some(src) = found_src
+            && let Some(video_path) = resolve_media_file(svc, &src)
+        {
+            let info = probe_watch_video(&video_path, scene.duration.max(0.1), 0, 0);
+            let mut answer = ToolResponse::ok(
+                json!({ "mode": "source", "rev": rev, "source": video_path }),
+                String::new(),
+            );
+            attach_watch_video(&mut answer, &info, true);
+            return Ok(answer);
+        }
+        let (info, cached) =
+            ensure_watch_video(svc, &project_id, rev, Arc::clone(&doc), &scene, &data_dir).await?;
+        let mut answer = ToolResponse::ok(
+            json!({ "mode": "source", "rev": rev, "scene": scene.id }),
+            String::new(),
+        );
+        attach_watch_video(&mut answer, &info, cached);
+        return Ok(answer);
+    }
+
     let (scene_shots, shot_unknown_lines) =
         if mode == "sheet" && (asked || stretch || doc.scenes.len() <= 1) {
             let (_, shots, unknown) = crate::review::scene_shots_for(svc, &doc, &scene).await;
@@ -596,6 +863,9 @@ pub async fn handle_look(
     let mode_str = mode.to_string();
     let pid_owned = project_id.clone();
 
+    let watch_target = (mode == "source" && watch && include_frames)
+        .then(|| (Arc::clone(&doc), scene.clone(), data_dir.clone()));
+
     let media = StageMedia::new(svc.media());
     let (answer, seen) = tokio::task::spawn_blocking(move || {
         let mode = mode_str.as_str();
@@ -641,6 +911,11 @@ pub async fn handle_look(
     .await
     .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))??;
     let mut answer = answer;
+    if let Some((watch_doc, watch_scene, watch_dir)) = watch_target {
+        let (info, cached) =
+            ensure_watch_video(svc, &project_id, rev, watch_doc, &watch_scene, &watch_dir).await?;
+        attach_watch_video(&mut answer, &info, cached);
+    }
     if let Some(((said, text), muted)) = source_sound {
         with_clip_sound(&mut answer, &said, &text, muted);
     }
@@ -1752,4 +2027,119 @@ fn resolve_media_file(svc: &AgentService, src: &str) -> Option<PathBuf> {
         return Some(direct);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ServiceConfig;
+
+    #[test]
+    fn watch_cache_dir_lives_under_look_cache_for_pruning() {
+        let root = std::env::temp_dir().join(format!("kino-watch-dir-{}", uuid::Uuid::new_v4()));
+        let dir = watch_cache_dir(&root);
+        let look_dir = CachePruner::new(&root).look_dir();
+        assert_eq!(dir.parent(), Some(look_dir.as_path()));
+        assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("watch"));
+    }
+
+    #[tokio::test]
+    async fn look_video_renders_and_reuses_cached_mp4_and_review_skips_pngs() {
+        let dir = std::env::temp_dir().join(format!("kino-look-video-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
+        let created = svc
+            .call(
+                crate::ToolVerb::Project,
+                json!({
+                    "action": "create",
+                    "id": "p-watch",
+                    "name": "Watch Test",
+                    "width": 640,
+                    "height": 360,
+                    "duration": 0.4,
+                    "fps": 15
+                }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("create project");
+        assert!(created.ok, "{}", created.text);
+
+        let edit = svc
+            .call(
+                crate::ToolVerb::Edit,
+                json!({
+                    "project": "p-watch",
+                    "ops": [{
+                        "op": "add_layer",
+                        "layer": {
+                            "type": "text",
+                            "name": "Title",
+                            "text": "Watch",
+                            "x": 120,
+                            "y": 140,
+                            "width": 400,
+                            "height": 80,
+                            "fontSize": 48,
+                            "fill": "#ffffff"
+                        }
+                    }]
+                }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("add text");
+        assert!(edit.ok, "{}", edit.text);
+
+        let first = handle_look(
+            &svc,
+            &json!({ "project": "p-watch", "mode": "video" }),
+            &CallerContext::default(),
+        )
+        .await
+        .expect("first look video");
+        assert!(first.ok, "{}", first.text);
+        assert_eq!(first.data["cached"], false);
+        let path_str = first.data["watchVideo"]["path"].as_str().expect("path");
+        let video_path = PathBuf::from(path_str);
+        assert!(video_path.is_file());
+        assert!(video_path.starts_with(watch_cache_dir(&dir)));
+        let mtime1 = fs::metadata(&video_path).unwrap().modified().unwrap();
+        assert!(first.data["watchVideo"]["sizeBytes"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(first.data["watchVideo"]["width"], 640);
+        assert_eq!(first.data["watchVideo"]["height"], 360);
+        assert_eq!(first.data["watchVideo"]["hasAudio"], false);
+
+        // Second call reuses the cached MP4 without re-encoding.
+        let second = handle_look(
+            &svc,
+            &json!({ "project": "p-watch", "mode": "video" }),
+            &CallerContext::default(),
+        )
+        .await
+        .expect("second look video");
+        assert!(second.ok, "{}", second.text);
+        assert_eq!(second.data["cached"], true);
+        let mtime2 = fs::metadata(&video_path).unwrap().modified().unwrap();
+        assert_eq!(mtime1, mtime2);
+
+        // Native video caller on look review attaches watchVideo and skips PNG contact sheets.
+        let video_caller = CallerContext {
+            watches_video: true,
+            ..Default::default()
+        };
+        let review = handle_look(
+            &svc,
+            &json!({ "project": "p-watch", "mode": "review" }),
+            &video_caller,
+        )
+        .await
+        .expect("review watch-only");
+        assert!(review.ok, "{}", review.text);
+        assert_eq!(review.data["pages"], json!([]));
+        assert!(review.data.get("images").is_none());
+        assert_eq!(review.data["watchVideo"]["path"], path_str);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

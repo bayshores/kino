@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Video-capable models watch your video and audio.
 - Simpler Settings: five sections, extras in Advanced.
 - Effort is a slider that glows hotter as it rises.
 - Top bar groups keep their boxes on every screen.

@@ -190,6 +190,9 @@ pub struct ProviderConfig {
     pub tools: ProviderToolsMode,
     #[serde(default = "default_true")]
     pub stream: bool,
+    /// True when the chosen model watches video natively (sets `KINO_AGENT_WATCHES_VIDEO=1`).
+    #[serde(default)]
+    pub watches_video: bool,
     #[serde(default)]
     pub env_overrides: BTreeMap<String, String>,
 }
@@ -322,6 +325,23 @@ pub fn sanitized_agent_env(
         env.insert(key.clone(), value.clone());
     }
     env
+}
+
+/// Propagate `KINO_AGENT_WATCHES_VIDEO=1` into both the spawned agent env and its MCP server env
+/// when the chosen model watches video natively; clear it otherwise.
+pub fn apply_watches_video_env(
+    child_env: &mut HashMap<String, String>,
+    mcp_env: &mut BTreeMap<String, String>,
+    watches_video: bool,
+) {
+    let key = crate::types::ENV_AGENT_WATCHES_VIDEO;
+    if watches_video {
+        child_env.insert(key.to_string(), "1".to_string());
+        mcp_env.insert(key.to_string(), "1".to_string());
+    } else {
+        child_env.remove(key);
+        mcp_env.remove(key);
+    }
 }
 
 /// Write a private `mcp.json` file in `folder` for Claude Code `--mcp-config` injection.
@@ -1418,7 +1438,14 @@ where
     ensure_private_dir(&config.cwd)?;
 
     let current_env: HashMap<String, String> = std::env::vars().collect();
-    let child_env = sanitized_agent_env(&current_env, &config.env_overrides);
+    let mut child_env = sanitized_agent_env(&current_env, &config.env_overrides);
+    let mut effective_config = config.clone();
+    apply_watches_video_env(
+        &mut child_env,
+        &mut effective_config.mcp.env,
+        config.watches_video,
+    );
+    let config = &effective_config;
 
     if config.kind == ProviderKind::Agy {
         let mut cmd = Command::new(&config.program);
@@ -1628,6 +1655,7 @@ mod tests {
             effort: None,
             tools: ProviderToolsMode::KinoOnly,
             stream: true,
+            watches_video: false,
             env_overrides: BTreeMap::new(),
         }
     }
@@ -2118,5 +2146,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watches_video_env_is_set_only_when_enabled() {
+        let mut child = HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
+        let mut mcp = BTreeMap::new();
+        apply_watches_video_env(&mut child, &mut mcp, true);
+        assert_eq!(
+            child
+                .get(crate::types::ENV_AGENT_WATCHES_VIDEO)
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            mcp.get(crate::types::ENV_AGENT_WATCHES_VIDEO)
+                .map(String::as_str),
+            Some("1")
+        );
+        apply_watches_video_env(&mut child, &mut mcp, false);
+        assert!(!child.contains_key(crate::types::ENV_AGENT_WATCHES_VIDEO));
+        assert!(!mcp.contains_key(crate::types::ENV_AGENT_WATCHES_VIDEO));
     }
 }

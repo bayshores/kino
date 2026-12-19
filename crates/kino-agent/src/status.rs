@@ -717,7 +717,7 @@ pub async fn handle_status(
     } else if err_count > 0 {
         "check {\"fix\":\"auto\"}".to_string()
     } else {
-        "look {\"mode\":\"sheet\"}".to_string()
+        review_step_next(caller).to_string()
     };
 
     let mut data = json!({
@@ -754,6 +754,14 @@ pub async fn handle_status(
     }
 
     Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next))
+}
+
+fn review_step_next(caller: &CallerContext) -> &'static str {
+    if caller.watches_video {
+        "look {\"mode\":\"video\"}"
+    } else {
+        "look {\"mode\":\"sheet\"}"
+    }
 }
 
 fn clamped_page_req(page: usize) -> usize {
@@ -1055,5 +1063,19 @@ mod tests {
         .expect("status");
         assert_single_json_next(resp.next.as_deref());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_routes_review_step_by_watches_video_capability() {
+        let plain = CallerContext::default();
+        assert_eq!(review_step_next(&plain), "look {\"mode\":\"sheet\"}");
+        assert_single_json_next(Some(review_step_next(&plain)));
+
+        let watcher = CallerContext {
+            watches_video: true,
+            ..Default::default()
+        };
+        assert_eq!(review_step_next(&watcher), "look {\"mode\":\"video\"}");
+        assert_single_json_next(Some(review_step_next(&watcher)));
     }
 }

@@ -3201,11 +3201,15 @@ async fn start_agent_run(
         .and_then(|p| p.to_str().map(ToString::to_string))
         .unwrap_or_else(|| "kino".to_string());
     let app_key = target_provider.as_str();
-    let launch = ModelCache::load(&ModelCache::path_in(&service.config().data_dir)).launch(
+    let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
+    let saved_model = settings.agents.models.get(app_key).map(String::as_str);
+    let launch = model_cache.launch(
         target_provider,
-        settings.agents.models.get(app_key).map(String::as_str),
+        saved_model,
         settings.agents.efforts.get(app_key).map(String::as_str),
     );
+    let watches_video =
+        model_cache.watches_video(target_provider, launch.model.as_deref(), saved_model);
 
     let config = ProviderConfig {
         kind: target_provider,
@@ -3226,6 +3230,7 @@ async fn start_agent_run(
             kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
         },
         stream: true,
+        watches_video,
         // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
         env_overrides: agent_env
             .get("PATH")
@@ -5833,6 +5838,7 @@ fn model_lists(cache: &ModelCache) -> BTreeMap<String, crate::state::AgentModelL
                     id: m.id,
                     name: m.name,
                     efforts: m.efforts,
+                    watches_video: m.watches_video,
                 })
                 .collect();
             let menu = crate::state::AgentModelList {
@@ -7011,5 +7017,49 @@ mod tests {
         let (removed_prev, _) = clear_cache_target(&temp.path, "preview");
         assert_eq!(removed_prev, 1);
         assert!(!seg_file.exists());
+    }
+
+    #[test]
+    fn model_lists_propagates_watches_video_to_app_state() {
+        use kino_agent::provider_models::{ModelList, ProviderModel};
+
+        let mut cache = ModelCache::default();
+        let key = BinaryKey {
+            path: "/bin/agy".to_string(),
+            size: 128,
+            modified_ms: 42,
+        };
+        cache.put(
+            ProviderKind::Agy,
+            key,
+            1_000,
+            ModelList {
+                models: vec![
+                    ProviderModel {
+                        id: "gemini-2.5-pro".to_string(),
+                        name: "Gemini 2.5 Pro".to_string(),
+                        efforts: vec!["low".to_string(), "high".to_string()],
+                        variants: Vec::new(),
+                        watches_video: true,
+                    },
+                    ProviderModel {
+                        id: "claude-sonnet".to_string(),
+                        name: "Claude Sonnet".to_string(),
+                        efforts: Vec::new(),
+                        variants: Vec::new(),
+                        watches_video: false,
+                    },
+                ],
+                default_efforts: vec!["low".to_string()],
+            },
+        );
+        let state = AppState {
+            agent_model_lists: model_lists(&cache),
+            ..Default::default()
+        };
+        let agy = state.agent_model_lists.get("agy").expect("agy list");
+        assert_eq!(agy.models.len(), 2);
+        assert!(agy.models[0].watches_video);
+        assert!(!agy.models[1].watches_video);
     }
 }

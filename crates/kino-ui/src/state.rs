@@ -1224,6 +1224,8 @@ pub struct AgentModelChoice {
     pub id: String,
     pub name: String,
     pub efforts: Vec<String>,
+    #[serde(default)]
+    pub watches_video: bool,
 }
 
 /// An agent app's menu list: its models, and the levels it takes with its own default model.

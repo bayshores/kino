@@ -697,7 +697,23 @@ pub fn render_new_video_with_motion(
     // control that opened them. On a window too short for that they open above the card.
     let card_left = ((width - card_w) * 0.5).max(pad_x);
     let menu_top = composer_top + card_h + 8.0;
-    let place = if menu_top + 190.0 <= height {
+    let menu_needed = if state.new_video_popover == NewVideoPopover::Agent {
+        let shown = state.new_video_model_app.as_deref();
+        let has_efforts = shown.is_some_and(|app| {
+            let key = agent_kind_key(app);
+            state.agent_model_lists.get(key).is_some_and(|list| {
+                chosen_model(state, app)
+                    .map_or(!list.default_efforts.is_empty(), |m| !m.efforts.is_empty())
+            })
+        });
+        let has_watch_note = shown
+            .and_then(|app| chosen_model(state, app))
+            .is_some_and(|m| m.watches_video);
+        204.0 + if has_efforts { 64.0 } else { 0.0 } + if has_watch_note { 24.0 } else { 0.0 }
+    } else {
+        190.0
+    };
+    let place = if menu_top + menu_needed <= height - 12.0 {
         PopoverPlace::Below(menu_top)
     } else {
         PopoverPlace::Above((height - composer_top + 12.0).max(16.0))
@@ -1682,22 +1698,25 @@ fn agent_model_column(
         .get(kind)
         .map(|list| list.models.clone())
         .unwrap_or_default();
-    let choices = std::iter::once((None, "Default".to_string()))
-        .chain(listed.into_iter().map(|m| (Some(m.id), m.name)));
+    let choices = std::iter::once((None, "Default".to_string(), false)).chain(
+        listed
+            .into_iter()
+            .map(|m| (Some(m.id), m.name, m.watches_video)),
+    );
     let ring = theme.sapphire_ink.opacity(0.14);
     let mut column = div()
         .id("nv-ag-models")
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .w(px(196.0))
+        .w(px(216.0))
         .max_h(px(184.0))
         .overflow_y_scroll()
         .mr(px(6.0))
         .pr(px(6.0))
         .border_r_1()
         .border_color(palette.pill_border);
-    for (index, (model, name)) in choices.enumerate() {
+    for (index, (model, name, watches_video)) in choices.enumerate() {
         let active = model == chosen;
         let cb = on_event.cloned();
         let app = app.to_string();
@@ -1722,7 +1741,10 @@ fn agent_model_column(
                 FontWeight::MEDIUM
             })
             .flex()
+            .flex_row()
             .items_center()
+            .justify_between()
+            .gap(px(8.0))
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(move |s| s.bg(ring))
@@ -1736,10 +1758,29 @@ fn agent_model_column(
                 }
             });
         item = picked_option(item, active, false, palette, theme);
+        let active_note_ink = option_ink(palette, theme).1.opacity(0.75);
+        let video_note = watches_video.then(|| {
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(if active {
+                    active_note_ink
+                } else {
+                    palette.ink_muted
+                })
+                .child("Video")
+        });
         column = column.child(
-            item.child(option_words(active, 0.0, palette, theme, move |_| {
-                vec![div().truncate().child(name).into_any_element()]
-            })),
+            item.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(option_words(active, 0.0, palette, theme, move |_| {
+                        vec![div().min_w_0().truncate().child(name).into_any_element()]
+                    })),
+            )
+            .children(video_note),
         );
     }
     column
@@ -2627,13 +2668,25 @@ fn render_active_popover(
             let models = shown.map(|app| agent_model_column(state, app, palette, theme, on_event));
             let efforts =
                 shown.and_then(|app| agent_effort_row(state, app, palette, theme, on_event));
+            let watch_note = shown
+                .and_then(|app| chosen_model(state, app))
+                .filter(|m| m.watches_video)
+                .map(|_| {
+                    div()
+                        .mt(px(6.0))
+                        .px(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(palette.ink_muted)
+                        .child("Watches your video and audio")
+                });
             Some(
                 menu_shell(theme, palette, 18.0)
                     .p(px(10.0))
                     .flex()
                     .flex_col()
                     .child(div().flex().flex_row().children(models).child(list))
-                    .children(efforts),
+                    .children(efforts)
+                    .children(watch_note),
             )
         }
     }

@@ -41,8 +41,8 @@ const MODEL_ID_MAX: usize = 128;
 const CLAUDE_REQUEST_ID: &str = "kino-models";
 /// Longest effort level kino passes on.
 const EFFORT_MAX: usize = 16;
-/// Kept lists of an older shape (before effort levels) are asked again.
-const LIST_VERSION: u32 = 2;
+/// Kept lists of an older shape (before effort levels and video-watching capability) are asked again.
+const LIST_VERSION: u32 = 3;
 /// Effort words in rising order, only to sort levels an app lists out of order (Antigravity);
 /// a word not here keeps its listed place after these.
 const EFFORT_ORDER: [&str; 8] = [
@@ -61,6 +61,9 @@ pub struct ProviderModel {
     /// order (the first is used when no level is chosen).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<EffortVariant>,
+    /// Whether this model watches video natively (with audio when present).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watches_video: bool,
 }
 
 /// One listed model that is another model at one effort level.
@@ -220,6 +223,31 @@ impl ModelCache {
         let list = self.list(kind);
         resolve_launch(saved_model, saved_effort, &list)
     }
+
+    /// True when the resolved launch model (or saved model entry in the cache) watches video.
+    pub fn watches_video(
+        &self,
+        kind: ProviderKind,
+        resolved_id: Option<&str>,
+        saved_id: Option<&str>,
+    ) -> bool {
+        let models = self.models(kind);
+        if let Some(id) = resolved_id
+            && let Some(m) = models
+                .iter()
+                .find(|m| m.id == id || m.variants.iter().any(|v| v.id == id))
+        {
+            return m.watches_video;
+        }
+        if let Some(id) = saved_id
+            && let Some(m) = models.iter().find(|m| m.id == id)
+        {
+            return m.watches_video;
+        }
+        resolved_id
+            .or(saved_id)
+            .is_some_and(|id| model_watches_video(id, ""))
+    }
 }
 
 /// See `ModelCache::launch`. A model listed once per level starts as the listed id of the
@@ -313,8 +341,97 @@ fn usable_id(id: &str) -> bool {
         && !id.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Pure fallback check for known native video-watching model families when a provider does not
+/// report explicit video capability fields.
+pub fn model_watches_video(id: &str, name: &str) -> bool {
+    let combined = format!("{} {}", id.to_ascii_lowercase(), name.to_ascii_lowercase());
+    if combined.contains("gemini")
+        || combined.contains("qwen2.5-omni")
+        || combined.contains("qwen3-omni")
+    {
+        return true;
+    }
+    astra_watches_video(&combined)
+}
+
+/// Matches `astra-6.3`, `astra 6.3`, `astra-6.4`+, `astra-7`+ and prefix forms like
+/// `gpt-6.3-astra` / `GPT-6.3-Astra` while leaving earlier versions (`6.2`, `6`, `5`) false.
+fn astra_watches_video(lower: &str) -> bool {
+    let version_ok = |ver: &str| -> bool {
+        let mut parts = ver.split('.');
+        let Some(major) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+            return false;
+        };
+        if major >= 7 {
+            return true;
+        }
+        if major == 6
+            && let Some(minor) = parts.next().and_then(|s| s.parse::<u32>().ok())
+        {
+            return minor >= 3;
+        }
+        false
+    };
+
+    let mut rest = lower;
+    while let Some(pos) = rest.find("astra") {
+        // Suffix form: `astra-6.3`, `astra 6.4`, `astra-7`
+        let after = &rest[pos + "astra".len()..];
+        let trimmed_after = after.trim_start_matches(['-', '_', ' ', ':']);
+        if trimmed_after.len() < after.len() {
+            let end = trimmed_after
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(trimmed_after.len());
+            if end > 0 && version_ok(&trimmed_after[..end]) {
+                return true;
+            }
+        }
+        // Prefix form: `gpt-6.3-astra`, `6.3 astra`, `gpt-7-astra`
+        let before = &rest[..pos];
+        let trimmed_before = before.trim_end_matches(['-', '_', ' ', ':']);
+        if trimmed_before.len() < before.len() {
+            let start = trimmed_before
+                .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .map_or(0, |i| i + 1);
+            if start < trimmed_before.len() && version_ok(&trimmed_before[start..]) {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
+}
+
+/// Reads provider-reported video capability fields first, falling back to `model_watches_video`.
+/// Explicit `supportsVideo: false` always opts out; some CLIs list only `["text", "image"]` in
+/// `inputModalities` even for video-capable models, so an array without `"video"` falls back to
+/// `model_watches_video`.
+fn json_watches_video(model: &Value, id: &str, name: &str) -> bool {
+    if let Some(explicit) = model.get("supportsVideo").and_then(Value::as_bool) {
+        return explicit;
+    }
+    for key in ["modalities", "input_modalities", "inputModalities"] {
+        if let Some(list) = model.get(key).and_then(Value::as_array)
+            && list.iter().any(|entry| {
+                entry
+                    .as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("video"))
+            })
+        {
+            return true;
+        }
+    }
+    model_watches_video(id, name)
+}
+
 /// Adds a model unless its id is unusable or already listed.
-fn push_model(out: &mut Vec<ProviderModel>, id: &str, name: &str, efforts: Vec<String>) {
+fn push_model(
+    out: &mut Vec<ProviderModel>,
+    id: &str,
+    name: &str,
+    efforts: Vec<String>,
+    watches_video: bool,
+) {
     if usable_id(id) && !out.iter().any(|m| m.id == id) && out.len() < MODEL_LIST_LIMIT {
         let name = name.trim();
         out.push(ProviderModel {
@@ -325,6 +442,7 @@ fn push_model(out: &mut Vec<ProviderModel>, id: &str, name: &str, efforts: Vec<S
                 .collect(),
             efforts,
             variants: Vec::new(),
+            watches_video,
         });
     }
 }
@@ -364,7 +482,8 @@ pub fn parse_claude_models(line: &str) -> Option<ModelList> {
             .get("displayName")
             .and_then(Value::as_str)
             .unwrap_or(id);
-        push_model(&mut out.models, id, name, claude_efforts(model));
+        let watches = json_watches_video(model, id, name);
+        push_model(&mut out.models, id, name, claude_efforts(model), watches);
     }
     Some(out)
 }
@@ -397,7 +516,8 @@ pub fn parse_codex_models(result: &Value) -> ModelList {
             .get("displayName")
             .and_then(Value::as_str)
             .unwrap_or(id);
-        push_model(&mut out.models, id, name, efforts);
+        let watches = json_watches_video(model, id, name);
+        push_model(&mut out.models, id, name, efforts, watches);
     }
     out
 }
@@ -435,18 +555,21 @@ pub fn parse_agy_models(stdout: &str) -> ModelList {
     let mut out = ModelList::default();
     for &(id, name) in &lines {
         let Some(base_id) = base_of(id, name) else {
-            push_model(&mut out.models, id, name, Vec::new());
+            let watches = model_watches_video(id, name);
+            push_model(&mut out.models, id, name, Vec::new(), watches);
             continue;
         };
         let Some((_, base_name, level)) = level_of(id, name) else {
             continue;
         };
         if !out.models.iter().any(|m| m.id == base_id) {
-            push_model(&mut out.models, &base_id, base_name, Vec::new());
+            let watches = model_watches_video(&base_id, base_name);
+            push_model(&mut out.models, &base_id, base_name, Vec::new(), watches);
         }
         if let Some(model) = out.models.iter_mut().find(|m| m.id == base_id)
             && !model.variants.iter().any(|v| v.effort == level)
         {
+            model.watches_video |= model_watches_video(id, name);
             model.variants.push(EffortVariant {
                 effort: level.clone(),
                 id: id.to_string(),
@@ -595,5 +718,110 @@ pub async fn ask_models(
         Err(_) => Err(AgentError::Internal(format!(
             "{label} did not list its models in time"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_watches_video_matches_known_families_only() {
+        for (id, name) in [
+            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+            ("gemini-3-flash-high", "Gemini 3 Flash (High)"),
+            ("astra-6.3", "Astra 6.3"),
+            ("gpt-6.3-astra", "GPT-6.3-Astra"),
+            ("gpt-6.4-astra", "GPT-6.4-Astra"),
+            ("gpt-7-astra", "GPT-7-Astra"),
+            ("astra-6.4-preview", "Astra 6.4"),
+            ("my-model", "Astra 6.3 Turbo"),
+            ("astra-7", "Astra 7"),
+            ("astra-7.1", "Astra 7.1"),
+            ("qwen2.5-omni-7b", "Qwen2.5 Omni"),
+            ("qwen3-omni-30b", "Qwen3 Omni"),
+        ] {
+            assert!(
+                model_watches_video(id, name),
+                "expected video support for {id} ({name})"
+            );
+        }
+
+        for (id, name) in [
+            ("haiku", "Haiku 4.5"),
+            ("sonnet", "Sonnet 4.5"),
+            ("opus", "Opus 4.6"),
+            ("gpt-5-codex", "GPT-5 Codex"),
+            ("o3", "o3"),
+            ("astra-6.2", "Astra 6.2"),
+            ("gpt-6.2-astra", "GPT-6.2-Astra"),
+            ("gpt-6-astra", "GPT-6-Astra"),
+            ("gpt-6.2-sol", "GPT-6.2-Sol"),
+            ("fable", "Fable 5.2"),
+            ("astra-5", "Astra 5"),
+            ("qwen2.5-vl-7b", "Qwen2.5 VL"),
+            ("llama-3.3-70b", "Llama 3.3"),
+        ] {
+            assert!(
+                !model_watches_video(id, name),
+                "did not expect video support for {id} ({name})"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_reported_video_capability_overrides_name_fallback() {
+        let claude = r#"{"type":"control_response","response":{"subtype":"success","request_id":"kino-models","response":{"models":[{"value":"custom-v","displayName":"Custom Model","supportsVideo":true},{"value":"gemini-novid","displayName":"Gemini Text","supportsVideo":false},{"value":"sonnet","displayName":"Sonnet 4.5"}]}}}"#;
+        let parsed = parse_claude_models(claude).expect("parsed");
+        assert!(parsed.models[0].watches_video);
+        assert!(!parsed.models[1].watches_video);
+        assert!(!parsed.models[2].watches_video);
+
+        let codex = json!({
+            "data": [
+                { "id": "m1", "model": "mod-vid", "displayName": "Mod Video", "modalities": ["text", "video"] },
+                { "id": "m2", "model": "mod-img", "displayName": "Mod Image", "input_modalities": ["text", "image"] },
+                { "id": "m3", "model": "gemini-in", "displayName": "Gemini In" },
+                { "id": "m4", "model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "inputModalities": ["text", "image"] }
+            ]
+        });
+        let codex = parse_codex_models(&codex);
+        assert!(codex.models[0].watches_video);
+        assert!(!codex.models[1].watches_video);
+        assert!(codex.models[2].watches_video);
+        assert!(codex.models[3].watches_video);
+
+        // Old version 2 entries trigger refresh.
+        let mut cache = ModelCache::default();
+        let key = BinaryKey {
+            path: "/bin/stub".to_string(),
+            size: 10,
+            modified_ms: 20,
+        };
+        cache.put(ProviderKind::ClaudeCode, key.clone(), 100, parsed);
+        assert!(!cache.needs_refresh(ProviderKind::ClaudeCode, &key, 101));
+        cache
+            .entries
+            .get_mut(ProviderKind::ClaudeCode.as_str())
+            .unwrap()
+            .version = 2;
+        assert!(cache.needs_refresh(ProviderKind::ClaudeCode, &key, 101));
+    }
+
+    #[test]
+    fn model_cache_watches_video_resolves_variants_and_explicit_false() {
+        let agy = parse_agy_models(
+            "gemini-2.5-pro-low\tGemini 2.5 Pro (Low)\ngemini-2.5-pro-high\tGemini 2.5 Pro (High)\nclaude-sonnet-4\tClaude Sonnet 4\n",
+        );
+        let mut cache = ModelCache::default();
+        let key = BinaryKey {
+            path: "/bin/agy".to_string(),
+            size: 1,
+            modified_ms: 1,
+        };
+        cache.put(ProviderKind::Agy, key, 10, agy);
+        assert!(cache.watches_video(ProviderKind::Agy, Some("gemini-2.5-pro-high"), None));
+        assert!(cache.watches_video(ProviderKind::Agy, Some("gemini-2.5-pro"), None));
+        assert!(!cache.watches_video(ProviderKind::Agy, Some("claude-sonnet-4"), None));
     }
 }

@@ -79,7 +79,7 @@ pub const LIBRARY_TOPICS: &[&str] = &[
 /// The 3 `library inspire` search kinds (matches `backend/agent/actions.mjs`).
 pub const SEARCH_KINDS: &[&str] = &["videos", "shorts", "sounds"];
 
-/// The 18 `look` modes.
+/// The 19 `look` modes.
 pub const LOOK_MODES: &[&str] = &[
     "sheet",
     "review",
@@ -99,6 +99,7 @@ pub const LOOK_MODES: &[&str] = &[
     "versus",
     "viewer",
     "critique",
+    "video",
 ];
 
 /// The 6 tools that preserve unknown input keys instead of stripping them.
@@ -647,6 +648,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                         ),
                         ("pixels", bool_prop()),
                         ("listen", bool_prop()),
+                        ("deep", bool_prop()),
                         (
                             "limit",
                             JsonNode::obj(vec![
@@ -681,7 +683,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "See frames. sheet (default): 12 by shot; from/to. review: moments/seams (final needs). frame: at t or times. frames: from/to, every:n, times. motion: graph+trace. zoom: layer. strip: anim (every:true). compare: rev. changed: since last. variants. try: sketch clip. source: clips/layer crop. board: storyboard. reference: ref at t. versus: vs refs. viewer: fresh viewer. critique: P0s block final.",
+                    "See frames. sheet (default): 12 by shot; from/to. video: watch mp4. review: moments/seams (final needs). frame: at t or times. frames: from/to, every:n, times. motion: graph+trace. zoom: layer. strip: anim (every:true). compare: rev. changed: since last. variants. try: sketch clip. source: clips/layer crop. board: storyboard. reference: ref at t. versus: vs refs. viewer: fresh viewer. critique: P0s block final.",
                 ),
             ),
             (
@@ -2116,16 +2118,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // New Rust catalog hash after declaring status.fresh alongside reclaimed prose tokens and synced enums.
-        assert_eq!(tools_hash(&tools), "06fea0fd35ea7e72");
+        // Rust catalog hash after adding look mode "video" and check.deep boolean (#81).
+        assert_eq!(tools_hash(&tools), "bc0975a6b4949fa9");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_097);
-        assert_eq!(report.definition_tokens, 4_809);
+        assert_eq!(report.definition_chars, 10_149);
+        assert_eq!(report.definition_tokens, 4_833);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));
