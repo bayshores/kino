@@ -859,16 +859,18 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Stop);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Stop,
-                    question: "Approve rough cut before color and sound?".to_string(),
-                    context_detail: Some("Checkpoint after 3 assembled shots.".to_string()),
+                    question: "Storyboard: 14 shots, 0:30".to_string(),
+                    context_detail: Some(
+                        "Bans I guessed (which are yours?): never: no glow".to_string(),
+                    ),
                     options: Vec::new(),
                     watched_index: 0,
                     span_start_secs: Some(0.0),
                     span_end_secs: Some(18.0),
                     note_text: String::new(),
                     primary_label: "Approve".to_string(),
-                    secondary_label: None,
-                    reject_label: Some("Ask for changes".to_string()),
+                    secondary_label: Some("Approve with note".to_string()),
+                    reject_label: Some("Redo".to_string()),
                 });
                 s
             },
