@@ -139,7 +139,16 @@ fn gates_of(
         .named(format!("the person's answer to {id} (end your turn)")));
     }
     let layers = doc.scenes.iter().map(|scene| scene.layers.len()).sum();
-    if let Some((_, lock)) = crate::direction_lock::lock_needed(state, Some(doc), layers) {
+    let house = if layers > crate::direction_lock::ROUGH_LAYERS
+        && crate::brief_save::has_brief(state.brief.as_ref())
+    {
+        svc.house().others(project_id, Some(&doc.name))
+    } else {
+        Vec::new()
+    };
+    if let Some((_, lock)) =
+        crate::direction_lock::lock_needed_with_house(state, Some(doc), layers, &house)
+    {
         let left = crate::direction_lock::lock_left(state);
         gates.push(
             gate(

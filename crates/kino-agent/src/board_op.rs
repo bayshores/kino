@@ -2115,6 +2115,209 @@ fn keep_shot_ids(shots: &mut [Map<String, Value>], previous: &[Value]) {
     }
 }
 
+/// Infer move kind (`camera`, `type`, `ui`, `transition`) for a minimal string shorthand move.
+fn infer_move_kind(name: &str) -> &'static str {
+    match name {
+        "push" | "drift" | "whip" | "roll" | "frame" | "carry" | "focus-band" => "camera",
+        "ui-plane" => "ui",
+        "light-sweep" | "assemble" => "transition",
+        _ => "type",
+    }
+}
+
+/// Normalize a minimal string move shorthand into the canonical `{none}` or `{kind, name, ref}` shape.
+fn normalize_move_shorthand(raw: &str, cue: f64, names: &[String]) -> Value {
+    let trimmed = raw.trim();
+    let lower = trimmed
+        .to_lowercase()
+        .split(|c: char| c.is_whitespace() || c == '_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if matches!(
+        lower.as_str(),
+        "" | "none" | "cut" | "hard-cut" | "plain-cut" | "straight-cut" | "plain"
+    ) {
+        return json!({ "none": "clean cut" });
+    }
+    let mapped = match lower.as_str() {
+        "slow-push" | "push-in" | "zoom-in" => "push",
+        "kicker-headline" => "headline-write",
+        other => other,
+    };
+    let cue_label = format!("{:.2}", cue.clamp(0.0, 9999.0));
+    let cue_clean = cue_label.trim_end_matches('0').trim_end_matches('.');
+    let mut obj = json!({
+        "kind": infer_move_kind(mapped),
+        "name": mapped,
+        "ref": format!("auto@{cue_clean}"),
+    });
+    if !names.iter().any(|n| n == mapped) && PLANNED_MOVES.contains(&mapped) {
+        obj["planned"] = json!(true);
+    }
+    obj
+}
+
+/// Snap `time` to the nearest beat on `rhythm` grid (`offset + k * 60/bpm`), clamped >= `min_time`.
+fn snap_to_rhythm(time: f64, min_time: f64, rhythm: &kino_schema::Rhythm) -> f64 {
+    if !rhythm.bpm.is_finite() || rhythm.bpm <= 0.0 {
+        return time.max(min_time);
+    }
+    let period = 60.0 / rhythm.bpm;
+    let offset = if rhythm.offset.is_finite() {
+        rhythm.offset
+    } else {
+        0.0
+    };
+    let k = ((time - offset) / period).round();
+    let snapped = offset + k * period;
+    if snapped >= min_time - 1e-4 {
+        r3(snapped.max(min_time))
+    } else {
+        let next_k = ((min_time - offset) / period).ceil();
+        r3((offset + next_k * period).max(min_time))
+    }
+}
+
+/// Fill omitted fields on minimal-intent board shots without altering explicit full 12-field shots.
+/// Computes sequential (or `document.rhythm` beat-snapped) `cue` timestamps with zero gaps/overlaps,
+/// full-frame focal `crop`, `pacing`, `follow`, and `sound`.
+#[allow(clippy::too_many_arguments)]
+fn normalize_minimal_shot(
+    doc: &Document,
+    raw: &Value,
+    index: usize,
+    total: usize,
+    cursor: &mut f64,
+    scene_duration: f64,
+    names: &[String],
+    ctx: &Ctx<'_>,
+) -> Value {
+    let Some(given) = raw.as_object() else {
+        return raw.clone();
+    };
+    let mut shot = given.clone();
+    let is_last = index + 1 == total;
+    let remaining_shots = (total.saturating_sub(index)).max(1) as f64;
+    let remaining_time = (scene_duration - *cursor).max(0.5);
+
+    let explicit_cue = num(shot.get("cue")).filter(|c| *c >= 0.0);
+    let cue = explicit_cue.unwrap_or_else(|| r3(*cursor));
+    let raw_dur = num(shot.get("dur"))
+        .filter(|d| *d > 0.0)
+        .unwrap_or_else(|| r3((remaining_time / remaining_shots).max(0.5)));
+
+    let dur = if explicit_cue.is_none()
+        && let Some(rhythm) = doc.rhythm.as_ref().filter(|r| r.bpm > 0.0)
+    {
+        if is_last && shot.get("dur").is_none_or(Value::is_null) && scene_duration > cue + 0.1 {
+            r3(scene_duration - cue)
+        } else {
+            let snapped_end = snap_to_rhythm(cue + raw_dur, cue + 0.25, rhythm);
+            let bounded_end = if is_last && scene_duration > cue + 0.25 {
+                snapped_end.min(scene_duration)
+            } else {
+                snapped_end
+            };
+            r3((bounded_end - cue).max(0.25))
+        }
+    } else {
+        r3(raw_dur)
+    };
+
+    shot.entry("cue").or_insert_with(|| json!(cue));
+    if explicit_cue.is_none() && doc.rhythm.is_some() {
+        shot.insert("dur".into(), json!(dur));
+    } else {
+        shot.entry("dur").or_insert_with(|| json!(dur));
+    }
+    *cursor = r3(cue + dur);
+
+    if shot.get("pacing").is_none_or(Value::is_null) {
+        let default_pacing = if doc.rhythm.is_some() {
+            "beat_cut"
+        } else {
+            "phrase_flow"
+        };
+        shot.insert("pacing".into(), json!(default_pacing));
+    }
+    if shot.get("media").is_none_or(Value::is_null) {
+        shot.insert("media".into(), json!(NONE));
+    }
+
+    let media_is_none = is_none(shot.get("media"));
+    let media_kind = if media_is_none {
+        None
+    } else {
+        shot.get("media")
+            .and_then(Value::as_str)
+            .and_then(|m| ctx.media(doc, m, &["video", "image"]).ok())
+            .map(|f| f.kind.to_string())
+    };
+    let is_video = media_kind.as_deref() == Some("video");
+
+    if shot.get("in").is_none_or(Value::is_null) {
+        shot.insert("in".into(), if is_video { json!(0) } else { json!(NONE) });
+    }
+    if shot.get("crop").is_none_or(Value::is_null) {
+        shot.insert(
+            "crop".into(),
+            if media_is_none {
+                json!(NONE)
+            } else {
+                json!(WHOLE)
+            },
+        );
+    }
+    if shot.get("subject").is_none_or(Value::is_null) {
+        shot.insert("subject".into(), json!(NONE));
+    }
+    if shot.get("follow").is_none_or(Value::is_null) {
+        shot.insert(
+            "follow".into(),
+            if is_video {
+                json!("steady")
+            } else {
+                json!(NONE)
+            },
+        );
+    }
+    if let Some(text_str) = shot.get("text").and_then(Value::as_str) {
+        let trimmed = text_str.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(NONE) {
+            shot.insert("text".into(), json!({ "text": trimmed }));
+        }
+    } else if shot.get("text").is_none_or(Value::is_null) {
+        shot.insert("text".into(), json!(NONE));
+    }
+    if shot.get("sound").is_none_or(Value::is_null) {
+        shot.insert("sound".into(), json!(NONE));
+    }
+    if let Some(move_str) = shot.get("move").and_then(Value::as_str) {
+        shot.insert(
+            "move".into(),
+            normalize_move_shorthand(move_str, cue, names),
+        );
+    }
+    if shot.get("why").is_none_or(Value::is_null) {
+        let reason = shot
+            .get("text")
+            .and_then(|t| t.get("text"))
+            .and_then(Value::as_str)
+            .map(|t| t.chars().take(MAX_WHY).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                shot.get("move")
+                    .and_then(|m| m.get("name"))
+                    .and_then(Value::as_str)
+                    .map(|m| format!("{m} beat"))
+            })
+            .unwrap_or_else(|| format!("shot {}", index + 1));
+        shot.insert("why".into(), json!(reason));
+    }
+    Value::Object(shot)
+}
+
 /// A board edit: every problem is collected, so the refusal names the first and counts the rest;
 /// nothing is saved unless the whole board is right.
 fn save_board(
@@ -2126,17 +2329,52 @@ fn save_board(
     let scene_index = main_scene(doc).ok_or("the board needs a scene: add_scene first.")?;
     let mut p = Problems::default();
     let sent = op.get("shots").and_then(Value::as_array);
-    let shots_end = sent
-        .into_iter()
-        .flatten()
-        .filter_map(|s| Some(num(s.get("cue"))? + num(s.get("dur"))?))
-        .filter(|end| *end > 0.0)
-        .reduce(f64::max);
+    let scene_duration = doc.scenes[scene_index].duration;
+    let frame = (
+        doc.scenes[scene_index].width,
+        doc.scenes[scene_index].height,
+        scene_duration,
+    );
+    let names = move_names();
+    let raw_shots: Vec<Value> = sent
+        .map(|s| s.iter().take(MAX_SHOTS).cloned().collect())
+        .unwrap_or_default();
+    let mut cursor = 0.0;
+    let sent_shots: Vec<Value> = raw_shots
+        .iter()
+        .enumerate()
+        .map(|(index, shot)| {
+            normalize_minimal_shot(
+                doc,
+                shot,
+                index,
+                raw_shots.len(),
+                &mut cursor,
+                scene_duration,
+                &names,
+                ctx,
+            )
+        })
+        .collect();
+    let shots_end = (!sent_shots.is_empty())
+        .then(|| {
+            sent_shots
+                .iter()
+                .filter_map(|s| Some(num(s.get("cue"))? + num(s.get("dur"))?))
+                .filter(|end| *end > 0.0)
+                .reduce(f64::max)
+        })
+        .flatten();
     let mut own_notes = Vec::new();
+    let default_music = json!(NONE);
+    let music_arg = op
+        .get("music")
+        .filter(|v| !v.is_null())
+        .or(Some(&default_music));
     let music = board_music(
         doc,
         scene_index,
-        op.get("music"),
+        music_arg,
         shots_end,
         ctx,
         &mut p,
@@ -2165,12 +2403,6 @@ fn save_board(
     if !sent.is_some_and(|s| !s.is_empty() && s.len() <= MAX_SHOTS) {
         p.add(format!("shots is a list of 1 to {MAX_SHOTS} shots."));
     }
-    let scene = &doc.scenes[scene_index];
-    let frame = (scene.width, scene.height, scene.duration);
-    let names = move_names();
-    let sent_shots: Vec<Value> = sent
-        .map(|s| s.iter().take(MAX_SHOTS).cloned().collect())
-        .unwrap_or_default();
     let mut shots: Vec<Map<String, Value>> = Vec::new();
     for (index, shot) in sent_shots.iter().enumerate() {
         let last = index + 1 == sent_shots.len();
@@ -3412,4 +3644,159 @@ async fn build(
         document: next,
         notes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_schema::Rhythm;
+
+    #[test]
+    fn minimal_board_shots_compute_sequential_and_rhythm_cues_and_keep_full_shots() {
+        let fonts = FontRegistry::with_bundled();
+        let records = Vec::new();
+        let codes = kino_store::AgentCodes::default();
+
+        // 1. Sequential minimal shots without rhythm (gap-free, non-overlapping).
+        let mut doc = kino_schema::create_document();
+        doc.name = "Minimal Board".into();
+        doc.scenes[0].duration = 6.0;
+        doc.scenes[0].layers.clear();
+        let resolver = RefResolver::new(&doc, &codes);
+        let ctx = Ctx {
+            records: &records,
+            resolver: &resolver,
+            fonts: &fonts,
+        };
+        let mut notes = Vec::new();
+        let op = json!({
+            "op": "board",
+            "shots": [
+                { "dur": 2.0, "text": "Open", "move": "push" },
+                { "dur": 2.0, "text": "Turn", "move": "none" },
+                { "dur": 2.0, "text": "End" }
+            ]
+        });
+        save_board(&mut doc, &op, &ctx, &mut notes).expect("minimal sequential board");
+        let saved = doc.board.as_ref().expect("saved board");
+        assert_eq!(saved.music, "none");
+        assert_eq!(saved.shots.len(), 3);
+        assert_eq!(saved.shots[0].cue, 0.0);
+        assert_eq!(saved.shots[0].dur, 2.0);
+        assert_eq!(saved.shots[1].cue, 2.0);
+        assert_eq!(saved.shots[2].cue, 4.0);
+        assert_eq!(saved.shots[0].pacing, kino_schema::BoardPacing::PhraseFlow);
+        assert_eq!(saved.shots[0].follow, kino_schema::BoardFollow::None);
+        assert_eq!(
+            saved.shots[0].crop,
+            kino_schema::BoardCrop::Keyword("none".into())
+        );
+        assert_eq!(
+            saved.shots[0].sound,
+            kino_schema::BoardSound::None("none".into())
+        );
+
+        // 2. Beat-snapped minimal shots when document.rhythm exists.
+        let mut rdoc = kino_schema::create_document();
+        rdoc.name = "Rhythm Board".into();
+        rdoc.rhythm = Some(Rhythm {
+            bpm: 120.0, // 0.5s beat period
+            offset: 0.0,
+        });
+        rdoc.scenes[0].duration = 4.0;
+        rdoc.scenes[0].layers.clear();
+        let rresolver = RefResolver::new(&rdoc, &codes);
+        let rctx = Ctx {
+            records: &records,
+            resolver: &rresolver,
+            fonts: &fonts,
+        };
+        let rop = json!({
+            "op": "board",
+            "shots": [
+                { "dur": 1.35, "text": "Beat one", "move": "drift" },
+                { "text": "Beat two" }
+            ]
+        });
+        let mut rnotes = Vec::new();
+        save_board(&mut rdoc, &rop, &rctx, &mut rnotes).expect("rhythm board");
+        let rsaved = rdoc.board.as_ref().expect("saved rhythm board");
+        assert_eq!(rsaved.shots[0].cue, 0.0);
+        assert_eq!(rsaved.shots[0].dur, 1.5); // snapped 1.35 -> 1.5 beat
+        assert_eq!(rsaved.shots[1].cue, 1.5);
+        assert_eq!(rsaved.shots[1].dur, 2.5); // fills remaining 4.0s with zero gap
+        assert_eq!(rsaved.shots[0].pacing, kino_schema::BoardPacing::BeatCut);
+
+        // 3. Full 12-field shot object continues to pass unchanged.
+        let full = json!({
+            "op": "board",
+            "music": "none",
+            "shots": [{
+                "cue": 0.0,
+                "dur": 4.0,
+                "pacing": "free",
+                "media": "none",
+                "in": "none",
+                "crop": "none",
+                "subject": "none",
+                "follow": "none",
+                "text": { "text": "Title Card" },
+                "sound": "none",
+                "move": { "none": "static title" },
+                "why": "explicit full shot"
+            }]
+        });
+        let mut fnotes = Vec::new();
+        save_board(&mut rdoc, &full, &rctx, &mut fnotes).expect("full shot");
+        assert_eq!(
+            rdoc.board.as_ref().unwrap().shots[0].pacing,
+            kino_schema::BoardPacing::Free
+        );
+        assert_eq!(
+            rdoc.board.as_ref().unwrap().shots[0].why,
+            "explicit full shot"
+        );
+    }
+
+    #[test]
+    fn minimal_board_media_shot_defaults_crop_whole_and_follow_steady() {
+        let fonts = FontRegistry::with_bundled();
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert("width".into(), json!(1920.0));
+        extra.insert("height".into(), json!(1080.0));
+        extra.insert("duration".into(), json!(10.0));
+        let records = vec![MediaRecord {
+            id: "clip1".into(),
+            src: Some("/api/media/clip1".into()),
+            name: Some("skate.mp4".into()),
+            mime: Some("video/mp4".into()),
+            size: Some(1024),
+            project_id: None,
+            used_in_projects: None,
+            extra,
+        }];
+        let mut doc = kino_schema::create_document();
+        doc.name = "Media Board".into();
+        doc.scenes[0].duration = 5.0;
+        doc.scenes[0].layers.clear();
+        let codes = kino_store::AgentCodes::default();
+        let resolver = RefResolver::new(&doc, &codes);
+        let ctx = Ctx {
+            records: &records,
+            resolver: &resolver,
+            fonts: &fonts,
+        };
+        let op = json!({
+            "op": "board",
+            "shots": [{ "media": "skate.mp4", "dur": 5.0, "text": "Intro" }]
+        });
+        let mut notes = Vec::new();
+        save_board(&mut doc, &op, &ctx, &mut notes).expect("minimal media board");
+        let shot = &doc.board.as_ref().unwrap().shots[0];
+        assert_eq!(shot.media, "/api/media/clip1");
+        assert_eq!(shot.in_point, kino_schema::BoardInPoint::Seconds(0.0));
+        assert_eq!(shot.crop, kino_schema::BoardCrop::Keyword("whole".into()));
+        assert_eq!(shot.follow, kino_schema::BoardFollow::Steady);
+        assert_eq!(shot.sound, kino_schema::BoardSound::None("none".into()));
+    }
 }

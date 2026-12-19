@@ -753,10 +753,12 @@ pub(crate) async fn apply_agent_ops_all(
                     .unwrap_or_default();
                 let doc_value = serde_json::to_value(&working_doc).unwrap_or_default();
                 let found = crate::deck_notes::deck_evidence(svc, &working_doc, &doc_value, state);
-                let decks = crate::deck_variant::next_decks(
+                let house = svc.house().others(&working_doc.id, Some(&working_doc.name));
+                let decks = crate::deck_variant::next_decks_with_house(
                     &working_doc,
                     state,
                     &recent,
+                    &house,
                     count,
                     (&found.facts, &found.evidence),
                 );

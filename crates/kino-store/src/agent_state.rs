@@ -1082,7 +1082,41 @@ impl TasteLog {
         write_atomic_fast(&self.file, next.as_bytes(), FILE_MODE)?;
         Ok(())
     }
+}
 
+/// Explicit user rejections extracted from `taste/choices.jsonl`.
+///
+/// Contains only explicit rejections (never past winners), so recall avoids rejected choices
+/// without locking future videos to one look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TasteRejections {
+    pub fonts: Vec<String>,
+    pub moves: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+fn push_unique_lower(out: &mut Vec<String>, raw: &str) {
+    let norm = raw.trim().to_ascii_lowercase();
+    if !norm.is_empty() && !out.iter().any(|s| s == &norm) {
+        out.push(norm);
+    }
+}
+
+fn push_value_strings(out: &mut Vec<String>, value: &Value) {
+    match value {
+        Value::String(s) => push_unique_lower(out, s),
+        Value::Array(items) => {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    push_unique_lower(out, s);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl TasteLog {
     /// Read all choice entries currently in `choices.jsonl`.
     pub fn read_all(&self) -> StoreResult<Vec<Value>> {
         let text = match fs::read_to_string(&self.file) {
@@ -1100,6 +1134,75 @@ impl TasteLog {
             }
         }
         Ok(entries)
+    }
+
+    /// Extract explicit user rejections (`rejectedFonts`, `rejectedMoves`, `rejectedTags`,
+    /// `rejected`, and `kind: "reject"|"rejected"|"rejection"|"style.rejected"` entries).
+    /// Positive picks and winners are ignored.
+    pub fn read_rejections(&self) -> StoreResult<TasteRejections> {
+        let entries = self.read_all()?;
+        let mut rej = TasteRejections::default();
+        for entry in entries {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            if let Some(v) = obj.get("rejectedFonts") {
+                push_value_strings(&mut rej.fonts, v);
+            }
+            if let Some(v) = obj.get("rejectedMoves") {
+                push_value_strings(&mut rej.moves, v);
+            }
+            if let Some(v) = obj.get("rejectedTags") {
+                push_value_strings(&mut rej.tags, v);
+            }
+            if let Some(rejected) = obj.get("rejected") {
+                match rejected {
+                    Value::Array(_) | Value::String(_) => {
+                        push_value_strings(&mut rej.tags, rejected)
+                    }
+                    Value::Object(map) => {
+                        if let Some(v) = map.get("fonts") {
+                            push_value_strings(&mut rej.fonts, v);
+                        }
+                        if let Some(v) = map.get("moves") {
+                            push_value_strings(&mut rej.moves, v);
+                        }
+                        if let Some(v) = map.get("tags") {
+                            push_value_strings(&mut rej.tags, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let kind = obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_rejection_record = matches!(
+                kind.as_str(),
+                "reject" | "rejected" | "rejection" | "style.rejected"
+            ) || obj.get("rejected").and_then(Value::as_bool)
+                == Some(true);
+            if is_rejection_record {
+                for key in ["font", "fonts"] {
+                    if let Some(v) = obj.get(key) {
+                        push_value_strings(&mut rej.fonts, v);
+                    }
+                }
+                for key in ["move", "moves"] {
+                    if let Some(v) = obj.get(key) {
+                        push_value_strings(&mut rej.moves, v);
+                    }
+                }
+                for key in ["tag", "tags", "value", "name"] {
+                    if let Some(v) = obj.get(key) {
+                        push_value_strings(&mut rej.tags, v);
+                    }
+                }
+            }
+        }
+        Ok(rej)
     }
 }
 
@@ -1150,6 +1253,42 @@ mod tests {
         }
         let cache_len = house.cache.lock().expect("lock").len();
         assert!(cache_len <= HOUSE_MAX_FILES, "cache_len={cache_len}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn taste_log_read_rejections_extracts_only_explicit_rejections() {
+        let dir = std::env::temp_dir().join(format!("kino-taste-rej-{}", uuid::Uuid::new_v4()));
+        let log = TasteLog::new(&dir);
+        log.append(&serde_json::json!({
+            "kind": "try_pick",
+            "pick": "A",
+            "pickedName": "Editorial Paper",
+            "fonts": ["Bodoni Moda"],
+            "tags": ["paper"]
+        }))
+        .await
+        .expect("append pick");
+        log.append(&serde_json::json!({
+            "kind": "judge",
+            "winner": "B",
+            "tags": ["cobalt"]
+        }))
+        .await
+        .expect("append judge");
+        log.append(&serde_json::json!({
+            "kind": "style.rejected",
+            "font": "Anybody",
+            "move": "Whip",
+            "rejectedTags": ["neon", "Neon"],
+            "rejected": ["Poster"]
+        }))
+        .await
+        .expect("append rejection");
+        let rej = log.read_rejections().expect("read_rejections");
+        assert_eq!(rej.fonts, vec!["anybody"]);
+        assert_eq!(rej.moves, vec!["whip"]);
+        assert_eq!(rej.tags, vec!["neon", "poster"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

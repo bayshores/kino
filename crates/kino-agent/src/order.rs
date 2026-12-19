@@ -546,11 +546,19 @@ pub(crate) fn compare_refusal(
     Some((message, compare.next_call()))
 }
 
+/// True when the brief was created via minimal intent (`autoSeeded: true`).
+pub(crate) fn is_minimal_brief(state: &AgentState) -> bool {
+    state
+        .brief
+        .as_ref()
+        .is_some_and(|b| b.get("autoSeeded").and_then(Value::as_bool) == Some(true))
+}
+
 /// The parts of the order still open, without the person's message: find 2 references, then
-/// study each of the first 2 saved. None for a video without a saved brief, under 5 s, or whose
-/// references are waived.
+/// study each of the first 2 saved. None for a video without a saved brief, under 5 s, minimal
+/// intent (`autoSeeded`), or whose references are waived.
 fn open_parts(state: &AgentState, doc: &Document, picture: Picture) -> Vec<Step> {
-    if !brief_saved(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
+    if !brief_saved(state) || is_minimal_brief(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
         return Vec::new();
     }
     let mut open = if waived(doc, "reference") {
@@ -798,6 +806,9 @@ pub(crate) trait ProjectReads: Sync {
     ) -> bool {
         false
     }
+    fn house(&self, _doc: Option<&Document>) -> Vec<kino_store::HouseMemoryRecord> {
+        Vec::new()
+    }
 }
 
 impl<F: Fn() -> Option<String> + Sync> ProjectReads for F {
@@ -828,6 +839,12 @@ impl ProjectReads for ProjectFiles<'_> {
         scene: &kino_schema::Scene,
     ) -> bool {
         crate::needs::has_speech(self.svc, doc, brief, scene)
+    }
+
+    fn house(&self, doc: Option<&Document>) -> Vec<kino_store::HouseMemoryRecord> {
+        self.svc
+            .house()
+            .others(self.project_id, doc.map(|d| d.name.as_str()))
     }
 }
 
@@ -1511,7 +1528,7 @@ pub(crate) fn refuse_out_of_order(
     document: &Document,
     picture: Picture,
 ) -> Option<ToolResponse> {
-    if by_person(caller) || !brief_saved(state) {
+    if by_person(caller) || !brief_saved(state) || is_minimal_brief(state) {
         return None;
     }
     let steps = order_steps_with(state, document, false, picture);
@@ -2039,5 +2056,35 @@ mod tests {
         state.stops[1]["readAs"] = json!("stop asking");
         state.stop_asking = Some(json!({ "stop": "C2", "undoneAt": null }));
         assert_eq!(long_words(&state), None);
+    }
+
+    #[test]
+    fn minimal_brief_skips_order_needed_and_seen_regex_loops() {
+        let (mut state, doc) = briefed(15.0);
+        state
+            .brief
+            .as_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("autoSeeded".into(), json!(true));
+        assert!(is_minimal_brief(&state));
+        assert!(order_steps(&state, &doc, true).is_empty());
+        let caller = CallerContext {
+            channel: "mcp".into(),
+            ..CallerContext::default()
+        };
+        assert!(refuse_out_of_order(&state, &caller, &doc, &NoFiles).is_none());
+
+        // Classic briefs without autoSeeded still follow the full order.
+        state
+            .brief
+            .as_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("autoSeeded");
+        assert!(!is_minimal_brief(&state));
+        assert!(!order_steps(&state, &doc, true).is_empty());
     }
 }

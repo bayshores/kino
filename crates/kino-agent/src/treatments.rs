@@ -11,7 +11,7 @@
 //! or the person's message names only it (the ask words); the ask's pick lines start with the
 //! origin line. Not ported: the sketch round's app branches (the app is never "seen").
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 use regex_lite::Regex;
@@ -869,6 +869,333 @@ pub(crate) fn pick_step(
     Some(own_pick())
 }
 
+/// Inputs used to auto-generate 2 to 3 distinct, Recall-steered sketch candidates.
+#[derive(Debug, Clone)]
+pub(crate) struct AutoSketchContext<'a> {
+    pub ask: &'a str,
+    pub project_id: &'a str,
+    pub media_names: &'a [String],
+    pub duration: f64,
+    pub rhythm_marks: &'a [f64],
+    pub recent_fonts: &'a HashSet<String>,
+    pub recent_tags: &'a HashSet<String>,
+    pub rejected_fonts: &'a HashSet<String>,
+    pub rejected_moves: &'a HashSet<String>,
+    pub rejected_tags: &'a HashSet<String>,
+    pub count: usize,
+}
+
+struct SketchArchetype {
+    name: &'static str,
+    palette: &'static str,
+    display_font: &'static str,
+    caption_font: &'static str,
+    move_name: &'static str,
+    pacing: &'static str,
+    device: &'static str,
+    tags: &'static [&'static str],
+}
+
+const SKETCH_ARCHETYPES: [SketchArchetype; 8] = [
+    SketchArchetype {
+        name: "Editorial Paper",
+        palette: "paper",
+        display_font: "Bodoni Moda",
+        caption_font: "Familjen Grotesk",
+        move_name: "headline-write",
+        pacing: "phrase_flow",
+        device: "quiet editorial pull-quote over warm paper",
+        tags: &["paper", "editorial", "serif", "phrase_flow"],
+    },
+    SketchArchetype {
+        name: "Kinetic Poster",
+        palette: "poster",
+        display_font: "Big Shoulders",
+        caption_font: "Bricolage Grotesque",
+        move_name: "accent-hit",
+        pacing: "beat_cut",
+        device: "tight beat-cut montage with punchy display type",
+        tags: &["poster", "bold", "beat_cut", "accent-hit"],
+    },
+    SketchArchetype {
+        name: "Cobalt Frame",
+        palette: "cobalt",
+        display_font: "Unbounded",
+        caption_font: "Instrument Sans",
+        move_name: "push",
+        pacing: "phrase_flow",
+        device: "focal push into a crisp geometric frame",
+        tags: &["cobalt", "modern", "push", "frame"],
+    },
+    SketchArchetype {
+        name: "Daylight Clean",
+        palette: "daylight",
+        display_font: "Syne",
+        caption_font: "Hanken Grotesk",
+        move_name: "build-in",
+        pacing: "free",
+        device: "airy daylight staggered type reveal",
+        tags: &["daylight", "clean", "sans", "build-in"],
+    },
+    SketchArchetype {
+        name: "Contrast Impact",
+        palette: "contrast",
+        display_font: "Anybody",
+        caption_font: "Schibsted Grotesk",
+        move_name: "whip",
+        pacing: "beat_cut",
+        device: "high-contrast whip-cut cadence",
+        tags: &["contrast", "punchy", "whip", "beat_cut"],
+    },
+    SketchArchetype {
+        name: "Sage Drift",
+        palette: "sage",
+        display_font: "Young Serif",
+        caption_font: "Familjen Grotesk",
+        move_name: "drift",
+        pacing: "phrase_flow",
+        device: "tinted sage slow focal drift",
+        tags: &["sage", "calm", "serif", "drift"],
+    },
+    SketchArchetype {
+        name: "Linen Story",
+        palette: "linen",
+        display_font: "Gloock",
+        caption_font: "Schibsted Grotesk",
+        move_name: "focus-band",
+        pacing: "phrase_flow",
+        device: "warm linen narrative focus band",
+        tags: &["linen", "warm", "serif", "focus-band"],
+    },
+    SketchArchetype {
+        name: "Data Sharp",
+        palette: "data",
+        display_font: "Montserrat",
+        caption_font: "Bricolage Grotesque",
+        move_name: "decode",
+        pacing: "beat_cut",
+        device: "sharp kinetic type decode on dark slate",
+        tags: &["data", "sharp", "decode", "beat_cut"],
+    },
+];
+
+fn stable_hash(input: &str) -> u64 {
+    let mut h: u64 = 14695981039346656037;
+    for b in input.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+fn is_rejected(arch: &SketchArchetype, ctx: &AutoSketchContext<'_>) -> bool {
+    let disp = arch.display_font.to_ascii_lowercase();
+    let cap = arch.caption_font.to_ascii_lowercase();
+    let mv = arch.move_name.to_ascii_lowercase();
+    let pal = arch.palette.to_ascii_lowercase();
+    let name = arch.name.to_ascii_lowercase();
+    if ctx.rejected_fonts.contains(&disp) || ctx.rejected_fonts.contains(&cap) {
+        return true;
+    }
+    if ctx.rejected_moves.contains(&mv) {
+        return true;
+    }
+    if ctx.rejected_tags.contains(&pal)
+        || ctx.rejected_tags.contains(&mv)
+        || ctx.rejected_tags.contains(&name)
+        || ctx.rejected_tags.contains(&disp)
+        || ctx.rejected_tags.contains(&cap)
+    {
+        return true;
+    }
+    arch.tags
+        .iter()
+        .any(|t| ctx.rejected_tags.contains(&t.to_ascii_lowercase()))
+}
+
+fn recall_penalty(arch: &SketchArchetype, ctx: &AutoSketchContext<'_>) -> usize {
+    let mut score = 0usize;
+    if ctx
+        .recent_fonts
+        .contains(&arch.display_font.to_ascii_lowercase())
+    {
+        score += 4;
+    }
+    if ctx
+        .recent_fonts
+        .contains(&arch.caption_font.to_ascii_lowercase())
+    {
+        score += 2;
+    }
+    if ctx.recent_tags.contains(&arch.palette.to_ascii_lowercase()) {
+        score += 3;
+    }
+    if ctx
+        .recent_tags
+        .contains(&arch.move_name.to_ascii_lowercase())
+    {
+        score += 2;
+    }
+    for tag in arch.tags {
+        if ctx.recent_tags.contains(&tag.to_ascii_lowercase()) {
+            score += 2;
+        }
+    }
+    score
+}
+
+/// Auto-generate 2 to 3 distinct, non-repetitive A/B/C sketch options from the brief, media,
+/// borrowed rhythm marks, and `HouseMemory` steering, strictly excluding explicit `TasteLog`
+/// rejections (never locking onto past winners).
+pub(crate) fn auto_sketch_candidates(ctx: &AutoSketchContext<'_>) -> Vec<Value> {
+    let target = if ctx.count == 0 {
+        SHOWN_COUNT
+    } else {
+        ctx.count.clamp(2, SHOWN_COUNT)
+    };
+    let seed = stable_hash(&format!("{}:{}", ctx.project_id, ctx.ask));
+    let mut eligible: Vec<(usize, u64, &SketchArchetype)> = SKETCH_ARCHETYPES
+        .iter()
+        .enumerate()
+        .filter(|(_, arch)| !is_rejected(arch, ctx))
+        .map(|(idx, arch)| {
+            let penalty = recall_penalty(arch, ctx);
+            let tie = seed.wrapping_add((idx as u64).wrapping_mul(2654435761));
+            (penalty, tie, arch)
+        })
+        .collect();
+    eligible.sort_by_key(|(penalty, tie, _)| (*penalty, *tie));
+
+    let mut chosen: Vec<&SketchArchetype> = Vec::with_capacity(target);
+    let mut used_fonts: HashSet<&str> = HashSet::new();
+    let mut used_palettes: HashSet<&str> = HashSet::new();
+    let mut used_moves: HashSet<&str> = HashSet::new();
+    let mut used_pacing: HashSet<&str> = HashSet::new();
+
+    // Prefer fresh (lowest-penalty) archetypes first so Recall rotation beats repeating a recent
+    // font/palette just to fill a third pacing bucket.
+    let min_penalty = eligible.first().map(|(p, _, _)| *p).unwrap_or(0);
+    let mut tiers: Vec<usize> = vec![min_penalty];
+    if eligible.iter().any(|(p, _, _)| *p > min_penalty) {
+        tiers.push(usize::MAX);
+    }
+    for cap in tiers {
+        // Pass 1: maximize diversity across font, palette, move, and pacing skeleton.
+        for (penalty, _, arch) in &eligible {
+            if chosen.len() >= target {
+                break;
+            }
+            if *penalty > cap || chosen.iter().any(|c| c.name == arch.name) {
+                continue;
+            }
+            if !used_fonts.contains(arch.display_font)
+                && !used_palettes.contains(arch.palette)
+                && !used_moves.contains(arch.move_name)
+                && !used_pacing.contains(arch.pacing)
+            {
+                used_fonts.insert(arch.display_font);
+                used_palettes.insert(arch.palette);
+                used_moves.insert(arch.move_name);
+                used_pacing.insert(arch.pacing);
+                chosen.push(arch);
+            }
+        }
+        // Pass 2: allow repeating a pacing skeleton while keeping distinct fonts, palettes, and moves.
+        for (penalty, _, arch) in &eligible {
+            if chosen.len() >= target {
+                break;
+            }
+            if *penalty > cap || chosen.iter().any(|c| c.name == arch.name) {
+                continue;
+            }
+            if !used_fonts.contains(arch.display_font)
+                && !used_palettes.contains(arch.palette)
+                && !used_moves.contains(arch.move_name)
+            {
+                used_fonts.insert(arch.display_font);
+                used_palettes.insert(arch.palette);
+                used_moves.insert(arch.move_name);
+                chosen.push(arch);
+            }
+        }
+        // Pass 3: fill remaining slots from non-rejected distinct archetypes within this tier.
+        for (penalty, _, arch) in &eligible {
+            if chosen.len() >= target {
+                break;
+            }
+            if *penalty > cap || chosen.iter().any(|c| c.name == arch.name) {
+                continue;
+            }
+            chosen.push(arch);
+        }
+    }
+
+    let source_hint = ctx
+        .media_names
+        .first()
+        .map(String::as_str)
+        .unwrap_or("project media");
+    let rhythm_note = if ctx.rhythm_marks.is_empty() {
+        String::new()
+    } else {
+        format!(", paced to {} rhythm marks", ctx.rhythm_marks.len())
+    };
+    let idea_stem = {
+        let trimmed = ctx.ask.split_whitespace().collect::<Vec<_>>().join(" ");
+        if trimmed.is_empty() {
+            "Visual cut".to_string()
+        } else {
+            plain_text(&trimmed, 52)
+        }
+    };
+    let dur = if ctx.duration.is_finite() && ctx.duration > 0.0 {
+        ctx.duration
+    } else {
+        15.0
+    };
+
+    chosen
+        .into_iter()
+        .map(|arch| {
+            let detail = plain_text(
+                &format!(
+                    "{} ({} / {}, {}, {}){}",
+                    arch.device,
+                    arch.display_font,
+                    arch.caption_font,
+                    arch.palette,
+                    arch.pacing,
+                    rhythm_note
+                ),
+                160,
+            );
+            json!({
+                "name": arch.name,
+                "detail": detail,
+                "fonts": {
+                    "display": arch.display_font,
+                    "caption": arch.caption_font,
+                },
+                "palette": arch.palette,
+                "pacing": arch.pacing,
+                "move": arch.move_name,
+                "tags": arch.tags,
+                "treatment": {
+                    "idea": plain_text(&format!("{idea_stem}: {}", arch.device), limit("idea")),
+                    "who": "the viewer",
+                    "tension": "what happens in the opening beat",
+                    "turn": format!("{} into the focal moment", arch.move_name),
+                    "move": arch.move_name,
+                    "ending": format!("clean hold around {:.0}s", dur),
+                    "type": format!("{}, {}", arch.display_font, arch.caption_font),
+                    "p": 0.4,
+                    "source": plain_text(source_hint, limit("source")),
+                },
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -969,5 +1296,61 @@ mod tests {
         assert!(treatments_problem(&d, Some(&saved), Some(&origin), &[]).is_none());
         brief["noPlayback"] = json!({ "reason": "Just start" });
         assert!(pick_lines(Some(&brief), None).is_empty());
+    }
+
+    #[test]
+    fn auto_sketch_candidates_are_distinct_reject_taste_tags_and_rotate_house() {
+        let media = vec!["skate_intro.mp4".to_string()];
+        let rhythm = vec![0.5, 1.0, 1.5, 2.0];
+        let recent_fonts: HashSet<String> = ["bodoni moda", "big shoulders", "unbounded"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let recent_tags: HashSet<String> = ["paper", "poster", "cobalt"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let rejected_fonts: HashSet<String> = ["anybody"].into_iter().map(String::from).collect();
+        let rejected_moves: HashSet<String> = ["drift"].into_iter().map(String::from).collect();
+        let rejected_tags: HashSet<String> = ["whip"].into_iter().map(String::from).collect();
+        let ctx = AutoSketchContext {
+            ask: "Make a crisp 20s product launch cut",
+            project_id: "proj-new",
+            media_names: &media,
+            duration: 20.0,
+            rhythm_marks: &rhythm,
+            recent_fonts: &recent_fonts,
+            recent_tags: &recent_tags,
+            rejected_fonts: &rejected_fonts,
+            rejected_moves: &rejected_moves,
+            rejected_tags: &rejected_tags,
+            count: 3,
+        };
+        let cands = auto_sketch_candidates(&ctx);
+        assert_eq!(cands.len(), 3);
+        let mut fonts = HashSet::new();
+        let mut palettes = HashSet::new();
+        let mut moves = HashSet::new();
+        for c in &cands {
+            let disp = c["fonts"]["display"].as_str().unwrap();
+            let pal = c["palette"].as_str().unwrap();
+            let mv = c["move"].as_str().unwrap();
+            assert!(!rejected_fonts.contains(&disp.to_ascii_lowercase()));
+            assert!(!rejected_moves.contains(&mv.to_ascii_lowercase()));
+            assert!(!rejected_tags.contains(&pal.to_ascii_lowercase()));
+            assert!(
+                !recent_fonts.contains(&disp.to_ascii_lowercase()),
+                "should rotate away from recent font {disp}"
+            );
+            assert!(
+                !recent_tags.contains(&pal.to_ascii_lowercase()),
+                "should rotate away from recent palette {pal}"
+            );
+            assert!(fonts.insert(disp));
+            assert!(palettes.insert(pal));
+            assert!(moves.insert(mv));
+            assert!(c["detail"].as_str().unwrap().contains("4 rhythm marks"));
+            assert_eq!(c["treatment"]["source"], "skate_intro.mp4");
+        }
     }
 }
