@@ -768,7 +768,12 @@ pub fn render_new_video_with_motion(
     // control that opened them. On a window too short for that they open above the card.
     let card_left = ((width - card_w) * 0.5).max(pad_x);
     let menu_top = composer_top + card_h + 8.0;
-    let place = if menu_top + 190.0 <= height {
+    // The agent menu is taller than the others; it needs its whole height below the card.
+    let menu_h = match state.new_video_popover {
+        NewVideoPopover::Agent => AGENT_MENU_H,
+        _ => 190.0,
+    };
+    let place = if menu_top + menu_h <= height {
         PopoverPlace::Below(menu_top)
     } else {
         PopoverPlace::Above((height - composer_top + 12.0).max(16.0))
@@ -1735,6 +1740,9 @@ fn agent_effort_row(
             .items_start()
             .gap(px(8.0))
             .pt(px(8.0))
+            // The divider belongs to the row, so it fades out with it for an app with no levels.
+            .border_t_1()
+            .border_color(palette.pill_border)
             .child(
                 // Level with the track, not the words under it.
                 div()
@@ -1760,6 +1768,10 @@ pub(crate) const AGENT_HOVER_REST: std::time::Duration = std::time::Duration::fr
 
 /// The agent menu's width: the same for every app, so pointing at another never resizes it.
 const AGENT_MENU_W: f32 = 474.0;
+
+/// The agent menu's height, with room for a margin below it; it opens above the card when the
+/// window has less room than this under the card.
+const AGENT_MENU_H: f32 = 290.0;
 
 /// The effort row's height, kept even for an app with no choice of effort.
 const AGENT_EFFORT_H: f32 = 54.0;
@@ -2794,17 +2806,16 @@ fn render_active_popover(
                         .map(|(k, l)| (k, Some(l)))
                         .collect(),
                 ));
-            let efforts = div()
-                .relative()
-                .h(px(AGENT_EFFORT_H))
-                .mt(px(8.0))
-                .border_t_1()
-                .border_color(palette.pill_border)
-                .child(cross_fade_layers(
-                    "nv-ag-effort-fade",
-                    shown_kind,
-                    effort_layers,
-                ));
+            let efforts =
+                div()
+                    .relative()
+                    .h(px(AGENT_EFFORT_H))
+                    .mt(px(8.0))
+                    .child(cross_fade_layers(
+                        "nv-ag-effort-fade",
+                        shown_kind,
+                        effort_layers,
+                    ));
             Some(
                 menu_shell(theme, palette, 18.0)
                     .w(px(AGENT_MENU_W))

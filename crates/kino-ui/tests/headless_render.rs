@@ -1026,5 +1026,11 @@ fn assert_one_place(key: &str, names: &[String], states: Vec<AppState>) {
             "{key} moved: {} at {first:?}, {name} at {place:?}",
             names[0]
         );
+        let bottom = f32::from(place.origin.y + place.size.height);
+        let right = f32::from(place.origin.x + place.size.width);
+        assert!(
+            f32::from(place.origin.y) >= 0.0 && bottom <= 800.0 && right <= 1280.0,
+            "{key} runs out of the 1280x800 window for {name}: {place:?}"
+        );
     }
 }
