@@ -20,7 +20,7 @@ const OPEN_FONTS: [&str; 6] = [
     "Noto Serif",
     "JetBrains Mono",
     "DM Mono",
-    "Bricolage Grotesque",
+    "Plus Jakarta Sans",
 ];
 const MAX_CREDITS: usize = 60;
 

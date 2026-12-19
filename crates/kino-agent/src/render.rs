@@ -1810,7 +1810,7 @@ mod tests {
                             "y": 560,
                             "width": 900,
                             "height": 90,
-                            "fontFamily": "Bricolage Grotesque",
+                            "fontFamily": "Instrument Sans",
                             "fontSize": 48,
                             "fontWeight": 800,
                             "fill": "#e6e6e0"
@@ -1869,10 +1869,7 @@ mod tests {
             "expected type.family, got {}",
             raw["type"]
         );
-        assert_eq!(
-            raw["fonts"],
-            json!(["big shoulders", "bricolage grotesque"])
-        );
+        assert_eq!(raw["fonts"], json!(["big shoulders", "instrument sans"]));
         assert_eq!(
             raw["deckCards"],
             json!([

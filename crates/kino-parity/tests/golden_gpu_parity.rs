@@ -251,11 +251,7 @@ fn register_golden_fonts(reg: &mut FontRegistry) {
     }
 
     for (file, family, weight) in [
-        (
-            "BricolageGrotesque-Variable.ttf",
-            "Bricolage Grotesque",
-            600.0,
-        ),
+        ("PlusJakartaSans-SemiBold.ttf", "Plus Jakarta Sans", 600.0),
         ("DMMono-Regular.ttf", "DM Mono", 400.0),
         ("DMMono-Medium.ttf", "DM Mono", 500.0),
         ("JetBrainsMono-Regular.ttf", "JetBrains Mono", 400.0),

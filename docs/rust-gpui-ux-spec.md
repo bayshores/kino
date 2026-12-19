@@ -12,7 +12,7 @@ Every GPUI view, component, and PR in `crates/kino-ui` must enforce these rules:
 1. **Reuse exact sizes, never invent ad-hoc pixels**: Before creating a row, button, switch, or panel, reuse the shared token/component in `crates/kino-ui/src/theme.rs` and `crates/kino-ui/src/components/`.
 2. **Visual screenshot verification before "done"**: Every UI change is verified against offscreen Metal PNG captures (`VisualTestAppContext` / `kino --snapshot`) in **both Dark and Light themes** across all 3 breakpoints (`>= 1160px`, `720..1159px`, `< 720px`) on both an empty project and a populated project. Check: equal row heights, shared left edge and baseline, equal gaps, zero clipping or overflow, zero duplicate labels, zero window-level scrollbars.
 3. **Desktop app first**: Check every screen and interaction in the native GPUI desktop app, never in a web browser.
-4. **Minimal foreground, avant-garde character**: Centered stage frame; agent's current tool call as one plain sentence under it (yellow text in dark mode, `#121212` black text on `#f7d417` yellow fill in light mode); Bricolage Grotesque + DM Mono (plus JetBrains Mono for box/braille glyphs); dark/light theme toggle with smooth 600ms circular reveal (0ms under Reduce Motion); **zero purple**.
+4. **Minimal foreground, avant-garde character**: Centered stage frame; agent's current tool call as one plain sentence under it (yellow text in dark mode, `#121212` black text on `#f7d417` yellow fill in light mode); Plus Jakarta Sans + Inter + DM Mono (plus JetBrains Mono for box/braille glyphs); dark/light theme toggle with smooth 600ms circular reveal (0ms under Reduce Motion); **zero purple**.
 5. **Strict edge alignment & zero margin clutter**: Everything under the stage (Voice line, transport row, timeline/strip) locks strictly to the video frame's left and right edges. Nothing floats in the side margins. The window itself never scrolls; only designated inner containers scroll.
 6. **Clean typography & zero AI-slop tells**: No handwriting or script fonts. Never stack a small colored uppercase eyebrow/kicker label over a big headline. No small uppercase letterspaced metadata labels. No `"A · B · C"` dot-separated label strings.
 7. **Plain, low-text copy**: Show `"Agent"` (or `"Agent 1"`, `"Agent 2"` for multiple), never invented agent names like `"Nova"`. Remove any control that duplicates an always-visible control. Buttons carry a clear word and are 32 to 36px tall (except topbar icon-only slots). No `"connected"` / `"reconnect"` / `"MCP"` jargon in normal foreground UI. Omit empty sections completely (never draw headings over `"None yet."`).
@@ -145,13 +145,13 @@ Convert `.woff2` to `.ttf`/`.otf` for GPUI CoreText registration before opening 
 
 | Role | Font Family | Size / Line-Height | Weight | Notes |
 |---|---|---|---|---|
-| **Brand wordmark** | `Bricolage Grotesque` | `20px / 20px` | `800` | Tracking `-0.02em`. |
-| **Decision Question / Stage Headline** | `Bricolage Grotesque` | `clamp(26px, 1.4vw + 14px, 36px) / 1.18` | `650` | Tracking `-0.024em`. Never has an eyebrow label above it. |
-| **Voice Line (working)** | `Bricolage Grotesque` | `22px / 30px` (`18px / 26px` at `<=1339px`) | `500` | Tracking `-0.01em`; yellow text in dark, `#121212` on `#f7d417` in light. |
-| **Voice Line (idle/quiet)** | `Bricolage Grotesque` | `16px / 24px` | `400` | Quiet `fg_mid`, no yellow highlight box. |
-| **Section Heading (`Settings`, `Project`, `Studio`)** | `Bricolage Grotesque` | `22px / 28px` | `700` | Plain sentence case. |
-| **Choice / Row Title** | `Bricolage Grotesque` | `18px / 24px` (decision) / `15px / 22px` (settings) | `600` / `500` | No dot-separated metadata strings. |
-| **Body / UI Control** | System UI (`SF Pro Text`) / `Bricolage Grotesque` | `14px / 20px` (`13px` compact tabs/settings controls) | `400` / `500` | `font-variant-ligatures: none`. |
+| **Brand wordmark** | `Plus Jakarta Sans` | `20px / 20px` | `800` | Tracking `-0.02em`. |
+| **Decision Question / Stage Headline** | `Plus Jakarta Sans` | `clamp(26px, 1.4vw + 14px, 36px) / 1.18` | `650` | Tracking `-0.024em`. Never has an eyebrow label above it. |
+| **Voice Line (working)** | `Plus Jakarta Sans` | `22px / 30px` (`18px / 26px` at `<=1339px`) | `500` | Tracking `-0.01em`; yellow text in dark, `#121212` on `#f7d417` in light. |
+| **Voice Line (idle/quiet)** | `Plus Jakarta Sans` | `16px / 24px` | `400` | Quiet `fg_mid`, no yellow highlight box. |
+| **Section Heading (`Settings`, `Project`, `Studio`)** | `Plus Jakarta Sans` | `22px / 28px` | `700` | Plain sentence case. |
+| **Choice / Row Title** | `Plus Jakarta Sans` | `18px / 24px` (decision) / `15px / 22px` (settings) | `600` / `500` | No dot-separated metadata strings. |
+| **Body / UI Control** | `Inter` | `14px / 20px` (`13px` compact tabs/settings controls) | `400` / `500` | `font-variant-ligatures: none`. |
 | **Timecode / Mono Badges / Keys** | `DM Mono` | `14px / 18px` (stage clock), `12px` (timestamps/meta), `11px` (ruler/version/chips) | `400` / `500` | Tabular numerals (`tnum`) everywhere. |
 | **Box/Braille Micro-Glyphs** | `JetBrains Mono` | `11px..12px` | `400` / `700` | Only for ASCII resolve / braille spinners when needed. |
 

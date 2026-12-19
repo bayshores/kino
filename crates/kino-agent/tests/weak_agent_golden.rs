@@ -100,7 +100,7 @@ async fn anti_repetition_recall_persists_house_memory_and_excludes_self() {
     let mut extra = BTreeMap::new();
     extra.insert(
         "fonts".to_string(),
-        json!(["big shoulders", "bricolage grotesque"]),
+        json!(["big shoulders", "instrument sans"]),
     );
     extra.insert(
         "deckCards".to_string(),
@@ -132,10 +132,7 @@ async fn anti_repetition_recall_persists_house_memory_and_excludes_self() {
         serde_json::from_str(&std::fs::read_to_string(&house_file).expect("read house"))
             .expect("parse house json");
     assert_eq!(raw["projectId"], json!(pid_a));
-    assert_eq!(
-        raw["fonts"],
-        json!(["big shoulders", "bricolage grotesque"])
-    );
+    assert_eq!(raw["fonts"], json!(["big shoulders", "instrument sans"]));
     assert_eq!(
         raw["deckCards"],
         json!(["mask-wipe", "slow-push", "type-words", "split-screen"])
@@ -155,7 +152,7 @@ async fn anti_repetition_recall_persists_house_memory_and_excludes_self() {
     assert_eq!(others_b[0].project_id, pid_a);
     assert_eq!(
         others_b[0].extra.get("fonts"),
-        Some(&json!(["big shoulders", "bricolage grotesque"]))
+        Some(&json!(["big shoulders", "instrument sans"]))
     );
     assert_eq!(
         others_b[0].extra.get("deckCards"),

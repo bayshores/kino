@@ -35,7 +35,7 @@ fn kind_faces(kind: &str) -> Option<KindFaces> {
         "music" => KindFaces {
             about: "a hard music edit (cut on the beat, AMV, hype)",
             pairs: [
-                ("Big Shoulders", "Bricolage Grotesque"),
+                ("Big Shoulders", "Instrument Sans"),
                 ("Anybody", "Schibsted Grotesk"),
             ],
         },
@@ -46,7 +46,7 @@ fn kind_faces(kind: &str) -> Option<KindFaces> {
         "captions" => KindFaces {
             about: "spoken-word captions (podcast, talk, interview)",
             pairs: [
-                ("Syne", "Bricolage Grotesque"),
+                ("Syne", "Familjen Grotesk"),
                 ("Gloock", "Schibsted Grotesk"),
             ],
         },
@@ -851,14 +851,14 @@ mod tests {
         );
         assert!(recent.contains("anybody"));
         let (_, pairs) = ranked_kind_pairs("music", &recent).expect("music pairs");
-        assert_eq!(pairs, vec![("Big Shoulders", "Bricolage Grotesque")]);
+        assert_eq!(pairs, vec![("Big Shoulders", "Instrument Sans")]);
 
         // If every pair in `music` was used in the last 3 projects, fall back to fresh pairs from other kinds.
         let both_used = vec![
             rec(
                 "r1",
                 "2026-04-01T00:00:00Z",
-                vec!["big shoulders", "bricolage grotesque"],
+                vec!["big shoulders", "instrument sans"],
             ),
             rec(
                 "r2",

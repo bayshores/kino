@@ -197,7 +197,7 @@ piece names its source file.
 ## License
 
 [AGPL-3.0-only](LICENSE). Full third-party license notices and source pointers live in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Bricolage Grotesque,
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Plus Jakarta Sans,
 DM Mono and JetBrains Mono keep their SIL Open Font Licenses ([assets/fonts](assets/fonts/README.md)).
 Gifski is a separate tool under the
 [AGPL](https://github.com/ImageOptim/gifski/blob/main/LICENSE). Voice isolation uses the DPDFNet

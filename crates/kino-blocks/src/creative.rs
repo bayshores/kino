@@ -784,8 +784,8 @@ pub const KIND_FACES: [KindEntry; 4] = [
         pairs: [
             KindPair {
                 display: face("Big Shoulders", 900),
-                caption: face("Bricolage Grotesque", 800),
-                why: "tall compressed black caps for one word a beat, a grotesk with ink traps for lines",
+                caption: face("Instrument Sans", 700),
+                why: "tall compressed black caps for one word a beat, a crisp geometric grotesk for lines",
             },
             KindPair {
                 display: face("Anybody", 900),
@@ -816,8 +816,8 @@ pub const KIND_FACES: [KindEntry; 4] = [
         pairs: [
             KindPair {
                 display: face("Syne", 800),
-                caption: face("Bricolage Grotesque", 800),
-                why: "a heavy grotesk with ink traps carries word-by-word captions without the stock caption look",
+                caption: face("Familjen Grotesk", 700),
+                why: "a characterful grotesk carries word-by-word captions without the stock caption look",
             },
             KindPair {
                 display: face("Gloock", 400),

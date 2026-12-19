@@ -194,7 +194,7 @@ const NAME_RULES: &[(&str, &str)] = &[
     ),
     (
         "grotesk",
-        r"grotesk|grotesque|archivo|schibsted|bricolage|hanken|instrument sans|familjen|host grotesk|anybody|darker grotesque",
+        r"grotesk|grotesque|archivo|schibsted|hanken|instrument sans|familjen|host grotesk|anybody|darker grotesque",
     ),
     (
         "humanist",

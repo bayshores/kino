@@ -64,8 +64,6 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
 All bundled and built-in catalog fonts are licensed under the **SIL Open Font License 1.1
 (OFL-1.1)**:
 
-- **Bricolage Grotesque** (SIL OFL-1.1): bundled UI display typeface; full license text in
-  `crates/kino-ui/fonts/BricolageGrotesque-OFL.txt`.
 - **Plus Jakarta Sans** (SIL OFL-1.1, Copyright 2020 The Plus Jakarta Sans Project Authors): bundled
   display typeface of the native app; full license text in `crates/kino-ui/fonts/PlusJakartaSans-OFL.txt`.
 - **DM Mono** (SIL OFL-1.1): bundled UI monospace typeface; full license text in
