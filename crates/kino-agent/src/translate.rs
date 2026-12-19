@@ -49,8 +49,26 @@ fn unknown_properties_error(
 /// Build a `properties` rename patch `{ properties: { bad: null, good: val } }` when both the
 /// unknown property name and a closest real property name are known.
 fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Option<Value> {
+    const TIMING_WORDS: &[&str] = &[
+        "start",
+        "startTime",
+        "end",
+        "endTime",
+        "duration",
+        "delay",
+        "at",
+        "appear",
+        "disappear",
+        "showAt",
+        "hideAt",
+        "show",
+        "hide",
+    ];
     let good = suggestions.first()?;
     let bad = unknown_layer_properties(props).into_iter().next()?;
+    if good == "animations" || TIMING_WORDS.contains(&bad.as_str()) {
+        return None;
+    }
     let orig = props.get(&bad)?.clone();
     let mut inner = Map::new();
     inner.insert(bad, Value::Null);
@@ -1607,7 +1625,18 @@ fn translate_one_op(
                     suggested_fix: None,
                 });
             } else if op_type == "add_layer"
-                && ["start", "duration", "end", "delay"].contains(&k.as_str())
+                && [
+                    "start",
+                    "duration",
+                    "end",
+                    "delay",
+                    "at",
+                    "startTime",
+                    "endTime",
+                    "showAt",
+                    "hideAt",
+                ]
+                .contains(&k.as_str())
             {
                 return Err(TranslationError {
                     index: raw_idx,
@@ -2250,5 +2279,34 @@ mod tests {
             translate_operations_all(&doc, &mut cas_resolver, "s1", &cascade_ops).is_ok(),
             "later op referencing layer created earlier in batch must succeed"
         );
+
+        // Timing fields must never auto-rewrite to `animations` or `id`.
+        let mut timing_props = Map::new();
+        timing_props.insert("start".into(), json!(0));
+        assert_eq!(
+            property_rename_fix(&timing_props, &["animations".to_string()]),
+            None
+        );
+        assert_eq!(
+            property_rename_fix(&timing_props, &["scale".to_string()]),
+            None
+        );
+        let mut other_props = Map::new();
+        other_props.insert("opac".into(), json!(0.5));
+        assert_eq!(
+            property_rename_fix(&other_props, &["animations".to_string()]),
+            None
+        );
+
+        let mut at_resolver = RefResolver::new(&doc, &codes);
+        let at_err = translate_operations_all(
+            &doc,
+            &mut at_resolver,
+            "s1",
+            &[json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "at": 0 })],
+        )
+        .expect_err("add_layer.at must be refused");
+        assert_eq!(at_err[0].suggested_fix, None);
+        assert!(at_err[0].message.contains("add_animation"));
     }
 }

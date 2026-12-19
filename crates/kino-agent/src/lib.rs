@@ -1462,7 +1462,10 @@ mod tests {
         let bad = edit_call(&svc, json!({ "project": pid, "ops": two_ops })).await;
         assert_eq!(bad.data["opIndex"], 1);
         let code = bad.data["retryId"].as_str().expect("retryId").to_string();
-        assert!(bad.next.as_deref().unwrap_or("").contains("fix"));
+        assert_eq!(
+            bad.next.as_deref(),
+            Some(r#"library {"topic":"op","name":"update_layer"}"#)
+        );
         // The `kino` command is a new process for every call, so the retry uses a new service.
         let fixed = edit_call(
             &ws.service(),
@@ -6713,12 +6716,13 @@ done
             order.text
         );
         assert_eq!(order.data["nextCall"]["input"]["topic"], "inspire");
+        assert!(order.text.contains("code:\"reference\""), "{}", order.text);
+        let order_next = order.next.as_deref().expect("order next");
+        let (order_verb, order_json) = order_next.split_once(' ').expect("verb json");
+        assert_eq!(order_verb, "library");
         assert!(
-            order
-                .next
-                .as_deref()
-                .unwrap_or("")
-                .contains("code:\"reference\"")
+            serde_json::from_str::<Value>(order_json).is_ok(),
+            "{order_next}"
         );
 
         // The agent's search is kept in the call's one bookkeeping write; one search whose
@@ -6763,7 +6767,7 @@ done
             .await
             .expect("treatments");
         assert!(
-            write.text.ends_with("Next: write 5 treatments."),
+            write.text.contains("Next: write 5 treatments."),
             "{}",
             write.text
         );
@@ -6839,7 +6843,7 @@ done
             .await
             .expect("spine");
         assert!(
-            spine.text.ends_with("Next: save the signature and spine."),
+            spine.text.contains("Next: save the signature and spine."),
             "{}",
             spine.text
         );
@@ -6859,7 +6863,7 @@ done
             .expect("board");
         assert_eq!(board.error_code.as_deref(), Some("board_needed"));
         assert!(
-            board.text.ends_with("Next: save the storyboard."),
+            board.text.contains("Next: save the storyboard."),
             "{}",
             board.text
         );

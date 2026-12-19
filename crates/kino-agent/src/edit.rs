@@ -158,16 +158,20 @@ fn batch_refusal(code: &str, refusals: &[OpRefusal]) -> ToolResponse {
         .iter()
         .map(|r| format!("Operation {} ({}): {}", r.number, r.op_type, r.message))
         .collect();
-    let mut fix_map = serde_json::Map::new();
-    for r in refusals {
-        fix_map.insert(r.number.to_string(), json!({}));
-    }
+    let next = if !first.op_type.is_empty() {
+        format!(
+            "library {}",
+            json!({ "topic": "op", "name": first.op_type })
+        )
+    } else {
+        "status {}".to_string()
+    };
     let mut resp = ToolResponse::error(
         first.code,
         format!("{} (retryId: {code})", lines.join("; ")),
     )
     .with_exit_code(2)
-    .with_next(retry_next_with_fix(code, fix_map));
+    .with_next(next);
     if let Some(obj) = resp.data.as_object_mut() {
         obj.insert("opIndex".to_string(), json!(first.number));
         obj.insert("opType".to_string(), json!(first.op_type));
@@ -2237,5 +2241,36 @@ mod tests {
             "{transition}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_refusal_never_emits_empty_fix_map() {
+        let with_op = batch_refusal(
+            "E7",
+            &[OpRefusal {
+                number: 0,
+                op_type: "board".to_string(),
+                code: "invalid_op",
+                message: "bad board".to_string(),
+            }],
+        );
+        let next = with_op.next.as_deref().expect("next");
+        assert!(!next.contains("\"fix\":{\"0\":{}}"), "{next}");
+        let (verb, json_part) = next.split_once(' ').expect("verb json");
+        assert_eq!(verb, "library");
+        let parsed: Value = serde_json::from_str(json_part).expect("valid JSON");
+        assert_eq!(parsed["topic"], "op");
+        assert_eq!(parsed["name"], "board");
+
+        let without_op = batch_refusal(
+            "E8",
+            &[OpRefusal {
+                number: 0,
+                op_type: String::new(),
+                code: "invalid_op",
+                message: "missing op".to_string(),
+            }],
+        );
+        assert_eq!(without_op.next.as_deref(), Some("status {}"));
     }
 }

@@ -216,7 +216,23 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
         if let Some(bg) = input.get("background").and_then(Value::as_str)
             && !bg.trim().is_empty()
         {
-            scene.background = Paint::Solid(bg.trim().to_string());
+            let trimmed = bg.trim();
+            if !kino_schema::is_valid_color(trimmed) {
+                let suggested = json!({
+                    "action": "create",
+                    "name": doc.name,
+                    "background": "#0b0b12",
+                });
+                return Ok(ToolResponse::error(
+                    "invalid_input",
+                    format!(
+                        "Invalid background \"{trimmed}\": must be a hex color such as #0b0b12 or #336699cc."
+                    ),
+                )
+                .with_exit_code(2)
+                .with_next(format!("project {suggested}")));
+            }
+            scene.background = Paint::Solid(trimmed.to_string());
         }
     }
 
@@ -271,7 +287,8 @@ async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, A
         }),
         text,
     )
-    .with_events(vec![event]))
+    .with_events(vec![event])
+    .with_next(r#"notes {"action":"brief","ask":"<what the person asked for>"}"#))
 }
 
 /// The folder a new video goes in: by id or by name (case ignored), made when none has the name.
@@ -941,5 +958,53 @@ fn merge_json(target: &mut Value, patch: &Value) {
         (t, p) => {
             *t = p.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ServiceConfig;
+
+    #[tokio::test]
+    async fn project_create_emits_valid_json_next_on_success_and_bad_background() {
+        let dir = std::env::temp_dir().join(format!("kino-proj-test-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(dir.clone())).expect("open svc");
+        let caller = CallerContext::default();
+
+        let bad = handle_project(
+            &svc,
+            &json!({ "action": "create", "name": "Teaser", "background": "dark navy blue" }),
+            &caller,
+        )
+        .await
+        .expect("bad bg response");
+        assert!(!bad.ok);
+        assert_eq!(bad.exit_code, 2);
+        let bad_next = bad.next.as_deref().expect("bad bg next");
+        let (verb, json_part) = bad_next.split_once(' ').expect("verb json");
+        assert_eq!(verb, "project");
+        let parsed: Value = serde_json::from_str(json_part).expect("valid JSON");
+        assert_eq!(parsed["action"], "create");
+        assert_eq!(parsed["name"], "Teaser");
+        assert_eq!(parsed["background"], "#0b0b12");
+
+        let ok = handle_project(
+            &svc,
+            &json!({ "action": "create", "name": "Teaser", "background": "#0b0b12" }),
+            &caller,
+        )
+        .await
+        .expect("ok create response");
+        assert!(ok.ok, "{}", ok.text);
+        let ok_next = ok.next.as_deref().expect("ok create next");
+        assert_eq!(
+            ok_next,
+            r#"notes {"action":"brief","ask":"<what the person asked for>"}"#
+        );
+        let (_, json_part) = ok_next.split_once(' ').expect("verb json");
+        assert!(serde_json::from_str::<Value>(json_part).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

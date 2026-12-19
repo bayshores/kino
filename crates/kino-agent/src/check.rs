@@ -1842,6 +1842,7 @@ pub async fn handle_check(
     } else {
         String::new()
     };
+    let final_gates_blocked = !final_note.is_empty();
     let final_note = if final_note.is_empty() {
         final_note
     } else {
@@ -2119,7 +2120,8 @@ pub async fn handle_check(
         "pixels": options.pixels,
         "autoFixes": auto_fixes,
         "appliedFixes": applied_fixes,
-        "finalRenderBlocked": final_blocked,
+        "finalRenderBlocked": final_blocked || final_gates_blocked,
+        "finalGatesBlocked": final_gates_blocked,
         "counts": {
             "error": total_errors,
             "warn": total_warns,
@@ -2519,6 +2521,64 @@ mod tests {
             "clean/low-blocker check should suppress verbose CHECK_RULES block: {}",
             after.text
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn check_json_final_render_blocked_matches_open_final_gates_note() {
+        let root = std::env::temp_dir().join(format!("kino-check-gates-{}", uuid::Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(root.clone())).expect("open");
+        let caller = CallerContext::default();
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "GatesCheck", "duration": 15.0 }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        svc.call(
+            crate::types::ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [{ "op": "add_layer", "layerType": "text", "text": "Hello", "x": 200, "y": 200, "fontSize": 64, "fill": "#111111" }]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("edit");
+        // Seed a minimal brief so final gates are open (stops/references).
+        svc.call(
+            crate::types::ToolVerb::Notes,
+            json!({ "project": pid, "action": "brief", "ask": "Make a 15s product teaser" }),
+            caller.clone(),
+        )
+        .await
+        .expect("brief");
+        let checked = svc
+            .call(
+                crate::types::ToolVerb::Check,
+                json!({ "project": pid, "pixels": false }),
+                caller,
+            )
+            .await
+            .expect("check");
+        let mentions_needs = checked.text.contains("a final render also needs:");
+        assert_eq!(
+            checked.data["finalGatesBlocked"],
+            json!(mentions_needs),
+            "{}",
+            checked.text
+        );
+        if mentions_needs {
+            assert_eq!(
+                checked.data["finalRenderBlocked"],
+                json!(true),
+                "{}",
+                checked.text
+            );
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

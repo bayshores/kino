@@ -795,7 +795,7 @@ async fn action_queue(
         .get("out")
         .or_else(|| input.get("path"))
         .and_then(Value::as_str)
-        .map(PathBuf::from)
+        .map(|raw| ensure_output_extension(PathBuf::from(raw), format.extension()))
         .unwrap_or_else(|| {
             renders_dir.join(format!(
                 "{project_id}-r{rev}-{job_id}.{}",
@@ -1630,6 +1630,13 @@ fn mix_scene_audio(
     Ok(Some(loudness))
 }
 
+fn ensure_output_extension(mut path: PathBuf, ext: &str) -> PathBuf {
+    if path.extension().is_none() && path.file_name().is_some() && !ext.is_empty() {
+        path.set_extension(ext);
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1924,5 +1931,25 @@ mod tests {
             .extra
             .insert("visualVec".into(), json!("A".repeat(4097)));
         assert!(visual_sameness_cosine(&oversized, &rec_b).is_none());
+    }
+
+    #[test]
+    fn ensure_output_extension_appends_missing_ext_and_keeps_explicit_ext() {
+        assert_eq!(
+            ensure_output_extension(PathBuf::from("pulse-teaser"), "mp4"),
+            PathBuf::from("pulse-teaser.mp4")
+        );
+        assert_eq!(
+            ensure_output_extension(PathBuf::from("/tmp/my.dir/pulse-teaser"), "mp4"),
+            PathBuf::from("/tmp/my.dir/pulse-teaser.mp4")
+        );
+        assert_eq!(
+            ensure_output_extension(PathBuf::from("/tmp/pulse-teaser.mov"), "mp4"),
+            PathBuf::from("/tmp/pulse-teaser.mov")
+        );
+        assert_eq!(
+            ensure_output_extension(PathBuf::from("/tmp/pulse-teaser.mp4"), "mp4"),
+            PathBuf::from("/tmp/pulse-teaser.mp4")
+        );
     }
 }

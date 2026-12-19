@@ -1774,14 +1774,12 @@ pub(crate) fn next_move(
     let missing = missing_lines(brief);
     let Some(saved) = brief.filter(|_| has_brief(brief)) else {
         if video.layers() == 0 {
-            let mut fields = guess_all(&missing, brief);
-            fields.insert(
-                "message".into(),
-                json!("<what the video must say, from the chat>"),
-            );
             return (
-                "new video? brief first (library guide direction)".into(),
-                Some(brief_call(fields)),
+                "new video? save what the person asked for first".into(),
+                Some(json!({
+                    "tool": "notes",
+                    "input": { "action": "brief", "ask": "<what the person asked for>" }
+                })),
             );
         }
         let step = if planned {
@@ -1830,6 +1828,11 @@ pub(crate) fn next_move(
         crate::direction_lock::lock_needed_with_house(state, video.doc, layers, &house)
     {
         return (step, Some(call));
+    }
+    // Minimal-intent briefs on an empty project go straight to compose (status.rs supplies the
+    // media-aware edit compose call via empty_scene_next).
+    if crate::order::is_minimal_brief(state) && video.doc.is_some() && video.layers() == 0 {
+        return ("build the video (edit compose)".into(), None);
     }
     if !settled && !out_of_replies && !past_playback {
         if saved["autoSeeded"] == true
@@ -2523,6 +2526,41 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(conv_never, "none said (no clashing overlays or clutter)");
+
+        // Unbriefed empty project emits the minimal-intent notes brief ask call (valid JSON).
+        let (unbriefed_step, unbriefed_call) = next_move(
+            &AgentState::default(),
+            &Video {
+                doc: None,
+                picture: &crate::order::NoFiles,
+            },
+            None,
+        );
+        assert!(unbriefed_step.contains("what the person asked for"));
+        let unbriefed_call = unbriefed_call.expect("minimal brief call");
+        assert_eq!(unbriefed_call["tool"], "notes");
+        assert_eq!(unbriefed_call["input"]["action"], "brief");
+        assert_eq!(
+            unbriefed_call["input"]["ask"],
+            "<what the person asked for>"
+        );
+        let unbriefed_text = call_text(&unbriefed_call);
+        let (_, json_part) = unbriefed_text.split_once(' ').expect("verb json");
+        assert!(serde_json::from_str::<Value>(json_part).is_ok());
+
+        // Minimal brief on an empty document returns None so status.rs emits empty_scene_next.
+        let mut empty_doc = kino_schema::create_document();
+        empty_doc.scenes[0].layers.clear();
+        let (min_step, min_call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(min_step.contains("compose"), "{min_step}");
+        assert!(min_call.is_none());
 
         // next_move routes minimal briefs straight to auto A/B/C sketches before playback.
         let (step, call) = next_move(

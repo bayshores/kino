@@ -1285,7 +1285,7 @@ fn board_stop_applies(
     settings: &DashboardSettings,
     document: &Document,
 ) -> bool {
-    if !brief_saved(state) {
+    if !brief_saved(state) || is_minimal_brief(state) {
         return false;
     }
     let controls = state.brief.as_ref().map(|b| &b["controls"]);
@@ -1463,9 +1463,14 @@ pub(crate) fn refuse_final_while_stops_open(
             json!({ "action": "checkpoint", "id": first_kind }),
         ),
     };
+    let draft_note = if open.iter().any(|(kind, _)| *kind == "board") {
+        "Save and approve the storyboard first; look shows frames now."
+    } else {
+        "A draft render works now."
+    };
     let mut response = refusal(
         "stops_open",
-        format!("A final render waits for this video's stops: {listed}. A draft render works now."),
+        format!("A final render waits for this video's stops: {listed}. {draft_note}"),
         next,
         &call,
     );
@@ -1515,8 +1520,14 @@ pub(crate) fn board_gate(
     })
 }
 
-fn refusal(code: &str, message: String, next: String, call: &Step) -> ToolResponse {
-    let mut response = ToolResponse::error(code, message).with_next(next);
+fn refusal(code: &str, message: String, detail: String, call: &Step) -> ToolResponse {
+    let text = if detail.is_empty() {
+        message
+    } else {
+        format!("{message} {detail}")
+    };
+    let mut response =
+        ToolResponse::error(code, text).with_next(crate::brief_save::call_text(&call.next_call()));
     response.data["nextCall"] = call.next_call();
     response
 }
@@ -1986,11 +1997,11 @@ mod tests {
         assert!(board_gate(&asked, &settings, &caller, &boarded, true).is_some());
         assert_eq!(
             refuse_final_while_stops_open(&asked, &settings, &caller, &boarded)
-                .map(|r| r.text)
-                .as_deref(),
-            Some(
-                "A final render waits for this video's stops: board (C1 waiting). A draft render works now."
-            )
+                .map(|r| (r.text, r.next)),
+            Some((
+                "A final render waits for this video's stops: board (C1 waiting). Save and approve the storyboard first; look shows frames now. C1 waits for the person's answer: end your turn.".to_string(),
+                Some(r#"notes {"action":"answer","id":"C1","rev":2,"words":"<their reply, word for word>","read_as":"approve"}"#.to_string())
+            ))
         );
         let (_, short) = briefed(7.0);
         assert!(board_gate(&state, &settings, &caller, &short, false).is_none());
@@ -2004,7 +2015,9 @@ mod tests {
         };
         assert_eq!(
             final_words(&state).as_deref(),
-            Some("A final render waits for this video's stops: board. A draft render works now.")
+            Some(
+                "A final render waits for this video's stops: board. Save and approve the storyboard first; look shows frames now. Ask them in order: notes {action:\"checkpoint\", id:\"board\"}."
+            )
         );
         state.stops.push(json!({ "id": "C1", "kind": "board", "status": "approved", "question": "", "askedAt": "", "rev": 1 }));
         assert!(board_gate(&state, &settings, &caller, &doc, false).is_none());
@@ -2017,8 +2030,8 @@ mod tests {
         assert_eq!(
             (refused.text.as_str(), refused.next.as_deref()),
             (
-                "A final render waits for this video's stops: board (C1 changed since approved). A draft render works now.",
-                Some("Ask them in order: notes {action:\"checkpoint\", id:\"board\"}.")
+                "A final render waits for this video's stops: board (C1 changed since approved). Save and approve the storyboard first; look shows frames now. Ask them in order: notes {action:\"checkpoint\", id:\"board\"}.",
+                Some(r#"notes {"action":"checkpoint","id":"board"}"#)
             )
         );
         assert_eq!(refused.error_code.as_deref(), Some("stops_open"));
@@ -2035,7 +2048,7 @@ mod tests {
         assert_eq!(
             long_words(&state).as_deref(),
             Some(
-                "A final render waits for this video's stops: rough, color, sound. A draft render works now."
+                "A final render waits for this video's stops: rough, color, sound. A draft render works now. Ask them in order: notes {action:\"checkpoint\", id:\"rough\"}."
             )
         );
         state.stops.push(json!({ "id": "C2", "kind": "rough", "status": "waiting", "question": "", "askedAt": "", "rev": 3 }));
@@ -2043,8 +2056,10 @@ mod tests {
         assert_eq!(
             (refused.text.as_str(), refused.next.as_deref()),
             (
-                "A final render waits for this video's stops: rough (C2 waiting), color, sound. A draft render works now.",
-                Some("C2 waits for the person's answer: end your turn.")
+                "A final render waits for this video's stops: rough (C2 waiting), color, sound. A draft render works now. C2 waits for the person's answer: end your turn.",
+                Some(
+                    r#"notes {"action":"answer","id":"C2","rev":3,"words":"<their reply, word for word>","read_as":"approve"}"#
+                )
             )
         );
         assert_eq!(refused.data["nextCall"]["input"]["action"], "answer");
@@ -2070,11 +2085,15 @@ mod tests {
             .insert("autoSeeded".into(), json!(true));
         assert!(is_minimal_brief(&state));
         assert!(order_steps(&state, &doc, true).is_empty());
+        let settings = DashboardSettings::default();
+        assert!(!board_stop_applies(&state, &settings, &doc));
         let caller = CallerContext {
             channel: "mcp".into(),
             ..CallerContext::default()
         };
         assert!(refuse_out_of_order(&state, &caller, &doc, &NoFiles).is_none());
+        assert!(board_gate(&state, &settings, &caller, &doc, false).is_none());
+        assert!(refuse_draft_before_board(&state, &settings, &caller, &doc).is_none());
 
         // Classic briefs without autoSeeded still follow the full order.
         state
@@ -2086,5 +2105,36 @@ mod tests {
             .remove("autoSeeded");
         assert!(!is_minimal_brief(&state));
         assert!(!order_steps(&state, &doc, true).is_empty());
+        assert!(board_stop_applies(&state, &settings, &doc));
+
+        // All order.rs refusals emit a single valid-JSON call in next: and never contradict draft gate.
+        let mut built_doc = doc.clone();
+        built_doc.scenes[0]
+            .layers
+            .push(kino_schema::create_layer_with_id(LayerType::Text, "t1"));
+        let r_order = refuse_out_of_order(&state, &caller, &built_doc, &NoFiles).unwrap();
+        let r_board = refuse_before_board(
+            &state,
+            &settings,
+            &caller,
+            &kino_schema::create_document(),
+            &built_doc,
+        )
+        .unwrap();
+        let r_draft = refuse_draft_before_board(&state, &settings, &caller, &built_doc).unwrap();
+        let r_final =
+            refuse_final_while_stops_open(&state, &settings, &caller, &built_doc).unwrap();
+        assert!(
+            !r_final.text.contains("A draft render works now."),
+            "board stop open must not promise draft render: {}",
+            r_final.text
+        );
+        for resp in [&r_order, &r_board, &r_draft, &r_final] {
+            let next = resp.next.as_deref().expect("next must be Some");
+            let (_verb, json_part) = next.split_once(' ').expect("next must be '<verb> <json>'");
+            let parsed: Value = serde_json::from_str(json_part)
+                .unwrap_or_else(|e| panic!("next must be valid JSON ({e}): {next}"));
+            assert!(parsed.is_object(), "next JSON must be object: {next}");
+        }
     }
 }

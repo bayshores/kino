@@ -63,7 +63,7 @@ const ENTRANCE_NEAR: f64 = 0.1;
 const NO_BOARD: &str = "There is no storyboard to build: save one first, edit {ops:[{op:\"board\", music, shots}]} (library guide storyboard).";
 
 pub fn help() -> &'static str {
-    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds), speed (default 1: a shot uses dur x speed seconds of the file), lift (true or a mean luma 1 to 255), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (y: center, % from the top; left out: Inter 700, 5% of the frame's height, y 20, #ffffff; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free; why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
+    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds), speed (default 1: a shot uses dur x speed seconds of the file), lift (true or a mean luma 1 to 255), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (size (px, or % of height when <= 15; default 5% of height); y: center, % from the top; left out: Inter 700, 5% of the frame's height, y 20, #ffffff; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free (may also be set once at top level as default for shots omitting it); why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
 }
 
 fn round(value: f64, places: i32) -> f64 {
@@ -560,14 +560,14 @@ pub async fn apply(
     let mut next = doc.clone();
     let mut notes = Vec::new();
     let keys = [
-        "type", "sceneId", "music", "shots", "calls", "open", "snap", "end",
+        "type", "sceneId", "music", "shots", "pacing", "calls", "open", "snap", "end",
     ];
     if let Some(key) = op
         .as_object()
         .and_then(|o| o.keys().find(|k| !keys.contains(&k.as_str())))
     {
         return Err(format!(
-            "board has no field \"{key}\"; it takes music, shots, calls, open, snap or end."
+            "board has no field \"{key}\"; it takes music, shots, pacing, calls, open, snap or end."
         ));
     }
     if let Some(snap) = op.get("snap") {
@@ -1304,10 +1304,20 @@ fn board_footage(
     (fields, file)
 }
 
+/// Convert percent-of-frame-height text sizes (0 < size <= 15) to pixels on scenes >= 360px tall.
+fn resolve_text_size(size: f64, frame_height: f64) -> f64 {
+    if size.is_finite() && size > 0.0 && size <= 15.0 && frame_height >= 360.0 {
+        (size / 100.0) * frame_height
+    } else {
+        size
+    }
+}
+
 /// text.more: the shot's other texts; family, weight and fill left out are the first text's.
 fn board_more(
     value: &Value,
     first: &Map<String, Value>,
+    frame_height: f64,
     place: &str,
     ctx: &Ctx<'_>,
     p: &mut Problems,
@@ -1362,7 +1372,7 @@ fn board_more(
             "text": line["text"].as_str().unwrap_or("").trim(),
             "family": family,
             "weight": line.get("weight").cloned().unwrap_or_else(|| first.get("weight").cloned().unwrap_or(Value::Null)),
-            "size": round(line["size"].as_f64().unwrap_or(0.0), 1),
+            "size": round(resolve_text_size(line["size"].as_f64().unwrap_or(0.0), frame_height), 1),
             "y": round(line["y"].as_f64().unwrap_or(0.0), 1),
             "fill": line.get("fill").cloned().unwrap_or_else(|| first.get("fill").cloned().unwrap_or(Value::Null)),
         }));
@@ -1418,10 +1428,14 @@ fn board_text(
         .unwrap_or("Inter")
         .to_string();
     text.insert("weight".into(), pick("weight", json!(700)));
-    text.insert(
-        "size".into(),
-        pick("size", json!((frame_height * 0.05).round())),
-    );
+    let size_value = match given.get("size") {
+        Some(v) => match v.as_f64() {
+            Some(s) => json!(resolve_text_size(s, frame_height)),
+            None => v.clone(),
+        },
+        None => json!((frame_height * 0.05).round()),
+    };
+    text.insert("size".into(), size_value);
     text.insert("y".into(), pick("y", json!(20)));
     text.insert("fill".into(), pick("fill", json!("#ffffff")));
     if !text["weight"]
@@ -1482,7 +1496,7 @@ fn board_text(
         }
     }
     if let Some(more) = given.get("more") {
-        if let Some(lines) = board_more(more, &text.clone(), place, ctx, p) {
+        if let Some(lines) = board_more(more, &text.clone(), frame_height, place, ctx, p) {
             text.insert("more".into(), lines);
         }
     } else if [" / ", " | "].iter().any(|mark| words.contains(mark)) {
@@ -2336,8 +2350,22 @@ fn save_board(
         scene_duration,
     );
     let names = move_names();
+    let default_pacing = op.get("pacing").cloned().filter(|v| !v.is_null());
     let raw_shots: Vec<Value> = sent
-        .map(|s| s.iter().take(MAX_SHOTS).cloned().collect())
+        .map(|s| {
+            s.iter()
+                .take(MAX_SHOTS)
+                .map(|shot| {
+                    let mut shot = shot.clone();
+                    if let (Some(pacing), Some(obj)) = (&default_pacing, shot.as_object_mut())
+                        && obj.get("pacing").is_none_or(Value::is_null)
+                    {
+                        obj.insert("pacing".into(), pacing.clone());
+                    }
+                    shot
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let mut cursor = 0.0;
     let sent_shots: Vec<Value> = raw_shots
@@ -3833,5 +3861,57 @@ mod tests {
         assert_eq!(shot.crop, kino_schema::BoardCrop::Keyword("whole".into()));
         assert_eq!(shot.follow, kino_schema::BoardFollow::Steady);
         assert_eq!(shot.sound, kino_schema::BoardSound::None("none".into()));
+    }
+
+    #[test]
+    fn board_converts_percent_text_size_and_applies_top_level_pacing() {
+        let fonts = FontRegistry::with_bundled();
+        let records = Vec::new();
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].width = 1920.0;
+        doc.scenes[0].height = 1080.0;
+        doc.scenes[0].duration = 5.0;
+        doc.scenes[0].layers.clear();
+        let codes = kino_store::AgentCodes::default();
+        let resolver = RefResolver::new(&doc, &codes);
+        let ctx = Ctx {
+            records: &records,
+            resolver: &resolver,
+            fonts: &fonts,
+        };
+        let op = json!({
+            "op": "board",
+            "pacing": "beat_cut",
+            "shots": [
+                {
+                    "dur": 2.5,
+                    "text": {
+                        "text": "Headline",
+                        "size": 9,
+                        "more": [{ "text": "Sub", "size": 5, "y": 75 }]
+                    }
+                },
+                {
+                    "dur": 2.5,
+                    "pacing": "free",
+                    "text": { "text": "Big px", "size": 48 }
+                }
+            ]
+        });
+        let mut notes = Vec::new();
+        save_board(&mut doc, &op, &ctx, &mut notes).expect("board with pacing and % size");
+        let saved = doc.board.as_ref().expect("saved board");
+        assert_eq!(saved.shots[0].pacing, kino_schema::BoardPacing::BeatCut);
+        assert_eq!(saved.shots[1].pacing, kino_schema::BoardPacing::Free);
+        let kino_schema::BoardText::Spec(t0) = &saved.shots[0].text else {
+            panic!("expected text spec");
+        };
+        assert!((t0.size - 97.2).abs() < 0.1, "got {}", t0.size);
+        let more = t0.more.as_ref().expect("more line");
+        assert!((more[0].size - 54.0).abs() < 0.1, "got {}", more[0].size);
+        let kino_schema::BoardText::Spec(t1) = &saved.shots[1].text else {
+            panic!("expected text spec");
+        };
+        assert!((t1.size - 48.0).abs() < 0.1, "got {}", t1.size);
     }
 }
