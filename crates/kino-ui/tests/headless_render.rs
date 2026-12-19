@@ -347,27 +347,30 @@ fn main() {
             "screen-settings",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Appearance);
+                s.screen = AppScreen::Settings(SettingsSection::General);
                 s
             },
             1280,
             800,
         ),
         (
-            "settings-approvals",
+            "settings-ask-first",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Approvals);
+                s.screen = AppScreen::Settings(SettingsSection::AskFirst);
                 s
             },
             1280,
             800,
         ),
         (
-            "settings-render",
+            "settings-advanced",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Render);
+                s.screen = AppScreen::Settings(SettingsSection::Advanced);
+                s.settings.render_cache_used_bytes = 248_000_000;
+                s.settings.preview_cache_used_bytes = 94_000_000;
+                s.settings.frame_cache_used_bytes = 42_000_000;
                 s
             },
             1280,
@@ -523,52 +526,17 @@ fn main() {
             ThemeMode::Light,
         ),
         (
-            "settings-stops",
+            // A missing media tool shows the install row.
+            "settings-video",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Stops);
+                s.screen = AppScreen::Settings(SettingsSection::Video);
+                s.settings.gifski_ok = false;
                 s
             },
             1280,
             800,
             ThemeMode::Dark,
-        ),
-        (
-            "settings-export",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Export);
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Light,
-        ),
-        (
-            "settings-notify",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Notify);
-                s.settings.notify_permission = kino_ui::state::NotifyState::Denied;
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Dark,
-        ),
-        (
-            "settings-storage",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Storage);
-                s.settings.render_cache_used_bytes = 248_000_000;
-                s.settings.preview_cache_used_bytes = 94_000_000;
-                s.settings.frame_cache_used_bytes = 42_000_000;
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Light,
         ),
         (
             "settings-agents",
@@ -598,26 +566,17 @@ fn main() {
             ThemeMode::Dark,
         ),
         (
-            "settings-screens",
+            // All of General, tall enough for notifications (not allowed yet) and a ready update.
+            "settings-general-end",
             {
                 let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Screens);
-                s
-            },
-            1280,
-            800,
-            ThemeMode::Dark,
-        ),
-        (
-            "settings-updates",
-            {
-                let mut s = AppState::demo_populated();
-                s.screen = AppScreen::Settings(SettingsSection::Updates);
+                s.screen = AppScreen::Settings(SettingsSection::General);
                 s.settings.update_ready_version = Some("0.10.0".to_string());
+                s.settings.notify_permission = kino_ui::state::NotifyState::Denied;
                 s
             },
             1280,
-            800,
+            2200,
             ThemeMode::Light,
         ),
         (

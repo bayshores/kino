@@ -1,5 +1,5 @@
 //! What's new: short lines about each day's changes, from `whats-new.md` beside this crate.
-//! The newest day shows once as a card on Home after an update; Settings > Updates lists
+//! The newest day shows once as a card on Home after an update; Settings > General lists
 //! every day. Which day the person has seen is kept in `agent/ui-prefs.json`.
 
 use std::sync::OnceLock;
@@ -128,9 +128,9 @@ pub fn card_fits(width: f32, height: f32) -> bool {
     width >= 1240.0 && height >= 800.0
 }
 
-/// The card on Home: the newest day's lines, "See all" (Settings > Updates) and "Got it",
+/// The card on Home: the newest day's lines, "See all" (Settings > General) and "Got it",
 /// in the window's bottom right corner; when `compact`, a small "What's new" button (opens
-/// Settings > Updates) with a close mark. It eases in and eases out when closed.
+/// Settings > General) with a close mark. It eases in and eases out when closed.
 pub fn render_whats_new_card(
     shown: bool,
     compact: bool,
@@ -264,7 +264,7 @@ pub fn render_whats_new_card(
     .into_any_element()
 }
 
-/// Every day, newest first, for Settings > Updates.
+/// Every day, newest first, for Settings > General.
 pub fn render_whats_new_list(theme: &KinoTheme) -> Div {
     let mut list = div().w_full().flex().flex_col().gap(px(20.0));
     for day in days() {

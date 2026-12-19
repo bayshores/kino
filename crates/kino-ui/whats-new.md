@@ -2,11 +2,12 @@
 
 Short lines for people who use the app, newest day first. Each `##` heading is the day the
 changes reached main (YYYY-MM-DD). The app shows the newest day once on Home after an update,
-and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
+and every day at the end of Settings > General. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Simpler Settings: five sections, extras in Advanced.
 - Effort is a slider that glows hotter as it rises.
 - Top bar groups keep their boxes on every screen.
 - Top buttons stay put on hover; names show below.

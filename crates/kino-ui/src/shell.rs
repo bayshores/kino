@@ -2283,13 +2283,13 @@ impl KinoWorkspaceView {
                 if matches!(self.state.screen, AppScreen::Settings(_)) {
                     self.state.screen = AppScreen::YourVideo;
                 } else {
-                    self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+                    self.state.screen = AppScreen::Settings(SettingsSection::General);
                 }
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::OpenAppearanceSettings => {
                 self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+                self.state.screen = AppScreen::Settings(SettingsSection::General);
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::CycleStageEdition => {
@@ -2325,7 +2325,8 @@ impl KinoWorkspaceView {
             }
             TopbarEvent::OpenUpdates => {
                 self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Settings(SettingsSection::Updates);
+                self.state.screen = AppScreen::Settings(SettingsSection::General);
+                crate::settings::scroll_settings_to_updates();
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::OpenCrewActivity => {
@@ -3487,13 +3488,6 @@ impl KinoWorkspaceView {
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("{config:#}")));
                 self.state.status_flash = Some("Copied local MCP server config.".to_string());
             }
-            SettingsEvent::CopyClaudeDesktopConfig => {
-                let config = kino_platform::kino_mcp_config(kino_platform::own_program());
-                cx.write_to_clipboard(ClipboardItem::new_string(format!("{config:#}")));
-                self.state.status_flash = Some(
-                    "Copied. In Claude Desktop: Settings, Developer, Edit Config.".to_string(),
-                );
-            }
             SettingsEvent::SaveClaudeDesktopBundle => {
                 // Only a click reaches here; Finder stays shut under KINO_NO_OUTSIDE=1.
                 let downloads = std::env::var_os("HOME")
@@ -3708,17 +3702,6 @@ impl KinoWorkspaceView {
                 *field = (*field as i32 + delta).clamp(64, 65536) as u32;
                 self.send_settings_sync();
             }
-            SettingsEvent::OpenProjects => {
-                self.state.screen = AppScreen::Projects;
-                self.sync_ambient_player(cx);
-            }
-            SettingsEvent::OpenAgentsActivity => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.drawer_open = true;
-                self.state.drawer_idle_rail = false;
-                self.state.drawer_tab = DrawerTab::Activity;
-                self.sync_ambient_player(cx);
-            }
             SettingsEvent::OpenShortcuts => {
                 self.state.overlay = OverlayState::Shortcuts;
             }
@@ -3899,7 +3882,7 @@ impl KinoWorkspaceView {
                 self.sync_ambient_player(cx);
             }
             "settings" => {
-                self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+                self.state.screen = AppScreen::Settings(SettingsSection::General);
                 self.sync_ambient_player(cx);
             }
             "tools" => {
@@ -4360,7 +4343,7 @@ impl KinoWorkspaceView {
 
     fn on_go_settings(&mut self, _: &GoSettings, _: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+        self.state.screen = AppScreen::Settings(SettingsSection::General);
         self.sync_ambient_player(cx);
         cx.notify();
     }
@@ -4389,7 +4372,8 @@ impl KinoWorkspaceView {
     /// "About kino": the Updates section names the version that is running.
     fn on_about(&mut self, _: &AboutKino, _: &mut Window, cx: &mut Context<Self>) {
         self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Settings(SettingsSection::Updates);
+        self.state.screen = AppScreen::Settings(SettingsSection::General);
+        crate::settings::scroll_settings_to_updates();
         self.sync_ambient_player(cx);
         cx.notify();
     }
@@ -4448,7 +4432,8 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.state.overlay = OverlayState::None;
-        self.state.screen = AppScreen::Settings(SettingsSection::Updates);
+        self.state.screen = AppScreen::Settings(SettingsSection::General);
+        crate::settings::scroll_settings_to_updates();
         self.sync_ambient_player(cx);
         self.send_bridge_cmd(UiCommand::CheckForUpdates);
         cx.notify();
@@ -5951,7 +5936,7 @@ impl Focusable for KinoWorkspaceView {
 /// animates only the changed pane (`motion::entrance`), not the whole page.
 fn page_of(screen: AppScreen) -> AppScreen {
     match screen {
-        AppScreen::Settings(_) => AppScreen::Settings(SettingsSection::Appearance),
+        AppScreen::Settings(_) => AppScreen::Settings(SettingsSection::General),
         other => other,
     }
 }
@@ -6386,7 +6371,8 @@ impl Render for KinoWorkspaceView {
                 &self.fonts,
                 cx.listener(|view, _, _, cx| {
                     view.close_whats_new();
-                    view.state.screen = AppScreen::Settings(SettingsSection::Updates);
+                    view.state.screen = AppScreen::Settings(SettingsSection::General);
+                    crate::settings::scroll_settings_to_updates();
                     view.sync_ambient_player(cx);
                     cx.notify();
                 }),
@@ -6527,7 +6513,7 @@ mod tests {
     #[gpui::test]
     fn one_click_picks_the_home_background(cx: &mut gpui::TestAppContext) {
         let mut state = AppState::demo_populated();
-        state.screen = AppScreen::Settings(SettingsSection::Appearance);
+        state.screen = AppScreen::Settings(SettingsSection::General);
         state.settings.stage_mode = StageBackgroundMode::Rotate;
         state.settings.reduce_motion = true;
         let (view, cx) = cx.add_window_view(|_, cx| {

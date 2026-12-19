@@ -259,7 +259,7 @@ fn build_fixture(name: &str) -> AppState {
         }
         "settings" => {
             let mut s = AppState::demo_populated();
-            s.screen = AppScreen::Settings(SettingsSection::Appearance);
+            s.screen = AppScreen::Settings(SettingsSection::General);
             s
         }
         // Activity with two found sounds to mark use or no.
@@ -403,7 +403,7 @@ fn build_snapshot_jobs(
         ));
 
         let mut settings = AppState::demo_populated();
-        settings.screen = AppScreen::Settings(SettingsSection::Appearance);
+        settings.screen = AppScreen::Settings(SettingsSection::General);
         jobs.push((
             format!("settings-{tag}.png"),
             with_mode(settings),

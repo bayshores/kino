@@ -1,13 +1,13 @@
-//! Full 10-section `Settings` screen matching Electron's Settings + Godspeed-inspired
-//! `Appearance` pane (two-column Live Preview, Stage Background controls, 5 Dock Layout
-//! schematics, Stage Packs installer/browser, Approvals, Render, Notify, Storage, Screens, Updates).
+//! The `Settings` screen: five flat sections (General, Agents, Video, Ask me first, Advanced).
+//! Everyday choices come first; every expert control lives in Advanced, with no sub-pages,
+//! menus or dropdowns.
 
 use std::cell::RefCell;
 use std::time::Instant;
 
 use gpui::{
-    App, Div, ElementId, FontWeight, ObjectFit, Role, SharedString, Stateful, Toggled, Window,
-    canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    App, Div, ElementId, FontWeight, ObjectFit, Role, ScrollHandle, SharedString, Stateful,
+    Toggled, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use kino_agent::connections::{AgentLink, CommandLink};
 use kino_agent::setup::SingleClient;
@@ -30,9 +30,19 @@ use crate::tool_browser::check_mark;
 thread_local! {
     static SETTINGS_SWITCH_ANIMS: RefCell<AnimatedChannelMap> =
         RefCell::new(AnimatedChannelMap::new(MotionSpec::SWITCH_SLIDE));
+    /// Where the Settings list is scrolled to.
+    static SETTINGS_SCROLL: ScrollHandle = ScrollHandle::new();
+    /// The section the scroll position belongs to.
+    static SCROLL_SECTION: std::cell::Cell<Option<SettingsSection>> =
+        const { std::cell::Cell::new(None) };
 }
 
-/// Interactive events emitted by controls inside the 10-section `Settings` screen.
+/// Scrolls Settings to its end on the next frame: General keeps updates and What's new there.
+pub fn scroll_settings_to_updates() {
+    SETTINGS_SCROLL.with(|handle| handle.scroll_to_bottom());
+}
+
+/// Interactive events emitted by controls inside the `Settings` screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsEvent {
     SelectSection(SettingsSection),
@@ -55,8 +65,6 @@ pub enum SettingsEvent {
     ToggleChannels,
     ToggleWebMediaSearch,
     CopyMcpConfig,
-    /// Copy the block that adds kino to Claude Desktop's config; nothing is written there.
-    CopyClaudeDesktopConfig,
     /// Save the Claude Desktop extension (`kino.mcpb`) to Downloads and show it in Finder.
     SaveClaudeDesktopBundle,
     /// Hand Cursor or VS Code (`app`) its link that adds kino's MCP server.
@@ -114,9 +122,6 @@ pub enum SettingsEvent {
         kind: String,
         delta: i32,
     },
-    // Screens
-    OpenProjects,
-    OpenAgentsActivity,
     OpenShortcuts,
     // Updates
     ToggleAutoCheckUpdates,
@@ -150,7 +155,7 @@ pub fn render_settings(
     )
 }
 
-/// Renders the full 10-section `Settings` screen and routes every control through `on_event`.
+/// Renders the `Settings` screen and routes every control through `on_event`.
 pub fn render_settings_with<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -164,13 +169,13 @@ where
 {
     let active_section = match state.screen {
         AppScreen::Settings(sec) => sec,
-        _ => SettingsSection::Appearance,
+        _ => SettingsSection::General,
     };
     let compact_nav = window_w <= 960.0;
     let gutter = Geometry::gutter_for_width(window_w);
 
     let section_body = match active_section {
-        SettingsSection::Appearance => render_appearance_section(
+        SettingsSection::General => render_general_section(
             state,
             window_w,
             browse_packs_open,
@@ -179,26 +184,28 @@ where
             on_event.clone(),
         ),
         SettingsSection::Agents => render_agents_section(state, theme, fonts, on_event.clone()),
-        SettingsSection::Stops => render_stops_section(state, theme, fonts, on_event.clone()),
-        SettingsSection::Approvals => {
-            render_approvals_section(state, theme, fonts, on_event.clone())
+        SettingsSection::Video => render_video_section(state, theme, fonts, on_event.clone()),
+        SettingsSection::AskFirst => {
+            render_ask_first_section(state, theme, fonts, on_event.clone())
         }
-        SettingsSection::Export => render_export_section(state, theme, fonts, on_event.clone()),
-        SettingsSection::Render => render_render_section(state, theme, fonts, on_event.clone()),
-        SettingsSection::Notify => render_notify_section(state, theme, fonts, on_event.clone()),
-        SettingsSection::Storage => render_storage_section(state, theme, fonts, on_event.clone()),
-        SettingsSection::Screens => render_screens_section(theme, fonts, on_event.clone()),
-        SettingsSection::Updates => render_updates_section(state, theme, fonts, on_event.clone()),
+        SettingsSection::Advanced => render_advanced_section(state, theme, fonts, on_event.clone()),
     };
 
-    let content_max_w = if active_section == SettingsSection::Appearance {
+    let content_max_w = if active_section == SettingsSection::General {
         1120.0
     } else {
         Geometry::SETTINGS_CONTENT_MAX_W
     };
 
+    // A new section starts at its top; `scroll_settings_to_updates` can still send it down.
+    let scroll = SETTINGS_SCROLL.with(|handle| handle.clone());
+    if SCROLL_SECTION.with(|last| last.replace(Some(active_section))) != Some(active_section) {
+        scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+    }
+
     let scroll_pane = div()
         .id("settings-scroll")
+        .track_scroll(&scroll)
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
@@ -538,10 +545,10 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 // ============================================================================
-// 0. Appearance (Godspeed-inspired two-column Live Preview + Stage Packs)
+// 1. General (theme, Home background with live preview, notifications, updates)
 // ============================================================================
 
-fn render_appearance_section<F>(
+fn render_general_section<F>(
     state: &AppState,
     window_w: f32,
     browse_packs_open: bool,
@@ -553,7 +560,6 @@ where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let two_col = window_w >= 960.0;
-    let reduce_motion = state.settings.reduce_motion;
 
     // 1. Theme selector (constrained BrushedMetal track + AuroFlow(Sapphire) active thumb)
     let mut theme_seg = machined_well(theme, 999.0)
@@ -703,34 +709,6 @@ where
             theme,
         ));
 
-    let on_egg = on_event.clone();
-    let easter_row = div()
-        .w_full()
-        .max_w(px(460.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .child(
-            div()
-                .text_size(px(Geometry::TEXT_BODY))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg0)
-                .child("Secret backgrounds"),
-        )
-        .child(
-            sapphire_switch(
-                "apr-easter-eggs",
-                state.settings.easter_eggs,
-                reduce_motion,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_egg(SettingsEvent::ToggleEasterEggs, window, cx);
-            }),
-        );
-
     let is_plain = state.settings.stage_mode == StageBackgroundMode::Plain;
     let stage_bg_card = apr_card(theme)
         .child(
@@ -776,8 +754,7 @@ where
                     .child(scrim_slider),
             )
             .child(motion_row)
-        })
-        .child(easter_row);
+        });
 
     // 4. Right column: Home in small
     let preview_card = render_live_preview(state, theme, fonts);
@@ -812,17 +789,24 @@ where
     };
 
     // 5. The backgrounds to pick from
-    let packs_card =
-        render_backgrounds_card(state, window_w, browse_packs_open, theme, fonts, on_event);
+    let packs_card = render_backgrounds_card(
+        state,
+        window_w,
+        browse_packs_open,
+        theme,
+        fonts,
+        on_event.clone(),
+    );
 
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(18.0))
-        .child(section_heading("Appearance", theme, fonts))
+        .child(section_heading("General", theme, fonts))
         .child(top_grid)
         .child(packs_card)
+        .child(render_general_footer(state, theme, fonts, on_event))
 }
 
 /// Home in small, with the background, dark layer and mode as they are set now.
@@ -1378,7 +1362,7 @@ fn background_picture(id: &str, in_use: bool, theme: &KinoTheme) -> Div {
 }
 
 // ============================================================================
-// 1. Agents
+// 2. Agents (agent apps and how they work)
 // ============================================================================
 
 fn render_agents_section<F>(
@@ -1391,13 +1375,11 @@ where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let reduce_motion = state.settings.reduce_motion;
-    let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
-    let app_items: Vec<Stateful<Div>> = apps
-        .iter()
-        .map(|&app| {
+    let app_items: Vec<Stateful<Div>> = ["Auto", "Claude Code", "Codex", "Antigravity"]
+        .into_iter()
+        .map(|app| {
             let active = state.settings.selected_agent_app.eq_ignore_ascii_case(app);
             let on_pick = on_event.clone();
-            let val = app.to_string();
             segment_item(
                 ElementId::Name(SharedString::from(format!("settings-agent-{app}"))),
                 app,
@@ -1405,36 +1387,13 @@ where
                 theme,
             )
             .on_click(move |_, window, cx| {
-                on_pick(SettingsEvent::SelectAgentApp(val.clone()), window, cx);
+                on_pick(SettingsEvent::SelectAgentApp(app.to_string()), window, cx);
             })
         })
         .collect();
-    let app_row = segmented_control(app_items, theme);
 
-    let helper_items: Vec<Stateful<Div>> = (1u8..=4)
-        .map(|n| {
-            let active = state.settings.max_helper_agents == n;
-            let on_set = on_event.clone();
-            segment_item(
-                ElementId::Name(SharedString::from(format!("settings-helper-{n}"))),
-                format!("{n}"),
-                active,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetMaxHelperAgents(n), window, cx);
-            })
-        })
-        .collect();
-    let helper_row = segmented_control(helper_items, theme);
-
-    let on_connect = on_event.clone();
     let on_read = on_event.clone();
-    let on_channels = on_event.clone();
     let on_web = on_event.clone();
-    let on_mcp = on_event.clone();
-    let on_signin = on_event.clone();
-    let on_recheck = on_event;
 
     div()
         .w_full()
@@ -1442,18 +1401,20 @@ where
         .flex_col()
         .gap(px(16.0))
         .child(section_heading("Agents", theme, fonts))
-        .child(render_connections(state, theme, fonts, on_connect))
+        .child(group_title("Agent apps", theme, fonts))
+        .child(render_connections(state, theme, fonts, on_event))
+        .child(group_title("How agents work", theme, fonts))
         .child(
             card_panel(theme, false)
                 .child(setting_row(
                     "Default agent app",
-                    Some("Used when you start a new video from kino.".into()),
-                    app_row,
+                    Some("Starts new videos made in kino.".into()),
+                    segmented_control(app_items, theme),
                     theme,
                 ))
                 .child(setting_row(
-                    "Let that agent read files and the web",
-                    Some("Allow read-only file lookup and web search alongside kino tools.".into()),
+                    "Read files and the web",
+                    None,
                     sapphire_switch(
                         "settings-agent-read",
                         state.settings.agent_tools_read,
@@ -1466,78 +1427,8 @@ where
                     theme,
                 ))
                 .child(setting_row(
-                    "Helper agent limit",
-                    Some("Maximum parallel helper agents per project.".into()),
-                    helper_row,
-                    theme,
-                ))
-                .child(setting_row(
-                    "Connect an external agent (MCP)",
-                    Some(
-                        "Copy the local stdio MCP server config or open Terminal to sign in."
-                            .into(),
-                    ),
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .child(
-                            action_pill_button(
-                                "settings-copy-mcp",
-                                "Copy MCP config",
-                                false,
-                                theme,
-                            )
-                            .on_click(move |_, window, cx| {
-                                on_mcp(SettingsEvent::CopyMcpConfig, window, cx);
-                            }),
-                        )
-                        .child(
-                            action_pill_button(
-                                "settings-signin-claude",
-                                "Open Terminal sign-in",
-                                false,
-                                theme,
-                            )
-                            .on_click(move |_, window, cx| {
-                                on_signin(
-                                    SettingsEvent::OpenTerminalSignIn("claude".to_string()),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .child(
-                            action_pill_button("settings-recheck-agents", "Recheck", false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_recheck(SettingsEvent::RecheckReadiness, window, cx);
-                                }),
-                        ),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Push messages right away (Claude dev channels)",
-                    Some(
-                        "Deliver live dashboard notes straight to an attached Claude session."
-                            .into(),
-                    ),
-                    sapphire_switch(
-                        "settings-channels",
-                        state.settings.channels_enabled,
-                        reduce_motion,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_channels(SettingsEvent::ToggleChannels, window, cx);
-                    }),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Web search for media",
-                    Some(
-                        "Allow agents to search Openverse and royalty-free sound libraries.".into(),
-                    ),
+                    "Find music and clips online",
+                    Some("Free libraries only.".into()),
                     sapphire_switch(
                         "settings-web-media",
                         state.settings.web_media_search,
@@ -1552,7 +1443,7 @@ where
         )
 }
 
-/// Each agent and the `kino` command: up to date, or the one button that makes it so.
+/// Each agent app and the `kino` command: up to date, or the one button that makes it so.
 fn render_connections<F>(
     state: &AppState,
     theme: &KinoTheme,
@@ -1572,72 +1463,41 @@ where
             .into_any_element()
     };
 
-    // Cursor, VS Code and Claude Desktop: their own links or a block to paste; kino writes
-    // nothing into those apps' files.
+    // Cursor and VS Code take their own links; Claude Desktop opens a saved extension. kino
+    // writes nothing into those apps' files.
     let program = kino_platform::own_program();
     let editor_rows = |card: Div| {
-        let link_row = |card: Div, app: &'static str, id: &'static str, link: String| {
+        let add_row = |card: Div, app: &'static str, id: &'static str, event: SettingsEvent| {
             card.child(setting_row(
                 app,
                 None,
-                button(
-                    id.to_string(),
-                    "Add",
-                    false,
-                    SettingsEvent::OpenMcpInstallLink { app, link },
-                ),
+                button(id.to_string(), "Add", false, event),
                 theme,
             ))
         };
-        let card = link_row(
+        let card = add_row(
             card,
             "Cursor",
             "connect-cursor",
-            kino_platform::cursor_install_link(program),
+            SettingsEvent::OpenMcpInstallLink {
+                app: "Cursor",
+                link: kino_platform::cursor_install_link(program),
+            },
         );
-        let card = link_row(
+        let card = add_row(
             card,
             "VS Code",
             "connect-vscode",
-            kino_platform::vscode_install_link(program),
+            SettingsEvent::OpenMcpInstallLink {
+                app: "VS Code",
+                link: kino_platform::vscode_install_link(program),
+            },
         );
-        // The block "Copy" puts on the clipboard, on its own line so a long path wraps.
-        let snippet = format!("\"kino\": {{\"command\": \"{program}\", \"args\": [\"mcp\"]}}");
-        card.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(setting_row(
-                    "Claude Desktop",
-                    Some("Paste in Settings, Developer, Edit Config.".into()),
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(button(
-                            "connect-claude-desktop-extension".to_string(),
-                            "Extension",
-                            false,
-                            SettingsEvent::SaveClaudeDesktopBundle,
-                        ))
-                        .child(button(
-                            "connect-claude-desktop".to_string(),
-                            "Copy",
-                            false,
-                            SettingsEvent::CopyClaudeDesktopConfig,
-                        )),
-                    theme,
-                ))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .font_family(fonts.code_mono.clone())
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .text_color(theme.fg1)
-                        .child(snippet),
-                ),
+        add_row(
+            card,
+            "Claude Desktop",
+            "connect-claude-desktop",
+            SettingsEvent::SaveClaudeDesktopBundle,
         )
     };
 
@@ -1654,7 +1514,7 @@ where
         let client = *client;
         let id = format!("connect-{}", client.program());
         let (note, control) = match link {
-            AgentLink::UpToDate => (None, chip("Up to date", ChipTone::Ok)),
+            AgentLink::UpToDate => (None, chip("Connected", ChipTone::Ok)),
             AgentLink::NotInstalled => (
                 Some("Not on this Mac.".to_string()),
                 button(
@@ -1692,34 +1552,33 @@ where
         )
     };
     let (note, control) = match &links.command {
-        CommandLink::UpToDate(path) => {
-            (path.display().to_string(), chip("Up to date", ChipTone::Ok))
-        }
+        CommandLink::UpToDate(_) => (None, chip("Installed", ChipTone::Ok)),
         CommandLink::NotInstalled => (
-            "Use kino by typing \"kino\" in Terminal.".to_string(),
+            Some("Type \"kino\" in Terminal.".to_string()),
             install("Install"),
         ),
-        CommandLink::NeedsUpdate(_) => {
-            ("Runs another copy of kino.".to_string(), install("Update"))
-        }
+        CommandLink::NeedsUpdate(_) => (
+            Some("Runs another copy of kino.".to_string()),
+            install("Update"),
+        ),
         CommandLink::Taken(path) => (
-            format!("Another program is at {}.", path.display()),
+            Some(format!("Another program is at {}.", path.display())),
             chip("Name taken", ChipTone::Neutral),
         ),
     };
     card.child(setting_row(
         "Terminal command",
-        Some(note.into()),
+        note.map(Into::into),
         control,
         theme,
     ))
 }
 
 // ============================================================================
-// 2. Stops (4 toggles + per-stop skip-under-N-seconds steppers)
+// 3. Video (format, shape, size, frame rate, quality; media tools when one is missing)
 // ============================================================================
 
-fn render_stops_section<F>(
+fn render_video_section<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -1728,116 +1587,138 @@ fn render_stops_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let reduce_motion = state.settings.reduce_motion;
-    let items: [(&str, &str, &str, bool, u32, SettingsEvent); 4] = [
-        (
-            "board",
-            "Storyboard",
-            "Pause after shot breakdown and visual direction.",
-            state.settings.stop_on_storyboard,
-            state.settings.skip_board_under,
-            SettingsEvent::ToggleStopStoryboard,
-        ),
-        (
-            "rough",
-            "Rough cut",
-            "Pause after first assembled sequence.",
-            state.settings.stop_on_rough_cut,
-            state.settings.skip_rough_under,
-            SettingsEvent::ToggleStopRoughCut,
-        ),
-        (
-            "color",
-            "Color and type",
-            "Pause after typography and look treatment.",
-            state.settings.stop_on_color,
-            state.settings.skip_color_under,
-            SettingsEvent::ToggleStopColor,
-        ),
-        (
-            "sound",
-            "Sound mix",
-            "Pause after music, SFX, and loudness balance.",
-            state.settings.stop_on_sound,
-            state.settings.skip_sound_under,
-            SettingsEvent::ToggleStopSound,
-        ),
-    ];
+    let s = &state.settings;
+    let fmt_items = choice_items(
+        "exp-fmt",
+        &[
+            ("mp4", "MP4"),
+            ("webm", "WebM"),
+            ("mov", "MOV"),
+            ("gif", "GIF"),
+        ],
+        |val| s.export_format.eq_ignore_ascii_case(val),
+        |val| SettingsEvent::SetExportFormat(val.to_string()),
+        theme,
+        &on_event,
+    );
+    let shape_items = choice_items(
+        "exp-asp",
+        &[
+            ("16:9", "16:9"),
+            ("9:16", "9:16"),
+            ("1:1", "1:1"),
+            ("4:5", "4:5"),
+        ],
+        |val| s.export_aspect == val,
+        |val| SettingsEvent::SetExportAspect(val.to_string()),
+        theme,
+        &on_event,
+    );
+    let size_items = choice_items(
+        "exp-res",
+        &[("720p", "720p"), ("1080p", "1080p"), ("4K", "4K")],
+        |val| s.export_resolution.eq_ignore_ascii_case(val),
+        |val| SettingsEvent::SetExportResolution(val.to_string()),
+        theme,
+        &on_event,
+    );
+    let fps_items = choice_items(
+        "exp-fps",
+        &[
+            ("24", "24"),
+            ("25", "25"),
+            ("30", "30"),
+            ("50", "50"),
+            ("60", "60"),
+        ],
+        |val| s.export_fps.to_string() == val,
+        |val| SettingsEvent::SetExportFps(val.parse().unwrap_or(30)),
+        theme,
+        &on_event,
+    );
+    let quality_items = choice_items(
+        "exp-q",
+        &[
+            ("small", "Smaller"),
+            ("standard", "Standard"),
+            ("high", "High"),
+        ],
+        |val| {
+            s.export_quality.eq_ignore_ascii_case(val)
+                || (val == "small" && s.export_quality.eq_ignore_ascii_case("smaller"))
+        },
+        |val| SettingsEvent::SetExportQuality(val.to_string()),
+        theme,
+        &on_event,
+    );
 
-    let mut card = card_panel(theme, false);
-    for (key, title, desc, enabled, skip_secs, toggle_ev) in items {
-        let on_t = on_event.clone();
-        let on_dec = on_event.clone();
-        let on_inc = on_event.clone();
-        let k1 = key.to_string();
-        let k2 = key.to_string();
+    let mut card = card_panel(theme, false)
+        .child(setting_row(
+            "Format",
+            None,
+            segmented_control(fmt_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Shape",
+            None,
+            segmented_control(shape_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Size",
+            None,
+            segmented_control(size_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Frame rate",
+            None,
+            segmented_control(fps_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Quality",
+            None,
+            segmented_control(quality_items, theme),
+            theme,
+        ));
 
-        let controls = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg1)
-                            .child("Skip under"),
-                    )
-                    .child(
-                        action_pill_button(format!("skip-dec-{key}"), "-", false, theme)
-                            .px(px(10.0))
-                            .on_click(move |_, window, cx| {
-                                on_dec(
-                                    SettingsEvent::StepSkipUnder {
-                                        stop: k1.clone(),
-                                        delta: -5,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(px(36.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(fonts.display.clone())
-                            .text_size(px(12.0))
-                            .text_color(theme.fg0)
-                            .child(format!("{skip_secs}s")),
-                    )
-                    .child(
-                        action_pill_button(format!("skip-inc-{key}"), "+", false, theme)
-                            .px(px(10.0))
-                            .on_click(move |_, window, cx| {
-                                on_inc(
-                                    SettingsEvent::StepSkipUnder {
-                                        stop: k2.clone(),
-                                        delta: 5,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }),
+    // The media tools row only shows when kino cannot export without one of them.
+    let missing: Vec<&str> = [
+        ("FFmpeg", s.ffmpeg_ok),
+        ("FFprobe", s.ffprobe_ok),
+        ("Gifski", s.gifski_ok),
+    ]
+    .into_iter()
+    .filter(|(_, ok)| !ok)
+    .map(|(name, _)| name)
+    .collect();
+    if !missing.is_empty() {
+        let on_brew = on_event.clone();
+        let on_recheck = on_event;
+        card = card.child(setting_row(
+            "Media tools",
+            Some(format!("Missing: {}.", missing.join(", ")).into()),
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(
+                    action_pill_button("render-copy-brew", "Copy install command", true, theme)
+                        .on_click(move |_, window, cx| {
+                            on_brew(SettingsEvent::CopyBrewInstallCommand, window, cx);
+                        }),
+                )
+                .child(
+                    action_pill_button("render-recheck", "Recheck", false, theme).on_click(
+                        move |_, window, cx| {
+                            on_recheck(SettingsEvent::RecheckReadiness, window, cx);
+                        },
                     ),
-            )
-            .child(
-                sapphire_switch(format!("stop-sw-{key}"), enabled, reduce_motion, theme).on_click(
-                    move |_, window, cx| {
-                        on_t(toggle_ev.clone(), window, cx);
-                    },
                 ),
-            );
-
-        card = card.child(setting_row(title, Some(desc.into()), controls, theme));
+            theme,
+        ));
     }
 
     div()
@@ -1845,15 +1726,15 @@ where
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(section_heading("Stops", theme, fonts))
+        .child(section_heading("Video", theme, fonts))
         .child(card)
 }
 
 // ============================================================================
-// 3. Approvals (all 7 policies + 2 numeric thresholds)
+// 4. Ask me first (review pauses and what agents ask before doing)
 // ============================================================================
 
-fn render_approvals_section<F>(
+fn render_ask_first_section<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -1862,71 +1743,111 @@ fn render_approvals_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let rows: [(&str, &str, &str, &str); 7] = [
+    let s = &state.settings;
+    let reduce_motion = s.reduce_motion;
+
+    let pauses = [
+        (
+            "board",
+            "Storyboard",
+            s.stop_on_storyboard,
+            SettingsEvent::ToggleStopStoryboard,
+        ),
+        (
+            "rough",
+            "Rough cut",
+            s.stop_on_rough_cut,
+            SettingsEvent::ToggleStopRoughCut,
+        ),
+        (
+            "color",
+            "Color and type",
+            s.stop_on_color,
+            SettingsEvent::ToggleStopColor,
+        ),
+        (
+            "sound",
+            "Sound mix",
+            s.stop_on_sound,
+            SettingsEvent::ToggleStopSound,
+        ),
+    ];
+    let mut pause_card = card_panel(theme, false);
+    for (key, title, enabled, event) in pauses {
+        let on_toggle = on_event.clone();
+        pause_card = pause_card.child(setting_row(
+            title,
+            None,
+            sapphire_switch(format!("stop-sw-{key}"), enabled, reduce_motion, theme).on_click(
+                move |_, window, cx| {
+                    on_toggle(event.clone(), window, cx);
+                },
+            ),
+            theme,
+        ));
+    }
+
+    let asks = [
         (
             "final-render",
             "Final render",
-            "Ask before exporting a long high-quality video.",
-            state.settings.approval_final_render.as_str(),
+            "Long, full-quality exports.",
+            s.approval_final_render.as_str(),
         ),
         (
             "large-import",
             "Large import",
-            "Ask before importing large media files into the workspace.",
-            state.settings.approval_large_import.as_str(),
+            "Big media files.",
+            s.approval_large_import.as_str(),
         ),
         (
             "delete-scene",
-            "Delete scene",
-            "Ask before an agent deletes a scene.",
-            state.settings.approval_delete_scene.as_str(),
+            "Delete a scene",
+            "",
+            s.approval_delete_scene.as_str(),
         ),
         (
             "delete-project",
-            "Delete project",
-            "Ask before moving a project to Trash.",
-            state.settings.approval_delete_project.as_str(),
+            "Delete a video",
+            "",
+            s.approval_delete_project.as_str(),
         ),
         (
             "overwrite-export",
-            "Overwrite export",
-            "Ask before overwriting an existing rendered file.",
-            state.settings.approval_overwrite_export.as_str(),
+            "Overwrite an export",
+            "",
+            s.approval_overwrite_export.as_str(),
         ),
         (
             "share-link",
-            "Share link",
-            "Ask before an agent creates a public capability link.",
-            state.settings.approval_share_link.as_str(),
+            "Make a share link",
+            "",
+            s.approval_share_link.as_str(),
         ),
         (
             "crew-budget",
-            "Crew budget",
-            "Ask before spawning extra helper agents beyond limit.",
-            state.settings.approval_crew_budget.as_str(),
+            "Add more helpers",
+            "Past the helper limit.",
+            s.approval_crew_budget.as_str(),
         ),
     ];
-
-    let mut card = card_panel(theme, false);
-    for (key, title, desc, current) in rows {
+    let mut ask_card = card_panel(theme, false);
+    for (key, title, desc, current) in asks {
         let choices: Vec<Stateful<Div>> = [("ask", "Ask"), ("allow", "Allow"), ("deny", "Deny")]
             .into_iter()
-            .map(|(pol, label)| {
-                let active = current.eq_ignore_ascii_case(pol);
+            .map(|(policy, label)| {
                 let on_set = on_event.clone();
-                let k = key.to_string();
-                let p = pol.to_string();
                 segment_item(
-                    ElementId::Name(SharedString::from(format!("appr-{key}-{pol}"))),
+                    ElementId::Name(SharedString::from(format!("appr-{key}-{policy}"))),
                     label,
-                    active,
+                    current.eq_ignore_ascii_case(policy),
                     theme,
                 )
                 .on_click(move |_, window, cx| {
                     on_set(
                         SettingsEvent::SetApprovalPolicy {
-                            key: k.clone(),
-                            policy: p.clone(),
+                            key: key.to_string(),
+                            policy: policy.to_string(),
                         },
                         window,
                         cx,
@@ -1934,109 +1855,414 @@ where
                 })
             })
             .collect();
-        card = card.child(setting_row(
+        ask_card = ask_card.child(setting_row(
             title,
-            Some(desc.into()),
+            (!desc.is_empty()).then(|| desc.into()),
             segmented_control(choices, theme),
             theme,
         ));
     }
 
-    let on_f_dec = on_event.clone();
-    let on_f_inc = on_event.clone();
-    let on_mb_dec = on_event.clone();
-    let on_mb_inc = on_event;
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(section_heading("Ask me first", theme, fonts))
+        .child(group_title("Pause for my review after", theme, fonts))
+        .child(pause_card)
+        .child(group_title("Ask before", theme, fonts))
+        .child(ask_card)
+}
 
-    card = card
+// ============================================================================
+// 5. Advanced (every expert control, in one flat list with group titles)
+// ============================================================================
+
+fn render_advanced_section<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let s = &state.settings;
+    let reduce_motion = s.reduce_motion;
+    let ev = |event: SettingsEvent| {
+        let on_click = on_event.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            on_click(event.clone(), window, cx)
+        }
+    };
+    let step = |key: &str,
+                value: String,
+                dec: (&'static str, SettingsEvent),
+                inc: (&'static str, SettingsEvent)| {
+        stepper(key, value, dec, inc, theme, fonts, on_event.clone())
+    };
+
+    // Agents
+    let helper_items = choice_items(
+        "settings-helper",
+        &[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")],
+        |val| s.max_helper_agents.to_string() == val,
+        |val| SettingsEvent::SetMaxHelperAgents(val.parse().unwrap_or(1)),
+        theme,
+        &on_event,
+    );
+    let agents_card = card_panel(theme, false)
         .child(setting_row(
-            "Final render threshold",
-            Some("Require approval when final render exceeds this many frames.".into()),
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    action_pill_button("appr-frames-dec", "-100", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_f_dec(SettingsEvent::StepFinalRenderFrames(-100), window, cx);
-                        },
-                    ),
-                )
-                .child(
-                    div()
-                        .w(px(86.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(12.5))
-                        .text_color(theme.fg0)
-                        .child(format!(
-                            "{} frames",
-                            state.settings.limit_final_render_frames
-                        )),
-                )
-                .child(
-                    action_pill_button("appr-frames-inc", "+100", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_f_inc(SettingsEvent::StepFinalRenderFrames(100), window, cx);
-                        },
-                    ),
-                ),
+            "Helper agents at once",
+            None,
+            segmented_control(helper_items, theme),
             theme,
         ))
         .child(setting_row(
-            "Large import threshold",
-            Some("Require approval when importing media larger than this size.".into()),
+            "Claude dev channels",
+            Some("Send your notes to a running Claude session right away.".into()),
+            sapphire_switch(
+                "settings-channels",
+                s.channels_enabled,
+                reduce_motion,
+                theme,
+            )
+            .on_click(ev(SettingsEvent::ToggleChannels)),
+            theme,
+        ))
+        .child(setting_row(
+            "Manual setup",
+            Some("For agents kino cannot connect itself.".into()),
             div()
                 .flex()
                 .flex_row()
-                .items_center()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .child(
-                    action_pill_button("appr-mb-dec", "-50", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_mb_dec(SettingsEvent::StepImportMegabytes(-50), window, cx);
-                        },
-                    ),
+                    action_pill_button("settings-copy-mcp", "Copy MCP config", false, theme)
+                        .on_click(ev(SettingsEvent::CopyMcpConfig)),
                 )
                 .child(
-                    div()
-                        .w(px(86.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(12.5))
-                        .text_color(theme.fg0)
-                        .child(format!("{} MB", state.settings.limit_import_mb)),
+                    action_pill_button("settings-signin-claude", "Terminal sign-in", false, theme)
+                        .on_click(ev(SettingsEvent::OpenTerminalSignIn("claude".to_string()))),
                 )
                 .child(
-                    action_pill_button("appr-mb-inc", "+50", false, theme).on_click(
-                        move |_, window, cx| {
-                            on_mb_inc(SettingsEvent::StepImportMegabytes(50), window, cx);
-                        },
-                    ),
+                    action_pill_button("settings-recheck-agents", "Recheck", false, theme)
+                        .on_click(ev(SettingsEvent::RecheckReadiness)),
                 ),
             theme,
         ));
 
+    // Ask me first: when a pause is skipped, and how big counts as big.
+    let mut ask_card = card_panel(theme, false);
+    for (key, title, secs) in [
+        (
+            "board",
+            "Skip the storyboard pause under",
+            s.skip_board_under,
+        ),
+        (
+            "rough",
+            "Skip the rough cut pause under",
+            s.skip_rough_under,
+        ),
+        ("color", "Skip the color pause under", s.skip_color_under),
+        ("sound", "Skip the sound pause under", s.skip_sound_under),
+    ] {
+        ask_card = ask_card.child(setting_row(
+            title,
+            None,
+            step(
+                &format!("skip-{key}"),
+                format!("{secs} s"),
+                (
+                    "-",
+                    SettingsEvent::StepSkipUnder {
+                        stop: key.to_string(),
+                        delta: -5,
+                    },
+                ),
+                (
+                    "+",
+                    SettingsEvent::StepSkipUnder {
+                        stop: key.to_string(),
+                        delta: 5,
+                    },
+                ),
+            ),
+            theme,
+        ));
+    }
+    ask_card = ask_card
+        .child(setting_row(
+            "Long render means over",
+            None,
+            step(
+                "appr-frames",
+                format!("{} frames", s.limit_final_render_frames),
+                ("-", SettingsEvent::StepFinalRenderFrames(-100)),
+                ("+", SettingsEvent::StepFinalRenderFrames(100)),
+            ),
+            theme,
+        ))
+        .child(setting_row(
+            "Large import means over",
+            None,
+            step(
+                "appr-mb",
+                format!("{} MB", s.limit_import_mb),
+                ("-", SettingsEvent::StepImportMegabytes(-50)),
+                ("+", SettingsEvent::StepImportMegabytes(50)),
+            ),
+            theme,
+        ));
+
+    // Rendering
+    let encoder_items = choice_items(
+        "exp-enc",
+        &[
+            ("auto", "Auto"),
+            ("videotoolbox", "Apple hardware"),
+            ("software", "Software"),
+        ],
+        |val| {
+            s.export_encoder.eq_ignore_ascii_case(val)
+                || (val == "videotoolbox" && s.export_encoder.eq_ignore_ascii_case("apple"))
+                || (val == "software" && s.export_encoder.eq_ignore_ascii_case("software (cpu)"))
+        },
+        |val| SettingsEvent::SetExportEncoder(val.to_string()),
+        theme,
+        &on_event,
+    );
+    let gpu_items = choice_items(
+        "render-gpu",
+        &[("auto", "Auto (GPU)"), ("processor", "CPU only")],
+        |val| s.render_gpu.eq_ignore_ascii_case(val),
+        |val| SettingsEvent::SetRenderGpu(val.to_string()),
+        theme,
+        &on_event,
+    );
+    let frames_items = choice_items(
+        "render-par",
+        &[
+            ("0", "Auto"),
+            ("1", "1"),
+            ("2", "2"),
+            ("4", "4"),
+            ("6", "6"),
+            ("8", "8"),
+        ],
+        |val| s.render_frames_at_once.to_string() == val,
+        |val| SettingsEvent::SetRenderFramesAtOnce(val.parse().unwrap_or(0)),
+        theme,
+        &on_event,
+    );
+    let draft_items = choice_items(
+        "render-draft",
+        &[("480", "480 px"), ("640", "640 px"), ("960", "960 px")],
+        |val| s.render_draft_size.to_string() == val,
+        |val| SettingsEvent::SetRenderDraftSize(val.parse().unwrap_or(640)),
+        theme,
+        &on_event,
+    );
+    let render_card = card_panel(theme, false)
+        .child(setting_row(
+            "Video encoder",
+            None,
+            segmented_control(encoder_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Graphics card",
+            None,
+            segmented_control(gpu_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Frames at once",
+            None,
+            segmented_control(frames_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Memory to leave free",
+            None,
+            step(
+                "render-mem",
+                format!("{}%", s.render_free_mem_pct),
+                ("-", SettingsEvent::StepRenderFreeMemPct(-5)),
+                ("+", SettingsEvent::StepRenderFreeMemPct(5)),
+            ),
+            theme,
+        ))
+        .child(setting_row(
+            "Preview size while editing",
+            None,
+            segmented_control(draft_items, theme),
+            theme,
+        ))
+        .child(setting_row(
+            "Screen recording",
+            Some("macOS asks for permission first.".into()),
+            action_pill_button("render-sys-screenrec", "Open System Settings", false, theme)
+                .on_click(ev(SettingsEvent::OpenSystemScreenRecording)),
+            theme,
+        ));
+
+    // Storage
+    let cache_row = |kind: &'static str,
+                     key: &str,
+                     title: &'static str,
+                     used: u64,
+                     limit_mb: u32,
+                     step_mb: i32,
+                     extra: gpui::AnyElement| {
+        setting_row(
+            title,
+            Some(format!("{} of {limit_mb} MB", format_bytes(used)).into()),
+            step(
+                key,
+                format!("{limit_mb} MB"),
+                (
+                    "-",
+                    SettingsEvent::StepCacheLimitMb {
+                        kind: kind.to_string(),
+                        delta: -step_mb,
+                    },
+                ),
+                (
+                    "+",
+                    SettingsEvent::StepCacheLimitMb {
+                        kind: kind.to_string(),
+                        delta: step_mb,
+                    },
+                ),
+            )
+            .child(extra),
+            theme,
+        )
+    };
+    let on_copy = on_event.clone();
+    let storage_card = card_panel(theme, false)
+        .child(setting_row(
+            "Data folder",
+            Some(s.storage_path.clone().into()),
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(copy_path_button(theme).on_click(move |_, window, cx| {
+                    note_path_copied(window, cx);
+                    on_copy(SettingsEvent::CopyStoragePath, window, cx);
+                }))
+                .child(
+                    action_pill_button("storage-reveal", "Show in Finder", false, theme)
+                        .on_click(ev(SettingsEvent::OpenStorageFolder)),
+                ),
+            theme,
+        ))
+        .child(cache_row(
+            "renders",
+            "cache-r",
+            "Render cache",
+            s.render_cache_used_bytes,
+            s.render_cache_mb,
+            256,
+            action_pill_button("cache-r-clear", "Clear", false, theme)
+                .on_click(ev(SettingsEvent::ClearCache("renders".into())))
+                .into_any_element(),
+        ))
+        .child(cache_row(
+            "preview",
+            "cache-p",
+            "Preview cache",
+            s.preview_cache_used_bytes,
+            s.preview_cache_mb,
+            256,
+            sapphire_switch(
+                "cache-p-toggle",
+                s.preview_cache_enabled,
+                reduce_motion,
+                theme,
+            )
+            .on_click(ev(SettingsEvent::TogglePreviewCache))
+            .into_any_element(),
+        ))
+        .child(cache_row(
+            "frames",
+            "cache-f",
+            "Frame cache",
+            s.frame_cache_used_bytes,
+            s.frame_cache_mb,
+            128,
+            action_pill_button("cache-f-clear", "Clear", false, theme)
+                .on_click(ev(SettingsEvent::ClearCache("frames".into())))
+                .into_any_element(),
+        ));
+
+    let extras_card = card_panel(theme, false).child(setting_row(
+        "Secret backgrounds",
+        Some("Hidden Home backgrounds.".into()),
+        sapphire_switch("apr-easter-eggs", s.easter_eggs, reduce_motion, theme)
+            .on_click(ev(SettingsEvent::ToggleEasterEggs)),
+        theme,
+    ));
+
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(section_heading("Approvals", theme, fonts))
-        .child(card)
+        .child(section_heading("Advanced", theme, fonts))
+        .child(group_title("Agents", theme, fonts))
+        .child(agents_card)
+        .child(group_title("Ask me first", theme, fonts))
+        .child(ask_card)
+        .child(group_title("Rendering", theme, fonts))
+        .child(render_card)
+        .child(group_title("Storage", theme, fonts))
+        .child(storage_card)
+        .child(group_title("Extras", theme, fonts))
+        .child(extras_card)
 }
 
-// ============================================================================
-// 4. Export
-// ============================================================================
+/// One segmented choice per `(value, label)`; `is_on` marks the saved one and `event` is
+/// what a click sends.
+fn choice_items<F>(
+    id_prefix: &str,
+    choices: &[(&'static str, &'static str)],
+    is_on: impl Fn(&str) -> bool,
+    event: impl Fn(&str) -> SettingsEvent,
+    theme: &KinoTheme,
+    on_event: &F,
+) -> Vec<Stateful<Div>>
+where
+    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    choices
+        .iter()
+        .map(|&(val, label)| {
+            let on_set = on_event.clone();
+            let picked = event(val);
+            segment_item(
+                ElementId::Name(SharedString::from(format!("{id_prefix}-{val}"))),
+                label,
+                is_on(val),
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_set(picked.clone(), window, cx);
+            })
+        })
+        .collect()
+}
 
-fn render_export_section<F>(
-    state: &AppState,
+/// `-` value `+`: a number nudged by two small buttons, ids `{key}-dec` and `{key}-inc`.
+fn stepper<F>(
+    key: &str,
+    value: String,
+    dec: (&'static str, SettingsEvent),
+    inc: (&'static str, SettingsEvent),
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -2044,403 +2270,54 @@ fn render_export_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let fmt_items: Vec<Stateful<Div>> = [
-        ("mp4", "MP4"),
-        ("webm", "WebM"),
-        ("mov", "MOV"),
-        ("gif", "GIF"),
-    ]
-    .into_iter()
-    .map(|(val, lbl)| {
-        let on_set = on_event.clone();
-        let v = val.to_string();
-        segment_item(
-            ElementId::Name(SharedString::from(format!("exp-fmt-{val}"))),
-            lbl,
-            state.settings.export_format.eq_ignore_ascii_case(val),
-            theme,
-        )
-        .on_click(move |_, window, cx| {
-            on_set(SettingsEvent::SetExportFormat(v.clone()), window, cx);
-        })
-    })
-    .collect();
-
-    let asp_items: Vec<Stateful<Div>> = ["16:9", "9:16", "1:1", "4:5"]
-        .into_iter()
-        .map(|asp| {
-            let on_set = on_event.clone();
-            let v = asp.to_string();
-            segment_item(
-                ElementId::Name(SharedString::from(format!("exp-asp-{asp}"))),
-                asp,
-                state.settings.export_aspect == asp,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetExportAspect(v.clone()), window, cx);
-            })
-        })
-        .collect();
-
-    let res_items: Vec<Stateful<Div>> = ["720p", "1080p", "4K"]
-        .into_iter()
-        .map(|res| {
-            let on_set = on_event.clone();
-            let v = res.to_string();
-            segment_item(
-                ElementId::Name(SharedString::from(format!("exp-res-{res}"))),
-                res,
-                state.settings.export_resolution.eq_ignore_ascii_case(res),
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetExportResolution(v.clone()), window, cx);
-            })
-        })
-        .collect();
-
-    let fps_items: Vec<Stateful<Div>> = [24u32, 25, 30, 50, 60]
-        .into_iter()
-        .map(|fps| {
-            let on_set = on_event.clone();
-            segment_item(
-                ElementId::Name(SharedString::from(format!("exp-fps-{fps}"))),
-                format!("{fps}"),
-                state.settings.export_fps == fps,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetExportFps(fps), window, cx);
-            })
-        })
-        .collect();
-
-    let qual_items: Vec<Stateful<Div>> = [
-        ("small", "Smaller"),
-        ("standard", "Standard"),
-        ("high", "High"),
-    ]
-    .into_iter()
-    .map(|(val, lbl)| {
-        let on_set = on_event.clone();
-        let v = val.to_string();
-        let active = state.settings.export_quality.eq_ignore_ascii_case(val)
-            || (val == "small"
-                && state
-                    .settings
-                    .export_quality
-                    .eq_ignore_ascii_case("smaller"));
-        segment_item(
-            ElementId::Name(SharedString::from(format!("exp-q-{val}"))),
-            lbl,
-            active,
-            theme,
-        )
-        .on_click(move |_, window, cx| {
-            on_set(SettingsEvent::SetExportQuality(v.clone()), window, cx);
-        })
-    })
-    .collect();
-
-    let enc_items: Vec<Stateful<Div>> = [
-        ("auto", "Auto"),
-        ("videotoolbox", "Apple hardware"),
-        ("software", "Software (CPU)"),
-    ]
-    .into_iter()
-    .map(|(val, lbl)| {
-        let on_set = on_event.clone();
-        let v = val.to_string();
-        let active = state.settings.export_encoder.eq_ignore_ascii_case(val)
-            || state.settings.export_encoder.eq_ignore_ascii_case(lbl)
-            || (val == "videotoolbox"
-                && state.settings.export_encoder.eq_ignore_ascii_case("apple"));
-        segment_item(
-            ElementId::Name(SharedString::from(format!("exp-enc-{val}"))),
-            lbl,
-            active,
-            theme,
-        )
-        .on_click(move |_, window, cx| {
-            on_set(SettingsEvent::SetExportEncoder(v.clone()), window, cx);
-        })
-    })
-    .collect();
-
+    let on_dec = on_event.clone();
+    let on_inc = on_event;
+    let (dec_label, dec_event) = dec;
+    let (inc_label, inc_event) = inc;
     div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(section_heading("Export", theme, fonts))
-        .child(
-            card_panel(theme, false)
-                .child(setting_row(
-                    "Format",
-                    None,
-                    segmented_control(fmt_items, theme),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Aspect ratio",
-                    None,
-                    segmented_control(asp_items, theme),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Resolution",
-                    None,
-                    segmented_control(res_items, theme),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Frame rate",
-                    None,
-                    segmented_control(fps_items, theme),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Quality",
-                    None,
-                    segmented_control(qual_items, theme),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Video encoder",
-                    Some("Hardware VideoToolbox is fastest on Apple Silicon.".into()),
-                    segmented_control(enc_items, theme),
-                    theme,
-                )),
-        )
-}
-
-// ============================================================================
-// 5. Render (Local tools readiness, GPU, parallel frames, memory, draft size)
-// ============================================================================
-
-fn render_render_section<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let on_recheck = on_event.clone();
-    let on_brew = on_event.clone();
-    let on_sys = on_event.clone();
-
-    let tools_row = div()
         .flex()
         .flex_row()
-        .flex_wrap()
         .items_center()
-        .gap(px(8.0))
-        .child(badge_chip(
-            if state.settings.ffmpeg_ok {
-                "FFmpeg ready"
-            } else {
-                "FFmpeg missing"
-            },
-            if state.settings.ffmpeg_ok {
-                ChipTone::Ok
-            } else {
-                ChipTone::Error
-            },
-            theme,
-            fonts,
-        ))
-        .child(badge_chip(
-            if state.settings.ffprobe_ok {
-                "FFprobe ready"
-            } else {
-                "FFprobe missing"
-            },
-            if state.settings.ffprobe_ok {
-                ChipTone::Ok
-            } else {
-                ChipTone::Error
-            },
-            theme,
-            fonts,
-        ))
-        .child(badge_chip(
-            if state.settings.gifski_ok {
-                "Gifski ready"
-            } else {
-                "Gifski missing"
-            },
-            if state.settings.gifski_ok {
-                ChipTone::Ok
-            } else {
-                ChipTone::Error
-            },
-            theme,
-            fonts,
-        ))
+        .gap(px(6.0))
         .child(
-            action_pill_button("render-copy-brew", "Copy brew install", false, theme).on_click(
-                move |_, window, cx| {
-                    on_brew(SettingsEvent::CopyBrewInstallCommand, window, cx);
-                },
-            ),
+            action_pill_button(format!("{key}-dec"), dec_label, false, theme)
+                .px(px(10.0))
+                .on_click(move |_, window, cx| on_dec(dec_event.clone(), window, cx)),
         )
         .child(
-            action_pill_button("render-recheck", "Recheck", false, theme).on_click(
-                move |_, window, cx| {
-                    on_recheck(SettingsEvent::RecheckReadiness, window, cx);
-                },
-            ),
-        );
-
-    let gpu_items: Vec<Stateful<Div>> = [("auto", "Auto (Metal GPU)"), ("processor", "CPU only")]
-        .into_iter()
-        .map(|(val, lbl)| {
-            let on_set = on_event.clone();
-            let v = val.to_string();
-            segment_item(
-                ElementId::Name(SharedString::from(format!("render-gpu-{val}"))),
-                lbl,
-                state.settings.render_gpu.eq_ignore_ascii_case(val),
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetRenderGpu(v.clone()), window, cx);
-            })
-        })
-        .collect();
-
-    let par_items: Vec<Stateful<Div>> = [0u8, 1, 2, 4, 6, 8]
-        .into_iter()
-        .map(|n| {
-            let on_set = on_event.clone();
-            let lbl = if n == 0 {
-                "Auto".to_string()
-            } else {
-                format!("{n}")
-            };
-            segment_item(
-                ElementId::Name(SharedString::from(format!("render-par-{n}"))),
-                lbl,
-                state.settings.render_frames_at_once == n,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetRenderFramesAtOnce(n), window, cx);
-            })
-        })
-        .collect();
-
-    let draft_items: Vec<Stateful<Div>> = [480u16, 640, 960]
-        .into_iter()
-        .map(|sz| {
-            let on_set = on_event.clone();
-            segment_item(
-                ElementId::Name(SharedString::from(format!("render-draft-{sz}"))),
-                format!("{sz}px"),
-                state.settings.render_draft_size == sz,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetRenderDraftSize(sz), window, cx);
-            })
-        })
-        .collect();
-
-    let on_mem_dec = on_event.clone();
-    let on_mem_inc = on_event;
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(section_heading("Render", theme, fonts))
+            div()
+                .min_w(px(72.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(fonts.display.clone())
+                .text_size(px(12.5))
+                .text_color(theme.fg0)
+                .child(value),
+        )
         .child(
-            card_panel(theme, false)
-                .child(setting_row(
-                    "Local tools",
-                    Some("Used for encoding, probing media, and GIF exports.".into()),
-                    tools_row,
-                    theme,
-                ))
-                .child(setting_row(
-                    "Screen Recording permission",
-                    Some("Required on macOS for capturing screen recordings.".into()),
-                    action_pill_button(
-                        "render-sys-screenrec",
-                        "Open System Settings",
-                        false,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_sys(SettingsEvent::OpenSystemScreenRecording, window, cx);
-                    }),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Graphics card",
-                    None,
-                    segmented_control(gpu_items, theme),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Frames at once",
-                    None,
-                    segmented_control(par_items, theme),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Memory to leave free",
-                    Some("Keep headroom for macOS and other apps during heavy exports.".into()),
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            action_pill_button("render-mem-dec", "-5%", false, theme).on_click(
-                                move |_, window, cx| {
-                                    on_mem_dec(SettingsEvent::StepRenderFreeMemPct(-5), window, cx);
-                                },
-                            ),
-                        )
-                        .child(
-                            div()
-                                .w(px(40.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(12.5))
-                                .text_color(theme.fg0)
-                                .child(format!("{}%", state.settings.render_free_mem_pct)),
-                        )
-                        .child(
-                            action_pill_button("render-mem-inc", "+5%", false, theme).on_click(
-                                move |_, window, cx| {
-                                    on_mem_inc(SettingsEvent::StepRenderFreeMemPct(5), window, cx);
-                                },
-                            ),
-                        ),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Draft preview size",
-                    Some("Live preview width while editing; press o for full quality.".into()),
-                    segmented_control(draft_items, theme),
-                    theme,
-                )),
+            action_pill_button(format!("{key}-inc"), inc_label, false, theme)
+                .px(px(10.0))
+                .on_click(move |_, window, cx| on_inc(inc_event.clone(), window, cx)),
         )
 }
 
+/// A small title over a group of rows inside one section.
+fn group_title(title: &str, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+    div()
+        .pt(px(8.0))
+        .font_family(fonts.display.clone())
+        .text_size(px(16.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.fg0)
+        .child(title.to_string())
+}
+
 // ============================================================================
-// 6. Notify
+// General: notifications, updates and What's new (below the Home background)
 // ============================================================================
 
-fn render_notify_section<F>(
+fn render_general_footer<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -2449,358 +2326,63 @@ fn render_notify_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let reduce_motion = state.settings.reduce_motion;
-    let on_perm = on_event.clone();
-    let on_quiet = on_event;
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(section_heading("Notify", theme, fonts))
-        .child(
-            card_panel(theme, false)
-                .child(setting_row(
-                    "System notifications",
-                    Some("Show macOS notifications when an agent needs you or a render fails.".into()),
-                    match state.settings.notify_permission {
-                    crate::state::NotifyState::Allowed => {
-                        badge_chip("Allowed", ChipTone::Ok, theme, fonts).into_any_element()
-                    }
-                    crate::state::NotifyState::Unavailable => {
-                        badge_chip("Needs kino.app", ChipTone::Neutral, theme, fonts).into_any_element()
-                    }
-                    crate::state::NotifyState::Ask => {
-                        let on_ask = on_perm.clone();
-                        action_pill_button("notify-allow", "Allow", false, theme)
-                            .on_click(move |_, window, cx| {
-                                on_ask(SettingsEvent::RequestNotifyPermission, window, cx);
-                            })
-                            .into_any_element()
-                    }
-                    crate::state::NotifyState::Denied => {
-                        action_pill_button("notify-allow", "Notification Settings", false, theme)
-                            .on_click(move |_, window, cx| {
-                                on_perm(
-                                    SettingsEvent::OpenExternalInstall(
-                                        "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
-                                            .to_string(),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .into_any_element()
-                    }
-                    },
-                    theme,
-                ))
-                .child(setting_row(
-                    "Tell me when an agent goes quiet",
-                    Some("Notify after 30 seconds if an agent finishes while kino is in the background.".into()),
-                    sapphire_switch(
-                        "notify-quiet",
-                        state.settings.notify_quiet,
-                        reduce_motion,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_quiet(SettingsEvent::ToggleNotifyQuiet, window, cx);
-                    }),
-                    theme,
-                )),
-        )
-}
-
-// ============================================================================
-// 7. Storage (3 separate bounded caches + data folder Copy & Reveal)
-// ============================================================================
-
-fn render_storage_section<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let reduce_motion = state.settings.reduce_motion;
-    let on_reveal = on_event.clone();
-    let on_copy = on_event.clone();
-    let on_clear_render = on_event.clone();
-    let on_clear_frame = on_event.clone();
-    let on_toggle_prev = on_event.clone();
-    let on_r_dec = on_event.clone();
-    let on_r_inc = on_event.clone();
-    let on_p_dec = on_event.clone();
-    let on_p_inc = on_event.clone();
-    let on_f_dec = on_event.clone();
-    let on_f_inc = on_event;
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(section_heading("Storage", theme, fonts))
-        .child(
-            card_panel(theme, false)
-                .child(setting_row(
-                    "Data folder",
-                    Some(state.settings.storage_path.clone().into()),
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(copy_path_button(theme).on_click(move |_, window, cx| {
-                            note_path_copied(window, cx);
-                            on_copy(SettingsEvent::CopyStoragePath, window, cx);
-                        }))
-                        .child(
-                            action_pill_button("storage-reveal", "Reveal in Finder", false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_reveal(SettingsEvent::OpenStorageFolder, window, cx);
-                                }),
-                        ),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Render cache",
-                    Some(
-                        format!(
-                            "{} used of {} MB limit",
-                            format_bytes(state.settings.render_cache_used_bytes),
-                            state.settings.render_cache_mb
-                        )
-                        .into(),
-                    ),
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            action_pill_button("cache-r-dec", "-", false, theme)
-                                .px(px(10.0))
-                                .on_click(move |_, window, cx| {
-                                    on_r_dec(
-                                        SettingsEvent::StepCacheLimitMb {
-                                            kind: "renders".into(),
-                                            delta: -256,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            action_pill_button("cache-r-inc", "+", false, theme)
-                                .px(px(10.0))
-                                .on_click(move |_, window, cx| {
-                                    on_r_inc(
-                                        SettingsEvent::StepCacheLimitMb {
-                                            kind: "renders".into(),
-                                            delta: 256,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            action_pill_button("cache-r-clear", "Clear", false, theme).on_click(
-                                move |_, window, cx| {
-                                    on_clear_render(
-                                        SettingsEvent::ClearCache("renders".into()),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            ),
-                        ),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Preview cache",
-                    Some(
-                        format!(
-                            "{} used of {} MB limit",
-                            format_bytes(state.settings.preview_cache_used_bytes),
-                            state.settings.preview_cache_mb
-                        )
-                        .into(),
-                    ),
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            action_pill_button("cache-p-dec", "-", false, theme)
-                                .px(px(10.0))
-                                .on_click(move |_, window, cx| {
-                                    on_p_dec(
-                                        SettingsEvent::StepCacheLimitMb {
-                                            kind: "preview".into(),
-                                            delta: -256,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            action_pill_button("cache-p-inc", "+", false, theme)
-                                .px(px(10.0))
-                                .on_click(move |_, window, cx| {
-                                    on_p_inc(
-                                        SettingsEvent::StepCacheLimitMb {
-                                            kind: "preview".into(),
-                                            delta: 256,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            sapphire_switch(
-                                "cache-p-toggle",
-                                state.settings.preview_cache_enabled,
-                                reduce_motion,
-                                theme,
-                            )
-                            .on_click(move |_, window, cx| {
-                                on_toggle_prev(SettingsEvent::TogglePreviewCache, window, cx);
-                            }),
-                        ),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Frame cache",
-                    Some(
-                        format!(
-                            "{} used of {} MB limit",
-                            format_bytes(state.settings.frame_cache_used_bytes),
-                            state.settings.frame_cache_mb
-                        )
-                        .into(),
-                    ),
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            action_pill_button("cache-f-dec", "-", false, theme)
-                                .px(px(10.0))
-                                .on_click(move |_, window, cx| {
-                                    on_f_dec(
-                                        SettingsEvent::StepCacheLimitMb {
-                                            kind: "frames".into(),
-                                            delta: -128,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            action_pill_button("cache-f-inc", "+", false, theme)
-                                .px(px(10.0))
-                                .on_click(move |_, window, cx| {
-                                    on_f_inc(
-                                        SettingsEvent::StepCacheLimitMb {
-                                            kind: "frames".into(),
-                                            delta: 128,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            action_pill_button("cache-f-clear", "Clear", false, theme).on_click(
-                                move |_, window, cx| {
-                                    on_clear_frame(
-                                        SettingsEvent::ClearCache("frames".into()),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            ),
-                        ),
-                    theme,
-                )),
-        )
-}
-
-// ============================================================================
-// 8. Screens
-// ============================================================================
-
-fn render_screens_section<F>(theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let on_proj = on_event.clone();
-    let on_agents = on_event;
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(section_heading("Screens", theme, fonts))
-        .child(
-            card_panel(theme, false)
-                .child(setting_row(
-                    "Projects",
-                    Some("Switch, search, duplicate, or restore projects.".into()),
-                    action_pill_button("screens-open-proj", "Open Projects", false, theme)
-                        .on_click(move |_, window, cx| {
-                            on_proj(SettingsEvent::OpenProjects, window, cx);
-                        }),
-                    theme,
-                ))
-                .child(setting_row(
-                    "Agents",
-                    Some("Inspect live agent turns, tool calls, and crew activity.".into()),
-                    action_pill_button("screens-open-agents", "Open Agents", false, theme)
-                        .on_click(move |_, window, cx| {
-                            on_agents(SettingsEvent::OpenAgentsActivity, window, cx);
-                        }),
-                    theme,
-                )),
-        )
-}
-
-// ============================================================================
-// 9. Updates
-// ============================================================================
-
-fn render_updates_section<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
+    use crate::state::NotifyState;
     use kino_platform::UpdateStatus;
 
-    let reduce_motion = state.settings.reduce_motion;
-    let on_auto = on_event.clone();
-    let on_action = on_event.clone();
-    let on_release = on_event;
     let settings = &state.settings;
+    let reduce_motion = settings.reduce_motion;
+
+    // Notifications: the switch, plus the one button macOS needs when it is not allowed yet.
+    let on_quiet = on_event.clone();
+    let mut notify_controls = div().flex().flex_row().items_center().gap(px(10.0));
+    match settings.notify_permission {
+        NotifyState::Allowed => {}
+        NotifyState::Unavailable => {
+            notify_controls = notify_controls.child(badge_chip(
+                "Needs kino.app",
+                ChipTone::Neutral,
+                theme,
+                fonts,
+            ));
+        }
+        NotifyState::Ask => {
+            let on_ask = on_event.clone();
+            notify_controls = notify_controls.child(
+                action_pill_button("notify-allow", "Turn on", false, theme).on_click(
+                    move |_, window, cx| {
+                        on_ask(SettingsEvent::RequestNotifyPermission, window, cx);
+                    },
+                ),
+            );
+        }
+        NotifyState::Denied => {
+            let on_open = on_event.clone();
+            notify_controls = notify_controls.child(
+                action_pill_button("notify-allow", "Open System Settings", false, theme)
+                    .on_click(move |_, window, cx| {
+                        on_open(
+                            SettingsEvent::OpenExternalInstall(
+                                "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                                    .to_string(),
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+            );
+        }
+    }
+    notify_controls = notify_controls.child(
+        sapphire_switch("notify-quiet", settings.notify_quiet, reduce_motion, theme).on_click(
+            move |_, window, cx| {
+                on_quiet(SettingsEvent::ToggleNotifyQuiet, window, cx);
+            },
+        ),
+    );
+
+    // Updates: one line that says where the update is, and the one button that moves it on.
     let version = settings.update_ready_version.clone().unwrap_or_default();
     let problem = settings.update_error.clone();
-
-    // One line that says where the update is, and the one button that moves it on.
     let check = (
         "updates-check",
         "Check for updates",
@@ -2842,10 +2424,10 @@ where
             Some(check),
         ),
     };
-
     let mut actions = div().flex().flex_row().gap(px(8.0));
     if let Some((id, label, event)) = action {
         let primary = !matches!(event, SettingsEvent::CheckForUpdates);
+        let on_action = on_event.clone();
         actions = actions.child(action_pill_button(id, label, primary, theme).on_click(
             move |_, window, cx| {
                 on_action(event.clone(), window, cx);
@@ -2858,6 +2440,7 @@ where
         UpdateStatus::Available | UpdateStatus::Error
     ) && !version.is_empty()
     {
+        let on_release = on_event.clone();
         actions = actions.child(
             action_pill_button("updates-open-release", "Open release", false, theme).on_click(
                 move |_, window, cx| {
@@ -2872,24 +2455,36 @@ where
             ),
         );
     }
+    let on_auto = on_event;
 
     div()
         .w_full()
+        .max_w(px(Geometry::SETTINGS_CONTENT_MAX_W))
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(section_heading("Updates", theme, fonts))
+        .child(group_title("Notifications", theme, fonts))
+        .child(card_panel(theme, false).child(setting_row(
+            "Tell me when an agent finishes",
+            Some("While kino is in the background.".into()),
+            notify_controls,
+            theme,
+        )))
+        .child(group_title("Updates", theme, fonts))
         .child(
             card_panel(theme, false)
                 .child(setting_row(
+                    "App version",
+                    Some(status_desc.into()),
+                    actions,
+                    theme,
+                ))
+                .child(setting_row(
                     "Check automatically",
-                    Some(
-                        "Look for signed updates when kino opens (never restarts without asking)."
-                            .into(),
-                    ),
+                    Some("kino never restarts without asking.".into()),
                     sapphire_switch(
                         "updates-auto",
-                        state.settings.auto_check_updates,
+                        settings.auto_check_updates,
                         reduce_motion,
                         theme,
                     )
@@ -2897,27 +2492,8 @@ where
                         on_auto(SettingsEvent::ToggleAutoCheckUpdates, window, cx);
                     }),
                     theme,
-                ))
-                .child(setting_row(
-                    "App updates",
-                    Some(status_desc.into()),
-                    actions,
-                    theme,
                 )),
         )
-        .child(
-            div()
-                .pt(px(12.0))
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_ROW_TITLE))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg0)
-                        .child("What's new"),
-                )
-                .child(crate::whats_new::render_whats_new_list(theme)),
-        )
+        .child(group_title("What's new", theme, fonts))
+        .child(crate::whats_new::render_whats_new_list(theme))
 }

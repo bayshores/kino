@@ -1461,7 +1461,7 @@ fn start_updater(
                     &queue,
                     &notify,
                     LiveEvent::StatusFlash(
-                        "An update is downloaded: Settings, Updates.".to_string(),
+                        "An update is downloaded: Settings, General.".to_string(),
                     ),
                 );
             }
@@ -1482,7 +1482,7 @@ fn start_updater(
                     &queue,
                     &notify,
                     LiveEvent::StatusFlash(format!(
-                        "kino {version} is available: Settings, Updates."
+                        "kino {version} is available: Settings, General."
                     )),
                 );
             }

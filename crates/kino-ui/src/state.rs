@@ -56,52 +56,38 @@ pub enum AppScreen {
     YourVideo,
     /// Secondary Screen 1: Projects grid (Active / Trash).
     Projects,
-    /// Secondary Screen 2: Settings (6 left-nav sections).
+    /// Secondary Screen 2: Settings (5 left-nav sections).
     Settings(SettingsSection),
 }
 
-/// Ten left-nav sections inside `Settings` matching Electron's full Settings screen.
+/// The five left-nav sections inside `Settings`. Everyday choices come first; expert ones
+/// all live in `Advanced`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsSection {
     #[default]
-    Appearance,
+    General,
     Agents,
-    Stops,
-    Approvals,
-    Export,
-    Render,
-    Notify,
-    Storage,
-    Screens,
-    Updates,
+    Video,
+    AskFirst,
+    Advanced,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 10] = [
-        Self::Appearance,
+    pub const ALL: [Self; 5] = [
+        Self::General,
         Self::Agents,
-        Self::Stops,
-        Self::Approvals,
-        Self::Export,
-        Self::Render,
-        Self::Notify,
-        Self::Storage,
-        Self::Screens,
-        Self::Updates,
+        Self::Video,
+        Self::AskFirst,
+        Self::Advanced,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Appearance => "Appearance",
+            Self::General => "General",
             Self::Agents => "Agents",
-            Self::Stops => "Stops",
-            Self::Approvals => "Approvals",
-            Self::Export => "Export",
-            Self::Render => "Render",
-            Self::Notify => "Notify",
-            Self::Storage => "Storage",
-            Self::Screens => "Screens",
-            Self::Updates => "Updates",
+            Self::Video => "Video",
+            Self::AskFirst => "Ask me first",
+            Self::Advanced => "Advanced",
         }
     }
 }
@@ -958,7 +944,7 @@ pub struct QualityCheck {
     pub frame_time_secs: f64,
 }
 
-/// Checkpoint stop listed in `Project` and `Settings > Stops`.
+/// Checkpoint stop listed in `Project` and `Settings > Ask me first`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopCheckpoint {
     pub id: String,
