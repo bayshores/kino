@@ -295,6 +295,8 @@ pub struct KinoWorkspaceView {
     tool_clip_wanted: Option<&'static str>,
     /// Reads the wanted clip and redraws while it plays. Dropping it stops both.
     tool_clip_task: Option<Task<()>>,
+    /// Timestamp of the last bare Escape on the video screen, for double-Esc Rewind.
+    last_escape_at: Option<Instant>,
 }
 
 /// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
@@ -484,6 +486,7 @@ impl KinoWorkspaceView {
             tool_clip: None,
             tool_clip_wanted: None,
             tool_clip_task: None,
+            last_escape_at: None,
         }
     }
 
@@ -858,6 +861,14 @@ impl KinoWorkspaceView {
                 }
                 LiveEvent::StatusFlash(msg) => {
                     self.state.status_flash = Some(msg);
+                }
+                LiveEvent::RestoreDraft(text) => {
+                    self.chat_draft = text;
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.active_field = ActiveTextField::ChatComposer;
+                    self.pending_focus_window = true;
                 }
                 LiveEvent::SoundPeaks { src, peaks } => {
                     self.sound_peaks_job = false;
@@ -1475,6 +1486,14 @@ impl KinoWorkspaceView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.active_field.is_active() {
+            if matches!(self.state.overlay, OverlayState::Rewind { .. }) {
+                let k = event.keystroke.key.as_str();
+                if self.handle_rewind_key(k, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
             // Track Konami sequence on New Video for secret edition unlock.
             if self.state.screen == AppScreen::YourVideo
                 && self.state.stage_mode == StageMode::NewVideo
@@ -1878,6 +1897,13 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 if field == ActiveTextField::ToolSearch {
                     self.close_tools(true);
+                } else if field == ActiveTextField::ChatComposer {
+                    if self.any_agent_working() {
+                        self.stop_active_agent();
+                        self.last_escape_at = None;
+                    } else if self.video_on_screen() {
+                        self.last_escape_at = Some(Instant::now());
+                    }
                 }
                 cx.notify();
             }
@@ -2024,6 +2050,7 @@ impl KinoWorkspaceView {
                 frame_time_secs: None,
                 is_frame_note: false,
                 work_steps: Vec::new(),
+                project_rev: None,
             });
         }
         self.sync_ambient_player(cx);
@@ -2074,6 +2101,7 @@ impl KinoWorkspaceView {
             frame_time_secs: frame_time,
             is_frame_note: frame_time.is_some(),
             work_steps: Vec::new(),
+            project_rev: Some(self.state.project.rev),
         });
         self.state.voice.working = true;
         self.state.voice.headline = "Working on your note...".to_string();
@@ -2547,14 +2575,11 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::Settings(SettingsSection::Agents);
                 self.sync_ambient_player(cx);
             }
+            DrawerEvent::OpenRewind(message_id) => {
+                self.open_rewind_picker(Some(message_id));
+            }
             DrawerEvent::StopAgent => {
-                self.state.voice.working = false;
-                self.state.voice.headline = "Stopped.".to_string();
-                for member in &mut self.state.crew {
-                    member.working = false;
-                }
-                self.state.status_flash = Some("Stopped agent.".to_string());
-                self.send_bridge_cmd(UiCommand::StopAgent);
+                self.stop_active_agent();
             }
             DrawerEvent::ToggleRawCalls => {
                 self.state.activity_raw_calls = !self.state.activity_raw_calls;
@@ -2862,6 +2887,7 @@ impl KinoWorkspaceView {
                     frame_time_secs: Some(t),
                     is_frame_note: true,
                     work_steps: Vec::new(),
+                    project_rev: Some(self.state.project.rev),
                 });
                 self.send_bridge_cmd(self.reaction_cmd(ReactionKind::Bad));
                 self.send_bridge_cmd(UiCommand::SendChat {
@@ -3831,6 +3857,196 @@ impl KinoWorkspaceView {
                     self.state.status_flash = Some(format!("Confirmed {action_id}."));
                 }
             }
+            OverlayEvent::RewindSelectMessage(message_id) => {
+                self.state.overlay = OverlayState::Rewind {
+                    target_message_id: Some(message_id),
+                    selected: 0,
+                    direct: false,
+                };
+            }
+            OverlayEvent::RewindBack => {
+                self.state.overlay = OverlayState::Rewind {
+                    target_message_id: None,
+                    selected: 0,
+                    direct: false,
+                };
+            }
+            OverlayEvent::RewindConfirm { message_id, scope } => {
+                self.confirm_rewind(message_id, scope);
+            }
+        }
+    }
+
+    fn any_agent_working(&self) -> bool {
+        self.state.voice.working || self.state.crew.iter().any(|c| c.working)
+    }
+
+    fn stop_active_agent(&mut self) {
+        self.state.voice.working = false;
+        self.state.voice.headline = "Stopped.".to_string();
+        for member in &mut self.state.crew {
+            member.working = false;
+        }
+        self.state.status_flash = Some("Stopped agent.".to_string());
+        self.send_bridge_cmd(UiCommand::StopAgent);
+    }
+
+    fn open_rewind_picker(&mut self, direct_message_id: Option<String>) {
+        let checkpoints = crate::overlays::rewindable_messages(&self.state);
+        if checkpoints.is_empty() {
+            self.state.status_flash = Some("No earlier notes to rewind to.".to_string());
+            return;
+        }
+        if self.state.tools_open {
+            self.close_tools(true);
+        }
+        self.set_new_video_popover(NewVideoPopover::None);
+        self.active_field = ActiveTextField::None;
+        let direct = direct_message_id.is_some();
+        self.state.overlay = OverlayState::Rewind {
+            target_message_id: direct_message_id,
+            selected: 0,
+            direct,
+        };
+    }
+
+    fn confirm_rewind(&mut self, message_id: String, scope: crate::state::RewindScope) {
+        use crate::state::RewindScope;
+        self.state.overlay = OverlayState::None;
+        if self.any_agent_working() {
+            self.stop_active_agent();
+        }
+        if self.live_bridge.is_none() {
+            // Local fallback for detached previews/tests.
+            if matches!(scope, RewindScope::VideoAndChat | RewindScope::ChatOnly)
+                && let Some(idx) = self
+                    .state
+                    .chat_messages
+                    .iter()
+                    .position(|m| m.id == message_id)
+            {
+                let removed = self.state.chat_messages[idx].text.clone();
+                self.state.chat_messages.truncate(idx);
+                self.chat_draft = removed;
+                self.active_field = ActiveTextField::ChatComposer;
+                self.pending_focus_window = true;
+            }
+            self.state.status_flash = Some(
+                match scope {
+                    RewindScope::VideoAndChat => "Rewound video and chat.",
+                    RewindScope::VideoOnly => "Restored video to that point.",
+                    RewindScope::ChatOnly => "Rewound chat.",
+                }
+                .to_string(),
+            );
+            return;
+        }
+        self.send_bridge_cmd(UiCommand::RewindChat { message_id, scope });
+    }
+
+    fn handle_rewind_key(&mut self, key: &str, _cx: &mut Context<Self>) -> bool {
+        let OverlayState::Rewind {
+            target_message_id,
+            selected,
+            direct,
+        } = self.state.overlay.clone()
+        else {
+            return false;
+        };
+        let checkpoints: Vec<(String, Option<u64>)> =
+            crate::overlays::rewindable_messages(&self.state)
+                .into_iter()
+                .map(|m| (m.id.clone(), m.project_rev))
+                .collect();
+        match target_message_id {
+            None => {
+                if checkpoints.is_empty() {
+                    return false;
+                }
+                match key {
+                    "up" => {
+                        let next =
+                            (selected as i32 - 1).rem_euclid(checkpoints.len() as i32) as usize;
+                        self.state.overlay = OverlayState::Rewind {
+                            target_message_id: None,
+                            selected: next,
+                            direct: false,
+                        };
+                        true
+                    }
+                    "down" => {
+                        let next = (selected + 1) % checkpoints.len();
+                        self.state.overlay = OverlayState::Rewind {
+                            target_message_id: None,
+                            selected: next,
+                            direct: false,
+                        };
+                        true
+                    }
+                    "enter" => {
+                        let idx = selected.min(checkpoints.len() - 1);
+                        self.state.overlay = OverlayState::Rewind {
+                            target_message_id: Some(checkpoints[idx].0.clone()),
+                            selected: 0,
+                            direct: false,
+                        };
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Some(msg_id) => {
+                let Some(target) = self.state.chat_messages.iter().find(|m| m.id == msg_id) else {
+                    return false;
+                };
+                let options = crate::overlays::rewind_options_for(target, self.state.project.rev);
+                if options.is_empty() {
+                    return false;
+                }
+                match key {
+                    "up" => {
+                        let next = (selected as i32 - 1).rem_euclid(options.len() as i32) as usize;
+                        self.state.overlay = OverlayState::Rewind {
+                            target_message_id: Some(msg_id),
+                            selected: next,
+                            direct,
+                        };
+                        true
+                    }
+                    "down" => {
+                        let next = (selected + 1) % options.len();
+                        self.state.overlay = OverlayState::Rewind {
+                            target_message_id: Some(msg_id),
+                            selected: next,
+                            direct,
+                        };
+                        true
+                    }
+                    "enter" => {
+                        let idx = selected.min(options.len() - 1);
+                        self.confirm_rewind(msg_id, options[idx].scope);
+                        true
+                    }
+                    "backspace" | "left" if !direct => {
+                        self.state.overlay = OverlayState::Rewind {
+                            target_message_id: None,
+                            selected: 0,
+                            direct: false,
+                        };
+                        true
+                    }
+                    "1" | "2" | "3" => {
+                        let idx = key.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                        if let Some(opt) = options.get(idx) {
+                            self.confirm_rewind(msg_id, opt.scope);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            }
         }
     }
 
@@ -3968,6 +4184,7 @@ impl KinoWorkspaceView {
             "safe" => self.show_safe_area = !self.show_safe_area,
             "grid" => self.show_grid = !self.show_grid,
             "boxes" => self.show_bounds = !self.show_bounds,
+            "rewind" => self.open_rewind_picker(None),
             "shortcuts" => self.state.overlay = OverlayState::Shortcuts,
             typed => {
                 if let Some(note) = crate::overlays::hold_note(typed) {
@@ -4603,9 +4820,17 @@ impl KinoWorkspaceView {
             self.close_tools(true);
             cx.notify();
         } else if self.active_field.is_active() {
+            let field = self.active_field;
             self.active_field = ActiveTextField::None;
             if matches!(self.state.overlay, OverlayState::Palette { .. }) {
                 self.state.overlay = OverlayState::None;
+            } else if field == ActiveTextField::ChatComposer {
+                if self.any_agent_working() {
+                    self.stop_active_agent();
+                    self.last_escape_at = None;
+                } else if self.video_on_screen() {
+                    self.last_escape_at = Some(Instant::now());
+                }
             }
             cx.notify();
         } else if self.state.new_video_popover != NewVideoPopover::None {
@@ -4624,6 +4849,20 @@ impl KinoWorkspaceView {
             self.vault_anim
                 .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
             cx.notify();
+        } else if matches!(
+            self.state.overlay,
+            OverlayState::Rewind {
+                target_message_id: Some(_),
+                direct: false,
+                ..
+            }
+        ) {
+            self.state.overlay = OverlayState::Rewind {
+                target_message_id: None,
+                selected: 0,
+                direct: false,
+            };
+            cx.notify();
         } else if self.state.overlay != OverlayState::None {
             self.state.overlay = OverlayState::None;
             cx.notify();
@@ -4632,6 +4871,20 @@ impl KinoWorkspaceView {
         {
             // Escape answers "Undo last edit?" with Cancel.
             self.state.voice.inline_confirm_prompt = None;
+            cx.notify();
+        } else if self.state.screen == AppScreen::YourVideo && self.video_on_screen() {
+            if self.any_agent_working() {
+                self.stop_active_agent();
+                self.last_escape_at = None;
+            } else if self
+                .last_escape_at
+                .is_some_and(|at| at.elapsed() <= Duration::from_millis(600))
+            {
+                self.last_escape_at = None;
+                self.open_rewind_picker(None);
+            } else {
+                self.last_escape_at = Some(Instant::now());
+            }
             cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
             // Nothing is open on top: Escape leaves Settings or the videos screen.
@@ -6297,6 +6550,7 @@ impl Render for KinoWorkspaceView {
                 OverlayState::Palette { .. }
                     | OverlayState::Shortcuts
                     | OverlayState::Confirm { .. }
+                    | OverlayState::Rewind { .. }
                     | OverlayState::DropTarget
             );
             let (motion, _) = sample_overlay_motion(
@@ -6343,6 +6597,7 @@ impl Render for KinoWorkspaceView {
                     OverlayState::Palette { .. }
                         | OverlayState::Shortcuts
                         | OverlayState::Confirm { .. }
+                        | OverlayState::Rewind { .. }
                         | OverlayState::DropTarget
                 );
                 let (motion, done) =
@@ -6967,5 +7222,102 @@ mod tests {
                 start_radius: 1000.0
             }
         );
+    }
+
+    #[gpui::test]
+    fn escape_stops_running_agent_and_double_escape_opens_rewind(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        state.project.rev = 5;
+        state.voice.working = true;
+        state.voice.headline = "Editing intro...".to_string();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.focus(&view);
+
+        // Escape while focused in the chat composer stops the active agent immediately.
+        view.update(cx, |v, _| v.active_field = ActiveTextField::ChatComposer);
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.voice.working);
+            assert_eq!(v.state.voice.headline, "Stopped.");
+            assert_eq!(v.state.overlay, OverlayState::None);
+        });
+
+        // Escape when unfocused and working also stops the agent without opening Rewind.
+        view.update(cx, |v, _| {
+            v.state.voice.working = true;
+            v.active_field = ActiveTextField::None;
+            v.last_escape_at = Some(Instant::now());
+        });
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert!(!v.state.voice.working);
+            assert_eq!(v.state.overlay, OverlayState::None);
+        });
+
+        // Double Escape when idle opens Rewind step 1; down + enter picks m-1; enter confirms.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| assert_eq!(v.state.overlay, OverlayState::None));
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| {
+            assert_eq!(
+                v.state.overlay,
+                OverlayState::Rewind {
+                    target_message_id: None,
+                    selected: 0,
+                    direct: false,
+                }
+            );
+        });
+        // Checkpoints are newest-first: [m-3, m-1]. Down selects m-1, Enter opens step 2.
+        cx.simulate_keystrokes("down enter");
+        view.read_with(cx, |v, _| {
+            assert_eq!(
+                v.state.overlay,
+                OverlayState::Rewind {
+                    target_message_id: Some("m-1".to_string()),
+                    selected: 0,
+                    direct: false,
+                }
+            );
+        });
+        // Enter confirms VideoAndChat (local fallback truncates chat & restores draft).
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.state.overlay, OverlayState::None);
+            assert!(v.state.chat_messages.is_empty());
+            assert!(v.chat_draft.contains("18-second launch teaser"));
+        });
+    }
+
+    #[gpui::test]
+    fn open_rewind_from_message_opens_scope_step_directly(cx: &mut gpui::TestAppContext) {
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_populated();
+        state.settings.reduce_motion = true;
+        state.project.rev = 5;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.focus(&view);
+        view.update_in(cx, |v, window, cx| {
+            v.handle_drawer_event(DrawerEvent::OpenRewind("m-3".to_string()), window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(
+                v.state.overlay,
+                OverlayState::Rewind {
+                    target_message_id: Some("m-3".to_string()),
+                    selected: 0,
+                    direct: true,
+                }
+            );
+        });
+        // Escape closes directly instead of stepping back to the list.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| assert_eq!(v.state.overlay, OverlayState::None));
     }
 }

@@ -7,6 +7,9 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-18
 
+- Press Esc or click Stop to cancel a running agent.
+- Press Esc twice to rewind chat and video edits.
+- Clearer Antigravity connection setup in Settings.
 - New videos start on a clean stage, no blank clip.
 - Video-capable models watch your video and audio.
 - Notes lists each step the agent takes, and why.

@@ -105,6 +105,8 @@ pub enum DrawerEvent {
     RetryAgent,
     /// Open Settings > Agents to set up the agent app.
     OpenAgentSettings,
+    /// Open the rewind dialog directly on a user note.
+    OpenRewind(String),
     ToggleRawCalls,
     UndoTurn,
     /// Opens a turn for review (marks what it changed), or closes the review.
@@ -700,11 +702,14 @@ where
                         .child("Frame notes"),
                 )
             });
-    // Stop fades in and out with the work. The gap before it travels with it.
+    // Stop stays in the header only while the user is typing (when the composer button is Send).
+    // While the composer is empty and working, the primary Stop button sits right in the composer.
+    let show_header_stop = any_working && !input.composer_text.trim().is_empty();
     let on_stop = on_event.clone();
     let stop_chip = note_chip(0, theme, fonts)
         .id("chat-stop-agent")
         .when(matte, |d| d.px(px(8.0)))
+        .text_color(theme.fg0)
         .cursor_pointer()
         .child(crate::components::control_wash(6.0, false, theme))
         .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
@@ -712,7 +717,7 @@ where
     let stop_gap = if show_filter { 4.0 } else { 0.0 };
     let stop_chip = stop_chip.ml(px(stop_gap));
     header_right = header_right.child(div().flex().ml(px(-stop_gap)).child(
-        crate::motion::presence("chat-stop", any_working, move |t| stop_chip.opacity(t)),
+        crate::motion::presence("chat-stop", show_header_stop, move |t| stop_chip.opacity(t)),
     ));
 
     // No agent: try again, or set the agent app up in Settings.
@@ -1148,6 +1153,38 @@ where
         );
     }
 
+    let mut right_meta = div().flex().flex_row().items_center().gap(px(8.0));
+    // Quiet rewind trigger on persisted user notes (matches Claude Code CLI rewind).
+    if msg.is_user && !msg.id.starts_with("note-") && msg.id != "streaming" {
+        let on_rewind = on_event.clone();
+        let rewind_id = msg.id.clone();
+        right_meta = right_meta.child(
+            div()
+                .id(SharedString::from(format!("chat-rewind-{}", msg.id)))
+                .role(gpui::Role::Button)
+                .aria_label("Rewind to this note")
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(6.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .text_color(theme.fg2)
+                .cursor_pointer()
+                .child(crate::components::control_wash(6.0, false, theme))
+                .on_click(move |_, window, cx| {
+                    on_rewind(DrawerEvent::OpenRewind(rewind_id.clone()), window, cx);
+                })
+                .child("Rewind"),
+        );
+    }
+    right_meta = right_meta.child(
+        div()
+            .font_family(fonts.display.clone())
+            .text_size(px(Geometry::TEXT_MONO_CHIP))
+            .text_color(theme.fg2)
+            .child(msg.timestamp_label.clone()),
+    );
+
     let meta_row = div()
         .w_full()
         .flex()
@@ -1156,13 +1193,7 @@ where
         .justify_between()
         .gap(px(Geometry::GAP))
         .child(left_meta)
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(theme.fg2)
-                .child(msg.timestamp_label.clone()),
-        );
+        .child(right_meta);
 
     // Non-ChatGPT Director Notes turn (F4 luminous sapphire bar for user, F9 cue-sheet for agent)
     let mut inner = div()
@@ -1691,41 +1722,80 @@ where
         .child("+");
     let plus_btn = ease_tones("chat-add-tool-tone", plus_btn, picker_open, plus_tones);
 
-    let matte = crate::theme::matte_look();
-    let send_mat = if matte {
-        OpticalMaterial::SoftCapLens { sapphire: false }
-    } else {
-        OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-    };
-    let send_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
+    let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
+    let show_stop = any_working && input.composer_text.trim().is_empty();
+    let on_stop_composer = on_event.clone();
     // Matte look: a compact row. Tall capsules made the composer the heaviest thing on screen.
     let row_h = if matte { 32.0 } else { 46.0 };
-    let send_btn = div()
-        .id("chat-send")
-        .h(px(row_h))
-        .px(px(if matte { 13.0 } else { 18.0 }))
-        .rounded(px(999.0))
-        .flex_shrink_0()
-        .relative()
-        .shadow(optical_drop_shadows(send_mat, false, theme))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(7.0))
-        .font_family(fonts.display.clone())
-        .text_size(px(if matte { 12.5 } else { 13.5 }))
-        .font_weight(FontWeight::BOLD)
-        .text_color(send_ink)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-            on_send(DrawerEvent::SendChat, window, cx);
-        })
-        .child(optical_surface_backdrop(send_mat, 999.0, theme))
-        .child(crate::components::control_wash(999.0, true, theme))
-        .when(!matte, |d| d.child(start_shutter_mark(send_ink)))
-        .child("Send");
+    let primary_btn = if show_stop {
+        let stop_mat = OpticalMaterial::AuroFlow(CrystalTone::Crimson);
+        let btn = div()
+            .id("chat-stop-composer")
+            .role(gpui::Role::Button)
+            .aria_label("Stop agent")
+            .h(px(row_h))
+            .px(px(if matte { 14.0 } else { 18.0 }))
+            .rounded(px(999.0))
+            .flex_shrink_0()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(if matte { 12.5 } else { 13.5 }))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.on_rec)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_stop_composer(DrawerEvent::StopAgent, window, cx);
+            });
+        if matte {
+            btn.bg(theme.rec)
+                .child(crate::components::control_wash(999.0, true, theme))
+                .child("Stop")
+        } else {
+            btn.shadow(optical_drop_shadows(stop_mat, false, theme))
+                .child(optical_surface_backdrop(stop_mat, 999.0, theme))
+                .child(crate::components::control_wash(999.0, true, theme))
+                .child("Stop")
+        }
+    } else {
+        let send_mat = if matte {
+            OpticalMaterial::SoftCapLens { sapphire: false }
+        } else {
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
+        };
+        let send_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
+        div()
+            .id("chat-send")
+            .h(px(row_h))
+            .px(px(if matte { 13.0 } else { 18.0 }))
+            .rounded(px(999.0))
+            .flex_shrink_0()
+            .relative()
+            .shadow(optical_drop_shadows(send_mat, false, theme))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(if matte { 12.5 } else { 13.5 }))
+            .font_weight(FontWeight::BOLD)
+            .text_color(send_ink)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_send(DrawerEvent::SendChat, window, cx);
+            })
+            .child(optical_surface_backdrop(send_mat, 999.0, theme))
+            .child(crate::components::control_wash(999.0, true, theme))
+            .when(!matte, |d| d.child(start_shutter_mark(send_ink)))
+            .child("Send")
+    };
 
     // The brushed well reads as gray stripes on a light panel: use a clean white field there.
     let field = if theme.mode == ThemeMode::Dark || matte {
@@ -1788,7 +1858,7 @@ where
                 .gap(px(if matte { 6.0 } else { 10.0 }))
                 .child(tools)
                 .child(text_input.flex_1().min_h(px(row_h)))
-                .child(send_btn),
+                .child(primary_btn),
         );
     }
     // More than one row: the added tools, the note if it is long, then the controls.
@@ -1814,7 +1884,7 @@ where
             row.items_center()
                 .justify_between()
                 .child(tools)
-                .child(send_btn),
+                .child(primary_btn),
         )
     } else {
         field.child(
@@ -1822,7 +1892,7 @@ where
                 .gap(px(if matte { 6.0 } else { 10.0 }))
                 .child(tools)
                 .child(text_input.flex_1().min_h(px(row_h)))
-                .child(send_btn),
+                .child(primary_btn),
         )
     })
 }

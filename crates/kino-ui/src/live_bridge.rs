@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_agent::chat::ChatRole;
 use kino_agent::check::handle_check;
-use kino_agent::connections::{ConnectionManager, Connections};
+use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
 use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs};
 use kino_agent::providers::{
@@ -108,6 +108,11 @@ pub enum UiCommand {
         text: String,
         start: f64,
         end: f64,
+    },
+    /// Rewind the open project's chat, video, or both back to before `message_id`.
+    RewindChat {
+        message_id: String,
+        scope: crate::state::RewindScope,
     },
     StopAgent,
     /// Start the agent app again on the open video's last note (after it was not found).
@@ -558,6 +563,8 @@ pub enum LiveEvent {
         active_document: Option<Document>,
     },
     StatusFlash(String),
+    /// Restores a rewound note's text back into the chat composer and focuses it.
+    RestoreDraft(String),
     RenderProgress(ActiveRender),
     RenderFinished {
         path: Option<String>,
@@ -1581,11 +1588,23 @@ fn connection_events(
         _ if !is_main => Err(AgentError::InvalidInput(
             "This kino runs on a test folder, so it leaves your agents alone.".into(),
         )),
-        ConnectionJob::Connect(client) => manager.connect(client).map(|()| {
-            Some(format!(
-                "{} is up to date. Restart it if it is open.",
-                client.label()
-            ))
+        ConnectionJob::Connect(client) => manager.connect(client).map(|outcome| {
+            let text = match outcome {
+                ConnectOutcome::Connected => format!(
+                    "Connected {}. Start a new {} session to use kino there.",
+                    client.label(),
+                    client.label()
+                ),
+                ConnectOutcome::Updated => format!(
+                    "Updated {}. Start a new {} session to pick up the change.",
+                    client.label(),
+                    client.label()
+                ),
+                ConnectOutcome::AlreadyUpToDate => {
+                    format!("{} is already connected.", client.label())
+                }
+            };
+            Some(text)
         }),
         ConnectionJob::InstallCommand => manager
             .install_command()
@@ -2082,6 +2101,18 @@ async fn handle_ui_command(
         UiCommand::RetryAgent => {
             // Boxed: its awaits would otherwise grow every command's future.
             Box::pin(retry_agent(service, rt, bridge_state, queue, notify)).await;
+        }
+
+        UiCommand::RewindChat { message_id, scope } => {
+            Box::pin(rewind_chat_live(
+                service,
+                bridge_state,
+                queue,
+                notify,
+                &message_id,
+                scope,
+            ))
+            .await;
         }
 
         UiCommand::StopAgent => {
@@ -3126,9 +3157,16 @@ async fn send_chat_message_live(
         (None, Some(t)) => format!("[{}] {}", format_short_time(t), text),
         (None, None) => text.to_string(),
     };
+    let project_rev = service
+        .store()
+        .get_project_readonly(project_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|entry| entry.revision);
     service
         .chat()
-        .append_user_message(service, &thread.id, &display_text)
+        .append_user_message_at_rev(service, &thread.id, &display_text, project_rev)
         .map_err(|e| format!("Could not save chat message: {e}"))?;
 
     // 3. Enqueue an inbox message so any connected external MCP/CLI agent sees it immediately.
@@ -3269,6 +3307,156 @@ async fn start_agent_run(
         }
     });
     Ok(AgentStart::Started(target_provider.label().to_string()))
+}
+
+/// Removes a leading frame timestamp or range tag added when a note was pinned.
+fn strip_frame_tag(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix("[from ")
+        && let Some((_, tail)) = rest.split_once(" s] ")
+    {
+        return tail.to_string();
+    }
+    if let Some(rest) = text.strip_prefix('[')
+        && let Some((tag, tail)) = rest.split_once("] ")
+        && !tag.is_empty()
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ':' || c == '.')
+    {
+        return tail.to_string();
+    }
+    text.to_string()
+}
+
+async fn rewind_chat_live(
+    service: &AgentService,
+    bridge_state: &mut BridgeRuntimeState,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+    message_id: &str,
+    scope: crate::state::RewindScope,
+) {
+    use crate::state::RewindScope;
+
+    let Some(pid) = service.current_project().read() else {
+        push_event(
+            queue,
+            notify,
+            LiveEvent::ErrorFlash("No open project to rewind.".to_string()),
+        );
+        return;
+    };
+    let thread = match service.chat().thread_for_project(service, &pid).await {
+        Ok(Some(thread)) => thread,
+        Ok(None) => {
+            push_event(
+                queue,
+                notify,
+                LiveEvent::ErrorFlash("No chat history to rewind.".to_string()),
+            );
+            return;
+        }
+        Err(err) => {
+            push_event(
+                queue,
+                notify,
+                LiveEvent::ErrorFlash(format!("Could not load chat history: {err}")),
+            );
+            return;
+        }
+    };
+    let Some(target_msg) = thread.messages.iter().find(|m| m.id == message_id).cloned() else {
+        push_event(
+            queue,
+            notify,
+            LiveEvent::ErrorFlash("That note is no longer in this chat.".to_string()),
+        );
+        return;
+    };
+    if target_msg.role != ChatRole::User {
+        push_event(
+            queue,
+            notify,
+            LiveEvent::ErrorFlash("Can only rewind to one of your own notes.".to_string()),
+        );
+        return;
+    }
+
+    let _ = service.chat().cancel_run(service, &thread.id);
+
+    let restore_video = matches!(scope, RewindScope::VideoAndChat | RewindScope::VideoOnly);
+    let rewind_chat = matches!(scope, RewindScope::VideoAndChat | RewindScope::ChatOnly);
+
+    if restore_video {
+        let Some(target_rev) = target_msg.project_rev else {
+            push_event(
+                queue,
+                notify,
+                LiveEvent::ErrorFlash(
+                    "No video snapshot is saved for that older note.".to_string(),
+                ),
+            );
+            return;
+        };
+        let current_rev = service
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .ok()
+            .flatten()
+            .map(|e| e.revision);
+        if current_rev != Some(target_rev)
+            && let Err(err) = service
+                .call(
+                    ToolVerb::History,
+                    json!({ "action": "restore", "project": pid, "rev": target_rev }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await
+        {
+            push_event(
+                queue,
+                notify,
+                LiveEvent::ErrorFlash(format!("Could not restore video: {err}")),
+            );
+            return;
+        }
+    }
+
+    let mut draft_to_restore: Option<String> = None;
+    if rewind_chat {
+        match service
+            .chat()
+            .rewind_to_message(service, &thread.id, message_id)
+        {
+            Ok(removed) => {
+                draft_to_restore = Some(strip_frame_tag(&removed.text));
+                let _ = service
+                    .agent_state()
+                    .update(&pid, |st| st.inbox.clear())
+                    .await;
+            }
+            Err(err) => {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Could not rewind chat: {err}")),
+                );
+                return;
+            }
+        }
+    }
+
+    emit_full_sync(service, bridge_state, queue, notify).await;
+    if let Some(draft) = draft_to_restore {
+        push_event(queue, notify, LiveEvent::RestoreDraft(draft));
+    }
+    let flash = match scope {
+        RewindScope::VideoAndChat => "Rewound video and chat.",
+        RewindScope::VideoOnly => "Restored video to that point.",
+        RewindScope::ChatOnly => "Rewound chat.",
+    };
+    push_event(queue, notify, LiveEvent::StatusFlash(flash.to_string()));
 }
 
 async fn answer_decision_live(
@@ -4361,6 +4549,7 @@ fn project_chat_messages(
                 frame_time_secs: None,
                 is_frame_note: false,
                 work_steps,
+                project_rev: m.project_rev,
             });
         }
         if t.state.is_alive() && !t.streaming_words.trim().is_empty() {
@@ -4374,6 +4563,7 @@ fn project_chat_messages(
                 is_frame_note: false,
                 // The live step list under the feed shows the running call.
                 work_steps: Vec::new(),
+                project_rev: None,
             });
         }
     }
@@ -4415,6 +4605,7 @@ fn project_chat_messages(
             frame_time_secs: Some(frame_time),
             is_frame_note: true,
             work_steps: Vec::new(),
+            project_rev: None,
         });
     }
 
@@ -7296,6 +7487,233 @@ mod tests {
         assert_eq!(
             running_call_line(&snap, "p1").as_deref(),
             Some("Looking at frames: see the cut...")
+        );
+    }
+
+    #[test]
+    fn connection_events_report_connected_updated_and_already_connected() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("conn-events");
+        let app_skill = temp.path.join("kino.app/Contents/Resources/skills/kino");
+        fs::create_dir_all(app_skill.join("references")).unwrap();
+        fs::write(app_skill.join("SKILL.md"), "---\nname: kino\n---\none\n").unwrap();
+        let kino_bin = temp.path.join("kino.app/Contents/MacOS/kino");
+        fs::create_dir_all(kino_bin.parent().unwrap()).unwrap();
+        fs::write(&kino_bin, "").unwrap();
+        fs::set_permissions(&kino_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = temp.path.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let agy_bin = tools.join("agy");
+        fs::write(&agy_bin, "").unwrap();
+        fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let home = temp.path.join("home");
+        fs::create_dir_all(&home).unwrap();
+
+        let opts = SetupOptions {
+            home: home.clone(),
+            kino_bin,
+            skill_source: Some(app_skill),
+            client: SetupClient::All,
+            dry_run: false,
+            uninstall: false,
+            include_mcp: true,
+            include_skill: true,
+            backup_dir: temp.path.join("backups"),
+        };
+        let env = HashMap::from([("SHELL".to_string(), "/bin/zsh".to_string())]);
+        let manager = ConnectionManager::new(opts, &env, tools.to_str().unwrap());
+
+        let first_flash = |events: Vec<LiveEvent>| {
+            events.into_iter().find_map(|ev| match ev {
+                LiveEvent::StatusFlash(s) => Some(s),
+                _ => None,
+            })
+        };
+
+        assert_eq!(
+            first_flash(connection_events(
+                &manager,
+                ConnectionJob::Connect(SingleClient::Agy),
+                true
+            ))
+            .as_deref(),
+            Some("Connected Antigravity. Start a new Antigravity session to use kino there.")
+        );
+        assert_eq!(
+            first_flash(connection_events(
+                &manager,
+                ConnectionJob::Connect(SingleClient::Agy),
+                true
+            ))
+            .as_deref(),
+            Some("Antigravity is already connected.")
+        );
+
+        let agy_cfg = SingleClient::Agy.mcp_config_path(&home);
+        fs::write(
+            &agy_cfg,
+            r#"{"mcpServers":{"kino":{"command":"/old/kino","args":["mcp"],"disabled":true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            first_flash(connection_events(
+                &manager,
+                ConnectionJob::Connect(SingleClient::Agy),
+                true
+            ))
+            .as_deref(),
+            Some("Updated Antigravity. Start a new Antigravity session to pick up the change.")
+        );
+    }
+
+    #[tokio::test]
+    async fn rewind_chat_live_supports_chat_only_video_only_and_video_and_chat() {
+        use crate::state::RewindScope;
+        let temp = TempDir::new("rewind-live");
+        let service =
+            AgentService::open(kino_agent::ServiceConfig::new(&temp.path)).expect("open service");
+        let mut bridge_state = BridgeRuntimeState::new();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, _) = broadcast::channel(16);
+
+        let created = service
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "create", "name": "Rewind Test", "width": 1920, "height": 1080 }),
+                desktop_caller(None),
+            )
+            .await
+            .expect("create project");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        let rev1 = service
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        let thread = service
+            .chat()
+            .create_thread(&service, ProviderKind::ClaudeCode, Some(&pid))
+            .await
+            .expect("create thread");
+        let m1 = service
+            .chat()
+            .append_user_message_at_rev(&service, &thread.id, "[0:05] First note", Some(rev1))
+            .expect("m1");
+        service
+            .chat()
+            .append_agent_message(&service, &thread.id, "Reply 1", None, None, Vec::new())
+            .expect("a1");
+
+        // Make an edit so the project moves to rev2.
+        service
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [{ "op": "update_project", "properties": { "name": "Renamed v2" } }]
+                }),
+                desktop_caller(Some(pid.clone())),
+            )
+            .await
+            .expect("edit project");
+        let rev2 = service
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        assert_ne!(rev1, rev2);
+
+        let m2 = service
+            .chat()
+            .append_user_message_at_rev(&service, &thread.id, "Second note", Some(rev2))
+            .expect("m2");
+
+        // 1. ChatOnly: truncates chat at m2, keeps project name "Renamed v2", restores draft.
+        rewind_chat_live(
+            &service,
+            &mut bridge_state,
+            &queue,
+            &notify,
+            &m2.id,
+            RewindScope::ChatOnly,
+        )
+        .await;
+        let doc = service
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.document.name, "Renamed v2");
+        let reloaded = service.chat().load_thread(&thread.id).unwrap().unwrap();
+        assert_eq!(reloaded.messages.len(), 2);
+        let events: Vec<LiveEvent> = queue.lock().unwrap().drain(..).collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LiveEvent::RestoreDraft(t) if t == "Second note"))
+        );
+
+        // 2. VideoOnly: restores video to rev1, keeps m1 + a1 in chat.
+        rewind_chat_live(
+            &service,
+            &mut bridge_state,
+            &queue,
+            &notify,
+            &m1.id,
+            RewindScope::VideoOnly,
+        )
+        .await;
+        let doc = service
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.document.name, "Rewind Test");
+        let reloaded = service.chat().load_thread(&thread.id).unwrap().unwrap();
+        assert_eq!(reloaded.messages.len(), 2);
+
+        // 3. Edit again, then VideoAndChat back to m1: restores video AND truncates chat + strips tag.
+        service
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [{ "op": "update_project", "properties": { "name": "Renamed v3" } }]
+                }),
+                desktop_caller(Some(pid.clone())),
+            )
+            .await
+            .expect("edit project again");
+        queue.lock().unwrap().clear();
+        rewind_chat_live(
+            &service,
+            &mut bridge_state,
+            &queue,
+            &notify,
+            &m1.id,
+            RewindScope::VideoAndChat,
+        )
+        .await;
+        let doc = service
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.document.name, "Rewind Test");
+        let reloaded = service.chat().load_thread(&thread.id).unwrap().unwrap();
+        assert!(reloaded.messages.is_empty());
+        let events: Vec<LiveEvent> = queue.lock().unwrap().drain(..).collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LiveEvent::RestoreDraft(t) if t == "First note"))
         );
     }
 }

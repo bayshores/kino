@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::ready::{find_executable, search_folders};
 use crate::setup::{
     SetupClient, SetupOptions, SingleClient, SkillCopy, StepStatus, execute_setup, mcp_command,
-    plan_setup, skill_copy,
+    mcp_is_disabled, plan_setup, skill_copy,
 };
 use crate::types::AgentError;
 
@@ -66,6 +66,14 @@ impl Connections {
             .map(|(client, _)| client.label())
             .collect()
     }
+}
+
+/// What changed when connecting or updating an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectOutcome {
+    Connected,
+    Updated,
+    AlreadyUpToDate,
 }
 
 /// Reads and changes the connections of one home folder.
@@ -145,6 +153,9 @@ impl ConnectionManager {
             .first()
             .is_some_and(|step| step.status == StepStatus::AlreadyDone);
         if !connected_here {
+            if mcp_is_disabled(client, &self.opts.home) {
+                return needs("Turned off in its settings.", false);
+            }
             let works = find_executable(&command, None, &self.program_folders).is_some();
             return if works {
                 needs("Uses another copy of kino.", false)
@@ -164,18 +175,29 @@ impl ConnectionManager {
     }
 
     /// Connects `client` to this kino, or brings it up to date.
-    pub fn connect(&self, client: SingleClient) -> Result<(), AgentError> {
+    pub fn connect(&self, client: SingleClient) -> Result<ConnectOutcome, AgentError> {
         self.refuse_temporary_app()?;
+        let was_disconnected = matches!(self.agent_link(client), AgentLink::NotConnected);
         let mut opts = self.opts.clone();
         opts.client = only(client);
         let report = execute_setup(&opts)?;
-        match report
+        if let Some(step) = report
             .steps
-            .into_iter()
+            .iter()
             .find(|step| step.status == StepStatus::Blocked)
         {
-            Some(step) => Err(AgentError::InvalidInput(step.message)),
-            None => Ok(()),
+            return Err(AgentError::InvalidInput(step.message.clone()));
+        }
+        let applied = report
+            .steps
+            .iter()
+            .any(|step| step.status == StepStatus::Applied);
+        if !applied {
+            Ok(ConnectOutcome::AlreadyUpToDate)
+        } else if was_disconnected {
+            Ok(ConnectOutcome::Connected)
+        } else {
+            Ok(ConnectOutcome::Updated)
         }
     }
 
@@ -527,5 +549,61 @@ mod tests {
         bare.install_command().unwrap();
         let profile = fs::read_to_string(mac.home().join(".zprofile")).unwrap();
         assert_eq!(profile.matches(".local/bin").count(), 1);
+    }
+
+    #[test]
+    fn antigravity_uses_config_mcp_path_and_reports_disabled_entries() {
+        let mac = Mac::new("agy");
+        mac.program("tools/agy");
+        let manager = mac.manager(&[]);
+
+        let expected = mac.home().join(".gemini/config/mcp_config.json");
+        assert_eq!(SingleClient::Agy.mcp_config_path(&mac.home()), expected);
+        assert_eq!(
+            manager.agent_link(SingleClient::Agy),
+            AgentLink::NotConnected
+        );
+
+        assert_eq!(
+            manager.connect(SingleClient::Agy).unwrap(),
+            ConnectOutcome::Connected
+        );
+        assert_eq!(manager.agent_link(SingleClient::Agy), AgentLink::UpToDate);
+        assert!(expected.is_file());
+        assert_eq!(
+            manager.connect(SingleClient::Agy).unwrap(),
+            ConnectOutcome::AlreadyUpToDate
+        );
+
+        // A disabled entry in ~/.gemini/config/mcp_config.json is called out clearly.
+        fs::write(
+            &expected,
+            r#"{
+  "mcpServers": {
+    "kino": {
+      "command": "/usr/bin/node",
+      "args": ["/old/kino.mjs", "mcp"],
+      "disabled": true
+    }
+  }
+}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manager.agent_link(SingleClient::Agy),
+            AgentLink::NeedsUpdate {
+                why: "Turned off in its settings.".to_string(),
+                remind: false,
+            }
+        );
+
+        assert_eq!(
+            manager.connect(SingleClient::Agy).unwrap(),
+            ConnectOutcome::Updated
+        );
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&expected).unwrap()).unwrap();
+        assert!(written["mcpServers"]["kino"].get("disabled").is_none());
+        assert_eq!(manager.agent_link(SingleClient::Agy), AgentLink::UpToDate);
     }
 }

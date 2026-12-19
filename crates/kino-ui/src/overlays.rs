@@ -17,9 +17,9 @@ use crate::components::{
 use crate::input::{FOCUS_RING, input_border_color, render_editable_line};
 use crate::motion::{MotionSpec, mix, tween_on};
 use crate::state::{
-    AppState, CloseOverlay, GoProjects, GoSettings, GoYourVideo, OpenTools, OverlayState,
-    ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent, ToggleShortcuts, ToggleTheme,
-    format_short_time,
+    AppState, ChatMessage, CloseOverlay, GoProjects, GoSettings, GoYourVideo, OpenTools,
+    OverlayState, ProjectMeta, RewindScope, ShareLinkItem, StartRender, ToggleFollowAgent,
+    ToggleShortcuts, ToggleTheme, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
 
@@ -199,6 +199,12 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             hint: "Toggle active layer bounding boxes",
             keys: Some("b"),
         },
+        PaletteCommand {
+            id: "rewind",
+            words: "rewind",
+            hint: "Roll back chat and video to an earlier note",
+            keys: Some("Esc Esc"),
+        },
     ]
 }
 
@@ -231,7 +237,9 @@ pub enum OverlayEvent {
     RunCommand(String),
     SelectShareRole(String),
     FocusShareLabel,
-    CreateShareLink { role: String },
+    CreateShareLink {
+        role: String,
+    },
     CopyShareLink(String),
     RevokeShareLink(String),
     SwitchProject(String),
@@ -240,6 +248,60 @@ pub enum OverlayEvent {
     OpenProjectBrief,
     StartExport(String),
     ConfirmAction(String),
+    RewindSelectMessage(String),
+    RewindBack,
+    RewindConfirm {
+        message_id: String,
+        scope: RewindScope,
+    },
+}
+
+/// One action offered in step 2 of the Rewind dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindOption {
+    pub scope: RewindScope,
+    pub label: &'static str,
+    pub detail: &'static str,
+}
+
+/// User notes that can be rewound to, newest first.
+pub fn rewindable_messages(state: &AppState) -> Vec<&ChatMessage> {
+    state
+        .chat_messages
+        .iter()
+        .rev()
+        .filter(|m| m.is_user && !m.id.starts_with("note-") && m.id != "streaming")
+        .collect()
+}
+
+/// Available rewind options for `msg` given the project's current revision.
+pub fn rewind_options_for(msg: &ChatMessage, current_rev: u64) -> Vec<RewindOption> {
+    if msg.project_rev.is_some() {
+        let mut options = vec![RewindOption {
+            scope: RewindScope::VideoAndChat,
+            label: "Restore video and chat",
+            detail: "Undo video edits after this note and edit it.",
+        }];
+        if msg.project_rev != Some(current_rev) {
+            options.push(RewindOption {
+                scope: RewindScope::VideoOnly,
+                label: "Restore video only",
+                detail: "Undo video edits after this note, keep the chat.",
+            });
+        }
+        options.push(RewindOption {
+            scope: RewindScope::ChatOnly,
+            label: "Rewind chat only",
+            detail: "Keep the video as it is and edit this note.",
+        });
+        options
+    } else {
+        vec![RewindOption {
+            scope: RewindScope::ChatOnly,
+            label: "Rewind chat only",
+            detail: "No video snapshot for this older note.",
+        }]
+    }
 }
 
 /// Shared optical Tahoe `LiquidGlass` sheet backing for every overlay surface.
@@ -454,6 +516,22 @@ where
             confirm_label,
             action_id,
             window_w,
+            theme,
+            fonts,
+            travel_y,
+            on_event,
+        )),
+        OverlayState::Rewind {
+            target_message_id,
+            selected,
+            direct,
+        } => Some(render_rewind_overlay(
+            state,
+            target_message_id.as_deref(),
+            *selected,
+            *direct,
+            window_w,
+            window_h,
             theme,
             fonts,
             travel_y,
@@ -784,6 +862,8 @@ where
             "Editing",
             &[
                 ("Undo last edit", "Cmd+Z / u"),
+                ("Stop agent", "Esc"),
+                ("Rewind to an earlier note", "Esc Esc"),
                 ("Approve decision", "a"),
                 ("Redo decision", "d"),
                 ("Close overlay", "Esc"),
@@ -1648,6 +1728,361 @@ where
                                     );
                                 }),
                         ),
+                ),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_rewind_overlay<F>(
+    state: &AppState,
+    target_message_id: Option<&str>,
+    selected: usize,
+    direct: bool,
+    window_w: f32,
+    window_h: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    travel_y: f32,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let panel_w = (window_w - 32.0).clamp(320.0, 560.0);
+    let checkpoints = rewindable_messages(state);
+    let on_backdrop = on_event.clone();
+    let on_cancel = on_event.clone();
+    let on_back = on_event.clone();
+
+    let (title, subtitle, body, footer_left, show_back) = match target_message_id
+        .and_then(|id| checkpoints.iter().copied().find(|m| m.id == id))
+    {
+        None => {
+            let row_h = 36.0_f32;
+            let max_list_h =
+                ((window_h - 240.0) / (row_h + 2.0)).floor().clamp(4.0, 9.0) * (row_h + 2.0) + 12.0;
+            let active_idx = if checkpoints.is_empty() {
+                0
+            } else {
+                selected.min(checkpoints.len() - 1)
+            };
+            let mut list = div()
+                .id("rewind-messages-scroll")
+                .w_full()
+                .max_h(px(max_list_h))
+                .overflow_y_scroll()
+                .px(px(8.0))
+                .py(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+            if checkpoints.is_empty() {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(20.0))
+                        .text_size(px(Geometry::TEXT_BODY))
+                        .text_color(theme.fg1)
+                        .child("No earlier notes to rewind to."),
+                );
+            } else {
+                for (idx, msg) in checkpoints.iter().enumerate() {
+                    let msg_id = msg.id.clone();
+                    let on_pick = on_event.clone();
+                    let is_selected = idx == active_idx;
+                    let video_changed = msg.project_rev.is_some_and(|rev| rev != state.project.rev);
+                    let row_surface = if is_selected {
+                        Some(optical_surface_backdrop(
+                            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                            10.0,
+                            theme,
+                        ))
+                    } else {
+                        None
+                    };
+                    let row_ink = if is_selected {
+                        theme.sapphire_ink
+                    } else {
+                        theme.fg0
+                    };
+                    let row_meta = if is_selected {
+                        theme.sapphire_ink.opacity(0.8)
+                    } else {
+                        theme.fg2
+                    };
+                    let preview = msg.text.replace('\n', " ");
+                    let mut row = div()
+                        .id(SharedString::from(format!("rewind-msg-{}", msg.id)))
+                        .relative()
+                        .w_full()
+                        .h(px(row_h))
+                        .flex_shrink_0()
+                        .px(px(12.0))
+                        .rounded(px(10.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .cursor_pointer()
+                        .children(row_surface)
+                        .when(!is_selected, |d| {
+                            d.child(crate::components::control_wash(10.0, false, theme))
+                        })
+                        .on_click(move |_, window, cx| {
+                            on_pick(
+                                OverlayEvent::RewindSelectMessage(msg_id.clone()),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(Geometry::TEXT_BODY))
+                                .font_weight(if is_selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(row_ink)
+                                .child(preview),
+                        );
+                    let mut right = div()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0));
+                    if video_changed {
+                        right = right.child(badge_chip(
+                            "Video changed",
+                            ChipTone::Neutral,
+                            theme,
+                            fonts,
+                        ));
+                    }
+                    right = right.child(
+                        div()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(Geometry::TEXT_MONO_CHIP))
+                            .text_color(row_meta)
+                            .child(msg.timestamp_label.clone()),
+                    );
+                    row = row.child(right);
+                    list = list.child(row);
+                }
+            }
+            (
+                "Rewind",
+                "Pick a note to roll back to.",
+                list.into_any_element(),
+                "Up/Down to pick, Enter to continue, Esc to close",
+                false,
+            )
+        }
+        Some(target) => {
+            let options = rewind_options_for(target, state.project.rev);
+            let active_idx = selected.min(options.len().saturating_sub(1));
+            let mut body = div()
+                .w_full()
+                .px(px(14.0))
+                .py(px(10.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(theme.well)
+                        .border_1()
+                        .border_color(theme.line_soft)
+                        .text_size(px(Geometry::TEXT_BODY))
+                        .text_color(theme.fg0)
+                        .child(target.text.clone()),
+                );
+            let mut list = div().w_full().flex().flex_col().gap(px(4.0));
+            for (idx, opt) in options.iter().enumerate() {
+                let msg_id = target.id.clone();
+                let scope = opt.scope;
+                let on_confirm = on_event.clone();
+                let is_selected = idx == active_idx;
+                let row_surface = if is_selected {
+                    Some(optical_surface_backdrop(
+                        OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                        10.0,
+                        theme,
+                    ))
+                } else {
+                    None
+                };
+                let label_ink = if is_selected {
+                    theme.sapphire_ink
+                } else {
+                    theme.fg0
+                };
+                let detail_ink = if is_selected {
+                    theme.sapphire_ink.opacity(0.85)
+                } else {
+                    theme.fg1
+                };
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("rewind-scope-{idx}")))
+                        .relative()
+                        .w_full()
+                        .min_h(px(52.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(10.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .cursor_pointer()
+                        .children(row_surface)
+                        .when(!is_selected, |d| {
+                            d.child(crate::components::control_wash(10.0, false, theme))
+                        })
+                        .on_click(move |_, window, cx| {
+                            on_confirm(
+                                OverlayEvent::RewindConfirm {
+                                    message_id: msg_id.clone(),
+                                    scope,
+                                },
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(Geometry::TEXT_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(label_ink)
+                                        .child(opt.label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                        .text_color(detail_ink)
+                                        .child(opt.detail),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .text_color(detail_ink)
+                                .child(format!("{}", idx + 1)),
+                        ),
+                );
+            }
+            body = body.child(list);
+            (
+                "Rewind to this note?",
+                "Choose what to roll back.",
+                body.into_any_element(),
+                if direct {
+                    "Press 1-3 or Enter, Esc to close"
+                } else {
+                    "Press 1-3 or Enter, Esc to go back"
+                },
+                !direct && checkpoints.len() > 1,
+            )
+        }
+    };
+
+    let mut actions = div().flex().flex_row().items_center().gap(px(8.0));
+    if show_back {
+        actions = actions.child(top_button("rewind-back", "Back", false, theme).on_click(
+            move |_, window, cx| {
+                on_back(OverlayEvent::RewindBack, window, cx);
+            },
+        ));
+    }
+    actions = actions.child(
+        top_button("rewind-cancel", "Cancel", false, theme).on_click(move |_, window, cx| {
+            on_cancel(OverlayEvent::Close, window, cx);
+        }),
+    );
+
+    div()
+        .absolute()
+        .inset_0()
+        .bg(theme.modal_backdrop())
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(16.0))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(OverlayEvent::Close, window, cx);
+        })
+        .child(
+            overlay_glass_sheet(theme, 20.0, travel_y)
+                .w(px(panel_w))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(18.0))
+                        .pt(px(16.0))
+                        .pb(px(10.0))
+                        .border_b_1()
+                        .border_color(theme.line_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(Geometry::TEXT_CHOICE_TITLE))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.fg0)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                .text_color(theme.fg1)
+                                .child(subtitle),
+                        ),
+                )
+                .child(body)
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(18.0))
+                        .py(px(12.0))
+                        .border_t_1()
+                        .border_color(theme.line_soft)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .text_color(theme.fg2)
+                                .child(footer_left),
+                        )
+                        .child(actions),
                 ),
         )
 }

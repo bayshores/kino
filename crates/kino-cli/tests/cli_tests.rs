@@ -669,7 +669,7 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
 
     let agy_cfg = fake_home
         .join(".gemini")
-        .join("antigravity")
+        .join("config")
         .join("mcp_config.json");
     fs::create_dir_all(agy_cfg.parent().unwrap()).unwrap();
     fs::write(
