@@ -102,6 +102,7 @@ pub mod reach_ops;
 pub mod reactions;
 pub mod ready;
 pub mod recorder;
+pub mod ref_dna;
 mod ref_fetch;
 mod ref_heard;
 mod ref_replay;

@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+use kino_audio_plan::beats::analyze_beats;
+use kino_audio_plan::sfx::{classify_effect, sound_features};
 use kino_ml::{WhisperCliConfig, pcm16_wav_bytes, segments_from_whisper_json};
+use kino_schema::{AccentDna, SoundDna};
 use kino_store::AgentState;
 use serde_json::{Map, Value, json};
 
@@ -253,6 +256,529 @@ fn read_text(
         (frames, &[]),
         crate::ref_text::text_helper(repo_root),
     ))
+}
+
+/// Compact music section marker extracted from `song_shape` for act segmentation.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MusicSectionSummary {
+    pub at: f64,
+    pub kind: String,
+    pub weight: f64,
+}
+
+/// Full serialized audio analysis run immediately after video study on `save` / `measure`
+/// (NEVER parallel with video decode or Whisper): BPM, beat grid, cut-to-beat lock and median
+/// phase offset, pre-drop silence dropout, Whisper J/L-cut cross-correlation against visual cuts,
+/// loudness/dynamic range, Apple SoundAnalysis windows, and up to 8 cut-aligned transient accents
+/// with optional 512-d CLAP prototype vectors.
+pub(crate) async fn measure_heard_and_sound_dna(
+    file: &Path,
+    seconds: f64,
+    cuts: &[f64],
+    data_dir: &Path,
+    repo_root: Option<PathBuf>,
+) -> Result<(Value, SoundDna, Vec<MusicSectionSummary>), String> {
+    let shaped = file.to_path_buf();
+    let cuts_owned = cuts.to_vec();
+    let data_owned = data_dir.to_path_buf();
+
+    // 1. Decode mono audio once at 22,050 Hz for beat grid, song shape, dropout, and cut transients,
+    //    then read loudness report sequentially (never spawning parallel ffmpeg jobs).
+    let (
+        change,
+        sections,
+        bpm,
+        beat_lock_ratio,
+        beat_phase_ms,
+        dropout_before_drop,
+        lufs,
+        dynamic_range_lu,
+        raw_accents,
+    ) = tokio::task::spawn_blocking(move || {
+        let samples = crate::audio_measure::decode_mono_at(&shaped, ANALYSIS_RATE)?;
+        let beats = analyze_beats(&samples, f64::from(ANALYSIS_RATE));
+        let shape = kino_audio_plan::song_shape::song_shape(
+            &samples,
+            f64::from(ANALYSIS_RATE),
+            Some(&beats),
+        );
+        let change = loudest_change(&shape);
+        let sections = extract_music_sections(&shape);
+        let bpm = beats.bpm.unwrap_or(0.0) as f32;
+        let (beat_lock_ratio, beat_phase_ms) = compute_beat_lock(&cuts_owned, &beats.beats);
+        let dropout_before_drop = detect_dropout_before_drop(&samples, ANALYSIS_RATE, &shape);
+        let (lufs, dr) = file_loudness_stats(&shaped);
+        let accents = extract_cut_accents(
+            &samples,
+            ANALYSIS_RATE,
+            &cuts_owned,
+            None,
+            Some(&data_owned),
+        );
+        Ok::<_, String>((
+            change,
+            sections,
+            bpm,
+            beat_lock_ratio,
+            beat_phase_ms,
+            dropout_before_drop,
+            lufs,
+            dr,
+            accents,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // 2. Serialized Whisper voice detection (never parallel with ffmpeg/CLAP).
+    let config = WhisperCliConfig::discover();
+    let (voice, lines) = match crate::transcripts::setup(&config) {
+        Ok((model, _)) if config.binary_exists() => {
+            match song_voice(file, seconds, &config, &model).await {
+                Ok((spans, lines)) => (Some(spans), lines),
+                Err(_) => (None, Vec::new()),
+            }
+        }
+        _ => (None, Vec::new()),
+    };
+
+    // Cross-correlate Whisper voice spans against visual cuts for J/L-cut timing.
+    let (jl_lead_ms, jl_trail_ms) = voice
+        .as_deref()
+        .map(|spans| compute_jl_offsets(cuts, spans))
+        .unwrap_or((0.0, 0.0));
+
+    // 3. Serialized Apple SoundAnalysis classification (if available on macOS).
+    let sounds = classify_ref_sounds(file, repo_root).await;
+
+    // Refine accent labels with nearest Apple SoundAnalysis label when available.
+    let mut accents = raw_accents;
+    if let Some(windows) = sounds.as_ref().and_then(Value::as_array) {
+        enrich_accent_labels_from_sounds(&mut accents, cuts, windows);
+    }
+
+    let mut heard = Map::new();
+    heard.insert("change".into(), change.unwrap_or(Value::Null));
+    heard.insert(
+        "by".into(),
+        json!(if voice.is_some() { "whisper" } else { "none" }),
+    );
+    heard.insert("voice".into(), json!(voice));
+    if !lines.is_empty() {
+        let kept: Vec<Value> = lines.into_iter().take(LINES_KEPT).collect();
+        heard.insert("lines".into(), Value::Array(kept));
+    }
+    if let Some(lufs) = lufs {
+        heard.insert("lufs".into(), json!(lufs));
+    }
+    if bpm > 0.0 {
+        heard.insert("bpm".into(), json!(round(f64::from(bpm), 1)));
+    }
+    if beat_lock_ratio > 0.0 {
+        heard.insert(
+            "beatLock".into(),
+            json!(round(f64::from(beat_lock_ratio), 2)),
+        );
+    }
+    if let Some(sounds_val) = sounds {
+        heard.insert("sounds".into(), sounds_val);
+    }
+
+    let sound_dna = SoundDna {
+        bpm: (bpm * 10.0).round() / 10.0,
+        beat_lock_ratio,
+        beat_phase_ms,
+        jl_lead_ms,
+        jl_trail_ms,
+        dropout_before_drop,
+        integrated_lufs: lufs.unwrap_or(-16.0) as f32,
+        dynamic_range_lu: dynamic_range_lu.unwrap_or(6.0) as f32,
+        accents,
+    };
+
+    Ok((Value::Object(heard), sound_dna, sections))
+}
+
+/// Extract normalized section markers from `song_shape` output.
+pub(crate) fn extract_music_sections(shape: &Value) -> Vec<MusicSectionSummary> {
+    let Some(list) = shape["sections"].as_array() else {
+        return Vec::new();
+    };
+    let mut out: Vec<MusicSectionSummary> = list
+        .iter()
+        .filter_map(|part| {
+            let at = part["at"].as_f64().filter(|v| v.is_finite())?;
+            let kind = part["kind"].as_str()?.to_string();
+            let weight = part["weight"].as_f64().unwrap_or(0.5);
+            Some(MusicSectionSummary { at, kind, weight })
+        })
+        .collect();
+    out.sort_by(|a, b| a.at.total_cmp(&b.at));
+    out
+}
+
+/// Compute cut-to-beat lock ratio `[0, 1]` and median signed phase offset in milliseconds
+/// (`negative` = cuts anticipate the beat, `positive` = cuts land after the beat).
+pub(crate) fn compute_beat_lock(cuts: &[f64], beats: &[f64]) -> (f32, f32) {
+    if cuts.is_empty() || beats.is_empty() {
+        return (0.0, 0.0);
+    }
+    const LOCK_WINDOW_MS: f64 = 85.0;
+    let mut locked_deltas = Vec::new();
+    for &cut in cuts {
+        if !cut.is_finite() {
+            continue;
+        }
+        let Some(&nearest) = beats
+            .iter()
+            .min_by(|a, b| (*a - cut).abs().total_cmp(&(*b - cut).abs()))
+        else {
+            continue;
+        };
+        let delta_ms = (cut - nearest) * 1000.0;
+        if delta_ms.abs() <= LOCK_WINDOW_MS {
+            locked_deltas.push(delta_ms);
+        }
+    }
+    let ratio = (locked_deltas.len() as f64 / cuts.len() as f64).clamp(0.0, 1.0);
+    let phase_ms = if locked_deltas.is_empty() {
+        0.0
+    } else {
+        locked_deltas.sort_by(f64::total_cmp);
+        let mid = locked_deltas.len() / 2;
+        let med = if locked_deltas.len() % 2 == 1 {
+            locked_deltas[mid]
+        } else {
+            (locked_deltas[mid - 1] + locked_deltas[mid]) * 0.5
+        };
+        med.clamp(-150.0, 150.0)
+    };
+    (round(ratio, 3) as f32, round(phase_ms, 1) as f32)
+}
+
+/// Cross-correlate Whisper voice spans against visual cut times to measure J-cut lead (audio
+/// enters before the visual cut) and L-cut trail (audio continues past the visual cut), in ms.
+pub(crate) fn compute_jl_offsets(cuts: &[f64], voice_spans: &[[f64; 2]]) -> (f32, f32) {
+    if cuts.is_empty() || voice_spans.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut leads = Vec::new();
+    let mut trails = Vec::new();
+    for &cut in cuts {
+        if !cut.is_finite() {
+            continue;
+        }
+        for &[start, end] in voice_spans {
+            if !start.is_finite() || !end.is_finite() || end <= start {
+                continue;
+            }
+            // J-cut: speech begins 80 ms .. 2000 ms before the visual cut and crosses into the shot.
+            let lead = cut - start;
+            if (0.08..=2.0).contains(&lead) && end >= cut - 0.02 {
+                leads.push(lead * 1000.0);
+            }
+            // L-cut: speech started before the cut and trails 80 ms .. 2000 ms into the next shot.
+            let trail = end - cut;
+            if start <= cut - 0.05 && (0.08..=2.0).contains(&trail) {
+                trails.push(trail * 1000.0);
+            }
+        }
+    }
+    let median_ms = |mut vals: Vec<f64>| -> f32 {
+        if vals.is_empty() {
+            return 0.0;
+        }
+        vals.sort_by(f64::total_cmp);
+        let m = vals.len() / 2;
+        let med = if vals.len() % 2 == 1 {
+            vals[m]
+        } else {
+            (vals[m - 1] + vals[m]) * 0.5
+        };
+        round(med, 1) as f32
+    };
+    (median_ms(leads), median_ms(trails))
+}
+
+/// Detect pre-drop silence or energy dropout immediately before the loudest music drop/lift.
+/// Returns dropout duration in seconds (0.0 when absent).
+pub(crate) fn detect_dropout_before_drop(samples: &[f32], sample_rate: u32, shape: &Value) -> f32 {
+    if samples.is_empty() || sample_rate == 0 {
+        return 0.0;
+    }
+    // Check explicit song_shape seams first if a dropout/stop precedes a drop section.
+    let drop_at = loudest_change(shape).and_then(|c| c["at"].as_f64());
+    if let (Some(at), Some(seams)) = (drop_at, shape["seams"].as_array()) {
+        for seam in seams {
+            let kind = seam["kind"].as_str().unwrap_or("");
+            if !matches!(kind, "dropout" | "stop" | "rest") {
+                continue;
+            }
+            let s_at = seam["at"].as_f64().unwrap_or(-1.0);
+            let s_dur = seam["duration"]
+                .as_f64()
+                .or_else(|| seam["to"].as_f64().map(|to| to - s_at))
+                .unwrap_or(0.0);
+            if s_at < at && at - (s_at + s_dur) <= 0.6 && s_dur >= 0.12 {
+                return round(s_dur.clamp(0.12, 2.5), 2) as f32;
+            }
+        }
+    }
+
+    // Fallback: direct 50 ms RMS envelope scan over the 2.5 s window before the loudest drop
+    // (or strongest positive RMS jump in the audio).
+    let hop = ((sample_rate as usize) / 20).max(1); // 50 ms blocks
+    let block_count = samples.len() / hop;
+    if block_count < 16 {
+        return 0.0;
+    }
+    let rms_db: Vec<f64> = (0..block_count)
+        .map(|b| {
+            let slice = &samples[b * hop..(b + 1) * hop];
+            let mean_sq = slice
+                .iter()
+                .map(|&s| f64::from(s) * f64::from(s))
+                .sum::<f64>()
+                / slice.len() as f64;
+            let rms = mean_sq.sqrt();
+            if rms > 1e-6 {
+                20.0 * rms.log10()
+            } else {
+                -120.0
+            }
+        })
+        .collect();
+    let mut sorted = rms_db.clone();
+    sorted.sort_by(f64::total_cmp);
+    let ref_db = sorted[(sorted.len() as f64 * 0.85) as usize];
+    if ref_db < -45.0 {
+        return 0.0;
+    }
+
+    let target_block = drop_at
+        .map(|t| (t * 20.0).round() as usize)
+        .filter(|&b| b >= 6 && b < block_count)
+        .unwrap_or_else(|| {
+            // Find strongest sudden rise into loud audio (skipping first 1.5 s).
+            let mut best_b = 0usize;
+            let mut best_jump = 0.0_f64;
+            for b in 30..block_count.saturating_sub(4) {
+                let before = rms_db[b.saturating_sub(6)..b].iter().sum::<f64>() / 6.0;
+                let after = rms_db[b..b + 4].iter().sum::<f64>() / 4.0;
+                let jump = after - before;
+                if after >= ref_db - 6.0 && jump > best_jump {
+                    best_jump = jump;
+                    best_b = b;
+                }
+            }
+            best_b
+        });
+    if target_block < 4 || target_block >= block_count {
+        return 0.0;
+    }
+    let quiet_thresh = ref_db - 12.0;
+    // Allow up to 4 blocks (200 ms) of anticipation gap right at the drop boundary.
+    let mut cursor = target_block.saturating_sub(1);
+    let mut skipped = 0usize;
+    while cursor > 0 && rms_db[cursor] > quiet_thresh && skipped < 4 {
+        cursor -= 1;
+        skipped += 1;
+    }
+    let mut quiet_blocks = 0usize;
+    while cursor > 0 && rms_db[cursor] <= quiet_thresh && quiet_blocks < 50 {
+        quiet_blocks += 1;
+        cursor -= 1;
+    }
+    if quiet_blocks >= 3 {
+        round((quiet_blocks as f64 * 0.05).clamp(0.15, 2.5), 2) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Extract up to 8 cut-aligned transient sound accents from mono PCM audio, optionally computing
+/// 512-d CLAP prototype vectors when local CLAP weights exist under `data_dir`.
+pub(crate) fn extract_cut_accents(
+    samples: &[f32],
+    sample_rate: u32,
+    cuts: &[f64],
+    sound_windows: Option<&[Value]>,
+    data_dir: Option<&Path>,
+) -> Vec<AccentDna> {
+    if samples.is_empty() || sample_rate == 0 || cuts.is_empty() {
+        return Vec::new();
+    }
+    let sr = f64::from(sample_rate);
+    let win = ((sample_rate as usize) / 40).max(1); // 25 ms RMS window
+    let rms_db_at = |start_idx: usize, len: usize| -> f64 {
+        let end = (start_idx + len).min(samples.len());
+        if end <= start_idx {
+            return -120.0;
+        }
+        let slice = &samples[start_idx..end];
+        let mean_sq = slice
+            .iter()
+            .map(|&s| f64::from(s) * f64::from(s))
+            .sum::<f64>()
+            / slice.len() as f64;
+        let rms = mean_sq.sqrt();
+        if rms > 1e-6 {
+            20.0 * rms.log10()
+        } else {
+            -120.0
+        }
+    };
+
+    let mut candidates: Vec<(f64, f64, f64, f64)> = Vec::new(); // (cut_t, peak_t, rel_db, dur_s)
+    for &cut in cuts {
+        if !cut.is_finite() || cut < 0.05 {
+            continue;
+        }
+        let bg_start = ((cut - 1.5).max(0.0) * sr) as usize;
+        let bg_end = (((cut + 1.5) * sr) as usize).min(samples.len());
+        if bg_end <= bg_start + win * 4 {
+            continue;
+        }
+        let mut bg_blocks = Vec::new();
+        let mut idx = bg_start;
+        while idx + win <= bg_end {
+            bg_blocks.push(rms_db_at(idx, win));
+            idx += win;
+        }
+        bg_blocks.sort_by(f64::total_cmp);
+        let bg_med = bg_blocks[bg_blocks.len() / 2];
+
+        // Scan [-0.35s, +0.25s] around cut for peak transient energy.
+        let scan_start = ((cut - 0.35).max(0.0) * sr) as usize;
+        let scan_end = (((cut + 0.25) * sr) as usize).min(samples.len());
+        let mut best_db = -120.0_f64;
+        let mut best_idx = scan_start;
+        let mut cur = scan_start;
+        while cur + win <= scan_end {
+            let db = rms_db_at(cur, win);
+            if db > best_db {
+                best_db = db;
+                best_idx = cur;
+            }
+            cur += win;
+        }
+        let rel_db = best_db - bg_med;
+        if best_db > -36.0 && rel_db >= 4.5 {
+            let peak_t = (best_idx as f64 + win as f64 * 0.5) / sr;
+            // Measure how long the transient stays above (bg_med + 2 dB).
+            let mut active = 1usize;
+            let mut probe = best_idx + win;
+            while probe + win <= samples.len() && active < 28 {
+                if rms_db_at(probe, win) >= bg_med + 2.0 {
+                    active += 1;
+                    probe += win;
+                } else {
+                    break;
+                }
+            }
+            let dur_s = (active as f64 * 0.025).clamp(0.08, 0.90);
+            candidates.push((cut, peak_t, rel_db, dur_s));
+        }
+    }
+
+    // Keep top 8 strongest distinct transients (at least 0.4s apart).
+    candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut picked: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for cand in candidates {
+        if picked.iter().any(|p| (p.1 - cand.1).abs() < 0.4) {
+            continue;
+        }
+        picked.push(cand);
+        if picked.len() >= 8 {
+            break;
+        }
+    }
+    picked.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    picked
+        .into_iter()
+        .map(|(cut_t, peak_t, rel_db, dur_s)| {
+            let from = ((peak_t - 0.12).max(0.0) * sr) as usize;
+            let to = (((peak_t + dur_s.max(0.35)) * sr) as usize).min(samples.len());
+            let slice = if to > from { &samples[from..to] } else { &[] };
+            let mut label = sound_features(slice, sr)
+                .and_then(|f| classify_effect(&f))
+                .map(str::to_string)
+                .unwrap_or_else(|| "hit".to_string());
+            if let Some(windows) = sound_windows
+                && let Some(sn_label) = nearest_sound_label(windows, peak_t)
+            {
+                label = sn_label;
+            }
+            let clap_vec = data_dir
+                .and_then(|dir| crate::sound_heard::clap_audio(dir, slice, sample_rate))
+                .unwrap_or_default();
+            AccentDna {
+                offset_from_cut_s: round(peak_t - cut_t, 3) as f32,
+                dur_s: round(dur_s, 3) as f32,
+                rel_db: round(rel_db, 1) as f32,
+                label,
+                clap_vec,
+            }
+        })
+        .collect()
+}
+
+fn nearest_sound_label(windows: &[Value], at: f64) -> Option<String> {
+    let best = windows.iter().min_by(|a, b| {
+        let ta = a["t"].as_f64().unwrap_or(-99.0);
+        let tb = b["t"].as_f64().unwrap_or(-99.0);
+        (ta - at).abs().total_cmp(&(tb - at).abs())
+    })?;
+    let t = best["t"].as_f64().unwrap_or(-99.0);
+    if (t - at).abs() > 1.2 {
+        return None;
+    }
+    let tops = best["top"].as_array()?;
+    for item in tops {
+        let name = item.get(0).and_then(Value::as_str)?;
+        let conf = item.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+        let lower = name.to_ascii_lowercase();
+        if conf >= 0.25
+            && !lower.contains("music")
+            && !lower.contains("speech")
+            && !lower.contains("singing")
+        {
+            return Some(lower.replace('_', "-"));
+        }
+    }
+    None
+}
+
+fn enrich_accent_labels_from_sounds(accents: &mut [AccentDna], cuts: &[f64], windows: &[Value]) {
+    if accents.is_empty() || cuts.is_empty() || windows.is_empty() {
+        return;
+    }
+    for (idx, accent) in accents.iter_mut().enumerate() {
+        let approx_t = cuts.get(idx).copied().unwrap_or(0.0) + f64::from(accent.offset_from_cut_s);
+        if let Some(sn_label) = nearest_sound_label(windows, approx_t) {
+            accent.label = sn_label;
+        }
+    }
+}
+
+/// Whole file's integrated loudness (LUFS) and loudness range (LU), none when silent.
+fn file_loudness_stats(file: &Path) -> (Option<f64>, Option<f64>) {
+    let Ok(Some(sound)) = kino_audio::decode_media_sound(file, LEVEL_RATE) else {
+        return (None, None);
+    };
+    let Ok(report) = kino_audio::analyze_loudness(&sound) else {
+        return (None, None);
+    };
+    let lufs = report
+        .integrated_lufs
+        .filter(|v| v.is_finite() && *v > -70.0)
+        .map(|v| round(v, 1));
+    let dr = report
+        .loudness_range_lu
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| round(v, 1));
+    (lufs, dr)
 }
 
 /// What the file's sound holds, as the original keeps it (`heard`): `{change: {at, kind} | null,
@@ -572,6 +1098,63 @@ mod tests {
         assert_eq!(
             loudest_change(&shape),
             Some(json!({"at": 12.0, "kind": "lift"}))
+        );
+    }
+
+    #[test]
+    fn beat_lock_jl_offsets_dropout_and_cut_transients_measure_deterministically() {
+        // 120 BPM beats every 0.5 s; cuts anticipate each beat by 20 ms (-20 ms phase).
+        let beats: Vec<f64> = (0..16).map(|i| f64::from(i) * 0.5).collect();
+        let cuts = [0.98, 1.98, 2.98, 3.98];
+        let (lock, phase_ms) = compute_beat_lock(&cuts, &beats);
+        assert!((lock - 1.0).abs() < 1e-3, "lock={lock}");
+        assert!(
+            (phase_ms - (-20.0)).abs() <= 1.0,
+            "expected -20ms phase, got {phase_ms}"
+        );
+
+        // J-cut leads by 300 ms before cut at 2.0 s; L-cut trails by 450 ms after cut at 4.5 s.
+        let spans = [[1.7, 4.95]];
+        let (jl_lead, jl_trail) = compute_jl_offsets(&[2.0, 4.5], &spans);
+        assert!((jl_lead - 300.0).abs() <= 1.0, "jl_lead={jl_lead}");
+        assert!((jl_trail - 450.0).abs() <= 1.0, "jl_trail={jl_trail}");
+
+        // Pre-drop dropout: 3.0 s audio @ 22050 Hz, steady tone, silent 0.35 s before drop at 2.0 s.
+        let sr = 22_050u32;
+        let mut pcm = vec![0.0_f32; sr as usize * 3];
+        for (i, sample) in pcm.iter_mut().enumerate() {
+            let t = i as f64 / f64::from(sr);
+            let amp = if (1.65..2.0).contains(&t) {
+                0.001
+            } else if t >= 2.0 {
+                0.7
+            } else {
+                0.25
+            };
+            *sample = (amp * (2.0 * std::f64::consts::PI * 220.0 * t).sin()) as f32;
+        }
+        let shape = json!({ "sections": [{ "at": 2.0, "kind": "drop", "weight": 1.0 }] });
+        let dropout = detect_dropout_before_drop(&pcm, sr, &shape);
+        assert!(
+            (0.25..=0.50).contains(&dropout),
+            "expected ~0.35s dropout, got {dropout}"
+        );
+
+        // Cut-aligned transient accent: loud burst at 1.95 s (50 ms before cut at 2.0 s).
+        let mut transient_pcm = vec![0.02_f32; sr as usize * 4];
+        let burst_from = (1.94 * f64::from(sr)) as usize;
+        let burst_to = (2.10 * f64::from(sr)) as usize;
+        for (i, s) in transient_pcm[burst_from..burst_to].iter_mut().enumerate() {
+            let t = i as f64 / f64::from(sr);
+            *s = (0.85 * (2.0 * std::f64::consts::PI * 180.0 * t).sin()) as f32;
+        }
+        let accents = extract_cut_accents(&transient_pcm, sr, &[2.0], None, None);
+        assert_eq!(accents.len(), 1);
+        assert!(accents[0].rel_db > 10.0, "rel_db={}", accents[0].rel_db);
+        assert!(
+            accents[0].offset_from_cut_s.abs() <= 0.15,
+            "offset={}",
+            accents[0].offset_from_cut_s
         );
     }
 }
