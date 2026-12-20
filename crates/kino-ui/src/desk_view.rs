@@ -44,9 +44,9 @@ const PARALLAX_DAMP_RATE: f32 = 7.5;
 /// Exponential ease rate when starting or pausing ambient drift (~300ms silky transition).
 const DRIFT_EASE_RATE: f32 = 3.2;
 /// Maximum horizontal glide travel (in px) for the panoramic lower filmstrip.
-const STRIP_PAN_TRAVEL_PX: f32 = 42.0;
+const STRIP_PAN_TRAVEL_PX: f32 = 38.0;
 /// Extra horizontal bleed on each side of the panoramic filmstrip so edges never pull in.
-const STRIP_BLEED_PX: f32 = 64.0;
+const STRIP_BLEED_PX: f32 = 58.0;
 
 #[derive(Clone, Copy)]
 struct TablePalette {
@@ -79,7 +79,7 @@ impl TablePalette {
                 dim: hex(0x94a0b4),
                 amber: theme.needs_orange,
                 reading_band: hexa(0xffffff0f),
-                reading_edge: hexa(0xffffff3d),
+                reading_edge: hexa(0xffffff42),
                 ambient_breath: hex(0xffffff),
                 sheen_rim: hexa(0xffffff1a),
                 hero_shadow: hexa(0x000000dd),
@@ -97,13 +97,13 @@ impl TablePalette {
                 dim: hex(0x525b68),
                 amber: theme.needs_orange,
                 reading_band: hexa(0x12161f0d),
-                reading_edge: hexa(0x12161f38),
+                reading_edge: hexa(0x12161f3d),
                 ambient_breath: hex(0x12161f),
                 sheen_rim: hexa(0x12161f16),
-                hero_shadow: hexa(0x00000038),
-                note_shadow: hexa(0x00000022),
-                strip_shadow: hexa(0x00000022),
-                sheet_shadow: hexa(0x00000022),
+                hero_shadow: hexa(0x12161f24),
+                note_shadow: hexa(0x12161f16),
+                strip_shadow: hexa(0x12161f14),
+                sheet_shadow: hexa(0x12161f14),
             }
         }
     }
@@ -116,6 +116,38 @@ impl TablePalette {
             spread_radius: px(0.0),
             inset: false,
         }]
+    }
+
+    fn hero_shadows(self) -> Vec<BoxShadow> {
+        if self.dark {
+            Self::shadow(self.hero_shadow, 24.0, 52.0)
+        } else {
+            Self::shadow(self.hero_shadow, 16.0, 32.0)
+        }
+    }
+
+    fn note_shadows(self) -> Vec<BoxShadow> {
+        if self.dark {
+            Self::shadow(self.note_shadow, 18.0, 38.0)
+        } else {
+            Self::shadow(self.note_shadow, 10.0, 22.0)
+        }
+    }
+
+    fn strip_shadows(self) -> Vec<BoxShadow> {
+        if self.dark {
+            Self::shadow(self.strip_shadow, 16.0, 34.0)
+        } else {
+            Self::shadow(self.strip_shadow, 10.0, 20.0)
+        }
+    }
+
+    fn sheet_shadows(self) -> Vec<BoxShadow> {
+        if self.dark {
+            Self::shadow(self.sheet_shadow, 16.0, 32.0)
+        } else {
+            Self::shadow(self.sheet_shadow, 10.0, 20.0)
+        }
     }
 }
 
@@ -328,12 +360,11 @@ fn collect_table(state: &AppState, working: bool, show_file_sheet: bool) -> Tabl
     }
 }
 
-/// Keeps real non-blank lines (plus at most one interior spacer) up to `limit` for crisp preview.
+/// Keeps real non-blank lines up to `limit` for crisp preview.
 fn compact_preview_lines(lines: &[String], limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     for line in lines {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         out.push(line.clone());
@@ -404,7 +435,13 @@ impl SpatialMotionState {
     /// Steps the critically damped parallax and calm panoramic drift by one frame.
     /// Returns `(pose, needs_next_frame)`. Guarantees zero idle animation frames once settled
     /// and immediate static rest pose under Reduce Motion.
-    fn step(&mut self, active: bool, reduce_motion: bool, now: Instant) -> (SpatialPose, bool) {
+    fn step(
+        &mut self,
+        active: bool,
+        track_pointer: bool,
+        reduce_motion: bool,
+        now: Instant,
+    ) -> (SpatialPose, bool) {
         if reduce_motion {
             self.cur_x = 0.0;
             self.cur_y = 0.0;
@@ -419,7 +456,7 @@ impl SpatialMotionState {
             .unwrap_or(0.0);
 
         let goal = *self.goal.borrow();
-        let (tx, ty) = if goal.inside {
+        let (tx, ty) = if track_pointer && goal.inside {
             (goal.target_x, goal.target_y)
         } else {
             (0.0, 0.0)
@@ -467,6 +504,7 @@ impl SpatialMotionState {
 struct SpatialTableMotion {
     id: ElementId,
     active: bool,
+    track_pointer: bool,
     reduce_motion: bool,
     build: Option<Box<dyn FnOnce(SpatialPose) -> AnyElement>>,
 }
@@ -474,12 +512,14 @@ struct SpatialTableMotion {
 fn spatial_table_motion<E: IntoElement>(
     id: impl Into<ElementId>,
     active: bool,
+    track_pointer: bool,
     reduce_motion: bool,
     build: impl FnOnce(SpatialPose) -> E + 'static,
 ) -> SpatialTableMotion {
     SpatialTableMotion {
         id: id.into(),
         active,
+        track_pointer,
         reduce_motion,
         build: Some(Box::new(move |pose| build(pose).into_any_element())),
     }
@@ -488,6 +528,7 @@ fn spatial_table_motion<E: IntoElement>(
 struct SpatialLayoutState {
     element: AnyElement,
     goal: Rc<RefCell<PointerGoal>>,
+    track_pointer: bool,
     reduce_motion: bool,
 }
 
@@ -512,10 +553,11 @@ impl Element for SpatialTableMotion {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let reduce_motion = self.reduce_motion || motion_reduced(cx);
         let active = self.active;
+        let track_pointer = self.track_pointer;
         let (pose, goal, running) = match global_id {
             Some(gid) => window.with_element_state(gid, |state: Option<SpatialMotionState>, _| {
                 let mut st = state.unwrap_or_default();
-                let (pose, running) = st.step(active, reduce_motion, Instant::now());
+                let (pose, running) = st.step(active, track_pointer, reduce_motion, Instant::now());
                 let goal = Rc::clone(&st.goal);
                 ((pose, goal, running), st)
             }),
@@ -536,6 +578,7 @@ impl Element for SpatialTableMotion {
             SpatialLayoutState {
                 element,
                 goal,
+                track_pointer,
                 reduce_motion,
             },
         )
@@ -564,7 +607,7 @@ impl Element for SpatialTableMotion {
         cx: &mut App,
     ) {
         state.element.paint(window, cx);
-        if state.reduce_motion {
+        if state.reduce_motion || !state.track_pointer {
             return;
         }
         let goal = Rc::clone(&state.goal);
@@ -604,101 +647,169 @@ struct VisualTableLayout {
     file_rect: (f32, f32, f32, f32),
     wing_still_rect: (f32, f32, f32, f32),
     wing_strip_rect: (f32, f32, f32, f32),
-    main_strip_top: f32,
-    main_strip_h: f32,
+    main_strip_rect: (f32, f32, f32, f32),
     hero_rect: (f32, f32, f32, f32),
     note_rect: (f32, f32, f32, f32),
+    show_file: bool,
     show_wings: bool,
-    show_side_note: bool,
+    show_wing_strip: bool,
+    show_note: bool,
 }
 
 impl VisualTableLayout {
-    fn compute(frame_w: f32, frame_h: f32, has_strip: bool, has_note: bool) -> Self {
+    fn compute(
+        frame_w: f32,
+        frame_h: f32,
+        has_file: bool,
+        has_hero: bool,
+        has_strip: bool,
+        has_note: bool,
+    ) -> Self {
         let w = frame_w.max(240.0);
         let h = frame_h.max(240.0);
-        let show_wings = w >= 560.0 && h >= 300.0;
-        let show_side_note = has_note && w >= 600.0;
+        let inset_x = (w * 0.032).clamp(18.0, 28.0);
+        let inset_y = (h * 0.045).clamp(16.0, 26.0);
+        let inner_w = (w - inset_x * 2.0).max(200.0);
 
-        // Top-left recessed FileText sheet (mirrors pen mockup 52,54 296x222 on 1000x652).
-        let file_w = (w * 0.296).clamp(200.0, 308.0).min(w * 0.44);
-        let file_h = (h * 0.34).clamp(150.0, 224.0).min(h * 0.48);
-        let file_x = (w * 0.052).clamp(16.0, 56.0);
-        let file_y = (h * 0.082).clamp(16.0, 56.0);
+        let show_file = has_file && (!has_hero || w >= 660.0);
+        let show_wings = w >= 680.0 && h >= 320.0;
+        let show_note = has_note && w >= 420.0;
 
-        // Top-right recessed wing still (mirrors pen mockup 696,66 248x140 on 1000x652).
-        let wing_w = (w * 0.248).clamp(148.0, 252.0);
-        let wing_h = (wing_w * 9.0 / 16.0).min(h * 0.23);
-        let wing_x = (w - wing_w - (w * 0.056).clamp(16.0, 58.0)).max(w * 0.52);
-        let wing_y = (h * 0.10).clamp(18.0, 68.0);
+        // Lower active panoramic filmstrip floats with matching horizontal inset and rounded corners.
+        let main_strip_h = if has_hero {
+            (h * 0.195).clamp(72.0, 112.0)
+        } else {
+            // Strips-only mode (no separate Picture): give the primary panoramic strip hero prominence.
+            (h * 0.27).clamp(92.0, 144.0)
+        };
+        let main_strip_y = (h - main_strip_h - inset_y).max(h * 0.56);
+        let main_strip_rect = (inset_x, main_strip_y, inner_w, main_strip_h);
 
-        // Lower panoramic strip band (mirrors pen mockup y=500, h=118 on 1000x652).
-        let main_strip_h = (h * 0.18).clamp(72.0, 118.0);
-        let main_strip_top = (h * 0.768).min(h - main_strip_h - 14.0).max(h * 0.62);
-
-        // Recessed secondary wing strip tucked softly behind the main panoramic strip.
-        let wing_strip_w = (w * 0.92).max(220.0);
-        let wing_strip_h = (h * 0.17).clamp(66.0, 112.0);
+        // Recessed 3rd strip only appears when there is generous vertical breathing room.
+        let show_wing_strip = has_strip && h >= 470.0 && w >= 720.0;
+        let wing_strip_w = (inner_w * 0.88).max(200.0);
+        let wing_strip_h = (main_strip_h * 0.72).clamp(54.0, 82.0);
         let wing_strip_x = (w - wing_strip_w) * 0.5;
-        let wing_strip_y = (main_strip_top - wing_strip_h * 0.46).max(h * 0.54);
+        let wing_strip_y = (main_strip_y - wing_strip_h * 0.62).max(h * 0.50);
 
         let strip_clearance = if has_strip {
-            (h - main_strip_top) + 18.0
+            (h - main_strip_y) + 20.0
         } else {
-            28.0
+            inset_y + 12.0
         };
-        let usable_h = (h - strip_clearance).max(150.0);
+        let usable_h = (h - strip_clearance).max(148.0);
 
-        // Front-and-center borderless 16:9 hero frame (mirrors pen mockup 168,132 528x297).
-        let (hero_x, hero_y, hero_w, hero_h) = if show_side_note {
-            let max_w = (w * 0.528).clamp(220.0, 536.0);
-            let max_h = (usable_h * 0.72).clamp(124.0, 304.0);
+        // Top-left recessed FileText preview sheet sized cleanly so hero never chops code words.
+        let file_w = if has_hero && show_note {
+            (inner_w * 0.275).clamp(186.0, 246.0)
+        } else if has_hero {
+            (inner_w * 0.30).clamp(192.0, 272.0)
+        } else {
+            (inner_w * 0.42).clamp(210.0, 310.0)
+        };
+        let file_h = (usable_h * 0.60).clamp(146.0, 198.0);
+        let file_x = inset_x;
+        let file_y = inset_y;
+
+        // Top-right recessed wing still.
+        let wing_w = (inner_w * 0.24).clamp(150.0, 214.0);
+        let wing_h = (wing_w * 9.0 / 16.0).min(usable_h * 0.40);
+        let wing_x = (w - inset_x - wing_w).max(w * 0.52);
+        let wing_y = inset_y;
+
+        // Note slip dimensions (balanced to lightly kiss or sit beside hero without covering hero UI).
+        let note_w = if w >= 660.0 {
+            (inner_w * 0.285).clamp(204.0, 256.0)
+        } else {
+            (inner_w * 0.36).clamp(168.0, 216.0)
+        };
+        let note_h = (usable_h * 0.44).clamp(96.0, 134.0);
+
+        // Front-and-center borderless 16:9 hero frame.
+        let (hero_x, hero_y, hero_w, hero_h) = if show_note {
+            // Reserve left clearance for FileText's readable code lines and right clearance for note slip.
+            let left_anchor = if has_file && w >= 660.0 {
+                // Kiss only the 12px right padding of FileText so zero code characters are occluded.
+                file_x + file_w - 12.0
+            } else {
+                inset_x
+            };
+            let kiss_px = if w >= 660.0 { 16.0 } else { 10.0 };
+            let avail_for_hero = (w - inset_x - note_w + kiss_px - left_anchor).max(180.0);
+            let max_h = (usable_h * 0.78).clamp(124.0, 290.0);
+            let mut hw = avail_for_hero.min(480.0);
+            let mut hh = hw * 9.0 / 16.0;
+            if hh > max_h {
+                hh = max_h;
+                hw = hh * 16.0 / 9.0;
+            }
+            // Center the (hero + note) composition inside the remaining space cleanly.
+            let pair_w = hw + note_w - kiss_px;
+            let free_w = (w - inset_x - left_anchor - pair_w).max(0.0);
+            let hx = (left_anchor + free_w * 0.45).clamp(inset_x, (w - inset_x - hw).max(inset_x));
+            let hy = (inset_y + (usable_h - hh) * 0.56)
+                .clamp(inset_y + 8.0, (usable_h - hh + inset_y * 0.3).max(inset_y));
+            (hx, hy, hw, hh)
+        } else {
+            let left_anchor = if has_file && w >= 660.0 {
+                file_x + file_w * 0.72
+            } else {
+                inset_x
+            };
+            let max_w = (w - inset_x - left_anchor).clamp(200.0, 560.0);
+            let max_h = (usable_h * 0.80).clamp(130.0, 340.0);
             let mut hw = max_w;
             let mut hh = hw * 9.0 / 16.0;
             if hh > max_h {
                 hh = max_h;
                 hw = hh * 16.0 / 9.0;
             }
-            let hx = (w * 0.168)
-                .clamp(20.0, (w - hw - 220.0).max(20.0))
-                .min((w - hw - 20.0).max(20.0));
-            let hy = (h * 0.20)
-                .clamp(22.0, (usable_h - hh).max(22.0))
-                .min((h - hh - 20.0).max(20.0));
-            (hx, hy, hw, hh)
-        } else {
-            let max_w = (w * 0.62).clamp(220.0, 620.0);
-            let max_h = (usable_h * 0.78).clamp(130.0, 360.0);
-            let mut hw = max_w;
-            let mut hh = hw * 9.0 / 16.0;
-            if hh > max_h {
-                hh = max_h;
-                hw = hh * 16.0 / 9.0;
-            }
-            let hx = ((w - hw) * 0.5).max(16.0);
-            let hy = ((usable_h - hh) * 0.52).clamp(18.0, (h - hh - 18.0).max(18.0));
+            let hx = (left_anchor + (w - inset_x - left_anchor - hw).max(0.0) * 0.5)
+                .clamp(inset_x, (w - inset_x - hw).max(inset_x));
+            let hy =
+                (inset_y + (usable_h - hh) * 0.52).clamp(inset_y, (h - hh - inset_y).max(inset_y));
             (hx, hy, hw, hh)
         };
 
-        // Floating right-mid matte `take` note slip (mirrors pen mockup 668,248 274x138).
-        let note_w = (w * 0.274).clamp(204.0, 282.0);
-        let note_h = 138.0_f32.min(usable_h * 0.52).max(96.0);
-        let note_x = (hero_x + hero_w - 28.0)
-            .min(w - note_w - 20.0)
-            .max(hero_x + hero_w * 0.45);
-        let note_y = (hero_y + hero_h * 0.39)
-            .clamp(24.0, (usable_h - note_h + 10.0).max(24.0))
-            .min((h - note_h - 18.0).max(18.0));
+        // Place floating matte `take` note slip cleanly beside hero (or top-right in strips-only mode).
+        let (note_x, note_y) = if has_hero {
+            let kiss_px = if w >= 660.0 { 16.0 } else { 10.0 };
+            let nx = (hero_x + hero_w - kiss_px)
+                .min(w - inset_x - note_w)
+                .max(inset_x);
+            let min_ny = if show_wings {
+                wing_y + wing_h + 14.0
+            } else {
+                inset_y + 12.0
+            };
+            let desired_ny = hero_y + hero_h * 0.36;
+            let max_ny = (main_strip_y - note_h - 14.0).max(inset_y);
+            let ny = desired_ny.max(min_ny).min(max_ny).clamp(inset_y, max_ny);
+            (nx, ny)
+        } else {
+            let nx = if has_file {
+                (file_x + file_w + 24.0)
+                    .min(w - inset_x - note_w)
+                    .max(inset_x)
+            } else {
+                ((w - note_w) * 0.5).max(inset_x)
+            };
+            let ny = (inset_y + (usable_h - note_h) * 0.48)
+                .clamp(inset_y, (main_strip_y - note_h - 16.0).max(inset_y));
+            (nx, ny)
+        };
 
         Self {
             file_rect: (file_x, file_y, file_w, file_h),
             wing_still_rect: (wing_x, wing_y, wing_w, wing_h),
             wing_strip_rect: (wing_strip_x, wing_strip_y, wing_strip_w, wing_strip_h),
-            main_strip_top,
-            main_strip_h,
+            main_strip_rect,
             hero_rect: (hero_x, hero_y, hero_w, hero_h),
             note_rect: (note_x, note_y, note_w, note_h),
+            show_file,
             show_wings,
-            show_side_note,
+            show_wing_strip,
+            show_note,
         }
     }
 }
@@ -723,7 +834,10 @@ pub(crate) fn render_desk(
     let can_show_table = frame_h >= SPATIAL_MIN_H;
     let content = collect_table(state, working, can_show_table);
 
+    // Active macOS guarded-folder permission prompts always stay visible so the person never
+    // misses a system prompt behind reference strips.
     if can_show_table
+        && !content.is_access
         && content.has_visual_media()
         && let Some(table) = render_visual_spatial_table(
             &content,
@@ -788,16 +902,13 @@ fn render_visual_spatial_table(
             crate::drawer::strip_picture(&pic.path).map(|image| (format!("pic-{}", pic.key), image))
         });
 
-    // Pick hero image: real opened Picture first, else the primary saved reference strip.
-    let hero: Option<(String, Arc<RenderImage>)> = if let Some((id, image)) = &loaded_picture {
-        Some((id.clone(), Arc::clone(image)))
-    } else {
-        loaded_strips
-            .first()
-            .map(|(id, image)| (format!("ref-hero-{id}"), Arc::clone(image)))
-    };
-
-    // Primary panoramic lower strip (first saved reference strip).
+    // Every visual plane uses a distinct asset:
+    // - Hero 16:9 frame strictly renders a real 16:9 `DeskItem::Picture` (never zooms a 10:1
+    //   contact strip 6x into a blurry duplicate of the panoramic ribbon below).
+    // - Primary panoramic strip uses strip[0].
+    // - Top-right wing still uses distinct strip[1].
+    // - Recessed lower wing strip uses distinct strip[2] only when 3+ saved strips exist.
+    let hero: Option<(String, Arc<RenderImage>)> = loaded_picture;
     let primary_strip: Option<(String, Arc<RenderImage>)> = loaded_strips
         .first()
         .map(|(id, image)| (format!("strip-main-{id}"), Arc::clone(image)));
@@ -806,24 +917,13 @@ fn render_visual_spatial_table(
         return None;
     }
 
-    // Secondary top-right wing still: a strip different from hero, or 2nd strip when available.
-    let wing_still: Option<(String, Arc<RenderImage>)> = if loaded_picture.is_some() {
-        loaded_strips
-            .get(1)
-            .or_else(|| loaded_strips.first())
-            .map(|(id, image)| (format!("wing-still-{id}"), Arc::clone(image)))
-    } else {
-        loaded_strips
-            .get(1)
-            .map(|(id, image)| (format!("wing-still-{id}"), Arc::clone(image)))
-    };
-
-    // Recessed secondary panoramic wing strip tucked softly behind the primary strip.
-    let wing_strip: Option<(String, Arc<RenderImage>)> = loaded_strips
+    let wing_still: Option<(String, Arc<RenderImage>)> = loaded_strips
         .get(1)
+        .map(|(id, image)| (format!("wing-still-{id}"), Arc::clone(image)));
+    let wing_strip: Option<(String, Arc<RenderImage>)> = loaded_strips
+        .get(2)
         .map(|(id, image)| (format!("wing-strip-{id}"), Arc::clone(image)));
 
-    // Primary clean plain-English `take` note slip (preferring the first ref with non-empty take).
     let take_note: Option<(String, String)> = content
         .refs
         .iter()
@@ -833,6 +933,8 @@ fn render_visual_spatial_table(
     let layout = VisualTableLayout::compute(
         frame_w,
         frame_h,
+        content.file.is_some(),
+        hero.is_some(),
         primary_strip.is_some(),
         take_note.is_some(),
     );
@@ -848,14 +950,22 @@ fn render_visual_spatial_table(
             .child(spatial_table_motion(
                 "desk-spatial-visual",
                 live_anim,
+                true,
                 reduce_motion,
                 move |pose| {
                     let mut canvas = div().size_full().relative().overflow_hidden();
 
-                    // Plane 1 (Back-left): Recessed matte FileText preview sheet.
-                    if let Some(ref f) = file {
+                    // Plane 1 (Back-left): Recessed matte FileText preview sheet (hidden on narrow
+                    // hero stages so the hero never slices across its title or lines).
+                    if layout.show_file
+                        && let Some(ref f) = file
+                    {
                         let (fx, fy, fw, fh) = layout.file_rect;
-                        let recessed_op = if pal.dark { 0.62 } else { 0.88 };
+                        let recessed_op = if hero.is_some() {
+                            if pal.dark { 0.76 } else { 0.94 }
+                        } else {
+                            1.0
+                        };
                         let sheet = render_file_sheet(
                             f,
                             pal,
@@ -864,13 +974,13 @@ fn render_visual_spatial_table(
                             Some(fh),
                             live_anim,
                             recessed_op,
-                            TablePalette::shadow(pal.sheet_shadow, 16.0, 32.0),
+                            pal.sheet_shadows(),
                         );
                         canvas = canvas.child(
                             div()
                                 .absolute()
-                                .left(px(fx - pose.px * 5.0))
-                                .top(px(fy - pose.py * 3.5))
+                                .left(px(fx - pose.px * 4.5))
+                                .top(px(fy - pose.py * 3.0))
                                 .child(
                                     crate::motion::entrance(
                                         SharedString::from(format!("desk-file-{}", f.key)),
@@ -882,19 +992,19 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 2 (Back-right): Recessed wing reference still.
+                    // Plane 2 (Back-right): Distinct 2nd reference strip tucked softly in depth.
                     if layout.show_wings
                         && let Some((ref wid, ref wimg)) = wing_still
                     {
                         let (wx, wy, ww, wh) = layout.wing_still_rect;
-                        let wing_op = if pal.dark { 0.46 } else { 0.84 };
+                        let wing_op = if pal.dark { 0.52 } else { 0.86 };
                         let wing_card = div()
                             .w(px(ww))
                             .h(px(wh))
                             .rounded(px(10.0))
                             .overflow_hidden()
                             .opacity(wing_op)
-                            .shadow(TablePalette::shadow(pal.sheet_shadow, 16.0, 32.0))
+                            .shadow(pal.sheet_shadows())
                             .child(
                                 img(Arc::clone(wimg))
                                     .size_full()
@@ -916,21 +1026,24 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 3 (Lower-mid rear): Recessed wing panoramic strip behind main strip.
-                    if let Some((ref wsid, ref wsimg)) = wing_strip {
+                    // Plane 3 (Lower-mid rear): Distinct 3rd panoramic strip only when 3+ exist.
+                    if layout.show_wing_strip
+                        && let Some((ref wsid, ref wsimg)) = wing_strip
+                    {
                         let (sx, sy, sw, sh) = layout.wing_strip_rect;
-                        let drift = -pose.pan_norm * 20.0 - pose.px * 3.0;
+                        let drift = -pose.pan_norm * 18.0 - pose.px * 3.0;
                         let back_strip = div()
                             .w(px(sw))
                             .h(px(sh))
                             .rounded(px(8.0))
                             .overflow_hidden()
-                            .opacity(0.42)
+                            .opacity(0.46)
                             .child(
                                 div()
                                     .w(px(sw + STRIP_BLEED_PX))
                                     .h_full()
-                                    .ml(px(-STRIP_BLEED_PX * 0.5 + drift))
+                                    .relative()
+                                    .left(px(-STRIP_BLEED_PX * 0.5 + drift))
                                     .child(
                                         img(Arc::clone(wsimg))
                                             .size_full()
@@ -953,21 +1066,28 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 4 (Lower active plane): Panoramic SavedRefView filmstrip gliding smoothly.
+                    // Plane 4 (Lower active plane): Inset rounded panoramic filmstrip gliding calmly.
                     if let Some((ref sid, ref simg)) = primary_strip {
-                        let pan_x = pose.pan_norm * STRIP_PAN_TRAVEL_PX + pose.px * 6.0;
-                        let strip_op = if pal.dark { 0.88 } else { 0.96 };
+                        let (sx, sy, sw, sh) = layout.main_strip_rect;
+                        let pan_x = pose.pan_norm * STRIP_PAN_TRAVEL_PX + pose.px * 5.0;
+                        let strip_op = if hero.is_some() {
+                            if pal.dark { 0.90 } else { 0.98 }
+                        } else {
+                            1.0
+                        };
                         let strip_band = div()
-                            .w(px(frame_w))
-                            .h(px(layout.main_strip_h))
+                            .w(px(sw))
+                            .h(px(sh))
+                            .rounded(px(10.0))
                             .overflow_hidden()
                             .opacity(strip_op)
-                            .shadow(TablePalette::shadow(pal.strip_shadow, 18.0, 36.0))
+                            .shadow(pal.strip_shadows())
                             .child(
                                 div()
-                                    .w(px(frame_w + STRIP_BLEED_PX * 2.0))
+                                    .w(px(sw + STRIP_BLEED_PX * 2.0))
                                     .h_full()
-                                    .ml(px(-STRIP_BLEED_PX + pan_x))
+                                    .relative()
+                                    .left(px(-STRIP_BLEED_PX + pan_x))
                                     .child(
                                         img(Arc::clone(simg))
                                             .size_full()
@@ -977,8 +1097,8 @@ fn render_visual_spatial_table(
                         canvas = canvas.child(
                             div()
                                 .absolute()
-                                .left_0()
-                                .top(px(layout.main_strip_top + pose.py * 2.0))
+                                .left(px(sx))
+                                .top(px(sy + pose.py * 2.0))
                                 .child(
                                     crate::motion::entrance(
                                         SharedString::from(sid.clone()),
@@ -989,9 +1109,9 @@ fn render_visual_spatial_table(
                                 ),
                         );
                     } else if let Some(ref snd) = sound {
-                        // When only a Picture + real Sound peaks exist (no strip yet), rest the measured
-                        // waveform cleanly along the lower plane.
-                        let pad_x = (frame_w * 0.06).clamp(24.0, 56.0);
+                        // When only a Picture + real Sound peaks exist (no strip yet), rest the
+                        // measured waveform cleanly along the lower plane.
+                        let pad_x = (frame_w * 0.05).clamp(20.0, 48.0);
                         canvas = canvas.child(
                             div()
                                 .absolute()
@@ -1002,7 +1122,7 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 5 (Front-and-center): Borderless crisp hero frame with soft gallery shadow.
+                    // Plane 5 (Front-and-center): Borderless crisp 16:9 hero frame.
                     if let Some((ref hid, ref himg)) = hero {
                         let (hx, hy, hw, hh) = layout.hero_rect;
                         let hero_card = div()
@@ -1011,7 +1131,7 @@ fn render_visual_spatial_table(
                             .relative()
                             .rounded(px(10.0))
                             .overflow_hidden()
-                            .shadow(TablePalette::shadow(pal.hero_shadow, 26.0, 56.0))
+                            .shadow(pal.hero_shadows())
                             .child(
                                 img(Arc::clone(himg))
                                     .size_full()
@@ -1021,8 +1141,8 @@ fn render_visual_spatial_table(
                         canvas = canvas.child(
                             div()
                                 .absolute()
-                                .left(px(hx + pose.px * 7.5))
-                                .top(px(hy + pose.py * 4.5))
+                                .left(px(hx + pose.px * 6.5))
+                                .top(px(hy + pose.py * 4.0))
                                 .child(
                                     crate::motion::entrance(
                                         SharedString::from(hid.clone()),
@@ -1034,8 +1154,8 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 6 (Foreground right-mid): Floating matte `take` note slip beside hero frame.
-                    if layout.show_side_note
+                    // Plane 6 (Foreground right-mid): Floating matte `take` note slip.
+                    if layout.show_note
                         && let Some((ref nid, ref ntext)) = take_note
                     {
                         let (nx, ny, nw, _nh) = layout.note_rect;
@@ -1043,8 +1163,8 @@ fn render_visual_spatial_table(
                         canvas = canvas.child(
                             div()
                                 .absolute()
-                                .left(px(nx + pose.px * 10.5))
-                                .top(px(ny + pose.py * 6.0))
+                                .left(px(nx + pose.px * 9.0))
+                                .top(px(ny + pose.py * 5.5))
                                 .child(
                                     crate::motion::entrance(
                                         SharedString::from(format!("desk-note-{nid}")),
@@ -1063,7 +1183,8 @@ fn render_visual_spatial_table(
 }
 
 /// Mode 2: Tactile Spatial Light Table for real `FileText`, plain-English `take` note slips,
-/// real `Sound` waveforms, and current agent focus before reference strips or pictures arrive.
+/// real `Sound` waveforms, and current agent focus before reference strips or pictures arrive
+/// (or while an active macOS permission prompt needs the user's attention).
 fn render_desk_material_table(
     content: TableContent,
     pal: TablePalette,
@@ -1075,12 +1196,12 @@ fn render_desk_material_table(
 ) -> Div {
     let compact_h = frame_h < 420.0;
     let pad_x = (frame_w * 0.055).clamp(24.0, 56.0);
-    let pad_y = (frame_h * 0.055).clamp(18.0, 38.0);
+    let pad_y = (frame_h * 0.055).clamp(18.0, 36.0);
     let side_by_side = content.file.is_some() && frame_w >= 580.0;
-    let file_w = (frame_w * 0.36).clamp(228.0, 326.0);
-    let sound_h = if compact_h { 36.0 } else { 44.0 };
+    let file_w = (frame_w * 0.36).clamp(224.0, 322.0);
+    let sound_h = if compact_h { 34.0 } else { 42.0 };
     let sound_reserved = if content.sound.is_some() {
-        sound_h + 44.0
+        sound_h + 48.0
     } else {
         0.0
     };
@@ -1099,6 +1220,8 @@ fn render_desk_material_table(
         .take(max_notes)
         .map(|r| (r.id.clone(), r.take.clone()))
         .collect();
+    let top_aligned_columns =
+        !notes.is_empty() || !content.subtitle.is_empty() || content.is_access;
     let title_size = match content.headline.chars().count() {
         0..=38 => 22.0,
         39..=78 => {
@@ -1125,12 +1248,13 @@ fn render_desk_material_table(
         .child(spatial_table_motion(
             "desk-spatial-material",
             live_anim,
+            true,
             reduce_motion,
             move |pose| {
                 let mut focal_col = div()
                     .flex()
                     .flex_col()
-                    .gap(px(if compact_h { 9.0 } else { 12.0 }))
+                    .gap(px(if compact_h { 8.0 } else { 11.0 }))
                     .when(side_by_side, |el| el.flex_1().min_w_0())
                     .when(!side_by_side, |el| el.w_full().max_w(px(540.0)))
                     .child(render_headline_fade(
@@ -1168,7 +1292,7 @@ fn render_desk_material_table(
                 }
 
                 if !notes.is_empty() {
-                    let mut slips = div().w_full().pt(px(4.0)).flex().flex_col().gap(px(10.0));
+                    let mut slips = div().w_full().pt(px(2.0)).flex().flex_col().gap(px(8.0));
                     for (step, (nid, ntext)) in notes.iter().enumerate() {
                         let slip = render_take_slip(nid, ntext, pal, &fonts, None, 2);
                         slips = slips.child(
@@ -1193,12 +1317,13 @@ fn render_desk_material_table(
                             None,
                             live_anim,
                             1.0,
-                            TablePalette::shadow(pal.sheet_shadow, 18.0, 38.0),
+                            pal.sheet_shadows(),
                         );
                         div()
                             .flex_shrink_0()
-                            .ml(px(-pose.px * 4.5))
-                            .mt(px(-pose.py * 3.0))
+                            .relative()
+                            .left(px(-pose.px * 4.5))
+                            .top(px(-pose.py * 3.0))
                             .child(
                                 crate::motion::entrance(
                                     SharedString::from(format!("desk-sheet-{}", f.key)),
@@ -1222,15 +1347,17 @@ fn render_desk_material_table(
                                 .max_w(px(860.0))
                                 .flex()
                                 .flex_row()
-                                .items_center()
+                                .when(top_aligned_columns, |el| el.items_start())
+                                .when(!top_aligned_columns, |el| el.items_center())
                                 .gap(px(34.0))
                                 .children(sheet_el)
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .ml(px(pose.px * 5.0))
-                                        .mt(px(pose.py * 3.0))
+                                        .relative()
+                                        .left(px(pose.px * 5.0))
+                                        .top(px(pose.py * 3.0))
                                         .child(focal_col),
                                 ),
                         )
@@ -1241,7 +1368,7 @@ fn render_desk_material_table(
                         .flex()
                         .flex_col()
                         .items_center()
-                        .gap(px(16.0))
+                        .gap(px(14.0))
                         .child(focal_col);
                     if notes.is_empty()
                         && let Some(ref f) = file
@@ -1255,7 +1382,7 @@ fn render_desk_material_table(
                             None,
                             live_anim,
                             1.0,
-                            TablePalette::shadow(pal.sheet_shadow, 14.0, 28.0),
+                            pal.sheet_shadows(),
                         );
                         stack = stack.child(
                             crate::motion::entrance(
@@ -1282,7 +1409,7 @@ fn render_desk_material_table(
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .gap(px(if compact_h { 14.0 } else { 18.0 }))
+                    .gap(px(if compact_h { 20.0 } else { 24.0 }))
                     .child(main_stage);
 
                 if let Some(ref snd) = sound {
@@ -1300,6 +1427,8 @@ fn render_desk_material_table(
 }
 
 /// Mode 3: Serene open-space focal typography when no files, strips, or pictures exist yet.
+/// Idle/paused states skip mouse-move tracking so passing the pointer over an idle window
+/// triggers zero redraw frames.
 fn render_focal_canvas(
     content: TableContent,
     pal: TablePalette,
@@ -1341,13 +1470,15 @@ fn render_focal_canvas(
         .child(spatial_table_motion(
             "desk-spatial-focal",
             live_anim,
+            live_anim,
             reduce_motion,
             move |pose| {
                 let mut center = div()
                     .w_full()
                     .max_w(px(560.0))
-                    .ml(px(pose.px * 5.0))
-                    .mt(px(pose.py * 3.5))
+                    .relative()
+                    .left(px(pose.px * 4.5))
+                    .top(px(pose.py * 3.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1466,11 +1597,16 @@ fn render_file_sheet(
     let edge_color = pal.reading_edge;
     let band_id = SharedString::from(format!("desk-reading-band-{}", file.key));
 
+    // Horizontal padding inside `code_lines` keeps the painted reading-band and its 2px left edge
+    // strictly within `bounds` so `.overflow_hidden()` never clips the edge or rounded corners.
     let mut code_lines = div()
         .w_full()
         .min_h_0()
         .overflow_hidden()
         .relative()
+        .pl(px(8.0))
+        .pr(px(6.0))
+        .py(px(2.0))
         .flex()
         .flex_col()
         .gap(px(5.0))
@@ -1484,22 +1620,22 @@ fn render_file_sheet(
                 let Some(secs) = age else { return };
                 let total_h = f32::from(bounds.size.height);
                 let total_w = f32::from(bounds.size.width);
-                if total_h <= 2.0 || total_w <= 2.0 {
+                if total_h <= 4.0 || total_w <= 6.0 {
                     return;
                 }
-                let row_h = (total_h / line_count as f32).clamp(14.0, 22.0);
+                let row_h = ((total_h - 2.0) / line_count as f32).clamp(14.0, 22.0);
                 let travel = (total_h - row_h).max(0.0);
                 // Smooth sinusoidal ease down and back across the real lines (>= 5s period).
                 let phase = (secs * std::f32::consts::TAU / READING_PERIOD_SECS).sin() * 0.5 + 0.5;
-                let y = travel * phase;
+                let y = (travel * phase).clamp(0.0, travel);
                 let band_bounds = Bounds::new(
-                    point(bounds.origin.x - px(6.0), bounds.origin.y + px(y - 1.0)),
-                    size(px(total_w + 12.0), px(row_h + 2.0)),
+                    point(bounds.origin.x, bounds.origin.y + px(y)),
+                    size(px(total_w), px(row_h)),
                 );
                 window.paint_quad(gpui::fill(band_bounds, band_color).corner_radii(px(4.0)));
                 let edge_bounds = Bounds::new(
-                    point(bounds.origin.x - px(6.0), bounds.origin.y + px(y + 1.0)),
-                    size(px(2.0), px((row_h - 2.0).max(4.0))),
+                    point(bounds.origin.x, bounds.origin.y + px(y + 2.0)),
+                    size(px(2.0), px((row_h - 4.0).max(4.0))),
                 );
                 window.paint_quad(gpui::fill(edge_bounds, edge_color).corner_radii(px(1.0)));
             },
@@ -1574,9 +1710,9 @@ fn render_take_slip(
         .relative()
         .rounded(px(12.0))
         .bg(pal.sheet)
-        .px(px(20.0))
-        .py(px(if fixed_width.is_some() { 20.0 } else { 14.0 }))
-        .shadow(TablePalette::shadow(pal.note_shadow, 20.0, 40.0))
+        .px(px(18.0))
+        .py(px(if fixed_width.is_some() { 18.0 } else { 12.0 }))
+        .shadow(pal.note_shadows())
         .child(subtle_hover_rim(sheen_id, 12.0, pal.sheen_rim))
         .child(
             div()
@@ -1584,7 +1720,7 @@ fn render_take_slip(
                 .font_family(fonts.ui_sans.clone())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(14.0))
-                .line_height(relative(1.45))
+                .line_height(relative(1.42))
                 .text_color(pal.ink)
                 .line_clamp(clamp_lines)
                 .child(crate::motion::key_fade(
@@ -1815,34 +1951,44 @@ mod tests {
         let mut st = SpatialMotionState::default();
         let t0 = Instant::now();
 
-        // Idle at rest: zero frames requested.
-        let (pose, running) = st.step(false, false, t0);
+        // Idle at rest: zero frames requested, even if pointer goal moved when tracking is off.
+        *st.goal.borrow_mut() = PointerGoal {
+            target_x: 0.7,
+            target_y: -0.4,
+            inside: true,
+        };
+        let (pose, running) = st.step(false, false, false, t0);
         assert_eq!(pose, SpatialPose::default());
         assert!(!running);
 
         // Active working advances phase calmly.
-        let (_, running1) = st.step(true, false, t0);
+        let (_, running1) = st.step(true, true, false, t0);
         assert!(running1);
-        let (pose2, running2) = st.step(true, false, t0 + Duration::from_millis(50));
+        let (pose2, running2) = st.step(true, true, false, t0 + Duration::from_millis(50));
         assert!(running2);
         assert!(pose2.pan_norm.abs() > 0.0);
 
         // Reduce motion snaps straight to rest and requests zero frames.
-        let (reduced_pose, reduced_running) = st.step(true, true, t0 + Duration::from_millis(100));
+        let (reduced_pose, reduced_running) =
+            st.step(true, true, true, t0 + Duration::from_millis(100));
         assert_eq!(reduced_pose, SpatialPose::default());
         assert!(!reduced_running);
     }
 
     #[test]
-    fn visual_table_layout_stays_within_bounds_across_viewports() {
+    fn visual_table_layout_keeps_file_text_readable_and_stays_in_bounds() {
         for (w, h) in [
             (1000.0, 652.0),
-            (820.0, 460.0),
-            (620.0, 348.0),
+            (850.0, 460.0),
+            (600.0, 360.0),
+            (520.0, 320.0),
             (420.0, 260.0),
         ] {
-            let layout = VisualTableLayout::compute(w, h, true, true);
+            let layout = VisualTableLayout::compute(w, h, true, true, true, true);
+            let (fx, _fy, fw, _fh) = layout.file_rect;
             let (hx, hy, hw, hh) = layout.hero_rect;
+            let (nx, ny, nw, nh) = layout.note_rect;
+            let (sx, sy, sw, sh) = layout.main_strip_rect;
             assert!(hw > 0.0 && hh > 0.0);
             assert!(
                 hx >= 0.0 && hx + hw <= w + 1.0,
@@ -1852,15 +1998,26 @@ mod tests {
                 hy >= 0.0 && hy + hh <= h + 1.0,
                 "hero y out of bounds on {w}x{h}"
             );
-            if layout.show_side_note {
-                let (nx, ny, nw, nh) = layout.note_rect;
+            assert!(sx > 0.0 && sx + sw < w, "panoramic strip inset on {w}x{h}");
+            assert!(
+                sy >= 0.0 && sy + sh <= h + 1.0,
+                "strip y out of bounds on {w}x{h}"
+            );
+            assert!(layout.show_note, "note slip must remain visible on {w}x{h}");
+            assert!(
+                nx >= 0.0 && nx + nw <= w + 1.0,
+                "note x out of bounds on {w}x{h}"
+            );
+            assert!(
+                ny >= 0.0 && ny + nh <= h + 1.0,
+                "note y out of bounds on {w}x{h}"
+            );
+            if w >= 660.0 {
+                // Hero must never cover the readable code lines inside FileText (18px right padding).
                 assert!(
-                    nx >= 0.0 && nx + nw <= w + 1.0,
-                    "note x out of bounds on {w}x{h}"
-                );
-                assert!(
-                    ny >= 0.0 && ny + nh <= h + 1.0,
-                    "note y out of bounds on {w}x{h}"
+                    hx >= fx + fw - 14.0,
+                    "hero ({hx}) occludes FileText text right edge ({}) on {w}x{h}",
+                    fx + fw - 18.0
                 );
             }
         }
