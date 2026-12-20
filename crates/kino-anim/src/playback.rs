@@ -856,6 +856,36 @@ fn text_unit_count_for(
 }
 
 pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
+    let text_style_ranges = layer
+        .text_style_ranges
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|r| kino_text::TextStyleRange {
+            start: r.start,
+            end: r.end,
+            style: kino_text::TextStyleOverrides {
+                font_family: r.style.font_family.clone(),
+                font_source: r.style.font_source.clone(),
+                font_weight: r.style.font_weight,
+                font_style: r.style.font_style.map(|s| match s {
+                    kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
+                    kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
+                }),
+                font_size: r.style.font_size,
+                fill: r.style.fill.as_ref().and_then(|p| match p {
+                    kino_schema::Paint::Solid(s) => Some(s.clone()),
+                    _ => None,
+                }),
+                letter_spacing: r.style.letter_spacing,
+                rotation: r.style.rotation,
+                baseline_shift: r.style.baseline_shift,
+                scale_x: r.style.scale_x,
+                scale_y: r.style.scale_y,
+            },
+        })
+        .collect();
+
     kino_text::TextLayoutInput {
         text: layer.text.clone(),
         font: kino_text::FontSpec {
@@ -905,7 +935,7 @@ pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
             kino_schema::Paint::Solid(s) => Some(s.clone()),
             _ => None,
         },
-        text_style_ranges: Vec::new(),
+        text_style_ranges,
         jitter: layer.jitter.as_ref().map(|j| kino_text::LetterJitter {
             rotation: j.rotation.unwrap_or(0.0),
             baseline: j.baseline.unwrap_or(0.0),

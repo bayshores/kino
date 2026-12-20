@@ -8,15 +8,25 @@ use std::collections::{HashMap, HashSet};
 
 use kino_geom::bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box};
 use kino_geom::matrix::{Affine2D, LayerTransform, Point, layer_matrix};
+use kino_geom::modifiers::{RepeaterConfig, repeat_bounds};
 use kino_geom::tilt::{
     DEFAULT_PERSPECTIVE, Mat4, TiltState, has_tilt, tilt_matrix4_around_pivot, tilt_pivot,
     tilted_bounds,
 };
 use kino_schema::{
-    BackgroundBlur, Document, FillRule, Glass, Layer, LayerType, MaskMode, Paint, Scene,
-    SceneFinish, Shadow, StackedShadow, StrokeAlign, StrokeSpec, TextStyleRange,
+    Animation, BackgroundBlur, Document, EasingSpec, FillRule, Glass, Layer, LayerType, MaskMode,
+    Paint, Scene, SceneFinish, Shadow, StackedShadow, StrokeAlign, StrokeSpec,
+    TextEffect as SchemaTextEffect, TextStyleRange, TextUnit, TextUnitOrder as SchemaTextUnitOrder,
 };
-use kino_text::{FontRegistry, ShapedText, layout_text};
+use kino_text::{
+    CounterOp, CounterSpec, Easing as TextEasing, FontRegistry, ShapedGlyph, ShapedText,
+    TextChangeOp, TextEffect as KinoTextEffect, TextEffectPreset, TextLayoutInput,
+    TextRangeSelector, TextTimelineOp, TextUnitBox, TextUnitMode,
+    TextUnitOrder as KinoTextUnitOrder, TextUnitVisualState, apply_text_effect,
+    easing_at as text_easing_at, is_string_drawn, layout_text, resize_text_box,
+    text_range_progress as text_fx_range_progress, text_schedule_at, text_units,
+    unit_delay as text_fx_unit_delay, unit_glyphs,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,9 +34,10 @@ use crate::AnimError;
 use crate::components::{ExpandComponentsOptions, expand_components};
 use crate::effects::{EvaluatedEffect, effects_at};
 use crate::evaluate::{
-    EvalContext, RevealState, WipeEdges, WipeField, background_paint_at, evaluate_layer,
-    highpass_at, letterbox_bar, lowpass_at, mask_style, mask_switched_off, normalize_reveal_value,
-    speed_at, volume_at, wipe_edges, wipe_field, with_scene_finish,
+    EvalContext, RevealState, UnitGroupPosition, WipeEdges, WipeField, background_paint_at,
+    evaluate_layer, flatten_animations, highpass_at, letterbox_bar, lowpass_at, mask_style,
+    mask_switched_off, normalize_reveal_value, resolve_initial_animations, speed_at,
+    text_loop_unit, volume_at, wipe_edges, wipe_field, with_scene_finish,
 };
 use crate::playback::{
     MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
@@ -102,6 +113,33 @@ pub struct RenderMediaState {
     pub speed: f64,
 }
 
+/// One independently animated text unit (letter, word, line, or change-text/counter unit)
+/// evaluated in the text node's local coordinate space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderTextUnit {
+    pub text: String,
+    /// Placed glyphs in the unit's local layout coordinate space (with `line.x` and `line.y` added).
+    pub glyphs: Vec<ShapedGlyph>,
+    /// Affine transform from the unit's local text space into the node's local coordinate space.
+    pub local_matrix: Affine2D,
+    /// Evaluated text box dimensions for gradient paint sizing.
+    pub width: f64,
+    pub height: f64,
+    pub opacity: f64,
+    pub blur: f64,
+    pub fill: Paint,
+    pub fill_enabled: bool,
+    pub stroke: Paint,
+    pub stroke_width: f64,
+    pub stroke_align: StrokeAlign,
+    pub strokes: Vec<StrokeSpec>,
+    /// Baseline clip quads in the node's local coordinate space (`textClip: true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_polygons: Vec<[[f64; 2]; 4]>,
+    pub visible: bool,
+}
+
 /// Evaluated text payload and optional shaped `TextLayout` hook.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +153,14 @@ pub struct RenderTextData {
     pub letter_spacing: f64,
     pub style_ranges: Vec<TextStyleRange>,
     pub shaped: Option<ShapedText>,
+    /// Complete text layout input (alignment, case, italic, variable axes, kerning, style ranges,
+    /// jitter) preserved even when `shaped` is omitted on intermediate trees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_input: Option<TextLayoutInput>,
+    /// Non-empty when per-unit kinetic typography (`letters`/`words`/`lines`, `stagger`, `scatter`,
+    /// `textClip`, `textLoop`, `change-text`, or `counter`) is active.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<RenderTextUnit>,
 }
 
 /// Evaluated mask applied to a node or mask-group subtree.
@@ -519,6 +565,747 @@ struct TreeBuildCtx<'a> {
     reduced_motion: bool,
 }
 
+fn repeater_config_for_layer(state: &Layer) -> Option<RepeaterConfig> {
+    if !matches!(
+        state.layer_type,
+        LayerType::Rectangle
+            | LayerType::Ellipse
+            | LayerType::Star
+            | LayerType::Path
+            | LayerType::Text
+            | LayerType::Group
+    ) {
+        return None;
+    }
+    let num = |key: &str, fallback: f64| -> f64 {
+        state
+            .extra
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(fallback)
+    };
+    let copies = num("repeatCopies", 1.0);
+    if copies <= 1.0 {
+        return None;
+    }
+    let anchor_arr = state.extra.get("repeatAnchor").and_then(Value::as_array);
+    let anchor_x = state
+        .extra
+        .get("repeatAnchorX")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            anchor_arr
+                .and_then(|a| a.first())
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+        })
+        .unwrap_or(0.0);
+    let anchor_y = state
+        .extra
+        .get("repeatAnchorY")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            anchor_arr
+                .and_then(|a| a.get(1))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+        })
+        .unwrap_or(0.0);
+    let end_opacity = state
+        .extra
+        .get("repeatEndOpacity")
+        .or_else(|| state.extra.get("repeatOpacity"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0);
+    Some(RepeaterConfig {
+        width: state.width,
+        height: state.height,
+        copies,
+        x: num("repeatX", 0.0),
+        y: num("repeatY", 0.0),
+        rotation: num("repeatRotation", 0.0),
+        scale: num("repeatScale", 1.0),
+        anchor_x,
+        anchor_y,
+        start_opacity: num("repeatStartOpacity", 1.0),
+        end_opacity,
+    })
+}
+
+fn to_kino_unit(u: TextUnit) -> TextUnitMode {
+    match u {
+        TextUnit::Layer => TextUnitMode::Layer,
+        TextUnit::Letters => TextUnitMode::Letters,
+        TextUnit::Words => TextUnitMode::Words,
+        TextUnit::Lines => TextUnitMode::Lines,
+    }
+}
+
+fn from_kino_unit(u: TextUnitMode) -> TextUnit {
+    match u {
+        TextUnitMode::Layer => TextUnit::Layer,
+        TextUnitMode::Letters => TextUnit::Letters,
+        TextUnitMode::Words => TextUnit::Words,
+        TextUnitMode::Lines => TextUnit::Lines,
+    }
+}
+
+fn text_unit_fineness(u: TextUnit) -> u8 {
+    match u {
+        TextUnit::Letters => 0,
+        TextUnit::Words => 1,
+        TextUnit::Lines => 2,
+        TextUnit::Layer => 3,
+    }
+}
+
+fn finer_text_unit(a: TextUnit, b: TextUnit) -> TextUnit {
+    if text_unit_fineness(b) < text_unit_fineness(a) {
+        b
+    } else {
+        a
+    }
+}
+
+fn is_independent_text_op(anim: &kino_schema::TimedAnimation) -> bool {
+    anim.text_anchor.is_some()
+        || anim.text_clip.is_some()
+        || anim.preset.as_ref().and_then(|p| p.text) == Some(true)
+}
+
+fn legacy_text_unit_mode(flat: &[Animation]) -> TextUnit {
+    for anim in flat {
+        if let Animation::In(t) | Animation::Out(t) | Animation::Custom(t) = anim
+            && let Some(u) = t.unit
+            && u != TextUnit::Layer
+        {
+            return u;
+        }
+    }
+    TextUnit::Layer
+}
+
+fn text_animation_mode_for(layer: &Layer, flat: &[Animation]) -> TextUnit {
+    let mut mode = legacy_text_unit_mode(flat);
+    for anim in flat {
+        if let Animation::In(t) | Animation::Out(t) | Animation::Custom(t) = anim
+            && is_independent_text_op(t)
+        {
+            if let Some(u) = t.unit {
+                mode = finer_text_unit(mode, u);
+            }
+            if let Some(a) = t.text_anchor {
+                mode = finer_text_unit(mode, a);
+            }
+        }
+    }
+    if let Some(ref text_loop) = layer.text_loop {
+        mode = finer_text_unit(mode, text_loop_unit(text_loop));
+    }
+    mode
+}
+
+fn convert_schema_easing(spec: &EasingSpec) -> TextEasing {
+    match spec {
+        EasingSpec::Named(name) => TextEasing::from_name(name).unwrap_or_default(),
+        EasingSpec::CubicBezier(pts) => TextEasing::CubicBezier(*pts),
+    }
+}
+
+fn convert_schema_unit_order(order: SchemaTextUnitOrder) -> KinoTextUnitOrder {
+    match order {
+        SchemaTextUnitOrder::Forward => KinoTextUnitOrder::Forward,
+        SchemaTextUnitOrder::Reverse => KinoTextUnitOrder::Reverse,
+        SchemaTextUnitOrder::CenterOut => KinoTextUnitOrder::CenterOut,
+        SchemaTextUnitOrder::EdgesIn => KinoTextUnitOrder::EdgesIn,
+        SchemaTextUnitOrder::Random => KinoTextUnitOrder::Random,
+    }
+}
+
+fn parse_text_effect_preset(name: &str) -> TextEffectPreset {
+    match name {
+        "fade-out" => TextEffectPreset::FadeOut,
+        "shrink-out" => TextEffectPreset::ShrinkOut,
+        "blur-out" => TextEffectPreset::BlurOut,
+        "fade-in" => TextEffectPreset::FadeIn,
+        "slide-up" => TextEffectPreset::SlideUp,
+        "slide-down" => TextEffectPreset::SlideDown,
+        "slide-left" => TextEffectPreset::SlideLeft,
+        "slide-right" => TextEffectPreset::SlideRight,
+        "grow-in" => TextEffectPreset::GrowIn,
+        "blur-in" => TextEffectPreset::BlurIn,
+        "rotate-in" => TextEffectPreset::RotateIn,
+        _ => TextEffectPreset::FadeIn,
+    }
+}
+
+fn convert_schema_range_selectors(raw: Option<&Value>) -> Vec<TextRangeSelector> {
+    let Some(val) = raw else {
+        return Vec::new();
+    };
+    if let Ok(list) = serde_json::from_value::<Vec<TextRangeSelector>>(val.clone()) {
+        return list;
+    }
+    if let Ok(single) = serde_json::from_value::<TextRangeSelector>(val.clone()) {
+        return vec![single];
+    }
+    Vec::new()
+}
+
+fn convert_schema_text_effect(fx: &SchemaTextEffect) -> KinoTextEffect {
+    KinoTextEffect {
+        preset: parse_text_effect_preset(&fx.preset),
+        duration: fx.duration,
+        easing: convert_schema_easing(&fx.easing),
+        intensity: fx.intensity.unwrap_or(50).min(100) as u8,
+        unit: to_kino_unit(fx.unit),
+        stagger: fx.stagger,
+        order: convert_schema_unit_order(fx.order),
+        order_seed: u64::from(fx.order_seed.unwrap_or(1)),
+        distance: fx.distance,
+        smoothing: fx.smoothing.as_ref().map(convert_schema_easing),
+        smoothing_intensity: fx.smoothing_intensity.unwrap_or(50).min(100) as u8,
+        range: convert_schema_range_selectors(fx.range.as_ref()),
+    }
+}
+
+fn collect_text_timeline_ops(flat: &[Animation]) -> Vec<TextTimelineOp> {
+    let mut ops = Vec::new();
+    for anim in flat {
+        match anim {
+            Animation::ChangeText(ct) => {
+                ops.push(TextTimelineOp::ChangeText(TextChangeOp {
+                    id: ct.id.clone(),
+                    start: ct.start,
+                    text: ct.text.clone(),
+                    overlap: ct.overlap,
+                    out: ct.out.as_ref().map(convert_schema_text_effect),
+                    into: ct.in_effect.as_ref().map(convert_schema_text_effect),
+                    enabled: ct.enabled.unwrap_or(true),
+                }));
+            }
+            Animation::Counter(cnt) => {
+                ops.push(TextTimelineOp::Counter(CounterOp {
+                    spec: CounterSpec {
+                        id: cnt.id.clone(),
+                        start: cnt.start,
+                        duration: cnt.duration,
+                        easing: convert_schema_easing(&cnt.easing),
+                        intensity: cnt.intensity.unwrap_or(50).min(100) as u8,
+                        from: cnt.from,
+                        to: cnt.to,
+                        step: cnt.step,
+                        enabled: cnt.enabled.unwrap_or(true),
+                    },
+                    out: cnt.out.as_ref().map(convert_schema_text_effect),
+                    into: cnt.in_effect.as_ref().map(convert_schema_text_effect),
+                }));
+            }
+            _ => {}
+        }
+    }
+    ops
+}
+
+struct ModeUnitsCache {
+    layer: Vec<TextUnitBox>,
+    letters: Vec<TextUnitBox>,
+    words: Vec<TextUnitBox>,
+    lines: Vec<TextUnitBox>,
+}
+
+impl ModeUnitsCache {
+    fn from_layout(layout: &ShapedText) -> Self {
+        Self {
+            layer: text_units(layout, TextUnitMode::Layer),
+            letters: text_units(layout, TextUnitMode::Letters),
+            words: text_units(layout, TextUnitMode::Words),
+            lines: text_units(layout, TextUnitMode::Lines),
+        }
+    }
+
+    fn get(&self, mode: TextUnit) -> &[TextUnitBox] {
+        match mode {
+            TextUnit::Layer => &self.layer,
+            TextUnit::Letters => &self.letters,
+            TextUnit::Words => &self.words,
+            TextUnit::Lines => &self.lines,
+        }
+    }
+}
+
+fn find_unit_group<'a>(
+    units: &'a [TextUnitBox],
+    drawing_unit: &TextUnitBox,
+    mode: TextUnit,
+) -> Option<(usize, usize, &'a TextUnitBox)> {
+    if units.is_empty() {
+        return None;
+    }
+    if mode == TextUnit::Layer {
+        return Some((0, 1, &units[0]));
+    }
+    let source_start = drawing_unit.source_utf16_start;
+    let mut low = 0usize;
+    let mut high = units.len();
+    while low < high {
+        let mid = (low + high) / 2;
+        if units[mid].source_utf16_start <= source_start {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    let idx = low.checked_sub(1)?;
+    if source_start >= units[idx].source_utf16_end {
+        return None;
+    }
+    Some((idx, units.len(), &units[idx]))
+}
+
+fn containing_coarse_unit(coarse: &[TextUnitBox], source_start: usize) -> usize {
+    if coarse.is_empty() {
+        return 0;
+    }
+    let mut low = 0usize;
+    let mut high = coarse.len();
+    while low < high {
+        let mid = (low + high) / 2;
+        if coarse[mid].source_utf16_start <= source_start {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low.saturating_sub(1)
+}
+
+fn scheduled_effect_progress(
+    timing: &kino_text::ScheduledEffect,
+    unit_index: usize,
+    unit_count: usize,
+    clock: f64,
+) -> f64 {
+    let eff = &timing.effect;
+    let delay = text_fx_unit_delay(
+        eff.stagger,
+        eff.order,
+        eff.order_seed,
+        eff.smoothing.as_ref(),
+        eff.smoothing_intensity,
+        !eff.range.is_empty(),
+        unit_index,
+        unit_count,
+    );
+    let begin = timing.start + delay;
+    let duration = if eff.duration.is_finite() {
+        eff.duration
+    } else {
+        0.0
+    };
+    let progress = if duration <= 0.0 {
+        if clock >= begin { 1.0 } else { 0.0 }
+    } else {
+        ((clock - begin) / duration).clamp(0.0, 1.0)
+    };
+    let eased = text_easing_at(&eff.easing, progress, eff.intensity);
+    if !eff.range.is_empty() {
+        text_fx_range_progress(&eff.range, eased, unit_index, unit_count)
+    } else {
+        eased
+    }
+}
+
+fn apply_resized_text_box(state: &mut Layer, style: &TextLayoutInput, layout: &ShapedText) {
+    let resized = resize_text_box(state.x, state.y, style, layout);
+    state.x = resized.x;
+    state.y = resized.y;
+    state.width = resized.width;
+    state.height = resized.height;
+}
+
+fn layer_transform_of(state: &Layer) -> LayerTransform {
+    LayerTransform {
+        x: state.x,
+        y: state.y,
+        width: state.width,
+        height: state.height,
+        rotation: state.rotation,
+        scale_x: state.scale_x,
+        scale_y: state.scale_y,
+        skew_x: state.skew_x,
+        skew_y: state.skew_y.unwrap_or(0.0),
+        anchor: state.anchor,
+    }
+}
+
+struct EvaluatedParentTextUnit {
+    text: String,
+    glyphs: Vec<ShapedGlyph>,
+    parent_matrix: Affine2D,
+    width: f64,
+    height: f64,
+    opacity: f64,
+    blur: f64,
+    fill: Paint,
+    fill_enabled: bool,
+    stroke: Paint,
+    stroke_width: f64,
+    stroke_align: StrokeAlign,
+    strokes: Vec<StrokeSpec>,
+    parent_clips: Vec<[[f64; 2]; 4]>,
+    visible: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_single_text_unit(
+    text_layer: &Layer,
+    base_style: &TextLayoutInput,
+    base_layout: &ShapedText,
+    mode_cache: &ModeUnitsCache,
+    drawing_unit: &TextUnitBox,
+    legacy_mode: TextUnit,
+    clip_units: &[TextUnit],
+    scene: &Scene,
+    layer_idx: usize,
+    time: f64,
+    reduced_motion: bool,
+    fonts: &FontRegistry,
+    in_effect: Option<(&kino_text::ScheduledEffect, usize, usize)>,
+    out_effect: Option<(&kino_text::ScheduledEffect, usize, usize)>,
+    clock: f64,
+) -> Result<EvaluatedParentTextUnit, AnimError> {
+    let mut unit_groups = HashMap::with_capacity(4);
+    let mut text_unit_bounds = HashMap::with_capacity(4);
+    for mode in [
+        TextUnit::Layer,
+        TextUnit::Letters,
+        TextUnit::Words,
+        TextUnit::Lines,
+    ] {
+        if let Some((u_idx, u_cnt, u_box)) =
+            find_unit_group(mode_cache.get(mode), drawing_unit, mode)
+        {
+            unit_groups.insert(
+                mode,
+                UnitGroupPosition {
+                    index: u_idx,
+                    count: u_cnt.max(1),
+                },
+            );
+            text_unit_bounds.insert(
+                mode,
+                BoundingBox {
+                    x: u_box.bounds.x,
+                    y: u_box.bounds.y,
+                    width: u_box.bounds.width,
+                    height: u_box.bounds.height,
+                },
+            );
+        }
+    }
+    let legacy = unit_groups
+        .get(&legacy_mode)
+        .copied()
+        .unwrap_or(UnitGroupPosition { index: 0, count: 1 });
+    let ctx = EvalContext {
+        unit_index: legacy.index,
+        unit_count: legacy.count.max(1),
+        unit: (legacy_mode != TextUnit::Layer).then_some(legacy_mode),
+        unit_groups: Some(unit_groups),
+        text_unit_bounds: Some(text_unit_bounds),
+        fonts: Some(fonts),
+    };
+
+    let mut unit_state = evaluate_layer(text_layer, time, &ctx)?;
+    crate::evaluate::apply_scene_drift(&mut unit_state, scene, layer_idx, time, reduced_motion);
+
+    let unit_style = layer_to_text_style(&unit_state);
+    let owned_layout;
+    let active_layout = if &unit_style == base_style {
+        base_layout
+    } else if let Ok(lay) = layout_text(&unit_style, fonts) {
+        owned_layout = lay;
+        &owned_layout
+    } else {
+        base_layout
+    };
+    apply_resized_text_box(&mut unit_state, &unit_style, active_layout);
+
+    if in_effect.is_some() || out_effect.is_some() {
+        let mut vis = TextUnitVisualState {
+            x: unit_state.x,
+            y: unit_state.y,
+            scale_x: unit_state.scale_x,
+            scale_y: unit_state.scale_y,
+            rotation: unit_state.rotation,
+            opacity: unit_state.opacity,
+            blur: unit_state.blur,
+        };
+        if let Some((timing, u_idx, u_cnt)) = in_effect {
+            let p = scheduled_effect_progress(timing, u_idx, u_cnt, clock);
+            vis = apply_text_effect(vis, &timing.effect, 1.0 - p);
+        }
+        if let Some((timing, u_idx, u_cnt)) = out_effect {
+            let p = scheduled_effect_progress(timing, u_idx, u_cnt, clock);
+            vis = apply_text_effect(vis, &timing.effect, p);
+        }
+        unit_state.x = vis.x;
+        unit_state.y = vis.y;
+        unit_state.scale_x = vis.scale_x;
+        unit_state.scale_y = vis.scale_y;
+        unit_state.rotation = vis.rotation;
+        unit_state.opacity = vis.opacity;
+        unit_state.blur = vis.blur;
+    }
+
+    let mut parent_clips = Vec::new();
+    if !clip_units.is_empty() {
+        let resolved_anims = resolve_initial_animations(text_layer, &ctx)?;
+        let mut baseline_layer = text_layer.clone();
+        baseline_layer.animations = resolved_anims
+            .into_iter()
+            .filter(|a| {
+                a.is_enabled()
+                    && !matches!(
+                        a,
+                        Animation::In(t) | Animation::Out(t) | Animation::Custom(t)
+                            if t.text_clip == Some(true)
+                    )
+            })
+            .collect();
+        let mut baseline = evaluate_layer(&baseline_layer, time, &ctx)?;
+        crate::evaluate::apply_scene_drift(&mut baseline, scene, layer_idx, time, reduced_motion);
+        let base_st = layer_to_text_style(&baseline);
+        let owned_base_lay;
+        let base_lay = if &base_st == base_style {
+            base_layout
+        } else if let Ok(lay) = layout_text(&base_st, fonts) {
+            owned_base_lay = lay;
+            &owned_base_lay
+        } else {
+            base_layout
+        };
+        apply_resized_text_box(&mut baseline, &base_st, base_lay);
+        let base_mat = layer_matrix(&layer_transform_of(&baseline));
+        let owned_base_cache;
+        let clip_cache = if &base_st == base_style {
+            mode_cache
+        } else {
+            owned_base_cache = ModeUnitsCache::from_layout(base_lay);
+            &owned_base_cache
+        };
+        for &clip_mode in clip_units {
+            if let Some((_, _, grp)) =
+                find_unit_group(clip_cache.get(clip_mode), drawing_unit, clip_mode)
+            {
+                let b = grp.bounds;
+                let p0 = apply_affine_point(base_mat, b.x, b.y);
+                let p1 = apply_affine_point(base_mat, b.x + b.width, b.y);
+                let p2 = apply_affine_point(base_mat, b.x + b.width, b.y + b.height);
+                let p3 = apply_affine_point(base_mat, b.x, b.y + b.height);
+                parent_clips.push([[p0.x, p0.y], [p1.x, p1.y], [p2.x, p2.y], [p3.x, p3.y]]);
+            }
+        }
+    }
+
+    let glyphs = unit_glyphs(active_layout, drawing_unit);
+    let parent_matrix = layer_matrix(&layer_transform_of(&unit_state));
+
+    Ok(EvaluatedParentTextUnit {
+        text: drawing_unit.text.clone(),
+        glyphs,
+        parent_matrix,
+        width: unit_state.width,
+        height: unit_state.height,
+        opacity: unit_state.opacity.clamp(0.0, 1.0),
+        blur: unit_state.blur.max(0.0),
+        fill: unit_state.fill,
+        fill_enabled: unit_state.fill_enabled,
+        stroke: unit_state.stroke,
+        stroke_width: unit_state.stroke_width,
+        stroke_align: unit_state.stroke_align,
+        strokes: unit_state.strokes.unwrap_or_default(),
+        parent_clips,
+        visible: unit_state.visible,
+    })
+}
+
+fn build_per_unit_text(
+    layer: &Layer,
+    flat: &[Animation],
+    scene: &Scene,
+    layer_idx: usize,
+    time: f64,
+    reduced_motion: bool,
+    fonts: &FontRegistry,
+) -> Result<Vec<EvaluatedParentTextUnit>, AnimError> {
+    let legacy_mode = legacy_text_unit_mode(flat);
+    let base_mode = text_animation_mode_for(layer, flat);
+    let clip_units: Vec<TextUnit> = flat
+        .iter()
+        .filter_map(|a| match a {
+            Animation::In(t) | Animation::Out(t) | Animation::Custom(t)
+                if t.text_clip == Some(true) =>
+            {
+                Some(t.unit.unwrap_or(TextUnit::Layer))
+            }
+            _ => None,
+        })
+        .collect();
+
+    let timeline_ops = collect_text_timeline_ops(flat);
+    let clock = resolve_playback(layer, time).time;
+    let mut out = Vec::new();
+
+    if timeline_ops.is_empty() {
+        let base_style = layer_to_text_style(layer);
+        let Ok(base_layout) = layout_text(&base_style, fonts) else {
+            return Ok(Vec::new());
+        };
+        let mode_cache = ModeUnitsCache::from_layout(&base_layout);
+        let plan_units = mode_cache.get(base_mode);
+        for drawing_unit in plan_units {
+            let unit = evaluate_single_text_unit(
+                layer,
+                &base_style,
+                &base_layout,
+                &mode_cache,
+                drawing_unit,
+                legacy_mode,
+                &clip_units,
+                scene,
+                layer_idx,
+                time,
+                reduced_motion,
+                fonts,
+                None,
+                None,
+                clock,
+            )?;
+            out.push(unit);
+        }
+        return Ok(out);
+    }
+
+    let root_style = layer_to_text_style(layer);
+    let schedule = text_schedule_at(&root_style, &timeline_ops, clock, Some(fonts));
+    for entry in schedule {
+        if !is_string_drawn(&entry, clock) {
+            continue;
+        }
+        let mut draw_mode = base_mode;
+        if let Some(ref into) = entry.into {
+            draw_mode = finer_text_unit(draw_mode, from_kino_unit(into.effect.unit));
+        }
+        if let Some(ref out_fx) = entry.out {
+            draw_mode = finer_text_unit(draw_mode, from_kino_unit(out_fx.effect.unit));
+        }
+
+        let mut text_layer = layer.clone();
+        if entry.text != layer.text {
+            text_layer.text_style_ranges = None;
+        }
+        text_layer.text = entry.text.clone();
+        let str_style = layer_to_text_style(&text_layer);
+        let Ok(str_layout) = layout_text(&str_style, fonts) else {
+            continue;
+        };
+        let mode_cache = ModeUnitsCache::from_layout(&str_layout);
+        let draw_units = mode_cache.get(draw_mode);
+        let in_coarse = entry.into.as_ref().and_then(|t| {
+            let m = from_kino_unit(t.effect.unit);
+            (m != draw_mode && m != TextUnit::Layer).then(|| mode_cache.get(m))
+        });
+        let out_coarse = entry.out.as_ref().and_then(|t| {
+            let m = from_kino_unit(t.effect.unit);
+            (m != draw_mode && m != TextUnit::Layer).then(|| mode_cache.get(m))
+        });
+
+        for (u_idx, drawing_unit) in draw_units.iter().enumerate() {
+            let in_fx = entry.into.as_ref().map(|t| {
+                let (idx, cnt) = if t.effect.unit == TextUnitMode::Layer {
+                    (0, 1)
+                } else if let Some(coarse) = in_coarse {
+                    (
+                        containing_coarse_unit(coarse, drawing_unit.source_utf16_start),
+                        coarse.len().max(1),
+                    )
+                } else {
+                    (u_idx, draw_units.len().max(1))
+                };
+                (t, idx, cnt)
+            });
+            let out_fx = entry.out.as_ref().map(|t| {
+                let (idx, cnt) = if t.effect.unit == TextUnitMode::Layer {
+                    (0, 1)
+                } else if let Some(coarse) = out_coarse {
+                    (
+                        containing_coarse_unit(coarse, drawing_unit.source_utf16_start),
+                        coarse.len().max(1),
+                    )
+                } else {
+                    (u_idx, draw_units.len().max(1))
+                };
+                (t, idx, cnt)
+            });
+
+            let unit = evaluate_single_text_unit(
+                &text_layer,
+                &str_style,
+                &str_layout,
+                &mode_cache,
+                drawing_unit,
+                legacy_mode,
+                &clip_units,
+                scene,
+                layer_idx,
+                time,
+                reduced_motion,
+                fonts,
+                in_fx,
+                out_fx,
+                clock,
+            )?;
+            out.push(unit);
+        }
+    }
+    Ok(out)
+}
+
+fn parent_units_bounds(units: &[EvaluatedParentTextUnit]) -> Option<BoundingBox> {
+    let mut rects = Vec::new();
+    for u in units {
+        if !u.visible || u.opacity <= 1e-4 {
+            continue;
+        }
+        let pad = u.blur * 2.5 + u.stroke_width + 2.0;
+        for g in &u.glyphs {
+            if g.hidden {
+                continue;
+            }
+            let x0 = g.x + g.bounds.x - pad;
+            let y0 = g.y + g.bounds.y - pad;
+            let x1 = g.x + g.bounds.x + g.bounds.width.max(g.advance) + pad;
+            let y1 = g.y + g.bounds.y + g.bounds.height + pad;
+            let corners = [
+                apply_affine_point(u.parent_matrix, x0, y0),
+                apply_affine_point(u.parent_matrix, x1, y0),
+                apply_affine_point(u.parent_matrix, x1, y1),
+                apply_affine_point(u.parent_matrix, x0, y1),
+            ];
+            if let Some(e) = box_around(&corners) {
+                rects.push(e);
+            }
+        }
+    }
+    union_box(&rects).map(sized_box)
+}
+
 fn build_node(
     idx: usize,
     bctx: &TreeBuildCtx<'_>,
@@ -546,19 +1333,110 @@ fn build_node(
         evaluated
     };
 
-    let local_tf = LayerTransform {
-        x: state.x,
-        y: state.y,
-        width: state.width,
-        height: state.height,
-        rotation: state.rotation,
-        scale_x: state.scale_x,
-        scale_y: state.scale_y,
-        skew_x: state.skew_x,
-        skew_y: state.skew_y.unwrap_or(0.0),
-        anchor: state.anchor,
-    };
-    let local_matrix = layer_matrix(&local_tf);
+    let mut per_unit_text: Option<Vec<EvaluatedParentTextUnit>> = None;
+    if state.layer_type == LayerType::Text
+        && !opts.design
+        && opts.shape_text
+        && let Some(reg) = opts.fonts
+    {
+        let flat = flatten_animations(&layer.animations, true)?;
+        let has_changes = flat
+            .iter()
+            .any(|a| matches!(a, Animation::ChangeText(_) | Animation::Counter(_)));
+        let has_clips = flat.iter().any(|a| {
+            matches!(
+                a,
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t)
+                    if t.text_clip == Some(true)
+            )
+        });
+        let anim_mode = text_animation_mode_for(layer, &flat);
+        if has_changes || anim_mode != TextUnit::Layer || has_clips {
+            let evaluated_units =
+                build_per_unit_text(layer, &flat, scene, idx, time, bctx.reduced_motion, reg)?;
+            per_unit_text = Some(evaluated_units);
+        }
+    }
+
+    let reveal = evaluate_reveal_for(&state);
+
+    let (node_tf, node_visible, node_opacity, node_blur, rendered_units) =
+        if let Some(parent_units) = per_unit_text {
+            let any_visible = layer.visible
+                && parent_units
+                    .iter()
+                    .any(|u| u.visible && u.opacity > 1e-4 && !u.glyphs.is_empty());
+            let box_bounds = if reveal.is_some() {
+                BoundingBox {
+                    x: state.x,
+                    y: state.y,
+                    width: state.width.max(1.0),
+                    height: state.height.max(1.0),
+                }
+            } else {
+                parent_units_bounds(&parent_units).unwrap_or(BoundingBox {
+                    x: state.x,
+                    y: state.y,
+                    width: state.width.max(1.0),
+                    height: state.height.max(1.0),
+                })
+            };
+            let ox = box_bounds.x;
+            let oy = box_bounds.y;
+            let local_tf = LayerTransform {
+                x: ox,
+                y: oy,
+                width: box_bounds.width.max(1.0),
+                height: box_bounds.height.max(1.0),
+                rotation: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                skew_x: 0.0,
+                skew_y: 0.0,
+                anchor: None,
+            };
+            let units: Vec<RenderTextUnit> = parent_units
+                .into_iter()
+                .map(|u| {
+                    let [a, b, c, d, e, f] = u.parent_matrix.0;
+                    let local_matrix = Affine2D([a, b, c, d, e - ox, f - oy]);
+                    let clip_polygons = u
+                        .parent_clips
+                        .into_iter()
+                        .map(|poly| poly.map(|[px, py]| [px - ox, py - oy]))
+                        .collect();
+                    RenderTextUnit {
+                        text: u.text,
+                        glyphs: u.glyphs,
+                        local_matrix,
+                        width: u.width,
+                        height: u.height,
+                        opacity: u.opacity,
+                        blur: u.blur,
+                        fill: u.fill,
+                        fill_enabled: u.fill_enabled,
+                        stroke: u.stroke,
+                        stroke_width: u.stroke_width,
+                        stroke_align: u.stroke_align,
+                        strokes: u.strokes,
+                        clip_polygons,
+                        visible: u.visible,
+                    }
+                })
+                .collect();
+            (local_tf, any_visible, 1.0, 0.0, units)
+        } else {
+            let local_tf = layer_transform_of(&state);
+            (
+                local_tf,
+                state.visible,
+                state.opacity.clamp(0.0, 1.0),
+                state.blur,
+                Vec::new(),
+            )
+        };
+
+    let local_matrix = layer_matrix(&node_tf);
     let world_matrix = parent_world.multiply(local_matrix);
 
     let tilt = TiltState {
@@ -568,23 +1446,23 @@ fn build_node(
     };
     let tilted = has_tilt(&tilt);
     let tilt_matrix = if tilted {
-        let pv = tilt_pivot(state.x, state.y, state.width, state.height);
+        let pv = tilt_pivot(node_tf.x, node_tf.y, node_tf.width, node_tf.height);
         Some(tilt_matrix4_around_pivot(&tilt, pv))
     } else {
         None
     };
 
     let transform = RenderTransform {
-        x: state.x,
-        y: state.y,
-        width: state.width,
-        height: state.height,
-        rotation: state.rotation,
-        scale_x: state.scale_x,
-        scale_y: state.scale_y,
-        skew_x: state.skew_x,
-        skew_y: state.skew_y.unwrap_or(0.0),
-        anchor: state.anchor,
+        x: node_tf.x,
+        y: node_tf.y,
+        width: node_tf.width,
+        height: node_tf.height,
+        rotation: node_tf.rotation,
+        scale_x: node_tf.scale_x,
+        scale_y: node_tf.scale_y,
+        skew_x: node_tf.skew_x,
+        skew_y: node_tf.skew_y,
+        anchor: node_tf.anchor,
         local_matrix,
         world_matrix,
         has_tilt: tilted,
@@ -598,7 +1476,6 @@ fn build_node(
         effects_at(layer, time)?
     };
     let effect_preset = state.extra.get("effectPreset").cloned();
-    let reveal = evaluate_reveal_for(&state);
     let media = evaluate_media_for(layer, time, opts.design);
 
     if let Some(ref m) = media
@@ -649,11 +1526,10 @@ fn build_node(
             fill_rule: state.fill_rule.unwrap_or(FillRule::Nonzero),
         },
         LayerType::Text => {
-            let shaped = if opts.shape_text {
-                opts.fonts.and_then(|reg| {
-                    let style = layer_to_text_style(&state);
-                    layout_text(&style, reg).ok()
-                })
+            let layout_input = layer_to_text_style(&state);
+            let shaped = if opts.shape_text && rendered_units.is_empty() {
+                opts.fonts
+                    .and_then(|reg| layout_text(&layout_input, reg).ok())
             } else {
                 None
             };
@@ -667,6 +1543,8 @@ fn build_node(
                 letter_spacing: state.letter_spacing,
                 style_ranges: state.text_style_ranges.clone().unwrap_or_default(),
                 shaped,
+                layout_input: Some(layout_input),
+                units: rendered_units,
             }))
         }
         LayerType::Image => RenderNodeKind::Image {
@@ -692,16 +1570,51 @@ fn build_node(
         LayerType::Component => RenderNodeKind::Component,
     };
 
-    let world_bounds = if state.layer_type == LayerType::Audio || !state.visible {
+    let world_bounds = if state.layer_type == LayerType::Audio || !node_visible {
         None
+    } else if let Some(rep_cfg) = repeater_config_for_layer(&state) {
+        let local_b = repeat_bounds(
+            BoundingBox {
+                x: 0.0,
+                y: 0.0,
+                width: node_tf.width,
+                height: node_tf.height,
+            },
+            &rep_cfg,
+        );
+        let corners = [
+            apply_affine_point(world_matrix, local_b.x, local_b.y),
+            apply_affine_point(world_matrix, local_b.x + local_b.width, local_b.y),
+            apply_affine_point(
+                world_matrix,
+                local_b.x + local_b.width,
+                local_b.y + local_b.height,
+            ),
+            apply_affine_point(world_matrix, local_b.x, local_b.y + local_b.height),
+        ];
+        let mut rects = Vec::new();
+        if let Some(e) = box_around(&corners) {
+            rects.push(e);
+        }
+        for child in &children {
+            if let Some(cb) = child.world_bounds {
+                rects.push(RectEdges {
+                    left: cb.x,
+                    top: cb.y,
+                    right: cb.x + cb.width,
+                    bottom: cb.y + cb.height,
+                });
+            }
+        }
+        union_box(&rects).map(sized_box)
     } else {
         compute_world_bounds(
-            state.width,
-            state.height,
+            node_tf.width,
+            node_tf.height,
             world_matrix,
             transform.tilt_state.as_ref(),
-            state.x,
-            state.y,
+            node_tf.x,
+            node_tf.y,
             &children,
         )
     };
@@ -710,8 +1623,8 @@ fn build_node(
         id: state.id,
         name: state.name,
         layer_type: state.layer_type,
-        visible: state.visible,
-        opacity: state.opacity.clamp(0.0, 1.0),
+        visible: node_visible,
+        opacity: node_opacity,
         blend_mode: state.blend_mode,
         transform,
         fill: state.fill,
@@ -722,7 +1635,7 @@ fn build_node(
         strokes: state.strokes.unwrap_or_default(),
         shadow: state.shadow,
         shadows: state.shadows.unwrap_or_default(),
-        blur: state.blur,
+        blur: node_blur,
         background_blur: state.background_blur,
         glass: state.glass,
         reveal,

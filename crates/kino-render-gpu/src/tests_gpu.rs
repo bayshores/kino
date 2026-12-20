@@ -621,6 +621,418 @@ fn test_nv12_zero_copy_surface_on_macos() {
 }
 
 #[test]
+fn test_gpu_phase1_craft_unblocks_pixels() {
+    use kino_schema::{
+        CounterAnimation, TextAlign, TextCase, TextRangeStyle, TextStyleRange, TextUnit,
+        TextUnitOrder, TimedAnimation,
+    };
+
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let opts = RenderFrameOptions {
+        width: Some(240),
+        height: Some(120),
+        include_finish: false,
+        no_grain: true,
+        ..RenderFrameOptions::default()
+    };
+
+    let make_timed = |id: &str,
+                      start: f64,
+                      duration: f64,
+                      from: BTreeMap<String, Value>,
+                      to: BTreeMap<String, Value>| {
+        TimedAnimation {
+            id: id.to_string(),
+            name: id.to_string(),
+            start,
+            duration,
+            easing: EasingSpec::Named("linear".to_string()),
+            intensity: None,
+            from,
+            to,
+            unit: Some(TextUnit::Layer),
+            stagger: Some(0.0),
+            delays: None,
+            order: Some(TextUnitOrder::Forward),
+            order_seed: None,
+            scatter: None,
+            range: None,
+            smoothing: None,
+            smoothing_intensity: None,
+            text_anchor: None,
+            text_clip: None,
+            anchor: None,
+            motion_path: None,
+            enabled: Some(true),
+            shadow_channels: None,
+            from_current: None,
+            preset: None,
+            discrete: None,
+            keys: None,
+            behavior: None,
+            fill: None,
+            extra: BTreeMap::new(),
+        }
+    };
+
+    // 1. Per-letter stagger + textClip + Counter visibly change rendered pixels
+    {
+        let mut sc = create_scene_with_id("s-kinetic");
+        sc.width = 240.0;
+        sc.height = 120.0;
+        sc.duration = 2.0;
+        sc.background = Paint::solid("#000000");
+
+        let mut txt = create_layer_with_id(LayerType::Text, "stagger-txt");
+        txt.x = 16.0;
+        txt.y = 26.0;
+        txt.width = 208.0;
+        txt.height = 68.0;
+        txt.text = "KINO".to_string();
+        txt.font_family = "Inter".to_string();
+        txt.font_weight = 700.0;
+        txt.font_size = 56.0;
+        txt.fill = Paint::solid("#ffffff");
+
+        let mut anim = make_timed(
+            "a1",
+            0.0,
+            0.25,
+            BTreeMap::from([("y".into(), json!(82.0)), ("opacity".into(), json!(0.0))]),
+            BTreeMap::from([("y".into(), json!(26.0)), ("opacity".into(), json!(1.0))]),
+        );
+        anim.unit = Some(TextUnit::Letters);
+        anim.stagger = Some(0.12);
+        anim.text_clip = Some(true);
+        txt.animations.push(Animation::In(anim));
+        sc.layers.push(txt);
+        let doc = doc_with_scene(sc);
+
+        let f_early = comp
+            .render_frame_rgba(&doc, "s-kinetic", 0.14, &opts, None)
+            .expect("render early stagger");
+        let f_mid = comp
+            .render_frame_rgba(&doc, "s-kinetic", 0.32, &opts, None)
+            .expect("render mid stagger");
+        let f_done = comp
+            .render_frame_rgba(&doc, "s-kinetic", 0.9, &opts, None)
+            .expect("render settled stagger");
+        assert!(
+            mean_rgb_diff(&f_early, &f_mid) > 1.0 && mean_rgb_diff(&f_mid, &f_done) > 1.0,
+            "per-letter stagger frames must visibly differ across time"
+        );
+        // Right half at t=0.14 should still be mostly dark (later letters have not appeared yet)
+        let right_lit_early: usize = (0..120)
+            .flat_map(|y| (130..230).map(move |x| (y * 240 + x) * 4))
+            .filter(|&i| f_early[i] > 100)
+            .count();
+        let right_lit_done: usize = (0..120)
+            .flat_map(|y| (130..230).map(move |x| (y * 240 + x) * 4))
+            .filter(|&i| f_done[i] > 100)
+            .count();
+        assert!(
+            right_lit_done > right_lit_early + 50,
+            "later letters must arrive after earlier ones (early={right_lit_early}, done={right_lit_done})"
+        );
+
+        // Counter text change
+        let mut csc = create_scene_with_id("s-counter");
+        csc.width = 240.0;
+        csc.height = 120.0;
+        csc.duration = 2.0;
+        csc.background = Paint::solid("#000000");
+        let mut cl = create_layer_with_id(LayerType::Text, "cnt");
+        cl.x = 20.0;
+        cl.y = 26.0;
+        cl.width = 200.0;
+        cl.height = 68.0;
+        cl.text = "0".to_string();
+        cl.font_family = "Inter".to_string();
+        cl.font_weight = 700.0;
+        cl.font_size = 54.0;
+        cl.fill = Paint::solid("#ffffff");
+        cl.animations.push(Animation::Counter(CounterAnimation {
+            id: "c1".into(),
+            name: "Count".into(),
+            start: 0.0,
+            duration: 1.0,
+            easing: EasingSpec::Named("linear".into()),
+            intensity: None,
+            from: 0.0,
+            to: 99.0,
+            step: 1.0,
+            out: None,
+            in_effect: None,
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+        csc.layers.push(cl);
+        let cdoc = doc_with_scene(csc);
+        let c0 = comp
+            .render_frame_rgba(&cdoc, "s-counter", 0.0, &opts, None)
+            .expect("counter t=0");
+        let c1 = comp
+            .render_frame_rgba(&cdoc, "s-counter", 0.5, &opts, None)
+            .expect("counter t=0.5");
+        assert!(
+            mean_rgb_diff(&c0, &c1) > 1.0,
+            "counter must visibly update rendered digits"
+        );
+    }
+
+    // 2. Inline textStyleRanges visibly changes word color & weight
+    {
+        let mut sc_plain = create_scene_with_id("s-range");
+        sc_plain.width = 240.0;
+        sc_plain.height = 120.0;
+        sc_plain.background = Paint::solid("#000000");
+        let mut t_plain = create_layer_with_id(LayerType::Text, "range-txt");
+        t_plain.x = 10.0;
+        t_plain.y = 32.0;
+        t_plain.width = 220.0;
+        t_plain.height = 60.0;
+        t_plain.text = "HI RED".to_string();
+        t_plain.font_family = "Inter".to_string();
+        t_plain.font_weight = 400.0;
+        t_plain.font_size = 44.0;
+        t_plain.fill = Paint::solid("#ffffff");
+
+        let mut sc_styled = sc_plain.clone();
+        let mut t_styled = t_plain.clone();
+        t_styled.text_style_ranges = Some(vec![TextStyleRange {
+            start: 3,
+            end: 6,
+            style: TextRangeStyle {
+                fill: Some(Paint::solid("#ff1010")),
+                font_weight: Some(700.0),
+                ..Default::default()
+            },
+        }]);
+        sc_plain.layers.push(t_plain);
+        sc_styled.layers.push(t_styled);
+
+        let f_plain = comp
+            .render_frame_rgba(&doc_with_scene(sc_plain), "s-range", 0.0, &opts, None)
+            .expect("plain text");
+        let f_styled = comp
+            .render_frame_rgba(&doc_with_scene(sc_styled), "s-range", 0.0, &opts, None)
+            .expect("styled text");
+        let red_pixels = |buf: &[u8]| {
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > 180 && p[1] < 60 && p[2] < 60)
+                .count()
+        };
+        assert_eq!(red_pixels(&f_plain), 0);
+        assert!(
+            red_pixels(&f_styled) > 80,
+            "textStyleRanges must color target word red (got {} red px)",
+            red_pixels(&f_styled)
+        );
+    }
+
+    // 3. Porter-Duff destination-out cuts real transparency
+    {
+        let mut sc = create_scene_with_id("s-pd");
+        sc.width = 240.0;
+        sc.height = 120.0;
+        let mut base = create_layer_with_id(LayerType::Rectangle, "base");
+        base.x = 0.0;
+        base.y = 0.0;
+        base.width = 240.0;
+        base.height = 120.0;
+        base.fill = Paint::solid("#22cc55");
+
+        let mut hole = create_layer_with_id(LayerType::Rectangle, "hole");
+        hole.x = 80.0;
+        hole.y = 30.0;
+        hole.width = 80.0;
+        hole.height = 60.0;
+        hole.fill = Paint::solid("#ffffff");
+        hole.blend_mode = "destination-out".to_string();
+
+        sc.layers = vec![base, hole];
+        let mut trans_opts = opts.clone();
+        trans_opts.transparent_background = true;
+        let buf = comp
+            .render_frame_rgba(&doc_with_scene(sc), "s-pd", 0.0, &trans_opts, None)
+            .expect("destination-out");
+        let center_idx = (60 * 240 + 120) * 4;
+        let corner_idx = (10 * 240 + 10) * 4;
+        assert_eq!(
+            buf[center_idx + 3],
+            0,
+            "destination-out must cut alpha to 0 inside hole"
+        );
+        assert_eq!(buf[corner_idx + 3], 255, "outer area must remain opaque");
+        assert!(buf[corner_idx + 1] > 180, "outer area must remain green");
+    }
+
+    // 4. General wipes (clock, diamond, barn) + glowing edgeColor visibly differ from linear
+    {
+        let render_wipe = |comp: &mut GpuCompositor, reveal_val: Value| {
+            let mut sc = create_scene_with_id("s-wipe");
+            sc.width = 240.0;
+            sc.height = 120.0;
+            sc.background = Paint::solid("#000000");
+            let mut r = create_layer_with_id(LayerType::Rectangle, "box");
+            r.x = 0.0;
+            r.y = 0.0;
+            r.width = 240.0;
+            r.height = 120.0;
+            r.fill = Paint::solid("#2563eb");
+            r.extra.insert("reveal".into(), reveal_val);
+            sc.layers.push(r);
+            comp.render_frame_rgba(&doc_with_scene(sc), "s-wipe", 0.0, &opts, None)
+                .expect("render wipe")
+        };
+
+        let f_linear = render_wipe(
+            &mut comp,
+            json!({"progress": 0.5, "shape": "linear", "angle": 0.0, "softness": 0.0}),
+        );
+        let f_clock = render_wipe(
+            &mut comp,
+            json!({"progress": 0.5, "shape": "clock", "angle": -90.0, "centerX": 0.5, "centerY": 0.5, "softness": 0.0}),
+        );
+        let f_diamond = render_wipe(
+            &mut comp,
+            json!({"progress": 0.5, "shape": "diamond", "centerX": 0.5, "centerY": 0.5, "softness": 0.0}),
+        );
+        let f_barn = render_wipe(
+            &mut comp,
+            json!({"progress": 0.5, "shape": "barn", "angle": 0.0, "centerX": 0.5, "centerY": 0.5, "softness": 0.0}),
+        );
+        let f_diamond_edge = render_wipe(
+            &mut comp,
+            json!({"progress": 0.5, "shape": "diamond", "centerX": 0.5, "centerY": 0.5, "softness": 0.0, "edgeColor": "#ff1010", "edgeWidth": 28.0}),
+        );
+
+        assert!(
+            mean_rgb_diff(&f_linear, &f_clock) > 10.0,
+            "clock wipe must differ from linear wipe"
+        );
+        assert!(
+            mean_rgb_diff(&f_linear, &f_diamond) > 10.0,
+            "diamond wipe must differ from linear wipe"
+        );
+        assert!(
+            mean_rgb_diff(&f_linear, &f_barn) > 10.0,
+            "barn wipe must differ from linear wipe"
+        );
+        assert!(
+            mean_rgb_diff(&f_clock, &f_diamond) > 10.0,
+            "clock and diamond wipes must differ"
+        );
+        let edge_red: usize = f_diamond_edge
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 180 && p[2] < 80)
+            .count();
+        assert!(
+            edge_red > 200,
+            "edgeColor/edgeWidth must draw visible glowing wipe edge (got {edge_red} px)"
+        );
+    }
+
+    // 5. Repeater renders multiple displaced copies with opacity falloff
+    {
+        let mut sc = create_scene_with_id("s-rep");
+        sc.width = 240.0;
+        sc.height = 120.0;
+        sc.background = Paint::solid("#000000");
+        let mut sq = create_layer_with_id(LayerType::Rectangle, "dot");
+        sq.x = 15.0;
+        sq.y = 45.0;
+        sq.width = 28.0;
+        sq.height = 28.0;
+        sq.fill = Paint::solid("#facc15");
+        sq.extra.insert("repeatCopies".into(), json!(4.0));
+        sq.extra.insert("repeatX".into(), json!(55.0));
+        sq.extra.insert("repeatStartOpacity".into(), json!(1.0));
+        sq.extra.insert("repeatEndOpacity".into(), json!(0.4));
+        sc.layers.push(sq);
+
+        let buf = comp
+            .render_frame_rgba(&doc_with_scene(sc), "s-rep", 0.0, &opts, None)
+            .expect("repeater");
+        let px_r = |x: usize, y: usize| buf[(y * 240 + x) * 4];
+        let copy_xs = [29usize, 84, 139, 194];
+        for &cx in &copy_xs {
+            assert!(
+                px_r(cx, 59) > 80,
+                "repeater copy at x={cx} should be visible (r={})",
+                px_r(cx, 59)
+            );
+        }
+        // Gap between copy 0 and copy 1 remains black
+        assert!(px_r(56, 59) < 10, "gap between copies should stay dark");
+        // Copy 0 is brighter than copy 3 (opacity falloff)
+        assert!(
+            px_r(copy_xs[0], 59) > px_r(copy_xs[3], 59) + 60,
+            "first copy ({}) should be brighter than last copy ({})",
+            px_r(copy_xs[0], 59),
+            px_r(copy_xs[3], 59)
+        );
+    }
+
+    // 6. Rgba16Float shutter accum preserves dark rgb(10,10,10) across 16 samples + full text layout
+    {
+        let mut sc = create_scene_with_id("s-dark-accum");
+        sc.width = 240.0;
+        sc.height = 120.0;
+        sc.duration = 2.0;
+        sc.shutter_angle = Some(180.0);
+        sc.background = Paint::solid("#0a0a0a");
+
+        let mut txt = create_layer_with_id(LayerType::Text, "centered-upper");
+        txt.x = 10.0;
+        txt.y = 30.0;
+        txt.width = 220.0;
+        txt.height = 60.0;
+        txt.text = "hi".to_string();
+        txt.font_family = "Inter".to_string();
+        txt.font_weight = 700.0;
+        txt.font_size = 40.0;
+        txt.text_align = TextAlign::Center;
+        txt.text_case = TextCase::Upper;
+        txt.fill = Paint::solid("#e0e0e0");
+        sc.layers.push(txt);
+        let doc = doc_with_scene(sc);
+
+        let opts_1 = RenderFrameOptions {
+            shutter_samples: 1,
+            ..opts.clone()
+        };
+        let opts_16 = RenderFrameOptions {
+            shutter_samples: 16,
+            ..opts.clone()
+        };
+        let f1 = comp
+            .render_frame_rgba(&doc, "s-dark-accum", 0.5, &opts_1, None)
+            .expect("1 sample");
+        let f16 = comp
+            .render_frame_rgba(&doc, "s-dark-accum", 0.5, &opts_16, None)
+            .expect("16 samples");
+        // Corner pixel is pure dark background rgb(10,10,10): Rgba16Float must NOT quantize it to 0.
+        let bg_r = f16[0];
+        let bg_g = f16[1];
+        let bg_b = f16[2];
+        assert!(
+            (9..=11).contains(&bg_r) && (9..=11).contains(&bg_g) && (9..=11).contains(&bg_b),
+            "16-sample Rgba16Float accum must preserve dark rgb(10,10,10), got ({bg_r},{bg_g},{bg_b})"
+        );
+        // Stationary centered uppercase text must stay identical across shutter samples.
+        assert!(
+            mean_rgb_diff(&f1, &f16) < 0.5,
+            "shutter samples must preserve full TextLayoutInput (align/case/weight)"
+        );
+    }
+}
+
+#[test]
 #[ignore]
 fn bench_1080p_gpu_fps() {
     let mut comp = GpuCompositor::new().expect("init GPU compositor");

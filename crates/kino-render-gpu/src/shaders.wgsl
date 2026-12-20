@@ -87,14 +87,20 @@ fn fs_bg(in: FsTriOut) -> @location(0) vec4<f32> {
 
 struct LayerUniforms {
     mvp: mat4x4<f32>,
-    /// x = opacity, y = blend_mode_id, z = reveal_mode (0=none, 1=linear, 2=radial), w = reveal_progress
+    /// x = opacity, y = blend_mode_id,
+    /// z = reveal_mode (0=none, 1=legacy-linear, 2=legacy-radial, 3=linear, 4=radial, 5=iris, 6=clock, 7=diamond, 8=barn),
+    /// w = reveal_progress
     params0: vec4<f32>,
-    /// x = reveal_angle_rad, y = reveal_softness, z = reveal_invert, w = premultiplied_src (1 or 0)
+    /// x = reveal_angle_rad, y = reveal_softness_or_feather, z = reveal_invert, w = premultiplied_src (1 or 0)
     params1: vec4<f32>,
     /// x = clip_min_x_ndc, y = clip_min_y_ndc, z = clip_max_x_ndc, w = clip_max_y_ndc (in 0..1 screen uv)
     clip_rect: vec4<f32>,
-    /// x = clip_radius_uv, y = has_clip (0 or 1), z = viewport_w, w = viewport_h
+    /// x = clip_radius_px, y = has_clip (0 or 1), z = viewport_w, w = viewport_h
     clip_params: vec4<f32>,
+    /// x = center_x (0..1), y = center_y (0..1), z = aspect (box_w / box_h), w = edge_band (edgeWidth / length)
+    reveal_geom: vec4<f32>,
+    /// rgb = glowing edgeColor, a = edge alpha (0 when disabled)
+    reveal_edge_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> layer_u: LayerUniforms;
@@ -239,27 +245,110 @@ fn blend_rgb(mode: i32, dst: vec3<f32>, src: vec3<f32>) -> vec3<f32> {
     }
 }
 
-fn eval_reveal_alpha(uv: vec2<f32>) -> f32 {
+/// Returns `vec2(reveal_alpha, edge_band_mix)`.
+/// Modes 1 and 2 preserve legacy centered linear/radial reveal output exactly.
+/// Modes 3..8 implement general wipes (linear, radial, iris, clock, diamond, barn)
+/// with custom center, aspect-accurate geometry, and optional glowing edge band.
+fn eval_reveal(uv: vec2<f32>) -> vec2<f32> {
     let mode = i32(round(layer_u.params0.z));
     if (mode == 0) {
-        return 1.0;
+        return vec2<f32>(1.0, 0.0);
     }
     let progress = clamp(layer_u.params0.w, 0.0, 1.0);
-    let softness = max(layer_u.params1.y, 0.0001);
-    var d = 0.0;
-    if (mode == 1) {
-        let dir = vec2<f32>(cos(layer_u.params1.x), sin(layer_u.params1.x));
-        let p = uv - vec2<f32>(0.5, 0.5);
-        d = clamp(dot(p, dir) + 0.5, 0.0, 1.0);
-    } else {
-        d = clamp(length((uv - vec2<f32>(0.5, 0.5)) * 2.0), 0.0, 1.0);
+    if (mode == 1 || mode == 2) {
+        let softness = max(layer_u.params1.y, 0.0001);
+        var d = 0.0;
+        if (mode == 1) {
+            let dir = vec2<f32>(cos(layer_u.params1.x), sin(layer_u.params1.x));
+            let p = uv - vec2<f32>(0.5, 0.5);
+            d = clamp(dot(p, dir) + 0.5, 0.0, 1.0);
+        } else {
+            d = clamp(length((uv - vec2<f32>(0.5, 0.5)) * 2.0), 0.0, 1.0);
+        }
+        let edge = progress * (1.0 + softness) - softness * 0.5;
+        var a = 1.0 - smoothstep(edge - softness * 0.5, edge + softness * 0.5, d);
+        if (layer_u.params1.z > 0.5) {
+            a = 1.0 - a;
+        }
+        return vec2<f32>(clamp(a, 0.0, 1.0), 0.0);
     }
-    let edge = progress * (1.0 + softness) - softness * 0.5;
-    var a = 1.0 - smoothstep(edge - softness * 0.5, edge + softness * 0.5, d);
-    if (layer_u.params1.z > 0.5) {
+
+    let center = layer_u.reveal_geom.xy;
+    let aspect = max(layer_u.reveal_geom.z, 1e-4);
+    let sc = vec2<f32>(aspect, 1.0);
+    let cp = center * sc;
+    let p_sc = uv * sc;
+    var d = 0.0;
+
+    if (mode == 3) {
+        // General linear wipe at arbitrary angle over aspect-true box corners.
+        let dir = vec2<f32>(cos(layer_u.params1.x), sin(layer_u.params1.x));
+        let c0 = 0.0;
+        let c1 = aspect * dir.x;
+        let c2 = dir.y;
+        let c3 = aspect * dir.x + dir.y;
+        let m0 = min(min(c0, c1), min(c2, c3));
+        let m1 = max(max(c0, c1), max(c2, c3));
+        let proj = dot(p_sc, dir);
+        d = clamp((proj - m0) / max(m1 - m0, 1e-5), 0.0, 1.0);
+    } else if (mode == 4) {
+        // Elliptical radial wipe from (centerX, centerY) normalized to farthest box corner.
+        let k0 = length(vec2<f32>(0.0, 0.0) - center);
+        let k1 = length(vec2<f32>(1.0, 0.0) - center);
+        let k2 = length(vec2<f32>(0.0, 1.0) - center);
+        let k3 = length(vec2<f32>(1.0, 1.0) - center);
+        let kmax = max(max(k0, k1), max(k2, k3));
+        d = clamp(length(uv - center) / max(kmax, 1e-5), 0.0, 1.0);
+    } else if (mode == 5) {
+        // Circular iris wipe in pixel-space coordinates.
+        let r0 = length(vec2<f32>(0.0, 0.0) - cp);
+        let r1 = length(vec2<f32>(aspect, 0.0) - cp);
+        let r2 = length(vec2<f32>(0.0, 1.0) - cp);
+        let r3 = length(vec2<f32>(aspect, 1.0) - cp);
+        let reach = max(max(r0, r1), max(r2, r3));
+        d = clamp(length(p_sc - cp) / max(reach, 1e-5), 0.0, 1.0);
+    } else if (mode == 6) {
+        // Clock angular sweep around (centerX, centerY) starting from angle.
+        let delta = p_sc - cp;
+        let ang = atan2(delta.y, delta.x);
+        let turn = (ang - layer_u.params1.x) / 6.28318530718;
+        d = turn - floor(turn);
+    } else if (mode == 7) {
+        // Diamond L1 wipe from (centerX, centerY) in pixel-space coordinates.
+        let l0 = abs(0.0 - cp.x) + abs(0.0 - cp.y);
+        let l1 = abs(aspect - cp.x) + abs(0.0 - cp.y);
+        let l2 = abs(0.0 - cp.x) + abs(1.0 - cp.y);
+        let l3 = abs(aspect - cp.x) + abs(1.0 - cp.y);
+        let reach = max(max(l0, l1), max(l2, l3));
+        let dp = abs(p_sc - cp);
+        d = clamp((dp.x + dp.y) / max(reach, 1e-5), 0.0, 1.0);
+    } else {
+        // Barn-door symmetric wipe opening outward from center line along angle.
+        let dir = vec2<f32>(cos(layer_u.params1.x), sin(layer_u.params1.x));
+        let b0 = abs(dot(vec2<f32>(0.0, 0.0) - cp, dir));
+        let b1 = abs(dot(vec2<f32>(aspect, 0.0) - cp, dir));
+        let b2 = abs(dot(vec2<f32>(0.0, 1.0) - cp, dir));
+        let b3 = abs(dot(vec2<f32>(aspect, 1.0) - cp, dir));
+        let reach = max(max(b0, b1), max(b2, b3));
+        d = clamp(abs(dot(p_sc - cp, dir)) / max(reach, 1e-5), 0.0, 1.0);
+    }
+
+    let feather = clamp(layer_u.params1.y, 0.0, 1.0);
+    let invert = layer_u.params1.z > 0.5;
+    let band = select(clamp(layer_u.reveal_geom.w, 0.0, 1.0), 0.0, invert);
+    let eff_prog = select(progress, 1.0 - progress, invert);
+    let front = eff_prog * (1.0 + feather + band);
+    let picture = select(front, front - band - feather, band > 0.0);
+    let f_eps = max(feather, 0.001);
+    var a = 1.0 - smoothstep(front - f_eps, front, d);
+    if (invert) {
         a = 1.0 - a;
     }
-    return clamp(a, 0.0, 1.0);
+    var band_mix = 0.0;
+    if (!invert && band > 0.0001 && layer_u.reveal_edge_color.a > 0.001) {
+        band_mix = smoothstep(picture - 0.001, picture + 0.001, d);
+    }
+    return vec2<f32>(clamp(a, 0.0, 1.0), clamp(band_mix, 0.0, 1.0));
 }
 
 fn eval_clip_alpha(screen_uv: vec2<f32>) -> f32 {
@@ -282,9 +371,16 @@ fn eval_clip_alpha(screen_uv: vec2<f32>) -> f32 {
 fn fs_layer_normal(in: QuadOut) -> @location(0) vec4<f32> {
     let raw = textureSampleLevel(layer_tex, linear_sampler, in.uv, 0.0);
     let premul = layer_u.params1.w > 0.5;
-    var src = select(vec4<f32>(raw.rgb * raw.a, raw.a), raw, premul);
     let suv = in.pos.xy / max(layer_u.clip_params.zw, vec2<f32>(1.0));
-    let mask_a = layer_u.params0.x * eval_reveal_alpha(in.uv) * eval_clip_alpha(suv);
+    let rev = eval_reveal(in.uv);
+    let mask_a = layer_u.params0.x * rev.x * eval_clip_alpha(suv);
+    if (rev.y > 0.0001 && layer_u.reveal_edge_color.a > 0.001) {
+        let sc_base = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
+        let sc = mix(sc_base, layer_u.reveal_edge_color.rgb, rev.y * layer_u.reveal_edge_color.a);
+        let out_a = clamp(raw.a * mask_a, 0.0, 1.0);
+        return vec4<f32>(sc * out_a, out_a);
+    }
+    var src = select(vec4<f32>(raw.rgb * raw.a, raw.a), raw, premul);
     src *= mask_a;
     return src;
 }
@@ -294,9 +390,13 @@ fn fs_layer_blend(in: QuadOut) -> @location(0) vec4<f32> {
     let raw = textureSampleLevel(layer_tex, linear_sampler, in.uv, 0.0);
     let premul = layer_u.params1.w > 0.5;
     let suv = in.pos.xy / max(layer_u.clip_params.zw, vec2<f32>(1.0));
-    let mask_a = layer_u.params0.x * eval_reveal_alpha(in.uv) * eval_clip_alpha(suv);
+    let rev = eval_reveal(in.uv);
+    let mask_a = layer_u.params0.x * rev.x * eval_clip_alpha(suv);
     let sa = clamp(raw.a * mask_a, 0.0, 1.0);
-    let sc = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
+    var sc = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
+    if (rev.y > 0.0001 && layer_u.reveal_edge_color.a > 0.001) {
+        sc = mix(sc, layer_u.reveal_edge_color.rgb, rev.y * layer_u.reveal_edge_color.a);
+    }
 
     let dst_p = textureSampleLevel(backdrop_tex, linear_sampler, clamp(suv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
     let da = clamp(dst_p.a, 0.0, 1.0);
@@ -1370,4 +1470,10 @@ struct AccumUniforms {
 fn fs_accum(in: FsTriOut) -> @location(0) vec4<f32> {
     let s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
     return s * accum_u.params.x;
+}
+
+@fragment
+fn fs_accum_resolve(in: FsTriOut) -> @location(0) vec4<f32> {
+    let s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
+    return clamp(s, vec4<f32>(0.0), vec4<f32>(1.0));
 }

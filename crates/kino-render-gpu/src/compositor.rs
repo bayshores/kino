@@ -13,6 +13,7 @@ use kino_anim::{
     RenderTreeOptions, build_render_tree,
 };
 use kino_geom::matrix::{Affine2D, Point};
+use kino_geom::modifiers::{RepeaterConfig, RepeaterResult, repeater_of};
 use kino_geom::tilt::{Mat4, tilt_matrix4_around_pivot};
 use kino_schema::{Document, GradientType, LayerType, MaskMode, Paint};
 use kino_text::FontRegistry;
@@ -26,8 +27,7 @@ use crate::gpu_context::{
 };
 use crate::lut::LutCache;
 use crate::raster_cache::{
-    CachedLayerTexture, DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalLayerSource,
-    RasterCache,
+    DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalLayerSource, RasterCache,
 };
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
@@ -44,19 +44,22 @@ pub enum DitherMode {
 /// SAMPLE_SPACING).
 const SHUTTER_SAMPLE_SPACING_PX: f64 = 8.0;
 
-/// The scene's render tree at one shutter moment (text is shaped once, on the frame's own tree).
+/// The scene's render tree at one shutter moment. Preserves full text shaping and per-unit
+/// kinetic typography so shutter samples keep exact alignment, case, italic, variable axes,
+/// kerning, inline style ranges, and moving per-unit text.
 fn sample_tree(
     doc: &Document,
     scene_id: &str,
     time: f64,
     opts: &RenderFrameOptions,
     fonts: &FontRegistry,
+    shape_text: bool,
 ) -> Result<RenderTree, RenderError> {
     let tree_opts = RenderTreeOptions {
         design: opts.design,
         include_finish: opts.include_finish,
         fonts: Some(fonts),
-        shape_text: false,
+        shape_text,
     };
     build_render_tree(doc, scene_id, time, &tree_opts)
         .map_err(|e| RenderError::Render(e.to_string()))
@@ -195,7 +198,8 @@ struct TargetPool {
     scratch_b: RenderTarget,
     aux_a: RenderTarget,
     aux_b: RenderTarget,
-    accum: RenderTarget,
+    /// Lazily allocated 16-bit float shutter accumulator (only created when `samples > 1`).
+    accum: Option<RenderTarget>,
 }
 
 impl TargetPool {
@@ -210,8 +214,20 @@ impl TargetPool {
             scratch_b: RenderTarget::new(device, width, height, fmt, "kino-scratch-b"),
             aux_a: RenderTarget::new(device, width, height, fmt, "kino-aux-a"),
             aux_b: RenderTarget::new(device, width, height, fmt, "kino-aux-b"),
-            accum: RenderTarget::new(device, width, height, fmt, "kino-accum"),
+            accum: None,
         }
+    }
+
+    fn ensure_accum(&mut self, device: &wgpu::Device) -> &RenderTarget {
+        self.accum.get_or_insert_with(|| {
+            RenderTarget::new(
+                device,
+                self.width,
+                self.height,
+                wgpu::TextureFormat::Rgba16Float,
+                "kino-accum",
+            )
+        })
     }
 }
 
@@ -292,14 +308,10 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<Vec<u8>, RenderError> {
-        let (w, h, use_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
+        let (w, h, _used_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
         let pool = self.targets.as_ref().expect("target pool allocated");
-        let tex = if use_accum {
-            &pool.accum.texture
-        } else {
-            &pool.main.texture
-        };
-        self.ctx.readback_texture(tex, w, h, &mut self.staging)
+        self.ctx
+            .readback_texture(&pool.main.texture, w, h, &mut self.staging)
     }
 
     /// Renders a scene frame into an `RgbaFrameBuffer` compatible with export pipelines.
@@ -311,14 +323,11 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<RgbaFrameBuffer, RenderError> {
-        let (w, h, use_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
+        let (w, h, _used_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
         let pool = self.targets.as_ref().expect("target pool allocated");
-        let tex = if use_accum {
-            &pool.accum.texture
-        } else {
-            &pool.main.texture
-        };
-        let data = self.ctx.readback_texture(tex, w, h, &mut self.staging)?;
+        let data = self
+            .ctx
+            .readback_texture(&pool.main.texture, w, h, &mut self.staging)?;
         RgbaFrameBuffer::new(w, h, data)
     }
 
@@ -335,13 +344,10 @@ impl GpuCompositor {
         let mut nv12_opts = opts.clone();
         nv12_opts.width = Some(surface.width);
         nv12_opts.height = Some(surface.height);
-        let (_, _, use_accum) = self.render_scene_gpu(doc, scene_id, time, &nv12_opts, external)?;
+        let (_, _, _used_accum) =
+            self.render_scene_gpu(doc, scene_id, time, &nv12_opts, external)?;
         let pool = self.targets.as_ref().expect("target pool allocated");
-        let view = if use_accum {
-            &pool.accum.view
-        } else {
-            &pool.main.view
-        };
+        let view = &pool.main.view;
         let mut encoder = self
             .ctx
             .device
@@ -426,7 +432,9 @@ impl GpuCompositor {
             180.0
         };
         let window_s = (angle / 360.0) / fps;
-        let tree_at = |fonts: &FontRegistry, t: f64| sample_tree(doc, scene_id, t, opts, fonts);
+        let tree_at = |fonts: &FontRegistry, t: f64, shape_text: bool| {
+            sample_tree(doc, scene_id, t, opts, fonts, shape_text)
+        };
         let samples = if opts.shutter_samples == 0 {
             if shutter_deg > 1.0 && !opts.design {
                 // Only a frame that moves is drawn more than once (render-quality.mjs,
@@ -436,8 +444,8 @@ impl GpuCompositor {
                 let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
                 let reach = if close > open {
                     shutter_reach(
-                        &tree_at(&self.fonts, open)?.nodes,
-                        &tree_at(&self.fonts, close)?.nodes,
+                        &tree_at(&self.fonts, open, true)?.nodes,
+                        &tree_at(&self.fonts, close, true)?.nodes,
                     )
                 } else {
                     0.0
@@ -460,6 +468,12 @@ impl GpuCompositor {
             return Ok((w, h, false));
         }
 
+        // Lazily allocate the Rgba16Float accumulator only when motion blur runs (>1 sample).
+        {
+            let pool = self.targets.as_mut().expect("target pool allocated");
+            pool.ensure_accum(&self.ctx.device);
+        }
+
         let weight = 1.0 / samples as f32;
         // Footage keeps one picture per frame: each sample shows the frame's own media frame.
         let mut held = HashMap::new();
@@ -468,11 +482,12 @@ impl GpuCompositor {
         for s in 0..samples {
             let frac = (s as f64 + 0.5) / samples as f64 - 0.5;
             let sample_t = (time + frac * window_s).clamp(0.0, base_tree.duration.max(0.0));
-            let mut tree = tree_at(&self.fonts, sample_t)?;
+            let mut tree = tree_at(&self.fonts, sample_t, true)?;
             hold_media(&mut tree.nodes, &held);
             self.render_single_tree(&tree, w, h, opts, external)?;
 
             let pool = self.targets.as_ref().expect("target pool allocated");
+            let accum = pool.accum.as_ref().expect("accum target allocated");
             let mut enc = self
                 .ctx
                 .device
@@ -513,7 +528,7 @@ impl GpuCompositor {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("accum-pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &pool.accum.view,
+                        view: &accum.view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -527,6 +542,65 @@ impl GpuCompositor {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.ctx.accum_pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            self.ctx.queue.submit(Some(enc.finish()));
+        }
+
+        // Resolve Rgba16Float accumulator down to Rgba8Unorm in pool.main for readback/NV12.
+        {
+            let pool = self.targets.as_ref().expect("target pool allocated");
+            let accum = pool.accum.as_ref().expect("accum target allocated");
+            let mut enc = self
+                .ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("kino-shutter-resolve"),
+                });
+            let u = AccumUniforms {
+                params: [1.0, 0.0, 0.0, 0.0],
+            };
+            let ubuf = create_uniform_buf(&self.ctx.device, &self.ctx.queue, &u, "accum-resolve-u");
+            let bg = self
+                .ctx
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("accum-resolve-bg"),
+                    layout: &self.ctx.accum_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: ubuf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&accum.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.ctx.linear_sampler),
+                        },
+                    ],
+                });
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("accum-resolve-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &pool.main.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.ctx.accum_resolve_pipeline);
                 pass.set_bind_group(0, &bg, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -853,12 +927,86 @@ fn render_node_into(
             render_leaf_layer(p, enc, node, dest, clip)?;
         }
 
+        let repeater = repeater_for_node(node);
         let needs_group_iso = node.mask.is_some()
             || node.blur > 0.01
             || !node.effects.is_empty()
             || node.effect_preset.is_some()
-            || (node.opacity < 0.999 && !node.children.is_empty())
-            || (!is_normal_blend(&node.blend_mode) && !node.children.is_empty());
+            || (node.opacity < 0.999 && (!node.children.is_empty() || repeater.is_some()))
+            || (!is_normal_blend(&node.blend_mode)
+                && (!node.children.is_empty() || repeater.is_some()));
+
+        if let Some(rep) = repeater {
+            let iso_a = RenderTarget::new(
+                &p.ctx.device,
+                p.out_w,
+                p.out_h,
+                wgpu::TextureFormat::Rgba8Unorm,
+                "kino-group-repeat-iso",
+            );
+            clear_rt(enc, &iso_a);
+            let copy_rt_tmp = RenderTarget::new(
+                &p.ctx.device,
+                p.out_w,
+                p.out_h,
+                wgpu::TextureFormat::Rgba8Unorm,
+                "kino-group-repeat-copy",
+            );
+            for copy in &rep.copies {
+                if copy.opacity <= 0.0005 {
+                    continue;
+                }
+                let copy_world = node.transform.world_matrix.multiply(copy.matrix);
+                let target_for_copy = if copy.opacity < 0.999 {
+                    clear_rt(enc, &copy_rt_tmp);
+                    &copy_rt_tmp
+                } else {
+                    &iso_a
+                };
+                for child in &node.children {
+                    let shifted = retransform_node_subtree(child, copy_world);
+                    render_node_into(p, enc, &shifted, target_for_copy, child_clip)?;
+                }
+                if copy.opacity < 0.999 {
+                    composite_quad(
+                        p.ctx,
+                        enc,
+                        &copy_rt_tmp.view,
+                        &iso_a,
+                        &p.pool.alt,
+                        fullscreen_quad_mvp(),
+                        copy.opacity as f32,
+                        "normal",
+                        None,
+                        ClipRegion::default(),
+                        true,
+                        p.out_w,
+                        p.out_h,
+                    );
+                }
+            }
+            let finished = if needs_group_iso {
+                apply_post_stack(p, enc, node, &iso_a)?
+            } else {
+                iso_a
+            };
+            composite_quad(
+                p.ctx,
+                enc,
+                &finished.view,
+                dest,
+                &p.pool.alt,
+                fullscreen_quad_mvp(),
+                node.opacity as f32,
+                &node.blend_mode,
+                node.reveal.as_ref(),
+                clip,
+                true,
+                p.out_w,
+                p.out_h,
+            );
+            return Ok(());
+        }
 
         if !needs_group_iso {
             for child in &node.children {
@@ -928,7 +1076,15 @@ fn render_leaf_layer(
     let layer_view = cached
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
-    let mvp = build_layer_mvp(node, cached, p.scene_w, p.scene_h);
+    let cached_geom = CachedQuadGeom {
+        width: cached.width,
+        height: cached.height,
+        pad_x: cached.pad_x,
+        pad_y: cached.pad_y,
+        scale: cached.scale,
+    };
+    let mvp =
+        build_layer_mvp_with_copy(node, cached_geom, Affine2D::IDENTITY, p.scene_w, p.scene_h);
     let premul = cached.premultiplied;
 
     if has_bg_blur || has_glass {
@@ -939,6 +1095,99 @@ fn render_leaf_layer(
         || !node.effects.is_empty()
         || node.effect_preset.is_some()
         || node.mask.is_some();
+
+    if let Some(rep) = repeater_for_node(node) {
+        let isolate = needs_post
+            || node.reveal.is_some()
+            || !is_normal_blend(&node.blend_mode)
+            || node.opacity < 0.999;
+        if !isolate {
+            for copy in &rep.copies {
+                if copy.opacity <= 0.0005 {
+                    continue;
+                }
+                let copy_mvp =
+                    build_layer_mvp_with_copy(node, cached_geom, copy.matrix, p.scene_w, p.scene_h);
+                composite_quad(
+                    p.ctx,
+                    enc,
+                    &layer_view,
+                    dest,
+                    &p.pool.alt,
+                    copy_mvp,
+                    (node.opacity * copy.opacity) as f32,
+                    "normal",
+                    None,
+                    clip,
+                    premul,
+                    p.out_w,
+                    p.out_h,
+                );
+            }
+            return Ok(());
+        }
+
+        clear_rt(enc, &p.pool.scratch_a);
+        for copy in &rep.copies {
+            if copy.opacity <= 0.0005 {
+                continue;
+            }
+            let copy_mvp =
+                build_layer_mvp_with_copy(node, cached_geom, copy.matrix, p.scene_w, p.scene_h);
+            composite_quad(
+                p.ctx,
+                enc,
+                &layer_view,
+                &p.pool.scratch_a,
+                &p.pool.alt,
+                copy_mvp,
+                copy.opacity as f32,
+                "normal",
+                None,
+                ClipRegion::default(),
+                premul,
+                p.out_w,
+                p.out_h,
+            );
+        }
+        let finished = if needs_post {
+            apply_post_stack(p, enc, node, &p.pool.scratch_a)?
+        } else {
+            // Composite directly from scratch_a when only reveal/blend/opacity caused isolation.
+            composite_quad(
+                p.ctx,
+                enc,
+                &p.pool.scratch_a.view,
+                dest,
+                &p.pool.alt,
+                fullscreen_quad_mvp(),
+                node.opacity as f32,
+                &node.blend_mode,
+                node.reveal.as_ref(),
+                clip,
+                true,
+                p.out_w,
+                p.out_h,
+            );
+            return Ok(());
+        };
+        composite_quad(
+            p.ctx,
+            enc,
+            &finished.view,
+            dest,
+            &p.pool.alt,
+            fullscreen_quad_mvp(),
+            node.opacity as f32,
+            &node.blend_mode,
+            node.reveal.as_ref(),
+            clip,
+            true,
+            p.out_w,
+            p.out_h,
+        );
+        return Ok(());
+    }
 
     if !needs_post {
         composite_quad(
@@ -1419,14 +1668,19 @@ fn composite_quad(
     out_h: u32,
 ) {
     let blend_id = blend_mode_to_id(blend_mode);
-    let (rev_mode, rev_prog, rev_ang, rev_soft, rev_inv) = reveal_uniform_params(reveal);
+    let rev = reveal_uniform_params(reveal, out_w, out_h);
     let u = LayerUniforms {
         mvp,
-        params0: [opacity.clamp(0.0, 1.0), blend_id as f32, rev_mode, rev_prog],
+        params0: [
+            opacity.clamp(0.0, 1.0),
+            blend_id as f32,
+            rev.mode,
+            rev.progress,
+        ],
         params1: [
-            rev_ang,
-            rev_soft,
-            rev_inv,
+            rev.angle_rad,
+            rev.softness,
+            rev.invert,
             if premultiplied { 1.0 } else { 0.0 },
         ],
         clip_rect: clip.rect_uv,
@@ -1436,6 +1690,8 @@ fn composite_quad(
             out_w.max(1) as f32,
             out_h.max(1) as f32,
         ],
+        reveal_geom: rev.geom,
+        reveal_edge_color: rev.edge_color,
     };
     let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "layer-u");
 
@@ -1445,6 +1701,11 @@ fn composite_quad(
         (&ctx.layer_add_pipeline, &ctx.dummy_2d.view)
     } else {
         copy_rt(enc, dest, backdrop_tmp);
+        // For Porter-Duff modes where sa == 0 outside the quad yields transparent (0,0,0,0),
+        // clear dest before drawing the quad so the full canvas matches exact Porter-Duff math.
+        if matches!(blend_id, 17 | 18 | 21 | 23) {
+            clear_rt(enc, dest);
+        }
         (&ctx.layer_blend_pipeline, &backdrop_tmp.view)
     };
 
@@ -1920,9 +2181,100 @@ fn copy_rt(enc: &mut wgpu::CommandEncoder, src: &RenderTarget, dst: &RenderTarge
     );
 }
 
-fn build_layer_mvp(
+fn repeater_for_node(node: &RenderNode) -> Option<RepeaterResult> {
+    if !matches!(
+        node.layer_type,
+        LayerType::Rectangle
+            | LayerType::Ellipse
+            | LayerType::Star
+            | LayerType::Path
+            | LayerType::Text
+            | LayerType::Group
+    ) {
+        return None;
+    }
+    let obj = node.extra.as_object()?;
+    let num = |key: &str, fallback: f64| -> f64 {
+        obj.get(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(fallback)
+    };
+    let copies = num("repeatCopies", 1.0);
+    if copies <= 1.0 {
+        return None;
+    }
+    let anchor_arr = obj
+        .get("repeatAnchor")
+        .and_then(serde_json::Value::as_array);
+    let anchor_x = obj
+        .get("repeatAnchorX")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            anchor_arr
+                .and_then(|a| a.first())
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite())
+        })
+        .unwrap_or(0.0);
+    let anchor_y = obj
+        .get("repeatAnchorY")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite())
+        .or_else(|| {
+            anchor_arr
+                .and_then(|a| a.get(1))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite())
+        })
+        .unwrap_or(0.0);
+    let end_opacity = obj
+        .get("repeatEndOpacity")
+        .or_else(|| obj.get("repeatOpacity"))
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0);
+    repeater_of(&RepeaterConfig {
+        width: node.transform.width,
+        height: node.transform.height,
+        copies,
+        x: num("repeatX", 0.0),
+        y: num("repeatY", 0.0),
+        rotation: num("repeatRotation", 0.0),
+        scale: num("repeatScale", 1.0),
+        anchor_x,
+        anchor_y,
+        start_opacity: num("repeatStartOpacity", 1.0),
+        end_opacity,
+    })
+}
+
+fn retransform_node_subtree(node: &RenderNode, parent_world: Affine2D) -> RenderNode {
+    let mut cloned = node.clone();
+    let world = parent_world.multiply(cloned.transform.local_matrix);
+    cloned.transform.world_matrix = world;
+    cloned.children = cloned
+        .children
+        .iter()
+        .map(|c| retransform_node_subtree(c, world))
+        .collect();
+    cloned
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedQuadGeom {
+    width: u32,
+    height: u32,
+    pad_x: f32,
+    pad_y: f32,
+    scale: f32,
+}
+
+fn build_layer_mvp_with_copy(
     node: &RenderNode,
-    cached: &CachedLayerTexture,
+    cached: CachedQuadGeom,
+    copy_matrix: Affine2D,
     scene_w: f32,
     scene_h: f32,
 ) -> [[f32; 4]; 4] {
@@ -1946,7 +2298,8 @@ fn build_layer_mvp(
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ]);
-    let [a, b, c, d, e, f] = node.transform.world_matrix.0;
+    let combined_world = node.transform.world_matrix.multiply(copy_matrix);
+    let [a, b, c, d, e, f] = combined_world.0;
     let world = Mat4::from_rows([
         [a, c, 0.0, e],
         [b, d, 0.0, f],
@@ -2152,7 +2505,7 @@ fn blend_mode_to_id(mode: &str) -> i32 {
     if key == "add" || key == "plus-lighter" || key == "lighter" {
         return 1;
     }
-    const MODES: [&str; 15] = [
+    const MODES: [&str; 23] = [
         "multiply",
         "screen",
         "overlay",
@@ -2168,6 +2521,15 @@ fn blend_mode_to_id(mode: &str) -> i32 {
         "saturation",
         "color",
         "luminosity",
+        // Porter-Duff modes 17..=24 (matching shaders.wgsl:fs_layer_blend)
+        "source-in",
+        "source-out",
+        "source-atop",
+        "destination-over",
+        "destination-in",
+        "destination-out",
+        "destination-atop",
+        "xor",
     ];
     for (idx, name) in MODES.iter().enumerate() {
         if key == *name {
@@ -2177,33 +2539,174 @@ fn blend_mode_to_id(mode: &str) -> i32 {
     0
 }
 
-fn reveal_uniform_params(reveal: Option<&kino_anim::RenderReveal>) -> (f32, f32, f32, f32, f32) {
+struct RevealUniformData {
+    mode: f32,
+    progress: f32,
+    angle_rad: f32,
+    softness: f32,
+    invert: f32,
+    geom: [f32; 4],
+    edge_color: [f32; 4],
+}
+
+fn reveal_uniform_params(
+    reveal: Option<&kino_anim::RenderReveal>,
+    out_w: u32,
+    out_h: u32,
+) -> RevealUniformData {
+    let none = RevealUniformData {
+        mode: 0.0,
+        progress: 1.0,
+        angle_rad: 0.0,
+        softness: 0.0,
+        invert: 0.0,
+        geom: [0.5, 0.5, 1.0, 0.0],
+        edge_color: [0.0; 4],
+    };
     let Some(rev) = reveal else {
-        return (0.0, 1.0, 0.0, 0.0, 0.0);
+        return none;
     };
     if rev.hidden {
-        return (1.0, 0.0, 0.0, 0.001, 0.0);
+        return RevealUniformData {
+            mode: 1.0,
+            progress: 0.0,
+            angle_rad: 0.0,
+            softness: 0.001,
+            invert: 0.0,
+            geom: [0.5, 0.5, 1.0, 0.0],
+            edge_color: [0.0; 4],
+        };
     }
     let st = &rev.state;
-    let is_radial = matches!(
-        st.shape.as_deref(),
-        Some("radial") | Some("circle") | Some("iris")
-    );
-    let mode = if is_radial { 2.0 } else { 1.0 };
-    let angle_deg = st.angle.unwrap_or_else(|| match st.direction.as_str() {
-        "right" => 0.0,
-        "down" => 90.0,
-        "left" => 180.0,
-        _ => -90.0,
-    });
-    let inv = if st.invert.unwrap_or(false) { 1.0 } else { 0.0 };
-    (
+    let inv_flag = st.invert.unwrap_or(false);
+    let inv = if inv_flag { 1.0 } else { 0.0 };
+
+    // Legacy non-general reveal path (preserves golden centered linear/radial parity).
+    if !rev.is_general {
+        let is_radial = matches!(st.shape.as_deref(), Some("radial"));
+        let mode = if is_radial { 2.0 } else { 1.0 };
+        let angle_deg = st.angle.unwrap_or_else(|| match st.direction.as_str() {
+            "right" => 0.0,
+            "down" => 90.0,
+            "left" => 180.0,
+            _ => -90.0,
+        });
+        return RevealUniformData {
+            mode,
+            progress: st.progress.clamp(0.0, 1.0) as f32,
+            angle_rad: (angle_deg as f32).to_radians(),
+            softness: (st.softness as f32).clamp(0.0, 1.0),
+            invert: inv,
+            geom: [0.5, 0.5, 1.0, 0.0],
+            edge_color: [0.0; 4],
+        };
+    }
+
+    // General wipe path: linear, radial, iris/circle, clock, diamond, barn + center + glowing edge.
+    let progress = st.progress.clamp(0.0, 1.0) as f32;
+    if progress >= 1.0 && !inv_flag {
+        return none;
+    }
+    if progress >= 1.0 && inv_flag {
+        return RevealUniformData {
+            mode: 1.0,
+            progress: 0.0,
+            angle_rad: 0.0,
+            softness: 0.001,
+            invert: 0.0,
+            geom: [0.5, 0.5, 1.0, 0.0],
+            edge_color: [0.0; 4],
+        };
+    }
+
+    let shape = rev
+        .field
+        .as_ref()
+        .map(|f| f.settings.shape.as_str())
+        .or(st.shape.as_deref())
+        .unwrap_or("linear");
+    let mode = match shape {
+        "radial" => 4.0,
+        "iris" | "circle" => 5.0,
+        "clock" => 6.0,
+        "diamond" => 7.0,
+        "barn" => 8.0,
+        _ => 3.0,
+    };
+    let angle_deg = rev
+        .field
+        .as_ref()
+        .map(|f| f.settings.angle)
+        .or(st.angle)
+        .unwrap_or_else(|| {
+            if shape == "clock" {
+                -90.0
+            } else {
+                match st.direction.as_str() {
+                    "right" => 0.0,
+                    "down" => 90.0,
+                    "left" => 180.0,
+                    _ => 270.0,
+                }
+            }
+        });
+    let center_x = rev
+        .field
+        .as_ref()
+        .map(|f| f.settings.center_x)
+        .or(st.center_x)
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0) as f32;
+    let center_y = rev
+        .field
+        .as_ref()
+        .map(|f| f.settings.center_y)
+        .or(st.center_y)
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0) as f32;
+    let aspect = rev
+        .field
+        .as_ref()
+        .map(|f| (f.w / f.h.max(1e-6)) as f32)
+        .unwrap_or_else(|| out_w.max(1) as f32 / out_h.max(1) as f32)
+        .max(1e-4);
+    let band = if inv_flag {
+        0.0
+    } else if let Some(edges) = rev.edges {
+        edges.band.clamp(0.0, 1.0) as f32
+    } else if let Some(field) = &rev.field {
+        (field.settings.edge_width / field.length.max(1e-6)).clamp(0.0, 1.0) as f32
+    } else {
+        let ew = st.edge_width.unwrap_or(0.0).max(0.0);
+        let denom = if shape == "clock" {
+            360.0
+        } else {
+            f64::from(out_w.max(out_h).max(1))
+        };
+        (ew / denom).clamp(0.0, 1.0) as f32
+    };
+    let feather = (st.softness / 100.0).clamp(0.0, 1.0) as f32;
+    let edge_color = if band > 0.0 && !inv_flag {
+        let css = rev
+            .field
+            .as_ref()
+            .map(|f| f.settings.edge_color.as_str())
+            .or(st.edge_color.as_deref())
+            .unwrap_or("#FFFFFF");
+        parse_css_color(css)
+    } else {
+        [0.0; 4]
+    };
+
+    RevealUniformData {
         mode,
-        st.progress.clamp(0.0, 1.0) as f32,
-        (angle_deg as f32).to_radians(),
-        (st.softness as f32).clamp(0.0, 1.0),
-        inv,
-    )
+        progress,
+        angle_rad: (angle_deg as f32).to_radians(),
+        softness: feather,
+        invert: inv,
+        geom: [center_x, center_y, aspect, band],
+        edge_color,
+    }
 }
 
 fn preset_value_to_evaluated(val: &serde_json::Value, time: f64) -> Option<EvaluatedEffect> {
