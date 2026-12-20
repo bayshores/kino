@@ -12,22 +12,31 @@ use kino_anim::{
     EffectKind, EvaluatedEffect, RenderMediaState, RenderNode, RenderNodeKind, RenderTree,
     RenderTreeOptions, build_render_tree,
 };
+use kino_geom::camera::{
+    CameraState, camera_dof_blur_px, camera_focal_distance, camera_point_depth,
+    camera_view_projection,
+};
 use kino_geom::matrix::{Affine2D, Point};
 use kino_geom::modifiers::{RepeaterConfig, RepeaterResult, repeater_of};
 use kino_geom::tilt::{Mat4, tilt_matrix4_around_pivot};
-use kino_schema::{ColorSpace, Document, GradientType, LayerType, MaskMode, Paint};
+use kino_schema::{
+    ColorSpace, DepthCutSpec, Document, GradientType, LayerMaterialKind, LayerMaterialSpec,
+    LayerType, MaskMode, Paint, ProceduralBackdropPreset, ProceduralBackdropSpec,
+};
 use kino_text::FontRegistry;
 
 use crate::RenderError;
 use crate::effects_gpu::{EffectAuxPlan, EffectUniforms, compile_effect};
 use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
 use crate::gpu_context::{
-    AccumUniforms, BgUniforms, BloomUniforms, BlurUniforms, FinishUniforms, GlassUniforms,
-    GpuContext, LayerUniforms, MaskUniforms, RenderTarget, StagingReadback,
+    AccumUniforms, BgUniforms, BloomUniforms, BlurUniforms, DepthCutUniforms, FinishUniforms,
+    GlassUniforms, GpuContext, LayerUniforms, MaskUniforms, MaterialUniforms, ProceduralUniforms,
+    RenderTarget, StagingReadback,
 };
 use crate::lut::LutCache;
 use crate::raster_cache::{
-    DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalLayerSource, RasterCache,
+    DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalDepthFrame, ExternalLayerSource,
+    RasterCache,
 };
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
@@ -301,6 +310,7 @@ pub struct GpuCompositor {
     nv12_encoder: Nv12SurfaceEncoder,
     targets: Option<TargetPool>,
     staging: Option<StagingReadback>,
+    depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
 }
 
 impl GpuCompositor {
@@ -316,7 +326,20 @@ impl GpuCompositor {
             nv12_encoder,
             targets: None,
             staging: None,
+            depth_frames: HashMap::new(),
         })
+    }
+
+    /// Attaches a pure normalized depth sidecar frame (`0.0` = near, `1.0` = far) directly on
+    /// this compositor for a specific `media_layer_id` or as the scene-wide default (`None`).
+    pub fn set_depth_frame(&mut self, media_layer_id: Option<&str>, frame: ExternalDepthFrame) {
+        self.depth_frames
+            .insert(media_layer_id.map(str::to_string), frame);
+    }
+
+    /// Clears all depth sidecar frames attached directly on this compositor.
+    pub fn clear_depth_frames(&mut self) {
+        self.depth_frames.clear();
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -837,8 +860,10 @@ impl GpuCompositor {
             lut_cache: &mut self.lut_cache,
             fonts: &self.fonts,
             external,
+            depth_frames: &self.depth_frames,
             pool,
             color_space,
+            camera: tree.camera.as_ref().map(|c| c.state),
             doc_ctx,
             opts,
             in_echo_sample: false,
@@ -853,15 +878,13 @@ impl GpuCompositor {
             solo_allow: solo_allow.as_ref(),
         };
 
-        for node in &tree.nodes {
-            render_node_into(
-                &mut pass_ctx,
-                &mut enc,
-                node,
-                &pool.main,
-                ClipRegion::default(),
-            )?;
-        }
+        render_node_list(
+            &mut pass_ctx,
+            &mut enc,
+            &tree.nodes,
+            &pool.main,
+            ClipRegion::default(),
+        )?;
 
         // 3. Scene finish + pyramidal HDR bloom/halation + AgX tone-map + letterbox + dither
         if run_finish {
@@ -1231,8 +1254,10 @@ struct NodePassCtx<'a> {
     lut_cache: &'a mut LutCache,
     fonts: &'a FontRegistry,
     external: Option<&'a dyn ExternalLayerSource>,
+    depth_frames: &'a HashMap<Option<String>, ExternalDepthFrame>,
     pool: &'a TargetPool,
     color_space: ColorSpace,
+    camera: Option<CameraState>,
     doc_ctx: Option<(&'a Document, &'a str)>,
     opts: &'a RenderFrameOptions,
     in_echo_sample: bool,
@@ -1245,6 +1270,81 @@ struct NodePassCtx<'a> {
     design: bool,
     hidden: &'a HashSet<&'a str>,
     solo_allow: Option<&'a HashSet<&'a str>>,
+}
+
+fn dof_blur_for_node(p: &NodePassCtx<'_>, node: &RenderNode) -> f64 {
+    let Some(ref cam) = p.camera else {
+        return 0.0;
+    };
+    camera_dof_blur_px(cam, node.transform.world_z, f64::from(p.scene_h))
+}
+
+fn resolve_depth_frame(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<ExternalDepthFrame> {
+    let dc = node.depth_cut.as_ref()?;
+    if let Some(ext) = p.external
+        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.time)
+    {
+        return Some(frame);
+    }
+    if let Some(ref mid) = dc.media_layer_id
+        && let Some(frame) = p.depth_frames.get(&Some(mid.clone()))
+    {
+        return Some(frame.clone());
+    }
+    p.depth_frames.get(&None).cloned()
+}
+
+fn node_behind_camera(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
+    let Some(ref cam) = p.camera else {
+        return false;
+    };
+    let w = f64::from(p.scene_w.max(1.0));
+    let h = f64::from(p.scene_h.max(1.0));
+    let d = camera_focal_distance(h, cam.fov_deg);
+    let center = node
+        .transform
+        .world_matrix
+        .transform_point(node.transform.width * 0.5, node.transform.height * 0.5);
+    let vz = camera_point_depth(cam, w, h, center.x, center.y, node.transform.world_z);
+    !vz.is_finite() || vz <= d * 0.02
+}
+
+/// Renders a sibling slice in painter's order. When a 3D camera is active and siblings occupy
+/// distinct `world_z` planes, stably sorts back-to-front (largest `world_z` first).
+fn render_node_list(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    nodes: &[RenderNode],
+    dest: &RenderTarget,
+    clip: ClipRegion,
+) -> Result<(), RenderError> {
+    if p.camera.is_some() && nodes.len() > 1 {
+        let mut min_z = f64::INFINITY;
+        let mut max_z = f64::NEG_INFINITY;
+        for n in nodes {
+            if n.layer_type != LayerType::Camera && n.layer_type != LayerType::Audio {
+                min_z = min_z.min(n.transform.world_z);
+                max_z = max_z.max(n.transform.world_z);
+            }
+        }
+        if (max_z - min_z) > 1e-4 {
+            let mut order: Vec<usize> = (0..nodes.len()).collect();
+            order.sort_by(|&a, &b| {
+                nodes[b]
+                    .transform
+                    .world_z
+                    .total_cmp(&nodes[a].transform.world_z)
+            });
+            for idx in order {
+                render_node_into(p, enc, &nodes[idx], dest, clip)?;
+            }
+            return Ok(());
+        }
+    }
+    for node in nodes {
+        render_node_into(p, enc, node, dest, clip)?;
+    }
+    Ok(())
 }
 
 fn collect_solo_ancestors<'a>(
@@ -1271,7 +1371,10 @@ fn render_node_into(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
-    if !node.visible || node.opacity <= 0.0 || node.layer_type == LayerType::Audio {
+    if !node.visible
+        || node.opacity <= 0.0
+        || matches!(node.layer_type, LayerType::Audio | LayerType::Camera)
+    {
         return Ok(());
     }
     // Synthetic legacy 2D finish plates from `kino_anim::scene_finish_layers` are handled
@@ -1312,29 +1415,53 @@ fn render_node_into(
         RenderNodeKind::Group { .. } | RenderNodeKind::Component
     ) {
         let mut child_clip = clip;
+        let mut projected_clip_radii: Option<(f64, Option<[f64; 4]>)> = None;
         if let RenderNodeKind::Group {
             radius,
+            corner_radii,
             clip_content: true,
             ..
         } = node.kind
         {
-            child_clip =
-                compute_group_clip(node, p.scene_w, p.scene_h, radius as f32, p.raster_scale);
+            let needs_projected_clip = clip.active
+                || p.camera.is_some()
+                || node.transform.has_tilt
+                || node.transform.rotation.abs() > 1e-4
+                || node.transform.skew_x.abs() > 1e-4
+                || node.transform.skew_y.abs() > 1e-4
+                || node.transform.world_z.abs() > 1e-4
+                || corner_radii.is_some();
+            if needs_projected_clip {
+                // Use true 4x4 rotated/3D-projected alpha mask isolation (and preserve outer `clip`
+                // on the final composite so nested clips intersect cleanly!).
+                projected_clip_radii = Some((radius, corner_radii));
+                child_clip = ClipRegion::default();
+            } else {
+                child_clip =
+                    compute_group_clip(node, p.scene_w, p.scene_h, radius as f32, p.raster_scale);
+            }
         }
 
-        // Draw group's own visual surface if styled (fill/stroke/backgroundBlur/glass)
+        // Draw group's own visual surface if styled (fill/stroke/backgroundBlur/glass/procedural)
         let group_has_box = node.fill_enabled
             || node.stroke_width > 0.0
             || !node.strokes.is_empty()
             || node.background_blur.as_ref().is_some_and(|b| b.enabled)
-            || node.glass.as_ref().is_some_and(|g| g.enabled);
+            || node.glass.as_ref().is_some_and(|g| g.enabled)
+            || node.procedural.is_some();
         if group_has_box {
             render_leaf_layer(p, enc, node, dest, clip)?;
         }
 
         let repeater = repeater_for_node(node);
-        let needs_group_iso = node.mask.is_some()
+        let group_dof = dof_blur_for_node(p, node);
+        let group_has_depth_cut = resolve_depth_frame(p, node).is_some();
+        let needs_group_iso = projected_clip_radii.is_some()
+            || node.mask.is_some()
             || node.blur > 0.01
+            || group_dof > 0.01
+            || node.material.is_some()
+            || group_has_depth_cut
             || !node.effects.is_empty()
             || node.effect_preset.is_some()
             || (node.opacity < 0.999 && (!node.children.is_empty() || repeater.is_some()))
@@ -1392,10 +1519,15 @@ fn render_node_into(
                     );
                 }
             }
-            let finished = if needs_group_iso {
-                apply_post_stack(p, enc, node, &iso_a)?
+            let clipped = if let Some((rad, cr)) = projected_clip_radii {
+                apply_projected_group_clip(p, enc, node, &iso_a, rad, cr)?
             } else {
                 iso_a
+            };
+            let finished = if needs_group_iso {
+                apply_post_stack(p, enc, node, &clipped, dest)?
+            } else {
+                clipped
             };
             composite_quad(
                 p.ctx,
@@ -1418,13 +1550,12 @@ fn render_node_into(
         }
 
         if !needs_group_iso {
-            for child in &node.children {
-                render_node_into(p, enc, child, dest, child_clip)?;
-            }
+            render_node_list(p, enc, &node.children, dest, child_clip)?;
             return Ok(());
         }
 
-        // Render children into an isolated target, then apply blur/effects/mask and composite
+        // Render children into an isolated target, apply projected clip / blur / material /
+        // effects / mask / depthCut, and composite into dest with any outer clip preserved.
         let iso_a = RenderTarget::new(
             &p.ctx.device,
             p.out_w,
@@ -1433,10 +1564,13 @@ fn render_node_into(
             "kino-group-iso",
         );
         clear_rt(enc, &iso_a);
-        for child in &node.children {
-            render_node_into(p, enc, child, &iso_a, child_clip)?;
-        }
-        let finished = apply_post_stack(p, enc, node, &iso_a)?;
+        render_node_list(p, enc, &node.children, &iso_a, child_clip)?;
+        let clipped = if let Some((rad, cr)) = projected_clip_radii {
+            apply_projected_group_clip(p, enc, node, &iso_a, rad, cr)?
+        } else {
+            iso_a
+        };
+        let finished = apply_post_stack(p, enc, node, &clipped, dest)?;
         let fullscreen_mvp = fullscreen_quad_mvp();
         composite_quad(
             p.ctx,
@@ -1468,6 +1602,220 @@ fn render_leaf_layer(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
+    if node_behind_camera(p, node) {
+        return Ok(());
+    }
+
+    let dof_blur = dof_blur_for_node(p, node);
+    let has_depth_cut = resolve_depth_frame(p, node).is_some();
+    let needs_post = node.blur > 0.01
+        || dof_blur > 0.01
+        || node.material.is_some()
+        || has_depth_cut
+        || !node.effects.is_empty()
+        || node.effect_preset.is_some()
+        || node.mask.is_some();
+
+    // Procedural WGSL backdrop layer path (`Layer::procedural`)
+    if let Some(ref proc_spec) = node.procedural {
+        let proc_rt = RenderTarget::new(
+            &p.ctx.device,
+            p.out_w,
+            p.out_h,
+            p.pool.format,
+            "kino-procedural-rt",
+        );
+        encode_procedural_pass(
+            p.ctx,
+            enc,
+            proc_spec,
+            p.time,
+            p.out_w,
+            p.out_h,
+            p.color_space,
+            &proc_rt,
+        );
+
+        let plain_rect = matches!(
+            node.kind,
+            RenderNodeKind::Rectangle {
+                radius,
+                corner_radii: None,
+            } if radius <= 0.0
+        ) && node.stroke_width <= 0.0
+            && node.strokes.is_empty()
+            && node.shadow.is_none()
+            && node.shadows.is_empty();
+
+        let box_mvp = build_node_box_mvp(node, p.scene_w, p.scene_h, p.camera.as_ref());
+
+        if plain_rect {
+            if !needs_post {
+                composite_quad(
+                    p.ctx,
+                    enc,
+                    &proc_rt.view,
+                    dest,
+                    &p.pool.alt,
+                    box_mvp,
+                    node.opacity as f32,
+                    &node.blend_mode,
+                    node.reveal.as_ref(),
+                    clip,
+                    true,
+                    false,
+                    p.color_space,
+                    p.out_w,
+                    p.out_h,
+                );
+                return Ok(());
+            }
+            clear_rt(enc, &p.pool.scratch_a);
+            composite_quad(
+                p.ctx,
+                enc,
+                &proc_rt.view,
+                &p.pool.scratch_a,
+                &p.pool.alt,
+                box_mvp,
+                1.0,
+                "normal",
+                None,
+                ClipRegion::default(),
+                true,
+                false,
+                p.color_space,
+                p.out_w,
+                p.out_h,
+            );
+            let finished = apply_post_stack(p, enc, node, &p.pool.scratch_a, dest)?;
+            composite_quad(
+                p.ctx,
+                enc,
+                &finished.view,
+                dest,
+                &p.pool.alt,
+                fullscreen_quad_mvp(),
+                node.opacity as f32,
+                &node.blend_mode,
+                node.reveal.as_ref(),
+                clip,
+                true,
+                false,
+                p.color_space,
+                p.out_w,
+                p.out_h,
+            );
+            return Ok(());
+        }
+
+        // Shaped procedural fill: mask procedural surface by layer silhouette.
+        let cached = p.raster_cache.get_or_rasterize(
+            &p.ctx.device,
+            &p.ctx.queue,
+            node,
+            p.raster_scale,
+            Some(p.fonts),
+            p.external,
+            p.time,
+        )?;
+        let sil_view = cached
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let cached_geom = CachedQuadGeom {
+            width: cached.width,
+            height: cached.height,
+            pad_x: cached.pad_x,
+            pad_y: cached.pad_y,
+            scale: cached.scale,
+        };
+        let mvp = build_layer_mvp_with_copy(
+            node,
+            cached_geom,
+            Affine2D::IDENTITY,
+            p.scene_w,
+            p.scene_h,
+            p.camera.as_ref(),
+        );
+        clear_rt(enc, &p.pool.aux_b);
+        composite_quad(
+            p.ctx,
+            enc,
+            &sil_view,
+            &p.pool.aux_b,
+            &p.pool.alt,
+            mvp,
+            1.0,
+            "normal",
+            None,
+            ClipRegion::default(),
+            cached.premultiplied,
+            true,
+            p.color_space,
+            p.out_w,
+            p.out_h,
+        );
+        clear_rt(enc, &p.pool.scratch_b);
+        composite_quad(
+            p.ctx,
+            enc,
+            &proc_rt.view,
+            &p.pool.scratch_b,
+            &p.pool.alt,
+            box_mvp,
+            1.0,
+            "normal",
+            None,
+            ClipRegion::default(),
+            true,
+            false,
+            p.color_space,
+            p.out_w,
+            p.out_h,
+        );
+        encode_mask_pass(
+            p.ctx,
+            enc,
+            &p.pool.scratch_b.view,
+            &p.pool.aux_b.view,
+            &p.pool.scratch_a,
+            MaskMode::Alpha,
+            false,
+            p.color_space,
+        );
+        let finished = if needs_post {
+            apply_post_stack(p, enc, node, &p.pool.scratch_a, dest)?
+        } else {
+            let out_rt = RenderTarget::new(
+                &p.ctx.device,
+                p.out_w,
+                p.out_h,
+                p.pool.format,
+                "kino-proc-masked",
+            );
+            copy_rt(enc, &p.pool.scratch_a, &out_rt);
+            out_rt
+        };
+        composite_quad(
+            p.ctx,
+            enc,
+            &finished.view,
+            dest,
+            &p.pool.alt,
+            fullscreen_quad_mvp(),
+            node.opacity as f32,
+            &node.blend_mode,
+            node.reveal.as_ref(),
+            clip,
+            true,
+            false,
+            p.color_space,
+            p.out_w,
+            p.out_h,
+        );
+        return Ok(());
+    }
+
     // 1. Backdrop Blur or Liquid Glass underneath the layer's own fill/stroke
     let has_bg_blur = node
         .background_blur
@@ -1494,18 +1842,19 @@ fn render_leaf_layer(
         pad_y: cached.pad_y,
         scale: cached.scale,
     };
-    let mvp =
-        build_layer_mvp_with_copy(node, cached_geom, Affine2D::IDENTITY, p.scene_w, p.scene_h);
+    let mvp = build_layer_mvp_with_copy(
+        node,
+        cached_geom,
+        Affine2D::IDENTITY,
+        p.scene_w,
+        p.scene_h,
+        p.camera.as_ref(),
+    );
     let premul = cached.premultiplied;
 
     if has_bg_blur || has_glass {
         encode_backdrop_fx(p, enc, node, dest, &layer_view, mvp, premul, clip);
     }
-
-    let needs_post = node.blur > 0.01
-        || !node.effects.is_empty()
-        || node.effect_preset.is_some()
-        || node.mask.is_some();
 
     if let Some(rep) = repeater_for_node(node) {
         let isolate = needs_post
@@ -1517,8 +1866,14 @@ fn render_leaf_layer(
                 if copy.opacity <= 0.0005 {
                     continue;
                 }
-                let copy_mvp =
-                    build_layer_mvp_with_copy(node, cached_geom, copy.matrix, p.scene_w, p.scene_h);
+                let copy_mvp = build_layer_mvp_with_copy(
+                    node,
+                    cached_geom,
+                    copy.matrix,
+                    p.scene_w,
+                    p.scene_h,
+                    p.camera.as_ref(),
+                );
                 composite_quad(
                     p.ctx,
                     enc,
@@ -1545,8 +1900,14 @@ fn render_leaf_layer(
             if copy.opacity <= 0.0005 {
                 continue;
             }
-            let copy_mvp =
-                build_layer_mvp_with_copy(node, cached_geom, copy.matrix, p.scene_w, p.scene_h);
+            let copy_mvp = build_layer_mvp_with_copy(
+                node,
+                cached_geom,
+                copy.matrix,
+                p.scene_w,
+                p.scene_h,
+                p.camera.as_ref(),
+            );
             composite_quad(
                 p.ctx,
                 enc,
@@ -1566,7 +1927,7 @@ fn render_leaf_layer(
             );
         }
         let finished = if needs_post {
-            apply_post_stack(p, enc, node, &p.pool.scratch_a)?
+            apply_post_stack(p, enc, node, &p.pool.scratch_a, dest)?
         } else {
             // Composite directly from scratch_a when only reveal/blend/opacity caused isolation.
             composite_quad(
@@ -1629,7 +1990,7 @@ fn render_leaf_layer(
         return Ok(());
     }
 
-    // Isolated leaf render -> blur/effects/mask -> composite onto dest
+    // Isolated leaf render -> blur/DOF/material/effects/mask/depthCut -> composite onto dest
     clear_rt(enc, &p.pool.scratch_a);
     composite_quad(
         p.ctx,
@@ -1648,7 +2009,7 @@ fn render_leaf_layer(
         p.out_w,
         p.out_h,
     );
-    let finished = apply_post_stack(p, enc, node, &p.pool.scratch_a)?;
+    let finished = apply_post_stack(p, enc, node, &p.pool.scratch_a, dest)?;
     composite_quad(
         p.ctx,
         enc,
@@ -1844,13 +2205,15 @@ fn find_node_by_id<'a>(nodes: &'a [RenderNode], id: &str) -> Option<&'a RenderNo
     None
 }
 
-/// Applies layer Gaussian blur, all evaluated effects + effectPreset, and mask, returning
+/// Applies layer Gaussian blur + camera DOF blur, stylized 3D/surface materials,
+/// all evaluated effects + effectPreset, mask, and monocular Depth Cut, returning
 /// an owned `RenderTarget` holding the processed premultiplied RGBA output.
 fn apply_post_stack(
     p: &mut NodePassCtx<'_>,
     enc: &mut wgpu::CommandEncoder,
     node: &RenderNode,
     input: &RenderTarget,
+    backdrop_dest: &RenderTarget,
 ) -> Result<RenderTarget, RenderError> {
     let fmt = p.pool.format;
     let is_hdr_flag = if p.color_space == ColorSpace::LinearHdr {
@@ -1862,9 +2225,33 @@ fn apply_post_stack(
     let mut nxt = RenderTarget::new(&p.ctx.device, p.out_w, p.out_h, fmt, "kino-post-b");
     copy_rt(enc, input, &cur);
 
-    // 1. Layer blur
-    if node.blur > 0.01 {
-        let sigma = ((node.blur as f32) * p.raster_scale).clamp(0.5, 32.0);
+    // 1. Stylized 3D/surface material (`extrude`, `chrome`, `glass`, `ink-bleed`)
+    if let Some(ref mat_spec) = node.material {
+        let backdrop_view = if mat_spec.kind == LayerMaterialKind::Glass {
+            copy_rt(enc, backdrop_dest, &p.pool.alt);
+            &p.pool.alt.view
+        } else {
+            &p.ctx.dummy_2d.view
+        };
+        encode_material_pass(
+            p.ctx,
+            enc,
+            mat_spec,
+            &cur.view,
+            backdrop_view,
+            &nxt,
+            p.out_w,
+            p.out_h,
+            p.raster_scale,
+            p.color_space,
+        );
+        std::mem::swap(&mut cur, &mut nxt);
+    }
+
+    // 2. Layer blur + automatic focus-distance Circle-of-Confusion DOF blur
+    let effective_blur = node.blur + dof_blur_for_node(p, node);
+    if effective_blur > 0.01 {
+        let sigma = ((effective_blur as f32) * p.raster_scale).clamp(0.5, 32.0);
         encode_blur_2pass(
             p.ctx,
             enc,
@@ -1916,7 +2303,7 @@ fn apply_post_stack(
                     upload_rgba_tex(&p.ctx.device, &p.ctx.queue, width, height, &rgba, "fx-part");
                 let pview = ptex.create_view(&wgpu::TextureViewDescriptor::default());
                 let mode = if additive { "add" } else { "normal" };
-                let box_mvp = build_node_box_mvp(node, p.scene_w, p.scene_h);
+                let box_mvp = build_node_box_mvp(node, p.scene_w, p.scene_h, p.camera.as_ref());
                 composite_quad(
                     p.ctx,
                     enc,
@@ -2201,7 +2588,455 @@ fn apply_post_stack(
         std::mem::swap(&mut cur, &mut nxt);
     }
 
+    // 4. Monocular Depth Cut occlusion & depth-driven DOF (`ExternalDepthFrame`)
+    if let (Some(dc), Some(depth_frame)) = (&node.depth_cut, resolve_depth_frame(p, node))
+        && depth_frame.width > 0
+        && depth_frame.height > 0
+        && depth_frame.values.len() >= (depth_frame.width as usize * depth_frame.height as usize)
+    {
+        let depth_tex = upload_depth_tex(&p.ctx.device, &p.ctx.queue, &depth_frame);
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let blur_rt;
+        let blur_view = if dc.dof_from_depth > 0.001 {
+            let sigma = ((dc.dof_from_depth as f32) * 14.0 * p.raster_scale).clamp(0.75, 28.0);
+            blur_rt = RenderTarget::new(&p.ctx.device, p.out_w, p.out_h, fmt, "kino-depth-dof");
+            encode_blur_2pass(
+                p.ctx,
+                enc,
+                &cur.view,
+                &p.pool.aux_a,
+                &blur_rt,
+                p.out_w,
+                p.out_h,
+                sigma,
+                p.color_space,
+            );
+            &blur_rt.view
+        } else {
+            &cur.view
+        };
+        encode_depth_cut_pass(
+            p.ctx,
+            enc,
+            dc,
+            &cur.view,
+            blur_view,
+            &depth_view,
+            &nxt,
+            p.color_space,
+        );
+        std::mem::swap(&mut cur, &mut nxt);
+    }
+
     Ok(cur)
+}
+
+/// Clips an isolated group render target against the group's exact 4x4 rotated/3D-projected
+/// rounded-rectangle silhouette (supporting nested rotated & 3D-camera clip masks).
+fn apply_projected_group_clip(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    group_rt: &RenderTarget,
+    radius: f64,
+    corner_radii: Option<[f64; 4]>,
+) -> Result<RenderTarget, RenderError> {
+    let mut sil_node = node.clone();
+    sil_node.id = format!("{}__clip_silhouette", node.id);
+    sil_node.fill = Paint::Solid("#ffffff".to_string());
+    sil_node.fill_enabled = true;
+    sil_node.stroke_width = 0.0;
+    sil_node.strokes.clear();
+    sil_node.shadow = None;
+    sil_node.shadows.clear();
+    sil_node.blur = 0.0;
+    sil_node.background_blur = None;
+    sil_node.glass = None;
+    sil_node.effects.clear();
+    sil_node.effect_preset = None;
+    sil_node.mask = None;
+    sil_node.material = None;
+    sil_node.procedural = None;
+    sil_node.depth_cut = None;
+    sil_node.kind = RenderNodeKind::Rectangle {
+        radius,
+        corner_radii,
+    };
+    let cached = p.raster_cache.get_or_rasterize(
+        &p.ctx.device,
+        &p.ctx.queue,
+        &sil_node,
+        p.raster_scale,
+        Some(p.fonts),
+        None,
+        p.time,
+    )?;
+    let sil_view = cached
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let cached_geom = CachedQuadGeom {
+        width: cached.width,
+        height: cached.height,
+        pad_x: cached.pad_x,
+        pad_y: cached.pad_y,
+        scale: cached.scale,
+    };
+    let mvp = build_layer_mvp_with_copy(
+        &sil_node,
+        cached_geom,
+        Affine2D::IDENTITY,
+        p.scene_w,
+        p.scene_h,
+        p.camera.as_ref(),
+    );
+    let mask_rt = RenderTarget::new(
+        &p.ctx.device,
+        p.out_w,
+        p.out_h,
+        p.pool.format,
+        "kino-proj-clip-mask",
+    );
+    clear_rt(enc, &mask_rt);
+    composite_quad(
+        p.ctx,
+        enc,
+        &sil_view,
+        &mask_rt,
+        &p.pool.alt,
+        mvp,
+        1.0,
+        "normal",
+        None,
+        ClipRegion::default(),
+        cached.premultiplied,
+        true,
+        p.color_space,
+        p.out_w,
+        p.out_h,
+    );
+    let out_rt = RenderTarget::new(
+        &p.ctx.device,
+        p.out_w,
+        p.out_h,
+        p.pool.format,
+        "kino-proj-clip-out",
+    );
+    encode_mask_pass(
+        p.ctx,
+        enc,
+        &group_rt.view,
+        &mask_rt.view,
+        &out_rt,
+        MaskMode::Alpha,
+        false,
+        p.color_space,
+    );
+    Ok(out_rt)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_material_pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    spec: &LayerMaterialSpec,
+    src_view: &wgpu::TextureView,
+    backdrop_view: &wgpu::TextureView,
+    dest: &RenderTarget,
+    out_w: u32,
+    out_h: u32,
+    raster_scale: f32,
+    color_space: ColorSpace,
+) {
+    let kind_id = match spec.kind {
+        LayerMaterialKind::Extrude => 0.0,
+        LayerMaterialKind::Chrome => 1.0,
+        LayerMaterialKind::Glass => 2.0,
+        LayerMaterialKind::InkBleed => 3.0,
+    };
+    let tint = if let Some(ref hex) = spec.tint {
+        let c = parse_css_color(hex);
+        [c[0], c[1], c[2], 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 0.0]
+    };
+    let u = MaterialUniforms {
+        p0: [
+            kind_id,
+            spec.depth_px.clamp(0.0, 200.0) as f32,
+            spec.bevel_px.clamp(0.0, 64.0) as f32,
+            (spec.light_angle_deg as f32).to_radians(),
+        ],
+        p1: [
+            spec.roughness.clamp(0.0, 1.0) as f32,
+            spec.metallic.clamp(0.0, 1.0) as f32,
+            spec.refraction.clamp(0.0, 1.0) as f32,
+            spec.intensity.clamp(0.0, 2.0) as f32,
+        ],
+        tint,
+        viewport: [
+            1.0 / out_w.max(1) as f32,
+            1.0 / out_h.max(1) as f32,
+            raster_scale.clamp(0.1, 4.0),
+            if color_space == ColorSpace::LinearHdr {
+                1.0
+            } else {
+                0.0
+            },
+        ],
+    };
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "material-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("material-bg"),
+        layout: &ctx.material_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(src_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(backdrop_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear_sampler),
+            },
+        ],
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("material-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &dest.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.pipes(color_space).material_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_procedural_pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    spec: &ProceduralBackdropSpec,
+    time: f64,
+    out_w: u32,
+    out_h: u32,
+    color_space: ColorSpace,
+    dest: &RenderTarget,
+) {
+    let preset_id = match spec.preset {
+        ProceduralBackdropPreset::LiquidMetal => 0.0,
+        ProceduralBackdropPreset::OpticalCaustics => 1.0,
+        ProceduralBackdropPreset::KineticHalftone => 2.0,
+        ProceduralBackdropPreset::VolumetricHaze => 3.0,
+        ProceduralBackdropPreset::ChromaticRibbon => 4.0,
+    };
+    let ca = parse_css_color(&spec.color_a);
+    let cb = parse_css_color(&spec.color_b);
+    let cc = if let Some(ref c) = spec.color_c {
+        parse_css_color(c)
+    } else {
+        [
+            (cb[0] * 1.25 + 0.15).min(1.0),
+            (cb[1] * 1.25 + 0.15).min(1.0),
+            (cb[2] * 1.25 + 0.15).min(1.0),
+            1.0,
+        ]
+    };
+    let u = ProceduralUniforms {
+        color_a: ca,
+        color_b: cb,
+        color_c: cc,
+        p0: [
+            preset_id,
+            (time * spec.speed.clamp(0.0, 10.0)) as f32,
+            spec.scale.clamp(0.05, 20.0) as f32,
+            spec.detail.clamp(0.0, 1.0) as f32,
+        ],
+        p1: [
+            spec.contrast.clamp(0.0, 4.0) as f32,
+            (spec.seed % 10_000) as f32,
+            spec.intensity.clamp(0.0, 2.0) as f32,
+            if color_space == ColorSpace::LinearHdr {
+                1.0
+            } else {
+                0.0
+            },
+        ],
+        viewport: [
+            out_w.max(1) as f32,
+            out_h.max(1) as f32,
+            out_w.max(1) as f32 / out_h.max(1) as f32,
+            0.0,
+        ],
+    };
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "procedural-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("procedural-bg"),
+        layout: &ctx.procedural_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ubuf.as_entire_binding(),
+        }],
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("procedural-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &dest.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.pipes(color_space).procedural_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn upload_depth_tex(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame: &ExternalDepthFrame,
+) -> wgpu::Texture {
+    let w = frame.width.max(1);
+    let h = frame.height.max(1);
+    let count = (w as usize) * (h as usize);
+    let mut bytes = Vec::with_capacity(count);
+    for &v in frame.values.iter().take(count) {
+        let clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        bytes.push((clamped * 255.0).round() as u8);
+    }
+    if bytes.len() < count {
+        bytes.resize(count, 255);
+    }
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("kino-depth-sidecar"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    tex
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_depth_cut_pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    spec: &DepthCutSpec,
+    src_view: &wgpu::TextureView,
+    blur_view: &wgpu::TextureView,
+    depth_view: &wgpu::TextureView,
+    dest: &RenderTarget,
+    color_space: ColorSpace,
+) {
+    let u = DepthCutUniforms {
+        params: [
+            spec.z_threshold.clamp(0.0, 1.0) as f32,
+            spec.feather.clamp(0.0, 1.0) as f32,
+            if spec.invert { 1.0 } else { 0.0 },
+            spec.dof_from_depth.clamp(0.0, 1.0) as f32,
+        ],
+    };
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "depth-cut-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("depth-cut-bg"),
+        layout: &ctx.depth_cut_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(src_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(blur_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(depth_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear_sampler),
+            },
+        ],
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("depth-cut-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &dest.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.pipes(color_space).depth_cut_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2854,6 +3689,7 @@ fn build_layer_mvp_with_copy(
     copy_matrix: Affine2D,
     scene_w: f32,
     scene_h: f32,
+    camera: Option<&CameraState>,
 ) -> [[f32; 4]; 4] {
     let local_w = node.transform.width.max(1.0);
     let local_h = node.transform.height.max(1.0);
@@ -2877,6 +3713,46 @@ fn build_layer_mvp_with_copy(
     ]);
     let combined_world = node.transform.world_matrix.multiply(copy_matrix);
     let [a, b, c, d, e, f] = combined_world.0;
+
+    if let Some(cam) = camera {
+        let wz = node.transform.world_z;
+        let world = Mat4::from_rows([
+            [a, c, 0.0, e],
+            [b, d, 0.0, f],
+            [0.0, 0.0, 1.0, wz],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        let mut model = world.multiply(uv_to_local);
+        if node.transform.has_tilt
+            && let Some(ref tilt_state) = node.transform.tilt_state
+        {
+            let center = node
+                .transform
+                .world_matrix
+                .transform_point(local_w * 0.5, local_h * 0.5);
+            let rx = tilt_state.rotate_x.clamp(-89.0, 89.0).to_radians();
+            let ry = tilt_state.rotate_y.clamp(-89.0, 89.0).to_radians();
+            let (sx, cx) = rx.sin_cos();
+            let (sy, cy) = ry.sin_cos();
+            let rot3d = Mat4::from_rows([
+                [cy, 0.0, sy, 0.0],
+                [sy * sx, cx, -cy * sx, 0.0],
+                [-sy * cx, sx, cy * cx, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]);
+            let tilt_m = Mat4::translate(center.x, center.y, wz)
+                .multiply(rot3d)
+                .multiply(Mat4::translate(-center.x, -center.y, -wz));
+            model = tilt_m.multiply(model);
+        }
+        let vp = camera_view_projection(
+            cam,
+            f64::from(scene_w.max(1.0)),
+            f64::from(scene_h.max(1.0)),
+        );
+        return mat4_to_f32_cols(vp.multiply(model));
+    }
+
     let world = Mat4::from_rows([
         [a, c, 0.0, e],
         [b, d, 0.0, f],
@@ -2906,7 +3782,12 @@ fn build_layer_mvp_with_copy(
     mat4_to_f32_cols(ortho.multiply(model))
 }
 
-fn build_node_box_mvp(node: &RenderNode, scene_w: f32, scene_h: f32) -> [[f32; 4]; 4] {
+fn build_node_box_mvp(
+    node: &RenderNode,
+    scene_w: f32,
+    scene_h: f32,
+    camera: Option<&CameraState>,
+) -> [[f32; 4]; 4] {
     let local_w = node.transform.width.max(1.0);
     let local_h = node.transform.height.max(1.0);
     let uv_to_local = Mat4::from_rows([
@@ -2916,6 +3797,46 @@ fn build_node_box_mvp(node: &RenderNode, scene_w: f32, scene_h: f32) -> [[f32; 4
         [0.0, 0.0, 0.0, 1.0],
     ]);
     let [a, b, c, d, e, f] = node.transform.world_matrix.0;
+
+    if let Some(cam) = camera {
+        let wz = node.transform.world_z;
+        let world = Mat4::from_rows([
+            [a, c, 0.0, e],
+            [b, d, 0.0, f],
+            [0.0, 0.0, 1.0, wz],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        let mut model = world.multiply(uv_to_local);
+        if node.transform.has_tilt
+            && let Some(ref tilt_state) = node.transform.tilt_state
+        {
+            let center = node
+                .transform
+                .world_matrix
+                .transform_point(local_w * 0.5, local_h * 0.5);
+            let rx = tilt_state.rotate_x.clamp(-89.0, 89.0).to_radians();
+            let ry = tilt_state.rotate_y.clamp(-89.0, 89.0).to_radians();
+            let (sx, cx) = rx.sin_cos();
+            let (sy, cy) = ry.sin_cos();
+            let rot3d = Mat4::from_rows([
+                [cy, 0.0, sy, 0.0],
+                [sy * sx, cx, -cy * sx, 0.0],
+                [-sy * cx, sx, cy * cx, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]);
+            let tilt_m = Mat4::translate(center.x, center.y, wz)
+                .multiply(rot3d)
+                .multiply(Mat4::translate(-center.x, -center.y, -wz));
+            model = tilt_m.multiply(model);
+        }
+        let vp = camera_view_projection(
+            cam,
+            f64::from(scene_w.max(1.0)),
+            f64::from(scene_h.max(1.0)),
+        );
+        return mat4_to_f32_cols(vp.multiply(model));
+    }
+
     let world = Mat4::from_rows([
         [a, c, 0.0, e],
         [b, d, 0.0, f],

@@ -19,7 +19,7 @@ use kino_geom::shapes::{
     EllipseSpec, RectangleSpec, StarSpec, ellipse_contours, rectangle_contours, star_contours,
 };
 use kino_schema::{FillRule, Gradient, GradientType, Paint, StrokeAlign, StrokeCap, StrokeJoin};
-use kino_text::{ColorGlyphData, FontRegistry, FontSpec, TextLayoutInput, layout_text};
+use kino_text::{ColorGlyphData, FontRegistry, FontSpec, TextLayoutInput};
 use lru::LruCache;
 use serde_json::Value;
 use tiny_skia::{
@@ -49,6 +49,18 @@ pub struct ExternalRgbaFrame {
     pub premultiplied: bool,
     /// Optional cache tag (e.g. frame number or hash) to avoid redundant uploads.
     pub content_hash: u64,
+}
+
+/// Pure monocular depth sidecar frame passed into `GpuCompositor` without coupling
+/// `kino-render-gpu` to `kino-platform` or `kino-ml`.
+///
+/// Values are normalized in `[0.0, 1.0]` where `0.0` is near (foreground) and `1.0` is far
+/// (background), stored in row-major order (`width * height` floats).
+#[derive(Debug, Clone)]
+pub struct ExternalDepthFrame {
+    pub width: u32,
+    pub height: u32,
+    pub values: Vec<f32>,
 }
 
 /// One drawing of a traced line art side file (`trace_image lines:true`): open strokes in the
@@ -101,6 +113,12 @@ pub trait ExternalLayerSource: Send + Sync {
     fn script_frame(&self, _ask: &ScriptFrameAsk<'_>) -> Option<ExternalRgbaFrame> {
         None
     }
+
+    /// Supplies an optional normalized depth sidecar frame (`0.0` = near, `1.0` = far)
+    /// for a footage layer (`media_layer_id`) or the active scene (`None`).
+    fn depth_frame(&self, _media_layer_id: Option<&str>, _time: f64) -> Option<ExternalDepthFrame> {
+        None
+    }
 }
 
 /// What a script layer's picture is asked for: the layer, the scene time, its size in layer
@@ -124,6 +142,7 @@ pub struct MemoryLayerSource {
     images: HashMap<String, ExternalRgbaFrame>,
     svgs: HashMap<String, String>,
     video_frames: HashMap<String, Vec<ExternalRgbaFrame>>,
+    depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
 }
 
 impl MemoryLayerSource {
@@ -160,6 +179,16 @@ impl MemoryLayerSource {
     ) {
         self.video_frames.insert(src.into(), frames);
     }
+
+    /// Registers a normalized depth sidecar frame (`0.0` = near, `1.0` = far) for a specific
+    /// media layer ID or as the scene-wide default (`None`).
+    pub fn insert_depth_frame(
+        &mut self,
+        media_layer_id: Option<String>,
+        frame: ExternalDepthFrame,
+    ) {
+        self.depth_frames.insert(media_layer_id, frame);
+    }
 }
 
 impl ExternalLayerSource for MemoryLayerSource {
@@ -194,6 +223,15 @@ impl ExternalLayerSource for MemoryLayerSource {
             return rasterize_svg_markup(svg, width.max(1), height.max(1)).ok();
         }
         None
+    }
+
+    fn depth_frame(&self, media_layer_id: Option<&str>, _time: f64) -> Option<ExternalDepthFrame> {
+        if let Some(id) = media_layer_id
+            && let Some(frame) = self.depth_frames.get(&Some(id.to_string()))
+        {
+            return Some(frame.clone());
+        }
+        self.depth_frames.get(&None).cloned()
     }
 }
 
@@ -706,6 +744,53 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
                     }
                 }
             }
+        }
+        pad_x = pad_x.min(1200.0);
+        pad_y = pad_y.min(1200.0);
+    }
+    // Text-on-path (`arc`, `wave`, `circle`, `bezier`) can curve glyphs beyond the resting box.
+    if let RenderNodeKind::Text(text_data) = &node.kind
+        && let Some(ref tp) = text_data.text_path
+    {
+        let local_w = node.transform.width.max(1.0);
+        let local_h = node.transform.height.max(1.0);
+        if let Some(ref shaped) = text_data.shaped {
+            let stroke_margin = node
+                .strokes
+                .iter()
+                .map(|s| s.width)
+                .fold(node.stroke_width, f64::max)
+                + 8.0;
+            for line in &shaped.lines {
+                for g in &line.glyphs {
+                    if g.hidden {
+                        continue;
+                    }
+                    let placed = kino_text::outline::place_glyph_outline(g);
+                    if let Some(ink) = placed.ink_box {
+                        let x0 = line.x + ink.x - stroke_margin;
+                        let y0 = line.y + ink.y - stroke_margin;
+                        let x1 = line.x + ink.x + ink.width + stroke_margin;
+                        let y1 = line.y + ink.y + ink.height + stroke_margin;
+                        if x0 < 0.0 {
+                            pad_x = pad_x.max((-x0) as f32);
+                        }
+                        if x1 > local_w {
+                            pad_x = pad_x.max((x1 - local_w) as f32);
+                        }
+                        if y0 < 0.0 {
+                            pad_y = pad_y.max((-y0) as f32);
+                        }
+                        if y1 > local_h {
+                            pad_y = pad_y.max((y1 - local_h) as f32);
+                        }
+                    }
+                }
+            }
+        } else {
+            let reach = (tp.amplitude.abs() + text_data.font_size * 2.0) as f32;
+            pad_x = pad_x.max(reach);
+            pad_y = pad_y.max(reach);
         }
         pad_x = pad_x.min(1200.0);
         pad_y = pad_y.min(1200.0);
@@ -1746,7 +1831,7 @@ fn draw_text_layer(
                 ..Default::default()
             }
         };
-        match layout_text(&input, reg) {
+        match kino_text::layout_text_with_path(&input, text_data.text_path.as_ref(), reg) {
             Ok(s) => {
                 owned_shaped = s;
                 &owned_shaped

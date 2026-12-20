@@ -349,6 +349,16 @@ fn shape_face_run(run: &ItemizedRun) -> Result<ShapedRunInternal, TextError> {
             }
         }
 
+        let synthetic_wdth = if !run.face.face.entry.variable_axes.contains_key("wdth")
+            && let Some(&wdth) = run.style.font.axes.get("wdth")
+            && wdth.is_finite()
+            && (wdth - 100.0).abs() > 0.5
+        {
+            (wdth / 100.0).clamp(0.25, 2.0)
+        } else {
+            1.0
+        };
+
         let glyph = ShapedGlyph {
             glyph_id: gid16,
             face_id: run.face.face.entry.id.clone(),
@@ -359,17 +369,17 @@ fn shape_face_run(run: &ItemizedRun) -> Result<ShapedRunInternal, TextError> {
             level: run.level,
             hidden,
             missing: false,
-            x: f64::from(pos.x_offset) * scale,
+            x: f64::from(pos.x_offset) * scale * synthetic_wdth,
             y: -f64::from(pos.y_offset) * scale,
             advance: if hidden {
                 0.0
             } else {
-                f64::from(pos.x_advance) * scale
+                f64::from(pos.x_advance) * scale * synthetic_wdth
             },
             scale,
             rotation: run.style.rotation,
             shift: lift,
-            stretch_x: run.style.scale_x,
+            stretch_x: run.style.scale_x * synthetic_wdth,
             stretch_y: run.style.scale_y,
             fill: run.style.fill.clone(),
             bounds,
@@ -819,6 +829,19 @@ pub fn layout_text(input: &TextLayoutInput, fonts: &FontRegistry) -> Result<Shap
         line_height,
         lines: shaped_lines,
     })
+}
+
+/// Shapes and lays out text via `layout_text` and optionally warps glyphs onto `text_path`.
+pub fn layout_text_with_path(
+    input: &TextLayoutInput,
+    text_path: Option<&kino_schema::TextPathSpec>,
+    registry: &FontRegistry,
+) -> Result<ShapedText, TextError> {
+    let mut shaped = layout_text(input, registry)?;
+    if let Some(spec) = text_path {
+        crate::text_path::apply_text_path(&mut shaped, spec);
+    }
+    Ok(shaped)
 }
 
 /// Computes the intrinsic resized `(x, y, width, height)` box preserving alignment anchors,

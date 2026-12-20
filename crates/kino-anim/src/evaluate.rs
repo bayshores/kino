@@ -22,10 +22,11 @@ use kino_geom::path::{
 };
 use kino_geom::prng::{Mulberry32, behavior_hash_u32};
 use kino_schema::{
-    Animation, AnimationFillMode, AnimationKey, BoxStyleKind, EasingSpec, EffectAnimation,
-    KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor, ScatterSpec, Scene,
-    SceneFinish, ShadowChannel, TextLoop, TextResize, TextStyleRange, TextUnit, TextUnitOrder,
-    TimedAnimation, create_layer_with_id,
+    Animation, AnimationFillMode, AnimationKey, BoxStyleKind, CameraSpec, EasingSpec,
+    EffectAnimation, KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor,
+    ScatterSpec, Scene, SceneFinish, ShadowChannel, TextLoop, TextResize, TextStyleRange, TextUnit,
+    TextUnitOrder, TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS, create_layer_with_id,
+    variable_font_axis_bounds, variable_font_axis_tag,
 };
 use kino_text::{
     FontRegistry, RangeMode, RangeShape, SweepValue, TextRangeSelector, interpolate_axes,
@@ -38,7 +39,7 @@ use crate::AnimError;
 use crate::behavior::{
     behavior_jumps, behavior_offset, behavior_time, has_offsets, overshoot_offset,
 };
-use crate::easing::easing_at_or_linear;
+use crate::easing::{easing_at_or_linear, solve_spring, spring_progress};
 use crate::playback::{
     MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_frame_state, resolve_playback,
 };
@@ -1451,8 +1452,16 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                             return false;
                         }
                     }
-                    "letterSpacing" | "lineHeight" | "axes" => {
+                    "letterSpacing" | "lineHeight" | "axes" | "fontWght" | "fontWdth"
+                    | "fontOpsz" | "fontSlnt" | "textPath" | "textPathOffset" => {
                         if layer.layer_type != LayerType::Text {
+                            return false;
+                        }
+                    }
+                    "camera" | "panDeg" | "tiltDeg" | "rollDeg" | "fovDeg" | "focalLengthMm"
+                    | "focusDistance" | "apertureFstop" | "dofStrength" | "handheldShake"
+                    | "handheldFreqHz" => {
+                        if layer.layer_type != LayerType::Camera {
                             return false;
                         }
                     }
@@ -2083,6 +2092,19 @@ fn interpolate_channel(
             }
             Value::Object(merged)
         }
+        "camera" | "textPath" => {
+            let mut merged = target
+                .get(key)
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            if let Value::Object(interp) = interpolate_json_value(from_v, to_v, eased) {
+                for (k, v) in interp {
+                    merged.insert(k, v);
+                }
+            }
+            Value::Object(merged)
+        }
         "volume" if !has_step && is_power_fade(anim, from_v, to_v) => {
             let fv = from_v.as_f64().unwrap_or(0.0);
             let tv = to_v.as_f64().unwrap_or(0.0);
@@ -2459,6 +2481,7 @@ fn apply_operations(
             );
         }
 
+        let spring_spec = anim.spring_physics();
         let mut progress = if duration <= 0.0 {
             1.0
         } else {
@@ -2467,7 +2490,11 @@ fn apply_operations(
         if progress > 1.0 - 1e-12 {
             progress = 1.0;
         }
-        let raw_eased = easing_at_or_linear(Some(&anim.easing), progress, anim.intensity);
+        let raw_eased = if let Some(sp) = spring_spec {
+            spring_progress(sp, local.max(0.0), sp.initial_velocity).value
+        } else {
+            easing_at_or_linear(Some(&anim.easing), progress, anim.intensity)
+        };
         let mut eased = discrete_progress(anim.discrete.as_ref(), raw_eased);
         let step = anim
             .keys
@@ -2543,16 +2570,31 @@ fn apply_operations(
                 .or_else(|| target.get(key))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let mut next_val = interpolate_channel(
-                key,
-                target,
-                &anim,
-                &from_val,
-                &to_val,
-                eased,
-                progress,
-                step.is_some(),
-            );
+            let mut next_val = if let (Some(sp), None, Some(fv), Some(tv)) =
+                (spring_spec, &step, from_val.as_f64(), to_val.as_f64())
+                && anim.range.is_none()
+                && anim.discrete.is_none()
+            {
+                let v_in =
+                    compute_incoming_velocity_at(layer, layer_map, ordered, index, start, key, ctx);
+                let mut val =
+                    solve_spring(sp, fv, tv, local.max(0.0), v_in + sp.initial_velocity).value;
+                if key == "opacity" {
+                    val = val.clamp(0.0, 1.0);
+                }
+                json!(val)
+            } else {
+                interpolate_channel(
+                    key,
+                    target,
+                    &anim,
+                    &from_val,
+                    &to_val,
+                    eased,
+                    progress,
+                    step.is_some(),
+                )
+            };
             if let (Some(off), Some(mut n)) = (offsets, next_val.as_f64()) {
                 n += behavior_offset(Some(off), key, local.min(duration), duration);
                 if key == "opacity" {
@@ -2755,6 +2797,87 @@ fn record_resize_if_needed(
         width_after: after_w,
         transform: tf,
     });
+}
+
+fn animation_touches_key(anim: &Animation, key: &str) -> bool {
+    match anim {
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+            t.from.contains_key(key)
+                || t.to.contains_key(key)
+                || t.keys
+                    .as_ref()
+                    .is_some_and(|ks| ks.iter().any(|k| k.value.contains_key(key)))
+        }
+        _ => false,
+    }
+}
+
+/// Computes the instantaneous incoming velocity `d(key)/dt` at `start` produced by
+/// preceding animations `ordered[..index]` for continuous-velocity spring handoff.
+#[allow(clippy::too_many_arguments)]
+fn compute_incoming_velocity_at(
+    layer: &Layer,
+    layer_map: &Map<String, Value>,
+    ordered: &[OrderedAnim],
+    index: usize,
+    start: f64,
+    key: &str,
+    ctx: &EvalContext<'_>,
+) -> f64 {
+    if index == 0 || !start.is_finite() || start <= 1e-5 {
+        return 0.0;
+    }
+    let earlier: Vec<OrderedAnim> = ordered[..index]
+        .iter()
+        .filter(|item| item.animation.is_enabled() && animation_touches_key(&item.animation, key))
+        .cloned()
+        .collect();
+    if earlier.is_empty() {
+        return 0.0;
+    }
+    let dt = 1e-4_f64.min(start * 0.5);
+    if dt <= 1e-9 {
+        return 0.0;
+    }
+    let only = [key];
+    let mut state_a = layer_map.clone();
+    let mut inits_a = HashMap::new();
+    apply_operations(
+        &mut state_a,
+        layer,
+        layer_map,
+        &earlier,
+        start - dt,
+        ctx,
+        Some(&only),
+        false,
+        &mut inits_a,
+        None,
+        None,
+    );
+    let mut state_b = layer_map.clone();
+    let mut inits_b = HashMap::new();
+    apply_operations(
+        &mut state_b,
+        layer,
+        layer_map,
+        &earlier,
+        start,
+        ctx,
+        Some(&only),
+        false,
+        &mut inits_b,
+        None,
+        None,
+    );
+    let (Some(va), Some(vb)) = (
+        state_a.get(key).and_then(Value::as_f64),
+        state_b.get(key).and_then(Value::as_f64),
+    ) else {
+        return 0.0;
+    };
+    let vel = (vb - va) / dt;
+    if vel.is_finite() { vel } else { 0.0 }
 }
 
 fn compute_initial_state(
@@ -2974,6 +3097,98 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
     }
 
     let mut evaluated: Layer = serde_json::from_value(Value::Object(target))?;
+
+    // Sync animated variable-font axis channels (`fontWght`, `fontWdth`, `fontOpsz`, `fontSlnt`)
+    // into `evaluated.axes` (and `font_weight` for `fontWght`) so `kino-text` applies real
+    // OpenType variation coordinates per frame and per unit.
+    if styled.layer_type == LayerType::Text {
+        let mut has_animated_axes = enabled.iter().any(|a| {
+            matches!(
+                a,
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t)
+                    if t.from.keys().chain(t.to.keys()).any(|k| {
+                        k == "axes" || VARIABLE_FONT_AXIS_CHANNELS.contains(&k.as_str())
+                    })
+            )
+        });
+        for prop in VARIABLE_FONT_AXIS_CHANNELS {
+            if let Some(raw) = evaluated.extra.get(prop).and_then(Value::as_f64)
+                && raw.is_finite()
+                && let Some(tag) = variable_font_axis_tag(prop)
+            {
+                let clamped = if let Some((lo, hi)) = variable_font_axis_bounds(prop) {
+                    raw.clamp(lo, hi)
+                } else {
+                    raw
+                };
+                evaluated
+                    .axes
+                    .get_or_insert_with(BTreeMap::new)
+                    .insert(tag.to_string(), clamped);
+                if prop == "fontWght" {
+                    evaluated.font_weight = clamped;
+                }
+                has_animated_axes = true;
+            }
+        }
+        if has_animated_axes {
+            evaluated
+                .extra
+                .insert("_animatedAxes".to_string(), Value::Bool(true));
+        }
+        if let Some(off) = evaluated
+            .extra
+            .get("textPathOffset")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            && let Some(ref mut tp) = evaluated.text_path
+        {
+            tp.offset = off.clamp(-10.0, 10.0);
+        }
+    }
+
+    // Sync flat animated camera channels (`panDeg`, `tiltDeg`, `rollDeg`, `fovDeg`, etc.)
+    // into `evaluated.camera` (`CameraSpec`).
+    if styled.layer_type == LayerType::Camera {
+        let cam = evaluated.camera.get_or_insert_with(CameraSpec::default);
+        let read_extra = |key: &str| {
+            evaluated
+                .extra
+                .get(key)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite())
+        };
+        if let Some(v) = read_extra("panDeg") {
+            cam.pan_deg = v.clamp(-360.0, 360.0);
+        }
+        if let Some(v) = read_extra("tiltDeg") {
+            cam.tilt_deg = v.clamp(-180.0, 180.0);
+        }
+        if let Some(v) = read_extra("rollDeg") {
+            cam.roll_deg = v.clamp(-360.0, 360.0);
+        }
+        if let Some(v) = read_extra("fovDeg") {
+            cam.fov_deg = v.clamp(5.0, 150.0);
+        }
+        if let Some(v) = read_extra("focalLengthMm") {
+            cam.focal_length_mm = v.clamp(8.0, 400.0);
+        }
+        if let Some(v) = read_extra("focusDistance") {
+            cam.focus_distance = v.clamp(-100_000.0, 100_000.0);
+        }
+        if let Some(v) = read_extra("apertureFstop") {
+            cam.aperture_fstop = v.clamp(0.7, 32.0);
+        }
+        if let Some(v) = read_extra("dofStrength") {
+            cam.dof_strength = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = read_extra("handheldShake") {
+            cam.handheld_shake = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = read_extra("handheldFreqHz") {
+            cam.handheld_freq_hz = v.clamp(0.0, 20.0);
+        }
+    }
 
     // Auto-height text reflow height delta for resize anchor shifts.
     if styled.layer_type == LayerType::Text

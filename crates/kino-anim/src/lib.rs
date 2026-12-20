@@ -52,8 +52,9 @@ pub use components::{
     shift_animation,
 };
 pub use easing::{
-    DEFAULT_CUSTOM, EASINGS, bell, cubic_bezier_at, easing_at, easing_at_or_linear, easing_bezier,
-    easing_breakpoints, normalize_easing, normalize_intensity, steps_count,
+    DEFAULT_CUSTOM, EASINGS, SpringSample, bell, cubic_bezier_at, easing_at, easing_at_or_linear,
+    easing_bezier, easing_breakpoints, normalize_easing, normalize_intensity, solve_spring,
+    spring_progress, steps_count,
 };
 pub use effects::{
     DEFAULT_PEAK, EFFECT_GROUPS, EffectDefinition, EffectKind, EffectParamSchema, EffectParamType,
@@ -103,8 +104,8 @@ pub use presets::{
     preset_values_for_frame, resolve_preset, shown_opacity,
 };
 pub use render_tree::{
-    RenderAudioTrack, RenderLineArt, RenderMask, RenderMediaState, RenderNode, RenderNodeKind,
-    RenderReveal, RenderTextData, RenderTextUnit, RenderTransform, RenderTree, RenderTreeOptions,
-    build_render_tree, build_render_tree_for_scene,
+    RenderAudioTrack, RenderCamera, RenderLineArt, RenderMask, RenderMediaState, RenderNode,
+    RenderNodeKind, RenderReveal, RenderTextData, RenderTextUnit, RenderTransform, RenderTree,
+    RenderTreeOptions, build_render_tree, build_render_tree_for_scene,
     build_render_tree_for_scene_with_reduced_motion, build_render_tree_with_reduced_motion,
 };

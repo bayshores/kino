@@ -2265,3 +2265,465 @@ fn fs_accum_resolve(in: FsTriOut) -> @location(0) vec4<f32> {
     let s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
     return clamp(s, vec4<f32>(0.0), vec4<f32>(1.0));
 }
+
+// ============================================================================
+// 9. Stylized 3D/Surface Layer Materials (extrude, chrome, glass, ink-bleed)
+// ============================================================================
+
+struct MaterialUniforms {
+    /// x = kind (0=extrude, 1=chrome, 2=glass, 3=ink-bleed), y = depth_px, z = bevel_px, w = light_angle_rad
+    p0: vec4<f32>,
+    /// x = roughness, y = metallic, z = refraction, w = intensity
+    p1: vec4<f32>,
+    /// rgb = tint color (sRGB), w = has_tint (0 or 1)
+    tint: vec4<f32>,
+    /// x = 1/width, y = 1/height, z = raster_scale, w = is_linear_hdr (0 or 1)
+    viewport: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> mat_u: MaterialUniforms;
+@group(0) @binding(1) var mat_src: texture_2d<f32>;
+@group(0) @binding(2) var mat_backdrop: texture_2d<f32>;
+@group(0) @binding(3) var mat_sampler: sampler;
+
+fn mat_hash21(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn mat_vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mat_hash21(i);
+    let b = mat_hash21(i + vec2<f32>(1.0, 0.0));
+    let c = mat_hash21(i + vec2<f32>(0.0, 1.0));
+    let d = mat_hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn mat_fbm3(p: vec2<f32>) -> f32 {
+    var v = 0.0;
+    var amp = 0.5;
+    var q = p;
+    for (var i = 0; i < 3; i = i + 1) {
+        v += amp * mat_vnoise(q);
+        q = q * 2.03 + vec2<f32>(17.1, 31.7);
+        amp *= 0.5;
+    }
+    return v;
+}
+
+fn mat_bevel_normal(uv: vec2<f32>, radius_px: f32, texel: vec2<f32>) -> vec3<f32> {
+    let r = max(radius_px, 1.0) * texel;
+    let a_l = textureSampleLevel(mat_src, mat_sampler, clamp(uv - vec2<f32>(r.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let a_r = textureSampleLevel(mat_src, mat_sampler, clamp(uv + vec2<f32>(r.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let a_u = textureSampleLevel(mat_src, mat_sampler, clamp(uv - vec2<f32>(0.0, r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let a_d = textureSampleLevel(mat_src, mat_sampler, clamp(uv + vec2<f32>(0.0, r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let d_r = r * 0.7071;
+    let a_ul = textureSampleLevel(mat_src, mat_sampler, clamp(uv + vec2<f32>(-d_r.x, -d_r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let a_ur = textureSampleLevel(mat_src, mat_sampler, clamp(uv + vec2<f32>(d_r.x, -d_r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let a_dl = textureSampleLevel(mat_src, mat_sampler, clamp(uv + vec2<f32>(-d_r.x, d_r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let a_dr = textureSampleLevel(mat_src, mat_sampler, clamp(uv + vec2<f32>(d_r.x, d_r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let gx = (a_r - a_l) + 0.5 * ((a_ur + a_dr) - (a_ul + a_dl));
+    let gy = (a_d - a_u) + 0.5 * ((a_dl + a_dr) - (a_ul + a_ur));
+    return normalize(vec3<f32>(-gx * 2.2, -gy * 2.2, 0.58));
+}
+
+fn mat_studio_env(refl: vec3<f32>, rough: f32, light_angle: f32, is_hdr: bool) -> vec3<f32> {
+    let ca = cos(light_angle);
+    let sa = sin(light_angle);
+    let rx = refl.x * ca - refl.y * sa;
+    let ry = refl.x * sa + refl.y * ca;
+    let sky_t = clamp(ry * 0.5 + 0.5, 0.0, 1.0);
+    let top_col = vec3<f32>(0.96, 0.98, 1.04);
+    let mid_dark = vec3<f32>(0.10, 0.13, 0.19);
+    let bot_col = vec3<f32>(0.42, 0.45, 0.52);
+    // Crisp dark studio horizon reflection band that softens with roughness
+    let band_w = mix(0.08, 0.42, rough);
+    let horizon = exp(-((ry - 0.04) * (ry - 0.04)) / max(band_w * band_w, 0.002));
+    var env = mix(bot_col, top_col, smoothstep(0.18, 0.84, sky_t));
+    env = mix(env, mid_dark, horizon * (1.0 - rough * 0.45));
+    // Overhead studio softbox strip
+    let strip_w = mix(0.14, 0.55, rough);
+    let softbox = exp(-((ry - 0.58) * (ry - 0.58)) / max(strip_w * strip_w, 0.004))
+        * (0.7 + 0.3 * cos(rx * 3.14159));
+    let peak_boost = select(0.75, 1.85, is_hdr);
+    env += vec3<f32>(1.0, 0.99, 0.96) * softbox * peak_boost;
+    return env;
+}
+
+@fragment
+fn fs_material(in: FsTriOut) -> @location(0) vec4<f32> {
+    let kind = i32(round(mat_u.p0.x));
+    let depth_px = max(mat_u.p0.y, 0.0);
+    let bevel_px = max(mat_u.p0.z, 0.0);
+    let light_angle = mat_u.p0.w;
+    let rough = clamp(mat_u.p1.x, 0.0, 1.0);
+    let metallic = clamp(mat_u.p1.y, 0.0, 1.0);
+    let refraction = clamp(mat_u.p1.z, 0.0, 1.0);
+    let intensity = clamp(mat_u.p1.w, 0.0, 2.0);
+    let texel = mat_u.viewport.xy;
+    let scale = max(mat_u.viewport.z, 0.1);
+    let is_hdr = mat_u.viewport.w > 0.5;
+    let has_tint = mat_u.tint.a > 0.5;
+    let tint_rgb = select(mat_u.tint.rgb, srgb_to_linear(mat_u.tint.rgb), is_hdr);
+
+    let base = textureSampleLevel(mat_src, mat_sampler, in.uv, 0.0);
+    let base_rgb = base.rgb / max(base.a, 1e-5);
+    let ldir = vec2<f32>(cos(light_angle), sin(light_angle));
+    let l3 = normalize(vec3<f32>(ldir.x, ldir.y, 0.72));
+
+    if (kind == 0) {
+        // 0: 3D Extrude (bounded 24-step directional extrusion + bevel specular)
+        let ext_len = clamp(depth_px * scale, 0.0, 160.0);
+        var ext_col = vec4<f32>(0.0);
+        if (ext_len > 0.25) {
+            let step_vec = vec2<f32>(-ldir.x, -ldir.y) * (ext_len / 24.0) * texel;
+            for (var i = 1; i <= 24; i = i + 1) {
+                let suv = in.uv - step_vec * f32(i);
+                if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
+                    continue;
+                }
+                let s = textureSampleLevel(mat_src, mat_sampler, suv, 0.0);
+                if (s.a > 0.01) {
+                    let frac = f32(i) / 24.0;
+                    let s_rgb = s.rgb / max(s.a, 1e-5);
+                    let side_base = select(s_rgb, mix(s_rgb, tint_rgb, 0.65), has_tint);
+                    let shade = mix(0.64, 0.18, frac);
+                    let wall_rgb = side_base * shade;
+                    let cand = vec4<f32>(wall_rgb * s.a, s.a);
+                    // Front-to-back accumulation so shallowest extruded slices occlude deeper ones
+                    ext_col = ext_col + cand * (1.0 - ext_col.a);
+                    if (ext_col.a > 0.995) {
+                        break;
+                    }
+                }
+            }
+        }
+        var front = base;
+        if (base.a > 0.005) {
+            let n = mat_bevel_normal(in.uv, max(bevel_px, 1.5) * scale, texel);
+            let ndl = dot(n, l3);
+            let half_v = normalize(l3 + vec3<f32>(0.0, 0.0, 1.0));
+            let spec = pow(max(dot(n, half_v), 0.0), mix(36.0, 6.0, rough)) * 0.55 * intensity;
+            let bevel_delta = (ndl - 0.55) * 0.48 * intensity;
+            var f_rgb = max(base_rgb + vec3<f32>(bevel_delta + spec), vec3<f32>(0.0));
+            if (!is_hdr) {
+                f_rgb = clamp(f_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            }
+            front = vec4<f32>(f_rgb * base.a, base.a);
+        }
+        // Composite front face over extruded 3D body
+        return front + ext_col * (1.0 - front.a);
+    }
+
+    if (kind == 1) {
+        // 1: Metallic Chrome (analytic studio HDRI reflection + Fresnel rim)
+        if (base.a <= 0.002) {
+            return vec4<f32>(0.0);
+        }
+        let n_edge = mat_bevel_normal(in.uv, max(bevel_px, 2.0) * scale, texel);
+        // Subtle spatial curvature across glyph interior for fluid metallic sheen
+        let curve = vec2<f32>(sin(in.uv.x * 9.0) * 0.18, cos(in.uv.y * 7.0) * 0.22);
+        let n = normalize(vec3<f32>(n_edge.x + curve.x, n_edge.y + curve.y, max(n_edge.z, 0.25)));
+        let view_v = vec3<f32>(0.0, 0.0, 1.0);
+        let refl = reflect(-view_v, n);
+        let env = mat_studio_env(refl, rough, light_angle, is_hdr);
+        let half_v = normalize(l3 + view_v);
+        let spec = pow(max(dot(n, half_v), 0.0), mix(56.0, 8.0, rough)) * (0.7 + 0.5 * intensity);
+        let fresnel = 0.22 + 0.78 * pow(1.0 - clamp(n.z, 0.0, 1.0), 3.5);
+        let metal = max(metallic, 0.82);
+        let tint_mul = select(mix(vec3<f32>(0.92, 0.94, 0.98), base_rgb, 0.35), tint_rgb, has_tint);
+        var col = mix(base_rgb, env * tint_mul, clamp(metal * intensity, 0.0, 1.0));
+        col += vec3<f32>(1.0, 0.99, 0.97) * (spec * 0.55 + fresnel * 0.32 * intensity);
+        if (!is_hdr) {
+            col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        return vec4<f32>(col * base.a, base.a);
+    }
+
+    if (kind == 2) {
+        // 2: Optical Glass (live backdrop refraction + RGB chromatic dispersion + Fresnel rim)
+        if (base.a <= 0.002) {
+            return vec4<f32>(0.0);
+        }
+        let n = mat_bevel_normal(in.uv, max(bevel_px, 2.5) * scale, texel);
+        let refr_amt = max(refraction, 0.45) * max(depth_px, 6.0) * 0.45 * scale * intensity;
+        let disp = 0.22 * refr_amt;
+        let uv_r = clamp(in.uv + n.xy * (refr_amt + disp) * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+        let uv_g = clamp(in.uv + n.xy * refr_amt * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+        let uv_b = clamp(in.uv + n.xy * (refr_amt - disp) * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+        var bg_col = vec3<f32>(
+            textureSampleLevel(mat_backdrop, mat_sampler, uv_r, 0.0).r,
+            textureSampleLevel(mat_backdrop, mat_sampler, uv_g, 0.0).g,
+            textureSampleLevel(mat_backdrop, mat_sampler, uv_b, 0.0).b,
+        );
+        if (rough > 0.05) {
+            let fr = rough * 4.0 * scale * texel;
+            let b1 = textureSampleLevel(mat_backdrop, mat_sampler, clamp(uv_g + vec2<f32>(fr.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+            let b2 = textureSampleLevel(mat_backdrop, mat_sampler, clamp(uv_g - vec2<f32>(fr.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+            let b3 = textureSampleLevel(mat_backdrop, mat_sampler, clamp(uv_g + vec2<f32>(0.0, fr.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+            let b4 = textureSampleLevel(mat_backdrop, mat_sampler, clamp(uv_g - vec2<f32>(0.0, fr.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+            bg_col = mix(bg_col, (b1 + b2 + b3 + b4) * 0.25, rough * 0.75);
+        }
+        let glass_tint = select(base_rgb, tint_rgb, has_tint);
+        let fresnel = pow(1.0 - clamp(n.z, 0.0, 1.0), 3.0);
+        let half_v = normalize(l3 + vec3<f32>(0.0, 0.0, 1.0));
+        let spec = pow(max(dot(n, half_v), 0.0), mix(42.0, 8.0, rough)) * 0.65 * intensity;
+        var col = mix(bg_col, glass_tint, 0.22 + 0.18 * rough) + vec3<f32>(1.0) * (fresnel * 0.48 * intensity + spec);
+        if (!is_hdr) {
+            col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        return vec4<f32>(col * base.a, base.a);
+    }
+
+    // 3: Ink-Bleed (organic paper-fiber absorption edge feather + capillary rim darkening)
+    let px = in.uv / max(texel, vec2<f32>(1e-6));
+    let fiber = mat_fbm3(px * (0.14 / scale));
+    let fine = mat_vnoise(px * (0.55 / scale) + vec2<f32>(11.3, 5.7));
+    let spread_px = clamp((depth_px * 0.35 + bevel_px + 2.0) * scale * intensity, 1.0, 28.0);
+    let r_local = spread_px * (0.45 + 1.15 * fiber) * texel;
+    var acc_a = base.a * 0.42;
+    var acc_rgb = base.rgb * 0.42;
+    var w_sum = 0.42;
+    var dirs = array<vec2<f32>, 8>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(-1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, -1.0),
+        vec2<f32>(0.7071, 0.7071),
+        vec2<f32>(-0.7071, 0.7071),
+        vec2<f32>(0.7071, -0.7071),
+        vec2<f32>(-0.7071, -0.7071),
+    );
+    for (var i = 0; i < 8; i = i + 1) {
+        let off = dirs[i] * r_local;
+        let s = textureSampleLevel(mat_src, mat_sampler, clamp(in.uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+        let w = 0.0725 * (0.7 + 0.6 * fiber);
+        acc_a += s.a * w;
+        acc_rgb += s.rgb * w;
+        w_sum += w;
+    }
+    let bled_a = clamp((acc_a / w_sum) * (0.82 + 0.38 * fiber), 0.0, 1.0);
+    let out_a = max(base.a * (0.9 + 0.1 * fine), smoothstep(0.08, 0.72, bled_a));
+    if (out_a <= 0.002) {
+        return vec4<f32>(0.0);
+    }
+    var ink_rgb = (acc_rgb / max(acc_a, 1e-5));
+    if (has_tint) {
+        ink_rgb = mix(ink_rgb, tint_rgb, 0.35);
+    }
+    // Capillary coffee-ring rim pooling + subtle paper tooth texture
+    let rim = smoothstep(0.05, 0.45, out_a) * (1.0 - smoothstep(0.55, 0.96, out_a));
+    let tooth = mix(1.0, 0.84 + 0.28 * fine, rough * 0.7 + 0.25);
+    var col = ink_rgb * tooth * (1.0 - rim * 0.26 * intensity);
+    if (!is_hdr) {
+        col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec4<f32>(col * out_a, out_a);
+}
+
+// ============================================================================
+// 10. Bounded-Uniform Procedural WGSL Backdrops (5 presets, Metal-safe)
+// ============================================================================
+
+struct ProceduralUniforms {
+    color_a: vec4<f32>,
+    color_b: vec4<f32>,
+    color_c: vec4<f32>,
+    /// x = preset_id (0..4), y = time * speed, z = scale, w = detail
+    p0: vec4<f32>,
+    /// x = contrast, y = seed, z = intensity, w = is_linear_hdr (0 or 1)
+    p1: vec4<f32>,
+    /// x = width, y = height, z = aspect, w = unused
+    viewport: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> proc_u: ProceduralUniforms;
+
+fn proc_hash2(p: vec2<f32>, seed: f32) -> vec2<f32> {
+    let q = vec2<f32>(
+        dot(p, vec2<f32>(127.1, 311.7)) + seed * 17.3,
+        dot(p, vec2<f32>(269.5, 183.3)) + seed * 31.7,
+    );
+    return fract(sin(q) * 43758.5453);
+}
+
+fn proc_noise(p: vec2<f32>, seed: f32) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = proc_hash2(i, seed).x;
+    let b = proc_hash2(i + vec2<f32>(1.0, 0.0), seed).x;
+    let c = proc_hash2(i + vec2<f32>(0.0, 1.0), seed).x;
+    let d = proc_hash2(i + vec2<f32>(1.0, 1.0), seed).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn proc_fbm4(p: vec2<f32>, seed: f32, detail: f32) -> f32 {
+    var sum = 0.0;
+    var amp = 0.5;
+    var norm = 0.0;
+    var q = p;
+    let gain = mix(0.38, 0.62, detail);
+    for (var i = 0; i < 4; i = i + 1) {
+        sum += amp * proc_noise(q, seed + f32(i) * 5.0);
+        norm += amp;
+        q = vec2<f32>(q.x * 1.65 - q.y * 1.15, q.x * 1.15 + q.y * 1.65) + vec2<f32>(13.1, 7.7);
+        amp *= gain;
+    }
+    return sum / max(norm, 1e-5);
+}
+
+fn proc_apply_contrast(c: vec3<f32>, contrast: f32, is_hdr: bool) -> vec3<f32> {
+    let pivot = select(0.5, 0.18, is_hdr);
+    let out_c = (c - vec3<f32>(pivot)) * contrast + vec3<f32>(pivot);
+    if (is_hdr) {
+        return max(out_c, vec3<f32>(0.0));
+    }
+    return clamp(out_c, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_procedural(in: FsTriOut) -> @location(0) vec4<f32> {
+    let preset = i32(round(proc_u.p0.x));
+    let t = proc_u.p0.y;
+    let scale = max(proc_u.p0.z, 0.05);
+    let detail = clamp(proc_u.p0.w, 0.0, 1.0);
+    let contrast = clamp(proc_u.p1.x, 0.0, 4.0);
+    let seed = proc_u.p1.y;
+    let intensity = clamp(proc_u.p1.z, 0.0, 2.0);
+    let is_hdr = proc_u.p1.w > 0.5;
+    let aspect = max(proc_u.viewport.z, 0.1);
+
+    let ca = select(proc_u.color_a.rgb, srgb_to_linear(proc_u.color_a.rgb), is_hdr);
+    let cb = select(proc_u.color_b.rgb, srgb_to_linear(proc_u.color_b.rgb), is_hdr);
+    let cc = select(proc_u.color_c.rgb, srgb_to_linear(proc_u.color_c.rgb), is_hdr);
+
+    let p = (in.uv - vec2<f32>(0.5)) * vec2<f32>(aspect, 1.0) * (2.6 * scale);
+    var col = ca;
+
+    if (preset == 0) {
+        // 0: Liquid Metal (domain-warped molten chrome with analytic specular reflections)
+        let w1 = proc_fbm4(p + vec2<f32>(t * 0.24, -t * 0.18), seed, detail);
+        let w2 = proc_fbm4(p + vec2<f32>(w1 * 1.8 - t * 0.15, w1 * 1.4 + t * 0.21), seed + 19.0, detail);
+        let eps = 0.035;
+        let hx = proc_fbm4(p + vec2<f32>(eps, 0.0) + vec2<f32>(w1 * 1.8 - t * 0.15, w1 * 1.4 + t * 0.21), seed + 19.0, detail);
+        let hy = proc_fbm4(p + vec2<f32>(0.0, eps) + vec2<f32>(w1 * 1.8 - t * 0.15, w1 * 1.4 + t * 0.21), seed + 19.0, detail);
+        let n = normalize(vec3<f32>((w2 - hx) * 6.5, (w2 - hy) * 6.5, 0.42));
+        let l1 = normalize(vec3<f32>(cos(t * 0.35), sin(t * 0.27), 0.78));
+        let spec = pow(max(dot(n, normalize(l1 + vec3<f32>(0.0, 0.0, 1.0))), 0.0), mix(10.0, 32.0, detail));
+        let ridge = smoothstep(0.22, 0.85, w2);
+        let fresnel = pow(1.0 - max(n.z, 0.0), 2.5);
+        col = mix(ca, cb, ridge);
+        col = mix(col, cc, clamp((spec * 0.85 + fresnel * 0.45) * intensity, 0.0, 1.5));
+    } else if (preset == 1) {
+        // 1: Optical Caustics (multi-wave refractive caustic filaments with RGB dispersion)
+        var cr = 0.0;
+        var cg = 0.0;
+        var cb_val = 0.0;
+        for (var k = 0; k < 4; k = k + 1) {
+            let ang = f32(k) * 1.24 + seed * 0.71;
+            let dir = vec2<f32>(cos(ang), sin(ang));
+            let freq = 2.4 + f32(k) * (1.15 + detail * 0.9);
+            let phase = t * (0.85 + f32(k) * 0.25);
+            let pr = dot(p + vec2<f32>(0.025, 0.0), dir) * freq + sin(dot(p.yx, dir) * 1.7 + phase);
+            let pg = dot(p, dir) * freq + sin(dot(p.yx, dir) * 1.7 + phase);
+            let pb = dot(p - vec2<f32>(0.025, 0.0), dir) * freq + sin(dot(p.yx, dir) * 1.7 + phase);
+            cr += abs(sin(pr + phase));
+            cg += abs(sin(pg + phase));
+            cb_val += abs(sin(pb + phase));
+        }
+        let fil = vec3<f32>(
+            pow(clamp(1.0 - cr * 0.25, 0.0, 1.0), 3.0),
+            pow(clamp(1.0 - cg * 0.25, 0.0, 1.0), 3.0),
+            pow(clamp(1.0 - cb_val * 0.25, 0.0, 1.0), 3.0),
+        );
+        let base_grad = mix(ca, cb, clamp(in.uv.y * 0.7 + 0.15, 0.0, 1.0));
+        col = base_grad + fil * cc * (1.45 * intensity);
+    } else if (preset == 2) {
+        // 2: Kinetic Halftone (aspect-true animated dot matrix modulated by wave field)
+        let rot = 0.28 + 0.06 * sin(t * 0.4);
+        let cr = cos(rot);
+        let sr = sin(rot);
+        let pr = vec2<f32>(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
+        let grid_freq = mix(6.0, 14.0, detail);
+        let cell_id = floor(pr * grid_freq);
+        let cell_uv = fract(pr * grid_freq) - vec2<f32>(0.5);
+        let field = 0.5
+            + 0.28 * sin(cell_id.x * 0.35 + t * 1.6 + seed)
+            + 0.22 * cos(cell_id.y * 0.42 - t * 1.2 + proc_noise(cell_id * 0.12, seed) * 3.14);
+        let dot_r = clamp(field * 0.48 * intensity, 0.05, 0.48);
+        let dist = length(cell_uv);
+        let mask = 1.0 - smoothstep(dot_r - 0.06, dot_r + 0.06, dist);
+        let ink = mix(cb, cc, smoothstep(0.45, 0.92, field));
+        col = mix(ca, ink, mask);
+    } else if (preset == 3) {
+        // 3: Volumetric Haze (layered parallax atmospheric fog + diagonal light shaft)
+        let n1 = proc_fbm4(p * 0.75 + vec2<f32>(t * 0.12, -t * 0.05), seed, detail);
+        let n2 = proc_fbm4(p * 1.45 + vec2<f32>(-t * 0.09, t * 0.07), seed + 37.0, detail);
+        let fog = clamp(n1 * 0.62 + n2 * 0.38, 0.0, 1.0);
+        let shaft_axis = dot(in.uv - vec2<f32>(0.32 + 0.08 * sin(t * 0.3), 0.15), vec2<f32>(0.82, -0.57));
+        let shaft = exp(-(shaft_axis * shaft_axis) / 0.14) * smoothstep(1.15, 0.0, in.uv.y);
+        col = mix(ca, cb, smoothstep(0.18, 0.84, fog));
+        col += cc * (shaft * (0.35 + 0.65 * fog) * 0.85 * intensity);
+    } else {
+        // 4: Chromatic Ribbon (4 layered iridescent silk ribbons with spectral phase shift)
+        col = mix(ca, cb * 0.45, clamp(in.uv.y, 0.0, 1.0));
+        for (var r = 0; r < 4; r = r + 1) {
+            let rf = f32(r);
+            let freq = (1.4 + rf * 0.55) * scale;
+            let speed_r = t * (0.75 + rf * 0.22);
+            let y_center = 0.24 + rf * 0.17
+                + 0.14 * sin(in.uv.x * freq * 3.14159 + speed_r + seed + rf * 1.3)
+                + 0.06 * detail * cos(in.uv.x * freq * 6.28318 - speed_r * 1.4);
+            let dy = in.uv.y - y_center;
+            let width_r = mix(0.055, 0.025, detail) + 0.015 * sin(in.uv.x * 4.0 + speed_r);
+            let env_r = exp(-(dy * dy) / max(width_r * width_r, 0.0004));
+            let phase = in.uv.x * 4.2 + speed_r * 0.8 + rf * 1.4;
+            let spectral = 0.5 + 0.5 * vec3<f32>(sin(phase), sin(phase + 2.094), sin(phase + 4.188));
+            let rib_col = mix(cb, cc, rf / 3.0) * (0.55 + 0.75 * spectral);
+            col += rib_col * env_r * (0.55 * intensity);
+        }
+    }
+
+    col = proc_apply_contrast(col, contrast, is_hdr);
+    return vec4<f32>(col, 1.0);
+}
+
+// ============================================================================
+// 11. Monocular Depth Cut Occlusion & Depth-Driven DOF
+// ============================================================================
+
+struct DepthCutUniforms {
+    /// x = z_threshold (0..1), y = feather (0..1), z = invert (0 or 1), w = dof_from_depth (0..1)
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> dc_u: DepthCutUniforms;
+@group(0) @binding(1) var dc_src: texture_2d<f32>;
+@group(0) @binding(2) var dc_blur: texture_2d<f32>;
+@group(0) @binding(3) var dc_depth: texture_2d<f32>;
+@group(0) @binding(4) var dc_sampler: sampler;
+
+@fragment
+fn fs_depth_cut(in: FsTriOut) -> @location(0) vec4<f32> {
+    let depth = textureSampleLevel(dc_depth, dc_sampler, in.uv, 0.0).r;
+    let z_thresh = clamp(dc_u.params.x, 0.0, 1.0);
+    let half_f = max(dc_u.params.y * 0.5, 0.002);
+    // depth = 0.0 is near foreground (occludes layer); depth = 1.0 is far background (shows layer).
+    var vis = smoothstep(z_thresh - half_f, z_thresh + half_f, depth);
+    if (dc_u.params.z > 0.5) {
+        vis = 1.0 - vis;
+    }
+    let sharp = textureSampleLevel(dc_src, dc_sampler, in.uv, 0.0);
+    var col = sharp;
+    if (dc_u.params.w > 0.001) {
+        let blurred = textureSampleLevel(dc_blur, dc_sampler, in.uv, 0.0);
+        let coc = clamp(abs(depth - z_thresh) * 2.2 * dc_u.params.w, 0.0, 1.0);
+        col = mix(sharp, blurred, coc);
+    }
+    return col * vis;
+}

@@ -2,6 +2,7 @@
 //! PRNGs, and safe SVG import for kino.
 
 pub mod bounds;
+pub mod camera;
 pub mod expr;
 pub mod layout;
 pub mod matrix;
@@ -49,6 +50,11 @@ pub enum GeomError {
 }
 
 pub use bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box};
+pub use camera::{
+    CAMERA_DEFAULT_FOV_DEG, CAMERA_MAX_FOV_DEG, CAMERA_MIN_FOV_DEG, CameraState,
+    camera_dof_blur_px, camera_focal_distance, camera_handheld_offset, camera_point_depth,
+    camera_project_point, camera_view_matrix, camera_view_projection, camera_with_handheld,
+};
 pub use expr::{
     CompiledExpression, ExprContext, STANDARD_EXPR_INPUTS, compile_expression,
     compile_standard_expression, expr_noise2, expr_noise3,

@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use kino_geom::bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box};
+use kino_geom::camera::{CameraState, camera_with_handheld};
 use kino_geom::matrix::{Affine2D, LayerTransform, Point, layer_matrix};
 use kino_geom::modifiers::{RepeaterConfig, repeat_bounds};
 use kino_geom::tilt::{
@@ -14,16 +15,17 @@ use kino_geom::tilt::{
     tilted_bounds,
 };
 use kino_schema::{
-    Animation, BackgroundBlur, Document, EasingSpec, FillRule, Glass, Layer, LayerType, MaskMode,
-    Paint, Scene, SceneFinish, Shadow, StackedShadow, StrokeAlign, StrokeSpec,
-    TextEffect as SchemaTextEffect, TextStyleRange, TextUnit, TextUnitOrder as SchemaTextUnitOrder,
+    Animation, BackgroundBlur, DepthCutSpec, Document, EasingSpec, FillRule, Glass, Layer,
+    LayerMaterialSpec, LayerType, MaskMode, Paint, ProceduralBackdropSpec, Scene, SceneFinish,
+    Shadow, StackedShadow, StrokeAlign, StrokeSpec, TextEffect as SchemaTextEffect, TextPathSpec,
+    TextStyleRange, TextUnit, TextUnitOrder as SchemaTextUnitOrder,
 };
 use kino_text::{
     CounterOp, CounterSpec, Easing as TextEasing, FontRegistry, ShapedGlyph, ShapedText,
     TextChangeOp, TextEffect as KinoTextEffect, TextEffectPreset, TextLayoutInput,
     TextRangeSelector, TextTimelineOp, TextUnitBox, TextUnitMode,
     TextUnitOrder as KinoTextUnitOrder, TextUnitVisualState, apply_text_effect,
-    easing_at as text_easing_at, is_string_drawn, layout_text, resize_text_box,
+    easing_at as text_easing_at, is_string_drawn, layout_text_with_path, resize_text_box,
     text_range_progress as text_fx_range_progress, text_schedule_at, text_units,
     unit_delay as text_fx_unit_delay, unit_glyphs,
 };
@@ -74,6 +76,10 @@ impl<'a> RenderTreeOptions<'a> {
 pub struct RenderTransform {
     pub x: f64,
     pub y: f64,
+    #[serde(default)]
+    pub z: f64,
+    #[serde(default)]
+    pub world_z: f64,
     pub width: f64,
     pub height: f64,
     pub rotation: f64,
@@ -161,6 +167,9 @@ pub struct RenderTextData {
     /// `textClip`, `textLoop`, `change-text`, or `counter`) is active.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub units: Vec<RenderTextUnit>,
+    /// Optional text-on-path curve specification (`arc`, `wave`, `circle`, `bezier`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_path: Option<TextPathSpec>,
 }
 
 /// Evaluated mask applied to a node or mask-group subtree.
@@ -252,6 +261,15 @@ pub struct RenderNode {
     /// drawing its clip shows now, read from the side file (`lineArt.js` lineArtPathAt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_art: Option<RenderLineArt>,
+    /// Optional stylized 3D/surface material (`extrude`, `chrome`, `glass`, `ink-bleed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<LayerMaterialSpec>,
+    /// Optional sandboxed procedural WGSL backdrop preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedural: Option<ProceduralBackdropSpec>,
+    /// Optional monocular depth-map occlusion and depth-driven DOF settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_cut: Option<DepthCutSpec>,
 }
 
 /// Which drawing of a line art side file a path node shows: the one at `source_time` seconds
@@ -301,6 +319,14 @@ pub struct RenderAudioTrack {
     pub visible: bool,
 }
 
+/// Evaluated active 2.5D/3D scene camera rig for a frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderCamera {
+    pub id: String,
+    pub state: CameraState,
+}
+
 /// Top-level renderer-agnostic display-list IR for one scene at `time`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +342,8 @@ pub struct RenderTree {
     pub letterbox_ratio: Option<f64>,
     pub letterbox_bar_px: f64,
     pub shutter_angle: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<RenderCamera>,
     pub nodes: Vec<RenderNode>,
     pub audio_tracks: Vec<RenderAudioTrack>,
 }
@@ -1026,9 +1054,11 @@ fn evaluate_single_text_unit(
 
     let unit_style = layer_to_text_style(&unit_state);
     let owned_layout;
-    let active_layout = if &unit_style == base_style {
+    let active_layout = if &unit_style == base_style && unit_state.text_path == text_layer.text_path
+    {
         base_layout
-    } else if let Ok(lay) = layout_text(&unit_style, fonts) {
+    } else if let Ok(lay) = layout_text_with_path(&unit_style, unit_state.text_path.as_ref(), fonts)
+    {
         owned_layout = lay;
         &owned_layout
     } else {
@@ -1082,9 +1112,10 @@ fn evaluate_single_text_unit(
         crate::evaluate::apply_scene_drift(&mut baseline, scene, layer_idx, time, reduced_motion);
         let base_st = layer_to_text_style(&baseline);
         let owned_base_lay;
-        let base_lay = if &base_st == base_style {
+        let base_lay = if &base_st == base_style && baseline.text_path == text_layer.text_path {
             base_layout
-        } else if let Ok(lay) = layout_text(&base_st, fonts) {
+        } else if let Ok(lay) = layout_text_with_path(&base_st, baseline.text_path.as_ref(), fonts)
+        {
             owned_base_lay = lay;
             &owned_base_lay
         } else {
@@ -1164,7 +1195,8 @@ fn build_per_unit_text(
 
     if timeline_ops.is_empty() {
         let base_style = layer_to_text_style(layer);
-        let Ok(base_layout) = layout_text(&base_style, fonts) else {
+        let Ok(base_layout) = layout_text_with_path(&base_style, layer.text_path.as_ref(), fonts)
+        else {
             return Ok(Vec::new());
         };
         let mode_cache = ModeUnitsCache::from_layout(&base_layout);
@@ -1212,7 +1244,9 @@ fn build_per_unit_text(
         }
         text_layer.text = entry.text.clone();
         let str_style = layer_to_text_style(&text_layer);
-        let Ok(str_layout) = layout_text(&str_style, fonts) else {
+        let Ok(str_layout) =
+            layout_text_with_path(&str_style, text_layer.text_path.as_ref(), fonts)
+        else {
             continue;
         };
         let mode_cache = ModeUnitsCache::from_layout(&str_layout);
@@ -1310,6 +1344,7 @@ fn build_node(
     idx: usize,
     bctx: &TreeBuildCtx<'_>,
     parent_world: Affine2D,
+    parent_world_z: f64,
     audio_tracks: &mut Vec<RenderAudioTrack>,
 ) -> Result<RenderNode, AnimError> {
     let items = bctx.items;
@@ -1438,6 +1473,8 @@ fn build_node(
 
     let local_matrix = layer_matrix(&node_tf);
     let world_matrix = parent_world.multiply(local_matrix);
+    let local_z = if state.z.is_finite() { state.z } else { 0.0 };
+    let world_z = parent_world_z + local_z;
 
     let tilt = TiltState {
         rotate_x: state.rotate_x.unwrap_or(0.0),
@@ -1455,6 +1492,8 @@ fn build_node(
     let transform = RenderTransform {
         x: node_tf.x,
         y: node_tf.y,
+        z: local_z,
+        world_z,
         width: node_tf.width,
         height: node_tf.height,
         rotation: node_tf.rotation,
@@ -1500,6 +1539,7 @@ fn build_node(
             &items[idx].children,
             bctx,
             world_matrix,
+            world_z,
             mask_group,
             audio_tracks,
         )?
@@ -1528,8 +1568,9 @@ fn build_node(
         LayerType::Text => {
             let layout_input = layer_to_text_style(&state);
             let shaped = if opts.shape_text && rendered_units.is_empty() {
-                opts.fonts
-                    .and_then(|reg| layout_text(&layout_input, reg).ok())
+                opts.fonts.and_then(|reg| {
+                    layout_text_with_path(&layout_input, state.text_path.as_ref(), reg).ok()
+                })
             } else {
                 None
             };
@@ -1545,6 +1586,7 @@ fn build_node(
                 shaped,
                 layout_input: Some(layout_input),
                 units: rendered_units,
+                text_path: state.text_path.clone(),
             }))
         }
         LayerType::Image => RenderNodeKind::Image {
@@ -1619,6 +1661,10 @@ fn build_node(
         )
     };
 
+    let material = state.material_spec();
+    let procedural = state.procedural.clone();
+    let depth_cut = state.depth_cut.clone();
+
     Ok(RenderNode {
         id: state.id,
         name: state.name,
@@ -1655,6 +1701,9 @@ fn build_node(
         } else {
             line_art_for(layer, items, time)
         },
+        material,
+        procedural,
+        depth_cut,
     })
 }
 
@@ -1682,6 +1731,7 @@ fn build_siblings(
     indices: &[usize],
     bctx: &TreeBuildCtx<'_>,
     parent_world: Affine2D,
+    parent_world_z: f64,
     mask_group: Option<&Layer>,
     audio_tracks: &mut Vec<RenderAudioTrack>,
 ) -> Result<Vec<RenderNode>, AnimError> {
@@ -1701,18 +1751,37 @@ fn build_siblings(
                     .filter(|&(i, _)| i != pos)
                     .map(|(_, &idx)| idx)
                     .collect();
-                return build_siblings(&rest, bctx, parent_world, None, audio_tracks);
+                return build_siblings(
+                    &rest,
+                    bctx,
+                    parent_world,
+                    parent_world_z,
+                    None,
+                    audio_tracks,
+                );
             }
-            let mut below =
-                build_siblings(&indices[..pos], bctx, parent_world, None, audio_tracks)?;
+            let mut below = build_siblings(
+                &indices[..pos],
+                bctx,
+                parent_world,
+                parent_world_z,
+                None,
+                audio_tracks,
+            )?;
             let above_indices = &indices[pos + 1..];
             if !above_indices.iter().any(|&i| items[i].layer.visible) {
                 return Ok(below);
             }
             let (invert, mode) = mask_style(mask_layer, Some(group_layer));
-            let mask_node = build_node(mask_idx, bctx, parent_world, audio_tracks)?;
-            let masked_children =
-                build_siblings(above_indices, bctx, parent_world, None, audio_tracks)?;
+            let mask_node = build_node(mask_idx, bctx, parent_world, parent_world_z, audio_tracks)?;
+            let masked_children = build_siblings(
+                above_indices,
+                bctx,
+                parent_world,
+                parent_world_z,
+                None,
+                audio_tracks,
+            )?;
             let group_bounds =
                 compute_world_bounds(0.0, 0.0, parent_world, None, 0.0, 0.0, &masked_children);
             let wrapper = RenderNode {
@@ -1725,6 +1794,8 @@ fn build_siblings(
                 transform: RenderTransform {
                     x: 0.0,
                     y: 0.0,
+                    z: 0.0,
+                    world_z: parent_world_z,
                     width: 0.0,
                     height: 0.0,
                     rotation: 0.0,
@@ -1769,6 +1840,9 @@ fn build_siblings(
                 world_bounds: group_bounds,
                 extra: Value::Null,
                 line_art: None,
+                material: None,
+                procedural: None,
+                depth_cut: None,
             };
             below.push(wrapper);
             return Ok(below);
@@ -1794,10 +1868,11 @@ fn build_siblings(
             }
             let target_idx = visible_indices[i + 1];
             i += 2;
-            let mut target_node = build_node(target_idx, bctx, parent_world, audio_tracks)?;
+            let mut target_node =
+                build_node(target_idx, bctx, parent_world, parent_world_z, audio_tracks)?;
             if !mask_switched_off(layer, time, opts.design) {
                 let (invert, mode) = mask_style(layer, None);
-                let mask_node = build_node(idx, bctx, parent_world, audio_tracks)?;
+                let mask_node = build_node(idx, bctx, parent_world, parent_world_z, audio_tracks)?;
                 target_node.mask = Some(RenderMask {
                     mask_node: Box::new(mask_node),
                     mode,
@@ -1807,10 +1882,87 @@ fn build_siblings(
             output.push(target_node);
             continue;
         }
-        output.push(build_node(idx, bctx, parent_world, audio_tracks)?);
+        output.push(build_node(
+            idx,
+            bctx,
+            parent_world,
+            parent_world_z,
+            audio_tracks,
+        )?);
         i += 1;
     }
     Ok(output)
+}
+
+/// Evaluates the active `LayerType::Camera` rig in `scene` at `time`, if one is visible.
+fn evaluate_scene_camera(
+    scene: &Scene,
+    time: f64,
+    opts: &RenderTreeOptions<'_>,
+    reduced_motion: bool,
+) -> Result<Option<RenderCamera>, AnimError> {
+    let ctx = EvalContext {
+        unit_index: 0,
+        unit_count: 1,
+        unit: None,
+        unit_groups: None,
+        text_unit_bounds: None,
+        fonts: opts.fonts,
+    };
+    for layer in &scene.layers {
+        if layer.layer_type != LayerType::Camera || !layer.visible {
+            continue;
+        }
+        let evaluated = if opts.design {
+            crate::evaluate::effective_box_style(layer)
+        } else {
+            evaluate_layer(layer, time, &ctx)?
+        };
+        if !evaluated.visible {
+            continue;
+        }
+        let spec = evaluated.camera.unwrap_or_default();
+        let mut cam_state = CameraState {
+            x: if evaluated.x.is_finite() {
+                evaluated.x
+            } else {
+                0.0
+            },
+            y: if evaluated.y.is_finite() {
+                evaluated.y
+            } else {
+                0.0
+            },
+            z: if evaluated.z.is_finite() {
+                evaluated.z
+            } else {
+                0.0
+            },
+            pan_deg: spec.pan_deg,
+            tilt_deg: spec.tilt_deg,
+            roll_deg: spec.roll_deg
+                + if evaluated.rotation.is_finite() {
+                    evaluated.rotation
+                } else {
+                    0.0
+                },
+            fov_deg: spec.fov_deg,
+            focal_length_mm: spec.focal_length_mm,
+            focus_distance: spec.focus_distance,
+            aperture_fstop: spec.aperture_fstop,
+            dof_strength: spec.dof_strength,
+            handheld_shake: spec.handheld_shake,
+            handheld_freq_hz: spec.handheld_freq_hz,
+        };
+        if !opts.design && !reduced_motion && cam_state.handheld_shake > 0.0 {
+            cam_state = camera_with_handheld(cam_state, time, scene.width, scene.height);
+        }
+        return Ok(Some(RenderCamera {
+            id: evaluated.id,
+            state: cam_state,
+        }));
+    }
+    Ok(None)
 }
 
 /// Builds the complete renderer-agnostic `RenderTree` display list for `scene_id` at `time`.
@@ -1882,7 +2034,15 @@ pub fn build_render_tree_for_scene_with_reduced_motion(
         opts,
         reduced_motion,
     };
-    let nodes = build_siblings(&roots, &bctx, Affine2D::IDENTITY, None, &mut audio_tracks)?;
+    let camera = evaluate_scene_camera(&drawn, time, opts, reduced_motion)?;
+    let nodes = build_siblings(
+        &roots,
+        &bctx,
+        Affine2D::IDENTITY,
+        0.0,
+        None,
+        &mut audio_tracks,
+    )?;
     let bar_px = letterbox_bar(drawn.width, drawn.height, drawn.letterbox);
 
     Ok(RenderTree {
@@ -1897,6 +2057,7 @@ pub fn build_render_tree_for_scene_with_reduced_motion(
         letterbox_ratio: drawn.letterbox,
         letterbox_bar_px: bar_px,
         shutter_angle: drawn.shutter_angle,
+        camera,
         nodes,
         audio_tracks,
     })
