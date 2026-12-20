@@ -341,6 +341,272 @@ fn asks() -> Vec<Value> {
         .collect()
 }
 
+/// Returns true when this move invocation hits one of the 4 Phase 2 optical upgrades
+/// (`light-leak`, `shape-wipe`, `zoom-through`, `whip-pan`) rather than a legacy/reduced path.
+fn is_upgraded_optical_case(name: &str, settings: &Object, reduced: bool) -> bool {
+    if reduced {
+        return false;
+    }
+    match name {
+        "light-leak" | "whip-pan" => true,
+        "shape-wipe" => {
+            let shape = settings
+                .get("shape")
+                .and_then(Value::as_str)
+                .unwrap_or("circle");
+            let edge = settings.get("edge").and_then(Value::as_str);
+            matches!(shape, "clock" | "diamond" | "barn" | "iris") || edge == Some("glow")
+        }
+        "zoom-through" => !settings.contains_key("reverse") && !settings.contains_key("target"),
+        _ => false,
+    }
+}
+
+fn layer_by_id<'a>(made: &'a Value, id: &str) -> Option<&'a Value> {
+    made.pointer("/scene/layers")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|layer| layer["id"].as_str() == Some(id))
+}
+
+fn layer_anims(layer: &Value) -> &[Value] {
+    layer
+        .get("animations")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn has_effect(layer: &Value, effect_name: &str) -> bool {
+    layer_anims(layer).iter().any(|anim| {
+        anim["kind"].as_str() == Some("effect") && anim["effect"].as_str() == Some(effect_name)
+    })
+}
+
+fn has_mirror_edge_fill(layer: &Value) -> bool {
+    layer_anims(layer).iter().any(|anim| {
+        anim["kind"].as_str() == Some("effect")
+            && anim["effect"].as_str() == Some("edge-fill")
+            && anim.pointer("/from/mode").and_then(Value::as_str) == Some("mirror")
+            && anim.pointer("/to/mode").and_then(Value::as_str) == Some("mirror")
+    })
+}
+
+fn has_anim_kind(layer: &Value, kind: &str) -> bool {
+    layer_anims(layer)
+        .iter()
+        .any(|anim| anim["kind"].as_str() == Some(kind))
+}
+
+/// Validates optical invariants and clean undo/rollback for the 4 Phase 2 upgraded moves
+/// (`light-leak`, `shape-wipe`, `zoom-through`, `whip-pan`).
+fn check_upgraded_optical_move(
+    name: &str,
+    settings: &Object,
+    how: &Object,
+    original: &Value,
+    made: &Value,
+    path: &str,
+) -> Result<(), String> {
+    // Clean undo/rollback: removing the move must restore the exact starting layers.
+    assert_json_approx_eq(
+        &original["after"],
+        &made["after"],
+        0.0011,
+        &format!("{path}.after"),
+    )?;
+    assert_json_approx_eq(
+        &original["landing"],
+        &made["landing"],
+        0.0011,
+        &format!("{path}.landing"),
+    )?;
+    assert_json_approx_eq(
+        &original["cues"],
+        &made["cues"],
+        0.0011,
+        &format!("{path}.cues"),
+    )?;
+
+    let from_id = settings["from"]
+        .as_str()
+        .ok_or_else(|| format!("{path}: missing from id"))?;
+    let to_id = settings["to"]
+        .as_str()
+        .ok_or_else(|| format!("{path}: missing to id"))?;
+    let from_layer = layer_by_id(made, from_id)
+        .ok_or_else(|| format!("{path}: missing from layer {from_id}"))?;
+    let to_layer =
+        layer_by_id(made, to_id).ok_or_else(|| format!("{path}: missing to layer {to_id}"))?;
+    let added = made["added"]
+        .as_array()
+        .ok_or_else(|| format!("{path}: added is not an array"))?;
+
+    match name {
+        "light-leak" => {
+            if !added.is_empty() {
+                return Err(format!(
+                    "{path}: light-leak must add 0 flat layers, added {}",
+                    added.len()
+                ));
+            }
+            for (role, layer) in [("from", from_layer), ("to", to_layer)] {
+                for fx in ["light-leaks", "color-grade", "glow"] {
+                    if !has_effect(layer, fx) {
+                        return Err(format!("{path}: light-leak {role} missing GPU effect {fx}"));
+                    }
+                }
+            }
+            if !has_anim_kind(to_layer, "in") || !has_anim_kind(from_layer, "hide") {
+                return Err(format!(
+                    "{path}: light-leak missing overlapping dissolve-in/hide handoff"
+                ));
+            }
+        }
+        "shape-wipe" => {
+            if !added.is_empty() {
+                return Err(format!(
+                    "{path}: optical shape-wipe must add 0 flat cover layers, added {}",
+                    added.len()
+                ));
+            }
+            let shape = settings
+                .get("shape")
+                .and_then(Value::as_str)
+                .unwrap_or("circle");
+            let expected_gpu_shape = match shape {
+                "circle" | "rounded" => "iris",
+                other => other,
+            };
+            let has_gpu_reveal = layer_anims(to_layer).iter().any(|anim| {
+                anim["kind"].as_str() == Some("in")
+                    && anim
+                        .pointer("/from/reveal/progress")
+                        .and_then(Value::as_f64)
+                        == Some(0.0)
+                    && anim.pointer("/to/reveal/progress").and_then(Value::as_f64) == Some(1.0)
+                    && anim.pointer("/to/reveal/shape").and_then(Value::as_str)
+                        == Some(expected_gpu_shape)
+                    && anim
+                        .pointer("/to/reveal/edgeWidth")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|w| w > 0.0)
+                    && anim
+                        .pointer("/to/reveal/softness")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|s| s > 0.0)
+                    && anim
+                        .pointer("/to/reveal/edgeColor")
+                        .and_then(Value::as_str)
+                        .is_some()
+            });
+            if !has_gpu_reveal {
+                return Err(format!(
+                    "{path}: shape-wipe missing native GPU reveal for shape {expected_gpu_shape}"
+                ));
+            }
+            if !has_anim_kind(from_layer, "hide") {
+                return Err(format!("{path}: shape-wipe missing hide on from layer"));
+            }
+        }
+        "zoom-through" => {
+            assert_json_approx_eq(
+                &original["added"],
+                &made["added"],
+                0.0011,
+                &format!("{path}.added"),
+            )?;
+            assert_json_approx_eq(
+                &original["notes"],
+                &made["notes"],
+                0.0011,
+                &format!("{path}.notes"),
+            )?;
+            let sharp = settings.get("blur").and_then(Value::as_bool) == Some(false);
+            for (role, layer) in [("from", from_layer), ("to", to_layer)] {
+                if !has_mirror_edge_fill(layer) {
+                    return Err(format!(
+                        "{path}: zoom-through {role} missing mirror edge-fill protection"
+                    ));
+                }
+                if !sharp && (!has_effect(layer, "zoom-blur") || !has_effect(layer, "rgb-shift")) {
+                    return Err(format!(
+                        "{path}: zoom-through {role} missing zoom-blur or rgb-shift fringe"
+                    ));
+                }
+            }
+            let has_settle = layer_anims(to_layer)
+                .iter()
+                .any(|anim| anim["name"].as_str() == Some("Settle"));
+            if !has_settle || !has_anim_kind(to_layer, "in") || !has_anim_kind(from_layer, "hide") {
+                return Err(format!(
+                    "{path}: zoom-through missing overlapping settle/in/hide handoff"
+                ));
+            }
+        }
+        "whip-pan" => {
+            assert_json_approx_eq(
+                &original["added"],
+                &made["added"],
+                0.0011,
+                &format!("{path}.added"),
+            )?;
+            assert_json_approx_eq(
+                &original["notes"],
+                &made["notes"],
+                0.0011,
+                &format!("{path}.notes"),
+            )?;
+            for (role, layer) in [("from", from_layer), ("to", to_layer)] {
+                if !has_mirror_edge_fill(layer) {
+                    return Err(format!(
+                        "{path}: whip-pan {role} missing mirror edge-fill protection"
+                    ));
+                }
+                if !has_effect(layer, "directional-blur") || !has_effect(layer, "rgb-shift") {
+                    return Err(format!(
+                        "{path}: whip-pan {role} missing directional-blur or rgb-shift fringe"
+                    ));
+                }
+            }
+            for added_entry in added {
+                if let Some(copy_id) = added_entry.get(0).and_then(Value::as_str)
+                    && let Some(copy_layer) = layer_by_id(made, copy_id)
+                    && !has_mirror_edge_fill(copy_layer)
+                {
+                    return Err(format!(
+                        "{path}: whip-pan corner copy {copy_id} missing mirror edge-fill"
+                    ));
+                }
+            }
+            let short_frames = settings
+                .get("frames")
+                .and_then(Value::as_f64)
+                .is_some_and(|frames| frames < 4.0);
+            let short_dur = how
+                .get("dur")
+                .and_then(Value::as_f64)
+                .is_some_and(|dur| dur < 4.0 / 30.0 - 1e-6);
+            if !short_frames && !short_dur {
+                let has_inertia = layer_anims(to_layer)
+                    .iter()
+                    .any(|anim| anim["name"].as_str() == Some("Camera inertia settle"));
+                if !has_inertia {
+                    return Err(format!(
+                        "{path}: whip-pan missing Camera inertia settle on incoming shot"
+                    ));
+                }
+            }
+            if !has_anim_kind(from_layer, "hide") {
+                return Err(format!("{path}: whip-pan missing hide on from layer"));
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
 #[test]
 fn every_move_makes_what_the_original_makes() {
     let only = std::env::var("KINO_MOVE").ok();
@@ -391,6 +657,14 @@ fn every_move_makes_what_the_original_makes() {
             if original["error"] != made["error"] {
                 let (theirs, ours) = (&original["error"], &made["error"]);
                 wrong.push(format!("{path}: refusal left={theirs} right={ours}"));
+                continue;
+            }
+            let settings = ask[1].as_object().unwrap();
+            if !refuses && is_upgraded_optical_case(name, settings, place[4] == true) {
+                wrong.extend(
+                    check_upgraded_optical_move(name, settings, &how, &original, &made, &path)
+                        .err(),
+                );
                 continue;
             }
             wrong.extend(assert_json_approx_eq(&original, &made, 0.0011, &path).err());

@@ -6,6 +6,7 @@ pub mod agent_state;
 pub mod atomic;
 pub mod comments;
 pub mod dashboard_state;
+pub mod dna_cache;
 pub mod error;
 pub mod history;
 pub mod lock;
@@ -43,6 +44,7 @@ pub use dashboard_state::{
     EVENTS_KEPT, HoldState, REVIEW_KEYS_KEPT, RUNTIME_FILE_MAX_BYTES, RUNTIME_VERSION, RuntimeInfo,
     read_runtime_file, write_runtime_file,
 };
+pub use dna_cache::{load_ref_dna, ref_dna_path, save_ref_dna};
 pub use error::{StoreError, StoreResult};
 pub use history::{ProjectHistory, validate_history_id};
 pub use lock::{
@@ -62,9 +64,9 @@ pub use pieces::{
 };
 pub use pruner::{
     CHECK_PROXY_LIMIT_BYTES, CachePruner, DraftRenderPruneOptions, FLOW_CACHE_LIMIT_BYTES,
-    LOOK_CACHE_LIMIT_BYTES, LruTrimOptions, POSTER_CACHE_LIMIT_BYTES, PruneReport,
-    RENDER_DRAFT_LIMIT_BYTES, RENDER_PRUNE_MIN_INTERVAL_MS, RenderPruneThrottle,
-    prune_draft_renders, render_stem, trim_lru_cache_dir,
+    INSPIRE_DNA_LIMIT_BYTES, INSPIRE_DNA_MAX_FILES, LOOK_CACHE_LIMIT_BYTES, LruTrimOptions,
+    POSTER_CACHE_LIMIT_BYTES, PruneReport, RENDER_DRAFT_LIMIT_BYTES, RENDER_PRUNE_MIN_INTERVAL_MS,
+    RenderPruneThrottle, prune_draft_renders, render_stem, trim_lru_cache_dir,
 };
 pub use shares::{
     Access, AccessRole, CreatedShare, MAX_ACTIVE_SHARES_PER_PROJECT, SHARE_LINK_RESULT,
