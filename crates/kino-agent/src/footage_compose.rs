@@ -31,7 +31,7 @@ use crate::refs::{RefKind, RefResolver, assign_codes, closest};
 /// The op compose {footage} becomes once its fields are checked.
 pub(crate) const OP: &str = "compose_footage";
 /// What compose {footage} takes besides the scene's own fields (`FOOTAGE_FIELDS`).
-pub(crate) const FOOTAGE_FIELDS: [&str; 12] = [
+pub(crate) const FOOTAGE_FIELDS: [&str; 15] = [
     "footage",
     "music",
     "voice",
@@ -44,6 +44,9 @@ pub(crate) const FOOTAGE_FIELDS: [&str; 12] = [
     "cards",
     "cardGap",
     "lines",
+    "grammar",
+    "ref",
+    "optics",
 ];
 const MAX_FOOTAGE: usize = 12;
 /// Kept from a scene compose {footage} built before when the op leaves them out.
@@ -264,6 +267,32 @@ pub(crate) fn prepare(
             ),
             closest(&word, &names(&PACE_NAMES), 3),
         ));
+    }
+    if let Some(value) = op.get("grammar") {
+        let Some(raw) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(plain(
+                "grammar is one of the 8 editorial grammar IDs (for example: \"daylight-editorial\").",
+            ));
+        };
+        if crate::treatments::grammar_by_id(raw).is_none() {
+            return Err((
+                format!(
+                    "Unknown grammar \"{raw}\". Valid grammars: {}.",
+                    crate::treatments::EDITORIAL_GRAMMAR_IDS.join(", ")
+                ),
+                closest(raw, &names(&crate::treatments::EDITORIAL_GRAMMAR_IDS), 3),
+            ));
+        }
+    }
+    if let Some(value) = op.get("optics")
+        && !value.is_boolean()
+    {
+        return Err(plain("optics is true or false."));
+    }
+    if let Some(value) = op.get("ref")
+        && value.as_str().is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(plain("ref is a saved reference id such as \"yt:<id>\"."));
     }
     for (key, message) in [
         (
@@ -1460,6 +1489,20 @@ pub(crate) fn resolve_direction_dna(
     op: &Value,
     active_dna: Option<&kino_schema::DirectionDna>,
 ) -> Result<(kino_schema::DirectionDna, String), String> {
+    if let Some(raw_grammar) = op
+        .get("grammar")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(grammar) = crate::treatments::grammar_by_id(raw_grammar) {
+            return Ok((grammar.dna, format!("grammar:{}", grammar.id)));
+        }
+        return Err(format!(
+            "Unknown editorial grammar \"{raw_grammar}\". Valid grammars: {}.",
+            crate::treatments::EDITORIAL_GRAMMAR_IDS.join(", ")
+        ));
+    }
     if let Some(inline) = op.get("dna").filter(|v| v.is_object()) {
         if let Ok(dir) = serde_json::from_value::<kino_schema::DirectionDna>(inline.clone())
             && (!dir.arc.is_empty()
@@ -1778,44 +1821,220 @@ fn dna_clip_meta_from_record(
     }
 }
 
-/// Execute `compose {from:"dna", ref?, footage:[...]}`: resolves clip/audio/font/grade/SFX facts
-/// in `kino-agent` and compiles via pure Layer-1 [`kino_blocks::compile_direction_dna`].
-async fn apply_dna(
-    svc: &crate::AgentService,
-    doc: &Document,
-    op: &Map<String, Value>,
-) -> Result<(Reached, FootageWork), String> {
-    let state = svc
-        .agent_state()
-        .read(&doc.id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let op_val = Value::Object(op.clone());
-    let (mut dna, source_label) = resolve_direction_dna(svc, &state, &op_val, None)?;
+fn brief_ask_summary(state: &kino_store::AgentState, doc: Option<&Document>) -> String {
+    if let Some(brief) = state.brief.as_ref() {
+        if let Some(s) = brief["fields"]["ask"]
+            .as_array()
+            .and_then(|arr| arr.iter().rev().find_map(|e| e["text"].as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return s.to_string();
+        }
+        if let Some(s) = brief["fields"]["message"]["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return s.to_string();
+        }
+    }
+    doc.map(|d| d.name.clone()).unwrap_or_default()
+}
 
-    // Gather reference cut timestamps when a cached RefDna backs pacing_ref so anti-copy jitter
-    // prevents cloning exact cut timestamps.
-    let reference_cuts_s: Vec<f64> = dna
-        .pacing_ref
-        .as_deref()
-        .and_then(|id| load_cached_ref_dna(svc, id))
-        .map(|r| {
-            r.shots
-                .iter()
-                .skip(1)
-                .map(|s| f64::from(s.start_s))
-                .collect()
-        })
-        .unwrap_or_default();
-    // Ensure 512-d CLAP vectors from sound_ref are available for SFX matching.
-    if dna.sound.accents.iter().all(|a| a.clap_vec.is_empty())
-        && let Some(sound_ref) = dna.sound_ref.as_deref()
-        && let Some(full_ref) = load_cached_ref_dna(svc, sound_ref)
+fn requested_polarity_from_brief(brief: Option<&Value>) -> Option<kino_schema::GradePolarity> {
+    let mut corpus = String::new();
+    if let Some(b) = brief {
+        for key in ["look_sound", "about", "message", "idea"] {
+            if let Some(t) = b["fields"][key]["text"].as_str() {
+                corpus.push(' ');
+                corpus.push_str(t);
+            }
+        }
+        if let Some(asks) = b["fields"]["ask"].as_array() {
+            for a in asks {
+                if let Some(t) = a["text"].as_str() {
+                    corpus.push(' ');
+                    corpus.push_str(t);
+                }
+            }
+        }
+    }
+    let lower = corpus.to_ascii_lowercase();
+    let has_word = |words: &[&str]| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|tok| words.contains(&tok))
+    };
+    if lower.contains("dark mode")
+        || has_word(&["noir", "midnight", "obsidian", "nocturnal", "darkroom"])
     {
-        dna.sound = full_ref.sound;
+        Some(kino_schema::GradePolarity::Dark)
+    } else if has_word(&["paper", "linen", "daylight", "sunlit", "cream"]) {
+        Some(kino_schema::GradePolarity::Light)
+    } else if has_word(&["sage", "terracotta", "cobalt", "chromatic"]) {
+        Some(kino_schema::GradePolarity::Chromatic)
+    } else {
+        None
+    }
+}
+
+/// Resolve an open-foundry `(display, body)` font pair from `assets/foundry-fonts.json`,
+/// excluding `excluded_fonts` (recent `HouseMemory` projects + sibling sketch options) and
+/// strictly forbidding unrequested `Inter` / `Montserrat` / `Anton` defaults.
+pub(crate) fn resolve_foundry_pair_excluding(
+    svc: &crate::AgentService,
+    type_dna: &kino_schema::TypeDna,
+    excluded_fonts: &HashSet<String>,
+    preferred_display: Option<(&str, f64)>,
+    preferred_body: Option<(&str, f64)>,
+) -> (
+    crate::font_like::FoundryTypeMatch,
+    crate::font_like::FoundryTypeMatch,
+) {
+    let foundry = crate::font_like::load_foundry_catalog(svc);
+    let base_fonts = svc.base_fonts();
+    let mut blocked: HashSet<String> = excluded_fonts
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    for banned in crate::treatments::BANNED_DEFAULT_FONTS {
+        blocked.insert(banned.to_string());
     }
 
-    let all_media = svc.media().read_all_records().unwrap_or_default();
+    let lookup_foundry =
+        |family: &str, weight: f64| -> Option<crate::font_like::FoundryTypeMatch> {
+            let lower = family.to_ascii_lowercase();
+            if blocked.contains(&lower) {
+                return None;
+            }
+            let fam = foundry
+                .iter()
+                .find(|f| f.family.eq_ignore_ascii_case(family))?;
+            let face = fam
+                .faces
+                .iter()
+                .min_by(|a, b| {
+                    (f64::from(a.weight) - weight)
+                        .abs()
+                        .total_cmp(&(f64::from(b.weight) - weight).abs())
+                })
+                .or_else(|| fam.faces.first())?;
+            Some(crate::font_like::FoundryTypeMatch {
+                family: fam.family.clone(),
+                weight: f64::from(face.weight),
+                style: face.style.clone(),
+                distance: 0.0,
+                differs: "grammar foundry pick".to_string(),
+                recent_house: false,
+            })
+        };
+
+    let (matched_display, matched_body) = crate::font_like::match_foundry_pair_for_type_dna(
+        type_dna,
+        &foundry,
+        Some(&base_fonts),
+        &blocked,
+    );
+
+    let display = preferred_display
+        .and_then(|(fam, w)| lookup_foundry(fam, w))
+        .unwrap_or(matched_display);
+    let body = preferred_body
+        .filter(|(fam, _)| !fam.eq_ignore_ascii_case(&display.family))
+        .and_then(|(fam, w)| lookup_foundry(fam, w))
+        .unwrap_or_else(|| {
+            if matched_body.family.eq_ignore_ascii_case(&display.family) {
+                let mut body_blocked = blocked.clone();
+                body_blocked.insert(display.family.to_ascii_lowercase());
+                crate::font_like::match_foundry_pair_for_type_dna(
+                    type_dna,
+                    &foundry,
+                    Some(&base_fonts),
+                    &body_blocked,
+                )
+                .1
+            } else {
+                matched_body
+            }
+        });
+    (display, body)
+}
+
+/// Build a compact 6-axis `HouseMemoryRecord` from a composed DNA scene using the canonical
+/// `HouseFingerprint` schema so sequential projects steer away from recent grammars, polarities,
+/// fonts, opening/ending devices, and style vectors.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn house_memory_record_for_dna(
+    doc: &Document,
+    scene_id: &str,
+    dna: &kino_schema::DirectionDna,
+    grammar_id: &str,
+    opening_device: &str,
+    ending_device: &str,
+    display_font: &str,
+    body_font: &str,
+) -> kino_store::HouseMemoryRecord {
+    let mut extra = std::collections::BTreeMap::new();
+    let style_val = serde_json::to_value(dna.style_vec).unwrap_or(Value::Null);
+    extra.insert("grammarId".to_string(), json!(grammar_id));
+    let scene_bg = doc
+        .scenes
+        .iter()
+        .find(|s| s.id == scene_id)
+        .and_then(|s| match &s.background {
+            Paint::Solid(hex) => Some(hex.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut rec = kino_store::HouseMemoryRecord {
+        project_id: doc.id.clone(),
+        name: doc.name.clone(),
+        family: String::new(),
+        rev: 1,
+        sig_version: 2,
+        saved_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        moments: Vec::new(),
+        struct_version: Some(2),
+        structure: Some(json!({
+            "grammarId": grammar_id,
+            "narrativeForm": dna.narrative_form,
+            "openingDevice": opening_device,
+            "endingDevice": ending_device,
+            "worldPolarity": dna.world_polarity.as_str(),
+            "dnaStyleVec": style_val,
+        })),
+        type_version: Some(2),
+        type_sig: Some(json!({
+            "family": display_font,
+            "display": display_font,
+            "body": body_font,
+            "reveal": dna.typography.dominant_reveal,
+        })),
+        extra,
+    };
+    rec.set_fingerprint(&kino_store::agent_state::HouseFingerprint {
+        world_polarity: Some(dna.world_polarity.as_str().to_string()),
+        primary_bg_hex: (!scene_bg.is_empty()).then_some(scene_bg),
+        display_fonts: vec![display_font.to_string()],
+        body_fonts: vec![body_font.to_string()],
+        dominant_reveal: Some(format!("{:?}", dna.typography.dominant_reveal).to_ascii_lowercase()),
+        narrative_form: Some(dna.narrative_form.clone()),
+        opening_device: Some(opening_device.to_string()),
+        ending_device: Some(ending_device.to_string()),
+        dna_style_vec: Some(dna.style_vec),
+        ..kino_store::agent_state::HouseFingerprint::default()
+    });
+    rec
+}
+
+/// Collect analyzed [`kino_blocks::DnaClipMeta`] records from the media library, optionally
+/// filtered/ordered by an explicit `footage` list.
+pub(crate) fn collect_project_dna_clips(
+    all_media: &[MediaRecord],
+    footage_list: Option<&[Value]>,
+) -> Result<Vec<kino_blocks::DnaClipMeta>, String> {
     let find_media = |query: &str| -> Option<&MediaRecord> {
         let q = query.trim();
         all_media.iter().find(|r| {
@@ -1825,9 +2044,8 @@ async fn apply_dna(
                 || bare(&record_name(r)) == bare(q)
         })
     };
-
     let mut clips: Vec<kino_blocks::DnaClipMeta> = Vec::new();
-    if let Some(list) = op.get("footage").and_then(Value::as_array) {
+    if let Some(list) = footage_list {
         for item in list {
             let (media_key, in_s, out_s) = match item {
                 Value::String(s) => (s.as_str(), None, None),
@@ -1846,41 +2064,51 @@ async fn apply_dna(
             clips.push(dna_clip_meta_from_record(rec, in_s, out_s));
         }
     } else {
-        for rec in &all_media {
+        for rec in all_media {
             if matches!(kind_of(rec), "video" | "image") {
                 clips.push(dna_clip_meta_from_record(rec, None, None));
             }
         }
     }
-    if clips.is_empty() {
-        return Err(
-            "compose {from:\"dna\"} requires at least one imported video or image clip in footage:[...]."
-                .to_string(),
-        );
-    }
+    Ok(clips)
+}
 
-    // Resolve music bed (explicit `music` field or first imported long audio > 5s).
-    let music_rec = op
-        .get("music")
-        .and_then(Value::as_str)
-        .and_then(find_media)
-        .or_else(|| {
-            all_media.iter().find(|r| {
-                kind_of(r) == "audio"
-                    && r.extra
-                        .get("duration")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0)
-                        >= 5.0
-            })
-        });
+/// Build a [`kino_blocks::MusicPlan`] from an explicit music query or the first long imported audio
+/// track in `all_media`.
+pub(crate) fn build_project_music_plan(
+    svc: &crate::AgentService,
+    all_media: &[MediaRecord],
+    explicit_music: Option<&str>,
+    fallback_bpm: f32,
+) -> kino_blocks::MusicPlan {
+    let find_media = |query: &str| -> Option<&MediaRecord> {
+        let q = query.trim();
+        all_media.iter().find(|r| {
+            r.id == q
+                || r.src.as_deref() == Some(q)
+                || r.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(q))
+                || bare(&record_name(r)) == bare(q)
+        })
+    };
+    let music_rec = explicit_music.and_then(find_media).or_else(|| {
+        all_media.iter().find(|r| {
+            kind_of(r) == "audio"
+                && r.extra
+                    .get("duration")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    >= 5.0
+                && !kino_audio_plan::sfx::is_game_pack_sfx_id(&record_name(r))
+                && !kino_audio_plan::sfx::is_game_pack_sfx_source(&record_src(r))
+        })
+    });
     let mut music = kino_blocks::MusicPlan {
         src: music_rec.map(record_src),
         name: music_rec.map(record_name),
         duration_s: music_rec
             .and_then(|r| r.extra.get("duration").and_then(Value::as_f64))
             .unwrap_or(30.0),
-        bpm: dna.sound.bpm,
+        bpm: fallback_bpm,
         ..kino_blocks::MusicPlan::default()
     };
     if let Some(mrec) = music_rec {
@@ -1899,11 +2127,914 @@ async fn apply_dna(
             }
         }
     }
+    music
+}
 
-    // Resolve typography against all 41 open-foundry faces, excluding recent HouseMemory.
-    let base_fonts = svc.base_fonts();
-    let (display_font, body_font) =
-        crate::direction_lock::resolve_dna_font_pair(svc, doc, &dna.typography, Some(&base_fonts));
+/// Build First-Try Right 6-second kinetic editorial ops when a project has no imported video/image
+/// clips yet, preserving `colorSpace: "linear-hdr"`, WCAG >= 4.5:1 contrast, safe zones, open-foundry
+/// typography, grammar-specific text reveals, and audio tail fades.
+#[allow(clippy::too_many_arguments)]
+fn compile_clip_free_editorial_sketch(
+    scene_id: &str,
+    width: f64,
+    height: f64,
+    duration_s: f64,
+    grammar: &crate::treatments::EditorialGrammar,
+    display: &crate::font_like::FoundryTypeMatch,
+    body: &crate::font_like::FoundryTypeMatch,
+    title_text: &str,
+    end_text: &str,
+    music: &kino_blocks::MusicPlan,
+) -> (Vec<Value>, String, String) {
+    let (bg, _plate, text_color, accent) =
+        kino_blocks::world_palette_from_grade(&grammar.dna.grade);
+    let mut finish = Map::new();
+    if grammar.dna.grade.grain > 0.005 {
+        finish.insert(
+            "grain".into(),
+            json!(round3(f64::from(grammar.dna.grade.grain))),
+        );
+    }
+    if grammar.dna.grade.halation > 0.005 {
+        finish.insert(
+            "halation".into(),
+            json!(round3(f64::from(grammar.dna.grade.halation))),
+        );
+    }
+    if grammar.dna.grade.black_lift > 0.005 {
+        finish.insert(
+            "blackLift".into(),
+            json!(round3(f64::from(grammar.dna.grade.black_lift))),
+        );
+    }
+    let mut scene_props = Map::new();
+    scene_props.insert("width".into(), json!(width));
+    scene_props.insert("height".into(), json!(height));
+    scene_props.insert("duration".into(), json!(round3(duration_s)));
+    scene_props.insert("background".into(), json!(bg));
+    scene_props.insert("backgroundEnabled".into(), json!(true));
+    scene_props.insert("colorSpace".into(), json!("linear-hdr"));
+    if !finish.is_empty() {
+        scene_props.insert("finish".into(), Value::Object(finish));
+    }
+
+    let safe_x = (width * 0.10).round();
+    let box_w = (width * 0.80).round();
+    let title_y = match grammar.dna.typography.anchor_zone {
+        kino_schema::TypeAnchorZone::Top => (height * 0.14).round(),
+        kino_schema::TypeAnchorZone::Bottom | kino_schema::TypeAnchorZone::Edge => {
+            (height * 0.62).round()
+        }
+        _ => (height * 0.36).round(),
+    };
+    let font_size = (height * 0.085).clamp(52.0, 112.0).round();
+    let body_size = (height * 0.036).clamp(32.0, 48.0).round();
+    let reveal_in = match grammar.dominant_reveal {
+        kino_schema::TypeRevealKind::Letters => json!({
+            "id": "dna-title.in",
+            "name": "Kinetic letter reveal",
+            "kind": "in",
+            "start": 0.2,
+            "duration": 0.55,
+            "easing": [0.22, 1.0, 0.36, 1.0],
+            "from": { "opacity": 0.0, "y": title_y + 28.0 },
+            "to": { "opacity": 1.0, "y": title_y },
+            "kinetic": { "unit": "letter", "stagger": 0.025, "order": "forward" }
+        }),
+        kino_schema::TypeRevealKind::Words => json!({
+            "id": "dna-title.in",
+            "name": "Kinetic word reveal",
+            "kind": "in",
+            "start": 0.2,
+            "duration": 0.55,
+            "easing": [0.22, 1.0, 0.36, 1.0],
+            "from": { "opacity": 0.0, "y": title_y + 24.0 },
+            "to": { "opacity": 1.0, "y": title_y },
+            "kinetic": { "unit": "word", "stagger": 0.08, "order": "forward" }
+        }),
+        kino_schema::TypeRevealKind::Grows => json!({
+            "id": "dna-title.in",
+            "name": "Kinetic grow reveal",
+            "kind": "in",
+            "start": 0.2,
+            "duration": 0.45,
+            "easing": [0.22, 1.0, 0.36, 1.0],
+            "from": { "opacity": 0.0, "scaleX": 0.88, "scaleY": 0.88 },
+            "to": { "opacity": 1.0, "scaleX": 1.0, "scaleY": 1.0 }
+        }),
+        _ => json!({
+            "id": "dna-title.in",
+            "name": "Editorial reveal",
+            "kind": "in",
+            "start": 0.2,
+            "duration": 0.45,
+            "easing": [0.22, 1.0, 0.36, 1.0],
+            "from": { "opacity": 0.0, "x": safe_x - 36.0 },
+            "to": { "opacity": 1.0, "x": safe_x }
+        }),
+    };
+    let end_start = (duration_s - 2.4).max(3.1);
+    let mut ops = vec![
+        json!({
+            "type": "update_scene",
+            "sceneId": scene_id,
+            "properties": Value::Object(scene_props),
+        }),
+        json!({
+            "type": "add_layer",
+            "sceneId": scene_id,
+            "layerType": "rect",
+            "properties": {
+                "id": "dna-accent-rule",
+                "name": "Editorial Rule",
+                "x": safe_x,
+                "y": (title_y - 24.0).max(height * 0.09),
+                "width": (width * 0.14).round(),
+                "height": 6.0,
+                "fill": accent,
+                "opacity": 0.9,
+                "animations": [
+                    {
+                        "id": "dna-rule.in",
+                        "name": "Rule sweep",
+                        "kind": "in",
+                        "start": 0.1,
+                        "duration": 0.4,
+                        "easing": [0.22, 1.0, 0.36, 1.0],
+                        "from": { "scaleX": 0.0, "opacity": 0.0 },
+                        "to": { "scaleX": 1.0, "opacity": 0.9 }
+                    },
+                    {
+                        "id": "dna-rule.out",
+                        "name": "Rule out",
+                        "kind": "out",
+                        "start": 2.45,
+                        "duration": 0.35,
+                        "easing": [0.4, 0.0, 0.2, 1.0],
+                        "from": { "opacity": 0.9 },
+                        "to": { "opacity": 0.0 }
+                    }
+                ]
+            }
+        }),
+        json!({
+            "type": "add_layer",
+            "sceneId": scene_id,
+            "layerType": "text",
+            "properties": {
+                "id": "dna-title",
+                "name": "Sketch Title",
+                "text": title_text,
+                "x": safe_x,
+                "y": title_y,
+                "width": box_w,
+                "height": (font_size * 1.45).round(),
+                "fontFamily": display.family,
+                "fontWeight": display.weight,
+                "fontSize": font_size,
+                "fill": text_color,
+                "textAlign": "left",
+                "role": "headline",
+                "animations": [
+                    reveal_in,
+                    {
+                        "id": "dna-title.out",
+                        "name": "Title out",
+                        "kind": "out",
+                        "start": 2.45,
+                        "duration": 0.35,
+                        "easing": [0.4, 0.0, 0.2, 1.0],
+                        "from": { "opacity": 1.0 },
+                        "to": { "opacity": 0.0 }
+                    }
+                ]
+            }
+        }),
+        json!({
+            "type": "add_layer",
+            "sceneId": scene_id,
+            "layerType": "text",
+            "properties": {
+                "id": "dna-end",
+                "name": "Sketch End",
+                "text": end_text,
+                "x": safe_x,
+                "y": (height * 0.44).round(),
+                "width": box_w,
+                "height": (body_size * 2.2).round(),
+                "fontFamily": body.family,
+                "fontWeight": body.weight,
+                "fontSize": body_size,
+                "fill": text_color,
+                "textAlign": "left",
+                "role": "subtitle",
+                "animations": [
+                    {
+                        "id": "dna-end.in",
+                        "name": "End in",
+                        "kind": "in",
+                        "start": round3(end_start),
+                        "duration": 0.45,
+                        "easing": [0.22, 1.0, 0.36, 1.0],
+                        "from": { "opacity": 0.0 },
+                        "to": { "opacity": 1.0 }
+                    }
+                ]
+            }
+        }),
+    ];
+
+    if let Some(music_src) = music.src.as_deref().filter(|s| !s.trim().is_empty()) {
+        let fade_len = (duration_s * 0.16).clamp(0.5, 1.2);
+        let fade_start = (duration_s - fade_len).max(0.0);
+        ops.push(json!({
+            "type": "add_layer",
+            "sceneId": scene_id,
+            "layerType": "audio",
+            "properties": {
+                "id": "dna-music",
+                "name": music.name.clone().unwrap_or_else(|| "Music".to_string()),
+                "src": music_src,
+                "mediaStart": 0.0,
+                "mediaDuration": round3(duration_s.min(music.duration_s.max(duration_s))),
+                "mediaOffset": 0.0,
+                "mediaSourceDuration": round3(music.duration_s.max(duration_s)),
+                "volume": 0.78,
+                "animations": [
+                    {
+                        "id": "dna-music.tail-fade",
+                        "name": "Music tail fade",
+                        "kind": "out",
+                        "start": round3(fade_start),
+                        "duration": round3(fade_len),
+                        "easing": [0.4, 0.0, 0.2, 1.0],
+                        "from": { "volume": 0.78 },
+                        "to": { "volume": 0.0 }
+                    }
+                ]
+            }
+        }));
+    }
+
+    (ops, bg, text_color)
+}
+
+/// Synthesize 3 genuinely contrasting 6-second executable sketches (A, B, C) using the project's
+/// real imported clips + audio across 3 maximally distant grammars, compiled into real executable
+/// `ops` via [`kino_blocks::compile_direction_dna`].
+pub(crate) fn synthesize_executable_sketches(
+    svc: &crate::AgentService,
+    doc: Option<&Document>,
+    state: &kino_store::AgentState,
+    house: &[kino_store::HouseMemoryRecord],
+    recent_decks: &[kino_store::RecentDeckEntry],
+    rejections: &kino_store::agent_state::TasteRejections,
+    input: &Value,
+) -> Result<(Vec<Value>, f64), crate::types::AgentError> {
+    let ask = input
+        .get("ask")
+        .or_else(|| input.get("prompt"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| brief_ask_summary(state, doc));
+    let project_id = doc.map(|d| d.id.as_str()).unwrap_or("");
+    let all_media = svc.media().read_all_records().unwrap_or_default();
+    let clips = collect_project_dna_clips(&all_media, None).unwrap_or_default();
+    let media_names: Vec<String> = if !clips.is_empty() {
+        clips.iter().map(|c| c.name.clone()).collect()
+    } else {
+        doc.into_iter()
+            .flat_map(|d| d.scenes.iter())
+            .filter(|s| !s.is_component)
+            .flat_map(|s| s.layers.iter())
+            .filter(|l| {
+                matches!(
+                    l.layer_type,
+                    kino_schema::LayerType::Video | kino_schema::LayerType::Image
+                )
+            })
+            .map(|l| l.name.clone())
+            .collect()
+    };
+    let rhythm_marks: Vec<f64> = doc
+        .into_iter()
+        .flat_map(|d| d.cues.iter().flatten())
+        .filter(|c| c.name.starts_with("rhythm-"))
+        .map(|c| c.time)
+        .collect();
+
+    let house_profile = crate::treatments::HouseRepulsionProfile::from_house(
+        house,
+        crate::treatments::RECENT_HOUSE_RECALL_WINDOW,
+    );
+    let mut recent_tags = house_profile.recent_tags.clone();
+    for entry in recent_decks
+        .iter()
+        .take(crate::treatments::RECENT_HOUSE_RECALL_WINDOW)
+    {
+        if entry.project_id == project_id {
+            continue;
+        }
+        for card in &entry.cards {
+            let lower = card.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                recent_tags.insert(lower);
+            }
+        }
+    }
+
+    let lower_set = |items: &[String]| -> HashSet<String> {
+        items
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let mut rejected_tags = lower_set(&rejections.tags);
+    if let Some(arr) = state
+        .brief
+        .as_ref()
+        .and_then(|b| b["style"]["rejected"].as_array())
+    {
+        for s in arr.iter().filter_map(Value::as_str) {
+            let l = s.trim().to_ascii_lowercase();
+            if !l.is_empty() {
+                rejected_tags.insert(l);
+            }
+        }
+    }
+    let rejected_fonts = lower_set(&rejections.fonts);
+    let rejected_moves = lower_set(&rejections.moves);
+
+    let count = input
+        .get("count")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(3)
+        .clamp(2, 3);
+    let sketch_dur = input
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && (3.0..=15.0).contains(d))
+        .unwrap_or(6.0);
+
+    let ctx = crate::treatments::AutoSketchContext {
+        ask: &ask,
+        project_id,
+        media_names: &media_names,
+        duration: sketch_dur,
+        rhythm_marks: &rhythm_marks,
+        recent_fonts: &house_profile.recent_fonts,
+        recent_tags: &recent_tags,
+        rejected_fonts: &rejected_fonts,
+        rejected_moves: &rejected_moves,
+        rejected_tags: &rejected_tags,
+        count,
+    };
+    let grammars = crate::treatments::select_contrasting_grammars(&ctx, house, count);
+    if grammars.len() < 2 {
+        return Err(crate::types::AgentError::InvalidInput(
+            "Too many fonts, moves, or tags are rejected to build 2 distinct sketches; clear a rejection first."
+                .to_string(),
+        ));
+    }
+
+    let scene = doc.and_then(|d| d.scenes.first());
+    let scene_id = scene
+        .map(|s| s.id.clone())
+        .unwrap_or_else(|| "scene-1".to_string());
+    let scene_name = scene
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| "Scene 1".to_string());
+    let width = scene.map(|s| s.width).unwrap_or(1920.0);
+    let height = scene.map(|s| s.height).unwrap_or(1080.0);
+    let fps = doc.and_then(|d| d.fps).map(|f| f.as_f64()).unwrap_or(30.0);
+    let base_seed = u64::from(project_seed(if project_id.is_empty() {
+        "sketch"
+    } else {
+        project_id
+    }));
+    let title_text = input
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| doc.and_then(|d| project_title(&d.name)))
+        .unwrap_or_else(|| "Ship with craft".to_string());
+    let end_text = input
+        .get("end")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| "See it in motion".to_string());
+    let source_hint = media_names
+        .first()
+        .map(String::as_str)
+        .unwrap_or("project media");
+
+    let mut used_display_fonts = house_profile.recent_fonts.clone();
+    used_display_fonts.extend(rejected_fonts.iter().cloned());
+
+    let mut options = Vec::with_capacity(grammars.len());
+    for (idx, grammar) in grammars.into_iter().enumerate() {
+        let (display, body) = resolve_foundry_pair_excluding(
+            svc,
+            &grammar.dna.typography,
+            &used_display_fonts,
+            Some((grammar.display_font, grammar.display_weight)),
+            Some((grammar.caption_font, grammar.caption_weight)),
+        );
+        used_display_fonts.insert(display.family.to_ascii_lowercase());
+
+        let music = build_project_music_plan(svc, &all_media, None, grammar.dna.sound.bpm);
+        let sfx_targets =
+            crate::place_sounds::resolve_dna_sfx_targets(svc, &grammar.dna.sound, &all_media);
+
+        let (ops, world_bg, pacing_cv) = if !clips.is_empty() {
+            let compile_input = kino_blocks::DnaCompileInput {
+                scene_id: scene_id.clone(),
+                scene_name: scene_name.clone(),
+                create_scene: false,
+                width,
+                height,
+                fps,
+                duration_s: sketch_dur,
+                seed: base_seed.wrapping_add((idx as u64 + 1) * 97),
+                dna: grammar.dna.clone(),
+                reference_cuts_s: Vec::new(),
+                clips: clips.clone(),
+                music,
+                typography: kino_blocks::ResolvedTypeTarget {
+                    display_family: display.family.clone(),
+                    display_weight: display.weight,
+                    body_family: body.family.clone(),
+                    body_weight: body.weight,
+                    title_text: Some(title_text.clone()),
+                    end_text: Some(end_text.clone()),
+                    beat_headlines: Vec::new(),
+                },
+                sfx: sfx_targets,
+                optics: true,
+            };
+            let compiled = kino_blocks::compile_direction_dna(&compile_input)
+                .map_err(|e| crate::types::AgentError::Internal(e.to_string()))?;
+            (compiled.operations, compiled.world_bg, compiled.pacing_cv)
+        } else {
+            let (ops, bg, _fg) = compile_clip_free_editorial_sketch(
+                &scene_id,
+                width,
+                height,
+                sketch_dur,
+                &grammar,
+                &display,
+                &body,
+                &title_text,
+                &end_text,
+                &music,
+            );
+            (ops, bg, 0.52)
+        };
+
+        let detail = format!(
+            "{} ({} / {}, {}, {}, {})",
+            grammar.device,
+            display.family,
+            body.family,
+            grammar.polarity.as_str(),
+            grammar.dominant_transition.as_str(),
+            grammar.pacing,
+        );
+        let compact_dna =
+            serde_json::to_value(grammar.dna.compact_for_state()).unwrap_or(Value::Null);
+        options.push(json!({
+            "name": grammar.name,
+            "grammar": grammar.id,
+            "polarity": grammar.polarity.as_str(),
+            "worldBg": world_bg,
+            "narrativeForm": grammar.narrative_form,
+            "openingDevice": grammar.opening_device,
+            "endingDevice": grammar.ending_device,
+            "transition": grammar.dominant_transition.as_str(),
+            "reveal": grammar.dominant_reveal,
+            "pacingCv": pacing_cv,
+            "detail": detail.chars().take(160).collect::<String>(),
+            "fonts": {
+                "display": display.family,
+                "caption": body.family,
+            },
+            "palette": grammar.palette,
+            "pacing": grammar.pacing,
+            "move": grammar.move_name,
+            "tags": grammar.tags,
+            "ops": ops,
+            "directionDna": compact_dna,
+            "treatment": {
+                "idea": format!("{}: {}", title_text, grammar.device)
+                    .chars()
+                    .take(crate::treatments::limit("idea"))
+                    .collect::<String>(),
+                "who": "the viewer",
+                "tension": "opening visual hook",
+                "turn": format!("{} into the focal moment", grammar.move_name),
+                "move": grammar.move_name,
+                "ending": format!("{} around {:.0}s", grammar.ending_device, sketch_dur),
+                "type": format!("{}, {}", display.family, body.family),
+                "p": 0.35,
+                "source": source_hint.chars().take(crate::treatments::limit("source")).collect::<String>(),
+            },
+        }));
+    }
+
+    Ok((options, sketch_dur))
+}
+
+/// Synthesize 3 contrasting sound-first direction auditions (music energy arc, song moves like
+/// dropout/tape-stop/muffle, and non-game editorial CLAP/foley SFX palette) for
+/// `notes {action:"try", kind:"sound"}`.
+pub(crate) fn synthesize_sound_auditions(
+    svc: &crate::AgentService,
+    doc: Option<&Document>,
+    state: &kino_store::AgentState,
+    rejections: &kino_store::agent_state::TasteRejections,
+    input: &Value,
+) -> Result<(Vec<Value>, bool, f64), crate::types::AgentError> {
+    let project_id = doc.map(|d| d.id.as_str()).unwrap_or("");
+    let ask = input
+        .get("ask")
+        .or_else(|| input.get("prompt"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| brief_ask_summary(state, doc));
+    let rejected_tags: HashSet<String> = rejections
+        .tags
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    let count = input
+        .get("count")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(3)
+        .clamp(2, 3);
+    let dur = input
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && (3.0..=15.0).contains(d))
+        .unwrap_or(6.0);
+
+    let presets =
+        crate::treatments::select_sound_auditions(project_id, &ask, &rejected_tags, count);
+    let all_media = svc.media().read_all_records().unwrap_or_default();
+    let scene = doc.and_then(|d| d.scenes.first());
+    let scene_id = scene
+        .map(|s| s.id.clone())
+        .unwrap_or_else(|| "scene-1".to_string());
+    let fps = doc.and_then(|d| d.fps).map(|f| f.as_f64()).unwrap_or(30.0);
+
+    let mut any_ops = false;
+    let mut options = Vec::with_capacity(presets.len());
+
+    for preset in presets {
+        let music = build_project_music_plan(svc, &all_media, None, preset.sound_dna.bpm);
+        let resolved_sfx: Vec<kino_blocks::ResolvedSfxTarget> =
+            crate::place_sounds::resolve_dna_sfx_targets(svc, &preset.sound_dna, &all_media)
+                .into_iter()
+                .filter(|t| {
+                    !kino_audio_plan::sfx::is_game_pack_sfx_id(&t.name)
+                        && !kino_audio_plan::sfx::is_game_pack_sfx_source(&t.src)
+                        && !t.name.to_ascii_lowercase().contains("kenney")
+                        && !t.src.to_ascii_lowercase().contains("kenney")
+                })
+                .collect();
+
+        let mut ops: Vec<Value> = Vec::new();
+        if music.src.is_some() || !resolved_sfx.is_empty() {
+            any_ops = true;
+            ops.push(json!({
+                "type": "update_scene",
+                "sceneId": scene_id,
+                "properties": {
+                    "duration": round3(dur),
+                    "colorSpace": "linear-hdr",
+                }
+            }));
+            if let Some(music_src) = music.src.as_deref() {
+                let mut music_anims = Vec::new();
+                let base_vol = 0.80_f64;
+                let turn_t = round3(dur * 0.52);
+                if preset.sound_dna.dropout_before_drop > 0.05 {
+                    let dip = f64::from(preset.sound_dna.dropout_before_drop).clamp(0.2, 0.6);
+                    let dip_start = (turn_t - dip).max(0.4);
+                    music_anims.push(json!({
+                        "id": "sound-audition-music.dropout",
+                        "name": "Pre-drop silence dropout",
+                        "kind": "custom",
+                        "start": round3(dip_start),
+                        "duration": round3(dip * 0.7),
+                        "easing": [0.4, 0.0, 0.2, 1.0],
+                        "from": { "volume": base_vol },
+                        "to": { "volume": 0.10 }
+                    }));
+                    music_anims.push(json!({
+                        "id": "sound-audition-music.swell",
+                        "name": "Post-drop swell",
+                        "kind": "custom",
+                        "start": round3(dip_start + dip * 0.7),
+                        "duration": round3(dip * 0.3 + 0.12),
+                        "easing": [0.22, 1.0, 0.36, 1.0],
+                        "from": { "volume": 0.10 },
+                        "to": { "volume": 0.90 }
+                    }));
+                }
+                if let Some(lp) = preset.muffle_lowpass_hz {
+                    music_anims.push(json!({
+                        "id": "sound-audition-music.muffle-in",
+                        "name": "Lowpass muffle dip",
+                        "kind": "custom",
+                        "start": round3(dur * 0.25),
+                        "duration": 0.45,
+                        "easing": [0.4, 0.0, 0.2, 1.0],
+                        "from": { "lowpass": 18000.0 },
+                        "to": { "lowpass": lp }
+                    }));
+                    music_anims.push(json!({
+                        "id": "sound-audition-music.muffle-open",
+                        "name": "Lowpass open",
+                        "kind": "custom",
+                        "start": round3(dur * 0.56),
+                        "duration": 0.35,
+                        "easing": [0.22, 1.0, 0.36, 1.0],
+                        "from": { "lowpass": lp },
+                        "to": { "lowpass": 18000.0 }
+                    }));
+                }
+                if preset.tape_stop {
+                    music_anims.push(json!({
+                        "id": "sound-audition-music.tape-stop",
+                        "name": "Tape-stop speed ramp",
+                        "kind": "custom",
+                        "start": round3(dur * 0.44),
+                        "duration": 0.32,
+                        "easing": [0.55, 0.0, 0.9, 0.2],
+                        "from": { "mediaSpeed": 1.0 },
+                        "to": { "mediaSpeed": 0.35 }
+                    }));
+                    music_anims.push(json!({
+                        "id": "sound-audition-music.tape-recover",
+                        "name": "Tape-stop recover",
+                        "kind": "custom",
+                        "start": round3(dur * 0.50),
+                        "duration": 0.22,
+                        "easing": [0.22, 1.0, 0.36, 1.0],
+                        "from": { "mediaSpeed": 0.35 },
+                        "to": { "mediaSpeed": 1.0 }
+                    }));
+                }
+                let fade_len = (dur * 0.16).clamp(0.5, 1.2);
+                music_anims.push(json!({
+                    "id": "sound-audition-music.tail-fade",
+                    "name": "Music tail fade",
+                    "kind": "out",
+                    "start": round3((dur - fade_len).max(0.0)),
+                    "duration": round3(fade_len),
+                    "easing": [0.4, 0.0, 0.2, 1.0],
+                    "from": { "volume": base_vol },
+                    "to": { "volume": 0.0 }
+                }));
+                ops.push(json!({
+                    "type": "add_layer",
+                    "sceneId": scene_id,
+                    "layerType": "audio",
+                    "properties": {
+                        "id": "sound-audition-music",
+                        "name": music.name.clone().unwrap_or_else(|| "Audition Bed".to_string()),
+                        "src": music_src,
+                        "mediaStart": 0.0,
+                        "mediaDuration": round3(dur.min(music.duration_s.max(dur))),
+                        "mediaOffset": 0.0,
+                        "mediaSourceDuration": round3(music.duration_s.max(dur)),
+                        "volume": base_vol,
+                        "animations": music_anims,
+                    }
+                }));
+            }
+            for (s_idx, target) in resolved_sfx.iter().take(2).enumerate() {
+                let land_at = if s_idx == 0 {
+                    round3(dur * 0.52)
+                } else {
+                    round3(dur * 0.78)
+                };
+                let spec = kino_audio_plan::sfx::SfxChoreographySpec {
+                    id_prefix: format!("sound-audition-sfx-{}", s_idx + 1),
+                    land_at,
+                    fps,
+                    transient_src: target.src.clone(),
+                    transient_peak_offset_s: target.peak_offset_s,
+                    transient_duration_s: target.duration_s.clamp(0.18, 1.4),
+                    riser_src: target.riser_src.clone(),
+                    riser_duration_s: 0.40,
+                    riser_reverse: false,
+                    sub_body_src: target.sub_src.clone(),
+                    sub_duration_s: 0.55,
+                    reverb_tail: None,
+                    room_tone_src: None,
+                    room_tone_span: None,
+                    room_tone_volume: 0.08,
+                    base_volume: 0.78,
+                };
+                if let Ok(built) = kino_audio_plan::sfx::build_layered_sfx_hit(&spec, dur) {
+                    for layer in built.layers {
+                        if let Ok(mut layer_val) = serde_json::to_value(&layer)
+                            && let Some(obj) = layer_val.as_object_mut()
+                        {
+                            obj.remove("type");
+                            ops.push(json!({
+                                "type": "add_layer",
+                                "sceneId": scene_id,
+                                "layerType": "audio",
+                                "properties": Value::Object(obj.clone()),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        let resolved_summary: Vec<Value> = resolved_sfx
+            .iter()
+            .map(|t| {
+                json!({
+                    "label": t.label,
+                    "name": t.name,
+                    "src": t.src,
+                    "relDb": t.rel_db,
+                })
+            })
+            .collect();
+        let sound_dna_val = serde_json::to_value(&preset.sound_dna).unwrap_or(Value::Null);
+        let sound_direction = json!({
+            "id": preset.id,
+            "name": preset.name,
+            "musicArc": preset.energy_arc,
+            "songMoves": preset.song_moves,
+            "sfxPalette": preset.sfx_palette,
+            "resolvedSfx": resolved_summary,
+            "bpm": preset.sound_dna.bpm,
+            "beatLockRatio": preset.sound_dna.beat_lock_ratio,
+            "dropoutBeforeDrop": preset.sound_dna.dropout_before_drop,
+            "jlLeadMs": preset.sound_dna.jl_lead_ms,
+            "jlTrailMs": preset.sound_dna.jl_trail_ms,
+            "targetLufs": preset.sound_dna.integrated_lufs,
+            "muffleLowpassHz": preset.muffle_lowpass_hz,
+            "tapeStop": preset.tape_stop,
+        });
+
+        let mut opt = json!({
+            "name": preset.name,
+            "detail": preset.detail,
+            "musicArc": preset.energy_arc,
+            "songMoves": preset.song_moves,
+            "sfxPalette": preset.sfx_palette,
+            "resolvedSfx": resolved_summary,
+            "soundDirection": sound_direction,
+            "soundDna": sound_dna_val,
+            "tags": preset.tags,
+            "pacing": format!("{} bpm (lock {:.0}%)", preset.sound_dna.bpm.round(), preset.sound_dna.beat_lock_ratio * 100.0),
+            "move": preset.song_moves.first().copied().unwrap_or("dropout"),
+        });
+        if !ops.is_empty() {
+            opt["ops"] = Value::Array(ops);
+        }
+        options.push(opt);
+    }
+
+    Ok((options, any_ops, dur))
+}
+
+/// Execute `compose {from:"dna", ref?, grammar?, footage:[...]}`: resolves clip/audio/font/grade/SFX
+/// facts in `kino-agent` and compiles via pure Layer-1 [`kino_blocks::compile_direction_dna`].
+/// When no `ref` or cached `RefDna` is pinned, samples one of the 8 cinema-grade editorial grammars
+/// using farthest-point novelty repulsion against recent `HouseMemory` (last 18 projects).
+async fn apply_dna(
+    svc: &crate::AgentService,
+    doc: &Document,
+    op: &Map<String, Value>,
+) -> Result<(Reached, FootageWork), String> {
+    let state = svc
+        .agent_state()
+        .read(&doc.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let op_val = Value::Object(op.clone());
+    let house = svc.house().others(&doc.id, Some(&doc.name));
+    let house_profile = crate::treatments::HouseRepulsionProfile::from_house(
+        &house,
+        crate::treatments::RECENT_HOUSE_RECALL_WINDOW,
+    );
+
+    let mut chosen_grammar: Option<crate::treatments::EditorialGrammar> = None;
+    let (mut dna, source_label) = match resolve_direction_dna(svc, &state, &op_val, None) {
+        Ok((dna, label)) => {
+            if let Some(gid) = label.strip_prefix("grammar:") {
+                chosen_grammar = crate::treatments::grammar_by_id(gid);
+            } else if !dna.seed_id.is_empty() {
+                chosen_grammar = crate::treatments::grammar_by_id(&dna.seed_id);
+            }
+            (dna, label)
+        }
+        Err(err) => {
+            // If the caller explicitly asked for a missing `ref:` or invalid `grammar:`, keep that
+            // error explicit; otherwise sample from our 8 diverse editorial grammars via novelty repulsion.
+            if op.get("ref").is_some() || op.get("refId").is_some() || op.get("grammar").is_some() {
+                return Err(err);
+            }
+            let recent_decks = svc
+                .agent_state()
+                .recent_decks(&doc.id, crate::treatments::RECENT_HOUSE_RECALL_WINDOW)
+                .await
+                .unwrap_or_default();
+            let rejections = crate::tries::read_taste_rejections(svc, &state);
+            let lower_set = |v: &[String]| -> HashSet<String> {
+                v.iter().map(|s| s.trim().to_ascii_lowercase()).collect()
+            };
+            let ask = brief_ask_summary(&state, Some(doc));
+            let pref_pol = requested_polarity_from_brief(state.brief.as_ref());
+            let grammar = crate::treatments::select_editorial_grammar(
+                &doc.id,
+                &ask,
+                &house,
+                &recent_decks,
+                &lower_set(&rejections.fonts),
+                &lower_set(&rejections.moves),
+                &lower_set(&rejections.tags),
+                pref_pol,
+            );
+            let label = format!("grammar:{}", grammar.id);
+            let dna = grammar.dna.clone();
+            chosen_grammar = Some(grammar);
+            (dna, label)
+        }
+    };
+
+    // Gather reference cut timestamps when a cached RefDna backs pacing_ref so anti-copy jitter
+    // prevents cloning exact cut timestamps.
+    let reference_cuts_s: Vec<f64> = dna
+        .pacing_ref
+        .as_deref()
+        .filter(|id| !id.starts_with("grammar:"))
+        .and_then(|id| load_cached_ref_dna(svc, id))
+        .map(|r| {
+            r.shots
+                .iter()
+                .skip(1)
+                .map(|s| f64::from(s.start_s))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Ensure 512-d CLAP vectors from sound_ref are available for SFX matching.
+    if dna.sound.accents.iter().all(|a| a.clap_vec.is_empty())
+        && let Some(sound_ref) = dna.sound_ref.as_deref()
+        && !sound_ref.starts_with("grammar:")
+        && let Some(full_ref) = load_cached_ref_dna(svc, sound_ref)
+    {
+        dna.sound = full_ref.sound;
+    }
+
+    let all_media = svc.media().read_all_records().unwrap_or_default();
+    let clips = collect_project_dna_clips(
+        &all_media,
+        op.get("footage")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice),
+    )?;
+    if clips.is_empty() {
+        return Err(
+            "compose {from:\"dna\"} requires at least one imported video or image clip in footage:[...]."
+                .to_string(),
+        );
+    }
+
+    let music = build_project_music_plan(
+        svc,
+        &all_media,
+        op.get("music").and_then(Value::as_str),
+        dna.sound.bpm,
+    );
+
+    // Resolve typography against all open-foundry faces, excluding the last 18 HouseMemory projects.
+    let (display_font, body_font) = resolve_foundry_pair_excluding(
+        svc,
+        &dna.typography,
+        &house_profile.recent_fonts,
+        chosen_grammar
+            .as_ref()
+            .map(|g| (g.display_font, g.display_weight)),
+        chosen_grammar
+            .as_ref()
+            .map(|g| (g.caption_font, g.caption_weight)),
+    );
 
     // Resolve CLAP-matched non-game editorial SFX targets.
     let sfx_targets = crate::place_sounds::resolve_dna_sfx_targets(svc, &dna.sound, &all_media);
@@ -2024,10 +3155,32 @@ async fn apply_dna(
         next.cues = Some(cues);
     }
 
+    let grammar_id = chosen_grammar
+        .as_ref()
+        .map(|g| g.id.to_string())
+        .or_else(|| (!dna.seed_id.is_empty()).then(|| dna.seed_id.clone()))
+        .unwrap_or_else(|| source_label.clone());
+    let opening_device = chosen_grammar
+        .as_ref()
+        .map(|g| g.opening_device.to_string())
+        .unwrap_or_else(|| format!("ref-open-{}", dna.world_polarity.as_str()));
+    let ending_device = chosen_grammar
+        .as_ref()
+        .map(|g| g.ending_device.to_string())
+        .unwrap_or_else(|| format!("ref-end-{}", dna.world_polarity.as_str()));
+
     if let Some(scene) = next.scenes.iter_mut().find(|s| s.id == scene_id) {
         scene.footage = Some(json!({
             "from": "dna",
             "source": source_label,
+            "grammarId": grammar_id,
+            "narrativeForm": dna.narrative_form,
+            "openingDevice": opening_device,
+            "endingDevice": ending_device,
+            "worldPolarity": dna.world_polarity.as_str(),
+            "worldBg": compiled.world_bg,
+            "displayFamily": display_font.family,
+            "bodyFamily": body_font.family,
             "pacingCv": compiled.pacing_cv,
             "slots": compiled.slots,
         }));
@@ -2071,8 +3224,29 @@ pub(crate) async fn apply(
             .get("from")
             .and_then(Value::as_str)
             .is_some_and(|f| f.eq_ignore_ascii_case("dna"))
+        || op.get("grammar").is_some()
+        || op.get("ref").is_some()
     {
         return Box::pin(apply_dna(svc, doc, op)).await;
+    }
+    // When no legacy-only treatment/cards flags are forced, route briefed projects, active
+    // DirectionDna projects, or shared-HouseMemory projects through the editorial grammar DNA
+    // compiler (instead of collapsing every SaaS trailer to "punchy" #0A0A0C).
+    let legacy_flags = ["treatment", "cards", "pace", "accents", "cardGap", "lines"]
+        .iter()
+        .any(|k| op.get(*k).is_some_and(|v| !v.is_null()));
+    if !legacy_flags {
+        let state_check = svc
+            .agent_state()
+            .read(&doc.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let has_house = !svc.house().others(&doc.id, Some(&doc.name)).is_empty();
+        let has_direction = state_check.extra.contains_key("directionDna")
+            || state_check.extra.contains_key("direction_dna");
+        if state_check.brief.is_some() || has_direction || has_house {
+            return Box::pin(apply_dna(svc, doc, op)).await;
+        }
     }
     let auto_scene = op
         .get("_autoScene")
@@ -4764,6 +5938,685 @@ mod tests {
             assert!(
                 errors.is_empty(),
                 "{label} had hard kino-quality Error defects on first pass: {errors:#?}"
+            );
+        }
+    }
+
+    async fn seed_saas_media_pool(svc: &crate::AgentService) {
+        let records = [
+            (
+                "44444444-4444-4444-8444-444444444401.mp4",
+                "workspace.mp4",
+                "video/mp4",
+                json!({ "duration": 14.0, "width": 1920.0, "height": 1080.0, "scale": "ws", "motion": 0.25, "luma": 0.60, "hasAudio": true }),
+            ),
+            (
+                "44444444-4444-4444-8444-444444444402.mp4",
+                "dashboard.mp4",
+                "video/mp4",
+                json!({ "duration": 14.0, "width": 1920.0, "height": 1080.0, "scale": "ui", "motion": 0.55, "luma": 0.50, "hasAudio": false }),
+            ),
+            (
+                "44444444-4444-4444-8444-444444444403.mp4",
+                "founder.mp4",
+                "video/mp4",
+                json!({ "duration": 14.0, "width": 1920.0, "height": 1080.0, "scale": "cu", "motion": 0.35, "luma": 0.45, "faces": [[0.35, 0.16, 0.28, 0.34]], "hasAudio": true }),
+            ),
+            (
+                "44444444-4444-4444-8444-444444444404.mp4",
+                "detail.mp4",
+                "video/mp4",
+                json!({ "duration": 14.0, "width": 1920.0, "height": 1080.0, "scale": "ecu", "motion": 0.72, "luma": 0.38, "hasAudio": true }),
+            ),
+            (
+                "55555555-5555-4555-8555-555555555501.wav",
+                "bed.wav",
+                "audio/wav",
+                json!({ "duration": 36.0 }),
+            ),
+            (
+                "66666666-6666-4666-8666-666666666601.wav",
+                "paper-click-foley.wav",
+                "audio/wav",
+                json!({ "duration": 0.45, "category": "foley", "tags": ["paper", "click", "foley", "shutter", "tactile"] }),
+            ),
+            (
+                "66666666-6666-4666-8666-666666666602.wav",
+                "cinematic-whip-whoosh.wav",
+                "audio/wav",
+                json!({ "duration": 0.55, "category": "whoosh", "tags": ["whip", "whoosh", "sweep", "air", "warm"] }),
+            ),
+            (
+                "66666666-6666-4666-8666-666666666603.wav",
+                "deep-sub-boom.wav",
+                "audio/wav",
+                json!({ "duration": 0.75, "category": "impact", "tags": ["sub", "boom", "impact", "low", "drop"] }),
+            ),
+            (
+                "66666666-6666-4666-8666-666666666604.wav",
+                "analog-riser-swell.wav",
+                "audio/wav",
+                json!({ "duration": 0.85, "category": "riser", "tags": ["riser", "swell", "build", "dark"] }),
+            ),
+            (
+                "66666666-6666-4666-8666-666666666605.wav",
+                "dry-percussive-snap.wav",
+                "audio/wav",
+                json!({ "duration": 0.25, "category": "hit", "tags": ["percussive", "snap", "rim", "hit", "mechanical"] }),
+            ),
+            // Kenney game-pack decoy: must NEVER be picked by sketches, compose, or sound auditions!
+            (
+                "66666666-6666-4666-8666-666666666699.wav",
+                "kenney-scifi-laser-small-1.wav",
+                "audio/wav",
+                json!({ "duration": 0.3, "pack": "kenney-scifi", "tags": ["laser", "zap", "impact", "click", "whoosh"] }),
+            ),
+        ];
+        for (id, name, mime, extra) in records {
+            let mut rec = MediaRecord {
+                id: id.to_string(),
+                name: Some(name.to_string()),
+                mime: Some(mime.to_string()),
+                src: Some(format!("/api/media/{id}")),
+                size: Some(1024),
+                project_id: None,
+                used_in_projects: None,
+                extra: extra
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            };
+            let _ = rec
+                .extra
+                .entry("type".to_string())
+                .or_insert_with(|| json!(mime.split('/').next().unwrap_or("video")));
+            svc.media()
+                .write_record(id, &rec)
+                .await
+                .expect("write media record");
+        }
+    }
+
+    fn register_scene_fonts_for_check(scenes: &[&Scene]) -> FontRegistry {
+        let mut fonts = FontRegistry::with_bundled();
+        let bundled_bytes = fonts.faces()[0].bytes.clone();
+        for scene in scenes {
+            for layer in scene
+                .layers
+                .iter()
+                .filter(|l| l.layer_type == kino_schema::LayerType::Text)
+            {
+                let _ = fonts.register_bytes(
+                    (*bundled_bytes).clone(),
+                    kino_text::FontRegistrationMetadata {
+                        id: Some(format!("test-{}", layer.font_family)),
+                        family: Some(layer.font_family.clone()),
+                        weight: Some(layer.font_weight),
+                        style: Some(kino_text::FontStyle::Normal),
+                        source: Some("foundry-test".to_string()),
+                        ..kino_text::FontRegistrationMetadata::default()
+                    },
+                );
+            }
+        }
+        fonts
+    }
+
+    #[tokio::test]
+    async fn notes_try_auto_synthesizes_three_executable_contrasting_sketches_with_zero_hard_defects()
+     {
+        use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
+        use kino_schema::{ColorSpace, LayerType};
+
+        let dir = TempDir::new("p4-auto-sketches");
+        let store = Arc::new(kino_store::Store::open(dir.path()).expect("store"));
+        let mut cfg = crate::ServiceConfig::new(dir.path());
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .to_path_buf();
+        cfg.repo_root = Some(repo_root.clone());
+        cfg.no_outside = true;
+        let svc = crate::AgentService::new(store.clone(), cfg).expect("svc");
+        let caller = crate::types::CallerContext::for_channel("test");
+        seed_saas_media_pool(&svc).await;
+
+        let mut doc = kino_schema::create_document();
+        doc.id = "p4-sketch-proj".to_string();
+        doc.name = "Orbit Cloud Launch".to_string();
+        doc.scenes[0].id = "s1".to_string();
+        doc.scenes[0].layers.clear();
+        store.create_project(doc, None).await.expect("create proj");
+
+        let resp = svc
+            .call(
+                crate::types::ToolVerb::Notes,
+                json!({ "action": "try", "project": "p4-sketch-proj", "auto": true }),
+                caller.clone(),
+            )
+            .await
+            .expect("notes try auto");
+        assert!(resp.ok, "notes try auto failed: {}", resp.text);
+
+        // Must point to look {mode:"try"}, NEVER pick:"A"!
+        let next = resp.next.as_deref().unwrap_or("");
+        assert!(
+            next.contains("look") && next.contains("\"try\""),
+            "expected next to call look {{\"mode\":\"try\"}}, got: {next:?}"
+        );
+        assert!(
+            !next.contains("pick"),
+            "next must NEVER bias to pick:\"A\", got: {next:?}"
+        );
+
+        let round = &resp.data["round"];
+        assert_eq!(round["kind"], "sketch");
+        let options = round["options"].as_array().expect("3 sketch options");
+        assert_eq!(options.len(), 3);
+
+        let foundry = crate::font_catalog::foundry(Some(&repo_root));
+        let foundry_names: HashSet<String> = foundry
+            .iter()
+            .map(|f| f.family.to_ascii_lowercase())
+            .collect();
+
+        let entry = store
+            .get_project_readonly("p4-sketch-proj")
+            .await
+            .expect("read")
+            .expect("proj");
+        let state = svc
+            .agent_state()
+            .read("p4-sketch-proj")
+            .await
+            .expect("state");
+
+        let mut polarities = HashSet::new();
+        let mut display_fonts = HashSet::new();
+        let mut narrative_forms = HashSet::new();
+        let mut transitions = HashSet::new();
+        let mut dark_count = 0usize;
+        let mut compiled_docs = Vec::new();
+
+        for (idx, opt) in options.iter().enumerate() {
+            let ops = opt["ops"].as_array().expect("non-empty executable ops");
+            assert!(
+                !ops.is_empty(),
+                "sketch option {idx} must carry real executable ops"
+            );
+            let pol = opt["polarity"].as_str().expect("polarity");
+            if pol == "dark" {
+                dark_count += 1;
+            }
+            polarities.insert(pol.to_string());
+            let disp = opt["fonts"]["display"].as_str().expect("display font");
+            assert!(
+                !crate::treatments::BANNED_DEFAULT_FONTS
+                    .contains(&disp.to_ascii_lowercase().as_str()),
+                "banned default font used: {disp}"
+            );
+            assert!(
+                foundry_names.contains(&disp.to_ascii_lowercase()),
+                "display font {disp} must come from assets/foundry-fonts.json"
+            );
+            assert!(
+                display_fonts.insert(disp.to_string()),
+                "duplicate display font across 3 sketches: {disp}"
+            );
+            let form = opt["narrativeForm"].as_str().expect("narrativeForm");
+            assert!(
+                narrative_forms.insert(form.to_string()),
+                "duplicate narrative form: {form}"
+            );
+            let tr = opt["transition"].as_str().expect("transition");
+            transitions.insert(tr.to_string());
+
+            // Execute option's ops directly and verify ColorSpace::LinearHdr + 0 hard defects!
+            let built_doc =
+                crate::try_clips::document_with(&svc, &entry.document, &state, "s1", ops)
+                    .await
+                    .expect("sketch ops must apply cleanly");
+            assert_eq!(built_doc.scenes[0].color_space, ColorSpace::LinearHdr);
+            assert!(
+                built_doc.scenes[0]
+                    .layers
+                    .iter()
+                    .any(|l| l.layer_type == LayerType::Video),
+                "sketch {idx} should compile real video clips"
+            );
+            compiled_docs.push(built_doc);
+        }
+
+        assert!(
+            polarities.len() >= 2,
+            "expected >= 2 distinct palette polarities across 3 sketches, got {polarities:?}"
+        );
+        assert!(
+            dark_count <= 1,
+            "never 3 dark cards: expected <= 1 dark sketch, got {dark_count}"
+        );
+        assert_eq!(display_fonts.len(), 3);
+        assert_eq!(transitions.len(), 3);
+
+        let scene_refs: Vec<&Scene> = compiled_docs.iter().map(|d| &d.scenes[0]).collect();
+        let fonts = register_scene_fonts_for_check(&scene_refs);
+        let check_ctx = CheckContext {
+            output_fps: 30.0,
+            real_edit: true,
+            fonts: Some(&fonts),
+            ..CheckContext::default()
+        };
+        for (idx, built_doc) in compiled_docs.iter().enumerate() {
+            let report = check_scene(
+                built_doc,
+                &built_doc.scenes[0],
+                &CheckOptions::default(),
+                &check_ctx,
+            )
+            .expect("check_scene");
+            let errors: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|f| f.severity == Severity::Error)
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "sketch option {idx} had hard Severity::Error defects on first pass: {errors:#?}"
+            );
+        }
+
+        // Picking option B applies its real executable ops immediately to the project!
+        let picked = svc
+            .call(
+                crate::types::ToolVerb::Notes,
+                json!({ "action": "tries", "project": "p4-sketch-proj", "pick": "B" }),
+                caller,
+            )
+            .await
+            .expect("pick option B");
+        assert!(picked.ok, "pick failed: {}", picked.text);
+        assert_eq!(picked.data["outcome"]["applied"], json!(true));
+        let after = store
+            .get_project("p4-sketch-proj")
+            .await
+            .expect("get")
+            .expect("exists")
+            .document;
+        assert!(
+            !after.scenes[0].layers.is_empty(),
+            "picking option B must apply its real ops to the scene immediately"
+        );
+        assert_eq!(after.scenes[0].color_space, ColorSpace::LinearHdr);
+    }
+
+    #[tokio::test]
+    async fn notes_try_kind_sound_returns_three_contrasting_non_game_auditions() {
+        let dir = TempDir::new("p4-sound-audition");
+        let store = Arc::new(kino_store::Store::open(dir.path()).expect("store"));
+        let mut cfg = crate::ServiceConfig::new(dir.path());
+        cfg.no_outside = true;
+        let svc = crate::AgentService::new(store.clone(), cfg).expect("svc");
+        let caller = crate::types::CallerContext::for_channel("test");
+        seed_saas_media_pool(&svc).await;
+
+        let mut doc = kino_schema::create_document();
+        doc.id = "p4-sound-proj".to_string();
+        doc.name = "Sound First Test".to_string();
+        doc.scenes[0].id = "s1".to_string();
+        doc.scenes[0].layers.clear();
+        store.create_project(doc, None).await.expect("create proj");
+
+        let resp = svc
+            .call(
+                crate::types::ToolVerb::Notes,
+                json!({ "action": "try", "project": "p4-sound-proj", "kind": "sound" }),
+                caller.clone(),
+            )
+            .await
+            .expect("notes try kind sound");
+        assert!(resp.ok, "sound audition failed: {}", resp.text);
+        assert!(
+            !resp.next.as_deref().unwrap_or("").contains("pick"),
+            "sound audition must never bias to pick:\"A\""
+        );
+
+        let round = &resp.data["round"];
+        assert_eq!(round["kind"], "sound");
+        let options = round["options"].as_array().expect("3 sound options");
+        assert_eq!(options.len(), 3);
+
+        let mut arcs = HashSet::new();
+        let mut move_sets = HashSet::new();
+        let mut bpms = HashSet::new();
+        for (idx, opt) in options.iter().enumerate() {
+            let arc = opt["musicArc"].as_str().expect("musicArc");
+            assert!(arcs.insert(arc.to_string()), "duplicate musicArc: {arc}");
+            let moves: Vec<String> = opt["songMoves"]
+                .as_array()
+                .expect("songMoves")
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect();
+            assert!(!moves.is_empty());
+            assert!(
+                move_sets.insert(moves.join("|")),
+                "duplicate songMoves on option {idx}"
+            );
+            let bpm = opt["soundDirection"]["bpm"].as_f64().expect("bpm") as i64;
+            bpms.insert(bpm);
+
+            // Must carry non-game editorial SFX and exclude Kenney/laser game packs!
+            let resolved = opt["resolvedSfx"].as_array().expect("resolvedSfx");
+            assert!(
+                !resolved.is_empty(),
+                "option {idx} should resolve editorial SFX"
+            );
+            for item in resolved {
+                let name = item["name"].as_str().unwrap_or("").to_ascii_lowercase();
+                let src = item["src"].as_str().unwrap_or("").to_ascii_lowercase();
+                assert!(
+                    !name.contains("kenney")
+                        && !name.contains("laser")
+                        && !src.contains("66666666-6666-4666-8666-666666666699"),
+                    "Kenney game-pack SFX leaked into sound audition: {item}"
+                );
+            }
+            let ops = opt["ops"].as_array().expect("executable audio ops");
+            assert!(
+                !ops.is_empty(),
+                "option {idx} should include executable audio ops"
+            );
+        }
+        assert_eq!(arcs.len(), 3);
+        assert!(
+            bpms.len() >= 2,
+            "expected contrasting BPMs across auditions: {bpms:?}"
+        );
+
+        // Picking option A locks soundDirection & applies audio layers immediately.
+        let picked = svc
+            .call(
+                crate::types::ToolVerb::Notes,
+                json!({ "action": "pick", "project": "p4-sound-proj", "pick": "A" }),
+                caller,
+            )
+            .await
+            .expect("pick sound A");
+        assert!(picked.ok, "pick sound failed: {}", picked.text);
+        let state = svc
+            .agent_state()
+            .read("p4-sound-proj")
+            .await
+            .expect("state");
+        assert!(
+            state.extra.contains_key("soundDirection"),
+            "picking sound audition must persist soundDirection in AgentState"
+        );
+    }
+
+    #[tokio::test]
+    async fn ten_consecutive_saas_briefs_diverge_across_house_memory_with_zero_hard_defects() {
+        use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
+        use kino_schema::{ColorSpace, LayerType};
+
+        let dir = TempDir::new("p4-ten-saas-diversity");
+        let store = Arc::new(kino_store::Store::open(dir.path()).expect("store"));
+        let mut cfg = crate::ServiceConfig::new(dir.path());
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .to_path_buf();
+        cfg.repo_root = Some(repo_root.clone());
+        cfg.no_outside = true;
+        let svc = crate::AgentService::new(store.clone(), cfg).expect("svc");
+        let caller = crate::types::CallerContext::for_channel("test");
+        seed_saas_media_pool(&svc).await;
+
+        let briefs = [
+            (
+                "saas-01",
+                "Acme Deploy",
+                "Make a 16s launch trailer for our instant deploy CLI",
+            ),
+            (
+                "saas-02",
+                "Veloce Cloud",
+                "Launch video for our low-latency cloud runtime",
+            ),
+            (
+                "saas-03",
+                "Pulse Analytics",
+                "Product teaser for real-time funnel analytics",
+            ),
+            (
+                "saas-04",
+                "Kestrel Docs",
+                "Trailer for team knowledge docs with instant search",
+            ),
+            (
+                "saas-05",
+                "Northstar Billing",
+                "Launch cut for usage-based SaaS billing",
+            ),
+            (
+                "saas-06",
+                "Looma Sync",
+                "Product launch trailer for live team design sync",
+            ),
+            (
+                "saas-07",
+                "Strata Metrics",
+                "Teaser video for engineering velocity metrics",
+            ),
+            (
+                "saas-08",
+                "Cinder Workflow",
+                "Launch film for automated CI workflow pipelines",
+            ),
+            (
+                "saas-09",
+                "Harbor Auth",
+                "Product trailer for passwordless enterprise auth",
+            ),
+            (
+                "saas-10",
+                "Quarry Search",
+                "Launch teaser for hybrid vector product search",
+            ),
+        ];
+
+        let foundry = crate::font_catalog::foundry(Some(&repo_root));
+        let foundry_names: HashSet<String> = foundry
+            .iter()
+            .map(|f| f.family.to_ascii_lowercase())
+            .collect();
+
+        let mut display_fonts: HashSet<String> = HashSet::new();
+        let mut non_dark_count = 0usize;
+        let mut opening_counts: HashMap<String, usize> = HashMap::new();
+        let mut ending_counts: HashMap<String, usize> = HashMap::new();
+        let mut rhythm_curves: Vec<Vec<f64>> = Vec::new();
+        let mut docs: Vec<Document> = Vec::with_capacity(briefs.len());
+
+        for (pid, name, ask) in briefs {
+            let mut doc = kino_schema::create_document();
+            doc.id = pid.to_string();
+            doc.name = name.to_string();
+            doc.scenes[0].id = "s1".to_string();
+            doc.scenes[0].layers.clear();
+            store.create_project(doc, None).await.expect("create proj");
+
+            // Save brief via notes {action:"brief", ask:"..."}.
+            let b_resp = svc
+                .call(
+                    crate::types::ToolVerb::Notes,
+                    json!({ "action": "brief", "project": pid, "ask": ask }),
+                    caller.clone(),
+                )
+                .await
+                .expect("save brief");
+            assert!(b_resp.ok, "brief failed for {pid}: {}", b_resp.text);
+
+            // Compose with NO ref pinned -> must sample diverse editorial grammars via HouseMemory repulsion!
+            let c_resp = crate::edit::handle_edit(
+                &svc,
+                &json!({
+                    "project": pid,
+                    "ops": [{
+                        "op": "compose",
+                        "footage": ["workspace.mp4", "dashboard.mp4", "founder.mp4", "detail.mp4"],
+                        "music": "bed.wav",
+                        "duration": 16.0,
+                        "title": name,
+                        "end": "Try it today"
+                    }]
+                }),
+                &caller,
+            )
+            .await
+            .expect("compose");
+            assert!(c_resp.ok, "compose failed for {pid}: {}", c_resp.text);
+
+            let built = store
+                .get_project(pid)
+                .await
+                .expect("get")
+                .expect("exists")
+                .document;
+            let scene = &built.scenes[0];
+            assert_eq!(scene.color_space, ColorSpace::LinearHdr);
+
+            let footage = scene.footage.as_ref().expect("scene.footage metadata");
+            let cv = footage["pacingCv"].as_f64().expect("pacingCv");
+            assert!(
+                cv >= 0.45,
+                "{pid}: expected shot-length CV >= 0.45, got {cv}"
+            );
+            let slots: Vec<kino_blocks::CompiledShotSlot> =
+                serde_json::from_value(footage["slots"].clone()).expect("slots");
+            rhythm_curves.push(kino_blocks::pacing_curve_from_slots(&slots, 16.0, 32));
+
+            let pol = footage["worldPolarity"].as_str().expect("worldPolarity");
+            if pol != "dark" {
+                non_dark_count += 1;
+            }
+            let opening = footage["openingDevice"].as_str().expect("openingDevice");
+            let ending = footage["endingDevice"].as_str().expect("endingDevice");
+            *opening_counts.entry(opening.to_string()).or_insert(0) += 1;
+            *ending_counts.entry(ending.to_string()).or_insert(0) += 1;
+
+            let disp = scene
+                .layers
+                .iter()
+                .find(|l| l.layer_type == LayerType::Text)
+                .expect("text layer")
+                .font_family
+                .clone();
+            assert!(
+                !crate::treatments::BANNED_DEFAULT_FONTS
+                    .contains(&disp.to_ascii_lowercase().as_str()),
+                "{pid}: banned default font used: {disp}"
+            );
+            assert!(
+                foundry_names.contains(&disp.to_ascii_lowercase()),
+                "{pid}: display font {disp} not in assets/foundry-fonts.json"
+            );
+            display_fonts.insert(disp.clone());
+
+            // Persist this project's 6-axis fingerprint into shared HouseMemory for the next project.
+            let state = svc.agent_state().read(pid).await.expect("state");
+            let dna: kino_schema::DirectionDna = serde_json::from_value(
+                state
+                    .extra
+                    .get("directionDna")
+                    .cloned()
+                    .expect("directionDna"),
+            )
+            .expect("parse directionDna");
+            let grammar_id = footage["grammarId"].as_str().unwrap_or("");
+            let body_font = footage["bodyFamily"].as_str().unwrap_or("Absans");
+            let rec = house_memory_record_for_dna(
+                &built, &scene.id, &dna, grammar_id, opening, ending, &disp, body_font,
+            );
+            svc.house().record(rec).expect("record house memory");
+            docs.push(built);
+        }
+
+        // 1. >= 7 distinct display font families across 10 SaaS briefs.
+        assert!(
+            display_fonts.len() >= 7,
+            "expected >= 7 distinct display font families, got {} ({display_fonts:?})",
+            display_fonts.len()
+        );
+
+        // 2. >= 35% non-dark worlds (at least 4 out of 10).
+        let non_dark_share = non_dark_count as f64 / briefs.len() as f64;
+        assert!(
+            non_dark_share >= 0.35,
+            "expected >= 35% non-dark worlds, got {non_dark_count}/10 ({:.0}%)",
+            non_dark_share * 100.0
+        );
+
+        // 3. <= 20% opening/ending device repeat share (at most 2 out of 10).
+        let max_open = opening_counts.values().copied().max().unwrap_or(0);
+        let max_end = ending_counts.values().copied().max().unwrap_or(0);
+        assert!(
+            (max_open as f64 / briefs.len() as f64) <= 0.20,
+            "opening device repeat share exceeded 20%: {opening_counts:?}"
+        );
+        assert!(
+            (max_end as f64 / briefs.len() as f64) <= 0.20,
+            "ending device repeat share exceeded 20%: {ending_counts:?}"
+        );
+
+        // 4. Pairwise rhythm-curve correlation < 0.60 (median across all 45 pairs).
+        let mut corrs: Vec<f64> = Vec::new();
+        for i in 0..rhythm_curves.len() {
+            for j in (i + 1)..rhythm_curves.len() {
+                corrs.push(kino_blocks::pearson_correlation(
+                    &rhythm_curves[i],
+                    &rhythm_curves[j],
+                ));
+            }
+        }
+        corrs.sort_by(f64::total_cmp);
+        let median_corr = corrs[corrs.len() / 2];
+        assert!(
+            median_corr < 0.60,
+            "expected median pairwise rhythm-curve correlation < 0.60, got {median_corr:.3}"
+        );
+
+        // 5. 0 hard kino-quality Severity::Error defects on every trailer's first pass!
+        let scene_refs: Vec<&Scene> = docs.iter().map(|d| &d.scenes[0]).collect();
+        let fonts = register_scene_fonts_for_check(&scene_refs);
+        let check_ctx = CheckContext {
+            output_fps: 30.0,
+            real_edit: true,
+            fonts: Some(&fonts),
+            ..CheckContext::default()
+        };
+        for built in &docs {
+            let report = check_scene(
+                built,
+                &built.scenes[0],
+                &CheckOptions::default(),
+                &check_ctx,
+            )
+            .expect("check_scene");
+            let errors: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|f| f.severity == Severity::Error)
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{} had hard Severity::Error defects on first pass: {errors:#?}",
+                built.id
             );
         }
     }

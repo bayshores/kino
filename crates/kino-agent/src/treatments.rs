@@ -11,9 +11,15 @@
 //! or the person's message names only it (the ask words); the ask's pick lines start with the
 //! origin line. Not ported: the sketch round's app branches (the app is never "seen").
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use kino_schema::{
+    AccentDna, ActDna, ActRole, CameraMoveKind, DirectionDna, DnaStyleVector, ExtractedMove,
+    GradeActTint, GradeDna, GradePolarity, OklabBand, REF_DNA_VERSION, ShotScale, SoundDna,
+    TransitionKind, TypeAnchorZone, TypeBackdropStyle, TypeDna, TypeRevealKind,
+};
+use kino_store::{HouseMemoryRecord, RecentDeckEntry};
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 
@@ -885,99 +891,1698 @@ pub(crate) struct AutoSketchContext<'a> {
     pub count: usize,
 }
 
-struct SketchArchetype {
-    name: &'static str,
-    palette: &'static str,
-    display_font: &'static str,
-    caption_font: &'static str,
-    move_name: &'static str,
-    pacing: &'static str,
-    device: &'static str,
-    tags: &'static [&'static str],
+/// Number of recent `HouseMemory` projects inspected for novelty repulsion (15 to 20 window).
+pub(crate) const RECENT_HOUSE_RECALL_WINDOW: usize = 18;
+
+/// Unrequested default font families never chosen automatically by grammar or sketch synthesis.
+pub(crate) const BANNED_DEFAULT_FONTS: [&str; 3] = ["inter", "montserrat", "anton"];
+
+/// One cinema-grade editorial directing grammar backed by a full [`DirectionDna`].
+#[derive(Debug, Clone)]
+pub(crate) struct EditorialGrammar {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub palette: &'static str,
+    pub polarity: GradePolarity,
+    pub display_font: &'static str,
+    pub display_weight: f64,
+    pub caption_font: &'static str,
+    pub caption_weight: f64,
+    pub move_name: &'static str,
+    pub pacing: &'static str,
+    pub narrative_form: &'static str,
+    pub opening_device: &'static str,
+    pub ending_device: &'static str,
+    pub dominant_transition: TransitionKind,
+    pub dominant_reveal: TypeRevealKind,
+    pub device: &'static str,
+    pub tags: &'static [&'static str],
+    pub dna: DirectionDna,
 }
 
-const SKETCH_ARCHETYPES: [SketchArchetype; 8] = [
-    SketchArchetype {
-        name: "Editorial Paper",
-        palette: "paper",
-        display_font: "Bodoni Moda",
-        caption_font: "Familjen Grotesk",
-        move_name: "headline-write",
-        pacing: "phrase_flow",
-        device: "quiet editorial pull-quote over warm paper",
-        tags: &["paper", "editorial", "serif", "phrase_flow"],
-    },
-    SketchArchetype {
-        name: "Kinetic Poster",
-        palette: "poster",
-        display_font: "Big Shoulders",
-        caption_font: "Instrument Sans",
-        move_name: "accent-hit",
-        pacing: "beat_cut",
-        device: "tight beat-cut montage with punchy display type",
-        tags: &["poster", "bold", "beat_cut", "accent-hit"],
-    },
-    SketchArchetype {
-        name: "Cobalt Frame",
-        palette: "cobalt",
-        display_font: "Unbounded",
-        caption_font: "Instrument Sans",
-        move_name: "push",
-        pacing: "phrase_flow",
-        device: "focal push into a crisp geometric frame",
-        tags: &["cobalt", "modern", "push", "frame"],
-    },
-    SketchArchetype {
-        name: "Daylight Clean",
-        palette: "daylight",
-        display_font: "Syne",
-        caption_font: "Hanken Grotesk",
-        move_name: "build-in",
-        pacing: "free",
-        device: "airy daylight staggered type reveal",
-        tags: &["daylight", "clean", "sans", "build-in"],
-    },
-    SketchArchetype {
-        name: "Contrast Impact",
-        palette: "contrast",
-        display_font: "Anybody",
-        caption_font: "Schibsted Grotesk",
-        move_name: "whip",
-        pacing: "beat_cut",
-        device: "high-contrast whip-cut cadence",
-        tags: &["contrast", "punchy", "whip", "beat_cut"],
-    },
-    SketchArchetype {
-        name: "Sage Drift",
-        palette: "sage",
-        display_font: "Young Serif",
-        caption_font: "Familjen Grotesk",
-        move_name: "drift",
-        pacing: "phrase_flow",
-        device: "tinted sage slow focal drift",
-        tags: &["sage", "calm", "serif", "drift"],
-    },
-    SketchArchetype {
-        name: "Linen Story",
-        palette: "linen",
-        display_font: "Gloock",
-        caption_font: "Schibsted Grotesk",
-        move_name: "focus-band",
-        pacing: "phrase_flow",
-        device: "warm linen narrative focus band",
-        tags: &["linen", "warm", "serif", "focus-band"],
-    },
-    SketchArchetype {
-        name: "Data Sharp",
-        palette: "data",
-        display_font: "Montserrat",
-        caption_font: "Schibsted Grotesk",
-        move_name: "decode",
-        pacing: "beat_cut",
-        device: "sharp kinetic type decode on dark slate",
-        tags: &["data", "sharp", "decode", "beat_cut"],
-    },
+/// Canonical IDs of the 8 diverse editorial directing grammars.
+pub(crate) const EDITORIAL_GRAMMAR_IDS: [&str; 8] = [
+    "daylight-editorial",
+    "nocturnal-architecture",
+    "swiss-kinetic-print",
+    "cold-open-doc",
+    "ui-as-cinema",
+    "sound-led-montage",
+    "tactile-cutout",
+    "contrast-cut-teaser",
 ];
+
+fn accent(offset: f32, dur: f32, rel_db: f32, label: &str) -> AccentDna {
+    AccentDna {
+        offset_from_cut_s: offset,
+        dur_s: dur,
+        rel_db,
+        label: label.to_string(),
+        clap_vec: Vec::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn act(
+    role: ActRole,
+    start_frac: f32,
+    end_frac: f32,
+    cuts_per_10s: f32,
+    p10: f32,
+    p50: f32,
+    p90: f32,
+    motion_energy: f32,
+    graphic_ratio: f32,
+    loudness_lufs: f32,
+) -> ActDna {
+    ActDna {
+        role,
+        start_frac,
+        end_frac,
+        cuts_per_10s,
+        shot_len_p10: p10,
+        shot_len_p50: p50,
+        shot_len_p90: p90,
+        motion_energy,
+        graphic_ratio,
+        loudness_lufs,
+    }
+}
+
+fn moved(
+    act_role: ActRole,
+    beat_role: &str,
+    shot_scale: ShotScale,
+    camera_kind: CameraMoveKind,
+    transition_kind: TransitionKind,
+    type_reveal: TypeRevealKind,
+    sfx_label: &str,
+) -> ExtractedMove {
+    ExtractedMove {
+        act_role,
+        beat_role: beat_role.to_string(),
+        shot_scale,
+        camera_kind,
+        transition_kind,
+        fx_tags: Vec::new(),
+        type_reveal,
+        sfx_label: sfx_label.to_string(),
+    }
+}
+
+fn finalize_dna(mut dna: DirectionDna) -> DirectionDna {
+    dna.version = REF_DNA_VERSION;
+    dna.style_vec = DnaStyleVector::from_direction_dna(&dna);
+    dna
+}
+
+/// Build all 8 genuinely distinct, cinema-grade editorial `DirectionDna` grammar archetypes.
+///
+/// Every preset uses open-foundry SIL OFL faces from `assets/foundry-fonts.json`, distinct
+/// pacing arc topologies (so pairwise rhythm curves do not collapse), distinct Oklab grades
+/// (6 of 8 non-dark worlds), and distinct opening/ending devices.
+pub(crate) fn editorial_grammars() -> Vec<EditorialGrammar> {
+    // 1. daylight-editorial: bright paper/linen world, serif+grotesque, L-cuts, crisp foley, slow-then-burst
+    let g1_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:daylight-editorial".into()),
+        grade_ref: Some("grammar:daylight-editorial".into()),
+        type_ref: Some("grammar:daylight-editorial".into()),
+        sound_ref: Some("grammar:daylight-editorial".into()),
+        arc: vec![
+            act(
+                ActRole::Intro,
+                0.0,
+                0.44,
+                3.0,
+                1.5,
+                2.7,
+                3.8,
+                0.24,
+                0.22,
+                -15.5,
+            ),
+            act(
+                ActRole::Build,
+                0.44,
+                0.72,
+                6.8,
+                0.72,
+                1.25,
+                2.0,
+                0.46,
+                0.26,
+                -13.5,
+            ),
+            act(
+                ActRole::Climax,
+                0.72,
+                1.0,
+                12.2,
+                0.40,
+                0.56,
+                1.15,
+                0.74,
+                0.30,
+                -11.5,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.22, 0.005, 0.012),
+            midtones: OklabBand::new(0.72, 0.008, 0.022),
+            highlights: OklabBand::new(0.95, 0.005, 0.018),
+            chroma: 0.09,
+            black_lift: 0.025,
+            white_rolloff: 0.08,
+            split_tone_hue_deg: 46.0,
+            contrast_s: 0.38,
+            softness: 0.06,
+            halation: 0.06,
+            grain: 0.09,
+            polarity: GradePolarity::Light,
+            per_act: Vec::new(),
+        },
+        typography: TypeDna {
+            weight: 0.62,
+            width: 0.52,
+            slant: 0.0,
+            corners: 0.28,
+            contrast: 0.78,
+            rough: 0.05,
+            dots: 0.10,
+            display_height_frac: 0.11,
+            caption_height_frac: 0.036,
+            lowercase_share: 0.78,
+            anchor_zone: TypeAnchorZone::Left,
+            backdrop_style: TypeBackdropStyle::Scrim,
+            dominant_reveal: TypeRevealKind::Words,
+            text_share: 0.34,
+            hold_median_s: 1.55,
+        },
+        sound: SoundDna {
+            bpm: 102.0,
+            beat_lock_ratio: 0.58,
+            beat_phase_ms: 0.0,
+            jl_lead_ms: 80.0,
+            jl_trail_ms: 420.0,
+            dropout_before_drop: 0.0,
+            integrated_lufs: -14.0,
+            dynamic_range_lu: 9.2,
+            accents: vec![
+                accent(0.0, 0.28, -6.0, "paper click foley"),
+                accent(0.0, 0.32, -5.0, "crisp shutter snap"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::HardCut, 0.55),
+            (TransitionKind::Dissolve, 0.28),
+            (TransitionKind::MatchCut, 0.17),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::Static, 0.45),
+            (CameraMoveKind::Push, 0.40),
+            (CameraMoveKind::Pan, 0.15),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Intro,
+                "establish",
+                ShotScale::Ws,
+                CameraMoveKind::Static,
+                TransitionKind::HardCut,
+                TypeRevealKind::Words,
+                "paper click foley",
+            ),
+            moved(
+                ActRole::Build,
+                "detail",
+                ShotScale::Mcu,
+                CameraMoveKind::Push,
+                TransitionKind::MatchCut,
+                TypeRevealKind::Words,
+                "crisp shutter snap",
+            ),
+            moved(
+                ActRole::Climax,
+                "burst",
+                ShotScale::Cu,
+                CameraMoveKind::Pan,
+                TransitionKind::HardCut,
+                TypeRevealKind::Words,
+                "crisp shutter snap",
+            ),
+        ],
+        narrative_form: "editorial-essay".into(),
+        world_polarity: GradePolarity::Light,
+        seed_id: "daylight-editorial".into(),
+        ..DirectionDna::default()
+    });
+
+    // 2. nocturnal-architecture: darkroom + directional AgX halation, condensed display, whip-zoom/match-motion, early-mid drop then darkroom hold
+    let g2_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:nocturnal-architecture".into()),
+        grade_ref: Some("grammar:nocturnal-architecture".into()),
+        type_ref: Some("grammar:nocturnal-architecture".into()),
+        sound_ref: Some("grammar:nocturnal-architecture".into()),
+        arc: vec![
+            act(
+                ActRole::Intro,
+                0.0,
+                0.32,
+                2.8,
+                1.6,
+                2.8,
+                3.9,
+                0.28,
+                0.15,
+                -15.0,
+            ),
+            act(
+                ActRole::Drop,
+                0.32,
+                0.60,
+                9.5,
+                0.46,
+                0.82,
+                1.4,
+                0.68,
+                0.22,
+                -11.2,
+            ),
+            act(
+                ActRole::Breath,
+                0.60,
+                1.0,
+                2.6,
+                1.8,
+                3.1,
+                4.2,
+                0.24,
+                0.16,
+                -14.2,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.06, -0.018, -0.055),
+            midtones: OklabBand::new(0.20, -0.016, -0.062),
+            highlights: OklabBand::new(0.86, 0.020, 0.036),
+            chroma: 0.08,
+            black_lift: 0.03,
+            white_rolloff: 0.14,
+            split_tone_hue_deg: 220.0,
+            contrast_s: 0.90,
+            softness: 0.14,
+            halation: 0.46,
+            grain: 0.24,
+            polarity: GradePolarity::Dark,
+            per_act: Vec::new(),
+        },
+        typography: TypeDna {
+            weight: 0.72,
+            width: 0.22,
+            slant: 0.0,
+            corners: 0.76,
+            contrast: 0.22,
+            rough: 0.04,
+            dots: 0.08,
+            display_height_frac: 0.16,
+            caption_height_frac: 0.032,
+            lowercase_share: 0.18,
+            anchor_zone: TypeAnchorZone::Center,
+            backdrop_style: TypeBackdropStyle::None,
+            dominant_reveal: TypeRevealKind::Clip,
+            text_share: 0.22,
+            hold_median_s: 1.50,
+        },
+        sound: SoundDna {
+            bpm: 92.0,
+            beat_lock_ratio: 0.56,
+            beat_phase_ms: -15.0,
+            jl_lead_ms: 140.0,
+            jl_trail_ms: 280.0,
+            dropout_before_drop: 0.32,
+            integrated_lufs: -12.4,
+            dynamic_range_lu: 9.2,
+            accents: vec![
+                accent(0.0, 0.55, -2.5, "deep sub impact boom"),
+                accent(-0.25, 0.45, -4.0, "dark cinematic riser swell"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::ZoomThrough, 0.44),
+            (TransitionKind::MatchCut, 0.32),
+            (TransitionKind::HardCut, 0.24),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::Static, 0.45),
+            (CameraMoveKind::Push, 0.35),
+            (CameraMoveKind::Whip, 0.20),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Intro,
+                "silhouette",
+                ShotScale::Ws,
+                CameraMoveKind::Push,
+                TransitionKind::ZoomThrough,
+                TypeRevealKind::Clip,
+                "dark cinematic riser swell",
+            ),
+            moved(
+                ActRole::Drop,
+                "plunge",
+                ShotScale::Ecu,
+                CameraMoveKind::Whip,
+                TransitionKind::MatchCut,
+                TypeRevealKind::Clip,
+                "deep sub impact boom",
+            ),
+            moved(
+                ActRole::Breath,
+                "monolith",
+                ShotScale::Ms,
+                CameraMoveKind::Push,
+                TransitionKind::ZoomThrough,
+                TypeRevealKind::Clip,
+                "deep sub impact boom",
+            ),
+        ],
+        narrative_form: "architectural-reveal".into(),
+        world_polarity: GradePolarity::Dark,
+        seed_id: "nocturnal-architecture".into(),
+        ..DirectionDna::default()
+    });
+
+    // 3. swiss-kinetic-print: high-contrast cream/cobalt/vermilion poster grid, geometric grotesque, per-letter reveals, U-shaped burst-breath-snap arc
+    let g3_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:swiss-kinetic-print".into()),
+        grade_ref: Some("grammar:swiss-kinetic-print".into()),
+        type_ref: Some("grammar:swiss-kinetic-print".into()),
+        sound_ref: Some("grammar:swiss-kinetic-print".into()),
+        arc: vec![
+            act(
+                ActRole::Climax,
+                0.0,
+                0.34,
+                13.5,
+                0.38,
+                0.50,
+                0.92,
+                0.78,
+                0.46,
+                -11.2,
+            ),
+            act(
+                ActRole::Breath,
+                0.34,
+                0.68,
+                3.6,
+                1.35,
+                2.45,
+                3.4,
+                0.22,
+                0.36,
+                -14.2,
+            ),
+            act(
+                ActRole::Build,
+                0.68,
+                1.0,
+                10.5,
+                0.44,
+                0.72,
+                1.3,
+                0.66,
+                0.42,
+                -11.8,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.16, 0.04, -0.09),
+            midtones: OklabBand::new(0.60, 0.11, 0.08),
+            highlights: OklabBand::new(0.96, 0.004, 0.015),
+            chroma: 0.24,
+            black_lift: 0.01,
+            white_rolloff: 0.05,
+            split_tone_hue_deg: 245.0,
+            contrast_s: 0.72,
+            softness: 0.02,
+            halation: 0.03,
+            grain: 0.06,
+            polarity: GradePolarity::Light,
+            per_act: Vec::new(),
+        },
+        typography: TypeDna {
+            weight: 0.86,
+            width: 0.66,
+            slant: 0.0,
+            corners: 0.85,
+            contrast: 0.14,
+            rough: 0.02,
+            dots: 0.05,
+            display_height_frac: 0.13,
+            caption_height_frac: 0.034,
+            lowercase_share: 0.25,
+            anchor_zone: TypeAnchorZone::Top,
+            backdrop_style: TypeBackdropStyle::Card,
+            dominant_reveal: TypeRevealKind::Letters,
+            text_share: 0.44,
+            hold_median_s: 1.35,
+        },
+        sound: SoundDna {
+            bpm: 128.0,
+            beat_lock_ratio: 0.90,
+            beat_phase_ms: 0.0,
+            jl_lead_ms: 0.0,
+            jl_trail_ms: 60.0,
+            dropout_before_drop: 0.22,
+            integrated_lufs: -12.0,
+            dynamic_range_lu: 6.5,
+            accents: vec![
+                accent(0.0, 0.20, -3.5, "tight percussive snap hit"),
+                accent(0.0, 0.18, -5.0, "dry wooden rim click"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::HardCut, 0.78),
+            (TransitionKind::CutInMotion, 0.22),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::Static, 0.65),
+            (CameraMoveKind::Pan, 0.20),
+            (CameraMoveKind::Push, 0.15),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Climax,
+                "grid-strike",
+                ShotScale::Graphic,
+                CameraMoveKind::Static,
+                TransitionKind::HardCut,
+                TypeRevealKind::Letters,
+                "tight percussive snap hit",
+            ),
+            moved(
+                ActRole::Breath,
+                "poster-hold",
+                ShotScale::Ui,
+                CameraMoveKind::Pan,
+                TransitionKind::HardCut,
+                TypeRevealKind::Letters,
+                "dry wooden rim click",
+            ),
+            moved(
+                ActRole::Build,
+                "index-snap",
+                ShotScale::Ms,
+                CameraMoveKind::Static,
+                TransitionKind::CutInMotion,
+                TypeRevealKind::Letters,
+                "tight percussive snap hit",
+            ),
+        ],
+        narrative_form: "swiss-poster-grid".into(),
+        world_polarity: GradePolarity::Light,
+        seed_id: "swiss-kinetic-print".into(),
+        ..DirectionDna::default()
+    });
+
+    // 4. cold-open-doc: footage-first voice/natural-sound lead, minimal lower-third editorial type, organic grain, J-cuts, center-bell arc
+    let g4_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:cold-open-doc".into()),
+        grade_ref: Some("grammar:cold-open-doc".into()),
+        type_ref: Some("grammar:cold-open-doc".into()),
+        sound_ref: Some("grammar:cold-open-doc".into()),
+        arc: vec![
+            act(
+                ActRole::Intro,
+                0.0,
+                0.38,
+                2.8,
+                1.5,
+                3.0,
+                4.1,
+                0.28,
+                0.10,
+                -16.2,
+            ),
+            act(
+                ActRole::Turn,
+                0.38,
+                0.66,
+                9.2,
+                0.48,
+                0.92,
+                1.55,
+                0.56,
+                0.14,
+                -14.0,
+            ),
+            act(
+                ActRole::Outro,
+                0.66,
+                1.0,
+                3.0,
+                1.5,
+                2.85,
+                3.9,
+                0.24,
+                0.12,
+                -16.0,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.16, 0.004, 0.010),
+            midtones: OklabBand::new(0.50, 0.008, 0.014),
+            highlights: OklabBand::new(0.90, 0.006, 0.016),
+            chroma: 0.11,
+            black_lift: 0.045,
+            white_rolloff: 0.11,
+            split_tone_hue_deg: 55.0,
+            contrast_s: 0.42,
+            softness: 0.10,
+            halation: 0.10,
+            grain: 0.24,
+            polarity: GradePolarity::Neutral,
+            per_act: Vec::new(),
+        },
+        typography: TypeDna {
+            weight: 0.48,
+            width: 0.62,
+            slant: 0.0,
+            corners: 0.62,
+            contrast: 0.16,
+            rough: 0.04,
+            dots: 0.06,
+            display_height_frac: 0.085,
+            caption_height_frac: 0.032,
+            lowercase_share: 0.84,
+            anchor_zone: TypeAnchorZone::Bottom,
+            backdrop_style: TypeBackdropStyle::Scrim,
+            dominant_reveal: TypeRevealKind::Slides,
+            text_share: 0.20,
+            hold_median_s: 1.65,
+        },
+        sound: SoundDna {
+            bpm: 92.0,
+            beat_lock_ratio: 0.35,
+            beat_phase_ms: 0.0,
+            jl_lead_ms: 480.0,
+            jl_trail_ms: 160.0,
+            dropout_before_drop: 0.0,
+            integrated_lufs: -15.5,
+            dynamic_range_lu: 10.8,
+            accents: vec![
+                accent(0.0, 0.30, -8.5, "natural room foley click"),
+                accent(0.0, 0.35, -9.0, "soft cloth brush"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::HardCut, 0.72),
+            (TransitionKind::Dissolve, 0.18),
+            (TransitionKind::CutInMotion, 0.10),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::Handheld, 0.55),
+            (CameraMoveKind::Static, 0.30),
+            (CameraMoveKind::Pull, 0.15),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Intro,
+                "cold-open",
+                ShotScale::Cu,
+                CameraMoveKind::Handheld,
+                TransitionKind::HardCut,
+                TypeRevealKind::Slides,
+                "natural room foley click",
+            ),
+            moved(
+                ActRole::Turn,
+                "observe",
+                ShotScale::Ms,
+                CameraMoveKind::Handheld,
+                TransitionKind::CutInMotion,
+                TypeRevealKind::Slides,
+                "soft cloth brush",
+            ),
+            moved(
+                ActRole::Outro,
+                "linger",
+                ShotScale::Ws,
+                CameraMoveKind::Pull,
+                TransitionKind::Dissolve,
+                TypeRevealKind::Slides,
+                "natural room foley click",
+            ),
+        ],
+        narrative_form: "observational-doc".into(),
+        world_polarity: GradePolarity::Neutral,
+        seed_id: "cold-open-doc".into(),
+        ..DirectionDna::default()
+    });
+
+    // 5. ui-as-cinema: full-bleed macro push-through on real UI with chromatic/sage backdrop, match-motion + film-burn, bookend peaks arc
+    let g5_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:ui-as-cinema".into()),
+        grade_ref: Some("grammar:ui-as-cinema".into()),
+        type_ref: Some("grammar:ui-as-cinema".into()),
+        sound_ref: Some("grammar:ui-as-cinema".into()),
+        arc: vec![
+            act(
+                ActRole::Drop,
+                0.0,
+                0.26,
+                12.8,
+                0.38,
+                0.52,
+                0.90,
+                0.80,
+                0.30,
+                -12.2,
+            ),
+            act(
+                ActRole::Build,
+                0.26,
+                0.70,
+                5.2,
+                0.95,
+                1.75,
+                2.6,
+                0.52,
+                0.28,
+                -13.0,
+            ),
+            act(
+                ActRole::Climax,
+                0.70,
+                1.0,
+                11.8,
+                0.40,
+                0.58,
+                1.1,
+                0.84,
+                0.32,
+                -11.4,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.28, -0.085, 0.055),
+            midtones: OklabBand::new(0.74, -0.115, 0.085),
+            highlights: OklabBand::new(0.94, -0.018, 0.024),
+            chroma: 0.22,
+            black_lift: 0.015,
+            white_rolloff: 0.07,
+            split_tone_hue_deg: 138.0,
+            contrast_s: 0.40,
+            softness: 0.03,
+            halation: 0.05,
+            grain: 0.03,
+            polarity: GradePolarity::Chromatic,
+            per_act: Vec::new(),
+        },
+        typography: TypeDna {
+            weight: 0.44,
+            width: 0.92,
+            slant: 0.0,
+            corners: 0.72,
+            contrast: 0.28,
+            rough: 0.02,
+            dots: 0.05,
+            display_height_frac: 0.090,
+            caption_height_frac: 0.033,
+            lowercase_share: 0.60,
+            anchor_zone: TypeAnchorZone::Edge,
+            backdrop_style: TypeBackdropStyle::Cutout,
+            dominant_reveal: TypeRevealKind::Grows,
+            text_share: 0.28,
+            hold_median_s: 1.45,
+        },
+        sound: SoundDna {
+            bpm: 104.0,
+            beat_lock_ratio: 0.54,
+            beat_phase_ms: -10.0,
+            jl_lead_ms: 120.0,
+            jl_trail_ms: 180.0,
+            dropout_before_drop: 0.14,
+            integrated_lufs: -13.0,
+            dynamic_range_lu: 8.2,
+            accents: vec![
+                accent(0.0, 0.22, -4.5, "mechanical key click tactile"),
+                accent(-0.10, 0.38, -4.0, "warm analog whoosh"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::MatchCut, 0.45),
+            (TransitionKind::Flash, 0.30),
+            (TransitionKind::CutInMotion, 0.25),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::Static, 0.35),
+            (CameraMoveKind::Push, 0.40),
+            (CameraMoveKind::SpeedRamp, 0.25),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Drop,
+                "macro-dive",
+                ShotScale::Ui,
+                CameraMoveKind::Push,
+                TransitionKind::MatchCut,
+                TypeRevealKind::Grows,
+                "mechanical key click tactile",
+            ),
+            moved(
+                ActRole::Build,
+                "workflow",
+                ShotScale::Ecu,
+                CameraMoveKind::SpeedRamp,
+                TransitionKind::Flash,
+                TypeRevealKind::Grows,
+                "warm analog whoosh",
+            ),
+            moved(
+                ActRole::Climax,
+                "mark",
+                ShotScale::Ui,
+                CameraMoveKind::Pan,
+                TransitionKind::MatchCut,
+                TypeRevealKind::Grows,
+                "mechanical key click tactile",
+            ),
+        ],
+        narrative_form: "macro-ui-cinema".into(),
+        world_polarity: GradePolarity::Chromatic,
+        seed_id: "ui-as-cinema".into(),
+        ..DirectionDna::default()
+    });
+
+    // 6. sound-led-montage: accelerating phrase-varied beat cuts + pre-drop silence dropout, optical whip-pan + spin, monotonic accelerating arc
+    let g6_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:sound-led-montage".into()),
+        grade_ref: Some("grammar:sound-led-montage".into()),
+        type_ref: Some("grammar:sound-led-montage".into()),
+        sound_ref: Some("grammar:sound-led-montage".into()),
+        arc: vec![
+            act(
+                ActRole::Intro,
+                0.0,
+                0.26,
+                3.6,
+                1.35,
+                2.4,
+                3.3,
+                0.36,
+                0.22,
+                -14.0,
+            ),
+            act(
+                ActRole::Build,
+                0.26,
+                0.56,
+                8.8,
+                0.55,
+                1.05,
+                1.65,
+                0.68,
+                0.28,
+                -11.8,
+            ),
+            act(
+                ActRole::Drop,
+                0.56,
+                0.84,
+                15.0,
+                0.38,
+                0.46,
+                0.82,
+                0.95,
+                0.34,
+                -9.8,
+            ),
+            act(
+                ActRole::Climax,
+                0.84,
+                1.0,
+                16.0,
+                0.38,
+                0.42,
+                0.72,
+                0.96,
+                0.36,
+                -9.6,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.10, 0.045, -0.085),
+            midtones: OklabBand::new(0.36, 0.075, -0.115),
+            highlights: OklabBand::new(0.90, 0.025, -0.040),
+            chroma: 0.28,
+            black_lift: 0.02,
+            white_rolloff: 0.09,
+            split_tone_hue_deg: 295.0,
+            contrast_s: 0.74,
+            softness: 0.03,
+            halation: 0.18,
+            grain: 0.12,
+            polarity: GradePolarity::Dark,
+            per_act: Vec::new(),
+        },
+        typography: TypeDna {
+            weight: 0.92,
+            width: 0.92,
+            slant: 0.0,
+            corners: 0.78,
+            contrast: 0.16,
+            rough: 0.06,
+            dots: 0.06,
+            display_height_frac: 0.135,
+            caption_height_frac: 0.032,
+            lowercase_share: 0.12,
+            anchor_zone: TypeAnchorZone::Center,
+            backdrop_style: TypeBackdropStyle::Cutout,
+            dominant_reveal: TypeRevealKind::Words,
+            text_share: 0.42,
+            hold_median_s: 1.30,
+        },
+        sound: SoundDna {
+            bpm: 138.0,
+            beat_lock_ratio: 0.96,
+            beat_phase_ms: -20.0,
+            jl_lead_ms: 0.0,
+            jl_trail_ms: 100.0,
+            dropout_before_drop: 0.45,
+            integrated_lufs: -10.8,
+            dynamic_range_lu: 6.8,
+            accents: vec![
+                accent(-0.08, 0.35, -2.5, "fast optical whip whoosh"),
+                accent(0.0, 0.48, -2.0, "punchy drop impact sub"),
+                accent(-0.32, 0.42, -3.5, "riser build swell"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::WhipPan, 0.52),
+            (TransitionKind::ZoomThrough, 0.28),
+            (TransitionKind::HardCut, 0.20),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::Whip, 0.45),
+            (CameraMoveKind::SpeedRamp, 0.35),
+            (CameraMoveKind::Push, 0.20),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Intro,
+                "pulse",
+                ShotScale::Ws,
+                CameraMoveKind::Push,
+                TransitionKind::HardCut,
+                TypeRevealKind::Words,
+                "riser build swell",
+            ),
+            moved(
+                ActRole::Build,
+                "accel",
+                ShotScale::Ms,
+                CameraMoveKind::SpeedRamp,
+                TransitionKind::WhipPan,
+                TypeRevealKind::Words,
+                "fast optical whip whoosh",
+            ),
+            moved(
+                ActRole::Drop,
+                "montage",
+                ShotScale::Cu,
+                CameraMoveKind::Whip,
+                TransitionKind::WhipPan,
+                TypeRevealKind::Words,
+                "punchy drop impact sub",
+            ),
+        ],
+        narrative_form: "beat-accelerated-montage".into(),
+        world_polarity: GradePolarity::Dark,
+        seed_id: "sound-led-montage".into(),
+        ..DirectionDna::default()
+    });
+
+    // 7. tactile-cutout: warm sand/terracotta editorial palette, bold display + tracked mono captions, subject-matte/diamond GPU wipes, decelerating flipbook-to-hold arc
+    let g7_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:tactile-cutout".into()),
+        grade_ref: Some("grammar:tactile-cutout".into()),
+        type_ref: Some("grammar:tactile-cutout".into()),
+        sound_ref: Some("grammar:tactile-cutout".into()),
+        arc: vec![
+            act(
+                ActRole::Climax,
+                0.0,
+                0.32,
+                9.2,
+                0.42,
+                0.65,
+                1.10,
+                0.56,
+                0.52,
+                -12.5,
+            ),
+            act(
+                ActRole::Build,
+                0.32,
+                0.62,
+                5.2,
+                0.85,
+                1.55,
+                2.30,
+                0.38,
+                0.46,
+                -13.5,
+            ),
+            act(
+                ActRole::Breath,
+                0.62,
+                1.0,
+                2.6,
+                1.65,
+                3.10,
+                4.20,
+                0.18,
+                0.40,
+                -15.2,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.28, 0.110, 0.085),
+            midtones: OklabBand::new(0.66, 0.145, 0.115),
+            highlights: OklabBand::new(0.94, 0.025, 0.048),
+            chroma: 0.28,
+            black_lift: 0.04,
+            white_rolloff: 0.09,
+            split_tone_hue_deg: 24.0,
+            contrast_s: 0.48,
+            softness: 0.08,
+            halation: 0.10,
+            grain: 0.26,
+            polarity: GradePolarity::Chromatic,
+            per_act: Vec::new(),
+        },
+        typography: TypeDna {
+            weight: 0.86,
+            width: 0.68,
+            slant: 0.0,
+            corners: 0.36,
+            contrast: 0.80,
+            rough: 0.18,
+            dots: 0.14,
+            display_height_frac: 0.145,
+            caption_height_frac: 0.030,
+            lowercase_share: 0.58,
+            anchor_zone: TypeAnchorZone::Right,
+            backdrop_style: TypeBackdropStyle::Card,
+            dominant_reveal: TypeRevealKind::Slides,
+            text_share: 0.44,
+            hold_median_s: 1.50,
+        },
+        sound: SoundDna {
+            bpm: 96.0,
+            beat_lock_ratio: 0.46,
+            beat_phase_ms: 0.0,
+            jl_lead_ms: 180.0,
+            jl_trail_ms: 260.0,
+            dropout_before_drop: 0.0,
+            integrated_lufs: -13.6,
+            dynamic_range_lu: 9.0,
+            accents: vec![
+                accent(0.0, 0.26, -5.0, "tactile paper tear foley"),
+                accent(0.0, 0.22, -5.5, "analog camera shutter click"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::MaskWipe, 0.72),
+            (TransitionKind::HardCut, 0.18),
+            (TransitionKind::CutInMotion, 0.10),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::Static, 0.55),
+            (CameraMoveKind::Pull, 0.25),
+            (CameraMoveKind::Pan, 0.20),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Climax,
+                "matte-flip",
+                ShotScale::Cu,
+                CameraMoveKind::Static,
+                TransitionKind::MaskWipe,
+                TypeRevealKind::Slides,
+                "tactile paper tear foley",
+            ),
+            moved(
+                ActRole::Build,
+                "cutout",
+                ShotScale::Mcu,
+                CameraMoveKind::Pan,
+                TransitionKind::MaskWipe,
+                TypeRevealKind::Slides,
+                "analog camera shutter click",
+            ),
+            moved(
+                ActRole::Breath,
+                "colophon",
+                ShotScale::Ws,
+                CameraMoveKind::Pull,
+                TransitionKind::HardCut,
+                TypeRevealKind::Slides,
+                "tactile paper tear foley",
+            ),
+        ],
+        narrative_form: "tactile-collage".into(),
+        world_polarity: GradePolarity::Chromatic,
+        seed_id: "tactile-cutout".into(),
+        ..DirectionDna::default()
+    });
+
+    // 8. contrast-cut-teaser: alternating bright/dark tonal acts, WS->ECU shifts, dip-black + flash + MatchCut, sawtooth double-peak arc
+    let g8_dna = finalize_dna(DirectionDna {
+        pacing_ref: Some("grammar:contrast-cut-teaser".into()),
+        grade_ref: Some("grammar:contrast-cut-teaser".into()),
+        type_ref: Some("grammar:contrast-cut-teaser".into()),
+        sound_ref: Some("grammar:contrast-cut-teaser".into()),
+        arc: vec![
+            act(
+                ActRole::Breath,
+                0.0,
+                0.20,
+                3.8,
+                1.3,
+                2.3,
+                3.1,
+                0.30,
+                0.20,
+                -14.5,
+            ),
+            act(
+                ActRole::Climax,
+                0.20,
+                0.44,
+                14.0,
+                0.38,
+                0.48,
+                0.85,
+                0.88,
+                0.30,
+                -10.5,
+            ),
+            act(
+                ActRole::Breath,
+                0.44,
+                0.66,
+                3.6,
+                1.35,
+                2.4,
+                3.2,
+                0.28,
+                0.18,
+                -14.8,
+            ),
+            act(
+                ActRole::Drop,
+                0.66,
+                0.88,
+                13.5,
+                0.38,
+                0.50,
+                0.88,
+                0.90,
+                0.32,
+                -10.2,
+            ),
+            act(
+                ActRole::Outro,
+                0.88,
+                1.0,
+                4.2,
+                1.1,
+                1.9,
+                2.6,
+                0.34,
+                0.26,
+                -13.2,
+            ),
+        ],
+        grade: GradeDna {
+            shadows: OklabBand::new(0.14, -0.010, -0.008),
+            midtones: OklabBand::new(0.56, -0.015, 0.010),
+            highlights: OklabBand::new(0.95, 0.006, 0.012),
+            chroma: 0.13,
+            black_lift: 0.015,
+            white_rolloff: 0.08,
+            split_tone_hue_deg: 200.0,
+            contrast_s: 0.82,
+            softness: 0.05,
+            halation: 0.26,
+            grain: 0.12,
+            polarity: GradePolarity::Neutral,
+            per_act: vec![
+                GradeActTint {
+                    role: ActRole::Breath,
+                    shadows: OklabBand::new(0.24, 0.004, 0.010),
+                    midtones: OklabBand::new(0.76, 0.006, 0.012),
+                    highlights: OklabBand::new(0.96, 0.004, 0.010),
+                    chroma: 0.08,
+                    contrast_s: 0.45,
+                },
+                GradeActTint {
+                    role: ActRole::Climax,
+                    shadows: OklabBand::new(0.08, -0.014, -0.022),
+                    midtones: OklabBand::new(0.30, -0.010, -0.016),
+                    highlights: OklabBand::new(0.92, 0.016, 0.024),
+                    chroma: 0.18,
+                    contrast_s: 0.88,
+                },
+                GradeActTint {
+                    role: ActRole::Drop,
+                    shadows: OklabBand::new(0.10, -0.012, -0.020),
+                    midtones: OklabBand::new(0.34, -0.008, -0.014),
+                    highlights: OklabBand::new(0.94, 0.012, 0.020),
+                    chroma: 0.16,
+                    contrast_s: 0.86,
+                },
+            ],
+        },
+        typography: TypeDna {
+            weight: 0.68,
+            width: 0.82,
+            slant: 0.0,
+            corners: 0.24,
+            contrast: 0.84,
+            rough: 0.06,
+            dots: 0.09,
+            display_height_frac: 0.125,
+            caption_height_frac: 0.034,
+            lowercase_share: 0.35,
+            anchor_zone: TypeAnchorZone::Center,
+            backdrop_style: TypeBackdropStyle::Scrim,
+            dominant_reveal: TypeRevealKind::Whole,
+            text_share: 0.32,
+            hold_median_s: 1.45,
+        },
+        sound: SoundDna {
+            bpm: 118.0,
+            beat_lock_ratio: 0.78,
+            beat_phase_ms: -10.0,
+            jl_lead_ms: 160.0,
+            jl_trail_ms: 220.0,
+            dropout_before_drop: 0.35,
+            integrated_lufs: -11.5,
+            dynamic_range_lu: 9.8,
+            accents: vec![
+                accent(-0.24, 0.44, -3.5, "dramatic swell riser"),
+                accent(0.0, 0.32, -2.5, "crisp flash impact"),
+                accent(0.0, 0.50, -3.0, "sub tail boom"),
+            ],
+        },
+        transition_weights: BTreeMap::from([
+            (TransitionKind::DipBlack, 0.38),
+            (TransitionKind::Flash, 0.32),
+            (TransitionKind::MatchCut, 0.30),
+        ]),
+        camera_weights: BTreeMap::from([
+            (CameraMoveKind::SpeedRamp, 0.40),
+            (CameraMoveKind::Pull, 0.35),
+            (CameraMoveKind::Push, 0.25),
+        ]),
+        moves: vec![
+            moved(
+                ActRole::Breath,
+                "wide-breath",
+                ShotScale::Ws,
+                CameraMoveKind::Pull,
+                TransitionKind::DipBlack,
+                TypeRevealKind::Whole,
+                "dramatic swell riser",
+            ),
+            moved(
+                ActRole::Climax,
+                "ecu-shock",
+                ShotScale::Ecu,
+                CameraMoveKind::SpeedRamp,
+                TransitionKind::Flash,
+                TypeRevealKind::Whole,
+                "crisp flash impact",
+            ),
+            moved(
+                ActRole::Drop,
+                "match-surge",
+                ShotScale::Cu,
+                CameraMoveKind::Push,
+                TransitionKind::MatchCut,
+                TypeRevealKind::Whole,
+                "sub tail boom",
+            ),
+        ],
+        narrative_form: "contrast-act-teaser".into(),
+        world_polarity: GradePolarity::Neutral,
+        seed_id: "contrast-cut-teaser".into(),
+        ..DirectionDna::default()
+    });
+
+    vec![
+        EditorialGrammar {
+            id: "daylight-editorial",
+            name: "Daylight Editorial",
+            palette: "linen-paper",
+            polarity: GradePolarity::Light,
+            display_font: "Mazius Display",
+            display_weight: 700.0,
+            caption_font: "Absans",
+            caption_weight: 400.0,
+            move_name: "l-cut-editorial",
+            pacing: "slow-then-burst",
+            narrative_form: "editorial-essay",
+            opening_device: "quiet-linen-pullquote",
+            ending_device: "serif-colophon-hold",
+            dominant_transition: TransitionKind::Dissolve,
+            dominant_reveal: TypeRevealKind::Words,
+            device: "bright paper/linen world with serif+grotesque, L-cuts, and crisp foley",
+            tags: &["daylight", "paper", "linen", "editorial", "serif", "l-cut"],
+            dna: g1_dna,
+        },
+        EditorialGrammar {
+            id: "nocturnal-architecture",
+            name: "Nocturnal Architecture",
+            palette: "nocturnal-agx",
+            polarity: GradePolarity::Dark,
+            display_font: "Commune Nuit Debout",
+            display_weight: 400.0,
+            caption_font: "Ronzino",
+            caption_weight: 400.0,
+            move_name: "whip-zoom",
+            pacing: "early-drop-then-hold",
+            narrative_form: "architectural-reveal",
+            opening_device: "nocturnal-silhouette-push",
+            ending_device: "halation-monolith-lockup",
+            dominant_transition: TransitionKind::ZoomThrough,
+            dominant_reveal: TypeRevealKind::Clip,
+            device: "high-contrast darkroom with directional AgX halation, whip-zoom, and deep sub",
+            tags: &[
+                "nocturnal",
+                "darkroom",
+                "halation",
+                "condensed",
+                "whip-zoom",
+            ],
+            dna: g2_dna,
+        },
+        EditorialGrammar {
+            id: "swiss-kinetic-print",
+            name: "Swiss Kinetic Print",
+            palette: "swiss-cream-cobalt",
+            polarity: GradePolarity::Light,
+            display_font: "Ribes",
+            display_weight: 900.0,
+            caption_font: "Commit Mono",
+            caption_weight: 400.0,
+            move_name: "kinetic-letter-grid",
+            pacing: "burst-breath-snap",
+            narrative_form: "swiss-poster-grid",
+            opening_device: "kinetic-type-grid-strike",
+            ending_device: "poster-index-stamp",
+            dominant_transition: TransitionKind::HardCut,
+            dominant_reveal: TypeRevealKind::Letters,
+            device: "cream/cobalt/vermilion poster grid with per-letter hard cuts and percussive hits",
+            tags: &[
+                "swiss",
+                "poster",
+                "cobalt",
+                "vermilion",
+                "letters",
+                "percussive",
+            ],
+            dna: g3_dna,
+        },
+        EditorialGrammar {
+            id: "cold-open-doc",
+            name: "Cold-Open Doc",
+            palette: "natural-film",
+            polarity: GradePolarity::Neutral,
+            display_font: "Apfel Grotezk",
+            display_weight: 700.0,
+            caption_font: "Necto Mono",
+            caption_weight: 400.0,
+            move_name: "j-cut-breath",
+            pacing: "cold-open-center-turn",
+            narrative_form: "observational-doc",
+            opening_device: "cold-open-voice-footage",
+            ending_device: "ambient-cut-to-quiet",
+            dominant_transition: TransitionKind::CutInMotion,
+            dominant_reveal: TypeRevealKind::Slides,
+            device: "footage-first voice lead, minimal lower-third type, organic grain, and J-cuts",
+            tags: &[
+                "documentary",
+                "cold-open",
+                "grain",
+                "j-cut",
+                "handheld",
+                "natural",
+            ],
+            dna: g4_dna,
+        },
+        EditorialGrammar {
+            id: "ui-as-cinema",
+            name: "UI as Cinema",
+            palette: "chromatic-sage",
+            polarity: GradePolarity::Chromatic,
+            display_font: "Sporting Grotesque",
+            display_weight: 700.0,
+            caption_font: "Absans",
+            caption_weight: 400.0,
+            move_name: "macro-match-motion",
+            pacing: "bookend-macro-peaks",
+            narrative_form: "macro-ui-cinema",
+            opening_device: "full-bleed-macro-dive",
+            ending_device: "chromatic-product-mark",
+            dominant_transition: TransitionKind::MatchCut,
+            dominant_reveal: TypeRevealKind::Grows,
+            device: "full-bleed macro push-through on real UI with sage tint, match-motion, and film-burn",
+            tags: &[
+                "ui",
+                "macro",
+                "sage",
+                "chromatic",
+                "match-motion",
+                "film-burn",
+            ],
+            dna: g5_dna,
+        },
+        EditorialGrammar {
+            id: "sound-led-montage",
+            name: "Sound-Led Montage",
+            palette: "velvet-amber",
+            polarity: GradePolarity::Dark,
+            display_font: "Mattone",
+            display_weight: 700.0,
+            caption_font: "Departure Mono",
+            caption_weight: 400.0,
+            move_name: "optical-whip-spin",
+            pacing: "accelerating-beat-drop",
+            narrative_form: "beat-accelerated-montage",
+            opening_device: "pulse-sync-cold-hit",
+            ending_device: "drop-snap-end-tag",
+            dominant_transition: TransitionKind::WhipPan,
+            dominant_reveal: TypeRevealKind::Words,
+            device: "accelerating phrase-varied beat cuts with pre-drop silence dropout and whip-pan",
+            tags: &[
+                "montage",
+                "beat-cut",
+                "dropout",
+                "whip",
+                "whip-pan",
+                "accelerating",
+            ],
+            dna: g6_dna,
+        },
+        EditorialGrammar {
+            id: "tactile-cutout",
+            name: "Tactile Cutout",
+            palette: "sand-terracotta",
+            polarity: GradePolarity::Chromatic,
+            display_font: "Coconat",
+            display_weight: 900.0,
+            caption_font: "Courrrier",
+            caption_weight: 400.0,
+            move_name: "subject-matte-wipe",
+            pacing: "decelerating-flipbook",
+            narrative_form: "tactile-collage",
+            opening_device: "terracotta-matte-wipe",
+            ending_device: "tracked-mono-colophon",
+            dominant_transition: TransitionKind::MaskWipe,
+            dominant_reveal: TypeRevealKind::Slides,
+            device: "warm sand/terracotta palette with bold display, tracked mono, and matte GPU wipes",
+            tags: &[
+                "tactile",
+                "terracotta",
+                "sand",
+                "matte-wipe",
+                "cutout",
+                "foley",
+            ],
+            dna: g7_dna,
+        },
+        EditorialGrammar {
+            id: "contrast-cut-teaser",
+            name: "Contrast-Cut Teaser",
+            palette: "chiaroscuro-split",
+            polarity: GradePolarity::Neutral,
+            display_font: "Sprat",
+            display_weight: 700.0,
+            caption_font: "Format 1452",
+            caption_weight: 400.0,
+            move_name: "dip-flash-scale-shift",
+            pacing: "sawtooth-contrast-acts",
+            narrative_form: "contrast-act-teaser",
+            opening_device: "ws-to-ecu-dip-black",
+            ending_device: "stark-contrast-flash-end",
+            dominant_transition: TransitionKind::DipBlack,
+            dominant_reveal: TypeRevealKind::Whole,
+            device: "alternating bright/dark tonal acts, WS-to-ECU scale shifts, dip-black and flash",
+            tags: &[
+                "contrast",
+                "teaser",
+                "dip-black",
+                "flash",
+                "scale-shift",
+                "swelling",
+            ],
+            dna: g8_dna,
+        },
+    ]
+}
+
+/// Look up an editorial grammar by exact ID or normalized slug/name.
+pub(crate) fn grammar_by_id(raw: &str) -> Option<EditorialGrammar> {
+    let key = raw.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+    editorial_grammars()
+        .into_iter()
+        .find(|g| g.id == key || g.name.to_ascii_lowercase().replace(' ', "-") == key)
+}
+
+/// Compact multi-axis summary extracted from the last 15 to 20 `HouseMemoryRecord`s.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HouseRepulsionProfile {
+    pub record_count: usize,
+    pub recent_fonts: HashSet<String>,
+    pub recent_tags: HashSet<String>,
+    pub recent_style_vecs: Vec<DnaStyleVector>,
+    pub grammar_counts: HashMap<String, usize>,
+    pub opening_counts: HashMap<String, usize>,
+    pub ending_counts: HashMap<String, usize>,
+    pub polarity_counts: HashMap<GradePolarity, usize>,
+    pub recent_grammar_order: Vec<String>,
+    pub recent_polarities: Vec<GradePolarity>,
+}
+
+fn parse_polarity_str(raw: &str) -> Option<GradePolarity> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dark" | "nocturnal-agx" | "velvet-amber" | "night" | "noir" => Some(GradePolarity::Dark),
+        "light" | "linen-paper" | "swiss-cream-cobalt" | "paper" | "daylight" | "linen" => {
+            Some(GradePolarity::Light)
+        }
+        "chromatic" | "chromatic-sage" | "sand-terracotta" | "cobalt" | "sage" | "terracotta" => {
+            Some(GradePolarity::Chromatic)
+        }
+        "neutral" | "natural-film" | "chiaroscuro-split" => Some(GradePolarity::Neutral),
+        _ => None,
+    }
+}
+
+impl HouseRepulsionProfile {
+    /// Extract multi-axis novelty repulsion facts from the newest `window` `HouseMemoryRecord`s,
+    /// preferring the typed 6-axis `HouseFingerprint` (`rec.fingerprint()`) and falling back to
+    /// legacy JSON fields on older records.
+    pub(crate) fn from_house(house: &[HouseMemoryRecord], window: usize) -> Self {
+        let mut sorted: Vec<&HouseMemoryRecord> = house.iter().collect();
+        sorted.sort_by(|a, b| {
+            b.saved_at
+                .cmp(&a.saved_at)
+                .then(b.project_id.cmp(&a.project_id))
+        });
+        let mut profile = Self::default();
+        for rec in sorted.into_iter().take(window.max(1)) {
+            profile.record_count += 1;
+            let fp = rec.fingerprint();
+            let val = serde_json::to_value(rec).unwrap_or(Value::Null);
+            let push_font = |fonts: &mut HashSet<String>, s: &str| {
+                let lower = s.trim().to_ascii_lowercase();
+                if !lower.is_empty() && lower != "unknown" {
+                    fonts.insert(lower);
+                }
+            };
+            // Typed 6-axis HouseFingerprint fields first.
+            for f in &fp.display_fonts {
+                push_font(&mut profile.recent_fonts, f);
+            }
+            for f in &fp.body_fonts {
+                push_font(&mut profile.recent_fonts, f);
+            }
+            if let Some(ref rev) = fp.dominant_reveal {
+                let lower = rev.trim().to_ascii_lowercase();
+                if !lower.is_empty() {
+                    profile.recent_tags.insert(lower);
+                }
+            }
+            // Legacy font fallbacks for older records.
+            for ptr in [
+                "/type/family",
+                "/type/display",
+                "/type/body",
+                "/displayFamily",
+                "/bodyFamily",
+                "/displayFont",
+                "/bodyFont",
+            ] {
+                if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+                    push_font(&mut profile.recent_fonts, s);
+                }
+            }
+            for arr_key in ["fonts", "displayFonts", "bodyFonts"] {
+                if let Some(arr) = val.get(arr_key).and_then(Value::as_array) {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            push_font(&mut profile.recent_fonts, s);
+                        } else if let Some(s) = item.get("family").and_then(Value::as_str) {
+                            push_font(&mut profile.recent_fonts, s);
+                        }
+                    }
+                }
+            }
+            for ptr in ["/deckCards", "/tags"] {
+                if let Some(arr) = val.pointer(ptr).and_then(Value::as_array) {
+                    for tag in arr.iter().filter_map(Value::as_str) {
+                        let lower = tag.trim().to_ascii_lowercase();
+                        if !lower.is_empty() {
+                            profile.recent_tags.insert(lower);
+                        }
+                    }
+                }
+            }
+            if let Some(sv) = fp.dna_style_vec {
+                profile.recent_style_vecs.push(sv);
+            } else {
+                for ptr in [
+                    "/dnaStyleVec",
+                    "/styleVec",
+                    "/dnaStyleVector",
+                    "/structure/dnaStyleVec",
+                    "/structure/styleVec",
+                    "/structure/dnaStyleVector",
+                ] {
+                    if let Some(v) = val.pointer(ptr)
+                        && let Ok(sv) = serde_json::from_value::<DnaStyleVector>(v.clone())
+                    {
+                        profile.recent_style_vecs.push(sv);
+                        break;
+                    }
+                }
+            }
+            if let Some(pol) = fp.world_polarity.as_deref().and_then(parse_polarity_str) {
+                *profile.polarity_counts.entry(pol).or_insert(0) += 1;
+                profile.recent_polarities.push(pol);
+            } else {
+                for ptr in [
+                    "/worldPolarity",
+                    "/polarity",
+                    "/structure/worldPolarity",
+                    "/palette",
+                ] {
+                    if let Some(s) = val.pointer(ptr).and_then(Value::as_str)
+                        && let Some(pol) = parse_polarity_str(s)
+                    {
+                        *profile.polarity_counts.entry(pol).or_insert(0) += 1;
+                        profile.recent_polarities.push(pol);
+                        break;
+                    }
+                }
+            }
+            // Prefer explicit grammarId when present, else typed HouseFingerprint.narrative_form.
+            let mut recorded_grammar = false;
+            for ptr in ["/grammarId", "/structure/grammarId"] {
+                if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+                    let lower = s.trim().to_ascii_lowercase();
+                    if !lower.is_empty() {
+                        *profile.grammar_counts.entry(lower.clone()).or_insert(0) += 1;
+                        profile.recent_grammar_order.push(lower);
+                        recorded_grammar = true;
+                        break;
+                    }
+                }
+            }
+            if !recorded_grammar {
+                if let Some(form) = fp
+                    .narrative_form
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let lower = form.to_ascii_lowercase();
+                    *profile.grammar_counts.entry(lower.clone()).or_insert(0) += 1;
+                    profile.recent_grammar_order.push(lower);
+                } else {
+                    for ptr in ["/narrativeForm", "/structure/narrativeForm"] {
+                        if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+                            let lower = s.trim().to_ascii_lowercase();
+                            if !lower.is_empty() {
+                                *profile.grammar_counts.entry(lower.clone()).or_insert(0) += 1;
+                                profile.recent_grammar_order.push(lower);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(open) = fp
+                .opening_device
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                *profile
+                    .opening_counts
+                    .entry(open.to_ascii_lowercase())
+                    .or_insert(0) += 1;
+            } else {
+                for ptr in ["/openingDevice", "/structure/openingDevice"] {
+                    if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+                        let lower = s.trim().to_ascii_lowercase();
+                        if !lower.is_empty() {
+                            *profile.opening_counts.entry(lower).or_insert(0) += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(end) = fp
+                .ending_device
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                *profile
+                    .ending_counts
+                    .entry(end.to_ascii_lowercase())
+                    .or_insert(0) += 1;
+            } else {
+                for ptr in ["/endingDevice", "/structure/endingDevice"] {
+                    if let Some(s) = val.pointer(ptr).and_then(Value::as_str) {
+                        let lower = s.trim().to_ascii_lowercase();
+                        if !lower.is_empty() {
+                            *profile.ending_counts.entry(lower).or_insert(0) += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        profile
+    }
+}
 
 fn stable_hash(input: &str) -> u64 {
     let mut h: u64 = 14695981039346656037;
@@ -988,147 +2593,358 @@ fn stable_hash(input: &str) -> u64 {
     h
 }
 
-fn is_rejected(arch: &SketchArchetype, ctx: &AutoSketchContext<'_>) -> bool {
-    let disp = arch.display_font.to_ascii_lowercase();
-    let cap = arch.caption_font.to_ascii_lowercase();
-    let mv = arch.move_name.to_ascii_lowercase();
-    let pal = arch.palette.to_ascii_lowercase();
-    let name = arch.name.to_ascii_lowercase();
-    if ctx.rejected_fonts.contains(&disp) || ctx.rejected_fonts.contains(&cap) {
+fn grammar_rejected(
+    grammar: &EditorialGrammar,
+    rejected_fonts: &HashSet<String>,
+    rejected_moves: &HashSet<String>,
+    rejected_tags: &HashSet<String>,
+) -> bool {
+    let disp = grammar.display_font.to_ascii_lowercase();
+    let cap = grammar.caption_font.to_ascii_lowercase();
+    let mv = grammar.move_name.to_ascii_lowercase();
+    let pal = grammar.palette.to_ascii_lowercase();
+    let name = grammar.name.to_ascii_lowercase();
+    let id = grammar.id.to_ascii_lowercase();
+    if rejected_fonts.contains(&disp) || rejected_fonts.contains(&cap) {
         return true;
     }
-    if ctx.rejected_moves.contains(&mv) {
+    if rejected_moves.contains(&mv) {
         return true;
     }
-    if ctx.rejected_tags.contains(&pal)
-        || ctx.rejected_tags.contains(&mv)
-        || ctx.rejected_tags.contains(&name)
-        || ctx.rejected_tags.contains(&disp)
-        || ctx.rejected_tags.contains(&cap)
+    if rejected_tags.contains(&pal)
+        || rejected_tags.contains(&mv)
+        || rejected_tags.contains(&name)
+        || rejected_tags.contains(&id)
+        || rejected_tags.contains(&disp)
+        || rejected_tags.contains(&cap)
     {
         return true;
     }
-    arch.tags
+    grammar
+        .tags
         .iter()
-        .any(|t| ctx.rejected_tags.contains(&t.to_ascii_lowercase()))
+        .any(|t| rejected_tags.contains(&t.to_ascii_lowercase()))
 }
 
-fn recall_penalty(arch: &SketchArchetype, ctx: &AutoSketchContext<'_>) -> usize {
-    let mut score = 0usize;
-    if ctx
-        .recent_fonts
-        .contains(&arch.display_font.to_ascii_lowercase())
-    {
-        score += 4;
+fn min_distance_to_vectors(v: &DnaStyleVector, pool: &[DnaStyleVector]) -> f32 {
+    if pool.is_empty() {
+        return 1.0;
     }
-    if ctx
-        .recent_fonts
-        .contains(&arch.caption_font.to_ascii_lowercase())
-    {
-        score += 2;
+    pool.iter()
+        .map(|other| v.distance(other))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Apply a subtle, grammar-preserving cadence phase shift when a grammar is revisited in a long
+/// sequence so repeat visits do not clone identical rhythm curves.
+fn diversify_repeat_arc(
+    mut grammar: EditorialGrammar,
+    repeat_count: usize,
+    seed: u64,
+) -> EditorialGrammar {
+    if repeat_count == 0 || grammar.dna.arc.len() < 3 {
+        return grammar;
     }
-    if ctx.recent_tags.contains(&arch.palette.to_ascii_lowercase()) {
-        score += 3;
+    // Rotate act order or shift internal boundary fraction cleanly so the rhythm curve diverges
+    // while preserving the grammar's overall palette, transitions, and voice.
+    let n = grammar.dna.arc.len();
+    let shift = ((repeat_count + (seed as usize)) % (n - 1)) + 1;
+    let mut rotated = Vec::with_capacity(n);
+    for i in 0..n {
+        rotated.push(grammar.dna.arc[(i + shift) % n].clone());
     }
-    if ctx
-        .recent_tags
-        .contains(&arch.move_name.to_ascii_lowercase())
-    {
-        score += 2;
+    let step = 1.0 / (n as f32);
+    for (idx, act_item) in rotated.iter_mut().enumerate() {
+        let s = if idx == 0 { 0.0 } else { (idx as f32) * step };
+        let e = if idx + 1 == n {
+            1.0
+        } else {
+            ((idx + 1) as f32) * step
+        };
+        act_item.start_frac = s;
+        act_item.end_frac = e;
     }
-    for tag in arch.tags {
-        if ctx.recent_tags.contains(&tag.to_ascii_lowercase()) {
-            score += 2;
+    grammar.dna.arc = rotated;
+    grammar.dna.style_vec = DnaStyleVector::from_direction_dna(&grammar.dna);
+    grammar
+}
+
+/// Sample one cinema-grade [`EditorialGrammar`] using farthest-point novelty repulsion across
+/// the last 18 `HouseMemory` projects (`DnaStyleVector::distance` + font/polarity/opening/ending
+/// repeat-count avoidance).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_editorial_grammar(
+    project_id: &str,
+    ask: &str,
+    house: &[HouseMemoryRecord],
+    recent_decks: &[RecentDeckEntry],
+    rejected_fonts: &HashSet<String>,
+    rejected_moves: &HashSet<String>,
+    rejected_tags: &HashSet<String>,
+    preferred_polarity: Option<GradePolarity>,
+) -> EditorialGrammar {
+    let mut profile = HouseRepulsionProfile::from_house(house, RECENT_HOUSE_RECALL_WINDOW);
+    for deck in recent_decks.iter().take(RECENT_HOUSE_RECALL_WINDOW) {
+        if deck.project_id == project_id {
+            continue;
+        }
+        for card in &deck.cards {
+            let lower = card.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                profile.recent_tags.insert(lower);
+            }
         }
     }
-    score
+
+    let all = editorial_grammars();
+    let eligible: Vec<EditorialGrammar> = all
+        .iter()
+        .filter(|g| !grammar_rejected(g, rejected_fonts, rejected_moves, rejected_tags))
+        .cloned()
+        .collect();
+    let pool = if eligible.is_empty() { all } else { eligible };
+
+    let seed = stable_hash(&format!("{project_id}:{ask}"));
+    let total_pol = profile.recent_polarities.len();
+    let dark_count = *profile
+        .polarity_counts
+        .get(&GradePolarity::Dark)
+        .unwrap_or(&0);
+    let dark_saturated = total_pol >= 2 && (dark_count as f32 / total_pol as f32) >= 0.34;
+    let last_pol = profile.recent_polarities.first().copied();
+    let last_grammar = profile.recent_grammar_order.first().cloned();
+
+    let best = pool
+        .into_iter()
+        .enumerate()
+        .max_by(|(ia, a), (ib, b)| {
+            let score = |idx: usize, g: &EditorialGrammar| -> f64 {
+                let g_count = *profile.grammar_counts.get(g.id).unwrap_or(&0)
+                    + *profile.grammar_counts.get(g.narrative_form).unwrap_or(&0);
+                let open_count = *profile.opening_counts.get(g.opening_device).unwrap_or(&0);
+                let end_count = *profile.ending_counts.get(g.ending_device).unwrap_or(&0);
+                let max_rep = g_count.max(open_count).max(end_count) as f64;
+
+                let min_dist = f64::from(min_distance_to_vectors(
+                    &g.dna.style_vec,
+                    &profile.recent_style_vecs,
+                ));
+                let recent3_dist = f64::from(min_distance_to_vectors(
+                    &g.dna.style_vec,
+                    &profile.recent_style_vecs[..profile.recent_style_vecs.len().min(3)],
+                ));
+
+                let mut s = 10.0 - max_rep * 4.5 + min_dist * 3.0 + recent3_dist * 2.2;
+
+                if last_grammar.as_deref() == Some(g.id)
+                    || last_grammar.as_deref() == Some(g.narrative_form)
+                {
+                    s -= 3.0;
+                }
+                if last_pol == Some(g.polarity) {
+                    s -= 1.25;
+                }
+                if dark_saturated && g.polarity == GradePolarity::Dark {
+                    s -= 3.5;
+                }
+                if let Some(pref) = preferred_polarity {
+                    if g.polarity == pref {
+                        s += 1.6;
+                    }
+                } else if g.polarity != GradePolarity::Dark && total_pol == 0 {
+                    // On an empty house memory, slightly prefer non-dark worlds unless asked.
+                    s += 0.35;
+                }
+                if profile
+                    .recent_fonts
+                    .contains(&g.display_font.to_ascii_lowercase())
+                {
+                    s -= 1.1;
+                }
+                let tag_hits = g
+                    .tags
+                    .iter()
+                    .filter(|t| profile.recent_tags.contains(&t.to_ascii_lowercase()))
+                    .count();
+                s -= (tag_hits as f64) * 0.25;
+
+                // Small deterministic tie-breaker per project/ask.
+                let tie = ((seed.wrapping_add((idx as u64).wrapping_mul(2654435761)) >> 16)
+                    & 0xFFFF) as f64
+                    / 65536.0;
+                s + tie * 0.18
+            };
+            score(*ia, a).total_cmp(&score(*ib, b))
+        })
+        .map(|(_, g)| g)
+        .unwrap_or_else(|| editorial_grammars().remove(0));
+
+    let rep = *profile.grammar_counts.get(best.id).unwrap_or(&0)
+        + *profile
+            .grammar_counts
+            .get(best.narrative_form)
+            .unwrap_or(&0);
+    diversify_repeat_arc(best, rep, seed)
 }
 
-/// Auto-generate 2 to 3 distinct, non-repetitive A/B/C sketch options from the brief, media,
-/// borrowed rhythm marks, and `HouseMemory` steering, strictly excluding explicit `TasteLog`
-/// rejections (never locking onto past winners).
+/// Select `count` (2 or 3) maximally distant cinema-grade [`EditorialGrammar`]s via greedy
+/// farthest-point selection in `DnaStyleVector` space, guaranteeing:
+/// - distinct narrative forms / grammars,
+/// - at least 2 distinct `GradePolarity` values (never 3 dark cards; at most 1 dark),
+/// - distinct dominant transitions and distinct `TypeRevealKind`s where eligible,
+/// - repulsion from recent `HouseMemory` (last 18 projects) and strict exclusion of rejections.
+pub(crate) fn select_contrasting_grammars(
+    ctx: &AutoSketchContext<'_>,
+    house: &[HouseMemoryRecord],
+    count: usize,
+) -> Vec<EditorialGrammar> {
+    let target = if count == 0 {
+        SHOWN_COUNT
+    } else {
+        count.clamp(2, SHOWN_COUNT)
+    };
+    let mut profile = HouseRepulsionProfile::from_house(house, RECENT_HOUSE_RECALL_WINDOW);
+    profile
+        .recent_fonts
+        .extend(ctx.recent_fonts.iter().cloned());
+    profile.recent_tags.extend(ctx.recent_tags.iter().cloned());
+
+    let eligible: Vec<EditorialGrammar> = editorial_grammars()
+        .into_iter()
+        .filter(|g| !grammar_rejected(g, ctx.rejected_fonts, ctx.rejected_moves, ctx.rejected_tags))
+        .collect();
+    if eligible.is_empty() {
+        return Vec::new();
+    }
+
+    let seed = stable_hash(&format!("{}:{}", ctx.project_id, ctx.ask));
+    let mut chosen: Vec<EditorialGrammar> = Vec::with_capacity(target);
+
+    for slot in 0..target {
+        let mut best_idx: Option<usize> = None;
+        let mut best_score = f64::NEG_INFINITY;
+
+        for (idx, cand) in eligible.iter().enumerate() {
+            if chosen.iter().any(|c| c.id == cand.id) {
+                continue;
+            }
+            let house_dist = f64::from(min_distance_to_vectors(
+                &cand.dna.style_vec,
+                &profile.recent_style_vecs,
+            ));
+            let peer_dist = if chosen.is_empty() {
+                1.0
+            } else {
+                chosen
+                    .iter()
+                    .map(|c| f64::from(cand.dna.style_vec.distance(&c.dna.style_vec)))
+                    .fold(f64::INFINITY, f64::min)
+            };
+
+            let mut score = peer_dist * 4.5 + house_dist * 2.5;
+
+            // Enforce polarity diversity: never 3 dark cards (max 1 dark), and guarantee >= 2
+            // distinct polarities across the round.
+            let dark_so_far = chosen
+                .iter()
+                .filter(|c| c.polarity == GradePolarity::Dark)
+                .count();
+            if cand.polarity == GradePolarity::Dark && dark_so_far >= 1 {
+                score -= 10.0;
+            }
+            if !chosen.is_empty() && chosen.iter().all(|c| c.polarity == cand.polarity) {
+                score -= 6.0;
+            }
+            if chosen.iter().any(|c| c.polarity == cand.polarity) {
+                score -= 1.8;
+            }
+            // Prefer at least one bright/chromatic world in slot 0 or 1.
+            if slot == 0
+                && matches!(
+                    cand.polarity,
+                    GradePolarity::Light | GradePolarity::Chromatic
+                )
+            {
+                score += 0.6;
+            }
+
+            // Maximize contrast on transitions, text reveals, fonts, and palettes.
+            if chosen
+                .iter()
+                .any(|c| c.dominant_transition == cand.dominant_transition)
+            {
+                score -= 3.2;
+            }
+            if chosen
+                .iter()
+                .any(|c| c.dominant_reveal == cand.dominant_reveal)
+            {
+                score -= 2.8;
+            }
+            if chosen.iter().any(|c| c.display_font == cand.display_font) {
+                score -= 4.0;
+            }
+            if chosen.iter().any(|c| c.palette == cand.palette) {
+                score -= 3.0;
+            }
+
+            // HouseMemory repulsion on fonts, tags, and repeat counts.
+            let rep = *profile.grammar_counts.get(cand.id).unwrap_or(&0)
+                + *profile
+                    .grammar_counts
+                    .get(cand.narrative_form)
+                    .unwrap_or(&0);
+            score -= (rep as f64) * 2.4;
+            if profile
+                .recent_fonts
+                .contains(&cand.display_font.to_ascii_lowercase())
+            {
+                score -= 2.2;
+            }
+            if profile
+                .recent_tags
+                .contains(&cand.palette.to_ascii_lowercase())
+            {
+                score -= 1.8;
+            }
+            let tag_overlap = cand
+                .tags
+                .iter()
+                .filter(|t| profile.recent_tags.contains(&t.to_ascii_lowercase()))
+                .count();
+            score -= (tag_overlap as f64) * 0.55;
+
+            let tie = ((seed.wrapping_add((idx as u64).wrapping_mul(2654435761)) >> 16) & 0xFFFF)
+                as f64
+                / 65536.0;
+            score += tie * 0.25;
+
+            if score > best_score {
+                best_score = score;
+                best_idx = Some(idx);
+            }
+        }
+
+        if let Some(idx) = best_idx {
+            chosen.push(eligible[idx].clone());
+        } else {
+            break;
+        }
+    }
+
+    chosen
+}
+
+/// Auto-generate 2 to 3 distinct, non-repetitive A/B/C sketch options backed by the 8 cinema-grade
+/// editorial grammars, strictly excluding explicit `TasteLog` rejections and rotating away from
+/// `HouseMemory`.
 pub(crate) fn auto_sketch_candidates(ctx: &AutoSketchContext<'_>) -> Vec<Value> {
     let target = if ctx.count == 0 {
         SHOWN_COUNT
     } else {
         ctx.count.clamp(2, SHOWN_COUNT)
     };
-    let seed = stable_hash(&format!("{}:{}", ctx.project_id, ctx.ask));
-    let mut eligible: Vec<(usize, u64, &SketchArchetype)> = SKETCH_ARCHETYPES
-        .iter()
-        .enumerate()
-        .filter(|(_, arch)| !is_rejected(arch, ctx))
-        .map(|(idx, arch)| {
-            let penalty = recall_penalty(arch, ctx);
-            let tie = seed.wrapping_add((idx as u64).wrapping_mul(2654435761));
-            (penalty, tie, arch)
-        })
-        .collect();
-    eligible.sort_by_key(|(penalty, tie, _)| (*penalty, *tie));
-
-    let mut chosen: Vec<&SketchArchetype> = Vec::with_capacity(target);
-    let mut used_fonts: HashSet<&str> = HashSet::new();
-    let mut used_palettes: HashSet<&str> = HashSet::new();
-    let mut used_moves: HashSet<&str> = HashSet::new();
-    let mut used_pacing: HashSet<&str> = HashSet::new();
-
-    // Prefer fresh (lowest-penalty) archetypes first so Recall rotation beats repeating a recent
-    // font/palette just to fill a third pacing bucket.
-    let min_penalty = eligible.first().map(|(p, _, _)| *p).unwrap_or(0);
-    let mut tiers: Vec<usize> = vec![min_penalty];
-    if eligible.iter().any(|(p, _, _)| *p > min_penalty) {
-        tiers.push(usize::MAX);
-    }
-    for cap in tiers {
-        // Pass 1: maximize diversity across font, palette, move, and pacing skeleton.
-        for (penalty, _, arch) in &eligible {
-            if chosen.len() >= target {
-                break;
-            }
-            if *penalty > cap || chosen.iter().any(|c| c.name == arch.name) {
-                continue;
-            }
-            if !used_fonts.contains(arch.display_font)
-                && !used_palettes.contains(arch.palette)
-                && !used_moves.contains(arch.move_name)
-                && !used_pacing.contains(arch.pacing)
-            {
-                used_fonts.insert(arch.display_font);
-                used_palettes.insert(arch.palette);
-                used_moves.insert(arch.move_name);
-                used_pacing.insert(arch.pacing);
-                chosen.push(arch);
-            }
-        }
-        // Pass 2: allow repeating a pacing skeleton while keeping distinct fonts, palettes, and moves.
-        for (penalty, _, arch) in &eligible {
-            if chosen.len() >= target {
-                break;
-            }
-            if *penalty > cap || chosen.iter().any(|c| c.name == arch.name) {
-                continue;
-            }
-            if !used_fonts.contains(arch.display_font)
-                && !used_palettes.contains(arch.palette)
-                && !used_moves.contains(arch.move_name)
-            {
-                used_fonts.insert(arch.display_font);
-                used_palettes.insert(arch.palette);
-                used_moves.insert(arch.move_name);
-                chosen.push(arch);
-            }
-        }
-        // Pass 3: fill remaining slots from non-rejected distinct archetypes within this tier.
-        for (penalty, _, arch) in &eligible {
-            if chosen.len() >= target {
-                break;
-            }
-            if *penalty > cap || chosen.iter().any(|c| c.name == arch.name) {
-                continue;
-            }
-            chosen.push(arch);
-        }
-    }
+    let chosen = select_contrasting_grammars(ctx, &[], target);
 
     let source_hint = ctx
         .media_names
@@ -1156,44 +2972,359 @@ pub(crate) fn auto_sketch_candidates(ctx: &AutoSketchContext<'_>) -> Vec<Value> 
 
     chosen
         .into_iter()
-        .map(|arch| {
+        .map(|g| {
             let detail = plain_text(
                 &format!(
-                    "{} ({} / {}, {}, {}){}",
-                    arch.device,
-                    arch.display_font,
-                    arch.caption_font,
-                    arch.palette,
-                    arch.pacing,
+                    "{} / {}, {}, {}{}",
+                    g.display_font,
+                    g.caption_font,
+                    g.polarity.as_str(),
+                    g.pacing,
                     rhythm_note
                 ),
                 160,
             );
             json!({
-                "name": arch.name,
+                "name": g.name,
+                "grammar": g.id,
+                "polarity": g.polarity.as_str(),
+                "narrativeForm": g.narrative_form,
+                "openingDevice": g.opening_device,
+                "endingDevice": g.ending_device,
                 "detail": detail,
                 "fonts": {
-                    "display": arch.display_font,
-                    "caption": arch.caption_font,
+                    "display": g.display_font,
+                    "caption": g.caption_font,
                 },
-                "palette": arch.palette,
-                "pacing": arch.pacing,
-                "move": arch.move_name,
-                "tags": arch.tags,
+                "palette": g.palette,
+                "pacing": g.pacing,
+                "move": g.move_name,
+                "tags": g.tags,
                 "treatment": {
-                    "idea": plain_text(&format!("{idea_stem}: {}", arch.device), limit("idea")),
+                    "idea": plain_text(&format!("{idea_stem}: {}", g.device), limit("idea")),
                     "who": "the viewer",
                     "tension": "what happens in the opening beat",
-                    "turn": format!("{} into the focal moment", arch.move_name),
-                    "move": arch.move_name,
-                    "ending": format!("clean hold around {:.0}s", dur),
-                    "type": format!("{}, {}", arch.display_font, arch.caption_font),
+                    "turn": format!("{} into the focal moment", g.move_name),
+                    "move": g.move_name,
+                    "ending": format!("{} around {:.0}s", g.ending_device, dur),
+                    "type": format!("{}, {}", g.display_font, g.caption_font),
                     "p": 0.4,
                     "source": plain_text(source_hint, limit("source")),
                 },
             })
         })
         .collect()
+}
+
+/// One contrasting sound-first direction preset for `notes {action:"try", kind:"sound"}`.
+#[derive(Debug, Clone)]
+pub(crate) struct SoundAuditionPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub energy_arc: &'static str,
+    pub song_moves: &'static [&'static str],
+    pub sfx_palette: &'static [&'static str],
+    pub detail: &'static str,
+    pub tags: &'static [&'static str],
+    pub sound_dna: SoundDna,
+    /// Optional lowpass frequency in Hz for muffle moves during a tension/breath window.
+    pub muffle_lowpass_hz: Option<f64>,
+    /// Whether this audition features a tape-stop speed/pitch dip before the turn.
+    pub tape_stop: bool,
+}
+
+/// Six contrasting cinema-grade sound-first direction presets (zero game-pack SFX).
+pub(crate) fn sound_audition_presets() -> Vec<SoundAuditionPreset> {
+    vec![
+        SoundAuditionPreset {
+            id: "restrained-foley-pulse",
+            name: "Restrained Foley Pulse",
+            energy_arc: "warm-underscore -> quiet-mid-breath -> gentle-swell-resolve",
+            song_moves: &[
+                "l-cut-bed-under-voice",
+                "gentle-lowpass-muffle",
+                "warm-tail-fade",
+            ],
+            sfx_palette: &["paper click foley", "soft shutter snap", "subtle room tone"],
+            detail: "Tactile foley and warm L-cut underscore with mid-breath lowpass muffle",
+            tags: &["foley", "restrained", "l-cut", "muffle", "editorial"],
+            sound_dna: SoundDna {
+                bpm: 96.0,
+                beat_lock_ratio: 0.48,
+                beat_phase_ms: 0.0,
+                jl_lead_ms: 120.0,
+                jl_trail_ms: 420.0,
+                dropout_before_drop: 0.0,
+                integrated_lufs: -15.0,
+                dynamic_range_lu: 9.5,
+                accents: vec![
+                    accent(0.0, 0.26, -6.5, "paper click foley"),
+                    accent(0.0, 0.24, -6.0, "soft shutter snap"),
+                ],
+            },
+            muffle_lowpass_hz: Some(2200.0),
+            tape_stop: false,
+        },
+        SoundAuditionPreset {
+            id: "pre-drop-tension-surge",
+            name: "Pre-Drop Tension Surge",
+            energy_arc: "sparse-pulse -> rising-build -> 450ms-silence-dropout -> drop-montage",
+            song_moves: &[
+                "pre-drop-silence-dropout",
+                "riser-into-downbeat",
+                "sub-tail-ringout",
+            ],
+            sfx_palette: &[
+                "optical whip whoosh",
+                "deep sub boom impact",
+                "cinematic riser swell",
+            ],
+            detail: "Tight beat lock with 450ms pre-drop silence dropout, analog riser, and deep sub",
+            tags: &["dropout", "riser", "sub", "montage", "beat-lock"],
+            sound_dna: SoundDna {
+                bpm: 130.0,
+                beat_lock_ratio: 0.94,
+                beat_phase_ms: -20.0,
+                jl_lead_ms: 0.0,
+                jl_trail_ms: 120.0,
+                dropout_before_drop: 0.45,
+                integrated_lufs: -11.0,
+                dynamic_range_lu: 7.0,
+                accents: vec![
+                    accent(-0.28, 0.42, -3.5, "cinematic riser swell"),
+                    accent(0.0, 0.50, -2.0, "deep sub boom impact"),
+                    accent(-0.08, 0.34, -3.0, "optical whip whoosh"),
+                ],
+            },
+            muffle_lowpass_hz: None,
+            tape_stop: false,
+        },
+        SoundAuditionPreset {
+            id: "percussive-tape-grid",
+            name: "Percussive Tape Grid",
+            energy_arc: "immediate-groove -> tape-stop-break -> syncopated-reentry -> crisp-tag",
+            song_moves: &[
+                "tape-stop-phrase-break",
+                "hard-beat-slice",
+                "clean-downbeat-tag",
+            ],
+            sfx_palette: &[
+                "tight percussive snap",
+                "mechanical key click",
+                "dry wooden rim hit",
+            ],
+            detail: "Dry rhythmic groove broken by a crisp tape-stop turn and tactile percussive snaps",
+            tags: &["tape-stop", "percussive", "grid", "click", "dry"],
+            sound_dna: SoundDna {
+                bpm: 124.0,
+                beat_lock_ratio: 0.90,
+                beat_phase_ms: 0.0,
+                jl_lead_ms: 0.0,
+                jl_trail_ms: 60.0,
+                dropout_before_drop: 0.25,
+                integrated_lufs: -12.0,
+                dynamic_range_lu: 6.5,
+                accents: vec![
+                    accent(0.0, 0.20, -3.5, "tight percussive snap"),
+                    accent(0.0, 0.18, -4.5, "mechanical key click"),
+                ],
+            },
+            muffle_lowpass_hz: None,
+            tape_stop: true,
+        },
+        SoundAuditionPreset {
+            id: "voice-first-doc-bed",
+            name: "Voice-First Doc Bed",
+            energy_arc: "cold-open-room -> j-cut-voice-lead -> ducked-bed -> ambient-fade",
+            song_moves: &[
+                "cold-open-no-music-lead",
+                "j-cut-voice-bridge",
+                "midrange-vocal-ducking",
+            ],
+            sfx_palette: &["natural room tone", "quiet desk foley", "soft cloth brush"],
+            detail: "Natural room tone cold open with J-cut speech lead and vocal-ducked underscore",
+            tags: &["voice-first", "j-cut", "documentary", "natural", "ducking"],
+            sound_dna: SoundDna {
+                bpm: 90.0,
+                beat_lock_ratio: 0.35,
+                beat_phase_ms: 0.0,
+                jl_lead_ms: 480.0,
+                jl_trail_ms: 180.0,
+                dropout_before_drop: 0.0,
+                integrated_lufs: -16.0,
+                dynamic_range_lu: 11.0,
+                accents: vec![
+                    accent(0.0, 0.32, -8.5, "quiet desk foley"),
+                    accent(0.0, 0.35, -9.0, "soft cloth brush"),
+                ],
+            },
+            muffle_lowpass_hz: None,
+            tape_stop: false,
+        },
+        SoundAuditionPreset {
+            id: "darkroom-sub-muffle",
+            name: "Darkroom Sub Muffle",
+            energy_arc: "deep-drone -> lowpass-muffle-corridor -> sub-turn -> cavernous-tail",
+            song_moves: &[
+                "muffle-lowpass-tunnel",
+                "sub-bass-impact-turn",
+                "reverb-tail-ringout",
+            ],
+            sfx_palette: &[
+                "deep sub impact",
+                "dark air whoosh",
+                "low architectural boom",
+            ],
+            detail: "Lowpass-muffled corridor opening into a resonant sub-bass turn and dark air whoosh",
+            tags: &["darkroom", "muffle", "sub", "drone", "architectural"],
+            sound_dna: SoundDna {
+                bpm: 108.0,
+                beat_lock_ratio: 0.72,
+                beat_phase_ms: -15.0,
+                jl_lead_ms: 140.0,
+                jl_trail_ms: 300.0,
+                dropout_before_drop: 0.32,
+                integrated_lufs: -12.5,
+                dynamic_range_lu: 8.5,
+                accents: vec![
+                    accent(0.0, 0.55, -2.5, "deep sub impact"),
+                    accent(-0.12, 0.40, -4.0, "dark air whoosh"),
+                ],
+            },
+            muffle_lowpass_hz: Some(1100.0),
+            tape_stop: false,
+        },
+        SoundAuditionPreset {
+            id: "analog-tape-texture",
+            name: "Analog Tape Texture",
+            energy_arc: "warm-hook -> tape-stop-reset -> kinetic-reentry -> warm-analog-out",
+            song_moves: &[
+                "tape-stop-turn",
+                "muffle-filter-bridge",
+                "analog-swell-reentry",
+            ],
+            sfx_palette: &[
+                "analog shutter click",
+                "warm air sweep",
+                "tactile paper snap",
+            ],
+            detail: "Warm analog texture with a tape-stop reset, filtered bridge, and tactile foley",
+            tags: &["analog", "tape-stop", "warm", "tactile", "sweep"],
+            sound_dna: SoundDna {
+                bpm: 114.0,
+                beat_lock_ratio: 0.78,
+                beat_phase_ms: 0.0,
+                jl_lead_ms: 160.0,
+                jl_trail_ms: 240.0,
+                dropout_before_drop: 0.28,
+                integrated_lufs: -13.0,
+                dynamic_range_lu: 8.0,
+                accents: vec![
+                    accent(0.0, 0.24, -5.0, "analog shutter click"),
+                    accent(-0.10, 0.38, -4.5, "warm air sweep"),
+                ],
+            },
+            muffle_lowpass_hz: Some(1800.0),
+            tape_stop: true,
+        },
+    ]
+}
+
+/// Select 3 maximally contrasting sound-first direction auditions, avoiding rejected tags and
+/// guaranteeing distinct energy arcs, song moves (dropout/tape-stop/muffle/J-L-cut), and BPM bands.
+pub(crate) fn select_sound_auditions(
+    project_id: &str,
+    ask: &str,
+    rejected_tags: &HashSet<String>,
+    count: usize,
+) -> Vec<SoundAuditionPreset> {
+    let target = count.clamp(2, 3);
+    let all = sound_audition_presets();
+    let eligible: Vec<SoundAuditionPreset> = all
+        .iter()
+        .filter(|p| {
+            !rejected_tags.contains(p.id)
+                && !p
+                    .tags
+                    .iter()
+                    .any(|t| rejected_tags.contains(&t.to_ascii_lowercase()))
+        })
+        .cloned()
+        .collect();
+    let pool = if eligible.len() >= target {
+        eligible
+    } else {
+        all
+    };
+    let seed = stable_hash(&format!("sound:{project_id}:{ask}"));
+    let mut chosen: Vec<SoundAuditionPreset> = Vec::with_capacity(target);
+
+    for _ in 0..target {
+        let mut best_idx = None;
+        let mut best_score = f64::NEG_INFINITY;
+        for (idx, cand) in pool.iter().enumerate() {
+            if chosen.iter().any(|c| c.id == cand.id) {
+                continue;
+            }
+            let mut score = 0.0_f64;
+            if chosen.is_empty() {
+                score += 1.0;
+            } else {
+                let min_bpm_gap = chosen
+                    .iter()
+                    .map(|c| f64::from((cand.sound_dna.bpm - c.sound_dna.bpm).abs()) / 40.0)
+                    .fold(f64::INFINITY, f64::min);
+                let min_lock_gap = chosen
+                    .iter()
+                    .map(|c| {
+                        f64::from(
+                            (cand.sound_dna.beat_lock_ratio - c.sound_dna.beat_lock_ratio).abs(),
+                        )
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                let dropout_contrast = if chosen.iter().all(|c| {
+                    (c.sound_dna.dropout_before_drop > 0.05)
+                        != (cand.sound_dna.dropout_before_drop > 0.05)
+                }) {
+                    1.2
+                } else {
+                    0.0
+                };
+                let tape_contrast = if chosen.iter().all(|c| c.tape_stop != cand.tape_stop) {
+                    1.0
+                } else {
+                    0.0
+                };
+                let muffle_contrast = if chosen
+                    .iter()
+                    .all(|c| c.muffle_lowpass_hz.is_some() != cand.muffle_lowpass_hz.is_some())
+                {
+                    0.9
+                } else {
+                    0.0
+                };
+                score += min_bpm_gap * 2.0
+                    + min_lock_gap * 2.2
+                    + dropout_contrast
+                    + tape_contrast
+                    + muffle_contrast;
+            }
+            let tie = ((seed.wrapping_add((idx as u64).wrapping_mul(2654435761)) >> 16) & 0xFFFF)
+                as f64
+                / 65536.0;
+            score += tie * 0.25;
+            if score > best_score {
+                best_score = score;
+                best_idx = Some(idx);
+            }
+        }
+        if let Some(idx) = best_idx {
+            chosen.push(pool[idx].clone());
+        } else {
+            break;
+        }
+    }
+    chosen
 }
 
 #[cfg(test)]
@@ -1302,16 +3433,19 @@ mod tests {
     fn auto_sketch_candidates_are_distinct_reject_taste_tags_and_rotate_house() {
         let media = vec!["skate_intro.mp4".to_string()];
         let rhythm = vec![0.5, 1.0, 1.5, 2.0];
-        let recent_fonts: HashSet<String> = ["bodoni moda", "big shoulders", "unbounded"]
+        let recent_fonts: HashSet<String> = ["mazius display", "commune nuit debout", "ribes"]
             .into_iter()
             .map(String::from)
             .collect();
-        let recent_tags: HashSet<String> = ["paper", "poster", "cobalt"]
+        let recent_tags: HashSet<String> = ["linen-paper", "nocturnal-agx", "swiss-cream-cobalt"]
             .into_iter()
             .map(String::from)
             .collect();
-        let rejected_fonts: HashSet<String> = ["anybody"].into_iter().map(String::from).collect();
-        let rejected_moves: HashSet<String> = ["drift"].into_iter().map(String::from).collect();
+        let rejected_fonts: HashSet<String> = ["mattone"].into_iter().map(String::from).collect();
+        let rejected_moves: HashSet<String> = ["subject-matte-wipe"]
+            .into_iter()
+            .map(String::from)
+            .collect();
         let rejected_tags: HashSet<String> = ["whip"].into_iter().map(String::from).collect();
         let ctx = AutoSketchContext {
             ask: "Make a crisp 20s product launch cut",
@@ -1331,10 +3465,13 @@ mod tests {
         let mut fonts = HashSet::new();
         let mut palettes = HashSet::new();
         let mut moves = HashSet::new();
+        let mut polarities = HashSet::new();
         for c in &cands {
             let disp = c["fonts"]["display"].as_str().unwrap();
             let pal = c["palette"].as_str().unwrap();
             let mv = c["move"].as_str().unwrap();
+            let pol = c["polarity"].as_str().unwrap();
+            assert!(!BANNED_DEFAULT_FONTS.contains(&disp.to_ascii_lowercase().as_str()));
             assert!(!rejected_fonts.contains(&disp.to_ascii_lowercase()));
             assert!(!rejected_moves.contains(&mv.to_ascii_lowercase()));
             assert!(!rejected_tags.contains(&pal.to_ascii_lowercase()));
@@ -1349,8 +3486,122 @@ mod tests {
             assert!(fonts.insert(disp));
             assert!(palettes.insert(pal));
             assert!(moves.insert(mv));
+            polarities.insert(pol);
             assert!(c["detail"].as_str().unwrap().contains("4 rhythm marks"));
             assert_eq!(c["treatment"]["source"], "skate_intro.mp4");
         }
+        assert!(
+            polarities.len() >= 2,
+            "3 sketches must span at least 2 distinct palette polarities: {polarities:?}"
+        );
+    }
+
+    #[test]
+    fn editorial_grammars_have_eight_distinct_non_default_archetypes() {
+        let gs = editorial_grammars();
+        assert_eq!(gs.len(), 8);
+        let mut ids = HashSet::new();
+        let mut forms = HashSet::new();
+        let mut openings = HashSet::new();
+        let mut endings = HashSet::new();
+        let mut fonts = HashSet::new();
+        let mut non_dark = 0usize;
+        for g in &gs {
+            assert!(ids.insert(g.id));
+            assert!(forms.insert(g.narrative_form));
+            assert!(openings.insert(g.opening_device));
+            assert!(endings.insert(g.ending_device));
+            assert!(fonts.insert(g.display_font));
+            assert!(!BANNED_DEFAULT_FONTS.contains(&g.display_font.to_ascii_lowercase().as_str()));
+            assert!(!g.dna.arc.is_empty());
+            if g.polarity != GradePolarity::Dark {
+                non_dark += 1;
+            }
+        }
+        assert!(
+            non_dark >= 6,
+            "expected >= 6 non-dark grammars, got {non_dark}"
+        );
+        // Pairwise style distances must be strictly positive between every pair.
+        for i in 0..gs.len() {
+            for j in (i + 1)..gs.len() {
+                let d = gs[i].dna.style_vec.distance(&gs[j].dna.style_vec);
+                assert!(
+                    d > 0.15,
+                    "grammars {} and {} too close in style space: {d}",
+                    gs[i].id,
+                    gs[j].id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn house_repulsion_reads_typed_house_fingerprint_and_steers_away() {
+        let nocturnal = grammar_by_id("nocturnal-architecture").expect("nocturnal grammar");
+        let mut house = Vec::new();
+        for idx in 0..3 {
+            let mut rec = HouseMemoryRecord {
+                project_id: format!("proj-{idx}"),
+                name: format!("Dark SaaS {idx}"),
+                family: String::new(),
+                rev: 1,
+                sig_version: 2,
+                saved_at: format!("2026-12-19T22:0{idx}:00.000Z"),
+                moments: Vec::new(),
+                struct_version: None,
+                structure: None,
+                type_version: None,
+                type_sig: None,
+                extra: std::collections::BTreeMap::new(),
+            };
+            rec.set_fingerprint(&kino_store::agent_state::HouseFingerprint {
+                world_polarity: Some("dark".to_string()),
+                primary_bg_hex: Some("#0c0d10".to_string()),
+                display_fonts: vec![nocturnal.display_font.to_string()],
+                body_fonts: vec![nocturnal.caption_font.to_string()],
+                dominant_reveal: Some("clip".to_string()),
+                narrative_form: Some(nocturnal.narrative_form.to_string()),
+                opening_device: Some(nocturnal.opening_device.to_string()),
+                ending_device: Some(nocturnal.ending_device.to_string()),
+                dna_style_vec: Some(nocturnal.dna.style_vec),
+                ..kino_store::agent_state::HouseFingerprint::default()
+            });
+            house.push(rec);
+        }
+
+        let profile = HouseRepulsionProfile::from_house(&house, RECENT_HOUSE_RECALL_WINDOW);
+        assert_eq!(profile.record_count, 3);
+        assert_eq!(profile.recent_style_vecs.len(), 3);
+        assert_eq!(
+            profile.polarity_counts.get(&GradePolarity::Dark).copied(),
+            Some(3)
+        );
+        assert!(
+            profile
+                .recent_fonts
+                .contains(&nocturnal.display_font.to_ascii_lowercase())
+        );
+        assert_eq!(
+            profile
+                .opening_counts
+                .get(nocturnal.opening_device)
+                .copied(),
+            Some(3)
+        );
+
+        let empty = HashSet::new();
+        let next = select_editorial_grammar(
+            "proj-next",
+            "Launch trailer for our cloud runtime",
+            &house,
+            &[],
+            &empty,
+            &empty,
+            &empty,
+            None,
+        );
+        assert_ne!(next.id, nocturnal.id);
+        assert_ne!(next.polarity, GradePolarity::Dark);
     }
 }

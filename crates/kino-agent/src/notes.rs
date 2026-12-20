@@ -1794,18 +1794,144 @@ pub(crate) fn refusal_response(refused: crate::brief_save::Refusal) -> ToolRespo
     response
 }
 
+fn copy_extra_option_fields(round: &mut Value, raw_options: &[Value], keys: &[&str]) {
+    if let Some(opts) = round.get_mut("options").and_then(Value::as_array_mut) {
+        for (opt, raw) in opts.iter_mut().zip(raw_options.iter()) {
+            if let (Some(dst), Some(src)) = (opt.as_object_mut(), raw.as_object()) {
+                for key in keys {
+                    if let Some(val) = src.get(*key) {
+                        dst.insert((*key).to_string(), val.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn action_tries(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
-    let auto_sketch = input.get("options").is_none()
+    if input.get("pick").is_some()
+        && input.get("options").is_none()
+        && input.get("variants").is_none()
+    {
+        return Box::pin(action_pick(svc, project_id, input)).await;
+    }
+
+    let no_explicit_choices = input.get("options").is_none()
         && input.get("variants").is_none()
         && input.get("pick").is_none()
         && input.get("reject").is_none()
-        && input.get("answer").is_none()
-        && (input.get("auto").and_then(Value::as_bool) == Some(true)
-            || input.get("kind").and_then(Value::as_str) == Some("sketch"));
+        && input.get("answer").is_none();
+    let kind = input.get("kind").and_then(Value::as_str);
+
+    // Sound-first auditioning: 3 contrasting non-game audio direction options (energy arc,
+    // song moves like dropout/tape-stop/muffle, and CLAP/editorial foley SFX palette).
+    if no_explicit_choices && kind == Some("sound") {
+        let entry = svc.store().get_project_readonly(project_id).await?;
+        let doc = entry.as_ref().map(|e| e.document.as_ref());
+        let state = svc.agent_state().read(project_id).await?;
+        let rejections = crate::tries::read_taste_rejections(svc, &state);
+        let (options, has_ops, dur) = crate::footage_compose::synthesize_sound_auditions(
+            svc,
+            doc,
+            &state,
+            &rejections,
+            input,
+        )?;
+        let question = input
+            .get("question")
+            .or_else(|| input.get("prompt"))
+            .or_else(|| input.get("title"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Which sound direction fits best?");
+        let mut sound_input = json!({
+            "kind": "sound",
+            "question": question,
+            "topic": input.get("topic").and_then(Value::as_str).unwrap_or("sound direction"),
+            "options": options,
+        });
+        if has_ops {
+            sound_input["from"] = json!(0.0);
+            sound_input["to"] = json!(dur);
+        }
+        let prepared = if has_ops && doc.is_some() {
+            Box::pin(crate::try_clips::prepare_round(
+                svc,
+                project_id,
+                &sound_input,
+            ))
+            .await?
+        } else {
+            None
+        };
+        let extra_keys = [
+            "musicArc",
+            "songMoves",
+            "sfxPalette",
+            "resolvedSfx",
+            "soundDirection",
+            "soundDna",
+        ];
+        let mut round_res: Result<Value, AgentError> = Ok(Value::Null);
+        svc.agent_state()
+            .update(project_id, |st| {
+                round_res = create_try_round(st, &sound_input);
+                if let Ok(round) = &mut round_res {
+                    copy_extra_option_fields(round, &options, &extra_keys);
+                    if let Some(prepared) = &prepared {
+                        crate::try_clips::mark_rendering(round, prepared);
+                    }
+                    let id = round["id"].clone();
+                    if let Some(kept) = st
+                        .extra
+                        .get_mut("tries")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|rounds| rounds.iter_mut().find(|r| r["id"] == id))
+                    {
+                        *kept = round.clone();
+                    }
+                }
+            })
+            .await?;
+        let round = round_res?;
+        let rendering = prepared.is_some();
+        if let Some(prepared) = prepared {
+            let id = round["id"].as_str().unwrap_or_default().to_string();
+            crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
+        }
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "try_created", "projectId": project_id, "round": round }),
+        )
+        .await;
+        let id = round.get("id").and_then(Value::as_str).unwrap_or("?");
+        let q = round.get("question").and_then(Value::as_str).unwrap_or("");
+        let mut resp = ToolResponse::ok(
+            json!({ "projectId": project_id, "round": round }),
+            if rendering {
+                format!(
+                    "Created sound audition round {id}: {q} Its 3 contrasting audio directions render in the background; look {{mode:\"try\"}} inspects them."
+                )
+            } else {
+                format!(
+                    "Created sound audition round {id}: {q} Pick A, B, or C to lock the music energy arc, song moves, and editorial SFX palette before animating."
+                )
+            },
+        )
+        .with_events(vec![event]);
+        if rendering {
+            resp = resp.with_next("look {\"mode\":\"try\"}");
+        }
+        return Ok(resp);
+    }
+
+    let auto_sketch = no_explicit_choices
+        && (input.get("auto").and_then(Value::as_bool) == Some(true) || kind == Some("sketch"));
     if auto_sketch {
         let entry = svc.store().get_project_readonly(project_id).await?;
         let doc = entry.as_ref().map(|e| e.document.as_ref());
@@ -1813,24 +1939,83 @@ async fn action_tries(
         let house = svc.house().others(project_id, project_name);
         let recent_decks = svc
             .agent_state()
-            .recent_decks(project_id, crate::deck_variant::RECENT_PROJECTS)
+            .recent_decks(project_id, crate::treatments::RECENT_HOUSE_RECALL_WINDOW)
             .await
             .unwrap_or_default();
+        let state = svc.agent_state().read(project_id).await?;
+        let rejections = crate::tries::read_taste_rejections(svc, &state);
+        let (options, sketch_dur) = crate::footage_compose::synthesize_executable_sketches(
+            svc,
+            doc,
+            &state,
+            &house,
+            &recent_decks,
+            &rejections,
+            input,
+        )?;
+        let question = input
+            .get("question")
+            .or_else(|| input.get("prompt"))
+            .or_else(|| input.get("title"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Which 6s sketch direction fits best?");
+        let sketch_input = json!({
+            "kind": "sketch",
+            "from": 0.0,
+            "to": sketch_dur,
+            "question": question,
+            "topic": input.get("topic").and_then(Value::as_str).unwrap_or("sketch direction"),
+            "options": options,
+        });
+        let prepared = if doc.is_some() {
+            Box::pin(crate::try_clips::prepare_round(
+                svc,
+                project_id,
+                &sketch_input,
+            ))
+            .await?
+        } else {
+            None
+        };
+        let extra_keys = [
+            "grammar",
+            "polarity",
+            "worldBg",
+            "narrativeForm",
+            "openingDevice",
+            "endingDevice",
+            "transition",
+            "reveal",
+            "pacingCv",
+            "directionDna",
+        ];
         let mut round_res: Result<Value, AgentError> = Ok(Value::Null);
         svc.agent_state()
-            .update(project_id, |state| {
-                let rejections = crate::tries::read_taste_rejections(svc, state);
-                round_res = crate::tries::auto_create_sketch_round(
-                    state,
-                    doc,
-                    &house,
-                    &recent_decks,
-                    &rejections,
-                    input,
-                );
+            .update(project_id, |st| {
+                round_res = create_try_round(st, &sketch_input);
+                if let Ok(round) = &mut round_res {
+                    copy_extra_option_fields(round, &options, &extra_keys);
+                    if let Some(prepared) = &prepared {
+                        crate::try_clips::mark_rendering(round, prepared);
+                    }
+                    let id = round["id"].clone();
+                    if let Some(kept) = st
+                        .extra
+                        .get_mut("tries")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|rounds| rounds.iter_mut().find(|r| r["id"] == id))
+                    {
+                        *kept = round.clone();
+                    }
+                }
             })
             .await?;
         let round = round_res?;
+        if let Some(prepared) = prepared {
+            let id = round["id"].as_str().unwrap_or_default().to_string();
+            crate::try_clips::spawn_render(svc, project_id.to_string(), id, prepared);
+        }
         let event = emit_project_event(
             svc,
             project_id,
@@ -1841,11 +2026,11 @@ async fn action_tries(
         let q = round.get("question").and_then(Value::as_str).unwrap_or("");
         return Ok(ToolResponse::ok(
             json!({ "projectId": project_id, "round": round }),
-            format!("Created sketch round {id}: {q}"),
+            format!(
+                "Created 3 executable 6s sketches in round {id}: {q} Clips render in the background; inspect them with look {{mode:\"try\"}} before picking."
+            ),
         )
-        .with_next(format!(
-            "notes {{\"action\":\"tries\",\"pick\":\"A\",\"round\":\"{id}\"}}"
-        ))
+        .with_next("look {\"mode\":\"try\"}")
         .with_events(vec![event]));
     }
 
@@ -1918,13 +2103,92 @@ async fn action_pick(
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
     let mut state = svc.agent_state().read(project_id).await?;
-    let outcome = pick_try_option(svc, project_id, &mut state, input).await?;
+    let mut outcome = pick_try_option(svc, project_id, &mut state, input).await?;
+
+    // If the picked option carries executable ops, apply them immediately to the project so
+    // picking A/B/C commits the chosen sketch or sound audition in one step.
+    let mut applied_rev: Option<u64> = None;
+    let mut applied_count: usize = 0;
+    if let Some(chosen) = outcome.get("chosen").and_then(Value::as_object) {
+        if let Some(ops) = chosen
+            .get("ops")
+            .and_then(Value::as_array)
+            .filter(|ops| !ops.is_empty())
+            && let Some(entry) = svc.store().get_project_readonly(project_id).await?
+        {
+            let scene_id = outcome
+                .pointer("/round/sceneId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| entry.document.scenes.first().map(|s| s.id.clone()))
+                .unwrap_or_else(|| "scene-1".to_string());
+            let updated_doc = Box::pin(crate::try_clips::document_with(
+                svc,
+                &entry.document,
+                &state,
+                &scene_id,
+                ops,
+            ))
+            .await
+            .map_err(|why| {
+                AgentError::InvalidInput(format!("picked option ops could not be applied: {why}"))
+            })?;
+            let saved = svc
+                .store()
+                .update_project(
+                    project_id,
+                    updated_doc,
+                    entry.revision,
+                    kino_store::UpdateProjectOptions::default(),
+                )
+                .await?;
+            applied_rev = Some(saved.entry.revision);
+            applied_count = ops.len();
+        }
+        if let Some(dna) = chosen.get("directionDna").filter(|v| v.is_object()) {
+            state.extra.insert("directionDna".to_string(), dna.clone());
+        }
+        if let Some(sd) = chosen.get("soundDirection").filter(|v| v.is_object()) {
+            state.extra.insert("soundDirection".to_string(), sd.clone());
+        }
+        if let Some(sound_dna) = chosen.get("soundDna").filter(|v| v.is_object()) {
+            let mut dir = state
+                .extra
+                .get("directionDna")
+                .and_then(|v| serde_json::from_value::<kino_schema::DirectionDna>(v.clone()).ok())
+                .unwrap_or_default();
+            if let Ok(parsed) = serde_json::from_value::<kino_schema::SoundDna>(sound_dna.clone()) {
+                dir.sound = parsed;
+                dir.style_vec = kino_schema::DnaStyleVector::from_direction_dna(&dir);
+                if let Ok(val) = serde_json::to_value(dir.compact_for_state()) {
+                    state.extra.insert("directionDna".to_string(), val);
+                }
+            }
+        }
+    }
+
+    if let Some(rev) = applied_rev
+        && let Some(obj) = outcome.as_object_mut()
+    {
+        obj.insert("applied".to_string(), json!(true));
+        obj.insert("opsApplied".to_string(), json!(applied_count));
+        obj.insert("rev".to_string(), json!(rev));
+    }
+
     let tries_val = state.extra.get("tries").cloned();
+    let direction_dna_val = state.extra.get("directionDna").cloned();
+    let sound_dir_val = state.extra.get("soundDirection").cloned();
     let inbox_val = state.inbox.clone();
     svc.agent_state()
         .update(project_id, |st| {
             if let Some(t) = tries_val {
                 st.extra.insert("tries".to_string(), t);
+            }
+            if let Some(d) = direction_dna_val {
+                st.extra.insert("directionDna".to_string(), d);
+            }
+            if let Some(sd) = sound_dir_val {
+                st.extra.insert("soundDirection".to_string(), sd);
             }
             st.inbox = inbox_val;
         })
@@ -1937,11 +2201,14 @@ async fn action_pick(
     )
     .await;
     let pick = outcome.get("pick").and_then(Value::as_str).unwrap_or("?");
-    Ok(ToolResponse::ok(
-        json!({ "projectId": project_id, "outcome": outcome }),
-        format!("Picked option {pick}."),
+    let msg = match applied_rev {
+        Some(rev) => format!("Picked option {pick} and applied {applied_count} op(s) (rev {rev})."),
+        None => format!("Picked option {pick}."),
+    };
+    Ok(
+        ToolResponse::ok(json!({ "projectId": project_id, "outcome": outcome }), msg)
+            .with_events(vec![event]),
     )
-    .with_events(vec![event]))
 }
 
 async fn action_judge(
