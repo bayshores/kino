@@ -3235,12 +3235,14 @@ where
                 .bg(if is_major { major_tick } else { minor_tick }),
         );
         if is_major {
-            let label = if view_dur < 3.0 {
-                format!("{t:.1}s")
+            let label = format_ruler_tick(t, step);
+            let label_w_est = if step < 0.5 {
+                44.0_f32
+            } else if step < 1.0 {
+                38.0_f32
             } else {
-                format_short_time(t)
+                34.0_f32
             };
-            let label_w_est = 34.0_f32;
             let flush_right = x + label_w_est > track_w;
             let label_left = if flush_right {
                 (track_w - label_w_est).max(0.0)
@@ -3920,9 +3922,52 @@ fn choose_tick_step(duration: f64, track_w: f32) -> f64 {
         .unwrap_or(120.0)
 }
 
+/// Formats a major ruler tick label without rounding distinct sub-second ticks onto the same text.
+fn format_ruler_tick(t: f64, step: f64) -> String {
+    if step < 1.0 {
+        if (step * 10.0).fract().abs() > 1e-6 {
+            format!("{t:.2}s")
+        } else {
+            format!("{t:.1}s")
+        }
+    } else {
+        format_short_time(t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subsecond_ruler_ticks_never_emit_duplicate_labels() {
+        for (dur, track_w) in [
+            (1.0, 600.0),
+            (3.0, 620.0),
+            (3.0, 900.0),
+            (4.0, 700.0),
+            (5.0, 900.0),
+            (18.0, 700.0),
+        ] {
+            let step = choose_tick_step(dur, track_w);
+            let mut labels = Vec::new();
+            let mut t = 0.0_f64;
+            while t <= dur + 1e-6 {
+                labels.push(format_ruler_tick(t, step));
+                t += step;
+            }
+            let unique: std::collections::HashSet<&str> =
+                labels.iter().map(String::as_str).collect();
+            assert_eq!(
+                unique.len(),
+                labels.len(),
+                "duplicate ruler tick labels for dur={dur} step={step}: {labels:?}"
+            );
+        }
+        assert_eq!(format_ruler_tick(0.5, 0.5), "0.5s");
+        assert_eq!(format_ruler_tick(0.25, 0.25), "0.25s");
+        assert_eq!(format_ruler_tick(4.0, 2.0), "0:04");
+    }
 
     #[test]
     fn a_ruler_drag_points_at_a_range_and_a_click_does_not() {
