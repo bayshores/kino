@@ -8,9 +8,9 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 ## Building blocks
 
-- `compose {footage:[media or {media, in?, out?}], music?, voice?, treatment?: calm|story|punchy|loud, pace?: promo|velocity, accents?, cards?, cardGap?, lines?, duration?, format?, seed?, title?, end?} or {format?, duration?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, fps?, reduced?, beats:[{recipe, copy or its fields, media?, dur?, slot?, transition?, id?, seed?, hero?, region?}], scene?, id?, name?}`
+- `compose {from?:"dna", ref?, optics?, footage:[media or {media, in?, out?}], music?, voice?, treatment?: calm|story|punchy|loud, pace?: promo|velocity, accents?, cards?, cardGap?, lines?, duration?, format?, seed?, title?, end?} or {format?, duration?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, fps?, reduced?, beats:[{recipe, copy or its fields, media?, dur?, slot?, transition?: whip-pan|whip-zoom|whip-spin|subject-matte-wipe|film-burn|match-motion|..., id?, seed?, hero?, region?}], scene?, id?, name?}`
 - `recipe {name, scene?, id?, at?, dur?, slot?, copy or its fields (text, sub, …), media?, look?, brand?, feel?, seed?, align?, enter?, uppercase?, hero?, box?, color?, corner?, role?, reduced?}`
-- `move {name, at, align?, dur?, scene?, id?, seed?, reduced?, look?, brand?, …its fields}`
+- `move {name: whip-pan|whip-zoom|whip-spin|subject-matte-wipe|film-burn|match-motion|<move>, at, align?: land|start|center, dur?, scene?, id?, seed?, reduced?, look?, brand?, …its fields}`
 - `set_brand {name, colors?: {bg, surface, text, accent, accent2}, fonts?: [{family, weight?}] (headlines, then body), logos?: [{media}|{text}], motion?: snappy|smooth|calm}`
 - `remove_brand {name}`
 - `set_cue {name, at | layer, media}`
@@ -22,8 +22,8 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 ## Layers
 
-- `add_layer {scene?, layerType, properties, animations?}`
-- `update_layer {scene?, layer, properties}`
+- `add_layer {scene?, layerType, properties: {…, audioLead?, audioTrail?, audioFx?: {eq?, reverb?, delay?, saturation?, transient?, stereoWidth?, sidechain?}}, animations?}`
+- `update_layer {scene?, layer, properties: {…, audioLead?, audioTrail?, audioFx?}}`
 - `update_layers {scene?, layers, properties}`
 - `delete_layer {scene?, layer}`
 - `duplicate_layers {layers, offset?:24, count?:1..50, layout?:line|grid|radial, spacing?:{x,y}, columns?, radius?, stagger?:s, at?:[s or "cue:x"], withMoves?:true, vary?:{key:[first,last] or one per place}}`
@@ -50,7 +50,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 ## Text
 
-- `set_font {layers, family, weight?, style?}`
+- `set_font {layers, family, weight?, style?} or {from:"dna", ref?, layers?, scene?}`
 - `style_text_range {scene?, layer, start?, end? | text?, style}`
 - `apply_text_effect {name,layers,time?:0}`
 
@@ -71,8 +71,8 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 ## Scenes
 
-- `add_scene {properties: {id?, name, width, height, duration, background, layers?, ...}}`
-- `update_scene {scene?, properties}`
+- `add_scene {properties: {id?, name, width, height, duration, background, colorSpace?: srgb|linear-hdr, layers?, ...}}`
+- `update_scene {scene?, properties: {…, colorSpace?: srgb|linear-hdr}}`
 - `duplicate_scene {scene}`
 - `delete_scene {scene}`
 - `retime {scene, duration} or {scene, snap:"song", from, to, reach?}`
@@ -116,9 +116,9 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 - `color_filter {scene?, layer | layers, filter, strength?}`
 - `keep_line {scene?, layer, line? | from?, to? | sound?, text?, subtitle?, look?, name?, duck?, dip?, lift?, dropout?, wait?, even?, level?}`
 - `frame_shot {layer | layers}`
-- `place_sounds {scene?, at, under?, pump?, swell?, song?}`
+- `place_sounds {scene?, at, under?, pump?, swell?, song?} or {from:"dna", ref?, scene?}`
 - `song_move {scene?, layer?, move, at, beats?, slice?} or {moves} or {move:"auto"}`
-- `match_color {scene?, layer | layers, to, at?}`
+- `match_color {scene?, layer? | layers?, to: layer | "dna" | "yt:<id>" | "file:<hash>", at?, optics?:true}` (alias `color_match`)
 - `track {scene?, layer, at, point | box, name?}`
 - `pin {scene?, layer, to, offset?, scale?}`
 - `stabilize {scene?, layer, smooth?, zoom?}`

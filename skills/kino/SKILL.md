@@ -5,20 +5,35 @@ description: Makes and edits motion videos with kino, a local motion design engi
 
 # kino
 
-## The short path
+## The 5-Step Cinema Workflow (First-Try Right)
 
-Every answer ends with `next:` (long ones open with it): send as is, filling `<slots>`. New video:
+Build footage-led videos cleanly on the first pass with zero gate-retry loops. Every answer ends with `next:` (long ones open with it): send it as is, filling `<slots>`.
 
-1. `project {action:"create", id:"orbit", name:"Orbit promo", width:1920, height:1080, duration:15}`
-2. `notes` brief: `ask` (their message; `"none"` if none), `about`, then lines.
-3. Save 2 references (`library {topic:"inspire"}`), study, label (`look {mode:"reference"}`).
-4. 5 treatments (3+ whos), pick, signature, spine; earlier edits fail (`order_needed`).
-5. `edit` with one `compose` (or `format`: `library {topic:"formats"}`), then `check {fix:"auto"}`, `look {mode:"review"}`, `render`.
+1. **Import all media & read the Pre-Action Cheat Sheet**
+   Create/open the project and import every video clip and audio file (`project {action:"import"}`). Call `status`, `notes {action:"brief", ask:"<their request>"}`, and `look {mode:"source"}` to read the Pre-Action Cheat Sheet: usable non-static clip spans, safe-zone framing hints, spoken word boundaries, and guaranteed-contrast palette/font tokens before placing a single layer.
+2. **Study 2 vetted references into `RefDna`**
+   Search (`library {topic:"inspire", search:"..."}`), skip `doubt:` and `same frames` slop, and save 2 high-`richnessScore` references (`name:"save yt:..."` or a local file `name:"save /abs/path/edit.mp4"`). Saving runs a single 7-signal Vision + Oklab + OCR ink + serialized audio/CLAP pass and prints a compact `RefDna` readout ([inspire](references/inspire.md)).
+3. **Audition sound or render 3 contrasting 6s sketches**
+   Run `notes {action:"try", kind:"sound"}` to lock the music and SFX feel, or `notes {action:"try", auto:true}` to synthesize and render 3 distinct 6s sketches (varying narrative form, palette polarity, open-foundry fonts, and transitions). Always inspect real frames with `look {mode:"try"}` before picking.
+4. **Build the full cut in 1-call DNA transfer ops**
+   Compile all imported footage directly from `RefDna` in one `edit`, then refine with surgical 1-call transfers:
+   - `compose {from:"dna", ref, footage:[...]}`: pacing arc, unused-clip casting, `colorSpace:"linear-hdr"` + optical finish, camera curves, optical transitions, J/L-cuts, kinetic type, and layered SFX.
+   - `color_match {to:"dna", optics:true}` (alias `match_color`): Oklab 3-band grade with <=8 deg skin protection plus `linear-hdr` grain, halation, and highlight rolloff.
+   - `set_font {from:"dna"}`: ink-matched open-foundry pair from `assets/foundry-fonts.json` (rotating away from recent projects).
+   - `place_sounds {from:"dna"}`: 512-d CLAP-matched `Align::Land` hits and pre-drop music dropouts (excluding game-UI packs).
+   - Fine-tune audio and motion directly on layers with J/L-cuts (`audioLead`/`audioTrail`), cinema `audioFx` (4-band EQ, FDN reverb, stereo delay, saturation, transient shaper, stereoWidth, midrange sidechain duck), `colorSpace:"linear-hdr"`, and optical transitions (`whip-pan`, `whip-zoom`, `whip-spin`, `subject-matte-wipe`, `film-burn`, `match-motion`).
+5. **Review real frames/mix & render**
+   Inspect `look {mode:"review"}` and `look {mode:"versus"}` (structural DNA deltas + ready transfer ops), repair any objective physical, legibility, or sync defects with `check {fix:"auto"}`, and export with `render {action:"start", quality:"final", out:"<absolute folder>", wait:true}`.
 
 ```json
-{"tool":"notes","action":"brief","fields":{"ask":"Plan the whole week in one view","about":{"text":"the week view","by":"you","quote":"the whole week in one view"},"message":"Plan the whole week in one view","plays_on":"web, 16:9","made_from":"kino blocks","look_sound":"dark, bold type","never":"no stock photos"},"no_playback":"just start"}
-{"tool":"edit","ops":[{"op":"compose","duration":6,"beats":[{"recipe":"logo-sting","text":"Orbit","tagline":"One view"}]}],"expect":"order_needed"}
+{"tool":"notes","action":"brief","ask":"30s launch film from my app clips and track"}
+{"tool":"library","topic":"inspire","name":"save yt:tgEWNHVbk3U"}
+{"tool":"notes","action":"try","auto":true}
+{"tool":"look","mode":"try"}
+{"tool":"edit","ops":[{"op":"compose","from":"dna","ref":"yt:tgEWNHVbk3U","footage":["M1","M2","M3"]},{"op":"color_match","to":"dna","optics":true},{"op":"set_font","from":"dna"},{"op":"place_sounds","from":"dna"}]}
 {"tool":"check","fix":"auto"}
+{"tool":"look","mode":"versus"}
+{"tool":"render","action":"start","quality":"final","out":"/abs/out","wait":true}
 ```
 
 ## Tools
@@ -27,70 +42,49 @@ Every answer ends with `next:` (long ones open with it): send as is, filling `<s
 
 | Tool | Use |
 |---|---|
-| `status` | The outline, `direction:`, `step:`, the plan and your inbox. Call it first. |
-| `edit {ops}` | Every change: a list of `{op, …}`, saved as one revision. |
-| `check` | Findings with fix ops; `{fix:"auto"}` fixes and re-checks. |
-| `look` | `sheet`, `review`, `changed`, `zoom`, `try`, `source` (every clip). |
-| `inspect {targets}` | Exact fields; several at once. |
-| `render` | Files: `{action:"start", quality:"final", out:"<absolute folder>", wait:true}`. Final waits on defects. |
-| `library` | Exact rules: `{topic:"op", name}` (fields), presets, fonts, blocks. |
-| `history` | Your turns; `{action:"revert", turn:"T3"}` undoes one. |
-| `notes` | `brief`, stops, plan, notes, `try` sketches, `ask` in app. |
-| `project` | `create`, `open`, `import`, `share`, `record`, `manage`. |
-
-## The loop
-
-1. `status`; inbox notes first (`notes reply`). New chat or compaction: first say its `direction:` back in one sentence, and trust it over your memory.
-2. New video: brief from the chat ([controls](references/controls.md)); from 8 s, board first.
-   Save their material (op `source`); write the story.
-   **A video is one scene**: `render` makes one file per scene.
-3. Save 2+ edits like yours (`library {topic:"inspire", search}`), study, label their
-   strips; then draft `notes {action:"set_plan", steps:[…]}`, 3-6 steps, all undone.
-4. Before ticking steps done or building: save the storyboard (`edit` op `board`) and ask
-   `notes {action:"checkpoint", id:"board"}`. Wait for the person's OK on the plan/board.
-5. First a rough whole scene in **one** `edit` (`compose`).
-   Then up to 3 sections, each an `edit` + `look {from, to}`.
-6. Read the receipt, not `status`; fix its `newFindings`.
-7. `check` before a render or "done".
-8. One `look` per pass or section. All fixes in one `edit`, then `look {mode:"changed"}`.
-9. Before a final render: `look {mode:"review"}` until every moment is reviewed; fix.
-10. Ask each stop `step:` names (`notes {action:"checkpoint", id:"rough"}`): final waits.
-11. Final (5 s+) needs a saved reference and a recent `look {mode:"versus"}`;
-    `notes {action:"judge"}`: they pick blind. Fix where they win.
-12. 15 s+, footage or speech: `notes intents`; a fresh viewer: `look {mode:"viewer"}`;
-    `notes viewer`; fix bugs ([viewer](references/viewer.md)). With 13: one subagent.
-13. 10 s+: one critic round: `look {mode:"critique"}`; `notes critique`; a fix list, never a gate; `notes verdict`: the bar ([critique](references/critique.md)).
-14. Material short? Find footage, ask ([needs](references/needs.md)).
+| `status` | Project outline, Pre-Action Cheat Sheet, `direction:`, `step:`, plan, and inbox. Call first. |
+| `edit {ops}` | Every change as a list of `{op, ...}` saved in one revision (DNA transfer, layers, FX, audio). |
+| `check` | Objective physical, legibility, contrast, and sync defects with fix ops; `{fix:"auto"}` repairs safely. |
+| `look` | Real frames: `review`, `versus` (DNA deltas), `try`, `source`, `reference`, `sheet`, `changed`, `zoom`, `motion`. |
+| `inspect {targets}` | Exact non-default fields, cues, cuts, or speech spans for up to 10 targets at once. |
+| `render` | Export MP4/GIF/WebM/MOV/PNG/Lottie: `{action:"start", quality:"final", out:"<abs dir>", wait:true}`. |
+| `library` | `inspire` (`RefDna`, shorts, YouTube SFX), `op` (fields), `fonts`, `moves`, `blocks`, `soundtrack`, `footage`, `guide`. |
+| `history` | Turns and revisions; `{action:"revert", turn:"T3"}` undoes one turn cleanly. |
+| `notes` | `brief`, `try` (`auto:true` sketches / `kind:"sound"` auditions), `set_plan`, `checkpoint`, `reply`, `ask`, `needs`. |
+| `project` | `create`, `open`, `import` (clips, audio, fonts), `share`, `record`, `manage`. |
 
 ## Rules
 
-- `name` on `add_layer` is its ID: later ops say `layer:"headline"`;
-  `headline.in` is its entrance. Codes (`L3`, `A2`) work too.
-- One scene: no `scene` field. Several: `scene:"s2"` or its name.
-- Positions: top-left, scene pixels; colors hex. Text needs a fitting `width` and `height`.
-- Restraint: plain cuts, 1-2 moves, one type style/grade; effects need a cue; refs are ceilings ([techniques](references/techniques.md)).
-- Clip sounds (look source): keep via `keep_line {layer, sound:"door"}` or board shot `sound:{keep:"door"}`.
-- `add_layer` takes animations inline: `animations:[{preset:"preset-fade", start, duration}]`; `"mode":"out"` exits.
-- Sketches (`notes try`): set `move:"none"` when `ops` build your own motion (stops kino's automatic move); inspect clips with `look {mode:"try", option}`.
-- A refused edit saves nothing; `next` resends it fixed, or `edit {retry:"E2", fix:{"3":{"easing":"smooth"}, "7":null}}`.
-- `{status:"awaiting_approval", id:"Q1"}`: tell them; chat yes counts (`notes answer`). `{held:true}`: wait for "hold released".
-- `{status:"waiting_for_you", id:"C1"}`: the person answers in kino; tell them in one line, then `notes {action:"wait", id:"C1"}`. A chat reply goes in `notes answer` (writes answer `{waiting}`).
+- **Inbox & direction first**: Start with `status` and answer inbox notes first (`notes reply`). After compaction, restate `direction:` in one sentence and trust it over memory.
+- **One scene = one video file**: `render` writes one file per scene; omit `scene` when there is only one.
+- **No duplicate status calls**: Read each `edit` receipt instead of calling `status` again. `name` on `add_layer` is its ID (`layer:"title"`, `title.in`); short codes (`L3`, `s1`, `A2`) work too.
+- **No footage or music yet?**: Find clips with `library {topic:"footage"}` or music with `library {topic:"soundtrack"}`, or ask the person via `notes {action:"needs"}` rather than inventing dark card placeholders.
+- **Geometry & text**: Positions are top-left scene pixels; colors are hex. Text needs a fitting `width` and `height`.
+- **Objective gates only**: `check` blocks final renders only on objective physical, legibility, contrast, sync, and audio defects (style/taste findings are advisory `Info`).
+- **Audio & J/L-cuts**: Keep clip audio with `keep_line {layer, sound:"..."}`, or shape J/L-cuts via `audioLead`/`audioTrail` and `audioFx` on video/audio layers.
+- **No 4K or manual FFmpeg**: Never decode 4K or run FFmpeg manually; use `look {mode:"source"}` to inspect clips and `mark_subject` before cropping.
+- **Inline motion & beat lock**: `add_layer` takes inline animations (`animations:[{preset:"preset-fade", start, duration}]`; `"mode":"out"` exits); beat-cued moves default to `Align::Land`.
+- **Refused edits save nothing**: Send the receipt's `next:` call or `edit {retry:"E2", fix:{"3":{"easing":"smooth"}, "7":null}}`.
+- **Approvals & holds**: `{status:"awaiting_approval", id:"Q1"}`: tell the person; chat approval goes in `notes answer`. `{held:true}`: wait for hold release.
+- **In-app questions**: `{status:"waiting_for_you", id:"C1"}`: the person answers in the kino app; tell them in one line, then `notes {action:"wait", id:"C1"}`.
+
+## First-Try Right checklist
+
+- Imported all clips and audio before sketching or composing (`look {mode:"source"}` shows every clip).
+- Studied 2 vetted references (no `doubt:` or `same frames` slop) and inspected `look {mode:"try"}` before building.
+- Applied `colorSpace:"linear-hdr"`, Oklab grade + optics (`color_match {to:"dna", optics:true}`), ink-matched open-foundry fonts (`set_font {from:"dna"}`), and CLAP-matched SFX (`place_sounds {from:"dna"}`).
+- Reviewed `look {mode:"review"}` and `look {mode:"versus"}` and cleared all objective `check` defects before final export.
 
 ## References
 
-- [edits](references/edits.md): ops, refusals, fonts.
-- [fields](references/fields.md): op fields.
-- [building-blocks](references/building-blocks.md): compose, recipes, formats; [moves](references/moves.md).
-- [captions-beats-sequences](references/captions-beats-sequences.md): cues.
-- [media](references/media.md): imports, cuts, speed, B-roll; [recording](references/recording.md): sync.
-- [framing](references/framing.md): crops; [screens](references/screens.md): UI; [tilt](references/tilt.md): 3D; [behaviors](references/behaviors.md).
-- [storyboard](references/storyboard.md).
-- [sound](references/sound.md): ducking, voiceover; [library](references/sound-library.md): SFX, music; [lines](references/lines.md).
-- [color](references/color.md): grades; [cutout](references/cutout.md): cut-outs, track, pin.
+- [fields](references/fields.md): every `edit` op and field; [edits](references/edits.md): refusals and fonts.
+- [inspire](references/inspire.md): `RefDna` extraction, slop vetting, `look versus`, and 1-call transfer ops.
+- [building-blocks](references/building-blocks.md): `compose`, recipes, formats; [moves](references/moves.md): optical transitions and moves.
+- [media](references/media.md): imports, cuts, speed, B-roll; [framing](references/framing.md): crops; [screens](references/screens.md): UI; [recording](references/recording.md): sync.
+- [sound](references/sound.md): DSP rack, ducking, voiceover; [library](references/sound-library.md): SFX, music; [lines](references/lines.md); [captions-beats-sequences](references/captions-beats-sequences.md).
+- [color](references/color.md): linear-HDR, Oklab grades; [cutout](references/cutout.md): cut-outs, track, pin; [tilt](references/tilt.md): 3D; [behaviors](references/behaviors.md).
 - [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md), [drawing](references/drawing.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
-- [check-and-look](references/check-and-look.md): findings; [motion](references/motion.md).
-- [ideas](references/ideas.md): story; [spine](references/spine.md): idea and lock.
-- [taste](references/taste.md): readability; [lettering](references/lettering.md).
-- [direction](references/direction.md): brief; [stops](references/stops.md); [dashboard](references/dashboard.md): notes.
-- [render](references/render.md).
-- [inspire](references/inspire.md): cuts; found [songs](references/soundtrack.md), [footage](references/footage.md), [clips](references/clips.md); [workspace](references/workspace.md).
+- [check-and-look](references/check-and-look.md): findings and review; [motion](references/motion.md); [taste](references/taste.md); [lettering](references/lettering.md).
+- [direction](references/direction.md): brief; [storyboard](references/storyboard.md); [stops](references/stops.md); [controls](references/controls.md); [dashboard](references/dashboard.md).
+- [ideas](references/ideas.md), [spine](references/spine.md), [techniques](references/techniques.md), [needs](references/needs.md), [viewer](references/viewer.md), [critique](references/critique.md).
+- [render](references/render.md): export; found [songs](references/soundtrack.md), [footage](references/footage.md), [clips](references/clips.md); [workspace](references/workspace.md).
