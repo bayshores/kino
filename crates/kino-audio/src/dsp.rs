@@ -10,14 +10,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kino_anim::{
-    MAX_VOLUME, MediaPlaybackRange, animates_highpass, animates_lowpass, animates_volume,
-    constant_speed, highpass_at, is_reversed, lowpass_at, media_playback_range, media_sound_time,
-    volume_at,
+    MAX_VOLUME, MediaPlaybackRange, animates_highpass, animates_lowpass, animates_speed,
+    animates_volume, constant_speed, effective_media_duration, highpass_at, is_remapped,
+    is_reversed, lowpass_at, media_sound_time, volume_at,
 };
-use kino_audio_plan::audible_ranges;
-use kino_schema::{Layer, LayerType, Scene};
+use kino_audio_plan::{audible_ranges, audio_playback_range};
+use kino_schema::{AudioFxRack, Layer, LayerType, MediaPitch, ParametricEq4, Scene};
 
 use crate::decode::{DecodedClipCache, StereoAudio};
+use crate::fx::{ParametricEq4Processor, TrackFxRack, WsolaTimeStretch};
 use crate::{OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
 /// Automatic equal-power micro-fade duration applied to raw audio cut boundaries
@@ -853,8 +854,19 @@ pub struct MixerTrack {
     /// Optional `kino_schema::Layer` for live `kino_anim` evaluation (`volume_at`, `lowpass_at`,
     /// `highpass_at`, `media_sound_time`, `playback_windows`).
     pub layer: Option<Layer>,
+    /// When true (default for `MediaPitch::Keep`), speed changes preserve pitch via WSOLA.
+    pub pitch_keep: bool,
+    /// When true, this track contributes to the automatic voice sidechain key bus.
+    pub is_voice_trigger: bool,
+    /// Configured sample rate for per-track FX processors.
+    sample_rate: u32,
     /// Optional voice cleanup DSP chain.
     voice_chain: Option<VoiceCleanupChain>,
+    /// Optional per-track cinema DSP FX rack (EQ, reverb, delay, saturation, transient, width,
+    /// sidechain).
+    fx_rack: Option<TrackFxRack>,
+    /// Streaming WSOLA pitch-preserving time-stretcher (lazily allocated when needed).
+    wsola: Option<WsolaTimeStretch>,
     lowpass: SmoothedBiquad,
     highpass: SmoothedBiquad,
     prev_gain: f32,
@@ -866,7 +878,8 @@ impl MixerTrack {
     pub fn new(name: impl Into<String>, audio: Arc<StereoAudio>) -> Self {
         let name = name.into();
         let duration = audio.duration_seconds();
-        let sr = audio.sample_rate.max(1) as f64;
+        let sr_u32 = audio.sample_rate.max(1);
+        let sr = sr_u32 as f64;
         Self {
             id: name.clone(),
             name,
@@ -885,7 +898,12 @@ impl MixerTrack {
             level_db: 0.0,
             level_lines: Vec::new(),
             layer: None,
+            pitch_keep: false,
+            is_voice_trigger: false,
+            sample_rate: sr_u32,
             voice_chain: None,
+            fx_rack: None,
+            wsola: None,
             lowpass: SmoothedBiquad::new_lowpass(sr),
             highpass: SmoothedBiquad::new_highpass(sr),
             prev_gain: 0.0,
@@ -900,7 +918,20 @@ impl MixerTrack {
         audio: Arc<StereoAudio>,
         sample_rate: u32,
     ) -> Self {
-        let sr = sample_rate.max(1) as f64;
+        Self::from_layer_with_bpm(layer, range, audio, sample_rate, None)
+    }
+
+    /// Creates a mixer track driven by a `kino_schema::Layer`, resolving tempo-synced delay
+    /// against `scene_bpm` when `DelayFx::bpm` is not explicitly set.
+    pub fn from_layer_with_bpm(
+        layer: Layer,
+        range: MediaPlaybackRange,
+        audio: Arc<StereoAudio>,
+        sample_rate: u32,
+        scene_bpm: Option<f64>,
+    ) -> Self {
+        let sr_u32 = sample_rate.max(1);
+        let sr = sr_u32 as f64;
         let pan = layer
             .extra
             .get("pan")
@@ -912,12 +943,45 @@ impl MixerTrack {
         } else {
             None
         };
+        let is_voice_trigger = layer.voice_level.is_some() || layer.voice_cleanup == Some(true);
         let level_db = layer.voice_lift.unwrap_or(0.0);
         let speed = constant_speed(&layer);
         let reverse = is_reversed(&layer);
         let volume = layer.volume.clamp(0.0, MAX_VOLUME);
         let lowpass_hz = layer.lowpass.unwrap_or(0.0);
         let highpass_hz = layer.highpass.unwrap_or(0.0);
+        let pitch_keep = layer.media_pitch.unwrap_or(MediaPitch::Keep) == MediaPitch::Keep;
+
+        // Clamp J/L-cut duration cleanly against actual decoded audio duration.
+        let mut duration_seconds = range.duration.max(0.0);
+        let audio_dur = audio.duration_seconds();
+        if !reverse && audio_dur > 0.0 && (layer.audio_lead_s > 0.0 || layer.audio_trail_s > 0.0) {
+            let max_play = ((audio_dur - range.offset).max(0.0)) / speed.max(0.01);
+            duration_seconds = duration_seconds.min(max_play);
+        }
+
+        // Auto-apply short smooth lead/trail fades on J/L-cut handles when no volume animation
+        // already fades the boundary.
+        let has_vol_anim = animates_volume(&layer);
+        let fade_in_seconds = if !has_vol_anim && layer.audio_lead_s > 0.0 {
+            (layer.audio_lead_s * 0.2)
+                .clamp(0.02, 0.08)
+                .min(duration_seconds * 0.25)
+        } else {
+            0.0
+        };
+        let fade_out_seconds = if !has_vol_anim && layer.audio_trail_s > 0.0 {
+            (layer.audio_trail_s * 0.25)
+                .clamp(0.04, 0.15)
+                .min(duration_seconds * 0.25)
+        } else {
+            0.0
+        };
+
+        let fx_rack = layer
+            .audio_fx
+            .as_ref()
+            .map(|fx| TrackFxRack::new(sr, fx, scene_bpm));
 
         Self {
             id: layer.id.clone(),
@@ -925,24 +989,54 @@ impl MixerTrack {
             audio,
             start_seconds: range.start,
             offset_seconds: range.offset,
-            duration_seconds: range.duration,
+            duration_seconds,
             volume,
             speed,
             reverse,
             pan,
-            fade_in_seconds: 0.0,
-            fade_out_seconds: 0.0,
+            fade_in_seconds,
+            fade_out_seconds,
             lowpass_hz,
             highpass_hz,
             level_db,
             level_lines: Vec::new(),
             layer: Some(layer),
+            pitch_keep,
+            is_voice_trigger,
+            sample_rate: sr_u32,
             voice_chain,
+            fx_rack,
+            wsola: None,
             lowpass: SmoothedBiquad::new_lowpass(sr),
             highpass: SmoothedBiquad::new_highpass(sr),
             prev_gain: 0.0,
             prev_active: false,
         }
+    }
+
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    pub fn with_pitch_keep(mut self, keep: bool) -> Self {
+        self.pitch_keep = keep;
+        self
+    }
+
+    pub fn with_voice_trigger(mut self, is_trigger: bool) -> Self {
+        self.is_voice_trigger = is_trigger;
+        self
+    }
+
+    pub fn with_audio_fx(self, fx: AudioFxRack) -> Self {
+        self.with_audio_fx_bpm(fx, None)
+    }
+
+    pub fn with_audio_fx_bpm(mut self, fx: AudioFxRack, scene_bpm: Option<f64>) -> Self {
+        let sr = self.sample_rate.max(1) as f64;
+        self.fx_rack = Some(TrackFxRack::new(sr, &fx, scene_bpm));
+        self
     }
 
     pub fn with_start(mut self, seconds: f64) -> Self {
@@ -1011,10 +1105,49 @@ impl MixerTrack {
         self
     }
 
-    /// Scene end time in seconds.
+    /// Scene end time of the dry clip audio in seconds.
     #[inline]
     pub fn end_seconds(&self) -> f64 {
         self.start_seconds + self.duration_seconds
+    }
+
+    /// Tail ring-out extension in seconds past `end_seconds()` for reverb and delay tails.
+    #[inline]
+    pub fn tail_seconds(&self) -> f64 {
+        self.fx_rack.as_ref().map_or(0.0, TrackFxRack::tail_seconds)
+    }
+
+    /// Total scene end time including post-clip reverb and delay ring-out tails.
+    #[inline]
+    pub fn render_end_seconds(&self) -> f64 {
+        self.end_seconds() + self.tail_seconds()
+    }
+
+    #[inline]
+    pub fn has_sidechain(&self) -> bool {
+        self.fx_rack
+            .as_ref()
+            .is_some_and(TrackFxRack::has_sidechain)
+    }
+
+    #[inline]
+    pub fn sidechain_source_id(&self) -> Option<&str> {
+        self.fx_rack
+            .as_ref()
+            .and_then(TrackFxRack::sidechain_source_id)
+    }
+
+    #[inline]
+    fn uses_wsola(&self) -> bool {
+        if !self.pitch_keep || self.reverse {
+            return false;
+        }
+        if let Some(layer) = &self.layer
+            && animates_speed(layer)
+        {
+            return true;
+        }
+        (self.speed - 1.0).abs() > 0.01
     }
 
     /// Resets stateful DSP filters on seek/scrub.
@@ -1023,6 +1156,12 @@ impl MixerTrack {
         self.highpass.reset();
         if let Some(chain) = &mut self.voice_chain {
             chain.reset();
+        }
+        if let Some(fx) = &mut self.fx_rack {
+            fx.reset();
+        }
+        if let Some(wsola) = &mut self.wsola {
+            wsola.reset();
         }
         self.prev_gain = 0.0;
         self.prev_active = false;
@@ -1095,21 +1234,59 @@ impl MixerTrack {
 
     /// Maps a scene timestamp in seconds to a source buffer timestamp in seconds.
     fn source_time_at(&self, scene_time: f64) -> f64 {
-        if let Some(layer) = &self.layer {
+        let audio_dur = self.audio.duration_seconds();
+        if let Some(layer) = &self.layer
+            && is_remapped(layer)
+        {
+            let vis_start = if layer.media_start.is_finite() {
+                layer.media_start
+            } else {
+                0.0
+            };
+            let eff_dur = effective_media_duration(layer);
+            let vis_end = if eff_dur.is_finite() {
+                vis_start + eff_dur
+            } else {
+                f64::INFINITY
+            };
+            if scene_time < vis_start {
+                let t0 = media_sound_time(layer, vis_start);
+                let dt = 0.01;
+                let entry_speed = ((media_sound_time(layer, vis_start + dt) - t0) / dt).max(0.01);
+                return (t0 - (vis_start - scene_time) * entry_speed).max(0.0);
+            }
+            if scene_time > vis_end {
+                let t1 = media_sound_time(layer, vis_end);
+                let dt = 0.01;
+                let exit_speed =
+                    ((t1 - media_sound_time(layer, (vis_end - dt).max(vis_start))) / dt).max(0.01);
+                let out = t1 + (scene_time - vis_end) * exit_speed;
+                return if audio_dur > 0.0 {
+                    out.min(audio_dur)
+                } else {
+                    out
+                };
+            }
             return media_sound_time(layer, scene_time);
         }
         let local = (scene_time - self.start_seconds).max(0.0);
         if self.reverse {
             let span = self.duration_seconds * self.speed;
-            let file_end = (self.offset_seconds + span).min(self.audio.duration_seconds());
+            let file_end = (self.offset_seconds + span).min(audio_dur);
             (file_end - local * self.speed).max(0.0)
         } else {
-            self.offset_seconds + local * self.speed
+            let out = self.offset_seconds + local * self.speed;
+            if audio_dur > 0.0 {
+                out.min(audio_dur)
+            } else {
+                out
+            }
         }
     }
 
     /// Renders `num_frames` starting at `start_sample` (at `output_sample_rate`) and accumulates
-    /// into `mix_l` and `mix_r`.
+    /// into `mix_l` and `mix_r`, optionally keying a sidechain ducker and/or capturing mono key
+    /// energy into `record_key_out`.
     #[allow(clippy::too_many_arguments)]
     fn render_add(
         &mut self,
@@ -1120,12 +1297,15 @@ impl MixerTrack {
         mix_r: &mut [f32],
         scratch_l: &mut [f32],
         scratch_r: &mut [f32],
+        sidechain_key: Option<&[f32]>,
+        mut record_key_out: Option<&mut [f32]>,
     ) {
         let sr = output_sample_rate.max(1) as f64;
         let block_start_t = start_sample as f64 / sr;
         let block_end_t = (start_sample + num_frames as u64) as f64 / sr;
+        let render_end_t = self.render_end_seconds();
 
-        if block_end_t <= self.start_seconds || block_start_t >= self.end_seconds() {
+        if block_end_t <= self.start_seconds || block_start_t >= render_end_t {
             if self.prev_active {
                 self.reset_state();
             }
@@ -1134,6 +1314,10 @@ impl MixerTrack {
 
         let audio_sr = self.audio.sample_rate.max(1) as f64;
         let (pan_l, pan_r) = pan_gains(self.pan);
+        let use_wsola = self.uses_wsola();
+        if use_wsola && self.wsola.is_none() {
+            self.wsola = Some(WsolaTimeStretch::new());
+        }
 
         let mut offset = 0;
         while offset < num_frames {
@@ -1141,7 +1325,7 @@ impl MixerTrack {
             let sub_start_t = (start_sample + offset as u64) as f64 / sr;
             let sub_end_t = (start_sample + (offset + chunk) as u64) as f64 / sr;
 
-            if sub_end_t <= self.start_seconds || sub_start_t >= self.end_seconds() {
+            if sub_end_t <= self.start_seconds || sub_start_t >= render_end_t {
                 self.prev_gain = 0.0;
                 offset += chunk;
                 continue;
@@ -1157,21 +1341,40 @@ impl MixerTrack {
             let lp_hz = self.evaluate_lowpass(sub_mid_t);
             let hp_hz = self.evaluate_highpass(sub_mid_t);
 
-            // Sample source audio across the sub-block with fractional cubic interpolation.
+            // Sample dry source audio inside [start_seconds, end_seconds); emit silence during
+            // post-clip tail ring-out [end_seconds, render_end_seconds) so reverb & delay decay
+            // naturally without cutting dead.
+            let dry_end_t = self.end_seconds();
             let t0 = self.source_time_at(sub_start_t);
             let t1 = self.source_time_at(sub_end_t);
             let dt = (t1 - t0) / chunk as f64;
 
-            for i in 0..chunk {
-                let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
-                if sample_t < self.start_seconds || sample_t >= self.end_seconds() {
-                    scratch_l[i] = 0.0;
-                    scratch_r[i] = 0.0;
-                } else {
-                    let src_t = t0 + dt * i as f64;
-                    let (sl, sr_val) = self.audio.sample_cubic(src_t * audio_sr);
-                    scratch_l[i] = sl;
-                    scratch_r[i] = sr_val;
+            if use_wsola {
+                let wsola = self.wsola.as_mut().expect("wsola initialized above");
+                for i in 0..chunk {
+                    let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
+                    if sample_t < self.start_seconds || sample_t >= dry_end_t {
+                        scratch_l[i] = 0.0;
+                        scratch_r[i] = 0.0;
+                    } else {
+                        let src_t = t0 + dt * i as f64;
+                        let (sl, sr_val) = wsola.next_sample(&self.audio, src_t * audio_sr);
+                        scratch_l[i] = sl;
+                        scratch_r[i] = sr_val;
+                    }
+                }
+            } else {
+                for i in 0..chunk {
+                    let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
+                    if sample_t < self.start_seconds || sample_t >= dry_end_t {
+                        scratch_l[i] = 0.0;
+                        scratch_r[i] = 0.0;
+                    } else {
+                        let src_t = t0 + dt * i as f64;
+                        let (sl, sr_val) = self.audio.sample_cubic(src_t * audio_sr);
+                        scratch_l[i] = sl;
+                        scratch_r[i] = sr_val;
+                    }
                 }
             }
 
@@ -1187,8 +1390,13 @@ impl MixerTrack {
             self.lowpass.process_subblock(sub_l, sub_r, lp_hz);
             self.highpass.process_subblock(sub_l, sub_r, hp_hz);
 
-            // 3. Zipper-free ramped gain + automatic 15 ms equal-power micro-fades on raw cut
-            //    boundaries (when explicit fade is 0) + equal-power stereo pan + accumulate.
+            // 3. Pre-fader cinema DSP rack (4-band EQ, saturation, transient shaper)
+            if let Some(fx) = &mut self.fx_rack {
+                fx.process_pre_fader(sub_l, sub_r);
+            }
+
+            // 4. Zipper-free ramped gain + automatic 15 ms equal-power micro-fades on raw cut
+            //    boundaries (applied pre-delay/reverb so tails ring naturally past clip end).
             let max_micro = (self.duration_seconds * 0.5).min(CUT_MICRO_FADE_SECONDS);
             let micro_in = if self.fade_in_seconds == 0.0 {
                 max_micro
@@ -1200,15 +1408,19 @@ impl MixerTrack {
             } else {
                 0.0
             };
-            let end_t = self.end_seconds();
             let inv_chunk = 1.0 / chunk as f32;
             for i in 0..chunk {
+                let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
+                if sample_t >= dry_end_t {
+                    sub_l[i] = 0.0;
+                    sub_r[i] = 0.0;
+                    continue;
+                }
                 let frac = (i + 1) as f32 * inv_chunk;
                 let mut g = start_gain + (target_gain - start_gain) * frac;
                 if micro_in > 0.0 || micro_out > 0.0 {
-                    let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
                     let local = sample_t - self.start_seconds;
-                    let remaining = end_t - sample_t;
+                    let remaining = dry_end_t - sample_t;
                     if micro_in > 0.0 && local < micro_in {
                         g *= equal_power_fade_in(local / micro_in) as f32;
                     }
@@ -1217,8 +1429,26 @@ impl MixerTrack {
                             as f32;
                     }
                 }
-                mix_l[offset + i] += sub_l[i] * g * pan_l;
-                mix_r[offset + i] += sub_r[i] * g * pan_r;
+                sub_l[i] *= g;
+                sub_r[i] *= g;
+            }
+
+            // 5. Post-fader cinema DSP rack (tempo-synced delay, FDN reverb with tail ring-out,
+            //    stereo width, dynamic sidechain / midrange spectral ducking).
+            if let Some(fx) = &mut self.fx_rack {
+                let sub_key = sidechain_key.map(|k| &k[offset..offset + chunk]);
+                fx.process_post_fader(sub_l, sub_r, sub_key);
+            }
+
+            // 6. Equal-power stereo pan + accumulate (+ optional sidechain key capture).
+            for i in 0..chunk {
+                let ol = sub_l[i] * pan_l;
+                let or = sub_r[i] * pan_r;
+                mix_l[offset + i] += ol;
+                mix_r[offset + i] += or;
+                if let Some(ref mut key_buf) = record_key_out {
+                    key_buf[offset + i] = 0.5 * (ol + or);
+                }
             }
 
             self.prev_gain = target_gain;
@@ -1270,6 +1500,7 @@ impl MixerConfig {
 pub struct AudioMixer {
     config: MixerConfig,
     tracks: Vec<MixerTrack>,
+    master_eq: Option<ParametricEq4Processor>,
     compressor: BusCompressor,
     limiter: TruePeakLimiter,
     expected_next_sample: Option<u64>,
@@ -1278,6 +1509,8 @@ pub struct AudioMixer {
     mix_r: Vec<f32>,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
+    sidechain_keys: Vec<Vec<f32>>,
+    auto_voice_key: Vec<f32>,
 }
 
 /// A scene's sound, with one plain sentence for each layer whose sound is missing from it.
@@ -1291,6 +1524,7 @@ impl AudioMixer {
     pub fn new(config: MixerConfig) -> Self {
         let sr = config.sample_rate.max(1);
         Self {
+            master_eq: None,
             compressor: BusCompressor::new(sr as f64, config.bus_compressor),
             limiter: TruePeakLimiter::new(sr, config.limiter_ceiling_db, 5.0, 50.0),
             config,
@@ -1300,7 +1534,15 @@ impl AudioMixer {
             mix_r: vec![0.0; 4096],
             scratch_l: vec![0.0; SUBBLOCK_FRAMES],
             scratch_r: vec![0.0; SUBBLOCK_FRAMES],
+            sidechain_keys: Vec::new(),
+            auto_voice_key: Vec::new(),
         }
+    }
+
+    /// Attaches an optional 4-band parametric EQ to the master bus.
+    pub fn set_master_eq(&mut self, eq: Option<ParametricEq4>) {
+        let sr = self.config.sample_rate.max(1) as f64;
+        self.master_eq = eq.map(|cfg| ParametricEq4Processor::new(sr, cfg));
     }
 
     /// Creates a mixer with default 48 kHz settings and `-1.0 dBTP` brickwall limiter.
@@ -1329,7 +1571,7 @@ impl AudioMixer {
             }
             let ranges = match layer.layer_type {
                 LayerType::Video => audible_ranges(&scene.layers, layer, scene_duration),
-                LayerType::Audio => media_playback_range(layer, scene_duration)
+                LayerType::Audio => audio_playback_range(layer, scene_duration)
                     .into_iter()
                     .collect(),
                 _ => Vec::new(),
@@ -1419,11 +1661,11 @@ impl AudioMixer {
         }
     }
 
-    /// Total duration across all tracks in seconds.
+    /// Total duration across all tracks in seconds (including reverb and delay tail extensions).
     pub fn total_duration_seconds(&self) -> f64 {
         self.tracks
             .iter()
-            .map(MixerTrack::end_seconds)
+            .map(MixerTrack::render_end_seconds)
             .fold(0.0_f64, f64::max)
     }
 
@@ -1431,6 +1673,9 @@ impl AudioMixer {
     pub fn reset(&mut self) {
         for track in &mut self.tracks {
             track.reset_state();
+        }
+        if let Some(eq) = &mut self.master_eq {
+            eq.reset();
         }
         self.compressor.reset();
         self.limiter.reset();
@@ -1461,16 +1706,95 @@ impl AudioMixer {
         self.mix_r[..frames].fill(0.0);
 
         let sr = self.config.sample_rate;
-        for track in &mut self.tracks {
-            track.render_add(
-                start_sample,
-                frames,
-                sr,
-                &mut self.mix_l[..frames],
-                &mut self.mix_r[..frames],
-                &mut self.scratch_l,
-                &mut self.scratch_r,
-            );
+        let any_sidechain = self.tracks.iter().any(MixerTrack::has_sidechain);
+
+        if !any_sidechain {
+            for track in &mut self.tracks {
+                track.render_add(
+                    start_sample,
+                    frames,
+                    sr,
+                    &mut self.mix_l[..frames],
+                    &mut self.mix_r[..frames],
+                    &mut self.scratch_l,
+                    &mut self.scratch_r,
+                    None,
+                    None,
+                );
+            }
+        } else {
+            let track_count = self.tracks.len();
+            if self.sidechain_keys.len() < track_count {
+                self.sidechain_keys.resize_with(track_count, Vec::new);
+            }
+            if self.auto_voice_key.len() < frames {
+                self.auto_voice_key.resize(frames, 0.0);
+            }
+            self.auto_voice_key[..frames].fill(0.0);
+
+            let any_voice_trigger = self
+                .tracks
+                .iter()
+                .any(|t| !t.has_sidechain() && t.is_voice_trigger);
+
+            // Pass 1: render non-sidechain trigger/key tracks and capture their mono key buffers.
+            for idx in 0..track_count {
+                if self.tracks[idx].has_sidechain() {
+                    continue;
+                }
+                if self.sidechain_keys[idx].len() < frames {
+                    self.sidechain_keys[idx].resize(frames, 0.0);
+                }
+                self.sidechain_keys[idx][..frames].fill(0.0);
+                let is_auto_key = self.tracks[idx].is_voice_trigger || !any_voice_trigger;
+                self.tracks[idx].render_add(
+                    start_sample,
+                    frames,
+                    sr,
+                    &mut self.mix_l[..frames],
+                    &mut self.mix_r[..frames],
+                    &mut self.scratch_l,
+                    &mut self.scratch_r,
+                    None,
+                    Some(&mut self.sidechain_keys[idx][..frames]),
+                );
+                if is_auto_key {
+                    for i in 0..frames {
+                        self.auto_voice_key[i] += self.sidechain_keys[idx][i];
+                    }
+                }
+            }
+
+            // Pass 2: render sidechain-ducked tracks keyed by their target source or auto voice bus.
+            for idx in 0..track_count {
+                if !self.tracks[idx].has_sidechain() {
+                    continue;
+                }
+                let src_idx = self.tracks[idx].sidechain_source_id().and_then(|src_id| {
+                    self.tracks
+                        .iter()
+                        .position(|t| t.id == src_id && !t.has_sidechain())
+                });
+                let key_slice: &[f32] = match src_idx {
+                    Some(k_idx) => &self.sidechain_keys[k_idx][..frames],
+                    None => &self.auto_voice_key[..frames],
+                };
+                self.tracks[idx].render_add(
+                    start_sample,
+                    frames,
+                    sr,
+                    &mut self.mix_l[..frames],
+                    &mut self.mix_r[..frames],
+                    &mut self.scratch_l,
+                    &mut self.scratch_r,
+                    Some(key_slice),
+                    None,
+                );
+            }
+        }
+
+        if let Some(eq) = &mut self.master_eq {
+            eq.process_block(&mut self.mix_l[..frames], &mut self.mix_r[..frames]);
         }
 
         let master_gain = db_to_linear(self.config.master_gain_db);

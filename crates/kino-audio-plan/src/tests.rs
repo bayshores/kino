@@ -2022,3 +2022,226 @@ fn auto_mix_plan_levels_voice_sets_music_bed_ducks_and_respects_locks() {
     // Invalid scene_id returns an error cleanly.
     assert!(crate::auto_mix_plan(&mut doc, "no-such-scene", &Default::default()).is_err());
 }
+
+#[test]
+fn editorial_sfx_excludes_kenney_game_packs_and_flash_never_picks_laser() {
+    use crate::sfx::{
+        EditorialHitCandidate, is_editorial_sfx_allowed, is_game_pack_sfx_id, kind_words,
+        pick_for_editorial_hit,
+    };
+
+    // flash kind words must never map to zap/laser.
+    let flash_words = kind_words("flash").expect("flash kind words");
+    assert!(
+        !flash_words.contains("zap") && !flash_words.contains("laser"),
+        "flash search words must not map to zap/laser: {flash_words}"
+    );
+
+    // Kenney game-UI and sci-fi SFX IDs are recognized as game packs.
+    assert!(is_game_pack_sfx_id("sfx:laser-small-1"));
+    assert!(is_game_pack_sfx_id("laser-small-1"));
+    assert!(is_game_pack_sfx_id("click-1"));
+    assert!(is_game_pack_sfx_id("glitch-2"));
+    assert!(!is_game_pack_sfx_id("camera-shutter"));
+    assert!(!is_game_pack_sfx_id("air-whoosh"));
+    assert!(!is_game_pack_sfx_id("cinematic-flash-boom"));
+
+    // Automatic pick_for_hit skips laser-small-1 even when its centroid is an exact match.
+    let raw_cands = vec![
+        HitCandidate {
+            id: "laser-small-1".to_string(),
+            centroid: Some(1000.0),
+        },
+        HitCandidate {
+            id: "sfx:laser-small-2".to_string(),
+            centroid: Some(1000.0),
+        },
+        HitCandidate {
+            id: "cinematic-flash-boom".to_string(),
+            centroid: Some(420.0),
+        },
+    ];
+    let picked = pick_for_hit(&raw_cands, 1000.0, &HashMap::new(), None, 2).unwrap();
+    assert_eq!(picked.id, "cinematic-flash-boom");
+
+    // Rich editorial picker excludes all Kenney packs by default for flash,
+    // and only allows them when explicitly requested by exact ID or sci-fi/game tag.
+    let editorial_cands = vec![
+        EditorialHitCandidate {
+            id: "laser-small-1".to_string(),
+            centroid: Some(1000.0),
+            source: Some("kenney-scifi".to_string()),
+            family: Some("sci-fi".to_string()),
+        },
+        EditorialHitCandidate {
+            id: "error-5".to_string(),
+            centroid: Some(1000.0),
+            source: Some("kenney-interface".to_string()),
+            family: Some("game".to_string()),
+        },
+        EditorialHitCandidate {
+            id: "cinematic-impact-1".to_string(),
+            centroid: Some(350.0),
+            source: Some("editorial-kit".to_string()),
+            family: Some("impact".to_string()),
+        },
+    ];
+    let auto_flash = pick_for_editorial_hit(
+        &editorial_cands,
+        "flash",
+        1000.0,
+        &HashMap::new(),
+        None,
+        2,
+        None,
+        &["flash"],
+    )
+    .expect("editorial impact picked");
+    assert_eq!(auto_flash.id, "cinematic-impact-1");
+
+    // If only Kenney candidates exist, automatic flash selection returns None rather than laser.
+    let only_kenney = &editorial_cands[..2];
+    assert!(
+        pick_for_editorial_hit(
+            only_kenney,
+            "flash",
+            1000.0,
+            &HashMap::new(),
+            None,
+            2,
+            None,
+            &["flash"],
+        )
+        .is_none()
+    );
+
+    // Explicit exact ID or sci-fi tag opts back in.
+    assert!(is_editorial_sfx_allowed(
+        "laser-small-1",
+        Some("kenney-scifi"),
+        Some("sci-fi"),
+        Some("sfx:laser-small-1"),
+        &[],
+    ));
+    let explicit_pick = pick_for_editorial_hit(
+        only_kenney,
+        "flash",
+        1000.0,
+        &HashMap::new(),
+        None,
+        2,
+        None,
+        &["sci-fi"],
+    )
+    .expect("sci-fi tag allows sci-fi pack");
+    assert_eq!(explicit_pick.id, "laser-small-1");
+}
+
+#[test]
+fn layered_sfx_choreography_and_echo_out_dsp_delay() {
+    use crate::sfx::{SfxChoreographySpec, apply_layered_sfx_hit};
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    doc.rhythm = Some(Rhythm {
+        bpm: 120.0,
+        offset: 0.0,
+    });
+    let song = make_audio_layer("song", "Track", "/media/song.wav", 0.0, 10.0);
+    doc.scenes[0].layers.push(song);
+
+    // 1. Multi-layer SFX choreography macro: riser -> Align::Land transient -> sub body + reverb -> room tone.
+    let choreo = apply_layered_sfx_hit(
+        &mut doc,
+        &sid,
+        &SfxChoreographySpec {
+            id_prefix: "sfx-drop-1".to_string(),
+            land_at: 2.01, // snaps cleanly to 30 fps frame boundary (2.0s)
+            fps: 30.0,
+            transient_src: "/sfx/impact-crack.wav".to_string(),
+            transient_peak_offset_s: 0.04,
+            transient_duration_s: 0.45,
+            riser_src: Some("/sfx/breath-riser.wav".to_string()),
+            riser_duration_s: 0.5,
+            riser_reverse: false,
+            sub_body_src: Some("/sfx/sub-boom.wav".to_string()),
+            sub_duration_s: 0.7,
+            reverb_tail: Some(kino_schema::ReverbFx {
+                mix: 0.35,
+                decay_s: 1.4,
+                damping: 0.35,
+                pre_delay_ms: 12.0,
+                room_size: 1.1,
+                tail_s: Some(1.6),
+            }),
+            room_tone_src: Some("/sfx/room-air.wav".to_string()),
+            room_tone_span: Some((0.0, 10.0)),
+            room_tone_volume: 0.07,
+            base_volume: 0.85,
+        },
+    )
+    .expect("apply_layered_sfx_hit");
+
+    assert_eq!(choreo.layers.len(), 4);
+    assert!((choreo.land_at - 2.0).abs() < 0.02);
+    let riser = &choreo.layers[0];
+    let transient = &choreo.layers[1];
+    let sub = &choreo.layers[2];
+    let room = &choreo.layers[3];
+    assert_eq!(riser.extra["sfxRole"], "riser");
+    assert!((riser.media_start + riser.media_duration - choreo.land_at).abs() < 0.01);
+    assert_eq!(transient.extra["sfxRole"], "transient");
+    assert_eq!(transient.extra["align"], "land");
+    assert!((transient.media_start + 0.04 - choreo.land_at).abs() < 0.01);
+    assert!(
+        transient
+            .audio_fx
+            .as_ref()
+            .and_then(|fx| fx.reverb)
+            .is_some()
+    );
+    assert_eq!(sub.extra["sfxRole"], "sub-body");
+    assert!((sub.media_start - choreo.land_at).abs() < 0.01);
+    assert_eq!(room.extra["sfxRole"], "room-tone");
+    assert!(room.animations.len() >= 2);
+
+    // 2. song_move echo_out emits a single tempo-synced DSP delay layer instead of duplicate slices.
+    let echo_res = apply_song_moves(
+        &mut doc,
+        &SongMoveOp {
+            scene_id: sid.clone(),
+            layer_id: Some("song".to_string()),
+            auto: false,
+            moves: vec![SongMoveSpec {
+                r#move: SongMoveKind::EchoOut,
+                at: 4.0,
+                beats: Some(4.0),
+                slice: Some("1/8".to_string()),
+                snap: Some(false),
+                why: None,
+            }],
+            actions: Vec::new(),
+            fps: Some(30.0),
+        },
+    )
+    .expect("echo_out song move");
+    assert_eq!(echo_res.moves.len(), 1);
+    let echo_layers: Vec<&Layer> = doc.scenes[0]
+        .layers
+        .iter()
+        .filter(|l| l.id.starts_with("song-echo-"))
+        .collect();
+    assert_eq!(
+        echo_layers.len(),
+        1,
+        "echo_out should emit a single DSP-delay layer"
+    );
+    let delay = echo_layers[0]
+        .audio_fx
+        .as_ref()
+        .and_then(|fx| fx.delay)
+        .expect("echo_out layer must carry real DelayFx");
+    assert!(delay.ping_pong);
+    assert_eq!(delay.beats, Some(0.5));
+    assert_eq!(delay.bpm, Some(120.0));
+    assert!(delay.tail_s.unwrap_or(0.0) >= 0.5);
+}

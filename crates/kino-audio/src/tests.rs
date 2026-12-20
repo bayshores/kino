@@ -24,6 +24,10 @@ use crate::export::{
     ExportAudioCodec, FfmpegAudioExportOptions, WavSampleFormat, build_ffmpeg_pipe_args,
     encode_wav_bytes, stream_mixer_f32le, stream_mixer_to_wav, write_wav_file,
 };
+use crate::fx::{
+    ParametricEq4Processor, SaturationProcessor, StereoWidthProcessor, TransientShaper,
+    time_stretch_wsola,
+};
 use crate::live::LiveAudioEngine;
 use crate::{OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
@@ -999,4 +1003,449 @@ fn lossy_aac_mixer_config_uses_minus_1_6_dbtp_headroom() {
     assert_eq!(TRUE_PEAK_TARGET_DBTP, -1.0);
     assert_eq!(MixerConfig::default().limiter_ceiling_db, -1.0);
     assert_eq!(MixerConfig::for_lossy_aac().limiter_ceiling_db, -1.6);
+}
+
+// ---------------------------------------------------------------- Phase 2 Cinema Audio DSP proofs
+
+/// Single-frequency Goertzel DFT amplitude (in linear scale) at exact frequency `freq_hz`.
+fn tone_magnitude_at(samples: &[f32], sample_rate: u32, freq_hz: f64) -> f64 {
+    let n = samples.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let w = 2.0 * PI * freq_hz / sample_rate as f64;
+    let coeff = 2.0 * w.cos();
+    let mut s_prev = 0.0_f64;
+    let mut s_prev2 = 0.0_f64;
+    for &x in samples {
+        let s = x as f64 + coeff * s_prev - s_prev2;
+        s_prev2 = s_prev;
+        s_prev = s;
+    }
+    let power = s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2;
+    (2.0 * power.max(0.0).sqrt()) / n as f64
+}
+
+/// Estimates the dominant sinusoidal frequency in `[min_hz, max_hz]` via coarse + fine DFT search.
+fn dominant_frequency_hz(samples: &[f32], sample_rate: u32, min_hz: f64, max_hz: f64) -> f64 {
+    let mut best_f = min_hz;
+    let mut best_mag = -1.0_f64;
+    let mut f = min_hz;
+    while f <= max_hz {
+        let mag = tone_magnitude_at(samples, sample_rate, f);
+        if mag > best_mag {
+            best_mag = mag;
+            best_f = f;
+        }
+        f += 4.0;
+    }
+    let fine_lo = (best_f - 4.0).max(min_hz);
+    let fine_hi = (best_f + 4.0).min(max_hz);
+    let mut ff = fine_lo;
+    while ff <= fine_hi {
+        let mag = tone_magnitude_at(samples, sample_rate, ff);
+        if mag > best_mag {
+            best_mag = mag;
+            best_f = ff;
+        }
+        ff += 0.25;
+    }
+    best_f
+}
+
+#[test]
+fn fdn_reverb_produces_tail_ring_out_past_clip_end() {
+    use kino_schema::{AudioFxRack, ReverbFx};
+
+    let sr = OUTPUT_SAMPLE_RATE;
+    let burst_s = 0.25;
+    let burst = Arc::new(synth_stereo_sine(sr, burst_s, 440.0, 660.0, 0.5));
+
+    let fx = AudioFxRack {
+        reverb: Some(ReverbFx {
+            mix: 0.45,
+            decay_s: 1.5,
+            damping: 0.3,
+            pre_delay_ms: 10.0,
+            room_size: 1.0,
+            tail_s: Some(1.6),
+        }),
+        ..AudioFxRack::default()
+    };
+
+    let mut mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    mixer.add_track(MixerTrack::new("hit", Arc::clone(&burst)).with_audio_fx(fx));
+    assert!(
+        mixer.total_duration_seconds() >= burst_s + 1.5,
+        "mixer duration must extend past clip end for reverb tail"
+    );
+
+    let out = mixer.render_all(1.5);
+    // Verify valid WAV encoding (zero audible playback).
+    let wav = encode_wav_bytes(&out, WavSampleFormat::Pcm16).expect("encode reverb WAV");
+    assert!(wav.len() > 44);
+
+    // Dry clip ended at 0.25 s; measure tail > 0.4 s later (0.70..0.90 s).
+    let tail_start = (0.70 * sr as f64) as usize;
+    let tail_end = (0.90 * sr as f64) as usize;
+    let tail_rms = rms(&out.left[tail_start..tail_end]).max(rms(&out.right[tail_start..tail_end]));
+    let tail_db = linear_to_db(tail_rms);
+    assert!(
+        tail_rms > 0.008 && tail_db > -42.0,
+        "expected measurable FDN reverb tail > 0.4s after clip end, got rms={tail_rms:.5} ({tail_db:.1} dBFS)"
+    );
+
+    // Tail must decay naturally over time (0.45..0.60 s louder than 1.05..1.20 s).
+    let early_rms = rms(&out.left[(0.45 * sr as f64) as usize..(0.60 * sr as f64) as usize]);
+    let late_rms = rms(&out.left[(1.05 * sr as f64) as usize..(1.20 * sr as f64) as usize]);
+    assert!(
+        early_rms > late_rms * 1.4,
+        "reverb tail should decay smoothly: early={early_rms:.5}, late={late_rms:.5}"
+    );
+}
+
+#[test]
+fn wsola_1_5x_preserves_440hz_fundamental_within_2_percent() {
+    use kino_schema::{LayerType, MediaPitch, create_layer_with_id};
+
+    let sr = OUTPUT_SAMPLE_RATE;
+    let sine = Arc::new(synth_stereo_sine(sr, 2.0, 440.0, 440.0, 0.4));
+
+    // 1. Direct WSOLA helper at 1.5x speed preserves 440 Hz within 2%.
+    let stretched = time_stretch_wsola(&sine, 1.5);
+    let mid_start = (0.2 * sr as f64) as usize;
+    let mid_end = (0.9 * sr as f64) as usize;
+    let wsola_freq = dominant_frequency_hz(&stretched.left[mid_start..mid_end], sr, 200.0, 900.0);
+    let wsola_err_pct = ((wsola_freq - 440.0).abs() / 440.0) * 100.0;
+    assert!(
+        wsola_err_pct < 2.0,
+        "WSOLA at 1.5x should keep 440 Hz within 2%, got {wsola_freq:.2} Hz ({wsola_err_pct:.2}% error)"
+    );
+
+    // 2. Mixer path with Layer { media_pitch: Keep } preserves 440 Hz, while Follow shifts to ~660 Hz.
+    let mut keep_layer = create_layer_with_id(LayerType::Audio, "keep");
+    keep_layer.media_start = 0.0;
+    keep_layer.media_duration = 1.2;
+    keep_layer.media_source_duration = 2.0;
+    keep_layer.media_speed = Some(1.5);
+    keep_layer.media_pitch = Some(MediaPitch::Keep);
+    let keep_range = kino_anim::media_playback_range(&keep_layer, 1.5).unwrap();
+
+    let mut keep_mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    keep_mixer.add_track(MixerTrack::from_layer(
+        keep_layer,
+        keep_range,
+        Arc::clone(&sine),
+        sr,
+    ));
+    let keep_out = keep_mixer.render_all(1.2);
+    let keep_freq = dominant_frequency_hz(&keep_out.left[mid_start..mid_end], sr, 200.0, 900.0);
+    assert!(
+        ((keep_freq - 440.0).abs() / 440.0) < 0.02,
+        "MediaPitch::Keep at 1.5x should keep 440 Hz within 2%, got {keep_freq:.2} Hz"
+    );
+
+    let mut follow_layer = create_layer_with_id(LayerType::Audio, "follow");
+    follow_layer.media_start = 0.0;
+    follow_layer.media_duration = 1.2;
+    follow_layer.media_source_duration = 2.0;
+    follow_layer.media_speed = Some(1.5);
+    follow_layer.media_pitch = Some(MediaPitch::Follow);
+    let follow_range = kino_anim::media_playback_range(&follow_layer, 1.5).unwrap();
+
+    let mut follow_mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    follow_mixer.add_track(MixerTrack::from_layer(follow_layer, follow_range, sine, sr));
+    let follow_out = follow_mixer.render_all(1.2);
+    let follow_freq = dominant_frequency_hz(&follow_out.left[mid_start..mid_end], sr, 200.0, 900.0);
+    assert!(
+        (follow_freq - 660.0).abs() < 15.0,
+        "MediaPitch::Follow at 1.5x should shift 440 Hz near 660 Hz, got {follow_freq:.2} Hz"
+    );
+}
+
+#[test]
+fn dynamic_midrange_sidechain_ducks_2khz_and_keeps_80hz_bass() {
+    use kino_schema::{AudioFxRack, SidechainDuckFx};
+
+    let sr = OUTPUT_SAMPLE_RATE;
+    let dur_s = 2.0;
+    let frames = (dur_s * sr as f64) as usize;
+
+    // Music bed: 80 Hz sub-bass + 2000 Hz midrange harmonic.
+    let mut music_l = Vec::with_capacity(frames);
+    let mut music_r = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let t = i as f64 / sr as f64;
+        let bass = 0.35 * (2.0 * PI * 80.0 * t).sin();
+        let mid = 0.35 * (2.0 * PI * 2000.0 * t).sin();
+        let s = (bass + mid) as f32;
+        music_l.push(s);
+        music_r.push(s);
+    }
+    let music = Arc::new(StereoAudio::new(music_l, music_r, sr, sr, 2));
+
+    // Voice trigger active from 0.6s to 1.4s at 440 Hz (orthogonal to 80 Hz and 2000 Hz).
+    let voice = Arc::new(synth_stereo_sine(sr, 0.8, 440.0, 440.0, 0.4));
+
+    let sc_fx = AudioFxRack {
+        sidechain: Some(SidechainDuckFx {
+            source_layer_id: Some("voice".to_string()),
+            threshold_db: -24.0,
+            ratio: 6.0,
+            attack_ms: 8.0,
+            release_ms: 100.0,
+            max_reduction_db: 10.0,
+            midrange_only: true,
+            mid_low_hz: 1000.0,
+            mid_high_hz: 4000.0,
+            fullband_mix: 0.0,
+        }),
+        ..AudioFxRack::default()
+    };
+
+    let mut mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    mixer.add_track(
+        MixerTrack::new("voice", voice)
+            .with_id("voice")
+            .with_start(0.6)
+            .with_duration(0.8)
+            .with_voice_trigger(true),
+    );
+    mixer.add_track(
+        MixerTrack::new("music", music)
+            .with_id("music")
+            .with_duration(dur_s)
+            .with_audio_fx(sc_fx),
+    );
+
+    let out = mixer.render_all(dur_s);
+    // Use exact 0.25s analysis windows (exact integer cycles of 80 Hz, 440 Hz, and 2000 Hz).
+    let pre_start = (0.15 * sr as f64) as usize;
+    let pre_end = (0.40 * sr as f64) as usize;
+    let duck_start = (0.85 * sr as f64) as usize;
+    let duck_end = (1.10 * sr as f64) as usize;
+
+    let mid_before = tone_magnitude_at(&out.left[pre_start..pre_end], sr, 2000.0);
+    let mid_during = tone_magnitude_at(&out.left[duck_start..duck_end], sr, 2000.0);
+    let mid_drop_db = linear_to_db(mid_before / mid_during.max(1e-9));
+
+    let bass_before = tone_magnitude_at(&out.left[pre_start..pre_end], sr, 80.0);
+    let bass_during = tone_magnitude_at(&out.left[duck_start..duck_end], sr, 80.0);
+    let bass_delta_db = linear_to_db(bass_before / bass_during.max(1e-9)).abs();
+
+    assert!(
+        mid_drop_db >= 4.0,
+        "expected dynamic midrange ducking to cut 2 kHz by >= 4 dB during voice, got {mid_drop_db:.2} dB"
+    );
+    assert!(
+        bass_delta_db <= 1.5,
+        "expected 80 Hz sub-bass to remain within 1.5 dB during midrange ducking, got {bass_delta_db:.2} dB"
+    );
+}
+
+#[test]
+fn jl_cut_audio_lead_and_trail_shift_playback_window() {
+    use kino_schema::{LayerType, create_layer_with_id, create_scene_with_id};
+
+    let sr = OUTPUT_SAMPLE_RATE;
+    let src_audio = synth_stereo_sine(sr, 4.0, 440.0, 440.0, 0.5);
+    let tmp_wav =
+        std::env::temp_dir().join(format!("kino-jl-cut-proof-{}.wav", std::process::id()));
+    write_wav_file(&tmp_wav, &src_audio, WavSampleFormat::Pcm16).expect("write temp WAV");
+
+    let mut scene = create_scene_with_id("jl-scene");
+    scene.duration = 3.5;
+
+    let mut video = create_layer_with_id(LayerType::Video, "shot-a");
+    video.name = "Shot A".to_string();
+    video.src = "shot-a.wav".to_string();
+    video.media_start = 1.0;
+    video.media_duration = 1.0;
+    video.media_offset = 1.0;
+    video.media_source_duration = 4.0;
+    video.audio_lead_s = 0.5; // J-cut: audio starts at 0.5s (0.5s before video start at 1.0s)
+    video.audio_trail_s = 0.4; // L-cut: audio trails to 2.4s (0.4s past video end at 2.0s)
+    scene.layers.push(video);
+
+    let cache = DecodedClipCache::default();
+    let mut scene_mix = AudioMixer::from_scene(
+        &scene,
+        |_| Some(tmp_wav.clone()),
+        &cache,
+        MixerConfig {
+            limiter_enabled: false,
+            ..MixerConfig::default()
+        },
+    );
+    assert!(scene_mix.problems.is_empty());
+    let rendered = scene_mix.mixer.render_all(3.2);
+    let _ = std::fs::remove_file(&tmp_wav);
+
+    let before_lead = rms(&rendered.left[(0.10 * sr as f64) as usize..(0.35 * sr as f64) as usize]);
+    let during_j_lead =
+        rms(&rendered.left[(0.58 * sr as f64) as usize..(0.92 * sr as f64) as usize]);
+    let during_l_trail =
+        rms(&rendered.left[(2.05 * sr as f64) as usize..(2.28 * sr as f64) as usize]);
+    let after_trail = rms(&rendered.left[(2.55 * sr as f64) as usize..(2.85 * sr as f64) as usize]);
+
+    assert!(
+        before_lead < 1e-4,
+        "audio must be silent before J-cut lead, got {before_lead:.5}"
+    );
+    assert!(
+        during_j_lead > 0.2,
+        "J-cut audioLead=0.5 must produce strong audio energy 0.5s before video start, got {during_j_lead:.5}"
+    );
+    assert!(
+        during_l_trail > 0.1,
+        "L-cut audioTrail=0.4 must produce audio energy past video end, got {during_l_trail:.5}"
+    );
+    assert!(
+        after_trail < 1e-4,
+        "audio must end cleanly after L-cut trail, got {after_trail:.5}"
+    );
+}
+
+#[test]
+fn cinema_dsp_rack_eq_ping_pong_delay_saturation_transient_and_width() {
+    use kino_schema::{
+        AudioFxRack, DelayFx, EqBand, ParametricEq4, SaturationFx, TransientShaperFx,
+    };
+
+    let sr = OUTPUT_SAMPLE_RATE;
+
+    // 1. 4-band parametric EQ: +6 dB low shelf at 100 Hz, -6 dB bell at 2500 Hz.
+    let mut eq = ParametricEq4Processor::new(
+        sr as f64,
+        ParametricEq4 {
+            low_shelf: EqBand {
+                freq_hz: 100.0,
+                gain_db: 6.0,
+                q: std::f64::consts::FRAC_1_SQRT_2,
+            },
+            high_mid: EqBand {
+                freq_hz: 2500.0,
+                gain_db: -6.0,
+                q: 1.5,
+            },
+            ..ParametricEq4::default()
+        },
+    );
+    let mut low_sig = synth_stereo_sine(sr, 0.3, 60.0, 60.0, 0.25);
+    let low_in = rms(&low_sig.left[4000..]);
+    eq.process_block(&mut low_sig.left, &mut low_sig.right);
+    let low_boost_db = linear_to_db(rms(&low_sig.left[4000..]) / low_in);
+    assert!(
+        low_boost_db > 3.5,
+        "low shelf should boost 60 Hz, got {low_boost_db:.2} dB"
+    );
+
+    eq.reset();
+    let mut mid_sig = synth_stereo_sine(sr, 0.3, 2500.0, 2500.0, 0.25);
+    let mid_in = rms(&mid_sig.left[4000..]);
+    eq.process_block(&mut mid_sig.left, &mut mid_sig.right);
+    let mid_cut_db = linear_to_db(rms(&mid_sig.left[4000..]) / mid_in);
+    assert!(
+        mid_cut_db < -4.5,
+        "high-mid bell should cut 2500 Hz, got {mid_cut_db:.2} dB"
+    );
+
+    // 2. Tempo-synced ping-pong stereo delay (1/2 beat @ 120 BPM = 250 ms) rings out past clip end.
+    let click_burst = Arc::new(synth_stereo_sine(sr, 0.08, 1000.0, 1000.0, 0.5));
+    let mut delay_mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    delay_mixer.add_track(
+        MixerTrack::new("ping", click_burst).with_audio_fx(AudioFxRack {
+            delay: Some(DelayFx {
+                mix: 0.5,
+                time_ms: None,
+                beats: Some(0.5),
+                bpm: Some(120.0),
+                feedback: 0.6,
+                ping_pong: true,
+                tone_hz: Some(4000.0),
+                tail_s: Some(1.0),
+            }),
+            ..AudioFxRack::default()
+        }),
+    );
+    let delayed = delay_mixer.render_all(0.9);
+    // Repeat 1 at t = 0.25..0.33s should hit Left louder than Right (ping-pong!).
+    let rep1_l = rms(&delayed.left[(0.26 * sr as f64) as usize..(0.32 * sr as f64) as usize]);
+    let rep1_r = rms(&delayed.right[(0.26 * sr as f64) as usize..(0.32 * sr as f64) as usize]);
+    // Repeat 2 at t = 0.50..0.58s should hit Right louder than Left!
+    let rep2_l = rms(&delayed.left[(0.51 * sr as f64) as usize..(0.57 * sr as f64) as usize]);
+    let rep2_r = rms(&delayed.right[(0.51 * sr as f64) as usize..(0.57 * sr as f64) as usize]);
+    assert!(
+        rep1_l > 0.05 && rep1_l > rep1_r * 3.0,
+        "ping-pong repeat 1 should land on L: L={rep1_l:.4}, R={rep1_r:.4}"
+    );
+    assert!(
+        rep2_r > 0.02 && rep2_r > rep2_l * 3.0,
+        "ping-pong repeat 2 should bounce to R: L={rep2_l:.4}, R={rep2_r:.4}"
+    );
+
+    // 3. Saturation adds odd-harmonic warmth (3rd harmonic at 300 Hz from 100 Hz sine).
+    let mut sat = SaturationProcessor::new(
+        sr as f64,
+        SaturationFx {
+            drive: 0.8,
+            mix: 1.0,
+            tone_hz: None,
+        },
+    );
+    let mut pure = synth_stereo_sine(sr, 0.25, 100.0, 100.0, 0.6);
+    sat.process_block(&mut pure.left, &mut pure.right);
+    let h3 = tone_magnitude_at(&pure.left[1200..], sr, 300.0);
+    assert!(
+        h3 > 0.03,
+        "saturation should generate 3rd harmonic, got {h3:.5}"
+    );
+
+    // 4. Transient shaper boosts onset peak when attack > 0.
+    let mut tr = TransientShaper::new(
+        sr as f64,
+        TransientShaperFx {
+            attack: 0.9,
+            sustain: 0.0,
+        },
+    );
+    let mut impulse_l = vec![0.0_f32; 4800];
+    for sample in &mut impulse_l[1000..1480] {
+        *sample = 0.5;
+    }
+    let mut impulse_r = impulse_l.clone();
+    tr.process_block(&mut impulse_l, &mut impulse_r);
+    assert!(
+        max_abs(&impulse_l[1000..1480]) > 0.55,
+        "positive transient attack should boost onset above 0.5"
+    );
+
+    // 5. Stereo width 0.0 collapses stereo difference to mono.
+    let mut wide = synth_stereo_sine(sr, 0.1, 440.0, 880.0, 0.4);
+    StereoWidthProcessor::new(0.0).process_block(&mut wide.left, &mut wide.right);
+    let max_diff = wide
+        .left
+        .iter()
+        .zip(wide.right.iter())
+        .map(|(l, r)| (l - r).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff < 1e-6,
+        "width 0.0 must be exact mono, diff={max_diff}"
+    );
 }

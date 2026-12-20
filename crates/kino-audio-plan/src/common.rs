@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    EvalContext, MIN_PLAY_SECONDS, MediaPlaybackRange, effective_media_duration,
+    EvalContext, MIN_PLAY_SECONDS, MediaPlaybackRange, constant_speed, effective_media_duration,
     enabled_animations, evaluate_layer, is_reversed, media_playback_range, media_sound_time,
     volume_at,
 };
@@ -679,7 +679,73 @@ pub fn heard_at(ranges: &[MediaPlaybackRange], time: f64) -> bool {
     ranges.iter().any(|r| time >= r.start && time < r.end)
 }
 
-/// Parts of a video layer's playback range in which its sound is heard (`engine/videoSound.js`).
+/// Shifts a clip's audio playback range by its first-class J-cut (`audio_lead_s`) and
+/// L-cut (`audio_trail_s`) handles, clamping cleanly to `[0, scene_duration]` and
+/// `layer.media_source_duration` when known.
+pub fn apply_jl_cut_range(
+    layer: &Layer,
+    range: MediaPlaybackRange,
+    scene_duration: f64,
+) -> MediaPlaybackRange {
+    let lead = if layer.audio_lead_s.is_finite() && layer.audio_lead_s > 0.0 {
+        layer.audio_lead_s
+    } else {
+        0.0
+    };
+    let trail = if layer.audio_trail_s.is_finite() && layer.audio_trail_s > 0.0 {
+        layer.audio_trail_s
+    } else {
+        0.0
+    };
+    if lead == 0.0 && trail == 0.0 {
+        return range;
+    }
+
+    let speed = constant_speed(layer).max(0.01);
+    let scene_limit = if scene_duration.is_finite() && scene_duration > 0.0 {
+        scene_duration
+    } else {
+        f64::INFINITY
+    };
+
+    let new_start = (range.start - lead).max(0.0);
+    let actual_lead = (range.start - new_start).max(0.0);
+    let new_offset = if is_reversed(layer) {
+        range.offset
+    } else {
+        (range.offset - actual_lead * speed).max(0.0)
+    };
+
+    let mut new_end = (range.end + trail).min(scene_limit);
+    if layer.media_source_duration.is_finite() && layer.media_source_duration > 0.0 {
+        let max_play = ((layer.media_source_duration - new_offset).max(0.0)) / speed;
+        new_end = new_end.min(new_start + max_play);
+    }
+    let new_end = new_end.max(new_start);
+
+    MediaPlaybackRange {
+        start: new_start,
+        end: new_end,
+        offset: new_offset,
+        duration: (new_end - new_start).max(0.0),
+        remapped: range.remapped,
+    }
+}
+
+/// Computes the scheduled audio playback window for an `Audio` or `Video` layer,
+/// honoring first-class J/L-cut `audio_lead_s` and `audio_trail_s` handles.
+pub fn audio_playback_range(layer: &Layer, scene_duration: f64) -> Option<MediaPlaybackRange> {
+    let base = media_playback_range(layer, scene_duration)?;
+    let adjusted = apply_jl_cut_range(layer, base, scene_duration);
+    if adjusted.duration >= MIN_SOUND_SECONDS {
+        Some(adjusted)
+    } else {
+        None
+    }
+}
+
+/// Parts of a video layer's playback range in which its sound is heard (`engine/videoSound.js`),
+/// extended by first-class J-cut (`audio_lead_s`) and L-cut (`audio_trail_s`) handles.
 pub fn audible_ranges(
     layers: &[Layer],
     layer: &Layer,
@@ -716,6 +782,56 @@ pub fn audible_ranges(
         from = span_end;
     }
     push_part(&mut parts, from, range.end);
+
+    if parts.is_empty() {
+        return parts;
+    }
+
+    let lead = if layer.audio_lead_s.is_finite() && layer.audio_lead_s > 0.0 {
+        layer.audio_lead_s
+    } else {
+        0.0
+    };
+    let trail = if layer.audio_trail_s.is_finite() && layer.audio_trail_s > 0.0 {
+        layer.audio_trail_s
+    } else {
+        0.0
+    };
+    if lead > 0.0 || trail > 0.0 {
+        let speed = constant_speed(layer).max(0.01);
+        let scene_limit = if scene_duration.is_finite() && scene_duration > 0.0 {
+            scene_duration
+        } else {
+            f64::INFINITY
+        };
+        if lead > 0.0 {
+            let first = &mut parts[0];
+            let new_start = (first.start - lead).max(0.0);
+            let actual_lead = (first.start - new_start).max(0.0);
+            if !is_reversed(layer) {
+                first.offset = (first.offset - actual_lead * speed).max(0.0);
+            }
+            first.start = new_start;
+            if layer.media_source_duration.is_finite() && layer.media_source_duration > 0.0 {
+                let max_play = ((layer.media_source_duration - first.offset).max(0.0)) / speed;
+                first.end = first.end.min(first.start + max_play);
+            }
+            first.duration = (first.end - first.start).max(0.0);
+        }
+        if trail > 0.0
+            && let Some(last) = parts.last_mut()
+        {
+            let mut new_end = (last.end + trail).min(scene_limit);
+            if layer.media_source_duration.is_finite() && layer.media_source_duration > 0.0 {
+                let max_play = ((layer.media_source_duration - last.offset).max(0.0)) / speed;
+                new_end = new_end.min(last.start + max_play);
+            }
+            last.end = new_end.max(last.start);
+            last.duration = (last.end - last.start).max(0.0);
+        }
+        parts.retain(|p| p.duration >= MIN_SOUND_SECONDS);
+    }
+
     parts
 }
 

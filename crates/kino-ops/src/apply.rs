@@ -12,8 +12,8 @@ use kino_geom::{
     place_without_overlap, safe_area, seeded_style_for_project,
 };
 use kino_schema::{
-    Animation, Document, FillRule, FrameRate, Layer, LayerType, MAX_VOLUME, MaskMode, Paint, Scene,
-    create_layer, create_scene, is_valid_id, parse_document_value,
+    Animation, AudioFxRack, Document, FillRule, FrameRate, Layer, LayerType, MAX_VOLUME, MaskMode,
+    Paint, Scene, create_layer, create_scene, is_valid_id, parse_document_value,
 };
 use kino_text::{FontRegistry, merge_axes, normalize_axes};
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,189 @@ fn validate_path_fill_rule(
         return Err(OpsError::Operation(format!(
             "{op_name} fillRule must be \"nonzero\" or \"evenodd\"."
         )));
+    }
+    Ok(())
+}
+
+fn check_finite_range(
+    value: f64,
+    min: f64,
+    max: f64,
+    op_name: &str,
+    field: &str,
+) -> Result<(), OpsError> {
+    if !value.is_finite() || value < min || value > max {
+        return Err(OpsError::Operation(format!(
+            "{op_name} {field} must be a number between {min} and {max}."
+        )));
+    }
+    Ok(())
+}
+
+fn validate_audio_cut_and_fx(
+    layers: &[&Layer],
+    properties: Option<&Map<String, Value>>,
+    op_name: &str,
+) -> Result<(), OpsError> {
+    let Some(props) = properties else {
+        return Ok(());
+    };
+    let has_lead = props.contains_key("audioLead");
+    let has_trail = props.contains_key("audioTrail");
+    let has_fx = props.contains_key("audioFx");
+    if !has_lead && !has_trail && !has_fx {
+        return Ok(());
+    }
+    if layers.is_empty()
+        || layers
+            .iter()
+            .any(|l| !matches!(l.layer_type, LayerType::Audio | LayerType::Video))
+    {
+        return Err(OpsError::Operation(format!(
+            "{op_name} audioLead, audioTrail, and audioFx can only be set on audio or video layers."
+        )));
+    }
+    for key in ["audioLead", "audioTrail"] {
+        if let Some(val) = props.get(key)
+            && !val.is_null()
+        {
+            let num = val.as_f64().ok_or_else(|| {
+                OpsError::Operation(format!("{op_name} {key} must be a number or null."))
+            })?;
+            check_finite_range(num, 0.0, 30.0, op_name, key)?;
+        }
+    }
+    if let Some(fx_val) = props.get("audioFx")
+        && !fx_val.is_null()
+    {
+        let rack: AudioFxRack = serde_json::from_value(fx_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} audioFx has an invalid shape: {e}"))
+        })?;
+        if let Some(eq) = rack.eq {
+            for (name, band) in [
+                ("audioFx.eq.lowShelf", eq.low_shelf),
+                ("audioFx.eq.lowMid", eq.low_mid),
+                ("audioFx.eq.highMid", eq.high_mid),
+                ("audioFx.eq.highShelf", eq.high_shelf),
+            ] {
+                check_finite_range(
+                    band.freq_hz,
+                    20.0,
+                    20_000.0,
+                    op_name,
+                    &format!("{name}.freqHz"),
+                )?;
+                check_finite_range(
+                    band.gain_db,
+                    -24.0,
+                    24.0,
+                    op_name,
+                    &format!("{name}.gainDb"),
+                )?;
+                check_finite_range(band.q, 0.1, 18.0, op_name, &format!("{name}.q"))?;
+            }
+        }
+        if let Some(rev) = rack.reverb {
+            check_finite_range(rev.mix, 0.0, 1.0, op_name, "audioFx.reverb.mix")?;
+            check_finite_range(rev.decay_s, 0.1, 10.0, op_name, "audioFx.reverb.decayS")?;
+            check_finite_range(rev.damping, 0.0, 1.0, op_name, "audioFx.reverb.damping")?;
+            check_finite_range(
+                rev.pre_delay_ms,
+                0.0,
+                200.0,
+                op_name,
+                "audioFx.reverb.preDelayMs",
+            )?;
+            check_finite_range(rev.room_size, 0.2, 2.5, op_name, "audioFx.reverb.roomSize")?;
+            if let Some(tail) = rev.tail_s {
+                check_finite_range(tail, 0.0, 12.0, op_name, "audioFx.reverb.tailS")?;
+            }
+        }
+        if let Some(del) = rack.delay {
+            check_finite_range(del.mix, 0.0, 1.0, op_name, "audioFx.delay.mix")?;
+            check_finite_range(del.feedback, 0.0, 0.95, op_name, "audioFx.delay.feedback")?;
+            if let Some(ms) = del.time_ms {
+                check_finite_range(ms, 5.0, 2500.0, op_name, "audioFx.delay.timeMs")?;
+            }
+            if let Some(beats) = del.beats {
+                check_finite_range(beats, 0.0625, 8.0, op_name, "audioFx.delay.beats")?;
+            }
+            if let Some(bpm) = del.bpm {
+                check_finite_range(bpm, 30.0, 300.0, op_name, "audioFx.delay.bpm")?;
+            }
+            if let Some(tone) = del.tone_hz {
+                check_finite_range(tone, 200.0, 20_000.0, op_name, "audioFx.delay.toneHz")?;
+            }
+            if let Some(tail) = del.tail_s {
+                check_finite_range(tail, 0.0, 10.0, op_name, "audioFx.delay.tailS")?;
+            }
+        }
+        if let Some(sat) = rack.saturation {
+            check_finite_range(sat.drive, 0.0, 1.0, op_name, "audioFx.saturation.drive")?;
+            check_finite_range(sat.mix, 0.0, 1.0, op_name, "audioFx.saturation.mix")?;
+            if let Some(tone) = sat.tone_hz {
+                check_finite_range(tone, 500.0, 20_000.0, op_name, "audioFx.saturation.toneHz")?;
+            }
+        }
+        if let Some(tr) = rack.transient {
+            check_finite_range(tr.attack, -1.0, 1.0, op_name, "audioFx.transient.attack")?;
+            check_finite_range(tr.sustain, -1.0, 1.0, op_name, "audioFx.transient.sustain")?;
+        }
+        if let Some(width) = rack.stereo_width {
+            check_finite_range(width, 0.0, 2.0, op_name, "audioFx.stereoWidth")?;
+        }
+        if let Some(sc) = rack.sidechain {
+            check_finite_range(
+                sc.threshold_db,
+                -60.0,
+                0.0,
+                op_name,
+                "audioFx.sidechain.thresholdDb",
+            )?;
+            check_finite_range(sc.ratio, 1.0, 20.0, op_name, "audioFx.sidechain.ratio")?;
+            check_finite_range(
+                sc.attack_ms,
+                0.5,
+                200.0,
+                op_name,
+                "audioFx.sidechain.attackMs",
+            )?;
+            check_finite_range(
+                sc.release_ms,
+                10.0,
+                2000.0,
+                op_name,
+                "audioFx.sidechain.releaseMs",
+            )?;
+            check_finite_range(
+                sc.max_reduction_db,
+                0.0,
+                24.0,
+                op_name,
+                "audioFx.sidechain.maxReductionDb",
+            )?;
+            check_finite_range(
+                sc.mid_low_hz,
+                100.0,
+                8000.0,
+                op_name,
+                "audioFx.sidechain.midLowHz",
+            )?;
+            check_finite_range(
+                sc.mid_high_hz,
+                sc.mid_low_hz + 50.0,
+                16_000.0,
+                op_name,
+                "audioFx.sidechain.midHighHz",
+            )?;
+            check_finite_range(
+                sc.fullband_mix,
+                0.0,
+                1.0,
+                op_name,
+                "audioFx.sidechain.fullbandMix",
+            )?;
+        }
     }
     Ok(())
 }
@@ -584,6 +767,35 @@ fn apply_smart_add_layer_defaults(
                 _ => palette.accent2,
             };
             added.fill = Paint::Solid(color.to_string());
+        }
+        LayerType::Audio
+            if !props.contains_key("animations")
+                && added.animations.is_empty()
+                && !added.src.is_empty()
+                && added.volume >= 0.08 =>
+        {
+            let start = added.media_start.max(0.0);
+            let span = if added.media_duration > 0.0 {
+                added.media_duration
+            } else if added.media_source_duration > 0.0 {
+                (added.media_source_duration - added.media_offset.max(0.0)).max(0.0)
+            } else {
+                (scene.duration - start).max(0.0)
+            };
+            let end = (start + span + added.audio_trail_s.max(0.0)).min(scene.duration);
+            if end - start >= kino_audio_plan::common::BED_SECONDS && end > 0.3 {
+                let fade = ((end - start) * 0.1).clamp(0.15, 0.25);
+                added
+                    .animations
+                    .push(kino_audio_plan::common::make_volume_anim(
+                        "Auto tail fade",
+                        (end - fade).max(start),
+                        fade,
+                        "ease-out",
+                        added.volume,
+                        0.0,
+                    ));
+            }
         }
         _ => {}
     }
@@ -1034,6 +1246,7 @@ fn apply_single_operation(
             }
             validate_path_fill_rule(&[&added], Some(&props), "add_layer")?;
             validate_mask_fields(&[&added], Some(&props), "add_layer")?;
+            validate_audio_cut_and_fx(&[&added], Some(&props), "add_layer")?;
             let scene_dur = document.scenes[scene_idx].duration;
             if let Some(prob) = animation_list_problem(&added, &[], scene_dur) {
                 return Err(OpsError::Operation(prob));
@@ -1385,6 +1598,7 @@ fn apply_single_operation(
                 }
                 validate_path_fill_rule(&selected_refs, Some(props), "update_layers")?;
                 validate_mask_fields(&selected_refs, Some(props), "update_layers")?;
+                validate_audio_cut_and_fx(&selected_refs, Some(props), "update_layers")?;
                 old_map
             };
 
@@ -1702,6 +1916,7 @@ fn apply_single_operation(
             let poses = changes.remove("poses");
             validate_path_fill_rule(&[&before], Some(&changes), "update_layer")?;
             validate_mask_fields(&[&before], Some(&changes), "update_layer")?;
+            validate_audio_cut_and_fx(&[&before], Some(&changes), "update_layer")?;
 
             // Merge font axes per axis (`mergeAxes`).
             if let Some(axes_val) = changes.get("axes").cloned()

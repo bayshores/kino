@@ -6,7 +6,8 @@ use std::f64::consts::PI;
 
 use kino_anim::{MediaPlaybackRange, media_playback_range, volume_at};
 use kino_schema::{
-    Animation, Cue, CueKind, Document, Layer, LayerType, Rhythm, Scene, create_layer,
+    Animation, AudioFxRack, Cue, CueKind, Document, EqBand, Layer, LayerType, ParametricEq4,
+    ReverbFx, Rhythm, SaturationFx, Scene, TransientShaperFx, create_layer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +41,128 @@ pub const SOUND_FAMILIES: &[&str] = &[
 ];
 pub const THEMED_FAMILIES: &[&str] = &["game", "sci-fi", "cartoon"];
 pub const MATCH_BRIGHTNESS: &[&str] = &["whoosh", "whip", "glitch", "text-hit", "click"];
+
+/// Built-in game-UI and sci-fi pack source keys excluded from automatic editorial SFX selection.
+pub const GAME_PACK_SOURCES: &[&str] = &["kenney-interface", "kenney-scifi"];
+
+/// Numbered ID prefixes from the bundled Kenney interface sound pack.
+const KENNEY_INTERFACE_PREFIXES: &[&str] = &[
+    "back",
+    "bong",
+    "click",
+    "close",
+    "confirmation",
+    "drop",
+    "error",
+    "glass",
+    "glitch",
+    "maximize",
+    "minimize",
+    "open",
+    "pluck",
+    "question",
+    "scratch",
+    "scroll",
+    "select",
+    "switch",
+    "tick",
+    "toggle",
+];
+
+/// Substrings that identify game-UI or sci-fi pack SFX entries (e.g. `sfx:laser-small-1`).
+const GAME_SCIFI_ID_TOKENS: &[&str] = &[
+    "laser",
+    "zap",
+    "phaser",
+    "blaster",
+    "force-field",
+    "computer-noise",
+    "space-engine",
+    "door-close",
+    "door-open",
+    "explosion-crunch",
+    "impact-metal",
+    "low-frequency-explosion",
+    "8-bit",
+    "8bit",
+    "arcade",
+    "kenney",
+];
+
+/// True when `source` belongs to a game-UI or sci-fi pack excluded from default editorial picks.
+pub fn is_game_pack_sfx_source(source: &str) -> bool {
+    let lower = source.trim().to_ascii_lowercase();
+    GAME_PACK_SOURCES.contains(&lower.as_str()) || lower.contains("kenney")
+}
+
+/// True when `id` (with or without `sfx:` prefix) identifies a Kenney game-UI or sci-fi SFX entry.
+pub fn is_game_pack_sfx_id(id: &str) -> bool {
+    let clean = id
+        .trim()
+        .strip_prefix("sfx:")
+        .unwrap_or(id.trim())
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    if GAME_SCIFI_ID_TOKENS.iter().any(|tok| clean.contains(tok)) {
+        return true;
+    }
+    if let Some((prefix, suffix)) = clean.rsplit_once('-')
+        && !suffix.is_empty()
+        && suffix.chars().all(|c| c.is_ascii_digit())
+        && KENNEY_INTERFACE_PREFIXES.contains(&prefix)
+    {
+        return true;
+    }
+    false
+}
+
+/// True when a sound candidate is allowed for automatic editorial selection.
+///
+/// Game-UI and sci-fi packs (such as `kenney-interface` and `kenney-scifi`, including
+/// `sfx:laser-small-1`) are excluded unless the caller requested that exact ID or explicitly
+/// asked for a `game` or `sci-fi` theme tag.
+pub fn is_editorial_sfx_allowed(
+    id: &str,
+    source: Option<&str>,
+    family: Option<&str>,
+    explicit_id: Option<&str>,
+    requested_tags: &[&str],
+) -> bool {
+    let normalize = |raw: &str| {
+        raw.trim()
+            .strip_prefix("sfx:")
+            .unwrap_or(raw.trim())
+            .to_ascii_lowercase()
+    };
+    if let Some(exact) = explicit_id
+        && normalize(exact) == normalize(id)
+    {
+        return true;
+    }
+    let joined_tags = requested_tags.join(" ");
+    let themes = themes_called_for(&joined_tags, "");
+    let game_or_scifi_asked = themes
+        .asked
+        .iter()
+        .any(|t| matches!(t.as_str(), "game" | "sci-fi"));
+    if game_or_scifi_asked {
+        return true;
+    }
+    if source.is_some_and(is_game_pack_sfx_source) {
+        return false;
+    }
+    if is_game_pack_sfx_id(id) {
+        return false;
+    }
+    if let Some(fam) = family
+        && THEMED_FAMILIES.contains(&fam)
+    {
+        return false;
+    }
+    true
+}
 
 pub const SOUND_LABELS: &[(&str, &str)] = &[
     ("whoosh", "whoosh"),
@@ -552,7 +675,72 @@ pub struct HitCandidate {
     pub centroid: Option<f64>,
 }
 
+/// Rich candidate entry for editorial SFX selection with source/family metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorialHitCandidate {
+    pub id: String,
+    pub centroid: Option<f64>,
+    pub source: Option<String>,
+    pub family: Option<String>,
+}
+
+/// Filters `candidates` for automatic editorial selection, excluding Kenney game-UI/sci-fi packs
+/// unless explicitly requested by exact ID or game/sci-fi tag.
+pub fn filter_editorial_candidates<'a>(
+    candidates: &'a [EditorialHitCandidate],
+    explicit_id: Option<&str>,
+    requested_tags: &[&str],
+) -> Vec<&'a EditorialHitCandidate> {
+    candidates
+        .iter()
+        .filter(|c| {
+            is_editorial_sfx_allowed(
+                &c.id,
+                c.source.as_deref(),
+                c.family.as_deref(),
+                explicit_id,
+                requested_tags,
+            )
+        })
+        .collect()
+}
+
+/// Picks the best editorial sound candidate for a hit, excluding Kenney game-UI and sci-fi packs
+/// by default so `flash` never auto-maps to `sfx:laser-small-1`.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_for_editorial_hit<'a>(
+    candidates: &'a [EditorialHitCandidate],
+    _kind: &str,
+    near: f64,
+    uses: &HashMap<String, usize>,
+    previous: Option<&str>,
+    repeats: usize,
+    explicit_id: Option<&str>,
+    requested_tags: &[&str],
+) -> Option<&'a EditorialHitCandidate> {
+    let allowed = filter_editorial_candidates(candidates, explicit_id, requested_tags);
+    let mut best: Option<&'a EditorialHitCandidate> = None;
+    let mut best_score = f64::INFINITY;
+    for (order, sound) in allowed.into_iter().enumerate() {
+        let used = uses.get(&sound.id).copied().unwrap_or(0);
+        if previous == Some(sound.id.as_str()) || used >= repeats {
+            continue;
+        }
+        let score = octaves_apart(sound.centroid.unwrap_or(0.0), near)
+            + USE_OCTAVES * used as f64
+            + order as f64 * 1e-6;
+        if score < best_score {
+            best = Some(sound);
+            best_score = score;
+        }
+    }
+    best
+}
+
 /// Pick the sound from `candidates` whose brightness best matches `near` Hz (`pickForHit`).
+///
+/// Automatically excludes Kenney game-UI and sci-fi SFX IDs (such as `sfx:laser-small-1`) from
+/// editorial auto-selection.
 pub fn pick_for_hit<'a>(
     candidates: &'a [HitCandidate],
     near: f64,
@@ -563,6 +751,9 @@ pub fn pick_for_hit<'a>(
     let mut best: Option<&'a HitCandidate> = None;
     let mut best_score = f64::INFINITY;
     for (order, sound) in candidates.iter().enumerate() {
+        if is_game_pack_sfx_id(&sound.id) {
+            continue;
+        }
         let used = uses.get(&sound.id).copied().unwrap_or(0);
         if previous == Some(sound.id.as_str()) || used >= repeats {
             continue;
@@ -2547,4 +2738,366 @@ pub fn apply_place_sounds(
         },
         retime: op.pass.as_ref().and_then(|p| p.retime.clone()),
     })
+}
+
+// ---------------------------------------------------------------- Multi-layer SFX Choreography
+
+/// Specification for a multi-layer cinema SFX hit macro:
+/// pre-hit riser -> frame-accurate `Align::Land` transient -> sub-bass body -> reverb tail
+/// + optional subtle continuous room-tone bed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SfxChoreographySpec {
+    /// Base prefix for generated audio layer IDs (e.g. `"sfx-hit-1"`).
+    pub id_prefix: String,
+    /// Target impact timestamp in scene seconds (snapped to frame grid when `fps > 0`).
+    pub land_at: f64,
+    /// Scene frame rate for frame-accurate `Align::Land` snapping (default `30.0`).
+    #[serde(default = "default_choreography_fps")]
+    pub fps: f64,
+    /// Primary transient SFX source path.
+    pub transient_src: String,
+    /// Offset in seconds from the start of `transient_src` to its loudest transient peak.
+    #[serde(default)]
+    pub transient_peak_offset_s: f64,
+    /// Duration of the transient layer in seconds (default `0.45`).
+    #[serde(default = "default_transient_duration_s")]
+    pub transient_duration_s: f64,
+    /// Optional pre-hit riser / breath source path leading directly into `land_at`.
+    #[serde(default)]
+    pub riser_src: Option<String>,
+    /// Riser lead-in duration before `land_at` in seconds (default `0.45`).
+    #[serde(default = "default_riser_duration_s")]
+    pub riser_duration_s: f64,
+    /// Whether to reverse `riser_src` for a reverse-swell riser (default `false`).
+    #[serde(default)]
+    pub riser_reverse: bool,
+    /// Optional sub-bass body source path starting right at `land_at`.
+    #[serde(default)]
+    pub sub_body_src: Option<String>,
+    /// Duration of the sub-bass body in seconds (default `0.65`).
+    #[serde(default = "default_sub_duration_s")]
+    pub sub_duration_s: f64,
+    /// Optional FDN plate/room reverb tail attached to the transient and sub body.
+    #[serde(default = "default_choreography_reverb")]
+    pub reverb_tail: Option<ReverbFx>,
+    /// Optional subtle continuous room-tone / ambience bed source path.
+    #[serde(default)]
+    pub room_tone_src: Option<String>,
+    /// Optional `(start, end)` span for the room-tone bed (defaults to full scene `0..duration`).
+    #[serde(default)]
+    pub room_tone_span: Option<(f64, f64)>,
+    /// Linear volume for the subtle room-tone bed (default `0.08`).
+    #[serde(default = "default_room_tone_volume")]
+    pub room_tone_volume: f64,
+    /// Master linear volume for the transient layer (default `0.85`).
+    #[serde(default = "default_choreography_volume")]
+    pub base_volume: f64,
+}
+
+fn default_choreography_fps() -> f64 {
+    30.0
+}
+
+fn default_transient_duration_s() -> f64 {
+    0.45
+}
+
+fn default_riser_duration_s() -> f64 {
+    0.45
+}
+
+fn default_sub_duration_s() -> f64 {
+    0.65
+}
+
+fn default_choreography_reverb() -> Option<ReverbFx> {
+    Some(ReverbFx {
+        mix: 0.32,
+        decay_s: 1.35,
+        damping: 0.4,
+        pre_delay_ms: 14.0,
+        room_size: 1.1,
+        tail_s: Some(1.5),
+    })
+}
+
+fn default_room_tone_volume() -> f64 {
+    0.08
+}
+
+fn default_choreography_volume() -> f64 {
+    0.85
+}
+
+/// Output of `build_layered_sfx_hit` / `apply_layered_sfx_hit`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SfxChoreographyResult {
+    /// Ordered layers: optional riser, frame-accurate transient, optional sub-bass body,
+    /// and optional room-tone bed.
+    pub layers: Vec<Layer>,
+    /// Frame-snapped `Align::Land` timestamp in seconds.
+    pub land_at: f64,
+    /// Human-readable summary of generated layers.
+    pub summary: String,
+}
+
+/// Snaps `seconds` to the nearest frame boundary at `fps`.
+fn snap_to_frame(seconds: f64, fps: f64) -> f64 {
+    if !fps.is_finite() || fps <= 0.0 {
+        return round3(seconds);
+    }
+    let frame = (seconds * fps).round();
+    round3((frame / fps).max(0.0))
+}
+
+/// Builds a synchronized multi-layer cinema SFX hit:
+/// 1. Pre-hit riser leading into `land_at` with an equal-power swell.
+/// 2. Frame-accurate `Align::Land` transient with punchy transient shaping and FDN reverb tail.
+/// 3. Sub-bass body at `land_at` with low-shelf warmth, subtle saturation, and tail fade.
+/// 4. Optional subtle room-tone bed with smooth fade-in and fade-out.
+pub fn build_layered_sfx_hit(
+    spec: &SfxChoreographySpec,
+    scene_duration: f64,
+) -> Result<SfxChoreographyResult, AudioPlanError> {
+    if !spec.land_at.is_finite() || spec.land_at < 0.0 || spec.land_at > scene_duration {
+        return Err(AudioPlanError::Plan(format!(
+            "layered SFX land_at {} is outside scene 0..{scene_duration} s.",
+            spec.land_at
+        )));
+    }
+    if spec.transient_src.trim().is_empty() {
+        return Err(AudioPlanError::Plan(
+            "layered SFX needs a non-empty transient_src.".to_string(),
+        ));
+    }
+
+    let land_at = snap_to_frame(spec.land_at, spec.fps).min(scene_duration);
+    let base_vol = spec.base_volume.clamp(MIN_VOLUME, MAX_VOLUME);
+    let mut layers = Vec::new();
+    let mut roles = Vec::new();
+
+    // 1. Pre-hit riser leading right up to land_at.
+    if let Some(riser_src) = spec.riser_src.as_deref().filter(|s| !s.trim().is_empty()) {
+        let riser_dur = spec.riser_duration_s.max(0.08).min(land_at);
+        if riser_dur >= 0.05 {
+            let start = round3((land_at - riser_dur).max(0.0));
+            let vol = round3((base_vol * 0.65).clamp(MIN_VOLUME, MAX_VOLUME));
+            let mut riser = create_layer(LayerType::Audio);
+            riser.id = format!("{}-riser", spec.id_prefix);
+            riser.name = format!("{} Riser", spec.id_prefix);
+            riser.src = riser_src.to_string();
+            riser.media_start = start;
+            riser.media_duration = round3(riser_dur);
+            riser.media_offset = 0.0;
+            riser.media_reverse = spec.riser_reverse.then_some(true);
+            riser.volume = vol;
+            riser.highpass = Some(140.0);
+            riser.animations.push(make_volume_anim(
+                "Riser swell",
+                start,
+                round3(riser_dur),
+                "ease-in",
+                0.0,
+                vol,
+            ));
+            riser.extra.insert(
+                "sfxRole".to_string(),
+                serde_json::Value::String("riser".to_string()),
+            );
+            riser.extra.insert(
+                "align".to_string(),
+                serde_json::Value::String("land".to_string()),
+            );
+            layers.push(riser);
+            roles.push("riser");
+        }
+    }
+
+    // 2. Frame-accurate Align::Land transient + transient shaper + FDN reverb tail.
+    {
+        let peak_offset = spec.transient_peak_offset_s.max(0.0);
+        let raw_start = land_at - peak_offset;
+        let (media_start, media_offset) = if raw_start >= 0.0 {
+            (round3(raw_start), 0.0)
+        } else {
+            (0.0, round3(-raw_start))
+        };
+        let dur = spec
+            .transient_duration_s
+            .max(0.05)
+            .min((scene_duration - media_start).max(0.05));
+        let mut transient = create_layer(LayerType::Audio);
+        transient.id = format!("{}-transient", spec.id_prefix);
+        transient.name = format!("{} Transient", spec.id_prefix);
+        transient.src = spec.transient_src.clone();
+        transient.media_start = media_start;
+        transient.media_offset = media_offset;
+        transient.media_duration = round3(dur);
+        transient.volume = round3(base_vol);
+        transient.audio_fx = Some(AudioFxRack {
+            transient: Some(TransientShaperFx {
+                attack: 0.35,
+                sustain: -0.1,
+            }),
+            reverb: spec.reverb_tail,
+            stereo_width: Some(1.15),
+            ..AudioFxRack::default()
+        });
+        transient.extra.insert(
+            "sfxRole".to_string(),
+            serde_json::Value::String("transient".to_string()),
+        );
+        transient.extra.insert(
+            "align".to_string(),
+            serde_json::Value::String("land".to_string()),
+        );
+        transient
+            .extra
+            .insert("landAt".to_string(), serde_json::Value::from(land_at));
+        layers.push(transient);
+        roles.push("transient");
+    }
+
+    // 3. Sub-bass body aligned at land_at with low-shelf warmth, saturation, and smooth fade-out.
+    if let Some(sub_src) = spec
+        .sub_body_src
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let dur = spec
+            .sub_duration_s
+            .max(0.1)
+            .min((scene_duration - land_at).max(0.05));
+        let vol = round3((base_vol * 0.8).clamp(MIN_VOLUME, MAX_VOLUME));
+        let mut sub = create_layer(LayerType::Audio);
+        sub.id = format!("{}-sub", spec.id_prefix);
+        sub.name = format!("{} Sub Body", spec.id_prefix);
+        sub.src = sub_src.to_string();
+        sub.media_start = land_at;
+        sub.media_offset = 0.0;
+        sub.media_duration = round3(dur);
+        sub.volume = vol;
+        sub.lowpass = Some(220.0);
+        let sub_reverb = spec.reverb_tail.map(|mut r| {
+            r.mix = (r.mix * 0.45).clamp(0.0, 0.4);
+            r.damping = r.damping.max(0.6);
+            r
+        });
+        sub.audio_fx = Some(AudioFxRack {
+            eq: Some(ParametricEq4 {
+                low_shelf: EqBand {
+                    freq_hz: 85.0,
+                    gain_db: 3.5,
+                    q: std::f64::consts::FRAC_1_SQRT_2,
+                },
+                ..ParametricEq4::default()
+            }),
+            saturation: Some(SaturationFx {
+                drive: 0.2,
+                mix: 0.5,
+                tone_hz: Some(600.0),
+            }),
+            reverb: sub_reverb,
+            ..AudioFxRack::default()
+        });
+        let fade = (dur * 0.35).clamp(0.05, 0.25);
+        sub.animations.push(make_volume_anim(
+            "Sub tail fade",
+            round3((land_at + dur - fade).max(land_at)),
+            round3(fade),
+            "ease-out",
+            vol,
+            0.0,
+        ));
+        sub.extra.insert(
+            "sfxRole".to_string(),
+            serde_json::Value::String("sub-body".to_string()),
+        );
+        sub.extra.insert(
+            "align".to_string(),
+            serde_json::Value::String("land".to_string()),
+        );
+        layers.push(sub);
+        roles.push("sub-body");
+    }
+
+    // 4. Optional subtle continuous room-tone bed with smooth fade-in and fade-out.
+    if let Some(room_src) = spec
+        .room_tone_src
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let (r_start, r_end) = spec.room_tone_span.unwrap_or((0.0, scene_duration));
+        let start = round3(r_start.clamp(0.0, scene_duration));
+        let end = round3(r_end.clamp(start, scene_duration));
+        let dur = round3(end - start);
+        if dur >= 0.1 {
+            let vol = round3(spec.room_tone_volume.clamp(0.01, 0.35));
+            let mut room = create_layer(LayerType::Audio);
+            room.id = format!("{}-room", spec.id_prefix);
+            room.name = format!("{} Room Tone", spec.id_prefix);
+            room.src = room_src.to_string();
+            room.media_start = start;
+            room.media_offset = 0.0;
+            room.media_duration = dur;
+            room.volume = vol;
+            room.highpass = Some(60.0);
+            room.lowpass = Some(9000.0);
+            let fade_in = (dur * 0.15).clamp(0.05, 0.25);
+            let fade_out = (dur * 0.2).clamp(0.08, 0.35);
+            room.animations.push(make_volume_anim(
+                "Room tone fade in",
+                start,
+                round3(fade_in),
+                "ease-in",
+                0.0,
+                vol,
+            ));
+            room.animations.push(make_volume_anim(
+                "Room tone fade out",
+                round3((end - fade_out).max(start)),
+                round3(fade_out),
+                "ease-out",
+                vol,
+                0.0,
+            ));
+            room.extra.insert(
+                "sfxRole".to_string(),
+                serde_json::Value::String("room-tone".to_string()),
+            );
+            layers.push(room);
+            roles.push("room-tone");
+        }
+    }
+
+    let summary = format!(
+        "layered SFX at {} s ({})",
+        round3(land_at),
+        roles.join(" + ")
+    );
+    Ok(SfxChoreographyResult {
+        layers,
+        land_at,
+        summary,
+    })
+}
+
+/// Builds and appends a multi-layer SFX choreography hit onto `scene_id` in `document`.
+pub fn apply_layered_sfx_hit(
+    document: &mut Document,
+    scene_id: &str,
+    spec: &SfxChoreographySpec,
+) -> Result<SfxChoreographyResult, AudioPlanError> {
+    let scene_idx = document
+        .scenes
+        .iter()
+        .position(|s| s.id == scene_id)
+        .ok_or_else(|| AudioPlanError::Plan(format!("Scene {scene_id} was not found.")))?;
+    let scene_dur = document.scenes[scene_idx].duration;
+    let result = build_layered_sfx_hit(spec, scene_dur)?;
+    document.scenes[scene_idx]
+        .layers
+        .extend(result.layers.clone());
+    Ok(result)
 }

@@ -2571,3 +2571,157 @@ fn behavior_audio_without_hit_fields_preserves_raw_levels() {
     assert!(levels.get("shaped").is_none());
     assert_eq!(levels["values"][0], json!(0.4));
 }
+
+#[test]
+fn add_and_update_layer_wire_jl_cut_audio_fx_and_auto_tail_fade() {
+    let mut doc = create_document();
+    doc.scenes[0].id = "s1".to_string();
+    doc.scenes[0].duration = 8.0;
+    let ctx = OperationContext::default();
+
+    // 1. add_layer with J/L-cut handles and full AudioFxRack on video + music bed auto tail fade.
+    let res = apply_operations(
+        &doc,
+        &[
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "video",
+                "properties": {
+                    "id": "v1",
+                    "name": "Interview",
+                    "src": "/media/interview.mp4",
+                    "mediaStart": 1.0,
+                    "mediaDuration": 3.0,
+                    "mediaOffset": 1.0,
+                    "mediaSourceDuration": 6.0,
+                    "audioLead": 0.5,
+                    "audioTrail": 0.6,
+                    "audioFx": {
+                        "eq": {
+                            "lowShelf": { "freqHz": 90.0, "gainDb": -2.0, "q": 0.707 },
+                            "highMid": { "freqHz": 3000.0, "gainDb": 2.5, "q": 1.2 }
+                        },
+                        "reverb": {
+                            "mix": 0.2,
+                            "decayS": 1.1,
+                            "damping": 0.4,
+                            "preDelayMs": 10.0,
+                            "roomSize": 0.9
+                        },
+                        "stereoWidth": 1.1
+                    }
+                }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "audio",
+                "properties": {
+                    "id": "bgm",
+                    "name": "Music Bed",
+                    "src": "/media/song.mp3",
+                    "mediaStart": 0.0,
+                    "mediaDuration": 8.0,
+                    "volume": 0.7,
+                    "audioFx": {
+                        "sidechain": {
+                            "sourceLayerId": "v1",
+                            "thresholdDb": -24.0,
+                            "ratio": 5.0,
+                            "midrangeOnly": true,
+                            "midLowHz": 1000.0,
+                            "midHighHz": 4000.0
+                        }
+                    }
+                }
+            }),
+        ],
+        &ctx,
+    )
+    .expect("add_layer with audioLead/audioTrail/audioFx");
+
+    let v1 = res.document.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "v1")
+        .unwrap();
+    assert!((v1.audio_lead_s - 0.5).abs() < 1e-6);
+    assert!((v1.audio_trail_s - 0.6).abs() < 1e-6);
+    let v1_fx = v1.audio_fx.as_ref().expect("v1 audioFx");
+    assert_eq!(v1_fx.stereo_width, Some(1.1));
+    assert!(v1_fx.reverb.is_some());
+    assert!(v1_fx.eq.is_some());
+
+    // First-pass long audio bed automatically gets a smooth tail fade ending at scene end
+    // so music_hard_stop never triggers.
+    let bgm = res.document.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "bgm")
+        .unwrap();
+    assert!(
+        bgm.animations.iter().any(|a| match a {
+            Animation::Custom(t) => {
+                (t.start + t.duration - 8.0).abs() < 0.05
+                    && t.to.get("volume").and_then(serde_json::Value::as_f64) == Some(0.0)
+            }
+            _ => false,
+        }),
+        "expected auto tail fade-out on first-pass audio bed: {:?}",
+        bgm.animations
+    );
+
+    // 2. update_layer modifies J/L-cut and clears audioFx with null.
+    let upd = apply_operations(
+        &res.document,
+        &[json!({
+            "type": "update_layer",
+            "sceneId": "s1",
+            "layerId": "v1",
+            "properties": {
+                "audioLead": 0.25,
+                "audioTrail": null,
+                "audioFx": null
+            }
+        })],
+        &ctx,
+    )
+    .expect("update_layer J/L-cut and audioFx");
+    let v1_after = upd.document.scenes[0]
+        .layers
+        .iter()
+        .find(|l| l.id == "v1")
+        .unwrap();
+    assert!((v1_after.audio_lead_s - 0.25).abs() < 1e-6);
+    assert_eq!(v1_after.audio_trail_s, 0.0);
+    assert!(v1_after.audio_fx.is_none());
+
+    // 3. Validation rejects J/L-cut or audioFx on non-media layers and out-of-range values.
+    let bad_layer = apply_operations(
+        &doc,
+        &[json!({
+            "type": "add_layer",
+            "sceneId": "s1",
+            "layerType": "text",
+            "properties": { "text": "Hello", "audioLead": 0.5 }
+        })],
+        &ctx,
+    );
+    assert!(bad_layer.is_err(), "audioLead on text layer must fail");
+
+    let bad_delay = apply_operations(
+        &doc,
+        &[json!({
+            "type": "add_layer",
+            "sceneId": "s1",
+            "layerType": "audio",
+            "properties": {
+                "src": "/media/a.wav",
+                "audioFx": { "delay": { "feedback": 1.2 } }
+            }
+        })],
+        &ctx,
+    );
+    assert!(bad_delay.is_err(), "delay feedback > 0.95 must fail");
+}
