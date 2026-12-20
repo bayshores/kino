@@ -63,8 +63,9 @@ pub use decode::{
 };
 pub use dsp::{
     AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig,
-    CUT_MICRO_FADE_SECONDS, LevelLine, MixerConfig, MixerTrack, SmoothedBiquad, StereoBiquad,
-    TruePeakLimiter, VoiceCleanupChain, apply_true_peak_guard, db_to_linear, equal_power_fade_in,
+    CUT_MICRO_FADE_SECONDS, DRUM_DROPOUT_FADE_SECONDS, ExternalStemBuffers, LevelLine, MixerConfig,
+    MixerTrack, SmoothedBiquad, StereoBiquad, TruePeakLimiter, VoiceCleanupChain,
+    apply_true_peak_guard, db_to_linear, drum_dropout_envelope, equal_power_fade_in,
     equal_power_fade_out, linear_to_db, pan_gains,
 };
 pub use export::{
