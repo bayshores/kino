@@ -340,6 +340,24 @@ pub struct SceneVariant {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Scene rendering color space (`scene.colorSpace`).
+/// `Srgb` preserves legacy 8-bit sRGB compositing and frozen golden parity fixtures.
+/// `LinearHdr` runs intermediate GPU targets in 16-bit linear light (`Rgba16Float`)
+/// with pyramidal HDR bloom/halation and AgX filmic tone-mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorSpace {
+    #[default]
+    Srgb,
+    LinearHdr,
+}
+
+impl ColorSpace {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Srgb
+    }
+}
+
 /// One scene (artboard or main component) inside a kino document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +390,8 @@ pub struct Scene {
     pub drift: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<SceneFinish>,
+    #[serde(default, skip_serializing_if = "ColorSpace::is_default")]
+    pub color_space: ColorSpace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letterbox: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,6 +474,7 @@ pub fn create_scene_with_id(id: impl Into<String>) -> Scene {
         shutter_angle: None,
         drift: None,
         finish: None,
+        color_space: ColorSpace::Srgb,
         letterbox: None,
         tracks: None,
         assertions: None,
@@ -485,5 +506,31 @@ pub fn create_document() -> Document {
         board: None,
         sources: None,
         extra: BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_space_defaults_to_srgb_and_roundtrips_linear_hdr() {
+        assert_eq!(ColorSpace::default(), ColorSpace::Srgb);
+        let scene = create_scene_with_id("s1");
+        assert_eq!(scene.color_space, ColorSpace::Srgb);
+        let json = serde_json::to_value(&scene).expect("serialize default scene");
+        assert!(
+            json.get("colorSpace").is_none(),
+            "default srgb colorSpace should omit key for legacy JSON parity"
+        );
+        let parsed: Scene = serde_json::from_value(json).expect("deserialize legacy scene");
+        assert_eq!(parsed.color_space, ColorSpace::Srgb);
+
+        let mut hdr_scene = create_scene_with_id("s2");
+        hdr_scene.color_space = ColorSpace::LinearHdr;
+        let hdr_json = serde_json::to_value(&hdr_scene).expect("serialize hdr scene");
+        assert_eq!(hdr_json["colorSpace"], "linear-hdr");
+        let parsed_hdr: Scene = serde_json::from_value(hdr_json).expect("deserialize hdr scene");
+        assert_eq!(parsed_hdr.color_space, ColorSpace::LinearHdr);
     }
 }

@@ -28,6 +28,8 @@ pub struct EffectUniforms {
     pub c2: [f32; 4],
     pub lut_domain_min: [f32; 4],
     pub lut_domain_max: [f32; 4],
+    /// Canvas UV bounds of the owning layer `[min_u, min_v, max_u, max_v]`.
+    pub box_uv: [f32; 4],
 }
 
 impl Default for EffectUniforms {
@@ -44,6 +46,7 @@ impl Default for EffectUniforms {
             c2: [1.0; 4],
             lut_domain_min: [0.0, 0.0, 0.0, 0.0],
             lut_domain_max: [1.0, 1.0, 1.0, 1.0],
+            box_uv: [0.0, 0.0, 1.0, 1.0],
         }
     }
 }
@@ -237,7 +240,21 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
         // ---- Distortion ----
         "bulge" => {
             u.header[0] = 1.0;
-            u.p0 = [num(p, "amount", 1.0), 0.0, 0.0, 0.0];
+            u.p0 = [
+                num(p, "amount", 1.0),
+                num(p, "k2", 0.0),
+                num(p, "dispersion", num(p, "chromatic", 0.0)),
+                num(p, "zoom", 1.0),
+            ];
+        }
+        "lens-distortion" => {
+            u.header[0] = 1.0;
+            u.p0 = [
+                num(p, "k1", num(p, "amount", 0.25)),
+                num(p, "k2", 0.05),
+                num(p, "dispersion", num(p, "chromatic", 0.015)),
+                num(p, "zoom", 1.0),
+            ];
         }
         "displacement" => {
             u.header[0] = 2.0;
@@ -438,30 +455,53 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
         }
         "color-ranges" => {
             u.header[0] = 25.0;
-            let sat_avg = (num(p, "redSaturation", 0.0)
-                + num(p, "orangeSaturation", 0.0)
-                + num(p, "yellowSaturation", 0.0)
-                + num(p, "greenSaturation", 0.0)
-                + num(p, "aquaSaturation", 0.0)
-                + num(p, "blueSaturation", 0.0)
-                + num(p, "purpleSaturation", 0.0)
-                + num(p, "magentaSaturation", 0.0))
-                / 8.0;
-            let hue_avg = (num(p, "redHue", 0.0)
-                + num(p, "orangeHue", 0.0)
-                + num(p, "yellowHue", 0.0)
-                + num(p, "greenHue", 0.0)
-                + num(p, "aquaHue", 0.0)
-                + num(p, "blueHue", 0.0)
-                + num(p, "purpleHue", 0.0)
-                + num(p, "magentaHue", 0.0))
-                / 8.0;
+            let lum_band = |primary: &str, alias: &str| {
+                if p.contains_key(primary) {
+                    num(p, primary, 0.0)
+                } else {
+                    num(p, alias, 0.0)
+                }
+            };
+            // 8-band per-hue-wedge HSL curves:
+            // Band 0..3 = red (0), orange (30), yellow (60), green (120)
+            // Band 4..7 = aqua (180), blue (240), purple (275), magenta (320)
             u.p0 = [
-                num(p, "highlights", 0.0),
-                num(p, "shadows", 0.0),
-                sat_avg,
-                hue_avg,
+                num(p, "redHue", 0.0),
+                num(p, "orangeHue", 0.0),
+                num(p, "yellowHue", 0.0),
+                num(p, "greenHue", 0.0),
             ];
+            u.p1 = [
+                num(p, "aquaHue", 0.0),
+                num(p, "blueHue", 0.0),
+                num(p, "purpleHue", 0.0),
+                num(p, "magentaHue", 0.0),
+            ];
+            u.p2 = [
+                num(p, "redSaturation", 0.0),
+                num(p, "orangeSaturation", 0.0),
+                num(p, "yellowSaturation", 0.0),
+                num(p, "greenSaturation", 0.0),
+            ];
+            u.p3 = [
+                num(p, "aquaSaturation", 0.0),
+                num(p, "blueSaturation", 0.0),
+                num(p, "purpleSaturation", 0.0),
+                num(p, "magentaSaturation", 0.0),
+            ];
+            u.c0 = [
+                lum_band("redLightness", "redLuminance"),
+                lum_band("orangeLightness", "orangeLuminance"),
+                lum_band("yellowLightness", "yellowLuminance"),
+                lum_band("greenLightness", "greenLuminance"),
+            ];
+            u.c1 = [
+                lum_band("aquaLightness", "aquaLuminance"),
+                lum_band("blueLightness", "blueLuminance"),
+                lum_band("purpleLightness", "purpleLuminance"),
+                lum_band("magentaLightness", "magentaLuminance"),
+            ];
+            u.c2 = [num(p, "highlights", 0.0), num(p, "shadows", 0.0), 0.0, 0.0];
         }
         "curves" => {
             u.header[0] = 26.0;
@@ -742,13 +782,29 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 2.0,
             ];
         }
-        "rgb-shift" => {
+        "rgb-shift" | "chromatic-aberration" => {
             u.header[0] = 64.0;
+            let where_mode = string(p, "where", "all");
+            let is_radial = fx.effect == "chromatic-aberration"
+                || matches!(where_mode, "edges" | "radial")
+                || boolean(p, "radial", false);
+            let color_pair = match string(p, "colors", "red-blue") {
+                "green-magenta" => 1.0,
+                "red-cyan" => 2.0,
+                "blue-yellow" => 3.0,
+                _ => 0.0,
+            };
             u.p0 = [
                 num(p, "amount", 0.25),
                 num(p, "direction", 0.0).to_radians(),
-                0.0,
-                0.0,
+                if is_radial { 1.0 } else { 0.0 },
+                color_pair,
+            ];
+            u.p1 = [
+                num(p, "centerX", 0.5),
+                num(p, "centerY", 0.5),
+                num(p, "edgeThreshold", 0.1),
+                num(p, "falloff", 2.0),
             ];
         }
         "edge-lines" => {
@@ -971,13 +1027,126 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             };
         }
 
-        // ---- Generate (9 deterministic particle / atmosphere generators) ----
-        "embers" | "sparks" | "snow" | "dust" | "rain" | "streaks" | "bokeh" | "fog"
-        | "light-leaks" => {
-            let additive = matches!(
-                fx.effect.as_str(),
-                "embers" | "sparks" | "streaks" | "bokeh" | "light-leaks"
-            );
+        // ---- GPU Procedural Optical Atmosphere & Particle Shaders ----
+        "light-leaks" => {
+            u.header[0] = 90.0;
+            u.p0 = [
+                num(p, "opacity", 0.75).clamp(0.0, 1.0),
+                num(p, "size", 1100.0).max(50.0),
+                num(p, "speed", 60.0),
+                num(p, "direction", 90.0).to_radians(),
+            ];
+            u.p1 = [
+                num(p, "count", 4.0).clamp(1.0, 16.0),
+                num(p, "turbulence", 60.0),
+                num(p, "flicker", 0.2).clamp(0.0, 1.0),
+                num(p, "lifetime", 5.0).max(0.1),
+            ];
+            u.c0 = color4(p, "color", "#FF5A1F");
+            u.c1 = color4(p, "color2", "#FFC94D");
+        }
+        "fog" => {
+            u.header[0] = 91.0;
+            u.p0 = [
+                num(p, "opacity", 0.18).clamp(0.0, 1.0),
+                num(p, "size", 700.0).max(50.0),
+                num(p, "speed", 20.0),
+                num(p, "direction", 90.0).to_radians(),
+            ];
+            u.p1 = [
+                num(p, "count", 14.0).clamp(1.0, 64.0),
+                num(p, "turbulence", 40.0),
+                num(p, "wind", 0.0),
+                num(p, "lifetime", 14.0).max(0.1),
+            ];
+            u.c0 = color4(p, "color", "#D9DFE6");
+            u.c1 = color4(p, "color2", "#B4BECA");
+        }
+        "bokeh" => {
+            u.header[0] = 92.0;
+            u.p0 = [
+                num(p, "opacity", 0.45).clamp(0.0, 1.0),
+                num(p, "size", 90.0).max(4.0),
+                num(p, "speed", 14.0),
+                num(p, "count", 30.0).clamp(1.0, 300.0),
+            ];
+            u.p1 = [
+                num(p, "softness", 0.25).clamp(0.0, 1.0),
+                num(p, "turbulence", 25.0),
+                num(p, "flicker", 0.2).clamp(0.0, 1.0),
+                num(p, "direction", 0.0).to_radians(),
+            ];
+            u.p2 = [
+                num(p, "wind", 0.0),
+                num(p, "lifetime", 8.0).max(0.1),
+                0.0,
+                0.0,
+            ];
+            u.c0 = color4(p, "color", "#FFC27A");
+            u.c1 = color4(p, "color2", "#7FD0FF");
+        }
+        "embers" => {
+            u.header[0] = 93.0;
+            u.p0 = [
+                num(p, "opacity", 1.0).clamp(0.0, 1.0),
+                num(p, "size", 8.0).max(0.5),
+                num(p, "speed", 150.0),
+                num(p, "count", 150.0).clamp(1.0, 1500.0),
+            ];
+            u.p1 = [
+                num(p, "turbulence", 20.0),
+                num(p, "wind", 10.0),
+                num(p, "gravity", 0.0),
+                num(p, "flicker", 0.4).clamp(0.0, 1.0),
+            ];
+            u.p2 = [
+                0.0,
+                num(p, "direction", 0.0).to_radians(),
+                num(p, "spread", 30.0).to_radians(),
+                num(p, "lifetime", 7.0).max(0.1),
+            ];
+            u.p3 = [
+                num(p, "originX", 0.5),
+                num(p, "originY", 0.95),
+                num(p, "trail", 0.0).max(0.0),
+                num(p, "softness", 0.5).clamp(0.0, 1.0),
+            ];
+            u.c0 = color4(p, "color", "#FFD36B");
+            u.c1 = color4(p, "color2", "#FF4A12");
+        }
+        "sparks" => {
+            u.header[0] = 93.0;
+            u.p0 = [
+                num(p, "opacity", 1.0).clamp(0.0, 1.0),
+                num(p, "size", 3.0).max(0.5),
+                num(p, "speed", 520.0),
+                num(p, "count", 220.0).clamp(1.0, 800.0),
+            ];
+            u.p1 = [
+                num(p, "turbulence", 0.0),
+                num(p, "wind", 0.0),
+                num(p, "gravity", 900.0),
+                num(p, "flicker", 0.6).clamp(0.0, 1.0),
+            ];
+            u.p2 = [
+                1.0,
+                num(p, "direction", 0.0).to_radians(),
+                num(p, "spread", 70.0).to_radians(),
+                num(p, "lifetime", 1.1).max(0.1),
+            ];
+            u.p3 = [
+                num(p, "originX", 0.5),
+                num(p, "originY", 0.85),
+                num(p, "trail", 0.06).max(0.0),
+                num(p, "softness", 0.2).clamp(0.0, 1.0),
+            ];
+            u.c0 = color4(p, "color", "#FFF6D0");
+            u.c1 = color4(p, "color2", "#FF7A1A");
+        }
+
+        // ---- Generate (remaining CPU particle generators) ----
+        "snow" | "dust" | "rain" | "streaks" => {
+            let additive = matches!(fx.effect.as_str(), "streaks");
             let pw = width.clamp(1, 1920);
             let ph = height.clamp(1, 1080);
             let rgba = render_particles_rgba(&fx.effect, p, fx.time, pw, ph);
@@ -1045,8 +1214,8 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             u.p0 = [
                 sign * num(p, "intensity", 0.5) * (1.0 - fx.progress as f32),
                 0.0,
-                0.0,
-                0.0,
+                num(p, "dispersion", 0.0),
+                1.0,
             ];
         }
         "film-roll" => {
