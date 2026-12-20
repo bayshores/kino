@@ -49,8 +49,9 @@ pub use captions::{
     sung_lines, words_of_page, wrap_caption,
 };
 pub use common::{
-    CueReplace, RemoveCuesFilter, SetCueInput, SetCuesOp, apply_set_cues, audible_ranges,
-    churn_run, cue_slug, hidden_spans, is_music_layer, volume_turns, with_cues,
+    CueReplace, RemoveCuesFilter, SetCueInput, SetCuesOp, apply_jl_cut_range, apply_set_cues,
+    audible_ranges, audio_playback_range, churn_run, cue_slug, hidden_spans, is_music_layer,
+    volume_turns, with_cues,
 };
 pub use keep_line::{
     DEFAULT_DIP, FoundLine, KeepLineLift, KeepLineOp, KeepLineReceipt, KeptRange, LINE_NAMES,
@@ -80,13 +81,16 @@ pub use sequence::{
     plan_sequence,
 };
 pub use sfx::{
-    HeardRecord, PlaceSoundItem, PlaceSoundsOp, PlaceSoundsReceipt, SoundFeatures, SoundPlacement,
-    VisibleAction, WaveformPeaks, action_kind_for_tag, apply_place_sounds, catalog_level,
-    centroid_at, centroid_track, classify_effect, duck_offer, edit_kinds_for, effect_room,
-    facts_of, family_of_sound, heard_text, is_laser_sweep, is_pump, is_voice_heard, kind_words,
-    label_prompt, louder_sound, name_and_use, octaves_apart, pick_for_hit, plan_sound_pass,
-    short_of, sound_family, sound_features, sound_placement, themes_called_for, transient_of,
-    under_for, undipped, visible_actions, voice_words,
+    EditorialHitCandidate, GAME_PACK_SOURCES, HeardRecord, PlaceSoundItem, PlaceSoundsOp,
+    PlaceSoundsReceipt, SfxChoreographyResult, SfxChoreographySpec, SoundFeatures, SoundPlacement,
+    VisibleAction, WaveformPeaks, action_kind_for_tag, apply_layered_sfx_hit, apply_place_sounds,
+    build_layered_sfx_hit, catalog_level, centroid_at, centroid_track, classify_effect, duck_offer,
+    edit_kinds_for, effect_room, facts_of, family_of_sound, filter_editorial_candidates,
+    heard_text, is_editorial_sfx_allowed, is_game_pack_sfx_id, is_game_pack_sfx_source,
+    is_laser_sweep, is_pump, is_voice_heard, kind_words, label_prompt, louder_sound, name_and_use,
+    octaves_apart, pick_for_editorial_hit, pick_for_hit, plan_sound_pass, short_of, sound_family,
+    sound_features, sound_placement, themes_called_for, transient_of, under_for, undipped,
+    visible_actions, voice_words,
 };
 pub use speech::{
     CaptionWord, CutSpeechOp, CutSpeechReceipt, PausePace, SoundEvent, SoundWindow, SpeechFlags,

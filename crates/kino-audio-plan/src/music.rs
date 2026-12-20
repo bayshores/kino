@@ -13,8 +13,8 @@ use kino_anim::{
     media_playback_range, media_scene_time, media_sound_time, volume_at,
 };
 use kino_schema::{
-    Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, Rhythm, Scene,
-    create_layer_with_id,
+    Animation, AudioFxRack, Cue, CueKind, DelayFx, Document, EasingSpec, Layer, LayerType,
+    MediaPitch, Rhythm, Scene, create_layer_with_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -92,7 +92,6 @@ pub const MOVE_FADE: f64 = 0.004;
 const SNAP_FRAMES: f64 = 3.0;
 const ECHO_FEEDBACK: f64 = 0.5;
 const ECHO_FIRST_HZ: f64 = 8000.0;
-const ECHO_DARKEN: f64 = 0.6;
 const ECHO_FLOOR_DB: f64 = -36.0;
 pub const MUFFLE_HZ: f64 = 450.0;
 const MUFFLE_CLOSE: f64 = 0.06;
@@ -5520,6 +5519,7 @@ pub fn apply_song_moves(
                     false,
                     0.0,
                 );
+                layer.media_pitch = Some(MediaPitch::Follow);
                 let tail = seconds * TAPE_FADE_SHARE;
                 let first_anim = layer.animations.remove(0);
                 layer.animations = vec![
@@ -5555,9 +5555,10 @@ pub fn apply_song_moves(
             }
             SongMoveKind::EchoOut => {
                 let slice_name = entry.slice.as_deref().unwrap_or("1/8");
-                let delay = slice_beats(slice_name).ok_or_else(|| {
+                let beats_per_tap = slice_beats(slice_name).ok_or_else(|| {
                     AudioPlanError::Plan("song_move slice is 1/4, 1/8, 1/16.".to_string())
-                })? * grid.beat;
+                })?;
+                let delay = beats_per_tap * grid.beat;
                 let cut_from = at + delay;
                 if cut_from > range.end - MIN_PIECE {
                     return Err(AudioPlanError::Plan(format!(
@@ -5570,8 +5571,8 @@ pub fn apply_song_moves(
                     take_out(scene, &song.id, cut_from, to.min(range.end), &mut |sid| {
                         next_id_fn(&format!("{}-part", strip_part_suffix(sid)))
                     })?;
-                let mut repeats = Vec::new();
                 let limit_end = to.min(scene_dur);
+                let mut rep_count = 0usize;
                 for index in 1..=MAX_SLICES {
                     let start = cut_from + (index - 1) as f64 * delay;
                     if start >= limit_end - 1e-6 {
@@ -5581,19 +5582,34 @@ pub fn apply_song_moves(
                     if 20.0 * amp.log10() < ECHO_FLOOR_DB {
                         break;
                     }
-                    repeats.push(make_slice_layer(
-                        &song,
-                        next_id_fn("song-echo"),
-                        format!("Echo {index}"),
-                        start,
-                        file_time(at),
-                        delay.min(scene_dur - start),
-                        level * amp,
-                        false,
-                        ECHO_FIRST_HZ * ECHO_DARKEN.powi((index - 1) as i32),
-                    ));
+                    rep_count += 1;
                 }
-                let rep_count = repeats.len();
+                let tail_seconds =
+                    ((rep_count.max(1) as f64) * delay).min((limit_end - cut_from).max(delay));
+                let mut echo_layer = make_slice_layer(
+                    &song,
+                    next_id_fn("song-echo"),
+                    "Echo out".to_string(),
+                    at,
+                    file_time(at),
+                    delay.min((scene_dur - at).max(0.01)),
+                    level * ECHO_FEEDBACK,
+                    false,
+                    0.0,
+                );
+                echo_layer.audio_fx = Some(AudioFxRack {
+                    delay: Some(DelayFx {
+                        mix: 1.0,
+                        time_ms: Some(round3(delay * 1000.0)),
+                        beats: Some(beats_per_tap),
+                        bpm: grid.bpm,
+                        feedback: ECHO_FEEDBACK,
+                        ping_pong: true,
+                        tone_hz: Some(ECHO_FIRST_HZ),
+                        tail_s: Some(round3(tail_seconds)),
+                    }),
+                    ..AudioFxRack::default()
+                });
                 let after_note = after
                     .as_ref()
                     .map(|_| format!(", the song back at {} s", round3(to)))
@@ -5605,9 +5621,14 @@ pub fn apply_song_moves(
                 if let Some(a) = after {
                     layers_touched.push(a);
                 }
-                insert_after(scene, anchor.as_deref(), repeats, &mut layers_touched);
+                insert_after(
+                    scene,
+                    anchor.as_deref(),
+                    vec![echo_layer],
+                    &mut layers_touched,
+                );
                 format!(
-                    "{} cut at {} s; its {slice_name} slice from the {} s hit echoes {rep_count} times, {} dB quieter and darker each{after_note}",
+                    "{} cut at {} s; its {slice_name} slice from the {} s hit echoes {rep_count} times via tempo-synced stereo delay, {} dB quieter and darker each{after_note}",
                     song.name,
                     round3(cut_from),
                     round3(at),

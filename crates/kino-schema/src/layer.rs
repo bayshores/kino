@@ -374,6 +374,328 @@ pub struct LayerMove {
     pub part: String,
 }
 
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn default_eq_freq_hz() -> f64 {
+    1000.0
+}
+
+fn default_eq_q() -> f64 {
+    1.0
+}
+
+fn default_eq_low_shelf() -> EqBand {
+    EqBand {
+        freq_hz: 100.0,
+        gain_db: 0.0,
+        q: std::f64::consts::FRAC_1_SQRT_2,
+    }
+}
+
+fn default_eq_low_mid() -> EqBand {
+    EqBand {
+        freq_hz: 400.0,
+        gain_db: 0.0,
+        q: 1.0,
+    }
+}
+
+fn default_eq_high_mid() -> EqBand {
+    EqBand {
+        freq_hz: 2500.0,
+        gain_db: 0.0,
+        q: 1.0,
+    }
+}
+
+fn default_eq_high_shelf() -> EqBand {
+    EqBand {
+        freq_hz: 8000.0,
+        gain_db: 0.0,
+        q: std::f64::consts::FRAC_1_SQRT_2,
+    }
+}
+
+/// Single band in a 4-band parametric EQ (`AudioFxRack::eq`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqBand {
+    #[serde(default = "default_eq_freq_hz")]
+    pub freq_hz: f64,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default = "default_eq_q")]
+    pub q: f64,
+}
+
+impl Default for EqBand {
+    fn default() -> Self {
+        Self {
+            freq_hz: default_eq_freq_hz(),
+            gain_db: 0.0,
+            q: default_eq_q(),
+        }
+    }
+}
+
+/// 4-band parametric EQ: low shelf, two peaking bells, and high shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParametricEq4 {
+    #[serde(default = "default_eq_low_shelf")]
+    pub low_shelf: EqBand,
+    #[serde(default = "default_eq_low_mid")]
+    pub low_mid: EqBand,
+    #[serde(default = "default_eq_high_mid")]
+    pub high_mid: EqBand,
+    #[serde(default = "default_eq_high_shelf")]
+    pub high_shelf: EqBand,
+}
+
+impl Default for ParametricEq4 {
+    fn default() -> Self {
+        Self {
+            low_shelf: default_eq_low_shelf(),
+            low_mid: default_eq_low_mid(),
+            high_mid: default_eq_high_mid(),
+            high_shelf: default_eq_high_shelf(),
+        }
+    }
+}
+
+fn default_reverb_mix() -> f64 {
+    0.25
+}
+
+fn default_reverb_decay_s() -> f64 {
+    1.2
+}
+
+fn default_reverb_damping() -> f64 {
+    0.35
+}
+
+fn default_reverb_pre_delay_ms() -> f64 {
+    12.0
+}
+
+fn default_reverb_room_size() -> f64 {
+    1.0
+}
+
+/// Algorithmic FDN plate/room reverb settings with automatic tail ring-out extension.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReverbFx {
+    #[serde(default = "default_reverb_mix")]
+    pub mix: f64,
+    #[serde(default = "default_reverb_decay_s")]
+    pub decay_s: f64,
+    #[serde(default = "default_reverb_damping")]
+    pub damping: f64,
+    #[serde(default = "default_reverb_pre_delay_ms")]
+    pub pre_delay_ms: f64,
+    #[serde(default = "default_reverb_room_size")]
+    pub room_size: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_s: Option<f64>,
+}
+
+impl Default for ReverbFx {
+    fn default() -> Self {
+        Self {
+            mix: default_reverb_mix(),
+            decay_s: default_reverb_decay_s(),
+            damping: default_reverb_damping(),
+            pre_delay_ms: default_reverb_pre_delay_ms(),
+            room_size: default_reverb_room_size(),
+            tail_s: None,
+        }
+    }
+}
+
+fn default_delay_mix() -> f64 {
+    0.25
+}
+
+fn default_delay_feedback() -> f64 {
+    0.45
+}
+
+/// Tempo-synced stereo or ping-pong feedback delay settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelayFx {
+    #[serde(default = "default_delay_mix")]
+    pub mix: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(default = "default_delay_feedback")]
+    pub feedback: f64,
+    #[serde(default)]
+    pub ping_pong: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_s: Option<f64>,
+}
+
+impl Default for DelayFx {
+    fn default() -> Self {
+        Self {
+            mix: default_delay_mix(),
+            time_ms: Some(250.0),
+            beats: None,
+            bpm: None,
+            feedback: default_delay_feedback(),
+            ping_pong: false,
+            tone_hz: Some(3800.0),
+            tail_s: None,
+        }
+    }
+}
+
+fn default_saturation_drive() -> f64 {
+    0.25
+}
+
+fn default_unity() -> f64 {
+    1.0
+}
+
+/// Tape/tube soft-clipping warmth processor settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaturationFx {
+    #[serde(default = "default_saturation_drive")]
+    pub drive: f64,
+    #[serde(default = "default_unity")]
+    pub mix: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_hz: Option<f64>,
+}
+
+impl Default for SaturationFx {
+    fn default() -> Self {
+        Self {
+            drive: default_saturation_drive(),
+            mix: 1.0,
+            tone_hz: None,
+        }
+    }
+}
+
+/// Dual-envelope transient shaper settings (`attack` and `sustain` in `-1.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransientShaperFx {
+    #[serde(default)]
+    pub attack: f64,
+    #[serde(default)]
+    pub sustain: f64,
+}
+
+fn default_sidechain_threshold_db() -> f64 {
+    -24.0
+}
+
+fn default_sidechain_ratio() -> f64 {
+    4.0
+}
+
+fn default_sidechain_attack_ms() -> f64 {
+    8.0
+}
+
+fn default_sidechain_release_ms() -> f64 {
+    140.0
+}
+
+fn default_sidechain_max_reduction_db() -> f64 {
+    9.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_mid_low_hz() -> f64 {
+    1000.0
+}
+
+fn default_mid_high_hz() -> f64 {
+    4000.0
+}
+
+/// Dynamic sidechain compressor and 1-4 kHz midrange spectral ducking settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidechainDuckFx {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_layer_id: Option<String>,
+    #[serde(default = "default_sidechain_threshold_db")]
+    pub threshold_db: f64,
+    #[serde(default = "default_sidechain_ratio")]
+    pub ratio: f64,
+    #[serde(default = "default_sidechain_attack_ms")]
+    pub attack_ms: f64,
+    #[serde(default = "default_sidechain_release_ms")]
+    pub release_ms: f64,
+    #[serde(default = "default_sidechain_max_reduction_db")]
+    pub max_reduction_db: f64,
+    #[serde(default = "default_true")]
+    pub midrange_only: bool,
+    #[serde(default = "default_mid_low_hz")]
+    pub mid_low_hz: f64,
+    #[serde(default = "default_mid_high_hz")]
+    pub mid_high_hz: f64,
+    #[serde(default)]
+    pub fullband_mix: f64,
+}
+
+impl Default for SidechainDuckFx {
+    fn default() -> Self {
+        Self {
+            source_layer_id: None,
+            threshold_db: default_sidechain_threshold_db(),
+            ratio: default_sidechain_ratio(),
+            attack_ms: default_sidechain_attack_ms(),
+            release_ms: default_sidechain_release_ms(),
+            max_reduction_db: default_sidechain_max_reduction_db(),
+            midrange_only: true,
+            mid_low_hz: default_mid_low_hz(),
+            mid_high_hz: default_mid_high_hz(),
+            fullband_mix: 0.0,
+        }
+    }
+}
+
+/// Per-track or bus cinema audio DSP rack attached to a layer (`audioFx`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioFxRack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq: Option<ParametricEq4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverb: Option<ReverbFx>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<DelayFx>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<SaturationFx>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transient: Option<TransientShaperFx>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stereo_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<SidechainDuckFx>,
+}
+
 /// Complete persisted layer model matching `engine/schema.js` and `engine/modelLayers.js`.
 /// Unknown fields are preserved losslessly in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -494,6 +816,16 @@ pub struct Layer {
     pub media_freeze: MediaFreeze,
     pub media_source_duration: f64,
     pub volume: f64,
+    /// J-cut lead in seconds: clip audio enters before the video cut boundary.
+    #[serde(rename = "audioLead", default, skip_serializing_if = "is_zero_f64")]
+    pub audio_lead_s: f64,
+    /// L-cut trail in seconds: clip audio trails past the video cut boundary.
+    #[serde(rename = "audioTrail", default, skip_serializing_if = "is_zero_f64")]
+    pub audio_trail_s: f64,
+    /// Per-track cinema DSP FX rack (4-band EQ, FDN reverb, tempo delay, saturation, transient,
+    /// stereo width, and dynamic sidechain/midrange ducking).
+    #[serde(rename = "audioFx", default, skip_serializing_if = "Option::is_none")]
+    pub audio_fx: Option<AudioFxRack>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_cleanup: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -668,6 +1000,9 @@ pub fn create_layer_with_id(layer_type: LayerType, id: impl Into<String>) -> Lay
         media_freeze: MediaFreeze::None,
         media_source_duration: 0.0,
         volume: 1.0,
+        audio_lead_s: 0.0,
+        audio_trail_s: 0.0,
+        audio_fx: None,
         voice_cleanup: None,
         voice_level: None,
         voice_lift: None,

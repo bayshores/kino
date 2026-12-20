@@ -43,10 +43,11 @@ pub use document::{
 };
 pub use fps::{FPS_HELP, FrameRate, NTSC_DEN, NTSC_NUMERATORS, NTSC_TOLERANCE};
 pub use layer::{
-    BoxStyleKind, ComponentVisibility, FillRule, FontStyle, Layer, LayerMove, LayerPin,
-    LayerRecipe, LayerRole, LayerType, LetterJitter, MaskMode, MediaFreeze, MediaInterpolation,
-    MediaPitch, PathBounds, PlaybackWindow, TextAlign, TextCase, TextLoop, TextRangeStyle,
-    TextResize, TextStyleRange, VerticalAlign, create_layer, create_layer_with_id,
+    AudioFxRack, BoxStyleKind, ComponentVisibility, DelayFx, EqBand, FillRule, FontStyle, Layer,
+    LayerMove, LayerPin, LayerRecipe, LayerRole, LayerType, LetterJitter, MaskMode, MediaFreeze,
+    MediaInterpolation, MediaPitch, ParametricEq4, PathBounds, PlaybackWindow, ReverbFx,
+    SaturationFx, SidechainDuckFx, TextAlign, TextCase, TextLoop, TextRangeStyle, TextResize,
+    TextStyleRange, TransientShaperFx, VerticalAlign, create_layer, create_layer_with_id,
 };
 pub use limits::*;
 pub use migrate::{migrate_document_value, migrate_layers_value, migrate_scene_value};

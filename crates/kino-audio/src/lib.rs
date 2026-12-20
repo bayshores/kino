@@ -8,6 +8,7 @@ pub mod analyze;
 pub mod decode;
 pub mod dsp;
 pub mod export;
+pub mod fx;
 pub mod live;
 
 #[cfg(test)]
@@ -70,5 +71,9 @@ pub use export::{
     ExportAudioCodec, ExportStats, FfmpegAudioExportOptions, WavSampleFormat,
     build_ffmpeg_pipe_args, encode_wav_bytes, stream_export_to_ffmpeg, stream_mixer_f32le,
     stream_mixer_to_wav, write_wav_file, write_wav_to_writer,
+};
+pub use fx::{
+    FdnReverb, ParametricEq4Processor, SaturationProcessor, SidechainDucker, StereoDelay,
+    StereoWidthProcessor, TrackFxRack, TransientShaper, WsolaTimeStretch, time_stretch_wsola,
 };
 pub use live::{LiveAudioEngine, TransportSnapshot, TransportState};
