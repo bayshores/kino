@@ -2441,3 +2441,1172 @@ async fn hypothesis_c_ten_consecutive_saas_trailers_diversity_and_first_try_righ
         "tool calls per trailer exceeded 8: {max_tool_calls}"
     );
 }
+
+// =========================================================================
+// HYPOTHESIS D: PHASE 5 END-TO-END CINEMA ENGINE PROOF
+// (3D Camera Parallax + DOF, Spring Physics, Variable Type + Arc Text-on-Path,
+//  3D Materials, Procedural WGSL Backdrops, Monocular Depth Cut, Local Optical
+//  Flow Slow-Mo, and Stem-Aware 48 kHz Audio Mix, all via real AgentService!)
+// =========================================================================
+
+fn luma_at(buf: &[u8], w: u32, x: u32, y: u32) -> f64 {
+    let idx = ((y * w + x) * 4) as usize;
+    0.2126 * f64::from(buf[idx])
+        + 0.7152 * f64::from(buf[idx + 1])
+        + 0.0722 * f64::from(buf[idx + 2])
+}
+
+fn mask_centroid_x(buf: &[u8], w: u32, h: u32, pred: impl Fn([u8; 4]) -> bool) -> (f64, f64) {
+    let mut sum_x = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    let mut count = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let px = [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]];
+            if pred(px) {
+                sum_x += f64::from(x);
+                sum_y += f64::from(y);
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 40, "expected visible target pixels, found {count}");
+    (sum_x / count as f64, sum_y / count as f64)
+}
+
+fn horizontal_edge_peak_gradient(
+    buf: &[u8],
+    w: u32,
+    y: u32,
+    x_lo: u32,
+    x_hi: u32,
+    ch: usize,
+) -> f64 {
+    let mut max_g = 0.0_f64;
+    for x in x_lo.max(1)..x_hi.min(w - 1) {
+        let a = f64::from(buf[((y * w + (x - 1)) * 4) as usize + ch]);
+        let b = f64::from(buf[((y * w + (x + 1)) * 4) as usize + ch]);
+        max_g = max_g.max((b - a).abs() * 0.5);
+    }
+    max_g
+}
+
+fn synth_depth_subject_png(path: &Path, w: u32, h: u32) {
+    let mut img = RgbaImage::new(w, h);
+    let cx = w as f32 * 0.50;
+    let body_top = h as f32 * 0.34;
+    let head_cy = h as f32 * 0.27;
+    let head_r = h as f32 * 0.145;
+    let shoulder_rx = w as f32 * 0.145;
+    let shoulder_ry = h as f32 * 0.36;
+
+    for y in 0..h {
+        for x in 0..w {
+            let xf = x as f32;
+            let yf = y as f32;
+            let dx_h = (xf - cx) / (head_r * 0.92);
+            let dy_h = (yf - head_cy) / head_r;
+            let in_head = dx_h * dx_h + dy_h * dy_h <= 1.0;
+
+            let dx_b = (xf - cx) / shoulder_rx;
+            let dy_b = (yf - (body_top + shoulder_ry * 0.95)) / shoulder_ry;
+            let in_torso = yf >= body_top
+                && (dx_b * dx_b + dy_b * dy_b <= 1.0
+                    || (yf > h as f32 * 0.58 && (xf - cx).abs() <= shoulder_rx * 0.96));
+
+            let in_neck = yf >= head_cy + head_r * 0.55
+                && yf <= body_top + 24.0
+                && (xf - cx).abs() <= head_r * 0.42;
+
+            let in_subject = in_head || in_torso || in_neck;
+            let px = if in_subject {
+                // Rich, evenly lit warm terracotta/amber studio silhouette (high color contrast
+                // against cool midnight backdrop so monocular depth assigns near [0.05..0.22]
+                // uniformly across the entire subject, while keeping natural luma ~130 for clear
+                // >100 luma contrast against pure white woven typography).
+                let norm_x = ((xf - cx) / shoulder_rx).clamp(-1.0, 1.0);
+                let shade = (0.94 - 0.14 * norm_x).clamp(0.78, 1.04);
+                let r = (224.0 * shade).clamp(0.0, 240.0) as u8;
+                let g = (114.0 * shade).clamp(0.0, 145.0) as u8;
+                let b = (68.0 * shade).clamp(0.0, 95.0) as u8;
+                image::Rgba([r, g, b, 255])
+            } else {
+                // Cool dark studio backdrop with subtle radial depth gradient.
+                let nx = (xf / w as f32 - 0.5) * 2.0;
+                let ny = (yf / h as f32 - 0.5) * 2.0;
+                let rad = (nx * nx + ny * ny).sqrt().clamp(0.0, 1.4);
+                let glow = (1.0 - rad * 0.55).clamp(0.0, 1.0);
+                let r = (10.0 + glow * 10.0) as u8;
+                let g = (18.0 + glow * 16.0) as u8;
+                let b = (36.0 + glow * 26.0) as u8;
+                image::Rgba([r, g, b, 255])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    img.save(path).expect("save synthetic depth subject PNG");
+}
+
+fn synth_optical_flow_mp4(work_dir: &Path, out_mp4: &Path, w: u32, h: u32) {
+    let frames_dir = work_dir.join("flow-frames");
+    std::fs::create_dir_all(&frames_dir).expect("mkdir flow-frames");
+
+    // 6 razor-sharp frames at 4 fps: crisp glowing vertical prism bar stepping +48 px per frame.
+    // Frame 0: bar x in [72..108] (center 90). Frame 1: bar x in [120..156] (center 138).
+    // Exact midpoint t=0.5 between frame 0 and frame 1 => true center x = 114!
+    let bar_w = 36u32;
+    let step_x = 48u32;
+    let start_x = 72u32;
+
+    for idx in 0..6u32 {
+        let mut img = RgbaImage::new(w, h);
+        let bar_x0 = start_x + idx * step_x;
+        let bar_x1 = bar_x0 + bar_w;
+        for y in 0..h {
+            for x in 0..w {
+                let px = if x >= bar_x0 && x < bar_x1 && y >= 22 && y < h - 22 {
+                    let core = (x >= bar_x0 + 8 && x < bar_x1 - 8) && (y >= 34 && y < h - 34);
+                    if core {
+                        image::Rgba([248, 252, 255, 255])
+                    } else {
+                        image::Rgba([56, 210, 250, 255])
+                    }
+                } else {
+                    // Deep studio track backdrop with subtle horizontal scanlines for context.
+                    let rail = if y == h / 2 || y == 20 || y == h - 20 {
+                        16u8
+                    } else {
+                        0u8
+                    };
+                    image::Rgba([14 + rail / 2, 18 + rail / 2, 30 + rail, 255])
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        img.save(frames_dir.join(format!("frame_{idx:02}.png")))
+            .expect("save flow frame PNG");
+    }
+
+    let ffmpeg = kino_schema::tools::media_tool("ffmpeg");
+    let pattern = frames_dir.join("frame_%02d.png");
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-framerate",
+            "4",
+            "-i",
+            pattern.to_str().expect("pattern utf8"),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "8",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(out_mp4)
+        .status()
+        .expect("run ffmpeg to build flow clip");
+    assert!(status.success(), "ffmpeg failed encoding optical flow MP4");
+}
+
+fn synth_four_stem_song(sr: u32, dur_s: f64) -> (StereoAudio, Vec<usize>) {
+    let n = (sr as f64 * dur_s).round() as usize;
+    let mut left = vec![0.0_f32; n];
+    let mut right = vec![0.0_f32; n];
+
+    for i in 0..n {
+        let t = i as f64 / sr as f64;
+        // 80 Hz centered sub-bass
+        let bass = 0.24 * (2.0 * PI * 80.0 * t).sin();
+        // 2000 Hz centered sustained song vocal
+        let vocal = 0.22 * (2.0 * PI * 2000.0 * t).sin();
+        // 650 Hz wide-stereo pad (opposite phase L/R -> pure Side stereo image)
+        let pad = 0.14 * (2.0 * PI * 650.0 * t).sin();
+        left[i] = (bass + vocal + pad) as f32;
+        right[i] = (bass + vocal - pad) as f32;
+    }
+
+    // Crisp percussive hi-hat/snare bursts every 0.30 s (5 ms exponential broadband noise bursts)
+    // High-passed via 1st-order difference so drum energy sits cleanly above 3 kHz.
+    let mut hit_indices = Vec::new();
+    let mut lcg: u64 = 0xD1B5_4A32_D192_ED03;
+    let mut hit_t = 0.25_f64;
+    while hit_t < dur_s - 0.1 {
+        let center = (hit_t * sr as f64).round() as usize;
+        hit_indices.push(center);
+        let mut prev_n = 0.0_f64;
+        for k in 0..240usize {
+            let idx = center + k;
+            if idx >= n {
+                break;
+            }
+            lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let white = ((lcg >> 33) as f64 / u32::MAX as f64) * 2.0 - 1.0;
+            let hp = 0.5 * (white - prev_n);
+            prev_n = white;
+            let env = (-((k as f64) / 40.0)).exp();
+            let imp = (0.55 * hp * env) as f32;
+            left[idx] += imp;
+            right[idx] += imp;
+        }
+        hit_t += 0.30;
+    }
+
+    (StereoAudio::new(left, right, sr, sr, 2), hit_indices)
+}
+
+fn tone_mag_hz(samples: &[f32], sr: u32, freq_hz: f64) -> f64 {
+    let n = samples.len().max(1);
+    let mut c = 0.0_f64;
+    let mut s = 0.0_f64;
+    for (i, &v) in samples.iter().enumerate() {
+        let ph = 2.0 * PI * freq_hz * (i as f64 / sr as f64);
+        c += f64::from(v) * ph.cos();
+        s += f64::from(v) * ph.sin();
+    }
+    2.0 * (c * c + s * s).sqrt() / n as f64
+}
+
+fn high_band_hit_rms(samples: &[f32], hit_indices: &[usize], win_lo: usize, win_hi: usize) -> f64 {
+    let mut sum_sq = 0.0_f64;
+    let mut count = 0usize;
+    for &center in hit_indices {
+        if center < win_lo || center >= win_hi {
+            continue;
+        }
+        let lo = center.saturating_sub(16).max(2);
+        let hi = (center + 200).min(samples.len().saturating_sub(1));
+        for i in lo..hi {
+            // 2nd-order finite difference isolates sharp broadband drum transients (>3 kHz)
+            // cleanly away from 80 Hz bass, 650 Hz pad, and 2000 Hz vocal sines.
+            let hp =
+                f64::from(samples[i]) - 2.0 * f64::from(samples[i - 1]) + f64::from(samples[i - 2]);
+            sum_sq += hp * hp;
+            count += 1;
+        }
+    }
+    (sum_sq / count.max(1) as f64).sqrt()
+}
+
+#[tokio::test]
+async fn hypothesis_d_phase5_camera_depth_materials_flow_stems() {
+    let tmp = TempDataDir::new("hypothesis-d-phase5");
+    let (store, svc) = open_offline_service(tmp.path());
+    let caller = CallerContext::for_channel("hypothesis-d-agent");
+
+    // Create project through the real AgentService.
+    let created = svc
+        .call(
+            ToolVerb::Project,
+            json!({ "action": "create", "name": "Phase 5 Cinema Showcase" }),
+            caller.clone(),
+        )
+        .await
+        .expect("project create");
+    assert!(created.ok, "project create failed: {:?}", created.text);
+    let pid = created.data["project"]
+        .as_str()
+        .expect("project")
+        .to_string();
+
+    // Seed synthetic Phase 5 media assets into svc.media() (image for Depth Cut, 4 fps MP4 for
+    // Optical Flow, 4-stem song WAV + voiceover WAV for Stem-Aware Audio Mix).
+    let asset_work = tmp.path().join("synth-assets");
+    std::fs::create_dir_all(&asset_work).expect("mkdir synth-assets");
+
+    let depth_png_path = asset_work.join("studio-subject.png");
+    synth_depth_subject_png(&depth_png_path, 640, 360);
+    let imported_depth =
+        kino_agent::media_import::import_media_file(svc.media(), &depth_png_path, Some(&pid), None)
+            .await
+            .expect("import studio-subject.png");
+    let depth_src = imported_depth.record.src.clone().expect("depth image src");
+
+    let flow_mp4_path = asset_work.join("flow-bar.mp4");
+    synth_optical_flow_mp4(&asset_work, &flow_mp4_path, 560, 184);
+    let imported_flow =
+        kino_agent::media_import::import_media_file(svc.media(), &flow_mp4_path, Some(&pid), None)
+            .await
+            .expect("import flow-bar.mp4");
+    let flow_src = imported_flow.record.src.clone().expect("flow clip src");
+
+    let sr = OUTPUT_SAMPLE_RATE;
+    let song_dur_s = 3.5;
+    let (song_audio, song_hits) = synth_four_stem_song(sr, song_dur_s);
+    let song_wav_path = asset_work.join("phase5-song.wav");
+    write_wav_file(&song_wav_path, &song_audio, WavSampleFormat::Pcm16).expect("write song wav");
+    let imported_song =
+        kino_agent::media_import::import_media_file(svc.media(), &song_wav_path, Some(&pid), None)
+            .await
+            .expect("import phase5-song.wav");
+    let song_src = imported_song.record.src.clone().expect("song src");
+
+    // Voiceover active on [2.2, 3.2] at 340 Hz (disjoint from 80 Hz bass / 2000 Hz song vocal).
+    let vo_audio = synth_stereo_sine(sr, 1.0, 340.0, 340.0, 0.32);
+    let vo_wav_path = asset_work.join("phase5-vo.wav");
+    write_wav_file(&vo_wav_path, &vo_audio, WavSampleFormat::Pcm16).expect("write vo wav");
+    let imported_vo =
+        kino_agent::media_import::import_media_file(svc.media(), &vo_wav_path, Some(&pid), None)
+            .await
+            .expect("import phase5-vo.wav");
+    let vo_src = imported_vo.record.src.clone().expect("vo src");
+
+    // -------------------------------------------------------------------------
+    // 1. Build ALL Phase 5 scenes through real `AgentService` `edit` ops!
+    // -------------------------------------------------------------------------
+    let doc0 = store
+        .get_project_readonly(&pid)
+        .await
+        .expect("read doc0")
+        .expect("doc0 exists")
+        .document;
+    let s_cam_id = doc0.scenes[0].id.clone();
+
+    let edit_cam = svc
+        .call(
+            ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [
+                    {
+                        "op": "update_scene",
+                        "scene": s_cam_id,
+                        "properties": {
+                            "name": "3D Camera + Materials",
+                            "width": 640,
+                            "height": 360,
+                            "duration": 4.0,
+                            "background": "#070b14"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": s_cam_id,
+                        "layerType": "camera",
+                        "id": "p5-cam",
+                        "name": "Main Camera",
+                        "properties": {
+                            "x": 0,
+                            "y": 0,
+                            "z": 0,
+                            "camera": {
+                                "fovDeg": 50,
+                                "focalLengthMm": 50,
+                                "focusDistance": 0,
+                                "apertureFstop": 1.8,
+                                "dofStrength": 0.78,
+                                "panDeg": 0
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_animation",
+                        "scene": s_cam_id,
+                        "layer": "p5-cam",
+                        "kind": "custom",
+                        "name": "Spring Pan",
+                        "start": 0.0,
+                        "duration": 1.6,
+                        "easing": "spring",
+                        "spring": {
+                            "stiffness": 180,
+                            "damping": 22,
+                            "mass": 1.0,
+                            "initialVelocity": 0.0
+                        },
+                        "from": { "x": 0.0 },
+                        "to": { "x": 96.0 }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": s_cam_id,
+                        "layerType": "rectangle",
+                        "id": "p5-bg",
+                        "name": "Procedural Backdrop",
+                        "properties": {
+                            "x": -700,
+                            "y": -420,
+                            "z": 500,
+                            "width": 2040,
+                            "height": 1200,
+                            "procedural": {
+                                "preset": "liquid-metal",
+                                "speed": 1.2,
+                                "scale": 1.4,
+                                "detail": 0.78,
+                                "contrast": 1.32,
+                                "seed": 7,
+                                "colorA": "#070d1c",
+                                "colorB": "#2563eb",
+                                "colorC": "#ec4899",
+                                "intensity": 1.2
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": s_cam_id,
+                        "layerType": "rectangle",
+                        "id": "p5-far-card",
+                        "name": "Far Plane z450",
+                        "properties": {
+                            "x": 520,
+                            "y": 16,
+                            "z": 450,
+                            "width": 175,
+                            "height": 115,
+                            "radius": 16,
+                            "fill": "#0ea5e9"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": s_cam_id,
+                        "layerType": "rectangle",
+                        "id": "p5-near-card",
+                        "name": "Near Plane z0",
+                        "properties": {
+                            "x": 490,
+                            "y": 196,
+                            "z": 0,
+                            "width": 104,
+                            "height": 66,
+                            "radius": 10,
+                            "fill": "#f97316"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": s_cam_id,
+                        "layerType": "text",
+                        "id": "p5-title",
+                        "name": "Chrome Title",
+                        "properties": {
+                            "text": "CHROME",
+                            "fontFamily": "Inter",
+                            "fontSize": 76,
+                            "fontWeight": 700,
+                            "x": 42,
+                            "y": 116,
+                            "z": 0,
+                            "width": 390,
+                            "height": 100,
+                            "fill": "#e2e8f0",
+                            "role": "headline",
+                            "material": {
+                                "kind": "chrome",
+                                "depthPx": 10,
+                                "bevelPx": 3,
+                                "metallic": 0.95,
+                                "roughness": 0.14,
+                                "intensity": 1.35
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": s_cam_id,
+                        "layerType": "text",
+                        "id": "p5-sub",
+                        "name": "Frame 1 Caption",
+                        "properties": {
+                            "text": "3D CAMERA + DOF + LIQUID METAL",
+                            "fontFamily": "Inter",
+                            "fontSize": 16,
+                            "fontWeight": 600,
+                            "x": 44,
+                            "y": 302,
+                            "z": 0,
+                            "width": 380,
+                            "height": 28,
+                            "fill": "#f8fafc",
+                            "role": "subhead"
+                        }
+                    }
+                ]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("camera scene edit");
+    assert!(edit_cam.ok, "camera scene edit failed: {:?}", edit_cam.text);
+
+    // Add Scene 2 (Monocular Depth Cut), Scene 3 (Optical Flow + Chromatic Ribbon + Ink-Bleed),
+    // and Scene 4 (Stem-Aware Audio Mix) via real AgentService `edit` ops.
+    let edit_more = svc
+        .call(
+            ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [
+                    {
+                        "op": "add_scene",
+                        "properties": {
+                            "id": "scene-depth",
+                            "name": "Monocular Depth Cut",
+                            "width": 640,
+                            "height": 360,
+                            "duration": 4.0,
+                            "background": "#0c1222"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-depth",
+                        "layerType": "image",
+                        "id": "depth-footage",
+                        "name": "Studio Subject",
+                        "properties": {
+                            "src": depth_src,
+                            "x": 0,
+                            "y": 0,
+                            "width": 640,
+                            "height": 360
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-depth",
+                        "layerType": "text",
+                        "id": "depth-title",
+                        "name": "Woven Depth Title",
+                        "properties": {
+                            "text": "DEPTH",
+                            "fontFamily": "Inter",
+                            "fontSize": 136,
+                            "fontWeight": 700,
+                            "textAlign": "center",
+                            "x": 28,
+                            "y": 116,
+                            "width": 584,
+                            "height": 154,
+                            "fill": "#f8fafc",
+                            "role": "headline",
+                            "depthCut": {
+                                "zThreshold": 0.48,
+                                "feather": 0.06,
+                                "invert": false,
+                                "mediaLayerId": "depth-footage"
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-depth",
+                        "layerType": "text",
+                        "id": "depth-sub",
+                        "name": "Depth Label",
+                        "properties": {
+                            "text": "MONOCULAR DEPTH CUT",
+                            "fontFamily": "Inter",
+                            "fontSize": 16,
+                            "fontWeight": 600,
+                            "x": 36,
+                            "y": 24,
+                            "width": 260,
+                            "height": 28,
+                            "fill": "#e2e8f0",
+                            "role": "subhead"
+                        }
+                    },
+                    {
+                        "op": "add_scene",
+                        "properties": {
+                            "id": "scene-flow",
+                            "name": "Optical Flow Slow-Mo",
+                            "width": 640,
+                            "height": 360,
+                            "duration": 4.0,
+                            "background": "#090d1a"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-flow",
+                        "layerType": "rectangle",
+                        "id": "flow-bg",
+                        "name": "Chromatic Ribbon Backdrop",
+                        "properties": {
+                            "x": 0,
+                            "y": 0,
+                            "width": 640,
+                            "height": 360,
+                            "procedural": {
+                                "preset": "chromatic-ribbon",
+                                "speed": 1.3,
+                                "scale": 1.15,
+                                "detail": 0.72,
+                                "contrast": 1.25,
+                                "seed": 11,
+                                "colorA": "#090d1a",
+                                "colorB": "#7c3aed",
+                                "colorC": "#06b6d4",
+                                "intensity": 1.2
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-flow",
+                        "layerType": "video",
+                        "id": "flow-clip",
+                        "name": "Slow-Mo Clip",
+                        "properties": {
+                            "src": flow_src,
+                            "x": 40,
+                            "y": 148,
+                            "width": 560,
+                            "height": 184,
+                            "radius": 12,
+                            "mediaSpeed": 0.25,
+                            "mediaInterpolation": "flow",
+                            "mediaSourceDuration": 1.5
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-flow",
+                        "layerType": "text",
+                        "id": "flow-title",
+                        "name": "Ink Bleed Title",
+                        "properties": {
+                            "text": "OPTICAL FLOW",
+                            "fontFamily": "Inter",
+                            "fontSize": 56,
+                            "fontWeight": 700,
+                            "x": 40,
+                            "y": 32,
+                            "width": 560,
+                            "height": 74,
+                            "fill": "#f8fafc",
+                            "role": "headline",
+                            "material": {
+                                "kind": "ink-bleed",
+                                "depthPx": 6,
+                                "bevelPx": 2,
+                                "roughness": 0.35,
+                                "intensity": 1.2
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-flow",
+                        "layerType": "text",
+                        "id": "flow-sub",
+                        "name": "Flow Label",
+                        "properties": {
+                            "text": "LOCAL FLOW + CHROMATIC RIBBON + INK-BLEED",
+                            "fontFamily": "Inter",
+                            "fontSize": 15,
+                            "fontWeight": 600,
+                            "x": 40,
+                            "y": 110,
+                            "width": 460,
+                            "height": 24,
+                            "fill": "#f1f5f9",
+                            "role": "subhead"
+                        }
+                    },
+                    {
+                        "op": "add_scene",
+                        "properties": {
+                            "id": "scene-stems",
+                            "name": "Stem-Aware Audio Mix",
+                            "width": 640,
+                            "height": 360,
+                            "duration": song_dur_s,
+                            "background": "#0b1020"
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-stems",
+                        "layerType": "audio",
+                        "id": "stems-music",
+                        "name": "Music Track",
+                        "properties": {
+                            "src": song_src,
+                            "mediaStart": 0.0,
+                            "mediaDuration": song_dur_s,
+                            "volume": 1.0,
+                            "stemMix": {
+                                "vocalsDb": 0.0,
+                                "drumsDb": 0.0,
+                                "bassDb": 0.0,
+                                "otherDb": 0.0,
+                                "duckVocalsUnderVoiceDb": 14.0,
+                                "drumDropoutWindows": [[1.0, 2.0]]
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_layer",
+                        "scene": "scene-stems",
+                        "layerType": "audio",
+                        "id": "stems-vo",
+                        "name": "Voiceover",
+                        "properties": {
+                            "src": vo_src,
+                            "mediaStart": 2.2,
+                            "mediaDuration": 1.0,
+                            "volume": 1.0,
+                            "voiceCleanup": true
+                        }
+                    }
+                ]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("depth/flow/stems scenes edit");
+    assert!(
+        edit_more.ok,
+        "depth/flow/stems scenes edit failed: {:?}",
+        edit_more.text
+    );
+
+    let doc_v1 = store
+        .get_project_readonly(&pid)
+        .await
+        .expect("read doc_v1")
+        .expect("doc_v1 exists")
+        .document;
+
+    // -------------------------------------------------------------------------
+    // 2. Render Frame 1 (3D Camera t=0) + Parallax/DOF Measurement
+    // -------------------------------------------------------------------------
+    let tile_w = 640u32;
+    let tile_h = 360u32;
+    let render_opts = RenderFrameOptions {
+        width: Some(tile_w),
+        height: Some(tile_h),
+        no_grain: true,
+        include_finish: false,
+        ..RenderFrameOptions::default()
+    };
+
+    let media = StageMedia::new(svc.media());
+    let mut comp = media.compositor(&doc_v1).expect("init GPU compositor");
+
+    let frame1 = comp
+        .render_frame_rgba(&doc_v1, &s_cam_id, 0.0, &render_opts, Some(&media))
+        .expect("render frame 1 (3D camera t=0)");
+    let frame1_panned = comp
+        .render_frame_rgba(&doc_v1, &s_cam_id, 1.6, &render_opts, Some(&media))
+        .expect("render frame 1 panned (3D camera t=1.6)");
+
+    let is_orange = |px: [u8; 4]| px[0] > 180 && px[1] > 75 && px[1] < 165 && px[2] < 70;
+    let is_cyan = |px: [u8; 4]| px[2] > 175 && px[1] > 110 && px[0] < 70;
+    let (near_x0, near_y0) = mask_centroid_x(&frame1, tile_w, tile_h, is_orange);
+    let (near_x1, _) = mask_centroid_x(&frame1_panned, tile_w, tile_h, is_orange);
+    let (far_x0, far_y0) = mask_centroid_x(&frame1, tile_w, tile_h, is_cyan);
+    let (far_x1, _) = mask_centroid_x(&frame1_panned, tile_w, tile_h, is_cyan);
+
+    let near_shift = (near_x1 - near_x0).abs();
+    let far_shift = (far_x1 - far_x0).abs();
+    let parallax_diff = near_shift - far_shift;
+    assert!(
+        parallax_diff > 15.0 && near_shift > far_shift * 1.5,
+        "expected 3D parallax differential > 15px (near={near_shift:.1}px, far={far_shift:.1}px, diff={parallax_diff:.1}px)"
+    );
+
+    // DOF sharpness: near plane at z=0 stays razor sharp while far plane at z=450 is visibly blurred.
+    let near_grad = horizontal_edge_peak_gradient(
+        &frame1,
+        tile_w,
+        near_y0.round() as u32,
+        (near_x0 as u32).saturating_sub(80),
+        (near_x0 as u32 + 80).min(tile_w - 1),
+        0,
+    );
+    let far_grad = horizontal_edge_peak_gradient(
+        &frame1,
+        tile_w,
+        far_y0.round() as u32,
+        (far_x0 as u32).saturating_sub(110),
+        (far_x0 as u32 + 110).min(tile_w - 1),
+        2,
+    );
+    assert!(
+        near_grad > 90.0 && far_grad < near_grad * 0.72,
+        "DOF must keep z=0 sharp (grad={near_grad:.1}) while blurring z=450 (grad={far_grad:.1})"
+    );
+
+    // -------------------------------------------------------------------------
+    // 3. Render Frame 2 (Same 3D Camera panned + optical-caustics + arc textPath
+    //    + animated fontWght bold + extrude 3D typography) via AgentService edit!
+    // -------------------------------------------------------------------------
+    let edit_frame2 = svc
+        .call(
+            ToolVerb::Edit,
+            json!({
+                "project": pid,
+                "ops": [
+                    {
+                        "op": "update_layer",
+                        "scene": s_cam_id,
+                        "layer": "p5-bg",
+                        "properties": {
+                            "procedural": {
+                                "preset": "optical-caustics",
+                                "speed": 1.35,
+                                "scale": 1.2,
+                                "detail": 0.75,
+                                "contrast": 1.25,
+                                "seed": 19,
+                                "colorA": "#061523",
+                                "colorB": "#0891b2",
+                                "colorC": "#f59e0b",
+                                "intensity": 1.2
+                            }
+                        }
+                    },
+                    {
+                        "op": "update_layer",
+                        "scene": s_cam_id,
+                        "layer": "p5-title",
+                        "properties": {
+                            "text": "CAUSTICS",
+                            "fontSize": 56,
+                            "fontWeight": 400,
+                            "x": 134,
+                            "y": 118,
+                            "width": 390,
+                            "height": 96,
+                            "fill": "#fef3c7",
+                            "textPath": {
+                                "kind": "arc",
+                                "radius": 210,
+                                "alignToTangent": true
+                            },
+                            "material": {
+                                "kind": "extrude",
+                                "depthPx": 12,
+                                "bevelPx": 3,
+                                "lightAngleDeg": 315,
+                                "metallic": 0.4,
+                                "roughness": 0.25,
+                                "intensity": 1.3
+                            }
+                        }
+                    },
+                    {
+                        "op": "add_animation",
+                        "scene": s_cam_id,
+                        "layer": "p5-title",
+                        "kind": "custom",
+                        "name": "Variable Weight Ramp",
+                        "start": 0.0,
+                        "duration": 1.4,
+                        "easing": "smooth",
+                        "from": { "fontWght": 400.0 },
+                        "to": { "fontWght": 700.0 }
+                    },
+                    {
+                        "op": "update_layer",
+                        "scene": s_cam_id,
+                        "layer": "p5-sub",
+                        "properties": {
+                            "text": "PANNED + CAUSTICS + ARC + EXTRUDE",
+                            "x": 140,
+                            "y": 302,
+                            "width": 410
+                        }
+                    }
+                ]
+            }),
+            caller.clone(),
+        )
+        .await
+        .expect("frame 2 edit");
+    assert!(
+        edit_frame2.ok,
+        "frame 2 edit failed: {:?}",
+        edit_frame2.text
+    );
+
+    let doc_v2 = store
+        .get_project_readonly(&pid)
+        .await
+        .expect("read doc_v2")
+        .expect("doc_v2 exists")
+        .document;
+    media.prepare(&mut comp, &doc_v2);
+    let frame2_light = comp
+        .render_frame_rgba(&doc_v2, &s_cam_id, 0.0, &render_opts, Some(&media))
+        .expect("render frame 2 light weight");
+    let frame2 = comp
+        .render_frame_rgba(&doc_v2, &s_cam_id, 1.6, &render_opts, Some(&media))
+        .expect("render frame 2 (panned + caustics + arc + extrude + bold)");
+    assert!(
+        mean_rgb_diff(&frame2_light, &frame2) > 5.0,
+        "frame 2 camera pan + animated fontWght + caustics must visibly evolve"
+    );
+
+    // -------------------------------------------------------------------------
+    // 4. Render Frame 3 (Monocular Depth Cut via StageMedia -> kino-ml::depth ->
+    //    cache/depth -> ExternalDepthFrame -> GpuCompositor)
+    // -------------------------------------------------------------------------
+    let frame3 = comp
+        .render_frame_rgba(&doc_v2, "scene-depth", 0.5, &render_opts, Some(&media))
+        .expect("render frame 3 (monocular depth cut)");
+
+    // Confirm `<data_dir>/cache/depth/` sidecar was written by StageMedia!
+    let depth_cache_dir = tmp.path().join("cache").join("depth");
+    let depth_files: Vec<_> = std::fs::read_dir(&depth_cache_dir)
+        .expect("read cache/depth dir")
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("bin"))
+        .collect();
+    assert!(
+        !depth_files.is_empty(),
+        "expected StageMedia to populate <data_dir>/cache/depth/*.bin"
+    );
+
+    // Compare against a control render with depthCut disabled to prove foreground occlusion!
+    let mut doc_no_depth = (*doc_v2).clone();
+    for sc in &mut doc_no_depth.scenes {
+        if sc.id == "scene-depth" {
+            for layer in &mut sc.layers {
+                if layer.id == "depth-title" {
+                    layer.depth_cut = None;
+                }
+            }
+        }
+    }
+    let frame3_no_cut = comp
+        .render_frame_rgba(
+            &doc_no_depth,
+            "scene-depth",
+            0.5,
+            &render_opts,
+            Some(&media),
+        )
+        .expect("render frame 3 control without depth cut");
+
+    // On the text stroke row (y in 150..225):
+    // - Background columns (x in 55..205 or 435..585): white text peaks brightly (>210 luma).
+    // - Foreground subject center (x in 285..355): text is occluded behind the subject so
+    //   peak/mean luma stays well below the unoccluded control (>40 luma occlusion delta!).
+    let mut bg_text_peak = 0.0_f64;
+    let mut fg_cut_sum = 0.0_f64;
+    let mut fg_nocut_sum = 0.0_f64;
+    let mut fg_text_pixels = 0usize;
+    for y in 148..232 {
+        for x in 55..205 {
+            bg_text_peak = bg_text_peak.max(luma_at(&frame3, tile_w, x, y));
+        }
+        for x in 435..585 {
+            bg_text_peak = bg_text_peak.max(luma_at(&frame3, tile_w, x, y));
+        }
+        for x in 285..355 {
+            let l_nocut = luma_at(&frame3_no_cut, tile_w, x, y);
+            let l_cut = luma_at(&frame3, tile_w, x, y);
+            if l_nocut > 215.0 {
+                fg_nocut_sum += l_nocut;
+                fg_cut_sum += l_cut;
+                fg_text_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        fg_text_pixels > 200,
+        "expected unoccluded text pixels crossing foreground subject center, got {fg_text_pixels}"
+    );
+    let fg_cut_mean = fg_cut_sum / fg_text_pixels as f64;
+    let fg_nocut_mean = fg_nocut_sum / fg_text_pixels as f64;
+    let depth_occlusion_delta = bg_text_peak - fg_cut_mean;
+    let depth_vs_nocut_delta = fg_nocut_mean - fg_cut_mean;
+    assert!(
+        bg_text_peak > 210.0 && depth_occlusion_delta > 40.0 && depth_vs_nocut_delta > 40.0,
+        "Depth Cut must weave text behind foreground (bg_peak={bg_text_peak:.1}, fg_cut={fg_cut_mean:.1}, fg_nocut={fg_nocut_mean:.1}, delta={depth_occlusion_delta:.1})"
+    );
+
+    // -------------------------------------------------------------------------
+    // 5. Render Frame 4 (Local Optical Flow via StageMedia -> kino-platform ->
+    //    GpuCompositor + chromatic-ribbon + ink-bleed typography)
+    // -------------------------------------------------------------------------
+    // At scene time t=0.50 s and mediaSpeed=0.25 => source_time=0.125 s (exact 0.5 midpoint
+    // between 4 fps source frame 0 [bar x=72..108] and frame 1 [bar x=120..156] => midpoint x=114!).
+    let frame4 = comp
+        .render_frame_rgba(&doc_v2, "scene-flow", 0.5, &render_opts, Some(&media))
+        .expect("render frame 4 (optical flow midpoint)");
+
+    // Render identical scene with `mediaInterpolation: "blend"` to verify Flow sharpness > Blend!
+    let mut doc_blend = (*doc_v2).clone();
+    for sc in &mut doc_blend.scenes {
+        if sc.id == "scene-flow" {
+            for layer in &mut sc.layers {
+                if layer.id == "flow-clip" {
+                    layer.media_interpolation = Some(kino_schema::MediaInterpolation::Blend);
+                }
+            }
+        }
+    }
+    media.prepare(&mut comp, &doc_blend);
+    let frame4_blend = comp
+        .render_frame_rgba(&doc_blend, "scene-flow", 0.5, &render_opts, Some(&media))
+        .expect("render frame 4 blend comparison");
+
+    // Measure midpoint bar peak luma & edge sharpness inside the video clip region (x = 40 + 114 = 154, y = 148 + 92 = 240).
+    let clip_mid_y = 148 + 92;
+    let mid_bar_x = 40 + 114;
+    let flow_mid_luma = luma_at(&frame4, tile_w, mid_bar_x, clip_mid_y);
+    let blend_mid_luma = luma_at(&frame4_blend, tile_w, mid_bar_x, clip_mid_y);
+    let flow_mid_sharpness =
+        horizontal_edge_peak_gradient(&frame4, tile_w, clip_mid_y, 40 + 86, 40 + 142, 0);
+    let blend_mid_sharpness =
+        horizontal_edge_peak_gradient(&frame4_blend, tile_w, clip_mid_y, 40 + 86, 40 + 142, 0);
+    assert!(
+        flow_mid_luma > 180.0
+            && flow_mid_luma > blend_mid_luma + 80.0
+            && flow_mid_sharpness > blend_mid_sharpness * 1.4,
+        "Optical Flow must synthesize a sharp solid midpoint bar vs Blend ghosting (flow_luma={flow_mid_luma:.1}, blend_luma={blend_mid_luma:.1}, flow_sharp={flow_mid_sharpness:.1}, blend_sharp={blend_mid_sharpness:.1})"
+    );
+
+    // -------------------------------------------------------------------------
+    // 6. Stem-Aware 48 kHz Audio Mix Proof (StageMedia::scene_sound_with_config
+    //    -> kino-ml::stems::StemSeparator -> cache/stems -> AudioMixer::from_scene_with_stems)
+    // -------------------------------------------------------------------------
+    let stem_scene = doc_v2
+        .scenes
+        .iter()
+        .find(|s| s.id == "scene-stems")
+        .expect("scene-stems");
+    let clip_cache = DecodedClipCache::default_budget();
+    let mix = kino_agent::stage_media::scene_sound_with_config(
+        svc.media(),
+        stem_scene,
+        &clip_cache,
+        MixerConfig {
+            limiter_enabled: false,
+            ..MixerConfig::default()
+        },
+    );
+    assert!(
+        mix.problems.is_empty(),
+        "stem scene mix problems: {:?}",
+        mix.problems
+    );
+    let mut mixer = mix.mixer;
+    let rendered_audio = mixer.render_all(song_dur_s);
+
+    // Confirm `<data_dir>/cache/stems/<key>/{vocals,drums,bass,other}.wav` were populated!
+    let stems_cache_dir = tmp.path().join("cache").join("stems");
+    let stem_wav_count: usize = std::fs::read_dir(&stems_cache_dir)
+        .expect("read cache/stems dir")
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .flat_map(|dir| std::fs::read_dir(dir.path()).ok().into_iter().flatten())
+        .flatten()
+        .filter(|f| f.path().extension().and_then(|s| s.to_str()) == Some("wav"))
+        .count();
+    assert!(
+        stem_wav_count >= 4,
+        "expected >= 4 cached stem WAVs under cache/stems, found {stem_wav_count}"
+    );
+
+    let idx = |t: f64| (t * sr as f64).round() as usize;
+    let drums_before = high_band_hit_rms(&rendered_audio.left, &song_hits, idx(0.15), idx(0.95));
+    let drums_during = high_band_hit_rms(&rendered_audio.left, &song_hits, idx(1.10), idx(1.90));
+    let drum_dropout_db = linear_to_db(drums_before / drums_during.max(1e-9));
+
+    let bass_before = tone_mag_hz(&rendered_audio.left[idx(0.2)..idx(0.85)], sr, 80.0);
+    let bass_during = tone_mag_hz(&rendered_audio.left[idx(1.15)..idx(1.85)], sr, 80.0);
+    let bass_delta_db = linear_to_db(bass_during / bass_before.max(1e-9)).abs();
+
+    // Vocal-only ducking under voiceover active on [2.2, 3.2]:
+    let voc_before = tone_mag_hz(&rendered_audio.left[idx(0.2)..idx(0.85)], sr, 2000.0);
+    let voc_under_vo = tone_mag_hz(&rendered_audio.left[idx(2.35)..idx(3.05)], sr, 2000.0);
+    let voc_duck_db = linear_to_db(voc_before / voc_under_vo.max(1e-9));
+
+    assert!(
+        drum_dropout_db >= 18.0,
+        "drum dropout window [1.0, 2.0] must attenuate drums >= 18 dB (got {drum_dropout_db:.2} dB, before={drums_before:.5}, during={drums_during:.6})"
+    );
+    assert!(
+        bass_delta_db <= 1.0,
+        "bass stem must stay intact during drum dropout (delta={bass_delta_db:.2} dB)"
+    );
+    assert!(
+        voc_duck_db >= 6.0,
+        "vocal-only ducking must dip song vocals under voiceover >= 6 dB (got {voc_duck_db:.2} dB, before={voc_before:.5}, under_vo={voc_under_vo:.5})"
+    );
+
+    // -------------------------------------------------------------------------
+    // 7. Quality Checker Gate: 0 hard `Severity::Error` defects across all scenes!
+    // -------------------------------------------------------------------------
+    let mut fonts = FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, &doc_v2);
+    let mut hard_errors = Vec::new();
+    for scene in &doc_v2.scenes {
+        let report = check_scene(
+            &doc_v2,
+            scene,
+            &CheckOptions::default(),
+            &CheckContext {
+                output_fps: 30.0,
+                fonts: Some(&fonts),
+                ..CheckContext::default()
+            },
+        )
+        .expect("check_scene");
+        for finding in report.findings {
+            if finding.severity == Severity::Error {
+                hard_errors.push(format!(
+                    "{}: [{}] {}",
+                    scene.id, finding.rule, finding.message
+                ));
+            }
+        }
+    }
+    assert!(
+        hard_errors.is_empty(),
+        "expected 0 hard quality defects across Phase 5 scenes:\n{}",
+        hard_errors.join("\n")
+    );
+
+    // -------------------------------------------------------------------------
+    // 8. Export 2x2 x 640x360 = 1280x720 `phase5-cinema-showcase.png`!
+    // -------------------------------------------------------------------------
+    let mut sheet = RgbaImage::new(tile_w * 2, tile_h * 2);
+    let t1 = rgba_to_image(frame1, tile_w, tile_h);
+    let t2 = rgba_to_image(frame2, tile_w, tile_h);
+    let t3 = rgba_to_image(frame3, tile_w, tile_h);
+    let t4 = rgba_to_image(frame4, tile_w, tile_h);
+    imageops::replace(&mut sheet, &t1, 0, 0);
+    imageops::replace(&mut sheet, &t2, tile_w as i64, 0);
+    imageops::replace(&mut sheet, &t3, 0, tile_h as i64);
+    imageops::replace(&mut sheet, &t4, tile_w as i64, tile_h as i64);
+    let saved_d = save_contact_sheet("phase5-cinema-showcase.png", &sheet);
+
+    println!("\n=== HYPOTHESIS D: PHASE 5 CINEMA ENGINE PROOF ===");
+    println!(
+        "  3D Camera Parallax     : near(z=0)={near_shift:.1}px vs far(z=450)={far_shift:.1}px (diff={parallax_diff:.1}px, threshold > 15px)"
+    );
+    println!(
+        "  3D Optical DOF         : near_grad={near_grad:.1} vs far_grad={far_grad:.1} (sharp foreground, blurred background)"
+    );
+    println!(
+        "  Monocular Depth Cut    : bg_text_peak={bg_text_peak:.1}, fg_occluded={fg_cut_mean:.1}, fg_nocut={fg_nocut_mean:.1} (delta={depth_occlusion_delta:.1} luma, threshold > 40)"
+    );
+    println!(
+        "  Local Optical Flow     : flow_mid_luma={flow_mid_luma:.1} (sharp={flow_mid_sharpness:.1}) vs blend_mid_luma={blend_mid_luma:.1} (sharp={blend_mid_sharpness:.1})"
+    );
+    println!(
+        "  Stem-Aware Audio Mix   : drum_dropout={drum_dropout_db:.2} dB (bass_delta={bass_delta_db:.2} dB), vocal_duck={voc_duck_db:.2} dB, cached_wavs={stem_wav_count}"
+    );
+    println!(
+        "  Hard Quality Defects   : 0 across all {} scenes",
+        doc_v2.scenes.len()
+    );
+    if let Some(p) = saved_d {
+        println!("  Contact sheet PNG      : {}", p.display());
+    }
+}

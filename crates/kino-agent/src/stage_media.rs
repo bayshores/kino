@@ -2,27 +2,34 @@
 //! to the renderer. `look`, `render`, the server's frame route and the app's stage all draw
 //! through one of these.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kino_audio::DecodedClipCache;
-use kino_audio::dsp::{AudioMixer, MixerConfig, SceneMix};
+use kino_anim::{media_frame_state, media_interpolation_of};
+use kino_audio::dsp::{AudioMixer, ExternalStemBuffers, MixerConfig, SceneMix};
+use kino_audio::{DecodedClipCache, StereoAudio};
+use kino_ml::depth::{DepthBackend, DepthEstimator};
+use kino_ml::stems::{SeparatedStems, StemBackend, StemSeparator, StereoStem, stem_cache_paths};
+use kino_platform::optical_flow::interpolate_rgba_frame;
 use kino_render_gpu::ffmpeg_pipe::{FfmpegPipeDecoder, PipeDecodeOptions, probe_media};
 use kino_render_gpu::fit;
 use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
 use kino_render_gpu::{
-    ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor, LineArtDrawing,
-    RenderError, ScriptFrameAsk,
+    ExternalDepthFrame, ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor,
+    LineArtDrawing, RenderError, ScriptFrameAsk,
 };
-use kino_schema::{Document, Layer, LayerType, Scene};
-use kino_store::{MediaLibrary, document_media_ids, parse_media_source};
+use kino_schema::{Document, Layer, LayerType, MediaInterpolation, Scene};
+use kino_store::{CachePruner, MediaLibrary, document_media_ids, parse_media_source};
 use kino_text::{FontRegistrationMetadata, FontRegistry};
 use lru::LruCache;
+use sha2::{Digest, Sha256};
 
 /// Decoded pictures kept in memory, oldest use dropped first. Keyed by file, its size and
 /// modified time, and the drawn size.
@@ -37,6 +44,12 @@ const CLIP_RING_BYTES: usize = 64 * 1024 * 1024;
 const READ_AHEAD_SECONDS: f64 = 2.0;
 /// Frame lookups accept 1 ms of drift, like the engine's playback clock.
 const SAMPLE_TOLERANCE: f64 = 0.001;
+/// Interpolated slow-mo frames kept in memory (oldest dropped first).
+const FLOW_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Monocular depth maps kept in memory per stage (oldest dropped first).
+const DEPTH_MEM_CACHE_ENTRIES: usize = 32;
+/// Maximum working dimension for local monocular depth estimation before GPU bilinear sampling.
+const MAX_DEPTH_WORK_DIM: u32 = 640;
 
 /// A file as it was when it was read: a changed file is read again.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -93,14 +106,66 @@ struct OpenClip {
     used: Instant,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct FlowFrameKey {
+    file: FileStamp,
+    frame_a: usize,
+    frame_b: usize,
+    frac_milli: u16,
+    mode: MediaInterpolation,
+    size: (u32, u32),
+}
+
+struct FlowCache {
+    entries: LruCache<FlowFrameKey, ExternalRgbaFrame>,
+    bytes: usize,
+}
+
+impl FlowCache {
+    fn put(&mut self, key: FlowFrameKey, frame: &ExternalRgbaFrame) {
+        self.bytes += frame.rgba.len();
+        if let Some((_, old)) = self.entries.push(key, frame.clone()) {
+            self.bytes -= old.rgba.len();
+        }
+        while self.bytes > FLOW_CACHE_BYTES
+            && let Some((_, old)) = self.entries.pop_lru()
+        {
+            self.bytes -= old.rgba.len();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DepthMediaTarget {
+    layer: Layer,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct DepthCacheKey {
+    file: FileStamp,
+    frame_bucket: u64,
+    size: (u32, u32),
+}
+
+type DecodedClipFrame = ((u32, u32), Arc<Vec<u8>>);
+
 struct Opened {
     pictures: PictureCache,
+    flow_frames: FlowCache,
     gifs: LruCache<FileStamp, GifDecoder>,
     facts: HashMap<FileStamp, ClipFacts>,
     clips: Vec<OpenClip>,
     problems: BTreeSet<String>,
     /// Layer names by id, for what `problems` says.
     names: HashMap<String, String>,
+    /// Per-layer video frame interpolation mode (`Nearest`, `Blend`, `Flow`), populated in `prepare`.
+    interpolations: HashMap<String, MediaInterpolation>,
+    /// Visual media layers available as depth sources for `Layer::depth_cut`, populated in `prepare`.
+    depth_media: HashMap<String, DepthMediaTarget>,
+    /// Default depth media layer id when `DepthCutSpec::media_layer_id` is `None`.
+    default_depth_media: Option<String>,
+    /// In-memory LRU cache of estimated/loaded monocular depth maps.
+    depth_frames: LruCache<DepthCacheKey, ExternalDepthFrame>,
     /// Line art side files by src, read once (or `None`, its problem noted); emptied when the
     /// document changes (`prepare`) and past LINE_FILES.
     lines: HashMap<String, Option<Arc<crate::line_art::LineArtFile>>>,
@@ -117,6 +182,8 @@ pub struct StageMedia {
     library: MediaLibrary,
     ffmpeg: FfmpegPipeConfig,
     opened: Mutex<Opened>,
+    /// Lazily initialized only when a layer requests `depth_cut`, preserving O(1) cost otherwise.
+    depth_estimator: Mutex<Option<DepthEstimator>>,
 }
 
 impl StageMedia {
@@ -130,14 +197,34 @@ impl StageMedia {
                     entries: LruCache::new(entries(256)),
                     bytes: 0,
                 },
+                flow_frames: FlowCache {
+                    entries: LruCache::new(entries(32)),
+                    bytes: 0,
+                },
                 gifs: LruCache::new(entries(8)),
                 facts: HashMap::new(),
                 clips: Vec::new(),
                 problems: BTreeSet::new(),
                 names: HashMap::new(),
+                interpolations: HashMap::new(),
+                depth_media: HashMap::new(),
+                default_depth_media: None,
+                depth_frames: LruCache::new(entries(DEPTH_MEM_CACHE_ENTRIES)),
                 lines: HashMap::new(),
                 scripts: HashMap::new(),
             }),
+            depth_estimator: Mutex::new(None),
+        }
+    }
+
+    /// Sets the video frame interpolation mode for a single layer (useful when calling
+    /// `video_frame` directly without a prior `prepare`).
+    pub fn set_layer_interpolation(&self, layer_id: impl Into<String>, mode: MediaInterpolation) {
+        let mut opened = self.opened();
+        if mode == MediaInterpolation::Nearest {
+            opened.interpolations.remove(&layer_id.into());
+        } else {
+            opened.interpolations.insert(layer_id.into(), mode);
         }
     }
 
@@ -170,14 +257,51 @@ impl StageMedia {
     /// Adds the uploaded fonts and LUTs `doc` uses to a renderer that is kept between frames.
     pub fn prepare(&self, compositor: &mut GpuCompositor, doc: &Document) {
         self.register_fonts(compositor.fonts_mut(), doc);
-        self.opened().lines.clear();
-        self.opened().names = doc
+        let mut opened = self.opened();
+        opened.lines.clear();
+        opened.names = doc
             .scenes
             .iter()
             .flat_map(|scene| &scene.layers)
             .map(|layer| (layer.id.clone(), layer.name.clone()))
             .collect();
-        self.opened().scripts = doc
+        opened.interpolations = doc
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.layers)
+            .filter(|layer| layer.layer_type == LayerType::Video)
+            .filter_map(|layer| {
+                let mode = media_interpolation_of(layer);
+                (mode != MediaInterpolation::Nearest).then(|| (layer.id.clone(), mode))
+            })
+            .collect();
+        opened.depth_media.clear();
+        opened.default_depth_media = None;
+        for scene in &doc.scenes {
+            let scene_has_depth_cut = scene.layers.iter().any(|l| l.depth_cut.is_some());
+            for layer in &scene.layers {
+                if matches!(layer.layer_type, LayerType::Video | LayerType::Image)
+                    && !layer.src.is_empty()
+                {
+                    if opened.default_depth_media.is_none()
+                        && layer.visible
+                        && (scene_has_depth_cut || layer.layer_type == LayerType::Video)
+                    {
+                        opened.default_depth_media = Some(layer.id.clone());
+                    }
+                    opened.depth_media.insert(
+                        layer.id.clone(),
+                        DepthMediaTarget {
+                            layer: layer.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        if opened.default_depth_media.is_none() {
+            opened.default_depth_media = opened.depth_media.keys().next().cloned();
+        }
+        opened.scripts = doc
             .scenes
             .iter()
             .flat_map(|scene| scene.layers.iter().map(move |layer| (scene, layer)))
@@ -187,6 +311,7 @@ impl StageMedia {
                 (layer.id.clone(), Arc::new(script))
             })
             .collect();
+        drop(opened);
         for id in document_media_ids(doc) {
             if !id.ends_with(".cube") {
                 continue;
@@ -406,26 +531,23 @@ impl StageMedia {
         Ok(facts)
     }
 
-    fn clip_frame(
+    #[allow(clippy::too_many_arguments)]
+    fn decode_clip_frame_at(
         &self,
+        opened: &mut Opened,
         layer_id: &str,
-        src: &str,
+        file: &FileStamp,
+        path: &Path,
+        facts: &ClipFacts,
+        need: (u32, u32),
+        wanted: usize,
         time: f64,
-        size: (u32, u32),
-    ) -> Result<ExternalRgbaFrame, String> {
-        let (file, path, _) = self.file(src)?;
+        src: &str,
+    ) -> Result<DecodedClipFrame, String> {
         let unreadable = |e: RenderError| format!("{src} could not be read: {e}");
-        let mut opened = self.opened();
-        let facts = self
-            .clip_facts(&mut opened, &file, &path)
-            .map_err(unreadable)?;
-        let wanted =
-            (((time.max(0.0) + SAMPLE_TOLERANCE) * facts.fps) as usize).min(facts.last_frame);
-        let need = fit::contain_size(facts.size, size.0, size.1);
-
         let at = opened.clips.iter().position(|clip| {
             clip.layer_id == layer_id
-                && clip.file == file
+                && clip.file == *file
                 && big_enough(clip.size, need, facts.size)
         });
         let ready = at.filter(|&i| {
@@ -462,7 +584,7 @@ impl StageMedia {
                     ..PipeDecodeOptions::default()
                 };
                 let decoder =
-                    FfmpegPipeDecoder::open(&self.ffmpeg, &path, &options).map_err(unreadable)?;
+                    FfmpegPipeDecoder::open(&self.ffmpeg, path, &options).map_err(unreadable)?;
                 opened.clips.push(OpenClip {
                     layer_id: layer_id.to_string(),
                     file: file.clone(),
@@ -494,10 +616,140 @@ impl StageMedia {
         let Some((_, rgba)) = rgba else {
             return Err(format!("{src} has no picture at {time:.2}s"));
         };
+        Ok((clip.size, Arc::clone(rgba)))
+    }
+
+    fn clip_frame(
+        &self,
+        layer_id: &str,
+        src: &str,
+        time: f64,
+        size: (u32, u32),
+    ) -> Result<ExternalRgbaFrame, String> {
+        let (file, path, _) = self.file(src)?;
+        let unreadable = |e: RenderError| format!("{src} could not be read: {e}");
+        let mut opened = self.opened();
+        let mode = opened
+            .interpolations
+            .get(layer_id)
+            .copied()
+            .unwrap_or(MediaInterpolation::Nearest);
+        let facts = self
+            .clip_facts(&mut opened, &file, &path)
+            .map_err(unreadable)?;
+        let need = fit::contain_size(facts.size, size.0, size.1);
+
+        if matches!(mode, MediaInterpolation::Blend | MediaInterpolation::Flow) {
+            let exact = (time.max(0.0) * facts.fps).clamp(0.0, facts.last_frame as f64);
+            let idx_a = (exact.floor() as usize).min(facts.last_frame);
+            let idx_b = (idx_a + 1).min(facts.last_frame);
+            let frac = (exact - idx_a as f64).clamp(0.0, 1.0) as f32;
+            if idx_a != idx_b && frac > 1e-3 && frac < 1.0 - 1e-3 {
+                let frac_milli = (frac * 1000.0).round() as u16;
+                let flow_key = FlowFrameKey {
+                    file: file.clone(),
+                    frame_a: idx_a,
+                    frame_b: idx_b,
+                    frac_milli,
+                    mode,
+                    size,
+                };
+                if let Some(cached) = opened.flow_frames.entries.get(&flow_key) {
+                    return Ok(cached.clone());
+                }
+                let (size_a, rgba_a) = self.decode_clip_frame_at(
+                    &mut opened,
+                    layer_id,
+                    &file,
+                    &path,
+                    &facts,
+                    need,
+                    idx_a,
+                    time,
+                    src,
+                )?;
+                let (size_b, rgba_b) = self.decode_clip_frame_at(
+                    &mut opened,
+                    layer_id,
+                    &file,
+                    &path,
+                    &facts,
+                    need,
+                    idx_b,
+                    time,
+                    src,
+                )?;
+                drop(opened);
+
+                let interp_rgba = if size_a == size_b {
+                    Arc::new(interpolate_rgba_frame(
+                        &rgba_a, &rgba_b, size_a.0, size_a.1, frac, mode,
+                    ))
+                } else {
+                    rgba_a
+                };
+                let frame = ExternalRgbaFrame {
+                    width: size_a.0,
+                    height: size_a.1,
+                    rgba: interp_rgba,
+                    premultiplied: !facts.see_through,
+                    content_hash: 0,
+                };
+                let mut frame = fit::contain(frame, size.0, size.1);
+                frame.content_hash = hash_of(&(
+                    &file,
+                    idx_a,
+                    idx_b,
+                    frac_milli,
+                    mode,
+                    frame.width,
+                    frame.height,
+                ));
+                self.opened().flow_frames.put(flow_key, &frame);
+                return Ok(frame);
+            }
+            let single = if frac >= 1.0 - 1e-3 { idx_b } else { idx_a };
+            let (clip_size, rgba) = self.decode_clip_frame_at(
+                &mut opened,
+                layer_id,
+                &file,
+                &path,
+                &facts,
+                need,
+                single,
+                time,
+                src,
+            )?;
+            let frame = ExternalRgbaFrame {
+                width: clip_size.0,
+                height: clip_size.1,
+                rgba,
+                premultiplied: !facts.see_through,
+                content_hash: 0,
+            };
+            drop(opened);
+            let mut frame = fit::contain(frame, size.0, size.1);
+            frame.content_hash = hash_of(&(&file, single, frame.width, frame.height));
+            return Ok(frame);
+        }
+
+        let wanted =
+            (((time.max(0.0) + SAMPLE_TOLERANCE) * facts.fps) as usize).min(facts.last_frame);
+        let (clip_size, rgba) = self.decode_clip_frame_at(
+            &mut opened,
+            layer_id,
+            &file,
+            &path,
+            &facts,
+            need,
+            wanted,
+            time,
+            src,
+        )?;
         let frame = ExternalRgbaFrame {
-            width: clip.size.0,
-            height: clip.size.1,
-            rgba: Arc::clone(rgba),
+            width: clip_size.0,
+            height: clip_size.1,
+            rgba,
             premultiplied: !facts.see_through,
             content_hash: 0,
         };
@@ -505,6 +757,110 @@ impl StageMedia {
         let mut frame = fit::contain(frame, size.0, size.1);
         frame.content_hash = hash_of(&(&file, wanted, frame.width, frame.height));
         Ok(frame)
+    }
+
+    fn resolve_depth_frame(
+        &self,
+        media_layer_id: Option<&str>,
+        time: f64,
+    ) -> Result<ExternalDepthFrame, String> {
+        let target = {
+            let opened = self.opened();
+            media_layer_id
+                .and_then(|id| opened.depth_media.get(id))
+                .or_else(|| {
+                    opened
+                        .default_depth_media
+                        .as_deref()
+                        .and_then(|id| opened.depth_media.get(id))
+                })
+                .cloned()
+        }
+        .ok_or_else(|| "no media layer available for depthCut".to_string())?;
+
+        let work_size = working_depth_size(target.layer.width, target.layer.height);
+        let (file, _, fixed_frame) = self.file(&target.layer.src)?;
+        let (frame_bucket, rgba_frame) = match target.layer.layer_type {
+            LayerType::Image => {
+                let frame = self.picture(&target.layer.src, time, work_size)?;
+                let bucket = if file.id.ends_with(".gif") {
+                    fixed_frame.map_or_else(|| (time.max(0.0) * 30.0).round() as u64, u64::from)
+                } else {
+                    0
+                };
+                (bucket, frame)
+            }
+            LayerType::Video => {
+                let state = media_frame_state(&target.layer, time);
+                let source_time = state.source_time.max(0.0);
+                let frame =
+                    self.clip_frame(&target.layer.id, &target.layer.src, source_time, work_size)?;
+                let bucket = (source_time * 30.0).round() as u64;
+                (bucket, frame)
+            }
+            _ => {
+                return Err(format!(
+                    "depthCut media layer \"{}\" is not an image or video",
+                    target.layer.name
+                ));
+            }
+        };
+
+        let mem_key = DepthCacheKey {
+            file: file.clone(),
+            frame_bucket,
+            size: (rgba_frame.width, rgba_frame.height),
+        };
+        if let Some(cached) = self.opened().depth_frames.get(&mem_key) {
+            return Ok(cached.clone());
+        }
+
+        let straight = unpremultiply_if_needed(&rgba_frame);
+        let data_dir = self.library.media_root().parent().map(Path::to_path_buf);
+        let cache_key = sha256_cache_key(
+            "depth",
+            &file,
+            frame_bucket,
+            rgba_frame.width,
+            rgba_frame.height,
+        );
+
+        let result = {
+            let mut guard = self
+                .depth_estimator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let estimator = guard.get_or_insert_with(|| {
+                let dir = data_dir.as_deref().unwrap_or_else(|| Path::new("."));
+                DepthEstimator::new(dir)
+            });
+            if let Some(ref dir) = data_dir {
+                estimator.estimate_or_load_rgba(
+                    dir,
+                    &cache_key,
+                    &straight,
+                    rgba_frame.width,
+                    rgba_frame.height,
+                )
+            } else {
+                estimator.estimate_rgba(&straight, rgba_frame.width, rgba_frame.height)
+            }
+        }
+        .map_err(|e| format!("monocular depth estimation failed: {e}"))?;
+
+        if result.backend != DepthBackend::DiskCache
+            && let Some(ref dir) = data_dir
+        {
+            let _ = CachePruner::new(dir).prune_depth(None, None, now_epoch_ms());
+        }
+
+        let ext = ExternalDepthFrame {
+            width: result.depth.width,
+            height: result.depth.height,
+            values: result.depth.values,
+        };
+        self.opened().depth_frames.put(mem_key, ext.clone());
+        Ok(ext)
     }
 
     fn note_problem(&self, reason: String) {
@@ -602,10 +958,20 @@ impl ExternalLayerSource for StageMedia {
             })
             .ok()
     }
+
+    /// Monocular depth map (`0.0` = near, `1.0` = far) for a footage/image layer driving
+    /// `Layer::depth_cut`, backed by local `DepthEstimator` + bounded `cache/depth` LRU cache.
+    fn depth_frame(&self, media_layer_id: Option<&str>, time: f64) -> Option<ExternalDepthFrame> {
+        self.resolve_depth_frame(media_layer_id, time).ok()
+    }
 }
 
 /// What a scene sounds like with a caller-supplied mixer configuration (e.g. `-1.6 dBTP` headroom
 /// for lossy AAC export).
+///
+/// When any visible audio/video layer carries `stem_mix`, separates/loads its 4 local stems
+/// (`vocals`, `drums`, `bass`, `other`) via `kino-ml::stems::StemSeparator` + bounded
+/// `cache/stems` (512 MiB LRU) and attaches them through `AudioMixer::from_scene_with_stems`.
 pub fn scene_sound_with_config(
     library: &MediaLibrary,
     scene: &Scene,
@@ -616,7 +982,176 @@ pub fn scene_sound_with_config(
         let path = library.media_path(&parse_media_source(src)?.id);
         path.is_file().then_some(path)
     };
-    AudioMixer::from_scene(scene, find, cache, config)
+    let needs_stems = scene.layers.iter().any(|layer| {
+        layer.visible
+            && !layer.src.is_empty()
+            && matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
+            && layer.stem_mix.is_some()
+    });
+    if !needs_stems {
+        return AudioMixer::from_scene(scene, find, cache, config);
+    }
+
+    let data_dir = library.media_root().parent().map(Path::to_path_buf);
+    let separator: RefCell<Option<StemSeparator>> = RefCell::new(None);
+    let find_stems = |layer: &Layer| -> Option<ExternalStemBuffers> {
+        layer.stem_mix.as_ref()?;
+        let media = parse_media_source(&layer.src)?;
+        let path = library.media_path(&media.id);
+        let meta = std::fs::metadata(&path).ok()?;
+        let stamp = FileStamp {
+            id: media.id,
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        };
+        let cache_key = sha256_cache_key("stems", &stamp, 0, 0, 0);
+
+        if let Some(ref dir) = data_dir
+            && let Ok(paths) = stem_cache_paths(dir, &cache_key)
+            && paths.all_exist()
+            && let Ok(buffers) = ExternalStemBuffers::from_paths(
+                &paths.vocals,
+                &paths.drums,
+                &paths.bass,
+                &paths.other,
+                cache,
+            )
+        {
+            return Some(buffers);
+        }
+
+        let audio = cache.get_or_decode(&path).ok()?;
+        if audio.left.is_empty() {
+            return None;
+        }
+        let mut sep_slot = separator.borrow_mut();
+        let sep = sep_slot.get_or_insert_with(|| {
+            let dir = data_dir.as_deref().unwrap_or_else(|| Path::new("."));
+            StemSeparator::new(dir)
+        });
+        let result = if let Some(ref dir) = data_dir {
+            let res = sep
+                .separate_or_load(
+                    dir,
+                    &cache_key,
+                    &audio.left,
+                    &audio.right,
+                    audio.sample_rate,
+                )
+                .ok()?;
+            if res.backend != StemBackend::DiskCache {
+                let _ = CachePruner::new(dir).prune_stems(None, None, now_epoch_ms());
+            }
+            res
+        } else {
+            sep.separate_stereo(&audio.left, &audio.right, audio.sample_rate)
+                .ok()?
+        };
+        Some(separated_stems_to_buffers(&result.stems))
+    };
+
+    AudioMixer::from_scene_with_stems(scene, find, find_stems, cache, config)
+}
+
+fn stem_to_stereo_audio(stem: &StereoStem) -> Arc<StereoAudio> {
+    Arc::new(StereoAudio::new(
+        stem.left.clone(),
+        stem.right.clone(),
+        stem.sample_rate,
+        stem.sample_rate,
+        2,
+    ))
+}
+
+fn separated_stems_to_buffers(stems: &SeparatedStems) -> ExternalStemBuffers {
+    ExternalStemBuffers::new(
+        stem_to_stereo_audio(&stems.vocals),
+        stem_to_stereo_audio(&stems.drums),
+        stem_to_stereo_audio(&stems.bass),
+        stem_to_stereo_audio(&stems.other),
+    )
+}
+
+fn working_depth_size(layer_w: f64, layer_h: f64) -> (u32, u32) {
+    let w = if layer_w.is_finite() && layer_w > 1.0 {
+        layer_w
+    } else {
+        640.0
+    };
+    let h = if layer_h.is_finite() && layer_h > 1.0 {
+        layer_h
+    } else {
+        360.0
+    };
+    let max_dim = w.max(h);
+    let scale = if max_dim > f64::from(MAX_DEPTH_WORK_DIM) {
+        f64::from(MAX_DEPTH_WORK_DIM) / max_dim
+    } else {
+        1.0
+    };
+    (
+        (w * scale)
+            .round()
+            .clamp(16.0, f64::from(MAX_DEPTH_WORK_DIM)) as u32,
+        (h * scale)
+            .round()
+            .clamp(16.0, f64::from(MAX_DEPTH_WORK_DIM)) as u32,
+    )
+}
+
+fn unpremultiply_if_needed(frame: &ExternalRgbaFrame) -> Cow<'_, [u8]> {
+    if !frame.premultiplied {
+        return Cow::Borrowed(&frame.rgba);
+    }
+    let has_semi_alpha = frame
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] > 0 && px[3] < 255);
+    if !has_semi_alpha {
+        return Cow::Borrowed(&frame.rgba);
+    }
+    let mut out = Vec::with_capacity(frame.rgba.len());
+    for px in frame.rgba.as_chunks::<4>().0 {
+        let a = px[3];
+        if a == 0 || a == 255 {
+            out.extend_from_slice(px);
+        } else {
+            let af = f32::from(a) / 255.0;
+            out.push((f32::from(px[0]) / af).clamp(0.0, 255.0).round() as u8);
+            out.push((f32::from(px[1]) / af).clamp(0.0, 255.0).round() as u8);
+            out.push((f32::from(px[2]) / af).clamp(0.0, 255.0).round() as u8);
+            out.push(a);
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn sha256_cache_key(prefix: &str, file: &FileStamp, frame_bucket: u64, w: u32, h: u32) -> String {
+    let mod_ms = file
+        .modified
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_millis());
+    let mut hasher = Sha256::new();
+    hasher.update(prefix.as_bytes());
+    hasher.update(b":");
+    hasher.update(file.id.as_bytes());
+    hasher.update(b":");
+    hasher.update(file.size.to_le_bytes());
+    hasher.update(mod_ms.to_le_bytes());
+    hasher.update(frame_bucket.to_le_bytes());
+    hasher.update(w.to_le_bytes());
+    hasher.update(h.to_le_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    format!("{prefix}_{}", &digest[..32])
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// What a scene sounds like: every audible layer with its timing, volume moves and filters.
