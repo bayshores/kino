@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kino_render_gpu::FfmpegPipeConfig;
 use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media};
@@ -302,6 +302,9 @@ pub(crate) struct RefRecord {
     /// seconds, vision, text), read once by Apple Vision when it is measured (`ref_text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<crate::ref_text::RefFingerprint>,
+    /// File `(size, mtime_epoch_s)` stamp matching the cached `RefDna` under `inspire/dna/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dna_stamp: Option<(u64, i64)>,
 }
 
 /// A reference's look as the original's fingerprint keeps it (`fingerprint.mjs look`): the
@@ -714,8 +717,34 @@ fn strip_command(file: &Path, at: f64, out: &Path) -> Command {
     cmd
 }
 
+/// Bounded handoff stash transferring the just-extracted single-pass 7-flag `VisionExtract`
+/// from `measure_file` (called directly or via `ref_fetch::study_youtube`) to `study_reference`
+/// without decoding the video twice.
+fn vision_stash() -> &'static Mutex<HashMap<String, crate::ref_text::VisionExtract>> {
+    static STASH: OnceLock<Mutex<HashMap<String, crate::ref_text::VisionExtract>>> =
+        OnceLock::new();
+    STASH.get_or_init(Mutex::default)
+}
+
+fn stash_vision_extract(id: &str, extract: crate::ref_text::VisionExtract) {
+    if let Ok(mut map) = vision_stash().lock() {
+        if map.len() >= 4 {
+            map.clear();
+        }
+        map.insert(id.to_string(), extract);
+    }
+}
+
+fn take_vision_extract(id: &str) -> crate::ref_text::VisionExtract {
+    vision_stash()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(id))
+        .unwrap_or_default()
+}
+
 /// Measures a local video and makes its strips, one ffmpeg run after another, then reads its
-/// text with `helper` (`ref_text::text_helper`, or why there is none). Blocking.
+/// 7-flag Vision stream with `helper` (`ref_text::text_helper`, or why there is none). Blocking.
 pub(crate) fn measure_file(
     data_dir: &Path,
     id: &str,
@@ -740,6 +769,7 @@ pub(crate) fn measure_file(
         look: None,
         heard: None,
         fingerprint: None,
+        dna_stamp: None,
     };
     let scan = match scan_reference(path) {
         Ok(scan) => scan,
@@ -799,13 +829,15 @@ pub(crate) fn measure_file(
         ..look
     });
     record.strips = strips;
-    record.fingerprint = Some(crate::ref_text::measure_text(
+    let (fp, vision_extract) = crate::ref_text::measure_text_and_vision(
         path,
         scan.size,
         scan.duration.min(crate::ref_text::MEASURE_SECONDS),
         (scan.frames, &scan.cuts),
         helper,
-    ));
+    );
+    record.fingerprint = Some(fp);
+    stash_vision_extract(id, vision_extract);
     record
 }
 
@@ -1181,8 +1213,10 @@ pub(crate) async fn study_reference(
         text("maker"),
     );
     let repo_root = svc.config().repo_root.clone();
+    let audio_data_dir = data_dir.clone();
+    let audio_repo_root = repo_root.clone();
     let _job = crate::ref_fetch::job_lock().lock().await;
-    tokio::task::spawn_blocking(move || {
+    let mut record = tokio::task::spawn_blocking(move || {
         let helper = crate::ref_text::text_helper(repo_root);
         match local {
             Some(file) => Ok(measure_file(&data_dir, &rid, &file, helper)),
@@ -1197,7 +1231,68 @@ pub(crate) async fn study_reference(
         }
     })
     .await
-    .map_err(|e| format!("its measure stopped: {e}"))?
+    .map_err(|e| format!("its measure stopped: {e}"))??;
+
+    // Immediately run serialized audio/CLAP/J-L extraction and assemble + cache full RefDna
+    // while still holding job_lock (strictly serialized, never parallel ffmpeg/Whisper).
+    let vision = take_vision_extract(&record.id);
+    if record.duration > 0.0
+        && let Some(clip_path) = record
+            .file
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+    {
+        let cuts = record.cuts.clone().unwrap_or_default();
+        let (sound_dna, music_sections) = match crate::ref_heard::measure_heard_and_sound_dna(
+            &clip_path,
+            record.duration,
+            &cuts,
+            &audio_data_dir,
+            audio_repo_root,
+        )
+        .await
+        {
+            Ok((heard, sound_dna, sections)) => {
+                record.heard = Some(heard);
+                (sound_dna, sections)
+            }
+            Err(_) => (kino_schema::SoundDna::default(), Vec::new()),
+        };
+
+        let (source_size, source_mtime) = crate::ref_dna::file_stamp(&clip_path);
+        record.dna_stamp = Some((source_size, source_mtime));
+        let strips = record.strips.clone();
+        let ref_id = record.id.clone();
+        let duration_s = record.duration;
+        let fps = record.fps.unwrap_or(24.0);
+        let ref_text = record.fingerprint.as_ref().and_then(|f| f.text.clone());
+        let dna_dir = audio_data_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let strip_frames = crate::ref_dna::decode_strip_midframes(&strips);
+            let static_loop = crate::inspire::check_frames_static_loop(&strip_frames);
+            let mut dna = crate::ref_dna::build_ref_dna(crate::ref_dna::RefDnaBuildInput {
+                ref_id: &ref_id,
+                source_size,
+                source_mtime,
+                duration_s,
+                fps,
+                cuts: &cuts,
+                vision: &vision,
+                ref_text: ref_text.as_ref(),
+                strip_frames: &strip_frames,
+                sound: sound_dna,
+                music_sections: &music_sections,
+            });
+            if static_loop {
+                dna.richness_score = dna.richness_score.min(0.15);
+            }
+            let _ = crate::ref_dna::save_ref_dna_cached(&dna_dir, &dna);
+        })
+        .await;
+    }
+
+    Ok(record)
 }
 
 fn project_of(
@@ -1325,6 +1420,7 @@ pub(crate) async fn handle_save(
                         look: None,
                         heard: None,
                         fingerprint: None,
+                        dna_stamp: None,
                     }
                 }
             };
@@ -1366,17 +1462,22 @@ pub(crate) async fn handle_save(
     } else {
         format!("\n{}", no_strips_line(&record))
     };
-    let mut answer = ToolResponse::ok(
-        json!({
-            "topic": "inspire",
-            "id": id,
-            "saved": count,
-            "strips": record.strips.len(),
-            "take": take,
-            "key": key,
-        }),
-        format!("Saved {id}{as_key} in {project_id} ({count} saved).{takes}{frames}"),
-    );
+    let mut resp_data = json!({
+        "topic": "inspire",
+        "id": id,
+        "saved": count,
+        "strips": record.strips.len(),
+        "take": take,
+        "key": key,
+    });
+    let mut text = format!("Saved {id}{as_key} in {project_id} ({count} saved).{takes}{frames}");
+    if let Some(dna) = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record) {
+        let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(&dna);
+        text.push('\n');
+        text.push_str(&dna_text);
+        resp_data["dna"] = dna_json;
+    }
+    let mut answer = ToolResponse::ok(resp_data, text);
     if strips_ready(&record) {
         answer = answer.with_next(format!("look {{mode:\"reference\", ref:\"{id}\"}}"));
     }
@@ -1680,13 +1781,19 @@ pub(crate) async fn look_reference(
         }
         None => (String::new(), None),
     };
-    let answer = ToolResponse::ok(
-        json!({ "mode": "reference", "rev": rev, "ref": id, "strips": times, "path": path }),
-        format!(
-            "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}{labeled}",
-            rows.join(" · ")
-        ),
+    let mut data =
+        json!({ "mode": "reference", "rev": rev, "ref": id, "strips": times, "path": path });
+    let mut text = format!(
+        "reference {id} strips ({where_words}): {}. Each row: 6 frames 1/12 s apart from 0.25 s before the moment, 240 px wide.{take}\n{REFERENCE_LOOKUP}{labeled}",
+        rows.join(" · ")
     );
+    if let Some(dna) = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record) {
+        let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(&dna);
+        text.push('\n');
+        text.push_str(&dna_text);
+        data["dna"] = dna_json;
+    }
+    let answer = ToolResponse::ok(data, text);
     Ok(match labeled_next.or(label_call) {
         Some(call) => with_call(answer, call),
         None => answer,
@@ -1935,6 +2042,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     let media = StageMedia::new(svc.media());
     let pid = project_id.to_string();
     let dir = data_dir.clone();
+    let versus_doc = Arc::clone(&doc);
     let plan = tokio::task::spawn_blocking(move || -> Result<VersusPlan, AgentError> {
         let scene_refs: Vec<&Scene> = scenes.iter().collect();
         let refs: Vec<VersusRef> = refs
@@ -2054,7 +2162,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                 .map(|t| (*t, VERSUS_EDGE))
                 .chain(times.iter().map(|t| (*t, crate::versus_pairs::SOFT_EDGE)))
                 .collect();
-            let frames = crate::look::render_sized(&media, &doc, scene, &wanted)?;
+            let frames = crate::look::render_sized(&media, &versus_doc, scene, &wanted)?;
             let (small, big) = frames.split_at(mine.len());
             for (k, &i) in mine.iter().enumerate() {
                 tiles[i] = small.get(k).cloned();
@@ -2158,6 +2266,16 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             .collect();
         let shown: Vec<RgbaFrameBuffer> =
             pairs.iter().map(|pair| tiles[pair.slot].clone()).collect();
+        let edit_tiles_rgba: Vec<kino_quality::pixels::RgbaFrame> = shown
+            .iter()
+            .map(|f| kino_quality::pixels::RgbaFrame {
+                width: f.width,
+                height: f.height,
+                pixels: f.data.clone(),
+                cover: None,
+                script_issues: Vec::new(),
+            })
+            .collect();
         let stills: Vec<Option<String>> = pairs.iter().map(|pair| pair.still.clone()).collect();
         let (w, h) = tiles.first().map_or((1, 1), |f| (f.width, f.height));
         let image = versus_image(&shown, w, h, &stills, &labels)?;
@@ -2172,6 +2290,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             soft,
             path,
             pool: refs.iter().any(|one| !one.moments.is_empty()),
+            edit_tiles: edit_tiles_rgba,
         })
     })
     .await
@@ -2187,6 +2306,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         soft,
         path,
         pool,
+        edit_tiles,
     } = plan;
     let same = pairs.iter().filter(|p| p.still.is_some() && p.same).count();
     let other = pairs
@@ -2298,10 +2418,26 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             one
         })
         .collect();
-    Ok(ToolResponse::ok(
-        json!({ "mode": "versus", "rev": rev, "path": path, "rows": data_rows }),
-        lines.join("\n"),
-    ))
+
+    // Structural DNA deltas paired with ready 1-call transfer ops when cached RefDna exists.
+    let ref_dnas: Vec<kino_schema::RefDna> = records
+        .iter()
+        .filter_map(|(_, rec)| {
+            rec.as_ref()
+                .and_then(|r| crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, r))
+        })
+        .collect();
+    let (dna_lines, dna_deltas) =
+        crate::ref_dna::format_versus_dna_deltas(&doc, &edit_tiles, &ref_dnas);
+    if !dna_lines.is_empty() {
+        lines.extend(dna_lines);
+    }
+
+    let mut payload = json!({ "mode": "versus", "rev": rev, "path": path, "rows": data_rows });
+    if !dna_deltas.is_null() {
+        payload["dnaDeltas"] = dna_deltas;
+    }
+    Ok(ToolResponse::ok(payload, lines.join("\n")))
 }
 
 /// The craft rows of a reference_drift finding versus reads (`versus.mjs craftRow`).
@@ -2465,6 +2601,8 @@ struct VersusPlan {
     path: PathBuf,
     /// Some saved reference has moments.
     pool: bool,
+    /// Rendered tiles of the edit for structural Oklab DNA delta comparison.
+    edit_tiles: Vec<kino_quality::pixels::RgbaFrame>,
 }
 
 /// The loudest change of an edit cut without fit_music, in seconds: each heard music layer's saved
@@ -2880,6 +3018,7 @@ mod tests {
                 }],
                 ..Default::default()
             }),
+            dna_stamp: None,
         };
 
         let mut saved = SavedRefs::default();

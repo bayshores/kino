@@ -41,6 +41,336 @@ const REJECTED_MARKERS: [&str; 6] = [
     "editorial only",
 ];
 
+/// Generic low-effort / template / compilation title markers (no third-party editor names).
+const SLOP_TITLE_MARKERS: [&str; 22] = [
+    "free template",
+    "template download",
+    "edit template",
+    "free preset",
+    "preset pack",
+    "transition pack",
+    "tutorial",
+    "how to edit",
+    "how to make",
+    "step by step",
+    "no copyright",
+    "royalty free",
+    "green screen",
+    "1 hour",
+    "10 hours",
+    "looped",
+    "seamless loop",
+    "slideshow",
+    "stock footage",
+    "free overlay",
+    "shorts compilation",
+    "full livestream",
+];
+
+/// Generic low-effort maker / aggregator channel markers.
+const SLOP_MAKER_MARKERS: [&str; 8] = [
+    "free templates",
+    "no copyright",
+    "royalty free",
+    "stock footage",
+    "green screen",
+    "preset pack",
+    "overlay pack",
+    "free overlays",
+];
+
+/// Slop-vetting verdict for a candidate reference edit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlopVerdict {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doubt: Vec<String>,
+    pub richness_score: f32,
+    pub static_loop: bool,
+}
+
+/// Check whether a sequence of normalized keyframe embeddings represents a static loop via
+/// `kino_ml::embeddings::same_frames` (SigLIP threshold >= 0.90).
+pub fn vet_static_loop_vectors(frame_vecs: &[&[f32]]) -> bool {
+    kino_ml::embeddings::same_frames(frame_vecs)
+}
+
+/// Compact L2-normalized spatial RGB descriptor for a frame when local SigLIP weights are absent,
+/// fed into `kino_ml::embeddings::same_frames` so static loops are still caught deterministically.
+fn spatial_frame_descriptor(frame: &kino_quality::pixels::RgbaFrame) -> Vec<f32> {
+    const GRID: usize = 4; // 4x4 grid x 3 RGB channels = 48 dims
+    let mut vec = vec![0.0_f32; GRID * GRID * 3];
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    if w == 0 || h == 0 || frame.pixels.len() < w * h * 4 {
+        return vec;
+    }
+    let mut counts = [0u32; GRID * GRID];
+    let step = ((w.min(h)) / 32).max(1);
+    for y in (0..h).step_by(step) {
+        let gy = (y * GRID / h).min(GRID - 1);
+        for x in (0..w).step_by(step) {
+            let gx = (x * GRID / w).min(GRID - 1);
+            let cell = gy * GRID + gx;
+            let at = (y * w + x) * 4;
+            vec[cell * 3] += f32::from(frame.pixels[at]) / 255.0;
+            vec[cell * 3 + 1] += f32::from(frame.pixels[at + 1]) / 255.0;
+            vec[cell * 3 + 2] += f32::from(frame.pixels[at + 2]) / 255.0;
+            counts[cell] += 1;
+        }
+    }
+    for (cell, &n) in counts.iter().enumerate() {
+        if n > 0 {
+            let inv = 1.0 / n as f32;
+            vec[cell * 3] *= inv;
+            vec[cell * 3 + 1] *= inv;
+            vec[cell * 3 + 2] *= inv;
+        }
+    }
+    // Center around global channel mean so uniform brightness shifts do not inflate cosine.
+    let mean: f32 = vec.iter().sum::<f32>() / vec.len() as f32;
+    let centered: Vec<f32> = vec.iter().map(|&v| v - mean).collect();
+    let has_variance = centered.iter().any(|v| v.abs() > 1e-4);
+    if has_variance {
+        kino_ml::embeddings::l2_normalize(&centered)
+    } else {
+        // Pure solid frames: keep raw normalized vector so identical solid frames match >= 0.99.
+        kino_ml::embeddings::l2_normalize(&vec)
+    }
+}
+
+/// Detect whether decoded reference strip frames are a static single-picture loop, using local
+/// SigLIP embeddings when available and falling back to normalized spatial RGB descriptors,
+/// evaluated via `kino_ml::embeddings::same_frames`.
+pub(crate) fn check_frames_static_loop(frames: &[(f64, kino_quality::pixels::RgbaFrame)]) -> bool {
+    if frames.len() < 4 {
+        return false;
+    }
+    let sampled: Vec<&kino_quality::pixels::RgbaFrame> =
+        if frames.len() <= kino_ml::embeddings::LOOK_KEYFRAMES {
+            frames.iter().map(|(_, f)| f).collect()
+        } else {
+            (0..kino_ml::embeddings::LOOK_KEYFRAMES)
+                .map(|i| {
+                    let idx = (i * (frames.len() - 1)) / (kino_ml::embeddings::LOOK_KEYFRAMES - 1);
+                    &frames[idx].1
+                })
+                .collect()
+        };
+
+    // Prefer local SigLIP vision embeddings when installed on this Mac.
+    if let Some(paths) = kino_ml::SiglipModelPaths::discover_local() {
+        let mut embedder = kino_ml::SiglipEmbedder::new(kino_ml::OnnxRuntimeManager::new(), paths);
+        if embedder.is_vision_ready() {
+            let mut vecs: Vec<Vec<f32>> = Vec::with_capacity(sampled.len());
+            for frame in &sampled {
+                if let Some(img) =
+                    image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels.clone())
+                    && let Ok(emb) = embedder.embed_image(&image::DynamicImage::ImageRgba8(img))
+                {
+                    vecs.push(kino_ml::embeddings::l2_normalize(&emb));
+                }
+            }
+            if vecs.len() >= 4 {
+                let refs: Vec<&[f32]> = vecs.iter().map(Vec::as_slice).collect();
+                return vet_static_loop_vectors(&refs);
+            }
+        }
+    }
+
+    // Fallback when SigLIP weights are absent: normalized spatial descriptors -> same_frames.
+    let vecs: Vec<Vec<f32>> = sampled
+        .iter()
+        .map(|frame| spatial_frame_descriptor(frame))
+        .collect();
+    let refs: Vec<&[f32]> = vecs.iter().map(Vec::as_slice).collect();
+    vet_static_loop_vectors(&refs)
+}
+
+/// Vet a reference search candidate for slop markers (template/tutorial/loop titles, aggregator
+/// channels, awkward durations, and static loops) and compute a `[0.0, 1.0]` richness score.
+pub fn vet_search_candidate(
+    title: &str,
+    maker: &str,
+    duration: Option<f64>,
+    static_loop: bool,
+    cached_dna_richness: Option<f32>,
+) -> SlopVerdict {
+    let mut doubt = Vec::new();
+    let t_lower = title.to_ascii_lowercase();
+    let m_lower = maker.to_ascii_lowercase();
+
+    for marker in SLOP_TITLE_MARKERS {
+        if t_lower.contains(marker) {
+            doubt.push(format!("title:\"{marker}\""));
+            if doubt.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if t_lower.contains("#shorts") && duration.is_some_and(|d| d < 12.0) {
+        doubt.push("short-form-tag".to_string());
+    }
+    for marker in SLOP_MAKER_MARKERS {
+        if m_lower.contains(marker) {
+            doubt.push(format!("maker:\"{marker}\""));
+            break;
+        }
+    }
+    if let Some(dur) = duration
+        && dur.is_finite()
+    {
+        if dur < 6.0 {
+            doubt.push(format!("too short ({dur:.0}s)"));
+        } else if dur > 600.0 {
+            doubt.push(format!(
+                "too long ({:.0}m, likely stream/compilation)",
+                dur / 60.0
+            ));
+        } else if dur > 300.0 {
+            doubt.push(format!("long ({:.1}m)", dur / 60.0));
+        }
+    }
+    if static_loop {
+        doubt.push("same frames (static loop)".to_string());
+    }
+
+    let base_richness = match cached_dna_richness {
+        Some(r) if r.is_finite() => r.clamp(0.0, 1.0),
+        _ => {
+            let mut score = 0.55_f32;
+            if let Some(dur) = duration {
+                if (15.0..=120.0).contains(&dur) {
+                    score += 0.20;
+                } else if (8.0..=240.0).contains(&dur) {
+                    score += 0.08;
+                }
+            }
+            if title.split_whitespace().count() >= 3 && !maker.eq_ignore_ascii_case("unknown") {
+                score += 0.08;
+            }
+            score
+        }
+    };
+    let penalty = (doubt.len() as f32) * 0.22;
+    let mut richness = (base_richness - penalty).clamp(0.0, 1.0);
+    if static_loop {
+        richness = richness.min(0.15);
+    }
+    richness = (richness * 100.0).round() / 100.0;
+
+    SlopVerdict {
+        doubt,
+        richness_score: richness,
+        static_loop,
+    }
+}
+
+/// Annotate and sort search results with slop `doubt:` flags and `richnessScore`, ranking clean
+/// craft edits ahead of low-effort templates or static loops.
+pub(crate) fn vet_and_rank_search_results(data_dir: &Path, results: &mut [Value]) {
+    let mut scored: Vec<(bool, f32, usize)> = Vec::with_capacity(results.len());
+    for (idx, item) in results.iter_mut().enumerate() {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+        let maker = item
+            .get("maker")
+            .or_else(|| item.get("channel"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let duration = item.get("duration").and_then(Value::as_f64);
+
+        let record = crate::references::read_record(data_dir, id);
+        let dna = record
+            .as_ref()
+            .and_then(|r| crate::ref_dna::load_cached_ref_dna_for_record(data_dir, r));
+        let static_loop = record
+            .as_ref()
+            .filter(|r| r.strips.len() >= 4)
+            .is_some_and(|r| {
+                let frames = crate::ref_dna::decode_strip_midframes(&r.strips);
+                check_frames_static_loop(&frames)
+            });
+
+        let verdict = vet_search_candidate(
+            title,
+            maker,
+            duration,
+            static_loop,
+            dna.as_ref().map(|d| d.richness_score),
+        );
+        if let Some(map) = item.as_object_mut() {
+            map.insert("richnessScore".to_string(), json!(verdict.richness_score));
+            if !verdict.doubt.is_empty() {
+                map.insert("doubt".to_string(), json!(verdict.doubt));
+            }
+            if verdict.static_loop {
+                map.insert("staticLoop".to_string(), json!(true));
+            }
+        }
+        scored.push((verdict.doubt.is_empty(), verdict.richness_score, idx));
+    }
+    // Sort clean candidates first, then higher richness score, preserving original rank on ties.
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let reordered: Vec<Value> = scored
+        .into_iter()
+        .map(|(_, _, i)| results[i].clone())
+        .collect();
+    for (dst, src) in results.iter_mut().zip(reordered) {
+        *dst = src;
+    }
+}
+
+/// Format vetted search candidates into compact text lines (< 2,000 tokens for up to 10 results).
+pub(crate) fn format_vetted_search_lines(results: &[Value]) -> String {
+    let mut lines = Vec::with_capacity(results.len());
+    for item in results.iter().take(10) {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+        let title: String = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Untitled")
+            .chars()
+            .take(64)
+            .collect();
+        let maker: String = item
+            .get("maker")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown")
+            .chars()
+            .take(28)
+            .collect();
+        let dur = item
+            .get("duration")
+            .and_then(Value::as_f64)
+            .map(|d| format!("{:.0}s", d))
+            .unwrap_or_else(|| "?s".to_string());
+        let richness = item
+            .get("richnessScore")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.5);
+        let doubt = item
+            .get("doubt")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty());
+        let flag = doubt.map(|d| format!(" | doubt: {d}")).unwrap_or_default();
+        lines.push(format!(
+            "- {id} ({dur}, {maker}) \"{title}\" [richness {richness:.2}]{flag}"
+        ));
+    }
+    lines.join("\n")
+}
+
 /// Outcome of license vetting for candidate stock or archive footage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -577,7 +907,33 @@ pub async fn handle_inspire(
                 .get("title")
                 .and_then(Value::as_str)
                 .unwrap_or(&wanted_id);
-            let mut text = format!("Cached reference {wanted_id}: {title}");
+            let maker = hit.get("maker").and_then(Value::as_str).unwrap_or("");
+            let duration = hit.get("duration").and_then(Value::as_f64);
+            let record = crate::references::read_record(data_dir, &wanted_id);
+            let cached_dna = record
+                .as_ref()
+                .and_then(|r| crate::ref_dna::load_cached_ref_dna_for_record(data_dir, r));
+            let static_loop = record
+                .as_ref()
+                .filter(|r| r.strips.len() >= 4)
+                .is_some_and(|r| {
+                    let frames = crate::ref_dna::decode_strip_midframes(&r.strips);
+                    check_frames_static_loop(&frames)
+                });
+            let verdict = vet_search_candidate(
+                title,
+                maker,
+                duration,
+                static_loop,
+                cached_dna.as_ref().map(|d| d.richness_score),
+            );
+            let mut text = format!(
+                "Cached reference {wanted_id}: {title} [richness {:.2}]",
+                verdict.richness_score
+            );
+            if !verdict.doubt.is_empty() {
+                text.push_str(&format!("\ndoubt: {}", verdict.doubt.join(", ")));
+            }
             for line in replay_lines_of(data_dir, &hit) {
                 text.push('\n');
                 text.push_str(&line);
@@ -586,21 +942,54 @@ pub async fn handle_inspire(
             let mut short = hit.clone();
             if let Some(map) = short.as_object_mut() {
                 map.remove("replay");
+                map.insert("richnessScore".to_string(), json!(verdict.richness_score));
+                if !verdict.doubt.is_empty() {
+                    map.insert("doubt".to_string(), json!(verdict.doubt));
+                }
             }
-            return Ok(ToolResponse::ok(
-                json!({
-                    "topic": "inspire",
-                    "cached": true,
-                    "ref": short,
-                }),
-                text,
-            ));
+            let mut resp_data = json!({
+                "topic": "inspire",
+                "cached": true,
+                "ref": short,
+            });
+            if let Some(dna) = cached_dna.as_ref() {
+                let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(dna);
+                text.push('\n');
+                text.push_str(&dna_text);
+                resp_data["dna"] = dna_json;
+            }
+            return Ok(ToolResponse::ok(resp_data, text));
+        }
+        // Direct lookup of a local studied reference (`file:<hash>`) with cached RefDna.
+        if let Some(record) = crate::references::read_record(data_dir, &wanted_id) {
+            let cached_dna = crate::ref_dna::load_cached_ref_dna_for_record(data_dir, &record);
+            let mut text = format!(
+                "Studied reference {}: {} ({:.1}s, {} shots)",
+                record.id, record.title, record.duration, record.shots
+            );
+            let mut resp_data = json!({
+                "topic": "inspire",
+                "cached": true,
+                "ref": {
+                    "id": record.id,
+                    "title": record.title,
+                    "maker": record.channel,
+                    "duration": record.duration,
+                },
+            });
+            if let Some(dna) = cached_dna.as_ref() {
+                let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(dna);
+                text.push('\n');
+                text.push_str(&dna_text);
+                resp_data["dna"] = dna_json;
+            }
+            return Ok(ToolResponse::ok(resp_data, text));
         }
     }
 
     if is_offline(svc) {
         let q_lower = search.to_ascii_lowercase();
-        let matches: Vec<Value> = cached
+        let mut matches: Vec<Value> = cached
             .into_iter()
             .filter(|r| {
                 q_lower.is_empty()
@@ -609,13 +998,15 @@ pub async fn handle_inspire(
                         .is_some_and(|t| t.to_ascii_lowercase().contains(&q_lower))
             })
             .collect();
+        vet_and_rank_search_results(data_dir, &mut matches);
         let text = if matches.is_empty() {
             "Offline mode (no_outside=1): external reference lookup is disabled and no local cache entry matched."
                 .to_string()
         } else {
             format!(
-                "Offline mode (no_outside=1): returning {} cached reference match(es).",
-                matches.len()
+                "Offline mode (no_outside=1): returning {} cached reference match(es):\n{}",
+                matches.len(),
+                format_vetted_search_lines(&matches)
             )
         };
         return Ok(ToolResponse::ok(
@@ -704,10 +1095,12 @@ pub async fn handle_inspire(
             map.remove("replay");
         }
     }
+    vet_and_rank_search_results(data_dir, &mut results);
 
     let mut text = format!(
-        "Found {} reference(s) via yt-dlp {ytdlp_ver}.",
-        results.len()
+        "Found {} reference(s) via yt-dlp {ytdlp_ver}:\n{}",
+        results.len(),
+        format_vetted_search_lines(&results)
     );
     for line in replay {
         text.push('\n');
@@ -910,5 +1303,96 @@ mod tests {
         let kept = turn.extra[TURN_FOUND_KEY].as_array().expect("kept");
         let queries: Vec<&str> = kept.iter().filter_map(|k| k["query"].as_str()).collect();
         assert_eq!(queries, ["q2", "q4", "q5", "q3"]);
+    }
+
+    #[test]
+    fn slop_vetting_flags_static_loops_and_low_effort_titles_and_keeps_replies_compact() {
+        // 1. Static loop detection via kino_ml::embeddings::same_frames.
+        let v_same = kino_ml::embeddings::l2_normalize(&[1.0, 0.2, -0.3, 0.4]);
+        let same_set: Vec<&[f32]> = vec![&v_same, &v_same, &v_same, &v_same];
+        assert!(vet_static_loop_vectors(&same_set));
+
+        let v1 = kino_ml::embeddings::l2_normalize(&[1.0, 0.0, 0.0, 0.0]);
+        let v2 = kino_ml::embeddings::l2_normalize(&[0.0, 1.0, 0.0, 0.0]);
+        let v3 = kino_ml::embeddings::l2_normalize(&[0.0, 0.0, 1.0, 0.0]);
+        let v4 = kino_ml::embeddings::l2_normalize(&[0.0, 0.0, 0.0, 1.0]);
+        assert!(!vet_static_loop_vectors(&[&v1, &v2, &v3, &v4]));
+
+        // Frame-level fallback catches repeated static images while passing varied frames.
+        let flat = kino_quality::pixels::RgbaFrame {
+            width: 32,
+            height: 18,
+            pixels: vec![120u8; 32 * 18 * 4],
+            cover: None,
+            script_issues: Vec::new(),
+        };
+        assert!(check_frames_static_loop(&[
+            (0.5, flat.clone()),
+            (1.5, flat.clone()),
+            (2.5, flat.clone()),
+            (3.5, flat),
+        ]));
+
+        // 2. Title/maker/duration slop flags + richness ranking.
+        let slop = vet_search_candidate(
+            "FREE TEMPLATE Download 1 Hour Seamless Loop",
+            "Free Templates Hub",
+            Some(3600.0),
+            true,
+            None,
+        );
+        assert!(slop.static_loop);
+        assert!(slop.doubt.iter().any(|d| d.contains("same frames")));
+        assert!(slop.doubt.iter().any(|d| d.contains("free template")));
+        assert!(slop.richness_score <= 0.15, "slop={slop:?}");
+
+        let clean = vet_search_candidate(
+            "Linear Release Film 2026",
+            "Design Studio",
+            Some(52.0),
+            false,
+            None,
+        );
+        assert!(clean.doubt.is_empty(), "clean={clean:?}");
+        assert!(clean.richness_score >= 0.75, "clean={clean:?}");
+
+        // 3. Ranking puts clean high-richness candidates before slop, and stays < 2,000 tokens.
+        let tmp = std::env::temp_dir().join(format!("kino-inspire-vet-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut results: Vec<Value> = (0..10)
+            .map(|i| {
+                if i == 0 {
+                    json!({
+                        "id": "yt:slop0000001",
+                        "title": "Free Template Tutorial How To Edit Step By Step",
+                        "maker": "No Copyright Packs",
+                        "duration": 900.0,
+                    })
+                } else {
+                    json!({
+                        "id": format!("yt:good00000{i:02}"),
+                        "title": format!("Product Launch Film Cut #{i}"),
+                        "maker": "Motion Atelier",
+                        "duration": 45.0,
+                    })
+                }
+            })
+            .collect();
+        vet_and_rank_search_results(&tmp, &mut results);
+        assert_eq!(results[9]["id"], "yt:slop0000001");
+        assert!(
+            results[9]["doubt"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
+        assert!(results[0].get("doubt").is_none());
+
+        let text = format_vetted_search_lines(&results);
+        let approx_tokens = (text.len() + serde_json::to_string(&results).unwrap().len()) / 4;
+        assert!(
+            approx_tokens < 2_000,
+            "10-result inspire reply exceeded 2,000-token budget: ~{approx_tokens} tokens"
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
