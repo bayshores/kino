@@ -384,13 +384,14 @@ fn flash(ctx: &mut Ctx, input: &Object) -> Built {
     Ok(Finish::at(round((end + 0.01).max(peak + 0.3))))
 }
 
-// ---- light-leak ----------------------------------------------------------------------------
+// ---- light-leak & film-burn ----------------------------------------------------------------
 
-pub const LIGHT_LEAK: Behavior = Behavior::new(light_leak);
+pub const LIGHT_LEAK: Behavior = Behavior::new(light_leak).lands(|_, _| 0.45);
+pub const FILM_BURN: Behavior = Behavior::new(film_burn).lands(|_, _| 0.45);
 
-fn light_leak(ctx: &mut Ctx, input: &Object) -> Built {
+fn optical_bloom_transition(ctx: &mut Ctx, input: &Object, burn: bool) -> Built {
     let (from, to) = pair(ctx)?;
-    let fill = ctx.color("color", LEAK);
+    let fill = ctx.color("color", if burn { "#FF6A13" } else { LEAK });
     let wash_color = ctx.color("accent", WASH);
     if ctx.reduced {
         return fade_only(ctx, from, to);
@@ -399,81 +400,209 @@ fn light_leak(ctx: &mut Ctx, input: &Object) -> Built {
         Some(side) => side,
         None => ctx.rng.pick(&["left", "right"]),
     };
-    let sign = if side == "left" { 1.0 } else { -1.0 };
+    let opposite = if side == "left" { "right" } else { "left" };
+    let direction = if side == "left" { 90.0 } else { 270.0 };
+    let opp_direction = if side == "left" { 270.0 } else { 90.0 };
     let frame = ctx.frame;
     let big = frame.width.max(frame.height);
     let (start, end) = (ctx.start, ctx.end);
     let peak = start + ctx.duration * 0.45;
+    let overlap = (ctx.duration * 0.22).clamp(0.06, 0.16);
     let pace = ctx.pace(peak);
-    // A large soft glow screened over the picture, drifting across.
-    let size = 1.4;
-    let (w, h) = (whole(big * size), whole(frame.height * (size + 0.3)));
-    let begin_x = if side == "left" {
-        -w * 0.75
+    let in_start = (peak - overlap).max(start);
+    let out_end = (peak + overlap).min(end);
+    let glow_radius = whole(frame.height * 0.024).max(8.0);
+    let stops = if burn { 1.7 } else { 1.5 };
+    let sat = if burn { 1.32 } else { 1.28 };
+    let bloom_strength = if burn { 0.6 } else { 0.52 };
+    let leak_size = whole(big * 0.62).max(480.0);
+
+    // Outgoing ramps into optical bloom (zero flat colored rectangle layers).
+    let rise_span = pace.span(start, (out_end - start).max(0.08));
+    let out_fx = if burn {
+        with(
+            effect(
+                "Film burn up",
+                "film-burn",
+                rise_span,
+                ctx.ease(ACCELERATE),
+                json!({
+                    "amount": 0.0, "edge": side, "reach": 0.5, "scale": 1.0,
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                }),
+                json!({
+                    "amount": 0.9, "edge": side, "reach": 0.68, "scale": 1.0,
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                }),
+            ),
+            "keepStill",
+            "off",
+        )
     } else {
-        frame.width - w * 0.25
+        with(
+            effect(
+                "Light leak up",
+                "light-leaks",
+                rise_span,
+                ctx.ease(DRIFT),
+                json!({
+                    "count": 4, "size": leak_size, "speed": 65, "direction": direction,
+                    "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.0, "flicker": 0.25
+                }),
+                json!({
+                    "count": 4, "size": leak_size, "speed": 65, "direction": direction,
+                    "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.85, "flicker": 0.25
+                }),
+            ),
+            "keepStill",
+            "off",
+        )
     };
-    let glow = ctx.add(
-        "glow",
-        create_layer(
-            LayerType::Ellipse,
+    ctx.animate_layer(from, "from", "bloom-fx", out_fx);
+
+    let grade_up = with(
+        effect(
+            "Exposure bloom up",
+            "color-grade",
+            pace.span(start, (peak - start).max(0.06)),
+            ACCELERATE,
+            json!({ "stops": 0.0, "shoulder": 1.0, "saturation": 1.0 }),
+            json!({ "stops": stops, "shoulder": 1.0, "saturation": sat }),
+        ),
+        "keepStill",
+        "off",
+    );
+    ctx.animate_layer(from, "from", "exposure-up", grade_up);
+
+    let halation_up = with(
+        effect(
+            "Halation bloom up",
+            "glow",
+            pace.span(start, (peak - start).max(0.06)),
+            ACCELERATE,
             json!({
-                "x": whole(begin_x), "y": whole((frame.height - h) / 2.0),
-                "width": w, "height": h, "fill": fill, "opacity": 0.0,
-                "blur": whole(big * 0.2), "blendMode": "screen", "role": "decor", "allowOverlap": true,
+                "strength": 0.0, "radius": glow_radius, "passes": 2,
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
+            }),
+            json!({
+                "strength": bloom_strength, "radius": glow_radius, "passes": 2,
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
             }),
         ),
+        "keepStill",
+        "off",
     );
-    let drift = motion(
-        "Drift",
-        pace.span(start, ctx.duration),
-        ctx.ease(DRIFT),
-        json!({ "x": whole(begin_x) }),
-        json!({ "x": whole(begin_x + sign * frame.width * 0.55) }),
-    );
-    ctx.animate(glow, "drift", drift);
-    let top = 0.9;
-    let bloom = motion(
-        "Bloom",
-        pace.span(start, peak - start),
+    ctx.animate_layer(from, "from", "halation-up", halation_up);
+
+    // Overlapping cross-blend across the peak: `to` enters before `from` hides so there is zero
+    // black dip and physical light continuity carries across the cut.
+    start_clips(ctx, to.string("id"), pace.at(in_start));
+    let dissolve_in = entering(
+        "Bloom dissolve in",
+        pace.span(in_start, (out_end - in_start).max(0.08)),
         FADE,
         opacity(0.0),
-        opacity(top),
+        opacity(1.0),
     );
-    ctx.animate(glow, "up", bloom);
-    let fades = motion(
-        "Fade",
-        pace.span(peak, end - peak),
+    ctx.animate_layer(to, "to", "in", dissolve_in);
+
+    let fade_start = (peak - overlap * 0.35).max(start);
+    let dissolve_out = motion(
+        "Bloom dissolve out",
+        pace.span(fade_start, (out_end - fade_start).max(0.06)),
         FADE,
-        opacity(top),
+        opacity(1.0),
         opacity(0.0),
     );
-    ctx.animate(glow, "down", fades);
-    ctx.animate(glow, "hide", hide(pace.at(end) + 0.01));
-    // A short warm-white wash over the whole frame at the peak (0.3 s, so check counts it as a
-    // planned flash): the brightest moment, which hides the change.
-    let wash = cover(ctx, "wash", &wash_color, json!({ "blendMode": "screen" }));
-    let rise = (peak - start).min(0.12);
-    let up = motion(
-        "Wash",
-        pace.span(peak - rise, rise),
-        FADE,
-        opacity(0.0),
-        opacity(0.9),
+    ctx.animate_layer(from, "from", "fade", dissolve_out);
+    ctx.hide_from(from, pace.at(out_end) + 0.02);
+
+    // Incoming settles out of the optical bloom.
+    let fall_span = pace.span(in_start, (end - in_start).max(0.1));
+    let in_fx = if burn {
+        with(
+            effect(
+                "Film burn settles",
+                "film-burn",
+                fall_span,
+                ctx.ease(SMOOTH),
+                json!({
+                    "amount": 0.85, "edge": opposite, "reach": 0.62, "scale": 1.0,
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                }),
+                json!({
+                    "amount": 0.0, "edge": opposite, "reach": 0.35, "scale": 1.0,
+                    "speed": 0.65, "deep": "#8C1406", "mid": fill, "hot": wash_color, "blend": "screen"
+                }),
+            ),
+            "keepStill",
+            "off",
+        )
+    } else {
+        with(
+            effect(
+                "Light leak settles",
+                "light-leaks",
+                fall_span,
+                ctx.ease(SMOOTH),
+                json!({
+                    "count": 4, "size": leak_size, "speed": 65, "direction": opp_direction,
+                    "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.82, "flicker": 0.25
+                }),
+                json!({
+                    "count": 4, "size": leak_size, "speed": 65, "direction": opp_direction,
+                    "turbulence": 65, "color": fill, "color2": wash_color, "opacity": 0.0, "flicker": 0.25
+                }),
+            ),
+            "keepStill",
+            "off",
+        )
+    };
+    ctx.animate_layer(to, "to", "bloom-fx", in_fx);
+
+    let grade_down = with(
+        effect(
+            "Exposure bloom settles",
+            "color-grade",
+            fall_span,
+            SETTLE,
+            json!({ "stops": stops, "shoulder": 1.0, "saturation": sat }),
+            json!({ "stops": 0.0, "shoulder": 1.0, "saturation": 1.0 }),
+        ),
+        "keepStill",
+        "off",
     );
-    ctx.animate(wash, "up", up);
-    let down = motion(
-        "Wash fades",
-        pace.span(peak, 0.16),
-        FADE,
-        opacity(0.9),
-        opacity(0.0),
+    ctx.animate_layer(to, "to", "exposure-down", grade_down);
+
+    let halation_down = with(
+        effect(
+            "Halation bloom settles",
+            "glow",
+            fall_span,
+            SETTLE,
+            json!({
+                "strength": bloom_strength, "radius": glow_radius, "passes": 2,
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
+            }),
+            json!({
+                "strength": 0.0, "radius": glow_radius, "passes": 2,
+                "threshold": 0.65, "softness": 0.4, "color": fill, "colorMix": 0.55, "mode": "spill"
+            }),
+        ),
+        "keepStill",
+        "off",
     );
-    ctx.animate(wash, "down", down);
-    ctx.animate(wash, "hide", hide(pace.at(peak + 0.16) + 0.01));
-    // The cut sits under the brightest moment, so the change reads as the light.
-    cut_at(ctx, from, to, peak);
-    Ok(Finish::at(round(end + 0.01)))
+    ctx.animate_layer(to, "to", "halation-down", halation_down);
+
+    Ok(Finish::at(round(end + 0.02)))
+}
+
+fn light_leak(ctx: &mut Ctx, input: &Object) -> Built {
+    optical_bloom_transition(ctx, input, false)
+}
+
+fn film_burn(ctx: &mut Ctx, input: &Object) -> Built {
+    optical_bloom_transition(ctx, input, true)
 }
 
 // ---- slice ---------------------------------------------------------------------------------
@@ -955,9 +1084,134 @@ fn card_tilt(ctx: &mut Ctx, input: &Object) -> Built {
     Ok(Finish::at(end))
 }
 
-// ---- shape-wipe ----------------------------------------------------------------------------
+// ---- shape-wipe & subject-matte-wipe -------------------------------------------------------
 
 pub const SHAPE_WIPE: Behavior = Behavior::new(shape_wipe);
+pub const SUBJECT_MATTE_WIPE: Behavior = Behavior::new(subject_matte_wipe);
+
+struct OpticalWipeSpec<'a> {
+    shape: &'a str,
+    edge_color: &'a str,
+    area: RectBox,
+    origin: Point,
+    angle: Option<f64>,
+    softness: f64,
+    depth_handoff: bool,
+}
+
+/// Feathered GPU general-reveal wipe (`clock`, `diamond`, `barn`, `iris`/`circle`) with a glowing
+/// optical edge and overlapping depth handoff, emitting zero flat opaque cover rectangles.
+fn optical_general_wipe(
+    ctx: &mut Ctx,
+    from: &Object,
+    to: &Object,
+    spec: OpticalWipeSpec<'_>,
+) -> Built {
+    let OpticalWipeSpec {
+        shape,
+        edge_color,
+        area,
+        origin,
+        angle,
+        softness,
+        depth_handoff,
+    } = spec;
+    raise_over(ctx, from, to);
+    let (start, duration, end) = (ctx.start, ctx.duration, ctx.end);
+    let pace = ctx.pace(start);
+    let curve = ctx.ease(SMOOTH);
+    let within = |value: f64| round_to(value.clamp(0.0, 1.0), 4);
+    let cx = within((origin.x - area.x) / area.width.max(1.0));
+    let cy = within((origin.y - area.y) / area.height.max(1.0));
+    let edge_width = whole(ctx.frame.width * 0.014).max(10.0);
+    let gpu_shape = match shape {
+        "circle" | "rounded" => "iris",
+        other => other,
+    };
+    let reveal_at = |progress: f64| {
+        let mut obj = json!({
+            "progress": progress,
+            "direction": "right",
+            "shape": gpu_shape,
+            "softness": softness,
+            "centerX": cx,
+            "centerY": cy,
+            "edgeColor": edge_color,
+            "edgeWidth": edge_width,
+        });
+        if let Some(deg) = angle {
+            obj["angle"] = json!(deg);
+        }
+        json!({ "reveal": obj })
+    };
+
+    start_clips(ctx, to.string("id"), pace.at(start));
+    let wipes = entering(
+        "Optical wipe",
+        pace.span(start, duration),
+        curve,
+        reveal_at(0.0),
+        reveal_at(1.0),
+    );
+    ctx.animate_layer(to, "to", "sweep", wipes);
+
+    if depth_handoff {
+        let rest_to = scales(to);
+        let settle = motion(
+            "Matte depth settle",
+            pace.span(start, duration),
+            SETTLE,
+            grown(rest_to, 1.06),
+            resting(rest_to),
+        );
+        ctx.animate_layer(to, "to", "settle", settle);
+        let now = Now::of(ctx, from)?;
+        let push = motion(
+            "Matte handoff push",
+            pace.span(start, duration),
+            ACCELERATE,
+            now.pose(),
+            json!({
+                "x": now.x,
+                "y": now.y,
+                "scaleX": round_to(now.scale_x * 1.04, 4),
+                "scaleY": round_to(now.scale_y * 1.04, 4),
+            }),
+        );
+        ctx.animate_layer(from, "from", "push", push);
+    }
+
+    // Outgoing remains live underneath while the feathered wipe completes, then hides cleanly.
+    ctx.hide_from(from, pace.at(end));
+    Ok(Finish::at(end))
+}
+
+fn subject_matte_wipe(ctx: &mut Ctx, input: &Object) -> Built {
+    let (from, to) = pair(ctx)?;
+    let edge_color = ctx.color("color", "accent");
+    if ctx.reduced {
+        return fade_only(ctx, from, to);
+    }
+    let shape = input.text("shape").unwrap_or("iris");
+    let softness = input.amount("softness").unwrap_or(18.0);
+    let angle = (shape == "clock").then(|| input.amount("angle").unwrap_or(-90.0));
+    let area = box_of(to);
+    let origin = point_in(area, input.pair("point"));
+    optical_general_wipe(
+        ctx,
+        from,
+        to,
+        OpticalWipeSpec {
+            shape,
+            edge_color: &edge_color,
+            area,
+            origin,
+            angle,
+            softness,
+            depth_handoff: true,
+        },
+    )
+}
 
 fn shape_wipe(ctx: &mut Ctx, input: &Object) -> Built {
     let (from, to) = pair(ctx)?;
@@ -968,9 +1222,24 @@ fn shape_wipe(ctx: &mut Ctx, input: &Object) -> Built {
     let shape = input.text("shape").unwrap_or("circle");
     let area = box_of(to);
     let origin = point_in(area, input.pair("point"));
-    if shape == "clock" {
-        let angle = input.amount("angle").unwrap_or(-90.0);
-        return clock_wipe(ctx, from, to, &fill, (area, origin), angle);
+    if matches!(shape, "clock" | "diamond" | "barn" | "iris") || input.text("edge") == Some("glow")
+    {
+        let angle = (shape == "clock").then(|| input.amount("angle").unwrap_or(-90.0));
+        let softness = input.amount("softness").unwrap_or(14.0);
+        return optical_general_wipe(
+            ctx,
+            from,
+            to,
+            OpticalWipeSpec {
+                shape,
+                edge_color: &fill,
+                area,
+                origin,
+                angle,
+                softness,
+                depth_handoff: false,
+            },
+        );
     }
     let (start, duration, end) = (ctx.start, ctx.duration, ctx.end);
     let pace = ctx.pace(start);
@@ -1066,63 +1335,4 @@ fn raise_over(ctx: &mut Ctx, from: &Object, to: &Object) {
     if ctx.order(to.string("id")) < ctx.order(from.string("id")) {
         ctx.raise(to.string("id"), from.string("id"));
     }
-}
-
-/// The clock: a frame of the color sweeps around the point, and the next shot sweeps in behind it,
-/// a beat later.
-fn clock_wipe(
-    ctx: &mut Ctx,
-    from: &Object,
-    to: &Object,
-    fill: &str,
-    (area, origin): (RectBox, Point),
-    angle: f64,
-) -> Built {
-    raise_over(ctx, from, to);
-    let frame = ctx.frame;
-    let (start, duration, end) = (ctx.start, ctx.duration, ctx.end);
-    let pace = ctx.pace(start);
-    let curve = ctx.ease(SMOOTH);
-    let within = |value: f64| round_to(value.clamp(-1.0, 2.0), 4);
-    let sweep = |(x, y): (f64, f64), progress: f64| {
-        json!({ "reveal": { "progress": progress, "direction": "up", "softness": 0.0,
-            "shape": "clock", "angle": angle, "centerX": within(x), "centerY": within(y) } })
-    };
-    let on_frame = (origin.x / frame.width, origin.y / frame.height);
-    let on_shot = (
-        (origin.x - area.x) / area.width.max(1.0),
-        (origin.y - area.y) / area.height.max(1.0),
-    );
-    let color = ctx.add_at(
-        "shape",
-        create_layer(
-            LayerType::Rectangle,
-            json!({ "x": 0.0, "y": 0.0, "width": frame.width, "height": frame.height,
-                "fill": fill, "opacity": 0.0, "role": "decor", "allowOverlap": true }),
-        ),
-        Place::below(to),
-        None,
-    );
-    ctx.animate(color, "show", show_fast(start));
-    let sweeps = entering(
-        "Sweep",
-        pace.span(start, duration * 0.6),
-        curve,
-        sweep(on_frame, 0.0),
-        sweep(on_frame, 1.0),
-    );
-    ctx.animate(color, "sweep", sweeps);
-    let opens = start + duration * 0.3;
-    let sweeps_in = entering(
-        "Sweep in",
-        pace.span(opens, end - opens),
-        curve,
-        sweep(on_shot, 0.0),
-        sweep(on_shot, 1.0),
-    );
-    ctx.animate_layer(to, "to", "sweep", sweeps_in);
-    start_clips(ctx, to.string("id"), pace.at(opens));
-    ctx.animate(color, "hide", hide(pace.at(end)));
-    ctx.hide_from(from, pace.at(end));
-    Ok(Finish::at(end))
 }

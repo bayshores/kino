@@ -32,6 +32,10 @@ pub mod treatments;
 
 pub use ops::{footage_cues, footage_ops, suffix_footage_ops};
 pub use plan::{plan_edit, plan_edit_with_card_lines};
+pub use treatments::{
+    EXPANDED_ACCENTS, EXPANDED_TYPE_PAIRS, PaletteSpec, edit_style_with_grammar,
+    footage_brand_with_direction, palette_for_world, resolve_palette,
+};
 
 use std::cmp::Ordering;
 

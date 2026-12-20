@@ -7,7 +7,10 @@ use super::build::{Context, Logo, Seeded};
 use super::recipes::recipe_of;
 use super::runner::{Definition, FindMedia, Made, RunOptions, run, settings_from, without_retired};
 use super::style::{ALL_LOOK_NAMES, FEELS, Faces, Frame, Style, look_for_seed, style_with};
-use super::transitions::{Boundary, TRANSITIONS, apply_transition, transition_names};
+use super::transitions::{
+    Boundary, TRANSITIONS, apply_transition, is_optical_transition, optical_overlap_seconds,
+    transition_names,
+};
 use super::values::{Fields, Object, round, whole};
 use crate::BlocksError;
 use crate::formats::parse_format;
@@ -753,7 +756,9 @@ pub fn compose_scene_with_timing(
         )
         .map_err(|error| failed(format!(": {error}"), None))?;
         taken.extend(ids_of(&made.layers).map(str::to_string));
-        if let Some(transition) = given(beat, "transition").and_then(Value::as_str) {
+        if let Some(transition) = given(beat, "transition").and_then(Value::as_str)
+            && !is_optical_transition(transition)
+        {
             let bar = format!("{id}-{transition}-bar");
             taken.insert(format!("{bar}.sweep"));
             taken.insert(bar);
@@ -764,7 +769,10 @@ pub fn compose_scene_with_timing(
         } else {
             made.least
         };
-        let least = up_to_frame(ENTER_DELAY + read + 0.1);
+        let overlap_pad = given(beat, "transition")
+            .and_then(Value::as_str)
+            .map_or(0.0, optical_overlap_seconds);
+        let least = up_to_frame(ENTER_DELAY + read + 0.1 + overlap_pad);
         let mut dur = given(beat, "dur").and_then(Value::as_f64);
         if let Some(given_dur) = dur.filter(|d| *d < least - 1e-6) {
             notes.push(format!(

@@ -46,7 +46,7 @@ pub mod type_moves;
 pub mod typing;
 pub mod word_panel;
 
-use fields::{SHEETS, Sheet};
+use fields::{OPTICAL_SHEETS, SHEETS, Sheet};
 use runner::{Behavior, MadeMove, MoveOptions};
 
 /// A move's sheet by its name; a name it had before still finds it.
@@ -55,7 +55,10 @@ pub fn sheet_named(name: &str) -> Option<&'static Sheet> {
         "kicker-headline" => "headline-write",
         name => name,
     };
-    SHEETS.iter().find(|sheet| sheet.name == name)
+    SHEETS
+        .iter()
+        .chain(OPTICAL_SHEETS.iter())
+        .find(|sheet| sheet.name == name)
 }
 
 /// The code of a move.
@@ -73,9 +76,11 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "blur-dissolve" => cuts::BLUR_DISSOLVE,
         "card-tilt" => cuts::CARD_TILT,
         "flash" => cuts::FLASH_CUT,
+        "film-burn" => cuts::FILM_BURN,
         "glitch" => cuts::GLITCH,
         "light-leak" => cuts::LIGHT_LEAK,
         "shape-wipe" => cuts::SHAPE_WIPE,
+        "subject-matte-wipe" => cuts::SUBJECT_MATTE_WIPE,
         "slice" => cuts::SLICE,
         "zoom-blur" => cuts::ZOOM_BLUR,
         "energy-aura" => energy::ENERGY_AURA,
@@ -121,7 +126,10 @@ pub fn behavior_of(name: &str) -> Option<Behavior> {
         "rewrite" => stream::REWRITE,
         "stream" => stream::STREAM,
         "mask-through-shape" => transitions::MASK_THROUGH_SHAPE,
+        "match-motion" => transitions::MATCH_MOTION,
         "whip-pan" => transitions::WHIP_PAN,
+        "whip-spin" => transitions::WHIP_SPIN,
+        "whip-zoom" => transitions::WHIP_ZOOM,
         "zoom-through" => transitions::ZOOM_THROUGH,
         "type-on" => typing::TYPE_ON,
         _ => return None,

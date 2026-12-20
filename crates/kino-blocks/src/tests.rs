@@ -1025,3 +1025,581 @@ fn footage_ops_uses_song_fitted_fades_and_opt_out_sound_design() {
     );
     assert!(past_end_music["animations"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn optical_transitions_overlap_and_apply_edge_fill_protection() {
+    use crate::scene::build::Media;
+    use crate::scene::compose::{ComposeOptions, compose_scene};
+    use crate::scene::style::{contrast_ratio, parse_hex_rgb};
+    use crate::scene::transitions::TRANSITIONS;
+    use kino_text::FontRegistry;
+
+    let fonts = FontRegistry::with_bundled();
+    let no_media = |_name: &str| -> Result<Media, crate::BlocksError> {
+        Err(crate::BlocksError::Recipe("no media".into()))
+    };
+    let opts = ComposeOptions {
+        fonts: &fonts,
+        media: &no_media,
+        brand: None,
+        faces: None,
+        logo: None,
+        scene_id: "opt",
+        taken: Default::default(),
+        suffix: "",
+        renumber: false,
+        reduced: false,
+        own_roles: Default::default(),
+    };
+
+    // Catalog exposes legacy + all Phase 2 optical transitions.
+    for expected in [
+        "cut-on-motion",
+        "push",
+        "mask-wipe",
+        "whip-pan",
+        "whip-zoom",
+        "whip-spin",
+        "subject-matte-wipe",
+        "clock-wipe",
+        "diamond-wipe",
+        "barn-wipe",
+        "film-burn",
+        "light-leak",
+        "match-motion",
+    ] {
+        assert!(
+            TRANSITIONS.iter().any(|(name, _)| *name == expected),
+            "missing transition {expected}"
+        );
+    }
+
+    // 1. Overlapping whip-pan / whip-zoom / whip-spin with edge-fill mirror + blur + fringe.
+    for (transition, blur_key) in [
+        ("whip-pan", "directional-blur"),
+        ("whip-zoom", "zoom-blur"),
+        ("whip-spin", "spin-blur"),
+    ] {
+        let input = json!({
+            "look": "daylight",
+            "beats": [
+                { "recipe": "headline-reveal", "copy": "First beat", "id": "b1" },
+                { "recipe": "headline-reveal", "copy": "Second beat", "id": "b2", "transition": transition }
+            ]
+        });
+        let composed = compose_scene(input.as_object().unwrap(), &opts)
+            .unwrap_or_else(|e| panic!("{transition} failed: {e}"));
+        let at = composed.beats[1].start;
+        let b1_layers: Vec<_> = composed
+            .layers
+            .iter()
+            .filter(|l| l["id"].as_str().unwrap_or("").starts_with("b1"))
+            .collect();
+        let b2_layers: Vec<_> = composed
+            .layers
+            .iter()
+            .filter(|l| l["id"].as_str().unwrap_or("").starts_with("b2"))
+            .collect();
+        assert!(!b1_layers.is_empty() && !b2_layers.is_empty());
+
+        // True overlap: outgoing continues past `at` and incoming starts before `at`.
+        let out_end = b1_layers
+            .iter()
+            .flat_map(|l| l["animations"].as_array().into_iter().flatten())
+            .filter(|a| a["kind"] == "out")
+            .map(|a| a["start"].as_f64().unwrap() + a["duration"].as_f64().unwrap())
+            .fold(0.0_f64, f64::max);
+        let in_start = b2_layers
+            .iter()
+            .flat_map(|l| l["animations"].as_array().into_iter().flatten())
+            .filter(|a| a["kind"] == "in")
+            .map(|a| a["start"].as_f64().unwrap())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            out_end > at + 0.01 && in_start < at - 0.01,
+            "{transition} must overlap boundary at={at} (out_end={out_end}, in_start={in_start})"
+        );
+
+        // Edge-fill mirror protection + velocity blur + subtle chromatic fringe on both sides.
+        for (side, group) in [("outgoing", &b1_layers), ("incoming", &b2_layers)] {
+            let anims: Vec<&Value> = group
+                .iter()
+                .flat_map(|l| l["animations"].as_array().into_iter().flatten())
+                .collect();
+            assert!(
+                anims
+                    .iter()
+                    .any(|a| { a["effect"] == "edge-fill" && a["to"]["mode"] == "mirror" }),
+                "{transition} {side} missing mirror edge-fill protection"
+            );
+            assert!(
+                anims.iter().any(|a| a["effect"] == blur_key),
+                "{transition} {side} missing {blur_key}"
+            );
+            assert!(
+                anims.iter().any(|a| a["effect"] == "rgb-shift"),
+                "{transition} {side} missing chromatic fringe"
+            );
+        }
+
+        // No extra opaque wipe bar rectangles added.
+        assert!(
+            !composed
+                .layers
+                .iter()
+                .any(|l| l["name"].as_str() == Some("Wipe bar")),
+            "{transition} must not emit flat wipe bar"
+        );
+    }
+
+    // 2. Feathered GPU general wipes (subject-matte-wipe, clock-wipe, diamond-wipe, barn-wipe):
+    //    overlapping windows, glowing optical edge, zero flat cover rectangle.
+    for (transition, shape) in [
+        ("subject-matte-wipe", "iris"),
+        ("clock-wipe", "clock"),
+        ("diamond-wipe", "diamond"),
+        ("barn-wipe", "barn"),
+    ] {
+        let input = json!({
+            "look": "paper",
+            "beats": [
+                { "recipe": "headline-reveal", "copy": "Paper one", "id": "w1" },
+                { "recipe": "headline-reveal", "copy": "Paper two", "id": "w2", "transition": transition }
+            ]
+        });
+        let composed = compose_scene(input.as_object().unwrap(), &opts).unwrap();
+        let has_reveal = composed
+            .layers
+            .iter()
+            .filter(|l| l["id"].as_str().unwrap_or("").starts_with("w2"))
+            .flat_map(|l| l["animations"].as_array().into_iter().flatten())
+            .any(|a| {
+                a["to"]["reveal"]["shape"] == shape
+                    && a["to"]["reveal"]["edgeWidth"].as_f64().unwrap_or(0.0) > 0.0
+                    && a["to"]["reveal"]["softness"].as_f64().unwrap_or(0.0) > 0.0
+            });
+        assert!(
+            has_reveal,
+            "{transition} missing GPU general reveal shape={shape}"
+        );
+        assert!(
+            !composed
+                .layers
+                .iter()
+                .any(|l| l["name"].as_str() == Some("Wipe bar")),
+            "{transition} must not emit flat opaque Wipe bar"
+        );
+    }
+
+    // 3. Film-burn & light-leak in compose emit optical effects directly with zero flat rectangles.
+    for (transition, fx) in [("film-burn", "film-burn"), ("light-leak", "light-leaks")] {
+        let input = json!({
+            "look": "linen",
+            "beats": [
+                { "recipe": "headline-reveal", "copy": "Scene A", "id": "fb1" },
+                { "recipe": "headline-reveal", "copy": "Scene B", "id": "fb2", "transition": transition }
+            ]
+        });
+        let composed = compose_scene(input.as_object().unwrap(), &opts).unwrap();
+        let all_anims: Vec<&Value> = composed
+            .layers
+            .iter()
+            .flat_map(|l| l["animations"].as_array().into_iter().flatten())
+            .collect();
+        assert!(all_anims.iter().any(|a| a["effect"] == fx));
+        assert!(all_anims.iter().any(|a| a["effect"] == "color-grade"));
+        assert!(all_anims.iter().any(|a| a["effect"] == "glow"));
+        assert!(
+            !composed.layers.iter().any(|l| {
+                l.get("recipe")
+                    .and_then(|r| r.get("name"))
+                    .and_then(Value::as_str)
+                    == Some(transition)
+            }),
+            "{transition} must not add flat cover rectangle layer"
+        );
+    }
+
+    // 4. Match-motion zero-frame velocity & scale continuity cut.
+    let mm_input = json!({
+        "look": "cobalt",
+        "beats": [
+            { "recipe": "headline-reveal", "copy": "Momentum in", "id": "m1" },
+            { "recipe": "headline-reveal", "copy": "Momentum out", "id": "m2", "transition": "match-motion" }
+        ]
+    });
+    let mm = compose_scene(mm_input.as_object().unwrap(), &opts).unwrap();
+    let mm_at = mm.beats[1].start;
+    let m1_hide = mm
+        .layers
+        .iter()
+        .filter(|l| l["id"].as_str().unwrap_or("").starts_with("m1"))
+        .flat_map(|l| l["animations"].as_array().into_iter().flatten())
+        .find(|a| a["kind"] == "hide")
+        .expect("m1 hides at cut");
+    assert!((m1_hide["start"].as_f64().unwrap() - mm_at).abs() < 0.002);
+    let m2_in = mm
+        .layers
+        .iter()
+        .filter(|l| l["id"].as_str().unwrap_or("").starts_with("m2"))
+        .flat_map(|l| l["animations"].as_array().into_iter().flatten())
+        .find(|a| a["kind"] == "in")
+        .expect("m2 enters at cut");
+    assert!((m2_in["start"].as_f64().unwrap() - mm_at).abs() < 0.002);
+    assert!(m2_in["from"]["scaleX"].as_f64().unwrap_or(1.0) < 1.0);
+
+    // 5. High-contrast guard when a light brand bg overrides a dark look (and vice versa).
+    let light_brand = json!({ "name": "Studio", "colors": { "bg": "#F6F1E7" } });
+    let contrast_opts = ComposeOptions {
+        brand: Some(&light_brand),
+        ..opts
+    };
+    let light_scene = compose_scene(
+        json!({
+            "look": "crisp",
+            "beats": [{ "recipe": "headline-reveal", "copy": "Readable light world" }]
+        })
+        .as_object()
+        .unwrap(),
+        &contrast_opts,
+    )
+    .unwrap();
+    assert_eq!(light_scene.background, "#F6F1E7");
+    let text_fill = light_scene.style.paint("text");
+    assert!(parse_hex_rgb(text_fill).is_some());
+    assert!(
+        contrast_ratio("#F6F1E7", text_fill).unwrap() >= 4.5,
+        "text fill {text_fill} must have WCAG >= 4.5 contrast against light bg #F6F1E7"
+    );
+}
+
+#[test]
+fn moves_optical_transitions_eliminate_flat_rectangles_and_add_edge_fill() {
+    use crate::scene::build::Media;
+    use crate::scene::moves::fields::read_input;
+    use crate::scene::moves::runner::{Align, Facts, MoveOptions};
+    use crate::scene::moves::stage::MoveScene;
+    use crate::scene::moves::{run_named, sheet_named};
+    use crate::scene::style::{Frame, style_with};
+    use crate::scene::values::create_layer;
+    use kino_schema::LayerType;
+    use kino_text::FontRegistry;
+
+    let frame = Frame {
+        width: 1920.0,
+        height: 1080.0,
+    };
+    let style = style_with("daylight", None, frame, None, None).unwrap();
+    let fonts = FontRegistry::with_bundled();
+    let scene = MoveScene {
+        width: 1920.0,
+        height: 1080.0,
+        duration: 6.0,
+        layers: vec![
+            create_layer(
+                LayerType::Image,
+                json!({ "id": "shot-a", "name": "shot-a", "src": "/a.png", "x": 0.0, "y": 0.0, "width": 1920.0, "height": 1080.0 }),
+            ),
+            create_layer(
+                LayerType::Image,
+                json!({ "id": "shot-b", "name": "shot-b", "src": "/b.png", "x": 0.0, "y": 0.0, "width": 1920.0, "height": 1080.0 }),
+            ),
+        ],
+        moves: Vec::new(),
+    };
+    let no_media = |_name: &str| -> Result<Media, crate::BlocksError> {
+        Err(crate::BlocksError::Recipe("none".into()))
+    };
+    let facts = Facts::default();
+
+    let run = |name: &str, raw: Value| {
+        let sheet = sheet_named(name).unwrap_or_else(|| panic!("missing sheet for {name}"));
+        let parsed = read_input(sheet, raw.as_object().unwrap()).unwrap();
+        run_named(
+            name,
+            &MoveOptions {
+                id: "t1",
+                input: &parsed,
+                scene: &scene,
+                style: &style,
+                fonts: &fonts,
+                start: 1.5,
+                align: Align::Center,
+                dur: None,
+                media: &no_media,
+                logo: None,
+                reduced: false,
+                seed: 3.0,
+                brand_fonts: false,
+                fps: 30.0,
+                facts: &facts,
+            },
+        )
+        .unwrap_or_else(|e| panic!("move {name} failed: {e}"))
+    };
+
+    // 1. light-leak & film-burn emit ZERO flat colored rectangles/ellipses, using real optical
+    //    effects (light-leaks / film-burn + color-grade + glow) with overlapping cross-blend.
+    for (name, fx) in [("light-leak", "light-leaks"), ("film-burn", "film-burn")] {
+        let made = run(
+            name,
+            json!({ "from": "shot-a", "to": "shot-b", "side": "left" }),
+        );
+        assert!(
+            made.added.is_empty(),
+            "{name} must not emit flat colored rectangle/ellipse layers (got {})",
+            made.added.len()
+        );
+        let has_fx = made
+            .animations
+            .iter()
+            .any(|e| e.animation.get("effect").and_then(Value::as_str) == Some(fx));
+        let has_grade = made
+            .animations
+            .iter()
+            .any(|e| e.animation.get("effect").and_then(Value::as_str) == Some("color-grade"));
+        let has_glow = made
+            .animations
+            .iter()
+            .any(|e| e.animation.get("effect").and_then(Value::as_str) == Some("glow"));
+        assert!(has_fx, "{name} missing GPU {fx} effect");
+        assert!(has_grade, "{name} missing exposure color-grade effect");
+        assert!(has_glow, "{name} missing halation glow effect");
+    }
+
+    // 2. whip-pan, whip-zoom, whip-spin emit mirror edge-fill + chromatic fringe + blur.
+    for (name, blur_fx) in [
+        ("whip-pan", "directional-blur"),
+        ("whip-zoom", "zoom-blur"),
+        ("whip-spin", "spin-blur"),
+    ] {
+        let made = run(name, json!({ "from": "shot-a", "to": "shot-b" }));
+        let has_edge_fill = made.animations.iter().any(|e| {
+            e.animation.get("effect").and_then(Value::as_str) == Some("edge-fill")
+                && e.animation
+                    .get("to")
+                    .and_then(|t| t.get("mode"))
+                    .and_then(Value::as_str)
+                    == Some("mirror")
+        });
+        let has_blur = made
+            .animations
+            .iter()
+            .any(|e| e.animation.get("effect").and_then(Value::as_str) == Some(blur_fx));
+        let has_fringe = made
+            .animations
+            .iter()
+            .any(|e| e.animation.get("effect").and_then(Value::as_str) == Some("rgb-shift"));
+        assert!(has_edge_fill, "{name} missing mirror edge-fill protection");
+        assert!(has_blur, "{name} missing {blur_fx}");
+        assert!(has_fringe, "{name} missing chromatic fringe");
+    }
+
+    // 3. subject-matte-wipe & shape-wipe (barn / clock) emit GPU general reveal, zero rectangles.
+    let matte = run(
+        "subject-matte-wipe",
+        json!({ "from": "shot-a", "to": "shot-b", "shape": "diamond", "point": [60, 40] }),
+    );
+    assert!(
+        matte.added.is_empty(),
+        "subject-matte-wipe adds no flat cover"
+    );
+    assert!(matte.animations.iter().any(|e| {
+        e.animation
+            .get("to")
+            .and_then(|t| t.get("reveal"))
+            .and_then(|r| r.get("shape"))
+            .and_then(Value::as_str)
+            == Some("diamond")
+    }));
+
+    let barn = run(
+        "shape-wipe",
+        json!({ "from": "shot-a", "to": "shot-b", "shape": "barn" }),
+    );
+    assert!(barn.added.is_empty(), "barn shape-wipe adds no flat cover");
+    assert!(barn.animations.iter().any(|e| {
+        e.animation
+            .get("to")
+            .and_then(|t| t.get("reveal"))
+            .and_then(|r| r.get("shape"))
+            .and_then(Value::as_str)
+            == Some("barn")
+    }));
+
+    // 4. match-motion carries momentum across 0-frame cut with edge-fill protection.
+    let mm = run(
+        "match-motion",
+        json!({ "from": "shot-a", "to": "shot-b", "direction": "up" }),
+    );
+    assert!(mm.added.is_empty());
+    assert!(
+        mm.animations
+            .iter()
+            .any(|e| e.animation.get("effect").and_then(Value::as_str) == Some("edge-fill"))
+    );
+}
+
+#[test]
+fn footage_plan_supports_daylight_paper_chromatic_worlds_without_dark_cards() {
+    use crate::footage_plan::{
+        EXPANDED_ACCENTS, EXPANDED_TYPE_PAIRS, footage_brand_with_direction, footage_ops, plan_edit,
+    };
+    use crate::scene::style::contrast_ratio;
+
+    assert!(EXPANDED_TYPE_PAIRS.len() >= 12);
+    assert!(EXPANDED_ACCENTS.len() >= 14);
+
+    let make_samples = |dur: f64, k: f64| -> Vec<Value> {
+        let mut out = Vec::new();
+        let mut t = 0.0;
+        while t < dur {
+            out.push(json!({
+                "t": t,
+                "luma": 0.62,
+                "motion": 0.25 + 0.2 * (t + k).sin().abs(),
+                "change": 0.08,
+                "dx": 0.02,
+            }));
+            t += 0.5;
+        }
+        out
+    };
+    let make_clip = |key: &str, dur: f64, k: f64| {
+        json!({
+            "key": key,
+            "name": format!("{key}.mp4"),
+            "kind": "video",
+            "width": 1920,
+            "height": 1080,
+            "duration": dur,
+            "rate": 24,
+            "samples": make_samples(dur, k),
+            "shots": [{ "start": 0, "end": dur }],
+            "events": [],
+        })
+    };
+    let mut clips_map = Map::new();
+    for key in ["a", "b", "c"] {
+        clips_map.insert(
+            key.into(),
+            json!({ "key": key, "src": format!("/media/{key}.mp4"), "duration": 10.0, "mediaId": format!("m-{key}") }),
+        );
+    }
+
+    for (world_label, world_patch, expected_bg) in [
+        ("daylight", json!({ "world": "daylight" }), "#F7F8FA"),
+        ("paper", json!({ "look": "paper" }), "#F6F1E7"),
+        (
+            "chromatic",
+            json!({ "palette": { "bg": "#F2DFD3", "accent": "#B83B1D" } }),
+            "#F2DFD3",
+        ),
+    ] {
+        let mut input = json!({
+            "clips": [make_clip("a", 10.0, 0.2), make_clip("b", 10.0, 1.3), make_clip("c", 10.0, 2.4)],
+            "frame": { "width": 1920, "height": 1080 },
+            "treatment": "punchy",
+            "seed": 5,
+            "title": "Launch",
+            "duration": 16,
+            "lines": false,
+            "typography": { "display": "Fraunces", "body": "IBM Plex Mono" },
+            "grammar": {
+                "transitions": ["whip-zoom", "film-burn", "subject-matte-wipe"],
+                "density": 1.0
+            }
+        });
+        for (k, v) in world_patch.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        let plan = plan_edit(&input).expect("plan_edit succeeds");
+        assert_eq!(
+            plan["palette"]["bg"].as_str(),
+            Some(expected_bg),
+            "{world_label} palette bg"
+        );
+        let text_hex = plan["palette"]["text"].as_str().unwrap();
+        assert!(
+            contrast_ratio(expected_bg, text_hex).unwrap() >= 4.5,
+            "{world_label} text {text_hex} must meet WCAG contrast against {expected_bg}"
+        );
+        // Custom typography honored (not trapped in Space Grotesk / Archivo).
+        let fonts = plan["brand"]["fonts"].as_array().unwrap();
+        assert_eq!(fonts[0]["family"].as_str(), Some("Fraunces"));
+        assert_eq!(fonts[1]["family"].as_str(), Some("IBM Plex Mono"));
+
+        let ops = footage_ops(&plan, &clips_map, None);
+        // Zero `#0A0A0C` dark rectangle emitted in daylight/paper/chromatic worlds!
+        for op in &ops {
+            let fill = op
+                .get("properties")
+                .and_then(|p| p.get("fill"))
+                .and_then(Value::as_str);
+            assert_ne!(
+                fill,
+                Some("#0A0A0C"),
+                "{world_label} must never emit a hardcoded #0A0A0C dark rectangle: {op}"
+            );
+        }
+        if let Some(card) = ops.iter().find(|o| o["name"] == "title-card") {
+            assert_eq!(card["properties"]["fill"].as_str(), Some(expected_bg));
+        }
+        if let Some(title_op) = ops
+            .iter()
+            .find(|o| o["op"] == "move" && o["name"] == "push-through-type")
+        {
+            assert_eq!(title_op["color"].as_str(), Some(text_hex));
+        }
+        // Optical transitions from grammar are emitted with overlapping handles.
+        let optical_moves: Vec<&str> = ops
+            .iter()
+            .filter(|o| o["op"] == "move")
+            .filter_map(|o| o["name"].as_str())
+            .filter(|n| matches!(*n, "whip-zoom" | "film-burn" | "subject-matte-wipe"))
+            .collect();
+        assert!(
+            !optical_moves.is_empty(),
+            "{world_label} expected optical transition moves from grammar"
+        );
+    }
+
+    // transparentTitleCard suppresses the solid title-card rectangle altogether.
+    let transparent_input = json!({
+        "clips": [make_clip("a", 10.0, 0.2), make_clip("b", 10.0, 1.3)],
+        "frame": { "width": 1920, "height": 1080 },
+        "treatment": "punchy",
+        "seed": 5,
+        "title": "Open",
+        "duration": 12,
+        "lines": false,
+        "palette": { "bg": "#ECF1F8", "transparentTitleCard": true }
+    });
+    let transparent_plan = plan_edit(&transparent_input).unwrap();
+    let transparent_ops = footage_ops(&transparent_plan, &clips_map, None);
+    assert!(
+        !transparent_ops.iter().any(|o| o["name"] == "title-card"),
+        "transparentTitleCard must omit solid title-card rectangle"
+    );
+
+    // Direction-aware brand rotates across more than 2 font pairs and 3 accents.
+    let mut seen_displays = std::collections::BTreeSet::new();
+    let mut seen_accents = std::collections::BTreeSet::new();
+    for seed in 1..=40 {
+        let dir = json!({ "world": "paper" });
+        let kit = footage_brand_with_direction("punchy", seed as f64, true, Some(&dir));
+        assert_eq!(kit["colors"]["bg"].as_str(), Some("#F6F1E7"));
+        seen_displays.insert(kit["fonts"][0]["family"].as_str().unwrap().to_string());
+        let dir_dark = json!({ "motion": "snappy" });
+        let kit_dark = footage_brand_with_direction("punchy", seed as f64, true, Some(&dir_dark));
+        seen_accents.insert(kit_dark["colors"]["accent"].as_str().unwrap().to_string());
+    }
+    assert!(
+        seen_displays.len() > 4,
+        "expected >4 distinct display font families, got {seen_displays:?}"
+    );
+    assert!(
+        seen_accents.len() > 5,
+        "expected >5 distinct accents, got {seen_accents:?}"
+    );
+}
