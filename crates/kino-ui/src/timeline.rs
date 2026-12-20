@@ -2645,9 +2645,9 @@ fn sound_clip_at(
                         };
                         let near_lock = local_lock_xs.iter().any(|&lx| (lx - local_x).abs() <= 5.0);
                         let amp = if near_lock {
-                            ((pseudo * 1.25).min(1.0) * (h * 0.44)).clamp(3.0, h * 0.46)
+                            ((pseudo * 1.18).min(1.0) * (h * 0.34)).clamp(2.5, h * 0.36)
                         } else {
-                            (pseudo * (h * 0.40)).clamp(1.5, h * 0.42)
+                            (pseudo * (h * 0.30)).clamp(1.5, h * 0.32)
                         };
 
                         if near_lock {
@@ -2767,8 +2767,8 @@ where
     let action = |id: &'static str, words: &'static str, ev: TimelineEvent, on_ev: F| {
         div()
             .id(id)
-            .h(px(22.0))
-            .px(px(8.0))
+            .h(px(32.0))
+            .px(px(9.0))
             .rounded(px(999.0))
             .flex()
             .items_center()
@@ -2787,7 +2787,7 @@ where
         .id("timeline-selection-bar")
         .role(gpui::Role::Group)
         .aria_label(format!("Timeline selection: {label}"))
-        .h(px(28.0))
+        .h(px(32.0))
         .px(px(10.0))
         .flex()
         .flex_row()
@@ -2845,7 +2845,7 @@ where
     let wrap = div()
         .absolute()
         .left(px(track_left))
-        .top(px(6.0))
+        .top(px(2.0))
         .w(px(track_w))
         .flex()
         .justify_center()
@@ -3022,7 +3022,7 @@ where
         .child(panel)
 }
 
-const POINTED_RANGE_CHIP_W: f32 = 216.0;
+const POINTED_RANGE_CHIP_W: f32 = 224.0;
 
 /// The pointed range on the ruler: a tinted band over the stretch, and a chip with its times,
 /// Note and Clear.
@@ -3051,8 +3051,8 @@ where
     let action = |id: &'static str, words: &'static str| {
         div()
             .id(id)
-            .h(px(22.0))
-            .px(px(8.0))
+            .h(px(32.0))
+            .px(px(9.0))
             .rounded(px(999.0))
             .flex()
             .items_center()
@@ -3067,7 +3067,7 @@ where
     let band = div()
         .absolute()
         .left(px(left))
-        .top(px(0.0))
+        .top(px(34.0))
         .bottom(px(0.0))
         .w(px(width))
         .bg(theme.accent.opacity(0.16))
@@ -3080,8 +3080,8 @@ where
         .aria_label(format!("Selected range {label}"))
         .absolute()
         .left(px(chip_left))
-        .top(px(5.0))
-        .h(px(26.0))
+        .top(px(2.0))
+        .h(px(32.0))
         .px(px(10.0))
         .flex()
         .flex_row()
@@ -3111,14 +3111,19 @@ where
     .duration(crate::motion::MotionSpec::ITEM_ENTER)
 }
 
-/// The small solid pill the pointed range's times sit on.
+/// The solid opaque pill the pointed range and selection bar sit on.
 fn liquid_chip(theme: &KinoTheme) -> Div {
+    let fill = if crate::theme::matte_look() {
+        theme.bg2
+    } else {
+        theme.bg1
+    };
     div()
         .rounded(px(999.0))
-        .bg(theme.bg1)
+        .bg(fill)
         .shadow_sm()
         .border_1()
-        .border_color(theme.accent.opacity(0.55))
+        .border_color(theme.accent.opacity(0.62))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3186,9 +3191,13 @@ where
         })
         .child(bounds_tracker(ruler_bounds));
 
-    // "N new" sits at the right end; tick labels under it (or under the pointed-range chip) fade.
+    // "N new" and zoomed pan/Fit controls sit at the right end; tick labels under them fade.
+    let zoomed = zoom > 1.05;
     let unread = state.unread_changes_count;
-    let new_chip_w = if unread > 0 { 58.0_f32 } else { 0.0 };
+    let new_chip_w = if unread > 0 { 66.0_f32 } else { 0.0 };
+    let pan_controls_w = if zoomed { 112.0_f32 } else { 0.0 };
+    let right_reserved_w =
+        new_chip_w + if unread > 0 && zoomed { 8.0 } else { 0.0 } + pan_controls_w;
     let range_chip_span = state.pointed_range.map(|(rs, re)| {
         let to_x =
             |time: f64| (((time - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w);
@@ -3212,6 +3221,7 @@ where
 
     let half = step * 0.5;
     let mut t = (view_start / half).ceil() * half;
+    let mut last_label_right = -100.0_f32;
     while t <= view_end + 1e-6 {
         let x = (((t - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w - 1.0);
         let is_major = ((t / step).round() * step - t).abs() < 1e-6;
@@ -3219,7 +3229,7 @@ where
             div()
                 .absolute()
                 .left(px(x))
-                .top(px(32.0))
+                .top(px(34.0))
                 .w(px(1.0))
                 .h(px(if is_major { 6.0 } else { 3.0 }))
                 .bg(if is_major { major_tick } else { minor_tick }),
@@ -3231,44 +3241,54 @@ where
                 format_short_time(t)
             };
             let label_w_est = 34.0_f32;
-            let label_left = if x > track_w - label_w_est {
-                (x - label_w_est).max(0.0)
+            let flush_right = x + label_w_est > track_w;
+            let label_left = if flush_right {
+                (track_w - label_w_est).max(0.0)
             } else {
                 x
             };
             let label_right = label_left + label_w_est;
-            // In the matte look the playhead head sits below the tick numbers, so no label hides.
-            // A label fades out as the playhead pill (or the "N new" chip) comes within 12 px,
-            // instead of popping away as the playhead moves past it.
-            let from_pill = if matte {
-                12.0
-            } else {
-                (label_left - (pill_right + 6.0)).max((pill_left - 6.0) - label_right)
-            };
-            let from_chip = if new_chip_w > 0.0 {
-                (track_w - new_chip_w - 8.0) - label_right
-            } else {
-                12.0
-            };
-            let from_range = match range_chip_span {
-                Some((rl, rr)) => (label_left - (rr + 6.0)).max((rl - 6.0) - label_right),
-                None => 12.0,
-            };
-            let shown = (from_pill.min(from_chip).min(from_range) / 12.0).clamp(0.0, 1.0);
-            if shown > 0.01 {
-                lane = lane.child(
-                    div()
+            // Omit a right-edge timestamp if it would crowd the previous timestamp (< 44px gap),
+            // and never overlap two regular timestamps.
+            let min_gap = if flush_right { 44.0 } else { 12.0 };
+            if label_left - last_label_right >= min_gap {
+                // In the matte look the playhead head sits below the tick numbers, so no label hides.
+                // A label fades out as the playhead pill, right-side chips, or pointed-range chip
+                // come within 12 px, instead of popping away abruptly.
+                let from_pill = if matte {
+                    12.0
+                } else {
+                    (label_left - (pill_right + 6.0)).max((pill_left - 6.0) - label_right)
+                };
+                let from_right = if right_reserved_w > 0.0 {
+                    (track_w - right_reserved_w - 8.0) - label_right
+                } else {
+                    12.0
+                };
+                let from_range = match range_chip_span {
+                    Some((rl, rr)) => (label_left - (rr + 6.0)).max((rl - 6.0) - label_right),
+                    None => 12.0,
+                };
+                let shown = (from_pill.min(from_right).min(from_range) / 12.0).clamp(0.0, 1.0);
+                if shown > 0.01 {
+                    let mut el = div()
                         .absolute()
-                        .left(px(label_left))
                         .opacity(shown)
-                        .top(px(if matte { 5.0 } else { 8.0 }))
+                        .top(px(5.0))
                         .font_family(fonts.display.clone())
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(label_color)
                         .whitespace_nowrap()
-                        .child(label),
-                );
+                        .child(label);
+                    el = if flush_right {
+                        el.right(px(0.0))
+                    } else {
+                        el.left(px(label_left))
+                    };
+                    lane = lane.child(el);
+                    last_label_right = label_right;
+                }
             }
         }
         t += half;
@@ -3436,6 +3456,7 @@ where
     ));
 
     // Playhead: needle below the pill, timecode pill on top.
+    // Hide the matte playhead cap when covered by the pointed-range chip so they never collide.
     let needle = if dark {
         hexa(0xffffffdd)
     } else {
@@ -3443,28 +3464,37 @@ where
     };
     let tc_text = format_timecode(state.playhead_secs, state.project.fps);
     let needle = if matte { theme.fg0 } else { needle };
+    let cap_covered_by_range =
+        range_chip_span.is_some_and(|(rl, rr)| playhead_x >= rl - 8.0 && playhead_x <= rr + 8.0);
+    let needle_top = if !matte || cap_covered_by_range {
+        34.0
+    } else {
+        30.0
+    };
     lane = lane.child(
         div()
             .absolute()
             .left(px(playhead_x))
-            .top(px(if matte { 30.0 } else { 34.0 }))
+            .top(px(needle_top))
             .bottom(px(0.0))
             .w(px(1.5))
             .bg(needle),
     );
-    lane = if matte {
-        lane.child(
-            div()
-                .absolute()
-                .left(px(playhead_x + 0.75 - pill_w * 0.5))
-                .top(px(21.0))
-                .w(px(pill_w))
-                .h(px(10.0))
-                .rounded(px(3.0))
-                .bg(theme.fg0),
-        )
+    if matte {
+        if !cap_covered_by_range {
+            lane = lane.child(
+                div()
+                    .absolute()
+                    .left(px(playhead_x + 0.75 - pill_w * 0.5))
+                    .top(px(23.0))
+                    .w(px(pill_w))
+                    .h(px(10.0))
+                    .rounded(px(3.0))
+                    .bg(theme.fg0),
+            );
+        }
     } else {
-        lane.child(
+        lane = lane.child(
             div()
                 .absolute()
                 .left(px(pill_left))
@@ -3488,8 +3518,8 @@ where
                 .text_color(hex(0xffffff))
                 .whitespace_nowrap()
                 .child(tc_text),
-        )
-    };
+        );
+    }
 
     // The pointed range sits over the ticks and the playhead, so its chip stays readable.
     if let Some((start, end)) = state.pointed_range {
@@ -3505,77 +3535,46 @@ where
         ));
     }
 
-    // Left corner: zoom, and pan plus Fit while zoomed in.
-    let on_out = on_event.clone();
-    let on_in = on_event.clone();
-    let zoomed = zoom > 1.05;
-    let mut corner = div()
-        .w(px(track_left))
-        .h_full()
-        .flex_shrink_0()
-        .pl(px((pad - 6.0).max(6.0)))
-        .flex()
-        .flex_col()
-        .justify_center()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(3.0))
-                .child({
-                    let theme = *theme;
-                    crate::motion::tween_on("timeline-zoom-out-dim", zoomed, move |t| {
-                        ruler_button("timeline-zoom-out", "-", 32.0, 32.0, &theme)
-                            .when(t < 1.0, |el| el.opacity(lerp(0.45, 1.0, t)))
-                            .on_click(move |_, window, cx| {
-                                on_out(TimelineEvent::ZoomOut, window, cx);
-                            })
-                    })
-                })
-                .child(
-                    ruler_button("timeline-zoom-in", "+", 32.0, 32.0, theme).on_click(
-                        move |_, window, cx| {
-                            on_in(TimelineEvent::ZoomIn, window, cx);
-                        },
-                    ),
-                ),
-        );
-    // Pan and Fit open below the zoom buttons while zoomed in, and fold away after Fit.
+    // Pan and Fit appear at full 32px height on the right of the ruler while zoomed in.
     {
         let on_pan_l = on_event.clone();
         let on_pan_r = on_event.clone();
-        let on_fit = on_event;
+        let on_fit = on_event.clone();
         let pan_step = (state.project.duration_secs / (zoom.max(1.0) as f64) * 0.35).max(0.25);
         let theme = *theme;
-        corner = corner.child(crate::motion::presence(
+        let pan_right = if unread > 0 { new_chip_w + 8.0 } else { 0.0 };
+        lane = lane.child(crate::motion::presence(
             "timeline-pan-row",
             zoomed,
             move |t| {
                 let theme = &theme;
                 div()
-                    .h(px(20.0 * t))
-                    .mt(px(-4.0 * (1.0 - t)))
-                    .when(t < 1.0, |el| el.overflow_hidden().opacity(t))
+                    .absolute()
+                    .right(px(pan_right))
+                    .top(px(2.0))
+                    .h(px(32.0))
+                    .opacity(t)
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        ruler_button("timeline-pan-left", "‹", 18.0, 20.0, theme).on_click(
+                        ruler_button("timeline-pan-left", "‹", 32.0, 32.0, theme).on_click(
                             move |_, window, cx| {
                                 on_pan_l(TimelineEvent::PanBy(-pan_step), window, cx);
                             },
                         ),
                     )
                     .child(
-                        ruler_button("timeline-zoom-fit", "Fit", 28.0, 20.0, theme).on_click(
+                        ruler_button("timeline-zoom-fit", "Fit", 42.0, 32.0, theme).on_click(
                             move |_, window, cx| {
                                 on_fit(TimelineEvent::ZoomFit, window, cx);
                             },
                         ),
                     )
                     .child(
-                        ruler_button("timeline-pan-right", "›", 18.0, 20.0, theme).on_click(
+                        ruler_button("timeline-pan-right", "›", 32.0, 32.0, theme).on_click(
                             move |_, window, cx| {
                                 on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
                             },
@@ -3584,6 +3583,37 @@ where
             },
         ));
     }
+
+    // Left corner: zoom controls aligned with the ruler timestamp baseline.
+    let on_out = on_event.clone();
+    let on_in = on_event;
+    let corner = div()
+        .w(px(track_left))
+        .h_full()
+        .flex_shrink_0()
+        .pl(px((pad - 6.0).max(6.0)))
+        .pt(px(0.0))
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(3.0))
+        .child({
+            let theme = *theme;
+            crate::motion::tween_on("timeline-zoom-out-dim", zoomed, move |t| {
+                ruler_button("timeline-zoom-out", "-", 32.0, 32.0, &theme)
+                    .when(t < 1.0, |el| el.opacity(lerp(0.45, 1.0, t)))
+                    .on_click(move |_, window, cx| {
+                        on_out(TimelineEvent::ZoomOut, window, cx);
+                    })
+            })
+        })
+        .child(
+            ruler_button("timeline-zoom-in", "+", 32.0, 32.0, theme).on_click(
+                move |_, window, cx| {
+                    on_in(TimelineEvent::ZoomIn, window, cx);
+                },
+            ),
+        );
 
     div()
         .w_full()

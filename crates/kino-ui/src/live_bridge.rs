@@ -716,15 +716,78 @@ struct BridgeRuntimeState {
     desk_seen: crate::desk::SeenClock,
     /// Bounded cache of measured waveform bars for `DeskItem::Sound` keyed by path, size and mtime.
     desk_sound_peaks: DeskSoundPeaksCache,
+    /// Non-blocking background peak extractor for desk audio files without a `.peaks` sidecar yet.
+    desk_peaks_worker: Option<DeskPeaksWorker>,
     /// Bounded cache of saved reference strips and sound marks under `inspire/` keyed by file mtime.
     studying_cache: StudyingCache,
 }
 
 /// Maximum number of desk sound waveform peak entries kept in memory.
 const MAX_DESK_SOUND_PEAKS: usize = 32;
-/// Maximum size of a local audio file decoded in-process on the bridge thread when no `.peaks`
-/// sidecar exists yet (larger files decode asynchronously via `request_sound_peaks`).
-const INLINE_AUDIO_PEAKS_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Non-blocking background worker that runs `kino_agent::audio_peaks::sound_peaks` (off the
+/// 2-worker Tokio runtime via `spawn_blocking`, one decode at a time, low OS priority) when a
+/// desk audio file has no `.peaks` sidecar on disk yet.
+#[derive(Clone)]
+struct DeskPeaksWorker {
+    service: Arc<AgentService>,
+    rt: tokio::runtime::Handle,
+    queue: Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: broadcast::Sender<()>,
+    in_flight: Arc<Mutex<HashSet<String>>>,
+}
+
+impl DeskPeaksWorker {
+    fn new(
+        service: &Arc<AgentService>,
+        rt: &tokio::runtime::Handle,
+        queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+        notify: &broadcast::Sender<()>,
+    ) -> Self {
+        Self {
+            service: Arc::clone(service),
+            rt: rt.clone(),
+            queue: Arc::clone(queue),
+            notify: notify.clone(),
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    fn schedule(&self, src: String) {
+        {
+            let Ok(mut set) = self.in_flight.lock() else {
+                return;
+            };
+            if set.contains(&src) || set.len() >= MAX_DESK_SOUND_PEAKS {
+                return;
+            }
+            set.insert(src.clone());
+        }
+        let service = Arc::clone(&self.service);
+        let queue = Arc::clone(&self.queue);
+        let notify = self.notify.clone();
+        let in_flight = Arc::clone(&self.in_flight);
+        self.rt.spawn(async move {
+            let peaks = kino_agent::audio_peaks::sound_peaks(&service, &src)
+                .await
+                .map(Arc::new);
+            if let Ok(mut set) = in_flight.lock() {
+                set.remove(&src);
+            }
+            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks });
+        });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PeaksLookup {
+    /// Fresh sidecar read (or cached); empty means no audio or unavailable sidecar.
+    Ready(Vec<f32>),
+    /// Managed audio file exists on disk with no fresh `.peaks` sidecar yet; decode async.
+    NeedsAsync,
+    /// Missing file, symlink escaping `data_dir`, or macOS-guarded folder.
+    Blocked,
+}
 
 #[derive(Clone, Debug)]
 struct CachedDeskSoundPeaks {
@@ -735,8 +798,8 @@ struct CachedDeskSoundPeaks {
 }
 
 /// Bounded cache for measured waveform peaks shown on the stage's desk (`DeskItem::Sound`).
-/// Keyed by `(path, size, mtime)`, never reads inside macOS-guarded folders, never blocks the UI
-/// thread (only runs on the background bridge thread).
+/// Keyed by `(path, size, mtime)`, canonicalizes paths to block symlink escapes and macOS-guarded
+/// folders, and never runs blocking audio decodes on the Tokio sync path.
 #[derive(Default)]
 struct DeskSoundPeaksCache {
     entries: VecDeque<CachedDeskSoundPeaks>,
@@ -763,64 +826,63 @@ impl DeskSoundPeaksCache {
         }
     }
 
-    /// Returns real measured waveform bars (`0.0..=1.0`) for `media_path` if available on disk.
-    /// Reads `<media_path>.peaks` sidecar first (cached by sidecar size/mtime); falls back to
-    /// in-process decode for small local files when no sidecar exists yet. Never reads inside
-    /// macOS-guarded folders.
-    fn peaks_for(&mut self, media_path: &Path) -> Vec<f32> {
-        let path_str = media_path.to_string_lossy();
-        if !kino_agent::tool_target::protected_places(&path_str).is_empty() {
-            return Vec::new();
-        }
-        let Ok(media_meta) = std::fs::metadata(media_path) else {
-            return Vec::new();
+    /// Reads real measured waveform bars (`0.0..=1.0`) from `<media_path>.peaks` when fresh and
+    /// safely confined inside `data_dir` outside macOS-guarded folders. Never blocks on audio
+    /// decoding: returns `PeaksLookup::NeedsAsync` when no fresh `.peaks` sidecar exists yet.
+    fn peaks_for(&mut self, data_dir: &Path, media_path: &Path) -> PeaksLookup {
+        let Some(canon_data_dir) = canonical_dir_outside_guarded(data_dir) else {
+            return PeaksLookup::Blocked;
         };
-        if !media_meta.is_file() {
-            return Vec::new();
-        }
-        let media_len = media_meta.len();
+        let Some(canon_media) = canonical_file_within(&canon_data_dir, media_path) else {
+            return PeaksLookup::Blocked;
+        };
+        let Ok(media_meta) = std::fs::metadata(&canon_media) else {
+            return PeaksLookup::Blocked;
+        };
         let media_mtime = media_meta.modified().ok();
 
-        // 1. Prefer the kept `<media_path>.peaks` sidecar when it is at least as new as the file.
-        let sidecar_path = PathBuf::from(format!("{}.peaks", media_path.display()));
-        if let Ok(sc_meta) = std::fs::metadata(&sidecar_path)
-            && sc_meta.is_file()
-        {
-            let sc_len = sc_meta.len();
-            let sc_mtime = sc_meta.modified().ok();
-            let fresh = match (sc_mtime, media_mtime) {
-                (Some(s), Some(m)) => s >= m,
-                _ => true,
-            };
-            if fresh {
-                if let Some(hit) = self.get_cached(&sidecar_path, sc_len, sc_mtime) {
-                    return hit;
-                }
-                let bars = read_peaks_sidecar_bars(&sidecar_path).unwrap_or_default();
-                self.put(sidecar_path, sc_len, sc_mtime, bars.clone());
-                if !bars.is_empty() {
-                    return bars;
-                }
-            }
-        }
-
-        // 2. Fallback: decode small local audio files once in-process on the bridge thread.
-        if let Some(hit) = self.get_cached(media_path, media_len, media_mtime) {
-            return hit;
-        }
-        let bars = if media_len <= INLINE_AUDIO_PEAKS_MAX_BYTES {
-            decode_small_audio_bars(media_path).unwrap_or_default()
-        } else {
-            Vec::new()
+        let sidecar_raw = PathBuf::from(format!("{}.peaks", canon_media.display()));
+        let Some(canon_sidecar) = canonical_file_within(&canon_data_dir, &sidecar_raw) else {
+            return PeaksLookup::NeedsAsync;
         };
-        self.put(
-            media_path.to_path_buf(),
-            media_len,
-            media_mtime,
-            bars.clone(),
-        );
-        bars
+        let Ok(sc_meta) = std::fs::metadata(&canon_sidecar) else {
+            return PeaksLookup::NeedsAsync;
+        };
+        let sc_len = sc_meta.len();
+        let sc_mtime = sc_meta.modified().ok();
+        let fresh = match (sc_mtime, media_mtime) {
+            (Some(s), Some(m)) => s >= m,
+            _ => true,
+        };
+        if !fresh {
+            return PeaksLookup::NeedsAsync;
+        }
+        if let Some(hit) = self.get_cached(&canon_sidecar, sc_len, sc_mtime) {
+            return PeaksLookup::Ready(hit);
+        }
+        let bars = read_peaks_sidecar_bars(&canon_sidecar).unwrap_or_default();
+        self.put(canon_sidecar, sc_len, sc_mtime, bars.clone());
+        PeaksLookup::Ready(bars)
     }
+}
+
+fn canonical_dir_outside_guarded(dir: &Path) -> Option<PathBuf> {
+    let canon = fs::canonicalize(dir).ok()?;
+    let text = canon.to_string_lossy();
+    kino_agent::tool_target::protected_places(&text)
+        .is_empty()
+        .then_some(canon)
+}
+
+fn canonical_file_within(canon_root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let canon = fs::canonicalize(candidate).ok()?;
+    if !canon.is_file() || !canon.starts_with(canon_root) {
+        return None;
+    }
+    let text = canon.to_string_lossy();
+    kino_agent::tool_target::protected_places(&text)
+        .is_empty()
+        .then_some(canon)
 }
 
 fn read_peaks_sidecar_bars(sidecar_path: &Path) -> Option<Vec<f32>> {
@@ -831,18 +893,6 @@ fn read_peaks_sidecar_bars(sidecar_path: &Path) -> Option<Vec<f32>> {
     }
     Some(crate::desk::wave_bars(
         &env.data.peaks,
-        crate::desk::WAVE_BARS,
-    ))
-}
-
-fn decode_small_audio_bars(media_path: &Path) -> Option<Vec<f32>> {
-    let stereo = kino_audio::decode_file(media_path, None).ok()?;
-    let sidecar = kino_audio::extract_waveform_peaks_default(&stereo);
-    if !sidecar.available || sidecar.peaks.is_empty() {
-        return None;
-    }
-    Some(crate::desk::wave_bars(
-        &sidecar.peaks,
         crate::desk::WAVE_BARS,
     ))
 }
@@ -1014,47 +1064,64 @@ fn is_strip_image_path(path: &Path) -> bool {
     matches!(ext.as_deref(), Some("jpg" | "jpeg" | "png" | "webp"))
 }
 
-fn first_strip_in_dir(dir: &Path) -> Option<PathBuf> {
+fn first_strip_in_dir(canon_data_dir: &Path, dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     let mut files: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && is_strip_image_path(p))
+        .filter(|p| is_strip_image_path(p))
+        .filter_map(|p| canonical_file_within(canon_data_dir, &p))
         .collect();
     files.sort();
     files.into_iter().next()
 }
 
-fn resolve_strip_candidate(data_dir: &Path, strips_dir: &Path, raw_file: &str) -> Option<PathBuf> {
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn validated_strip_path(canon_data_dir: &Path, candidate: &Path) -> Option<PathBuf> {
+    if !is_strip_image_path(candidate) {
+        return None;
+    }
+    let canon = canonical_file_within(canon_data_dir, candidate)?;
+    is_strip_image_path(&canon).then_some(canon)
+}
+
+fn resolve_strip_candidate(
+    data_dir: &Path,
+    canon_data_dir: &Path,
+    strips_dir: &Path,
+    raw_file: &str,
+) -> Option<PathBuf> {
     let trimmed = raw_file.trim();
     if trimmed.is_empty() {
         return None;
     }
     let direct = PathBuf::from(trimmed);
     if direct.is_absolute() {
-        if kino_agent::tool_target::protected_places(trimmed).is_empty() && direct.is_file() {
-            return Some(direct);
+        if let Some(valid) = validated_strip_path(canon_data_dir, &direct) {
+            return Some(valid);
         }
+        // Relocated data_dir fallback: look up only the file's basename inside `strips_dir`.
         if let Some(file_name) = direct.file_name() {
-            let local = strips_dir.join(file_name);
-            if local.is_file() {
-                return Some(local);
-            }
+            return validated_strip_path(canon_data_dir, &strips_dir.join(file_name));
         }
         return None;
     }
-    let under_data = data_dir.join(&direct);
-    if under_data.is_file() {
-        return Some(under_data);
+    if has_parent_dir_component(&direct) {
+        return None;
     }
-    let under_strips = strips_dir.join(&direct);
-    if under_strips.is_file() {
-        return Some(under_strips);
+    if let Some(valid) = validated_strip_path(canon_data_dir, &data_dir.join(&direct)) {
+        return Some(valid);
+    }
+    if let Some(valid) = validated_strip_path(canon_data_dir, &strips_dir.join(&direct)) {
+        return Some(valid);
     }
     direct
         .file_name()
-        .map(|name| strips_dir.join(name))
-        .filter(|p| p.is_file())
+        .and_then(|name| validated_strip_path(canon_data_dir, &strips_dir.join(name)))
 }
 
 fn parse_ref_title_and_strip(
@@ -1077,6 +1144,7 @@ fn parse_ref_title_and_strip(
         strips: Vec<MinimalStrip>,
     }
 
+    let canon_data_dir = canonical_dir_outside_guarded(data_dir);
     let mut title = None;
     let mut strip = None;
 
@@ -1090,16 +1158,19 @@ fn parse_ref_title_and_strip(
             if !trimmed.is_empty() {
                 title = Some(trimmed.to_string());
             }
-            strip = rec
-                .strips
-                .iter()
-                .find_map(|s| resolve_strip_candidate(data_dir, strips_dir, &s.file));
+            if let Some(ref canon_root) = canon_data_dir {
+                strip = rec.strips.iter().find_map(|s| {
+                    resolve_strip_candidate(data_dir, canon_root, strips_dir, &s.file)
+                });
+            }
         }
     }
 
-    if strip.is_none() {
-        strip =
-            first_strip_in_dir(strips_dir).or_else(|| key_strips_dir.and_then(first_strip_in_dir));
+    if strip.is_none()
+        && let Some(ref canon_root) = canon_data_dir
+    {
+        strip = first_strip_in_dir(canon_root, strips_dir)
+            .or_else(|| key_strips_dir.and_then(|d| first_strip_in_dir(canon_root, d)));
     }
 
     (title, strip.map(|p| p.display().to_string()))
@@ -1193,6 +1264,7 @@ impl BridgeRuntimeState {
             desk_files: Default::default(),
             desk_seen: Default::default(),
             desk_sound_peaks: Default::default(),
+            desk_peaks_worker: None,
             studying_cache: Default::default(),
         }
     }
@@ -1324,6 +1396,8 @@ impl LiveDesktopBridge {
             let links = ConnectionWork::new(&svc_bg, &queue_bg, &notify_bg);
             rt_bg.spawn(links.clone().run(ConnectionJob::Launch));
             bridge_state.links = Some(links);
+            bridge_state.desk_peaks_worker =
+                Some(DeskPeaksWorker::new(&svc_bg, &rt_bg, &queue_bg, &notify_bg));
             // The kept model lists, so the agent button names a chosen model before the menu
             // opens (one small file read; no agent app is asked here).
             let kept = ModelCache::load(&ModelCache::path_in(&svc_bg.config().data_dir));
@@ -4465,13 +4539,20 @@ async fn build_workspace_snapshot_inner(
                     _ => Some("Thinking...".to_string()),
                 });
         }
+        let agent_active_work = !hold_state.on
+            && (chat_working
+                || crew_snap.live.iter().any(|p| {
+                    p.name != "Desktop"
+                        && p.project_id.as_deref() == Some(pid.as_str())
+                        && (p.running > 0 || p.phase == "working")
+                }));
         live_steps = live_work_steps(
             &crew_snap,
             thread.as_ref(),
             &pid,
             last_user_at_ms(thread.as_ref()),
         );
-        append_soundtrack_steps(&mut live_steps, &agent_state);
+        append_soundtrack_steps(&mut live_steps, &agent_state, agent_active_work);
 
         chat_messages =
             project_chat_messages(thread.as_ref(), &agent_state, &crew_snap.calls, &pid);
@@ -4519,6 +4600,7 @@ async fn build_workspace_snapshot_inner(
                 thread.as_ref(),
                 &pid,
                 &agent_state,
+                agent_active_work,
                 &studying,
                 &media_records,
                 service,
@@ -5241,8 +5323,13 @@ fn extract_soundtrack_candidates(agent_state: &AgentState) -> Vec<SoundtrackCand
 }
 
 /// Appends real soundtrack candidate errors and active background measurements to `live_steps`
-/// so failures like `yt-dlp failed: ...` are never hidden behind silence.
-fn append_soundtrack_steps(steps: &mut Vec<WorkStep>, agent_state: &AgentState) {
+/// so failures like `yt-dlp failed: ...` are never hidden behind silence. `queued` candidates
+/// only render as running (`done: false`) while the agent is actively working and not held.
+fn append_soundtrack_steps(
+    steps: &mut Vec<WorkStep>,
+    agent_state: &AgentState,
+    agent_active_work: bool,
+) {
     let candidates = extract_soundtrack_candidates(agent_state);
     if candidates.is_empty() {
         return;
@@ -5268,20 +5355,22 @@ fn append_soundtrack_steps(steps: &mut Vec<WorkStep>, agent_state: &AgentState) 
         });
         added += 1;
     }
-    for cand in candidates
-        .iter()
-        .filter(|c| c.failed.is_none() && c.queued && c.measured_bpm.is_none())
-    {
-        if added >= 3 {
-            break;
+    if agent_active_work {
+        for cand in candidates
+            .iter()
+            .filter(|c| c.failed.is_none() && c.queued && c.measured_bpm.is_none())
+        {
+            if added >= 3 {
+                break;
+            }
+            steps.push(WorkStep {
+                summary: "Measuring soundtrack".to_string(),
+                done: false,
+                detail: format!("Measuring {}", cand.title),
+                ..Default::default()
+            });
+            added += 1;
         }
-        steps.push(WorkStep {
-            summary: "Measuring soundtrack".to_string(),
-            done: false,
-            detail: format!("Measuring {}", cand.title),
-            ..Default::default()
-        });
-        added += 1;
     }
 }
 
@@ -5294,6 +5383,7 @@ fn desk_entries(
     thread: Option<&kino_agent::chat::ChatThread>,
     project_id: &str,
     agent_state: &AgentState,
+    agent_active_work: bool,
     studying: &StudyingView,
     media: &[kino_store::MediaRecord],
     service: &AgentService,
@@ -5350,8 +5440,8 @@ fn desk_entries(
             },
         ));
     }
-    // Surface real soundtrack candidate status (including failures like `yt-dlp failed: ...`)
-    // directly on the desk so sound errors are never hidden behind silence.
+    // Surface only active soundtrack failures (e.g. `yt-dlp failed: ...`) and active queued
+    // measurements on the desk so stale measured/picked candidates never hijack the stage headline.
     let soundtrack_cands = extract_soundtrack_candidates(agent_state);
     let mut st_added = 0usize;
     for cand in soundtrack_cands.iter().filter(|c| c.failed.is_some()) {
@@ -5378,42 +5468,30 @@ fn desk_entries(
         ));
         st_added += 1;
     }
-    for cand in soundtrack_cands
-        .iter()
-        .filter(|c| c.failed.is_none() && (c.queued || c.picked || c.measured_bpm.is_some()))
-    {
-        if st_added >= 2 {
-            break;
-        }
-        let (key, said) = if cand.queued && cand.measured_bpm.is_none() {
-            (
-                format!("soundtrack-measuring-{}", cand.id),
-                format!("Measuring {}", cand.title),
-            )
-        } else if let Some(bpm) = cand.measured_bpm {
-            (
-                format!("soundtrack-ready-{}", cand.id),
-                format!("{} ({bpm} BPM)", cand.title),
-            )
-        } else {
-            (
-                format!("soundtrack-picked-{}", cand.id),
-                format!("{} selected", cand.title),
-            )
-        };
-        let at = bridge_state.desk_seen.at(&key, now);
-        moments.push((
-            at,
-            DeskEntry {
-                key,
-                item: DeskItem::Words {
-                    said,
-                    target: "Soundtrack".to_string(),
+    if agent_active_work {
+        for cand in soundtrack_cands
+            .iter()
+            .filter(|c| c.failed.is_none() && c.queued && c.measured_bpm.is_none())
+        {
+            if st_added >= 2 {
+                break;
+            }
+            let key = format!("soundtrack-measuring-{}", cand.id);
+            let at = bridge_state.desk_seen.at(&key, now);
+            moments.push((
+                at,
+                DeskEntry {
+                    key,
+                    item: DeskItem::Words {
+                        said: format!("Measuring {}", cand.title),
+                        target: "Soundtrack".to_string(),
+                    },
                 },
-            },
-        ));
-        st_added += 1;
+            ));
+            st_added += 1;
+        }
     }
+    let data_dir = &service.config().data_dir;
     for rec in media
         .iter()
         .filter(|rec| kino_store::media_allowed_in(rec, project_id))
@@ -5423,12 +5501,21 @@ fn desk_entries(
         let key = format!("media-{}", rec.id);
         let media_path = service.media().media_path(&rec.id);
         let item = if mime.starts_with("audio/") {
-            let peaks = bridge_state.desk_sound_peaks.peaks_for(&media_path);
-            DeskItem::Sound {
-                name,
-                src: format!("/api/media/{}", rec.id),
-                peaks,
-            }
+            let src = format!("/api/media/{}", rec.id);
+            let peaks = match bridge_state
+                .desk_sound_peaks
+                .peaks_for(data_dir, &media_path)
+            {
+                PeaksLookup::Ready(bars) => bars,
+                PeaksLookup::NeedsAsync => {
+                    if let Some(worker) = &bridge_state.desk_peaks_worker {
+                        worker.schedule(src.clone());
+                    }
+                    Vec::new()
+                }
+                PeaksLookup::Blocked => Vec::new(),
+            };
+            DeskItem::Sound { name, src, peaks }
         } else if mime.starts_with("image/") && !mime.contains("svg") {
             DeskItem::Picture {
                 name,
@@ -9058,11 +9145,12 @@ mod tests {
     }
 
     #[test]
-    fn desk_sound_peaks_reads_sidecar_and_wav_and_skips_protected_folders() {
+    fn desk_sound_peaks_reads_sidecar_nonblocking_and_blocks_escapes() {
         let temp = TempDir::new("desk-sound-peaks");
+        let outside = TempDir::new("desk-sound-outside");
         let mut cache = DeskSoundPeaksCache::default();
 
-        // 1. Existing `.peaks` sidecar next to an audio file produces real normalized bars.
+        // 1. Existing `.peaks` sidecar next to a managed audio file produces real normalized bars.
         let song = temp.path.join("track.m4a");
         fs::write(&song, b"fake-m4a-bytes").expect("write song");
         let sidecar_path = PathBuf::from(format!("{}.peaks", song.display()));
@@ -9082,36 +9170,51 @@ mod tests {
             serde_json::to_vec(&env).expect("serialize peaks"),
         )
         .expect("write sidecar");
-        let bars = cache.peaks_for(&song);
+        let PeaksLookup::Ready(bars) = cache.peaks_for(&temp.path, &song) else {
+            panic!("expected ready bars from fresh sidecar");
+        };
         assert_eq!(bars.len(), crate::desk::WAVE_BARS);
         assert!(bars.iter().any(|&b| (b - 1.0).abs() < 1e-4));
         assert!(bars.iter().any(|&b| b < 0.3));
         // Second call hits the bounded cache with identical values.
-        assert_eq!(cache.peaks_for(&song), bars);
+        assert_eq!(cache.peaks_for(&temp.path, &song), PeaksLookup::Ready(bars));
 
-        // 2. Small local WAV file with no sidecar still yields real measured peaks.
-        let wav_path = temp.path.join("tone.wav");
-        let sr = 8000u32;
-        let samples: Vec<f32> = (0..sr as usize)
-            .map(|i| (i as f32 * 0.05).sin() * if i < 4000 { 0.25 } else { 0.9 })
-            .collect();
-        let stereo = kino_audio::StereoAudio {
-            sample_rate: sr,
-            left: samples.clone(),
-            right: samples,
-            source_sample_rate: sr,
-            source_channels: 2,
+        // 2. Fresh unavailable sidecar (`no-audio`) returns Ready(empty) immediately without
+        // requesting async decode.
+        let silent = temp.path.join("silent.m4a");
+        fs::write(&silent, b"silent-bytes").expect("write silent");
+        let silent_sc = PathBuf::from(format!("{}.peaks", silent.display()));
+        let unavail = kino_audio::AudioPeaksEnvelope {
+            data: kino_audio::AudioPeaksSidecar::unavailable("no-audio"),
+            retry_at: 0,
         };
-        kino_audio::write_wav_file(&wav_path, &stereo, kino_audio::WavSampleFormat::Pcm16)
-            .expect("write wav");
-        let wav_bars = cache.peaks_for(&wav_path);
-        assert_eq!(wav_bars.len(), crate::desk::WAVE_BARS);
-        assert!(wav_bars.iter().any(|&b| b > 0.8));
+        fs::write(
+            &silent_sc,
+            serde_json::to_vec(&unavail).expect("serialize unavail"),
+        )
+        .expect("write unavail sidecar");
+        assert_eq!(
+            cache.peaks_for(&temp.path, &silent),
+            PeaksLookup::Ready(Vec::new())
+        );
 
-        // 3. macOS-guarded folders are never read.
+        // 3. Audio file with no sidecar yet returns NeedsAsync (never blocks the Tokio runtime).
+        let unmeasured = temp.path.join("new-song.m4a");
+        fs::write(&unmeasured, b"unmeasured-song").expect("write unmeasured");
+        assert_eq!(
+            cache.peaks_for(&temp.path, &unmeasured),
+            PeaksLookup::NeedsAsync
+        );
+
+        // 4. Symlinks escaping `data_dir` and macOS-guarded folders are strictly blocked.
+        let external_file = outside.path.join("escape.m4a");
+        fs::write(&external_file, b"outside").expect("write external");
+        let link = temp.path.join("escape-link.m4a");
+        std::os::unix::fs::symlink(&external_file, &link).expect("create symlink");
+        assert_eq!(cache.peaks_for(&temp.path, &link), PeaksLookup::Blocked);
         if let Some(home) = std::env::var_os("HOME") {
             let guarded = PathBuf::from(home).join("Downloads").join("song.wav");
-            assert!(cache.peaks_for(&guarded).is_empty());
+            assert_eq!(cache.peaks_for(&temp.path, &guarded), PeaksLookup::Blocked);
         }
     }
 
@@ -9131,20 +9234,38 @@ mod tests {
                         "id": "yt:scan456",
                         "title": "Night Drive Synth",
                         "queued": true
+                    },
+                    {
+                        "id": "yt:old789",
+                        "title": "Stale Measured Song",
+                        "picked": true,
+                        "measure": { "bpm": 128.0 }
                     }
                 ]
             }),
         );
 
-        let mut steps = Vec::new();
-        append_soundtrack_steps(&mut steps, &agent_state);
-        assert_eq!(steps.len(), 2);
-        assert!(steps[0].failed && steps[0].done);
-        assert!(steps[0].detail.contains("Scorned - Rawthing"));
-        assert!(steps[0].detail.contains("yt-dlp failed: HTTP Error 429"));
-        assert_eq!(steps[0].result, "Failed");
-        assert!(!steps[1].done && !steps[1].failed);
-        assert!(steps[1].detail.contains("Night Drive Synth"));
+        // While actively working, both failures and queued measurements surface.
+        let mut active_steps = Vec::new();
+        append_soundtrack_steps(&mut active_steps, &agent_state, true);
+        assert_eq!(active_steps.len(), 2);
+        assert!(active_steps[0].failed && active_steps[0].done);
+        assert!(active_steps[0].detail.contains("Scorned - Rawthing"));
+        assert!(
+            active_steps[0]
+                .detail
+                .contains("yt-dlp failed: HTTP Error 429")
+        );
+        assert_eq!(active_steps[0].result, "Failed");
+        assert!(!active_steps[1].done && !active_steps[1].failed);
+        assert!(active_steps[1].detail.contains("Night Drive Synth"));
+
+        // While idle or held, queued measurements do not stay stuck as running steps, while real
+        // failures still surface.
+        let mut idle_steps = Vec::new();
+        append_soundtrack_steps(&mut idle_steps, &agent_state, false);
+        assert_eq!(idle_steps.len(), 1);
+        assert!(idle_steps[0].failed && idle_steps[0].done);
 
         let temp = TempDir::new("soundtrack-desk");
         let service =
@@ -9164,6 +9285,7 @@ mod tests {
             None,
             "p1",
             &agent_state,
+            true,
             &StudyingView::default(),
             &[],
             &service,
@@ -9178,22 +9300,61 @@ mod tests {
             crate::desk::DeskItem::Words { said, target }
                 if target == "Soundtrack" && said.contains("Measuring Night Drive Synth")
         )));
+        // Stale picked/measured soundtrack candidates must NOT hijack the stage DeskItem::Words.
+        assert!(!desk.iter().any(|e| matches!(
+            &e.item,
+            crate::desk::DeskItem::Words { said, .. } if said.contains("Stale Measured Song")
+        )));
     }
 
     #[test]
     fn studying_cache_attaches_inspire_strips_without_reparsing_each_tick() {
         let temp = TempDir::new("studying-cache");
+        let outside = TempDir::new("studying-outside");
         let records_dir = temp.path.join("inspire/records");
         let strips_a = temp.path.join("inspire/strips/file-aaa");
         let strips_b = temp.path.join("inspire/strips/file-bbb");
+        let strips_bad = temp.path.join("inspire/strips/file-bad");
         fs::create_dir_all(&records_dir).expect("records dir");
         fs::create_dir_all(&strips_a).expect("strips_a");
         fs::create_dir_all(&strips_b).expect("strips_b");
+        fs::create_dir_all(&strips_bad).expect("strips_bad");
 
         let strip_a_path = strips_a.join("000.jpg");
         let strip_b_path = strips_b.join("001.jpg");
         fs::write(&strip_a_path, b"jpg-a").expect("write strip a");
         fs::write(&strip_b_path, b"jpg-b").expect("write strip b");
+
+        // Traversal, non-image, and symlink escape candidates must all be rejected.
+        let secret_outside = outside.path.join("escape.jpg");
+        fs::write(&secret_outside, b"outside-jpg").expect("write outside jpg");
+        let bad_symlink = strips_bad.join("link.jpg");
+        std::os::unix::fs::symlink(&secret_outside, &bad_symlink).expect("symlink");
+        let non_image = strips_bad.join("notes.txt");
+        fs::write(&non_image, b"not an image").expect("write txt");
+        let canon_root = fs::canonicalize(&temp.path).expect("canon temp");
+        assert!(
+            resolve_strip_candidate(&temp.path, &canon_root, &strips_bad, "../../escape.jpg")
+                .is_none()
+        );
+        assert!(
+            resolve_strip_candidate(
+                &temp.path,
+                &canon_root,
+                &strips_bad,
+                &non_image.to_string_lossy()
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_strip_candidate(
+                &temp.path,
+                &canon_root,
+                &strips_bad,
+                &bad_symlink.to_string_lossy()
+            )
+            .is_none()
+        );
 
         // Record A points to a stale/relocated path whose basename lives in inspire/strips/file-aaa/.
         let rec_a = json!({
@@ -9218,18 +9379,20 @@ mod tests {
             }),
         );
 
+        let canon_a = fs::canonicalize(&strip_a_path).expect("canon a");
+        let canon_b = fs::canonicalize(&strip_b_path).expect("canon b");
         let mut cache = StudyingCache::default();
         let first = studying_view_cached(&mut cache, &temp.path, &agent_state);
         assert_eq!(first.saved.len(), 2);
         // Saved refs are newest-first: file:bbb then file:aaa.
         assert_eq!(
             first.saved[0].strip_path.as_deref(),
-            Some(strip_b_path.to_string_lossy().as_ref())
+            Some(canon_b.to_string_lossy().as_ref())
         );
         assert_eq!(first.saved[0].title, "linear-ref");
         assert_eq!(
             first.saved[1].strip_path.as_deref(),
-            Some(strip_a_path.to_string_lossy().as_ref())
+            Some(canon_a.to_string_lossy().as_ref())
         );
         assert_eq!(first.saved[1].title, "05-raycast-new.mp4");
         assert_eq!(cache.record_parses, 1);
