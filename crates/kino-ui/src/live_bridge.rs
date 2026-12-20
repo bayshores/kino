@@ -4784,6 +4784,7 @@ async fn build_workspace_snapshot_inner(
                 .run_started_at_ms
                 .or_else(|| last_user_at_ms(thread.as_ref()));
             let running_kino = running_call_line(&crew_snap, &pid);
+            let running_kino_verb = running_call_verb(&crew_snap, &pid);
             // The running agent-app call in the agent's own words ("Look for the song"), else
             // the plain words for its tool.
             let running_said = t
@@ -4793,17 +4794,18 @@ async fn build_workspace_snapshot_inner(
                 .find(|tc| tc.status == "running" && !is_kino_wrapper_tool(&tc.name))
                 .and_then(|tc| tc.summary.clone())
                 .filter(|said| !said.trim().is_empty());
-            let active_provider = running_said.or_else(|| {
-                t.active_tool
-                    .as_deref()
-                    .filter(|name| !is_kino_wrapper_tool(name))
-                    .and_then(known_tool_words)
-                    .map(str::to_string)
-            });
-            work_phase = running_kino
+            let active_provider_verb = t
+                .active_tool
                 .as_deref()
-                .map(|s| s.trim_end_matches("...").to_string())
-                .or_else(|| active_provider.clone())
+                .filter(|name| !is_kino_wrapper_tool(name))
+                .and_then(known_tool_words)
+                .map(str::to_string);
+            let active_provider = running_said.or_else(|| active_provider_verb.clone());
+            // Keep the header status pill compact (verb only, <= 24 chars) so long tool reasons
+            // never wrap `Edits` onto a second row and bounce the chat feed.
+            work_phase = running_kino_verb
+                .or(active_provider_verb)
+                .or_else(|| active_provider.as_deref().map(|s| truncate_line(s, 24)))
                 .unwrap_or_else(|| match t.state {
                     ChatRunState::Starting => format!("Starting {}", t.app.label()),
                     _ => "Thinking".to_string(),
@@ -5880,10 +5882,12 @@ fn desk_entries(
             },
         ));
     }
+    let mut has_ref_strip = false;
     for saved in &studying.saved {
         let Some(strip) = saved.strip_path.clone() else {
             continue;
         };
+        has_ref_strip = true;
         let key = format!("ref-{}", saved.id);
         let at = bridge_state.desk_seen.at(&key, now);
         moments.push((
@@ -5896,6 +5900,31 @@ fn desk_entries(
                 },
             },
         ));
+    }
+    // If the agent is browsing references (`Searching library`) and a found item already has a
+    // local strip file cached in kino's library, surface it on the stage right away.
+    if !has_ref_strip {
+        for found in &studying.found {
+            let (record_title, strip_path) = bridge_state
+                .studying_cache
+                .resolve_ref(data_dir, &found.id, None);
+            let Some(strip) = strip_path else {
+                continue;
+            };
+            let key = format!("found-ref-{}", found.id);
+            let at = bridge_state.desk_seen.at(&key, now);
+            moments.push((
+                at,
+                DeskEntry {
+                    key,
+                    item: DeskItem::Reference {
+                        title: record_title.unwrap_or_else(|| found.title.clone()),
+                        strip,
+                    },
+                },
+            ));
+            break;
+        }
     }
     crate::desk::arrange(brief, moments)
 }
@@ -5974,6 +6003,16 @@ fn live_work_steps(
 }
 
 /// The running kino call on the project as one line ("Editing: fade the title in...").
+fn running_call_verb(snap: &kino_agent::crew::CrewSnapshot, project_id: &str) -> Option<String> {
+    let presence = snap.live.iter().find(|p| {
+        p.name != "Desktop"
+            && p.project_id.as_deref() == Some(project_id)
+            && p.running > 0
+            && p.active_tool.is_some()
+    })?;
+    Some(tool_words(presence.active_tool.as_deref()?))
+}
+
 fn running_call_line(snap: &kino_agent::crew::CrewSnapshot, project_id: &str) -> Option<String> {
     let presence = snap.live.iter().find(|p| {
         p.name != "Desktop"

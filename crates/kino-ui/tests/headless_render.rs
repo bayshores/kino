@@ -2044,5 +2044,47 @@ fn multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir: Option<
 
     if keep_dir.is_none() {
         let _ = fs::remove_dir_all(&temp_dir);
+    } else if let Some(dir) = keep_dir {
+        // Also verify the live research-phase crafting stage (before strips/peaks land) renders
+        // the studio cadence meter + real live step headline + quiet subtitle in Dark and Light,
+        // and that the right header stays on one single row without bouncing Edits 1.
+        for (mode, suffix) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+            let mut s = AppState::demo_empty_1s();
+            s.settings.theme_mode = mode;
+            s.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s.drawer_open = true;
+            s.drawer_tab = DrawerTab::Chat;
+            s.timeline_open = false;
+            s.scenes = vec![kino_ui::state::SceneSummary {
+                id: "scene-1".into(),
+                name: "Scene 1".into(),
+                duration_secs: 5.0,
+                empty: true,
+            }];
+            s.voice.working = true;
+            s.voice.work_phase = "Searching library".to_string();
+            s.voice.headline =
+                "Searching library: Find the requested song Scorned by Rawthang...".to_string();
+            s.live_steps = vec![
+                kino_ui::state::WorkStep {
+                    summary: "Inspect godspeed site and app assets".into(),
+                    done: true,
+                    ..Default::default()
+                },
+                kino_ui::state::WorkStep {
+                    summary: "Searching library".into(),
+                    detail: "Find the requested song Scorned by Rawthang".into(),
+                    done: false,
+                    ..Default::default()
+                },
+            ];
+            let path = dir.join(format!("stage-live-research-{suffix}.png"));
+            capture_workspace_png(s, 1280, 800, &path).expect("capture live research stage");
+        }
     }
 }

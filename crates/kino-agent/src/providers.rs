@@ -1540,7 +1540,11 @@ where
         .get("stopReason")
         .and_then(Value::as_str)
         .unwrap_or("end_turn");
-    if reason == "end_turn" {
+    // Some ACP agents stream upstream API failures as a warning line (`⚠ INVALID_ARGUMENT (code 400): ...`)
+    // and still close the RPC with `stopReason: "end_turn"`. Treat those as failed turns so the UI
+    // shows a clear error state and never auto-drains queued prompts into a broken session.
+    let streamed_api_error = acp_streamed_error_banner(&last_said);
+    if reason == "end_turn" && streamed_api_error.is_none() {
         on_event(ChatStreamEvent::End {
             ok: true,
             text: last_said.clone(),
@@ -1556,7 +1560,7 @@ where
             cancelled: false,
         }
     } else {
-        let msg = acp_stop_reason_message(label, reason);
+        let msg = streamed_api_error.unwrap_or_else(|| acp_stop_reason_message(label, reason));
         let stopped = reason == "cancelled" || cancelled;
         on_event(ChatStreamEvent::End {
             ok: false,
@@ -1573,6 +1577,32 @@ where
             cancelled: stopped,
         }
     }
+}
+
+/// Detects an upstream API error banner streamed by `agy acp` as a plain text chunk (e.g.
+/// `⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.`) and returns a clean
+/// error message for the turn.
+fn acp_streamed_error_banner(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let rest = trimmed.strip_prefix('\u{26A0}')?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let upper = rest.to_ascii_uppercase();
+    let looks_like_api_error = upper.contains("(CODE ")
+        || upper.starts_with("INVALID_ARGUMENT")
+        || upper.starts_with("RESOURCE_EXHAUSTED")
+        || upper.starts_with("UNAVAILABLE")
+        || upper.starts_with("INTERNAL")
+        || upper.starts_with("DEADLINE_EXCEEDED")
+        || upper.starts_with("PERMISSION_DENIED");
+    if !looks_like_api_error {
+        return None;
+    }
+    let short: String = rest.chars().take(180).collect();
+    Some(format!(
+        "Antigravity hit an API error ({short}). Send \"continue\" to pick up where it left off."
+    ))
 }
 
 /// Run one turn for any supported provider using native Tokio subprocess I/O.
@@ -2355,5 +2385,17 @@ mod tests {
         apply_watches_video_env(&mut child, &mut mcp, false);
         assert!(!child.contains_key(crate::types::ENV_AGENT_WATCHES_VIDEO));
         assert!(!mcp.contains_key(crate::types::ENV_AGENT_WATCHES_VIDEO));
+    }
+
+    #[test]
+    fn acp_streamed_error_banner_detects_upstream_api_400_and_ignores_normal_replies() {
+        let err = acp_streamed_error_banner(
+            "\n\u{26A0} INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n",
+        )
+        .expect("should detect streamed API 400 banner");
+        assert!(err.contains("INVALID_ARGUMENT (code 400)"));
+        assert!(err.contains("continue"));
+        assert!(acp_streamed_error_banner("All done! Rendered the trailer.").is_none());
+        assert!(acp_streamed_error_banner("\u{26A0} Note: audio is slightly quiet.").is_none());
     }
 }

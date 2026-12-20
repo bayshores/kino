@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-20
 
+- Live stage shows active steps while researching.
 - Queue next prompts or steer the agent mid-turn.
 - Single-focus crafting stage with looping flipbooks.
 - Empty timeline hides starter Scene 1 until clips land.

@@ -92,21 +92,146 @@ enum StageFocus {
     /// Active macOS guarded-folder permission prompt (always prominent so the user sees it).
     Access { headline: String, subtitle: String },
     /// One real media item (reference strip flipbook, contact-sheet flipbook, icon, or still).
-    Media { key: String, path: String },
+    Media {
+        key: String,
+        path: String,
+        caption: String,
+    },
     /// Real measured soundtrack waveform (`!peaks.is_empty()`).
     Sound {
         key: String,
         name: String,
         peaks: Vec<f32>,
     },
-    /// Quiet centered status before visual or audio media arrives (or while awaiting plan OK).
+    /// Live working beat before visual or audio media lands (updates smoothly with every step).
+    Activity { headline: String, subtitle: String },
+    /// Quiet centered status when paused, awaiting plan approval, or idle.
     Quiet { headline: String },
+}
+
+/// Returns true for internal kino reference/doc filenames that should not be named as user media.
+fn is_internal_doc_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "moves.md" | "skill.md" | "fields.md" | "metrics.tsv" | "agents.md" | "claude.md"
+    )
+}
+
+/// Builds a concise, human-readable `(headline, subtitle)` pair from the agent's live work so the
+/// stage updates smoothly during the initial research phase before strips or waveforms land.
+fn live_activity_copy(state: &AppState) -> (String, String) {
+    let found_summary = (!state.studying.found.is_empty()).then(|| {
+        let names: Vec<&str> = state
+            .studying
+            .found
+            .iter()
+            .map(|f| f.title.trim())
+            .filter(|t| !t.is_empty())
+            .take(3)
+            .collect();
+        if names.is_empty() {
+            String::new()
+        } else {
+            format!("Studying: {}", names.join(", "))
+        }
+    });
+    let found_summary = found_summary.filter(|s| !s.is_empty());
+
+    let recent_files: Vec<&str> = state
+        .desk
+        .iter()
+        .rev()
+        .filter_map(|e| match &e.item {
+            DeskItem::FileText { name, .. }
+                if !name.trim().is_empty() && !is_internal_doc_name(name) =>
+            {
+                Some(name.trim())
+            }
+            _ => None,
+        })
+        .take(3)
+        .collect();
+    let files_summary = (!recent_files.is_empty()).then(|| {
+        let mut unique = Vec::new();
+        for f in recent_files {
+            if !unique.contains(&f) {
+                unique.push(f);
+            }
+        }
+        format!("Reading {}", unique.join(", "))
+    });
+
+    // 1. Prefer an actively running live step, else the newest completed live step.
+    let active_step = state
+        .live_steps
+        .iter()
+        .rev()
+        .find(|s| !s.done)
+        .or_else(|| state.live_steps.last());
+    if let Some(step) = active_step {
+        let summary = step.summary.trim();
+        let detail = step.detail.trim();
+        if !detail.is_empty() {
+            let sub = found_summary
+                .or_else(|| {
+                    (!summary.is_empty() && !summary.eq_ignore_ascii_case(detail))
+                        .then(|| summary.to_string())
+                })
+                .or(files_summary)
+                .unwrap_or_default();
+            return (detail.to_string(), sub);
+        }
+        if !summary.is_empty() {
+            let sub = found_summary
+                .or(files_summary)
+                .or_else(|| {
+                    let phase = state.voice.work_phase.trim();
+                    (!phase.is_empty() && !phase.eq_ignore_ascii_case(summary))
+                        .then(|| phase.to_string())
+                })
+                .unwrap_or_default();
+            return (summary.to_string(), sub);
+        }
+    }
+
+    // 2. Fallback to the newest desk command/search wording.
+    if let Some((said, target)) = state.desk.iter().rev().find_map(|e| match &e.item {
+        DeskItem::Words { said, target } if !said.trim().is_empty() => {
+            Some((said.trim(), target.trim()))
+        }
+        _ => None,
+    }) {
+        let sub = found_summary
+            .or(files_summary)
+            .or_else(|| {
+                (!target.is_empty() && !target.eq_ignore_ascii_case(said))
+                    .then(|| target.to_string())
+            })
+            .unwrap_or_default();
+        return (said.to_string(), sub);
+    }
+
+    // 3. Fallback to non-generic voice headline or clean default.
+    let voice_hl = state.voice.headline.trim().trim_end_matches("...").trim();
+    if !voice_hl.is_empty()
+        && !voice_hl.eq_ignore_ascii_case("Thinking")
+        && !voice_hl.eq_ignore_ascii_case("Ready when you are.")
+    {
+        return (
+            voice_hl.to_string(),
+            found_summary.or(files_summary).unwrap_or_default(),
+        );
+    }
+    let sub = found_summary.or(files_summary).unwrap_or_default();
+    ("Preparing your video".to_string(), sub)
 }
 
 /// Selects strictly one real subject for the single-focus stage from `AppState`.
 ///
-/// Code/markdown files (`DeskItem::FileText`) and web searches / shell commands (`DeskItem::Words`)
-/// stay in the right-hand activity feed and never clutter the video stage.
+/// Code/markdown walls never collide on the video stage; before visual strips, icons, or measured
+/// waveforms arrive, the stage shows a single calm, live cross-fading beat of what the agent is
+/// doing right now.
 fn collect_stage_focus(state: &AppState, working: bool) -> StageFocus {
     // Priority 0: Active macOS guarded-folder prompt.
     for entry in state.desk.iter().rev() {
@@ -127,20 +252,22 @@ fn collect_stage_focus(state: &AppState, working: bool) -> StageFocus {
     // Priority 1: Newest real visual or audio media item from the desk (reverse chronological).
     for entry in state.desk.iter().rev() {
         match &entry.item {
-            DeskItem::Reference { strip, .. }
+            DeskItem::Reference { title, strip }
                 if !strip.trim().is_empty() && Path::new(strip.trim()).is_file() =>
             {
                 return StageFocus::Media {
                     key: format!("ref-{}", entry.key),
                     path: strip.trim().to_string(),
+                    caption: title.trim().to_string(),
                 };
             }
-            DeskItem::Picture { path, .. }
+            DeskItem::Picture { name, path }
                 if !path.trim().is_empty() && picture_eligible_for_stage(path.trim()) =>
             {
                 return StageFocus::Media {
                     key: format!("pic-{}", entry.key),
                     path: path.trim().to_string(),
+                    caption: name.trim().to_string(),
                 };
             }
             DeskItem::Sound { name, peaks, .. } if !peaks.is_empty() => {
@@ -170,26 +297,35 @@ fn collect_stage_focus(state: &AppState, working: bool) -> StageFocus {
             return StageFocus::Media {
                 key: format!("saved-ref-{id}"),
                 path: strip.to_string(),
+                caption: saved.title.trim().to_string(),
             };
         }
     }
 
-    // Priority 2: Quiet centered status before visual or audio media arrives.
-    let headline = if state
+    // Priority 2: Explicit pauses or approval gates always show clear status.
+    if state
         .plan_progress
         .as_ref()
         .is_some_and(|p| p.total > 0 && p.awaiting_approval)
     {
-        "Review the plan to start building"
-    } else if state.held {
-        "Agent paused"
-    } else if working {
-        "Preparing your video"
-    } else {
-        "Send a note to start"
-    };
+        return StageFocus::Quiet {
+            headline: "Review the plan to start building".to_string(),
+        };
+    }
+    if state.held {
+        return StageFocus::Quiet {
+            headline: "Agent paused".to_string(),
+        };
+    }
+
+    // Priority 3: While actively working before media/sound lands, show the live working beat.
+    if working {
+        let (headline, subtitle) = live_activity_copy(state);
+        return StageFocus::Activity { headline, subtitle };
+    }
+
     StageFocus::Quiet {
-        headline: headline.to_string(),
+        headline: "Send a note to start".to_string(),
     }
 }
 
@@ -508,28 +644,32 @@ pub(crate) fn render_desk(
     let focus = collect_stage_focus(state, working);
 
     match focus {
-        StageFocus::Media { key, path } => {
+        StageFocus::Media { key, path, caption } => {
             let max_w = (stage_w * 0.80).clamp(160.0, 760.0);
-            let max_h = (stage_h * 0.78).clamp(120.0, 440.0);
+            let max_h = (stage_h * 0.72).clamp(120.0, 420.0);
             if let Some(deck) = flipbook_deck(&path, max_w, max_h, 10.0, pal.dark, 1.0) {
                 return Some(render_media_focus(
                     key,
                     deck,
+                    caption,
                     pal,
+                    fonts,
                     stage_w,
                     stage_h,
                     live_anim,
                     reduce_motion,
                 ));
             }
+            let (headline, subtitle) = if working {
+                live_activity_copy(state)
+            } else {
+                ("Send a note to start".to_string(), String::new())
+            };
             Some(render_focal_canvas(
-                if working {
-                    "Preparing your video".to_string()
-                } else {
-                    "Send a note to start".to_string()
-                },
-                String::new(),
+                headline,
+                subtitle,
                 false,
+                working,
                 pal,
                 fonts,
                 stage_w,
@@ -553,6 +693,19 @@ pub(crate) fn render_desk(
             headline,
             subtitle,
             true,
+            false,
+            pal,
+            fonts,
+            stage_w,
+            stage_h,
+            live_anim,
+            reduce_motion,
+        )),
+        StageFocus::Activity { headline, subtitle } => Some(render_focal_canvas(
+            headline,
+            subtitle,
+            false,
+            true,
             pal,
             fonts,
             stage_w,
@@ -563,6 +716,7 @@ pub(crate) fn render_desk(
         StageFocus::Quiet { headline } => Some(render_focal_canvas(
             headline,
             String::new(),
+            false,
             false,
             pal,
             fonts,
@@ -575,17 +729,23 @@ pub(crate) fn render_desk(
 }
 
 /// Renders one centered borderless visual (looping flipbook, transparent icon, or clean still).
+#[allow(clippy::too_many_arguments)]
 fn render_media_focus(
     subject_key: String,
     deck: FlipbookDeck,
+    caption: String,
     pal: TablePalette,
+    fonts: &BundledFonts,
     stage_w: f32,
     stage_h: f32,
     live_anim: bool,
     reduce_motion: bool,
 ) -> Div {
+    let caption_room = if caption.is_empty() { 0.0 } else { 28.0 };
     let base_x = ((stage_w - deck.frame_w) * 0.5).max(16.0);
-    let base_y = ((stage_h - deck.frame_h) * 0.5).max(16.0);
+    let base_y = ((stage_h - deck.frame_h - caption_room) * 0.5).max(16.0);
+    let caption_y = base_y + deck.frame_h + 14.0;
+    let fonts = fonts.clone();
 
     div()
         .size_full()
@@ -627,6 +787,24 @@ fn render_media_focus(
                         y,
                         blend,
                     ));
+                }
+
+                if !caption.is_empty() {
+                    stack = stack.child(
+                        div()
+                            .absolute()
+                            .left(px(24.0))
+                            .right(px(24.0))
+                            .top(px(caption_y + dy * 0.4))
+                            .text_center()
+                            .font_family(fonts.ui_sans.clone())
+                            .text_size(px(13.0))
+                            .text_color(pal.dim)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(caption.clone()),
+                    );
                 }
 
                 div().size_full().relative().overflow_hidden().child(
@@ -694,6 +872,7 @@ fn render_focal_canvas(
     headline: String,
     subtitle: String,
     is_access: bool,
+    show_cadence: bool,
     pal: TablePalette,
     fonts: &BundledFonts,
     stage_w: f32,
@@ -732,22 +911,27 @@ fn render_focal_canvas(
             move |pose| {
                 let mut center = div()
                     .w_full()
-                    .max_w(px(520.0))
+                    .max_w(px(540.0))
                     .relative()
                     .left(px(pose.px * 4.0))
                     .top(px(pose.py * 2.5 + pose.float_a * 2.2))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(render_headline_fade(
-                        "desk-focal-headline",
-                        headline,
-                        title_size,
-                        true,
-                        pal,
-                        &fonts,
-                    ));
+                    .gap(px(12.0));
+
+                if show_cadence {
+                    center = center.child(render_studio_cadence(pal, live_anim));
+                }
+
+                center = center.child(render_headline_fade(
+                    "desk-focal-headline",
+                    headline,
+                    title_size,
+                    true,
+                    pal,
+                    &fonts,
+                ));
 
                 if !subtitle.is_empty() {
                     center = center.child(
@@ -759,7 +943,24 @@ fn render_focal_canvas(
                             .line_height(relative(1.42))
                             .text_color(pal.dim)
                             .line_clamp(2)
-                            .child(subtitle),
+                            .child(crate::motion::key_fade(
+                                "desk-focal-subtitle",
+                                subtitle,
+                                move |prev, next, t| {
+                                    let mut box_el = div().w_full().relative();
+                                    if let Some(old) = prev.filter(|_| t < 0.999) {
+                                        box_el = box_el.child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .opacity(1.0 - t)
+                                                .line_clamp(2)
+                                                .child(old),
+                                        );
+                                    }
+                                    box_el.child(div().opacity(t).line_clamp(2).child(next))
+                                },
+                            )),
                     );
                 }
 
@@ -781,6 +982,58 @@ fn render_focal_canvas(
                     .items_center()
                     .justify_center()
                     .child(center)
+            },
+        ))
+}
+
+/// Calm 7-bar studio cadence meter painted with solid rounded vertical bars (`loop_canvas`).
+/// Gives unmistakable live visual feedback while the agent researches before strips/peaks land,
+/// with calm >= 5s wave motion (Rule R7) and zero idle frames when paused or under Reduce Motion.
+fn render_studio_cadence(pal: TablePalette, live_anim: bool) -> Div {
+    let ink = pal.ink;
+    let accent = pal.wave_accent;
+    div()
+        .w(px(62.0))
+        .h(px(26.0))
+        .child(crate::motion::loop_canvas(
+            "desk-studio-cadence",
+            live_anim,
+            move |bounds, age, still, window| {
+                const N: usize = 7;
+                const WEIGHTS: [f32; N] = [0.42, 0.72, 0.96, 1.0, 0.92, 0.68, 0.44];
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                let step = w / N as f32;
+                let bar_w = 3.0_f32;
+                let mid = h * 0.5;
+                let phase = if !still && live_anim {
+                    age.unwrap_or(0.0) * std::f32::consts::TAU / WAVE_GLIDE_PERIOD_SECS
+                } else {
+                    0.9
+                };
+
+                for (i, base) in WEIGHTS.iter().enumerate() {
+                    let wave = 0.5 + 0.5 * (phase + i as f32 * 0.68).sin();
+                    let amp = (0.28 + 0.72 * base * (0.45 + 0.55 * wave)).clamp(0.22, 1.0);
+                    let bar_h = (h * amp).max(4.0);
+                    let x = f32::from(bounds.origin.x) + i as f32 * step + (step - bar_w) * 0.5;
+                    let y = f32::from(bounds.origin.y) + mid - bar_h * 0.5;
+                    let color = if i == 3 && live_anim && !still {
+                        accent.opacity(0.65 + 0.25 * wave)
+                    } else {
+                        ink.opacity(0.32 + 0.42 * wave)
+                    };
+                    window.paint_quad(
+                        gpui::fill(
+                            Bounds {
+                                origin: point(px(x), px(y)),
+                                size: size(px(bar_w), px(bar_h)),
+                            },
+                            color,
+                        )
+                        .corner_radii(px(bar_w * 0.5)),
+                    );
+                }
             },
         ))
 }
@@ -951,7 +1204,7 @@ mod tests {
     use crate::state::SavedRefView;
 
     #[test]
-    fn stage_focus_ignores_code_files_and_web_searches_in_favor_of_quiet_or_real_media() {
+    fn stage_focus_shows_live_working_beat_before_media_and_upgrades_to_real_media() {
         let mut s = AppState::demo_empty_1s();
         s.voice.working = true;
         s.desk = vec![
@@ -970,11 +1223,28 @@ mod tests {
                 },
             },
         ];
-        // Text/code files and searches stay in the activity feed; stage stays quiet until media arrives.
+        // While working before visual/audio media arrives, the stage shows the live working beat
+        // (never a dead static "Preparing your video" screen) and skips internal docs like moves.md.
         assert_eq!(
             collect_stage_focus(&s, true),
-            StageFocus::Quiet {
-                headline: "Preparing your video".into()
+            StageFocus::Activity {
+                headline: "Searching the web".into(),
+                subtitle: "best SaaS launch trailers".into(),
+            }
+        );
+
+        // An active live step with detail promotes its detail to headline and summary to subtitle.
+        s.live_steps.push(crate::state::WorkStep {
+            summary: "Searching library".into(),
+            detail: "Find the requested song Scorned by Rawthang".into(),
+            done: false,
+            ..Default::default()
+        });
+        assert_eq!(
+            collect_stage_focus(&s, true),
+            StageFocus::Activity {
+                headline: "Find the requested song Scorned by Rawthang".into(),
+                subtitle: "Searching library".into(),
             }
         );
 
@@ -1001,6 +1271,7 @@ mod tests {
                 peaks: Vec::new(),
             },
         }];
+        s.live_steps.clear();
         assert_eq!(
             collect_stage_focus(&s, false),
             StageFocus::Quiet {
