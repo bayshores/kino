@@ -1,34 +1,29 @@
 //! Editorial crafting stage shown while the video has no visual layers yet.
 //!
-//! Combines two harmonious layers:
+//! Combines two harmonious layers over a clean matte cinema surface:
 //! 1. **Background rising stream**: every real visual, file, soundtrack waveform, and step the
 //!    agent touches launches smoothly from below the bottom edge across 5 non-overlapping lanes
 //!    and drifts gently upward until floating cleanly out of view at the top. Rapid bursts of
 //!    agent file reads enqueue cleanly instead of strobing or flashing the screen.
-//! 2. **Foreground custom SVG centerpiece**: a bespoke mixed-voice SVG display wordmark
+//! 2. **Foreground 3D liquid-chrome centerpiece**: a sculpted metallic display wordmark
 //!    (`kino is cooking`, `finding the rhythm`, `cutting the edit`, `locking to the beat`, etc.,
-//!    varied per project and phase) anchored calmly in the center with a stabilized quiet phase
-//!    line below it and soft center attenuation behind it for effortless readability.
+//!    varied per project and phase) anchored calmly in the center with live tilt-driven horizon
+//!    reflections and a stabilized quiet phase line below it.
 //!
-//! Zero React card boxes, zero 1px grid hairlines, zero clipped side text, zero rapid strobe
-//! switches, and zero idle CPU when settled, paused, or under Reduce Motion.
+//! Zero glowy background orbs, zero 4-corner frame brackets, zero React card boxes, zero 1px grid
+//! hairlines, zero clipped side text, zero rapid strobe switches, and zero idle CPU when settled,
+//! paused, or under Reduce Motion.
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, FontWeight, GlobalElementId,
     Hsla, InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, ObjectFit, Pixels,
-    RenderImage, SharedString, Window, div, img, prelude::*, px, relative,
-};
-use image::{Frame, RgbaImage};
-use smallvec::smallvec;
-use tiny_skia::{
-    Color, GradientStop, Paint, Pixmap, Point, RadialGradient, Rect, SpreadMode, Transform,
+    SharedString, Window, div, img, prelude::*, px, relative,
 };
 
 use crate::desk::DeskItem;
@@ -77,8 +72,8 @@ impl TablePalette {
         if theme.mode == ThemeMode::Dark {
             Self {
                 dark: true,
-                surface: hex(0x07090c),
-                slip_bg: hex(0x161c28).opacity(0.90),
+                surface: hex(0x08090c),
+                slip_bg: hex(0x13151a).opacity(0.86),
                 ink: hex(0xf3f4f6),
                 dim: hex(0x98a4b8),
                 amber: theme.needs_orange,
@@ -89,7 +84,7 @@ impl TablePalette {
             Self {
                 dark: false,
                 surface: hex(0xeceae4),
-                slip_bg: hex(0xfaf8f3).opacity(0.92),
+                slip_bg: hex(0xf8f6f1).opacity(0.88),
                 ink: hex(0x12161f),
                 dim: hex(0x525b68),
                 amber: theme.needs_orange,
@@ -484,7 +479,7 @@ struct RisingParticle {
     seed: f32,
     /// Depth scale multiplier (`0.78..1.02`).
     scale: f32,
-    /// Base peak opacity before fade-in/out and center-halo attenuation.
+    /// Base peak opacity before fade-in/out and center-zone attenuation.
     base_opacity: f32,
 }
 
@@ -914,158 +909,6 @@ impl Element for SpatialTableMotion {
     }
 }
 
-thread_local! {
-    static ATMOSPHERE_DARK: RefCell<Option<Arc<RenderImage>>> = const { RefCell::new(None) };
-    static ATMOSPHERE_LIGHT: RefCell<Option<Arc<RenderImage>>> = const { RefCell::new(None) };
-}
-
-fn pixmap_to_render_image(pix: &Pixmap) -> Option<Arc<RenderImage>> {
-    let src = pix.data();
-    let mut bgra = vec![0u8; src.len()];
-    for (s, d) in src
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(bgra.as_chunks_mut::<4>().0)
-    {
-        let a = s[3];
-        if a == 0 {
-            d[0] = 0;
-            d[1] = 0;
-            d[2] = 0;
-            d[3] = 0;
-        } else if a == 255 {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = 255;
-        } else {
-            let af = a as f32 / 255.0;
-            d[0] = ((s[2] as f32 / af).round().clamp(0.0, 255.0)) as u8;
-            d[1] = ((s[1] as f32 / af).round().clamp(0.0, 255.0)) as u8;
-            d[2] = ((s[0] as f32 / af).round().clamp(0.0, 255.0)) as u8;
-            d[3] = a;
-        }
-    }
-    let buf = RgbaImage::from_raw(pix.width(), pix.height(), bgra)?;
-    Some(Arc::new(RenderImage::new(smallvec![Frame::new(buf)])))
-}
-
-/// Soft radial atmospheric studio glow baked once per theme into a 256x160 GPU texture.
-fn studio_atmosphere_image(dark: bool) -> Option<Arc<RenderImage>> {
-    let slot = if dark {
-        &ATMOSPHERE_DARK
-    } else {
-        &ATMOSPHERE_LIGHT
-    };
-    if let Some(hit) = slot.with(|cell| cell.borrow().clone()) {
-        return Some(hit);
-    }
-
-    let w = 256u32;
-    let h = 160u32;
-    let mut pix = Pixmap::new(w, h)?;
-    if dark {
-        pix.fill(Color::from_rgba8(7, 9, 12, 255));
-        // Upper-left cool studio glow.
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(68.0, 44.0),
-            0.0,
-            Point::from_xy(68.0, 44.0),
-            175.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(74, 114, 192, 46)),
-                GradientStop::new(0.55, Color::from_rgba8(34, 52, 92, 18)),
-                GradientStop::new(1.0, Color::from_rgba8(7, 9, 12, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Paint::default()
-            };
-            if let Some(rect) = Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
-                pix.fill_rect(rect, &paint, Transform::identity(), None);
-            }
-        }
-        // Lower-right subtle warm cinema projector glow.
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(196.0, 126.0),
-            0.0,
-            Point::from_xy(196.0, 126.0),
-            165.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(236, 158, 96, 36)),
-                GradientStop::new(0.55, Color::from_rgba8(130, 78, 48, 13)),
-                GradientStop::new(1.0, Color::from_rgba8(7, 9, 12, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Paint::default()
-            };
-            if let Some(rect) = Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
-                pix.fill_rect(rect, &paint, Transform::identity(), None);
-            }
-        }
-    } else {
-        pix.fill(Color::from_rgba8(236, 234, 228, 255));
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(128.0, 76.0),
-            0.0,
-            Point::from_xy(128.0, 76.0),
-            175.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(255, 252, 246, 165)),
-                GradientStop::new(0.58, Color::from_rgba8(244, 240, 232, 72)),
-                GradientStop::new(1.0, Color::from_rgba8(236, 234, 228, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Paint::default()
-            };
-            if let Some(rect) = Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
-                pix.fill_rect(rect, &paint, Transform::identity(), None);
-            }
-        }
-        // Subtle cool-warm studio tint on the corners in Light mode too.
-        if let Some(shader) = RadialGradient::new(
-            Point::from_xy(210.0, 136.0),
-            0.0,
-            Point::from_xy(210.0, 136.0),
-            130.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(232, 212, 188, 56)),
-                GradientStop::new(1.0, Color::from_rgba8(236, 234, 228, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Paint::default()
-            };
-            if let Some(rect) = Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
-                pix.fill_rect(rect, &paint, Transform::identity(), None);
-            }
-        }
-    }
-
-    let image = pixmap_to_render_image(&pix)?;
-    slot.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&image)));
-    Some(image)
-}
-
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -1095,7 +938,7 @@ fn particle_layout(
     let fade_in = smoothstep(0.0, 0.16, p.progress);
     let fade_out = 1.0 - smoothstep(0.78, 0.98, p.progress);
 
-    // Gentle radial attenuation behind the center SVG centerpiece so typography stays razor-sharp.
+    // Gentle center-zone attenuation behind the 3D chrome centerpiece so typography stays sharp.
     let dx_n = (center_x / stage_w.max(1.0) - 0.5) / 0.28;
     let dy_n = (center_y / stage_h.max(1.0) - 0.49) / 0.22;
     let dist = (dx_n * dx_n + dy_n * dy_n).sqrt();
@@ -1348,8 +1191,8 @@ pub(crate) fn render_desk(
     }
 }
 
-/// Renders the active crafting canvas: atmospheric studio glow + rising artifact stream + bespoke
-/// custom SVG display wordmark centered on top.
+/// Renders the active crafting canvas: clean matte cinema surface + rising artifact stream +
+/// sculpted 3D liquid-chrome wordmark centered on top.
 #[allow(clippy::too_many_arguments)]
 fn render_crafting_stage(
     wordmark: StageWordmark,
@@ -1364,32 +1207,20 @@ fn render_crafting_stage(
 ) -> Div {
     let fonts = fonts.clone();
     let max_wordmark_w = (stage_w * 0.72).clamp(220.0, 520.0);
-    let wordmark_card = render_wordmark(wordmark, max_wordmark_w, pal.dark);
     let wordmark_label = wordmark.label().to_string();
     let wordmark_key = wordmark.key().to_string();
-    let atmosphere = studio_atmosphere_image(pal.dark);
 
-    let mut stage = div()
+    div()
         .size_full()
         .relative()
         .bg(pal.surface)
-        .overflow_hidden();
-    if let Some(bg_img) = atmosphere {
-        stage = stage.child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(img(bg_img).size_full().object_fit(ObjectFit::Fill)),
-        );
-    }
-
-    stage
+        .overflow_hidden()
         .child(div().absolute().inset_0().child(breathing_fill(
             "desk-focal-breath".into(),
             live_anim,
             pal.ambient_breath,
             0.0,
-            if pal.dark { 0.022 } else { 0.016 },
+            if pal.dark { 0.016 } else { 0.012 },
             1.0 / AMBIENT_BREATH_PERIOD_SECS,
         )))
         .child(spatial_table_motion(
@@ -1410,8 +1241,14 @@ fn render_crafting_stage(
                     }
                 }
 
-                // Foreground layer: custom SVG editorial centerpiece anchored calmly in the center
-                // with zero halo image or box edge; radial particle attenuation keeps it legible.
+                // Foreground layer: sculpted 3D liquid-chrome centerpiece anchored calmly in the
+                // center with zero box, zero pill, and zero corner brackets; live tilt glides the
+                // chrome horizon reflection with pointer motion and calm breathing buoyancy.
+                let tilt_x = (pose.px + pose.float_a * 0.25).clamp(-1.0, 1.0);
+                let tilt_y = pose.py.clamp(-1.0, 1.0);
+                let wordmark_card =
+                    render_wordmark(wordmark, max_wordmark_w, pal.dark, tilt_x, tilt_y);
+
                 let mut center_inner = div()
                     .relative()
                     .left(px(pose.px * 3.5))
@@ -1423,7 +1260,7 @@ fn render_crafting_stage(
                     .items_center()
                     .gap(px(10.0));
 
-                if let Some(card) = wordmark_card.clone() {
+                if let Some(card) = wordmark_card {
                     let wm_w = card.width;
                     let wm_h = card.height;
                     center_inner = center_inner.child(
@@ -1530,91 +1367,81 @@ fn render_focal_canvas(
         24.0
     };
     let fonts = fonts.clone();
-    let atmosphere = studio_atmosphere_image(pal.dark);
 
-    let mut root = div()
+    div()
         .size_full()
         .relative()
         .bg(pal.surface)
-        .overflow_hidden();
-    if let Some(bg_img) = atmosphere {
-        root = root.child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(img(bg_img).size_full().object_fit(ObjectFit::Fill)),
-        );
-    }
+        .overflow_hidden()
+        .child(div().absolute().inset_0().child(breathing_fill(
+            "desk-focal-breath".into(),
+            live_anim,
+            pal.ambient_breath,
+            0.0,
+            if pal.dark { 0.014 } else { 0.010 },
+            1.0 / AMBIENT_BREATH_PERIOD_SECS,
+        )))
+        .child(spatial_table_motion(
+            "desk-spatial-focal",
+            live_anim,
+            live_anim,
+            reduce_motion,
+            Vec::new(),
+            subtitle.clone(),
+            move |pose| {
+                let mut center = div()
+                    .w_full()
+                    .max_w(px(520.0))
+                    .relative()
+                    .left(px(pose.px * 4.0))
+                    .top(px(pose.py * 2.5 + pose.float_a * 2.2))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(render_headline_fade(
+                        "desk-focal-headline",
+                        headline,
+                        title_size,
+                        true,
+                        pal,
+                        &fonts,
+                    ));
 
-    root.child(div().absolute().inset_0().child(breathing_fill(
-        "desk-focal-breath".into(),
-        live_anim,
-        pal.ambient_breath,
-        0.0,
-        if pal.dark { 0.018 } else { 0.014 },
-        1.0 / AMBIENT_BREATH_PERIOD_SECS,
-    )))
-    .child(spatial_table_motion(
-        "desk-spatial-focal",
-        live_anim,
-        live_anim,
-        reduce_motion,
-        Vec::new(),
-        subtitle.clone(),
-        move |pose| {
-            let mut center = div()
-                .w_full()
-                .max_w(px(520.0))
-                .relative()
-                .left(px(pose.px * 4.0))
-                .top(px(pose.py * 2.5 + pose.float_a * 2.2))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.0))
-                .child(render_headline_fade(
-                    "desk-focal-headline",
-                    headline,
-                    title_size,
-                    true,
-                    pal,
-                    &fonts,
-                ));
+                if !subtitle.is_empty() {
+                    center = center.child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .font_family(fonts.ui_sans.clone())
+                            .text_size(px(13.5))
+                            .line_height(relative(1.42))
+                            .text_color(pal.dim)
+                            .line_clamp(2)
+                            .child(subtitle),
+                    );
+                }
 
-            if !subtitle.is_empty() {
-                center = center.child(
-                    div()
-                        .w_full()
-                        .text_center()
-                        .font_family(fonts.ui_sans.clone())
-                        .text_size(px(13.5))
-                        .line_height(relative(1.42))
-                        .text_color(pal.dim)
-                        .line_clamp(2)
-                        .child(subtitle),
-                );
-            }
+                if is_access {
+                    center = center.child(
+                        div()
+                            .text_center()
+                            .font_family(fonts.ui_sans.clone())
+                            .text_size(px(13.0))
+                            .text_color(pal.amber)
+                            .child("macOS may ask you to allow kino."),
+                    );
+                }
 
-            if is_access {
-                center = center.child(
-                    div()
-                        .text_center()
-                        .font_family(fonts.ui_sans.clone())
-                        .text_size(px(13.0))
-                        .text_color(pal.amber)
-                        .child("macOS may ask you to allow kino."),
-                );
-            }
-
-            div()
-                .size_full()
-                .p(px(pad))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(center)
-        },
-    ))
+                div()
+                    .size_full()
+                    .p(px(pad))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(center)
+            },
+        ))
 }
 
 /// Cross-fading focal headline in bundled `Plus Jakarta Sans` (`fonts.display`).
