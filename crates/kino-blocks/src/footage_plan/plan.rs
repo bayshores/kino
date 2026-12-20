@@ -16,7 +16,9 @@ use super::pace::{
     FREE_BEAT, Pace, Passage, Phrase, RhythmArcInput, Song, accent_times, burst_passages,
     pace_named, phrase_plan, rate_at, runs_json, runs_of, solve_rhythm_arc, song_sections,
 };
-use super::treatments::{Style, deck_tags, edit_style};
+use super::treatments::{
+    Style, deck_tags, edit_style_with_grammar, footage_brand_with_direction, resolve_palette,
+};
 use super::{jmax, jmin, js_num, len16, max_of, order, round, slice16, whole};
 use crate::scene::build::Seeded;
 use serde_json::Value;
@@ -52,7 +54,12 @@ fn transition_length(kind: &str) -> Option<f64> {
     Some(match kind {
         "zoom-through" => 0.9,
         "whip-pan" => 0.5,
+        "whip-zoom" => 0.55,
+        "whip-spin" => 0.55,
         "mask-wipe" => 0.9,
+        "subject-matte-wipe" | "clock-wipe" | "diamond-wipe" | "barn-wipe" => 0.65,
+        "film-burn" | "light-leak" => 0.6,
+        "match-motion" => 0.45,
         "dissolve" => 0.5,
         "blur-through" => 0.6,
         "fade-black" => 0.6,
@@ -67,7 +74,14 @@ fn move_transition(kind: &str) -> Option<&'static str> {
     match kind {
         "zoom-through" => Some("zoom-through"),
         "whip-pan" => Some("whip-pan"),
+        "whip-zoom" => Some("whip-zoom"),
+        "whip-spin" => Some("whip-spin"),
         "mask-wipe" => Some("mask-through-shape"),
+        "subject-matte-wipe" => Some("subject-matte-wipe"),
+        "clock-wipe" | "diamond-wipe" | "barn-wipe" => Some("shape-wipe"),
+        "film-burn" => Some("film-burn"),
+        "light-leak" => Some("light-leak"),
+        "match-motion" => Some("match-motion"),
         _ => None,
     }
 }
@@ -721,7 +735,7 @@ pub fn plan_edit_with_card_lines(input: &Value) -> Result<(Value, Vec<String>), 
     let accents = truthy(input.get("accents"));
     let paced = pace.is_some();
     let rng = Seeded::new(seed * 31.0 + 7.0);
-    let style = edit_style(treatment, deck, seed)
+    let style = edit_style_with_grammar(treatment, deck, seed, Some(input))
         .ok_or_else(|| format!("unknown treatment {treatment}"))?;
     let mut by_key = HashMap::new();
     for (index, clip) in clips.iter().enumerate() {
@@ -2487,7 +2501,7 @@ pub fn plan_edit_with_card_lines(input: &Value) -> Result<(Value, Vec<String>), 
     let music_json = music_plan.map_or(J::Null, |plan| {
         J::Obj(plan.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     });
-    let out = J::obj([
+    let mut out = J::obj([
         ("duration", J::Num(duration)),
         ("treatment", J::from(treatment)),
         ("style", p.style.to_json()),
@@ -2525,5 +2539,20 @@ pub fn plan_edit_with_card_lines(input: &Value) -> Result<(Value, Vec<String>), 
             ),
         ),
     ]);
+    let has_direction_fields = input.get("palette").is_some()
+        || input.get("colors").is_some()
+        || input.get("look").is_some()
+        || input.get("world").is_some()
+        || input.get("brand").is_some()
+        || input.get("direction").is_some()
+        || input.get("typography").is_some()
+        || input.get("fonts").is_some();
+    if let Some(palette) = resolve_palette(Some(input), seed) {
+        out.set("palette", palette.to_json());
+    }
+    if has_direction_fields {
+        let resolved_brand = footage_brand_with_direction(treatment, seed, true, Some(input));
+        out.set("brand", J::from(&resolved_brand));
+    }
     Ok((out.to_value(), card_lines(cards.as_ref())))
 }

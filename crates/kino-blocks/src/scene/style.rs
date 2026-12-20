@@ -222,6 +222,14 @@ impl Look {
     pub fn families(&self) -> [&'static str; 2] {
         [self.display.0, self.body.0]
     }
+
+    /// A palette color role (`bg`, `surface`, `text`, `accent`, `accent2`).
+    pub fn palette_color(&self, role: &str) -> &'static str {
+        COLOR_ROLES
+            .iter()
+            .position(|known| *known == role)
+            .map_or(self.colors[0], |index| self.colors[index])
+    }
 }
 
 /// The look a project gets when nothing names one: its seed picks across the full light/dark pool.
@@ -350,6 +358,57 @@ impl Style {
             None => color,
         }
     }
+
+    /// True when the background color is light (relative luminance > 0.4).
+    pub fn is_light_world(&self) -> bool {
+        hex_luminance(self.paint("bg")).is_some_and(|l| l > 0.4)
+    }
+}
+
+/// Parse `#RRGGBB` (or `#RRGGBBAA`) into normalized sRGB `[0, 1]` channels.
+pub fn parse_hex_rgb(hex: &str) -> Option<[f64; 3]> {
+    let raw = hex.trim().strip_prefix('#')?;
+    if raw.len() != 6 && raw.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
+    Some([
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+    ])
+}
+
+/// WCAG 2.1 relative luminance in `[0, 1]` for a hex color.
+pub fn hex_luminance(hex: &str) -> Option<f64> {
+    let [r, g, b] = parse_hex_rgb(hex)?;
+    let linear = |c: f64| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b))
+}
+
+/// WCAG 2.1 contrast ratio (`1.0..=21.0`) between two hex colors.
+pub fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
+    let la = hex_luminance(a)?;
+    let lb = hex_luminance(b)?;
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    Some((hi + 0.05) / (lo + 0.05))
+}
+
+/// High-contrast ink color (`#11151E` on light backgrounds, `#F5F3EE` on dark backgrounds).
+pub fn high_contrast_text_for(bg: &str) -> &'static str {
+    if hex_luminance(bg).is_some_and(|l| l > 0.38) {
+        "#11151E"
+    } else {
+        "#F5F3EE"
+    }
 }
 
 /// The style for `look`. `brand` is a brand of the document; `faces` are the fonts prepared for
@@ -383,11 +442,31 @@ pub fn style_with(
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty())
     };
-    let colors = std::array::from_fn(|index| {
+    let mut colors: [String; 5] = std::array::from_fn(|index| {
         of_brand(&format!("/colors/{}", COLOR_ROLES[index]))
             .unwrap_or(base.colors[index])
             .to_string()
     });
+    // Guarantee readable text and matching surface polarity whenever a brand overrides `bg`
+    // across light/dark worlds without supplying explicit `text` or `surface`.
+    if of_brand("/colors/bg").is_some() {
+        if of_brand("/colors/text").is_none()
+            && contrast_ratio(&colors[0], &colors[2]).is_some_and(|ratio| ratio < 4.5)
+        {
+            colors[2] = high_contrast_text_for(&colors[0]).to_string();
+        }
+        if of_brand("/colors/surface").is_none() {
+            let bg_light = hex_luminance(&colors[0]).is_some_and(|l| l > 0.38);
+            let base_light = hex_luminance(base.colors[0]).is_some_and(|l| l > 0.38);
+            if bg_light != base_light {
+                colors[1] = if bg_light {
+                    "#EAE6DE".to_string()
+                } else {
+                    "#1A1C21".to_string()
+                };
+            }
+        }
+    }
     let face = |(family, weight): (&str, f64)| Face {
         family: family.to_string(),
         source: String::new(),

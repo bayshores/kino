@@ -6,7 +6,7 @@ pub mod promo;
 pub mod vertical;
 
 use super::runner::{CopyKind, Definition, MediaUse};
-use super::transitions::TRANSITIONS;
+use super::transitions::LEGACY_TRANSITIONS;
 use super::values::{Fields, Object, object};
 use crate::BlocksError;
 use serde_json::{Value, json};
@@ -70,7 +70,7 @@ pub fn recipe_of(name: &str) -> Result<&'static Definition, BlocksError> {
 pub fn recipe_names() -> Vec<&'static str> {
     let recipes = RECIPES.iter().map(|recipe| recipe.name);
     recipes
-        .chain(TRANSITIONS.iter().map(|(name, _)| *name))
+        .chain(LEGACY_TRANSITIONS.iter().map(|(name, _)| *name))
         .collect()
 }
 
