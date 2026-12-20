@@ -1,6 +1,12 @@
 //! Procedural vector drawing ops: `doodle`, `pen`, `hatch`, `line_art`, `trace_image`, and `splatter`.
-//! Ported from `engine/doodle.js`, `engine/pen.js`, `engine/hatch.js`, `engine/lineArt.js`,
-//! `engine/traceImage.js`, and `engine/splatter.js`.
+//!
+//! Variable-width pen stroke outlines are adapted from `perfect-freehand` 1.2 by Steve Ruiz
+//! (<https://github.com/steveruizok/perfect-freehand>), MIT License, Copyright (c) 2021 Stephen
+//! Ruiz Ltd (`assets/licenses/perfect-freehand-LICENSE-MIT.txt`).
+//!
+//! Hatch, crosshatch, and scribble scanline fills follow `rough.js` 4.6 by Preet Shihn
+//! (<https://github.com/rough-stuff/rough>), MIT License, Copyright (c) 2019 Preet Shihn
+//! (`assets/licenses/rough-js-LICENSE-MIT.txt`).
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;

@@ -1,7 +1,9 @@
 //! Deterministic declarative motion behaviors: wiggle, oscillate, ramp, randomize,
 //! overshoot, follow, audio, and loop.
 //!
-//! Ported 1:1 from `engine/behavior.js` on top of `kino_geom::prng`.
+//! Quintic octave wiggle noise is ported from ArtCraft EffectCraft
+//! (`effectcraft/crates/expr/src/noise.rs`: `wiggle`, `noise1`), <https://github.com/storytold>,
+//! MIT OR Apache-2.0, Copyright (c) the ArtCraft authors (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use std::collections::BTreeSet;
 use std::f64::consts::PI;

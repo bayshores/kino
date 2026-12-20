@@ -1,7 +1,10 @@
 //! Easing curves, exact bounce breakpoints, and text-unit timing / range selectors.
 //!
-//! Ported 1:1 from `engine/easing.js` and `engine/textTiming.js` so `counter.rs`
-//! and `text_change.rs` are self-contained and match kino's JS engine bit-for-bit.
+//! Text range selector math is ported from ArtCraft EffectCraft
+//! (`effectcraft/crates/text/src/selectors.rs`), and spring and back-out easings are ported from
+//! ArtCraft FilmCraft (`filmcraft/crates/render/src/transitions/motion.rs`: `spring`, `back_out`),
+//! <https://github.com/storytold>, MIT OR Apache-2.0, Copyright (c) the ArtCraft authors
+//! (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use std::f64::consts::PI;
 

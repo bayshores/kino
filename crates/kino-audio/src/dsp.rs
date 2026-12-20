@@ -4,6 +4,12 @@
 //! (`log2(Hz)` smooth biquad IIR filters with zipper-free coefficient ramping), `mediaSpeed`,
 //! `mediaReverse`, `mediaStart`, `mediaOffset`, `playbackWindows`, voice cleanup/leveling/lift,
 //! stereo panning, gentle bus compression, and a 4x oversampled brickwall true-peak limiter.
+//!
+//! Equal-power fade curves are ported from ArtCraft SoundCraft
+//! (`soundcraft/crates/model/src/clip.rs`: `FadeShape::gain`, `Fade::gain`), and the voice cleanup
+//! chain is ported from ArtCraft FilmCraft (`filmcraft/crates/project/src/essential.rs`:
+//! `EssentialSound::effects`, `EQ_PRESETS`, `rumble_cutoff`), <https://github.com/storytold>,
+//! MIT OR Apache-2.0, Copyright (c) the ArtCraft authors (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 use std::path::{Path, PathBuf};
@@ -362,7 +368,9 @@ impl SmoothedBiquad {
     }
 }
 
-/// Spoken voice cleanup chain ported from `backend/voice-chain.mjs`:
+/// Spoken voice cleanup chain ported from ArtCraft FilmCraft
+/// (`filmcraft/crates/project/src/essential.rs`: `EssentialSound::effects`, `EQ_PRESETS`,
+/// `rumble_cutoff`, MIT OR Apache-2.0, Copyright (c) the ArtCraft authors):
 /// 90 Hz rumble highpass, 6 kHz dynamic de-esser, RMS voice compressor, and 3-band Balanced Voice EQ.
 #[derive(Debug, Clone)]
 pub struct VoiceCleanupChain {

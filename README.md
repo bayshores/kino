@@ -5,7 +5,7 @@
 **An open-source motion design engine that coding agents drive.**<br>
 Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
-[![Alpha v0.2.0](https://img.shields.io/badge/alpha-v0.2.0-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.0)
+[![Alpha v0.2.2](https://img.shields.io/badge/alpha-v0.2.2-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.2.2)
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-FF6B4A?style=flat-square&labelColor=111111)
 ![macOS arm64](https://img.shields.io/badge/macOS-arm64-FF6B4A?style=flat-square&labelColor=111111)
@@ -161,7 +161,7 @@ More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPA
 
 ## Status
 
-kino is in **alpha** (`v0.2.0`).
+kino is in **alpha** (`v0.2.2`).
 
 Built: the native Rust engine, Metal GPU renderer, audio DSP, local ML, all ten MCP agent tools,
 155 quality rules, building blocks, 63 moves, native GPUI dashboard, stops and storyboard,
@@ -198,9 +198,12 @@ piece names its source file.
 
 [AGPL-3.0-only](LICENSE). Full third-party license notices and source pointers live in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Plus Jakarta Sans,
-DM Mono and JetBrains Mono keep their SIL Open Font Licenses ([assets/fonts](assets/fonts/README.md)).
-Gifski is a separate tool under the
-[AGPL](https://github.com/ImageOptim/gifski/blob/main/LICENSE). Voice isolation uses the DPDFNet
+DM Mono, JetBrains Mono, and Unbounded keep their SIL Open Font Licenses
+([assets/fonts](assets/fonts/README.md), [assets/licenses/Unbounded-OFL.txt](assets/licenses/Unbounded-OFL.txt)).
+Animated GIF encoding links the [`gifski`](https://github.com/ImageOptim/gifski/blob/main/LICENSE)
+(AGPL-3.0-or-later) and `imagequant` (GPL-3.0-or-later, [assets/licenses/GPL-3.0.txt](assets/licenses/GPL-3.0.txt))
+Rust crates in `kino-render-gpu` (compatible with kino's AGPL-3.0-only), and the external `gifski`
+CLI is also supported. Voice isolation uses the DPDFNet
 model by Ceva and sherpa-onnx by k2-fsa (both Apache-2.0, the model downloaded on first use),
 ONNX Runtime (MIT) and the RNNoise model (BSD-3-Clause) ([assets/voice](assets/voice/README.md)).
 The README demo GIFs `docs/demos/ride.gif` and `docs/demos/reel.gif` incorporate stock video clips

@@ -1,5 +1,10 @@
 //! Local optical flow frame interpolation for slow-motion and speed-ramp synthesis.
 //!
+//! Dense optical flow estimation and bidirectional frame interpolation are ported from ArtCraft
+//! FilmCraft (`filmcraft/crates/render/src/flow.rs` and `filmcraft/crates/render/src/track.rs`),
+//! <https://github.com/storytold>, MIT OR Apache-2.0, Copyright (c) the ArtCraft authors
+//! (`assets/licenses/artcraft-LICENSE-MIT.txt`).
+//!
 //! Provides:
 //! - [`interpolate_rgba_frame`]: dispatches [`MediaInterpolation::Nearest`],
 //!   [`MediaInterpolation::Blend`], and [`MediaInterpolation::Flow`].

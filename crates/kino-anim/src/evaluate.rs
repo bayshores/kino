@@ -2,11 +2,11 @@
 //! stagger planning, reveal/wipe math, tracked pins, scene background, scene finish,
 //! text timing/loops, and audio/speed samplers.
 //!
-//! Ported 1:1 from `engine/animation.js`, `engine/animationTree.js`,
-//! `engine/animationEnabled.js`, `engine/visibilityOps.js`, `engine/resizeAnchor.js`,
-//! `engine/stagger.js`, `engine/sceneBackground.js`, `engine/sceneFinish.js`,
-//! `engine/wipe.js`, `engine/reveal.js`, `engine/pin.js`, `engine/boxStyles.js`,
-//! `engine/shadowChannels.js`, `engine/textLoop.js`, and `engine/textTiming.js`.
+//! Equal-power audio fades are ported from ArtCraft SoundCraft
+//! (`soundcraft/crates/model/src/clip.rs`: `FadeShape::gain`, `Fade::gain`), and quintic octave
+//! wiggle noise evaluation follows ArtCraft EffectCraft (`effectcraft/crates/expr/src/noise.rs`:
+//! `wiggle`, `noise1`), <https://github.com/storytold>, MIT OR Apache-2.0, Copyright (c) the
+//! ArtCraft authors (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;

@@ -13,14 +13,20 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
   and rasterization engine (https://github.com/gfx-rs/wgpu).
 - **Sparkle 2** by the Sparkle Project (MIT): consent-first macOS app update framework configured
   with automatic downloads disabled (https://sparkle-project.org).
-- **resvg** and **usvg** (MPL-2.0) and **tiny-skia** (BSD-3-Clause): vector SVG parsing and
-  2D software rasterization.
+- **resvg** and **usvg** (MIT OR Apache-2.0) and **tiny-skia** (BSD-3-Clause): vector SVG parsing
+  and 2D software rasterization.
+- **gifski** (`gifski` 1.34, AGPL-3.0-or-later) and **imagequant** (`imagequant` 4.4.1,
+  GPL-3.0-or-later, transitive dependency of `gifski`): animated GIF quantization and encoding
+  compiled into `kino-render-gpu` (compatible with kino's AGPL-3.0-only under AGPL-3.0 Section 13;
+  full GPL-3.0 text in [assets/licenses/GPL-3.0.txt](assets/licenses/GPL-3.0.txt)).
 - **skrifa**, **read-fonts**, and **kurbo** (MIT OR Apache-2.0), plus **rustybuzz** (MIT): font
   loading, OpenType shaping, and Bezier path geometry.
 - **symphonia** (MPL-2.0), **rubato** (MIT), **ebur128** (MIT), and **cpal** (Apache-2.0): audio
   decoding, resampling, loudness metering, and playback.
 - **ort** (MIT OR Apache-2.0), **nnnoiseless** (BSD-3-Clause), and **tokenizers** (Apache-2.0):
   ONNX Runtime bindings, RNNoise speech denoising, and tokenizer support.
+- **option-ext** (MPL-2.0) and **webpki-roots** (CDLA-Permissive-2.0): platform directory helpers
+  and Mozilla TLS root certificates.
 - **axum**, **tokio**, and **tower-http** (MIT), plus **reqwest**, **clap**, **serde**,
   **serde_json**, **rayon**, **objc2**, and Apple framework bindings (`objc2-foundation`,
   `objc2-app-kit`, `objc2-av-foundation`, `objc2-core-media`, `objc2-core-video`, `objc2-metal`,
@@ -30,11 +36,14 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
 
 - **FFmpeg** (GPL-2.0-or-later build with x264, no non-free flags; or LGPL-2.1-or-later when built
   without GPL codecs) and **x264** (GPL-2.0-or-later): media encoding, muxing, and probing
-  (`ffmpeg`, `ffprobe`). When bundled from source, corresponding source archives, verification
-  records, and licenses ship in `Contents/Resources/sources/` and `Contents/Resources/licenses/`.
+  (`ffmpeg`, `ffprobe`). Full GPL-3.0 text in [assets/licenses/GPL-3.0.txt](assets/licenses/GPL-3.0.txt);
+  when bundled from source, corresponding source archives, verification records, and licenses ship
+  in `Contents/Resources/sources/` and `Contents/Resources/licenses/`.
 - **libvpx** (BSD-3-Clause) and **Opus** (BSD-3-Clause): WebM video and audio codecs used with
   FFmpeg.
-- **Gifski** (`gifski` 1.34, AGPL-3.0-or-later): high-quality animated GIF encoding.
+- **Gifski** (`gifski` 1.34, AGPL-3.0-or-later) and **imagequant** (`imagequant` 4.4.1,
+  GPL-3.0-or-later): high-quality animated GIF encoding, compiled into `kino-render-gpu` and
+  optionally bundled as an external `gifski` binary.
 - **macOS Swift Helpers** (`kino-script-host`, `kino-recorder`, `kino-cutout`, `kino-measure`,
   `kino-frames`, `kino-voice`): first-party kino helpers licensed under AGPL-3.0-only, linked
   against Apple system frameworks (AppKit, WebKit, AVFoundation, Vision, VideoToolbox,
@@ -73,6 +82,9 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **Inter**, **Montserrat**, and **Noto Serif** (SIL OFL-1.1): bundled project fonts; full license
   texts in [assets/fonts/README.md](assets/fonts/README.md), `assets/fonts/OFL.txt`,
   `assets/fonts/Montserrat-OFL.txt`, and `assets/fonts/NotoSerif-OFL.txt`.
+- **Unbounded** (SIL OFL-1.1, Copyright 2022 The Unbounded Project Authors): display lettering used
+  in the stage wordmark SVGs (`crates/kino-ui/assets/stage-wordmarks/*.svg`); full license text in
+  [assets/licenses/Unbounded-OFL.txt](assets/licenses/Unbounded-OFL.txt).
 - **Open-foundry catalog** (Velvetyne, Collletttivo, and independent SIL OFL-1.1 designers,
   downloaded on demand from pinned commits with SHA-256 verification): full OFL-1.1 texts and
   attributions in `assets/foundry-fonts.json`.
@@ -93,10 +105,18 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **Built-in sound library** (`assets/sound-library.json`, downloaded on first use with SHA-256
   checks): CC0 1.0 sound effects (Kenney, OpenGameArt, BigSoundBank) and CC BY 4.0 music by Kevin
   MacLeod (`incompetech.com`).
+- **LobeHub Icons** (`@lobehub/icons-static-svg` 1.107.0, MIT, Copyright (c) 2023 LobeHub,
+  https://github.com/lobehub/lobe-icons): agent connection icons in
+  `crates/kino-ui/assets/agents/*.svg`. The depicted logos are trademarks of their respective owners
+  (Anthropic, OpenAI, Google, Anysphere) and are used nominatively only to identify the agent app
+  each control connects to. Details: [CREDITS.md](crates/kino-ui/assets/agents/CREDITS.md).
+- **Stage Themes** (`assets/stage-themes/`): original procedural kino artwork licensed under
+  AGPL-3.0-only.
 - **App icon reflections** (`scripts/icon-art.py`): uses Blender's `studio.exr` (CC0 HDRI by Greg
   Zaal, Poly Haven).
 - **Studio tool clips** (`crates/kino-ui/assets/studio/`): made with kino from "Spring" (Blender
-  Studio, CC BY 4.0), "Sintel" (Copyright Blender Foundation, CC BY 3.0) and a Rive animation
+  Studio, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/), "Sintel" (Copyright Blender
+  Foundation, CC BY 3.0, https://creativecommons.org/licenses/by/3.0/) and a Rive animation
   (MIT). Details: [CREDITS.md](crates/kino-ui/assets/studio/CREDITS.md).
 - **README demo clips** (`docs/demos/ride.gif` and `docs/demos/reel.gif`): incorporate stock video
   clips from Mixkit (https://mixkit.co) under the Mixkit Stock Video Free License. These two demo

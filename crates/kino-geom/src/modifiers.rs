@@ -1,7 +1,9 @@
 //! Shape modifiers (round corners, bloat/pucker, twist, zig zag, roughen/wiggle, offset path)
 //! and repeater transforms.
 //!
-//! Ports `engine/shapeModifiers.js` and `engine/repeater.js`.
+//! Wiggly shape displacement math is ported from ArtCraft EffectCraft
+//! (<https://github.com/storytold>), MIT OR Apache-2.0, Copyright (c) the ArtCraft authors
+//! (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use serde::{Deserialize, Serialize};
 

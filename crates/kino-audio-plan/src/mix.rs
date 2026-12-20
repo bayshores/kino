@@ -1,6 +1,8 @@
 //! Voice and music LUFS leveling, mix readouts, and audio ducking envelopes.
 //!
-//! Ported 1:1 from `engine/mixLevels.js`, `engine/mixReadout.js`, and `engine/audioDucking.js`.
+//! Audio ducking activity envelopes are ported from ArtCraft FilmCraft
+//! (`filmcraft/crates/audio-dsp/src/ducking.rs`: `activity`), <https://github.com/storytold>,
+//! MIT OR Apache-2.0, Copyright (c) the ArtCraft authors (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
 use std::collections::{HashMap, HashSet};
 
