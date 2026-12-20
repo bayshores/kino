@@ -59,6 +59,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 - **One scene = one video file**: `render` writes one file per scene; omit `scene` when there is only one.
 - **No duplicate status calls**: Read each `edit` receipt instead of calling `status` again. `name` on `add_layer` is its ID (`layer:"title"`, `title.in`); short codes (`L3`, `s1`, `A2`) work too.
 - **No footage or music yet?**: Find clips with `library {topic:"footage"}` or music with `library {topic:"soundtrack"}`, or ask the person via `notes {action:"needs"}` rather than inventing dark card placeholders.
+- **No fake CSS/HTML UI wireframes or void text monologues**: Never draw fake browser/app/chat window cards, gray skeleton placeholder bars from shapes/scripts, or dark dot-grid / flat-void slides fading centered sentences one after another (`fake_ui_mockup`, `void_text_monologue` block final render). Use real imported screenshots/recordings/footage (`screen-detail`, `cut_out`, macro pushes) or genuine editorial craft from saved `RefDna` references.
 - **Geometry & text**: Positions are top-left scene pixels; colors are hex. Text needs a fitting `width` and `height`.
 - **Objective gates only**: `check` blocks final renders only on objective physical, legibility, contrast, sync, and audio defects (style/taste findings are advisory `Info`).
 - **Audio & J/L-cuts**: Keep clip audio with `keep_line {layer, sound:"..."}`, or shape J/L-cuts via `audioLead`/`audioTrail` and `audioFx` on video/audio layers.

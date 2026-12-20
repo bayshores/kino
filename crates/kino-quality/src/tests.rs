@@ -173,7 +173,7 @@ fn make_timed_anim(
 
 #[test]
 fn catalog_matches_exact_155_rule_counts_and_flags() {
-    assert_eq!(RULES.len(), 155, "must register all 155 quality rules");
+    assert_eq!(RULES.len(), 157, "must register all 157 quality rules");
 
     let mut seen = HashSet::new();
     let mut errors = 0usize;
@@ -214,7 +214,7 @@ fn catalog_matches_exact_155_rule_counts_and_flags() {
         }
     }
 
-    assert_eq!(errors, 25, "exact error gate count");
+    assert_eq!(errors, 27, "exact error gate count");
     assert_eq!(warns, 84, "exact warn rule count");
     assert_eq!(infos, 46, "exact info rule count");
     assert_eq!(pixels, 13, "exact pixel rule count");
@@ -418,6 +418,8 @@ fn taste_notes_and_blocks_final_behave_like_js() {
         "safe_zone",
         "soft_upscale",
         "frozen_footage",
+        "fake_ui_mockup",
+        "void_text_monologue",
         "edge_linger",
         "out_of_sync",
         "speech_cut",
@@ -3984,4 +3986,212 @@ fn p1_regression_guards_and_extra_auto_fix_coverage() {
             }
         }
     }
+}
+
+#[test]
+fn fake_ui_mockup_blocks_skeleton_cards_traffic_lights_and_ui_scripts_but_allows_real_media_bezel()
+{
+    let make_rect = |id: &str, x: f64, y: f64, w: f64, h: f64| {
+        let mut r = create_layer(LayerType::Rectangle);
+        r.id = id.to_string();
+        r.name = id.to_string();
+        r.x = x;
+        r.y = y;
+        r.width = w;
+        r.height = h;
+        r.fill = Paint::solid("#22262e");
+        r
+    };
+
+    // 1. Fake CSS card with 3 horizontal skeleton placeholder bars triggers fake_ui_mockup.
+    let (mut doc1, mut scene1) = make_doc_and_scene(6.0);
+    scene1
+        .layers
+        .push(make_rect("card", 200.0, 420.0, 420.0, 260.0));
+    scene1
+        .layers
+        .push(make_rect("bar1", 230.0, 470.0, 260.0, 10.0));
+    scene1
+        .layers
+        .push(make_rect("bar2", 230.0, 505.0, 320.0, 8.0));
+    scene1
+        .layers
+        .push(make_rect("bar3", 230.0, 535.0, 190.0, 8.0));
+    doc1.scenes = vec![scene1.clone()];
+    let rep1 = check_scene(
+        &doc1,
+        &scene1,
+        &CheckOptions {
+            codes: Some(vec!["fake_ui_mockup".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep1.findings
+            .iter()
+            .any(|f| f.rule == "fake_ui_mockup" && f.severity == Severity::Error),
+        "skeleton-bar card must trigger fake_ui_mockup error: {:?}",
+        rep1.findings
+    );
+
+    // 2. Adding a real image inside the same card turns it into a real media bezel (allowed).
+    let mut img_layer = create_layer(LayerType::Image);
+    img_layer.id = "shot".to_string();
+    img_layer.name = "shot".to_string();
+    img_layer.x = 212.0;
+    img_layer.y = 432.0;
+    img_layer.width = 396.0;
+    img_layer.height = 236.0;
+    img_layer.src = "/api/media/real-shot.png".to_string();
+    scene1.layers.push(img_layer);
+    doc1.scenes = vec![scene1.clone()];
+    let rep_bezel = check_scene(
+        &doc1,
+        &scene1,
+        &CheckOptions {
+            codes: Some(vec!["fake_ui_mockup".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep_bezel.findings.is_empty(),
+        "real media framing bezel must not trigger fake_ui_mockup: {:?}",
+        rep_bezel.findings
+    );
+
+    // 3. Fake browser window rect with 3 top-left traffic-light ellipses triggers fake_ui_mockup.
+    let (mut doc2, mut scene2) = make_doc_and_scene(6.0);
+    scene2
+        .layers
+        .push(make_rect("win", 320.0, 200.0, 900.0, 520.0));
+    for (idx, dx) in [0.0, 24.0, 48.0].into_iter().enumerate() {
+        let mut dot = create_layer(LayerType::Ellipse);
+        dot.id = format!("dot_{idx}");
+        dot.name = format!("dot_{idx}");
+        dot.x = 344.0 + dx;
+        dot.y = 222.0;
+        dot.width = 12.0;
+        dot.height = 12.0;
+        dot.fill = Paint::solid("#ff5f56");
+        scene2.layers.push(dot);
+    }
+    doc2.scenes = vec![scene2.clone()];
+    let rep2 = check_scene(
+        &doc2,
+        &scene2,
+        &CheckOptions {
+            codes: Some(vec!["fake_ui_mockup".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep2.findings
+            .iter()
+            .any(|f| f.rule == "fake_ui_mockup" && f.severity == Severity::Error),
+        "traffic-light browser window must trigger fake_ui_mockup error: {:?}",
+        rep2.findings
+    );
+
+    // 4. Script layer drawing rounded chat skeleton cards triggers fake_ui_mockup.
+    let (mut doc3, mut scene3) = make_doc_and_scene(6.0);
+    let mut script_layer = create_layer(LayerType::Script);
+    script_layer.id = "amnesia_state".to_string();
+    script_layer.name = "amnesia_state".to_string();
+    script_layer.x = 0.0;
+    script_layer.y = 0.0;
+    script_layer.width = 1920.0;
+    script_layer.height = 1080.0;
+    script_layer.script = Some(
+        "export default function setup(layer){const ctx=layer.canvas.getContext('2d');return function draw(){for (let i=0;i<3;i++){ctx.roundRect(i*320,400,280,180,12);ctx.strokeRect(i*320,400,280,180);ctx.fillRect(i*320+24,440,180,8);}};}"
+            .to_string(),
+    );
+    scene3.layers.push(script_layer);
+    doc3.scenes = vec![scene3.clone()];
+    let rep3 = check_scene(
+        &doc3,
+        &scene3,
+        &CheckOptions {
+            codes: Some(vec!["fake_ui_mockup".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep3.findings
+            .iter()
+            .any(|f| f.rule == "fake_ui_mockup" && f.severity == Severity::Error),
+        "Canvas2D chat/card skeleton script must trigger fake_ui_mockup error: {:?}",
+        rep3.findings
+    );
+}
+
+#[test]
+fn void_text_monologue_blocks_sequential_centered_void_slides_but_allows_real_media() {
+    let (mut doc, mut scene) = make_doc_and_scene(12.0);
+    let lines = [
+        ("t1", "every new chat starts blank.", 0.0, 2.5),
+        ("t2", "you get stuck on the same problem", 2.5, 2.5),
+        ("t3", "ten days later.", 5.0, 2.5),
+        ("t4", "kept outside the chat.", 7.5, 2.5),
+    ];
+    for (id, text, start, dur) in lines {
+        let mut t = make_text_layer(id, text, 460.0, 500.0, 48.0, start, start + dur, 12.0);
+        t.width = 1000.0;
+        t.height = 80.0;
+        t.text_align = kino_schema::TextAlign::Center;
+        scene.layers.push(t);
+    }
+    doc.scenes = vec![scene.clone()];
+
+    let rep = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec!["void_text_monologue".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.rule == "void_text_monologue" && f.severity == Severity::Error),
+        "4 sequential centered void text reveals must trigger void_text_monologue: {:?}",
+        rep.findings
+    );
+
+    // Adding real full-frame media behind the text clears the void-slide error.
+    let mut bg = create_layer(LayerType::Image);
+    bg.id = "footage_bg".to_string();
+    bg.name = "footage_bg".to_string();
+    bg.x = 0.0;
+    bg.y = 0.0;
+    bg.width = 1920.0;
+    bg.height = 1080.0;
+    bg.src = "/api/media/hero-capture.png".to_string();
+    scene.layers.insert(0, bg);
+    doc.scenes = vec![scene.clone()];
+    let rep_with_media = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec!["void_text_monologue".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep_with_media.findings.is_empty(),
+        "real media covering the frame must clear void_text_monologue: {:?}",
+        rep_with_media.findings
+    );
 }

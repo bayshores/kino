@@ -1143,6 +1143,22 @@ pub static RULES: &[RuleSpec] = &[
         false,
     ),
     data_rule(
+        "fake_ui_mockup",
+        Severity::Error,
+        tells::check_fake_ui_mockup,
+        "no fake CSS/HTML window chrome or skeleton-bar wireframe cards drawn from shapes or scripts",
+        false,
+        false,
+    ),
+    data_rule(
+        "void_text_monologue",
+        Severity::Error,
+        tells::check_void_text_monologue,
+        "no 3+ sequential centered monologue text reveals over a flat/dot-grid void without real footage",
+        false,
+        false,
+    ),
+    data_rule(
         "page_chrome",
         Severity::Warn,
         tells::check_page_chrome,

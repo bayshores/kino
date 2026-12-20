@@ -952,3 +952,302 @@ pub fn check_doodle_off_target(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
     }
     out
 }
+
+fn rect_contains_center(outer: Rect, inner: Rect) -> bool {
+    let cx = (inner.x0 + inner.x1) * 0.5;
+    let cy = (inner.y0 + inner.y1) * 0.5;
+    cx >= outer.x0 && cx <= outer.x1 && cy >= outer.y0 && cy <= outer.y1
+}
+
+fn script_draws_fake_ui_mockup(name: &str, script: &str) -> bool {
+    let lower_script = script.to_ascii_lowercase();
+    let lower_name = name.to_ascii_lowercase();
+    let has_card_draw = lower_script.contains("roundrect") || lower_script.contains("strokerect");
+    if !has_card_draw {
+        return false;
+    }
+    // Classic fake macOS/browser traffic-light window dots.
+    let has_traffic_lights = (lower_script.contains("#ff5f56") || lower_script.contains("#ff5f57"))
+        && (lower_script.contains("#ffbd2e") || lower_script.contains("#febc2e"))
+        && (lower_script.contains("#27c93f") || lower_script.contains("#28c840"));
+    if has_traffic_lights {
+        return true;
+    }
+    // Fake CSS/HTML card / chat window / skeleton placeholder bars drawn in Canvas2D.
+    let ui_tokens = [
+        "chat",
+        "window",
+        "browser",
+        "terminal",
+        "skeleton",
+        "placeholder",
+        "mockup",
+        "wireframe",
+        "card",
+        "chrome",
+        "topbar",
+        "sidebar",
+        "bubble",
+        "blank",
+    ];
+    let mentions_ui = ui_tokens
+        .iter()
+        .any(|tok| lower_name.contains(tok) || lower_script.contains(tok));
+    let draws_bars = lower_script.contains("fillrect")
+        || lower_script.contains("lineto")
+        || lower_script.contains("roundrect");
+    let has_repeat_loop = lower_script.contains("for (")
+        || lower_script.contains("for(")
+        || lower_script.contains("foreach");
+    // Outlined card frames filled with repeated inner bars are wireframe mockups even without UI naming.
+    let stroked_cards_with_bars = lower_script.contains("roundrect")
+        && lower_script.contains("strokerect")
+        && lower_script.contains("fillrect")
+        && has_repeat_loop;
+    (mentions_ui && draws_bars && has_repeat_loop) || stroked_cards_with_bars
+}
+
+/// `fake_ui_mockup`: forbids fake CSS/HTML window cards, skeleton placeholder bar cards,
+/// and traffic-light browser mockups drawn from shape/script primitives.
+pub fn check_fake_ui_mockup(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut flagged_ids: HashSet<String> = HashSet::new();
+
+    // 1. Detect shape-drawn fake CSS cards with inner skeleton bars or 3 window header dots.
+    let rects: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| i.kind == "rectangle" && !i.scene_background && !view.is_helper_layer(i))
+        .collect();
+    let ellipses: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| i.kind == "ellipse" && !view.is_helper_layer(i))
+        .collect();
+
+    for card in &rects {
+        if flagged_ids.contains(&card.id) {
+            continue;
+        }
+        'sample_loop: for i in 0..view.times.len() {
+            if card.samples.opacity[i] < 0.4 {
+                continue;
+            }
+            let cb = box_at(card, i);
+            let share = view.frame_share(cb);
+            if !(0.02..=0.80).contains(&share) || cb.width() < 80.0 || cb.height() < 60.0 {
+                continue;
+            }
+
+            // Skip if real footage or an imported image sits inside this frame (a real framing bezel).
+            let frames_real_media = view.items.iter().any(|m| {
+                matches!(m.kind.as_str(), "video" | "image")
+                    && m.samples.opacity[i] >= 0.4
+                    && rect_contains_center(cb, box_at(m, i))
+            });
+            if frames_real_media {
+                continue;
+            }
+
+            // Signature A: >= 2 thin horizontal skeleton placeholder bars inside a card rect.
+            if share <= 0.55 {
+                let skeleton_bars = rects
+                    .iter()
+                    .filter(|bar| {
+                        bar.id != card.id && bar.samples.opacity[i] >= 0.35 && {
+                            let bb = box_at(bar, i);
+                            let bw = bb.width();
+                            let bh = bb.height();
+                            (1.5..=18.0).contains(&bh)
+                                && bw >= 24.0
+                                && bw <= cb.width() * 0.92
+                                && (bw / bh.max(1.0)) >= 4.0
+                                && rect_contains_center(cb, bb)
+                        }
+                    })
+                    .count();
+                if skeleton_bars >= 2 {
+                    flagged_ids.insert(card.id.clone());
+                    out.push(
+                        Finding::new(
+                            "fake_ui_mockup",
+                            Severity::Error,
+                            format!(
+                                "Fake CSS/HTML wireframe card {} draws {} skeleton placeholder bars from shapes at {:.2}s.",
+                                ctx.format_item_name(Some(&card.name)),
+                                skeleton_bars,
+                                view.times[i]
+                            ),
+                        )
+                        .with_item(card.id.clone())
+                        .with_time(view.times[i])
+                        .with_fix(FixSpec::hint(
+                            "Remove fake wireframe/CSS UI cards; use real imported screenshots or footage (screen-detail, cut_out) instead.",
+                        )),
+                    );
+                    break 'sample_loop;
+                }
+            }
+
+            // Signature B: >= 3 small circular header dots aligned across the top bar of a window rect.
+            let top_band_end = cb.y0 + (cb.height() * 0.24).clamp(18.0, 64.0);
+            let mut dot_ys: Vec<f64> = Vec::new();
+            for dot in &ellipses {
+                if dot.samples.opacity[i] < 0.35 {
+                    continue;
+                }
+                let db = box_at(dot, i);
+                let dw = db.width();
+                let dh = db.height();
+                if (4.0..=26.0).contains(&dw)
+                    && (4.0..=26.0).contains(&dh)
+                    && (dw - dh).abs() <= 4.0
+                    && db.y0 >= cb.y0
+                    && db.y1 <= top_band_end
+                    && rect_contains_center(cb, db)
+                {
+                    dot_ys.push((db.y0 + db.y1) * 0.5);
+                }
+            }
+            if dot_ys.len() >= 3 {
+                dot_ys.sort_by(|a, b| a.total_cmp(b));
+                let aligned = dot_ys.windows(3).any(|w| (w[2] - w[0]) <= 8.0);
+                if aligned {
+                    flagged_ids.insert(card.id.clone());
+                    out.push(
+                        Finding::new(
+                            "fake_ui_mockup",
+                            Severity::Error,
+                            format!(
+                                "Fake browser/window chrome {} draws traffic-light window dots from shapes at {:.2}s.",
+                                ctx.format_item_name(Some(&card.name)),
+                                view.times[i]
+                            ),
+                        )
+                        .with_item(card.id.clone())
+                        .with_time(view.times[i])
+                        .with_fix(FixSpec::hint(
+                            "Remove fake CSS/HTML window graphics; show real screen recordings or screenshots instead.",
+                        )),
+                    );
+                    break 'sample_loop;
+                }
+            }
+        }
+    }
+
+    // 2. Detect script layers that hand-draw fake CSS/HTML window chrome or skeleton cards.
+    for layer in &view.scene.layers {
+        if let Some(script) = layer.script.as_deref()
+            && !flagged_ids.contains(&layer.id)
+            && script_draws_fake_ui_mockup(&layer.name, script)
+        {
+            flagged_ids.insert(layer.id.clone());
+            out.push(
+                Finding::new(
+                    "fake_ui_mockup",
+                    Severity::Error,
+                    format!(
+                        "Script layer {} draws fake CSS/HTML window or skeleton card graphics.",
+                        ctx.format_item_name(Some(&layer.name)),
+                    ),
+                )
+                .with_item(layer.id.clone())
+                .with_fix(FixSpec::hint(
+                    "Replace hand-drawn fake UI window/card scripts with real screenshots, recordings, or authentic editorial motion.",
+                )),
+            );
+        }
+    }
+
+    out
+}
+
+/// `void_text_monologue`: forbids the AI trope of fading 3+ sequential small/medium centered
+/// sentences over an empty dark/dot-grid void without real footage or visual craft.
+pub fn check_void_text_monologue(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    if view.duration < 8.0 {
+        return Vec::new();
+    }
+    let texts = view.reading_texts();
+    if texts.len() < 3 {
+        return Vec::new();
+    }
+
+    let end_cutoff = view.duration * 0.85;
+    let center_x = view.width * 0.5;
+    let center_tol = view.width * 0.12;
+    let max_monologue_px = view.height * 0.088;
+
+    let mut distinct_monologue_ids: HashSet<&str> = HashSet::new();
+    let void_runs = runs(view.times.len(), |i| {
+        let t = view.times[i];
+        if t >= end_cutoff {
+            return false;
+        }
+        // Any real video or image layer covering >= 20% of the frame breaks the void-slide trope.
+        let has_real_media = view.items.iter().any(|it| {
+            matches!(it.kind.as_str(), "video" | "image")
+                && it.samples.opacity[i] >= 0.45
+                && view.frame_share(box_at(it, i)) >= 0.20
+        });
+        if has_real_media {
+            return false;
+        }
+        let visible_texts: Vec<&ViewItem> = texts
+            .iter()
+            .copied()
+            .filter(|tx| tx.samples.opacity[i] >= 0.4)
+            .collect();
+        if visible_texts.is_empty() {
+            return false;
+        }
+        let all_centered_monologue = visible_texts.iter().all(|tx| {
+            let b = box_at(tx, i);
+            let cx = (b.x0 + b.x1) * 0.5;
+            let fs = tx.font_size.unwrap_or(48.0);
+            let centered =
+                tx.text_align.as_deref() == Some("center") || (cx - center_x).abs() <= center_tol;
+            centered && fs <= max_monologue_px
+        });
+        if all_centered_monologue {
+            for tx in visible_texts {
+                distinct_monologue_ids.insert(tx.id.as_str());
+            }
+            true
+        } else {
+            false
+        }
+    });
+
+    let total_void_secs: f64 = void_runs.iter().map(|&r| run_times(view, r).2).sum();
+    if distinct_monologue_ids.len() >= 3 && total_void_secs >= 4.5 {
+        let mut f = Finding::new(
+            "void_text_monologue",
+            Severity::Error,
+            format!(
+                "Centered monologue text reveals cycle through {} text layers over a flat void for {:.1}s without real footage or screenshots.",
+                distinct_monologue_ids.len(),
+                total_void_secs
+            ),
+        )
+        .with_measured(
+            format!(
+                "{} centered void reveals ({:.1}s)",
+                distinct_monologue_ids.len(),
+                total_void_secs
+            ),
+            "< 3 sequential centered void reveals or lead with real footage/screenshots",
+        )
+        .with_fix(FixSpec::hint(
+            "Break the dark-void text-slide monologue: cut to real footage or app captures, vary full-bleed worlds and typography scale instead of fading centered sentences on a blank/dotted canvas.",
+        ));
+        if let Some(r) = longest_run(&void_runs) {
+            let (s, e, _) = run_times(view, r);
+            f = f.with_span(s, e);
+        }
+        return vec![f];
+    }
+
+    Vec::new()
+}

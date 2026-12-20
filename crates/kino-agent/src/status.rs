@@ -609,6 +609,10 @@ pub(crate) fn build_status_cheat_sheet(
         audio_json.push(json!({ "id": rec.id, "summary": summary }));
     }
 
+    lines.push(
+        "  avoid: never draw fake CSS/HTML window cards or skeleton bars from shapes/scripts, and never fade sequential centered text on a dark/dot-grid void; lead with real screenshots or footage."
+            .to_string(),
+    );
     lines.push(format!("  ready next: {next_cmd}"));
 
     let mut text = lines.join("\n");

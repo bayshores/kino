@@ -939,12 +939,20 @@ impl ProjectStore {
 
     pub async fn list_projects(&self) -> StoreResult<Vec<ProjectSummary>> {
         self.read(|state| {
-            Ok(state
+            let mut indexed: Vec<(usize, ProjectSummary)> = state
                 .projects
                 .iter()
-                .filter(|p| p.trashed_at.is_none())
-                .map(CachedProject::summary)
-                .collect())
+                .enumerate()
+                .filter(|(_, p)| p.trashed_at.is_none())
+                .map(|(idx, p)| (idx, p.summary()))
+                .collect();
+            // Newest updated first; break equal-millisecond ties by most recently added.
+            indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| idx_b.cmp(idx_a))
+            });
+            Ok(indexed.into_iter().map(|(_, s)| s).collect())
         })
         .await
     }

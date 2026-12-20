@@ -8,6 +8,7 @@ pub mod decision;
 pub mod desk;
 mod desk_cards;
 mod desk_view;
+mod desk_wordmark;
 pub mod drawer;
 pub mod drive;
 pub mod input;

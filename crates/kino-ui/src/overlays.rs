@@ -1418,12 +1418,25 @@ where
     let left_edge = Geometry::mac_left_pad_for_width(window_w, fullscreen)
         .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
 
-    let recent: Vec<&ProjectMeta> = state
+    let mut recent: Vec<&ProjectMeta> = state
         .projects
         .iter()
         .filter(|p| !p.trashed)
         .take(6)
         .collect();
+    // Always keep the currently open active project visible in the switcher even if you opened
+    // an older project beyond the top 6 most recently updated ones.
+    if !recent.iter().any(|p| p.id == state.project.id)
+        && let Some(current) = state
+            .projects
+            .iter()
+            .find(|p| !p.trashed && p.id == state.project.id)
+    {
+        if recent.len() >= 6 {
+            recent.pop();
+        }
+        recent.insert(0, current);
+    }
 
     let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
 

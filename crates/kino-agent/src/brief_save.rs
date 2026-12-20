@@ -2482,6 +2482,11 @@ pub(crate) fn pre_action_cheat_sheet(
         ));
     }
 
+    lines.push(
+        "  avoid: never draw fake CSS/HTML window cards or skeleton bars from shapes/scripts, and never fade sequential centered text on a dark/dot-grid void; lead with real screenshots or footage."
+            .to_string(),
+    );
+
     let (_, call) = next_move(state, video, None);
     let ready_next = call.as_ref().map(call_text).unwrap_or_else(|| {
         if step.contains("compose") {

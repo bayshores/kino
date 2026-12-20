@@ -1350,6 +1350,65 @@ async fn concurrent_store_mutations_serialize_with_sibling_lock() {
 }
 
 #[tokio::test]
+async fn list_projects_returns_most_recently_updated_first() {
+    let temp = TempDir::new("kino-store-recent-order");
+    let store = ProjectStore::open(&temp.0).expect("open store");
+
+    let first = store
+        .create_project(sample_doc("p-old", "Oldest"), None)
+        .await
+        .expect("create oldest");
+    tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+    let second = store
+        .create_project(sample_doc("p-mid", "Middle"), None)
+        .await
+        .expect("create middle");
+    tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+    let third = store
+        .create_project(sample_doc("p-new", "Newest"), None)
+        .await
+        .expect("create newest");
+
+    let listed = store.list_projects().await.expect("list newest first");
+    let ids: Vec<&str> = listed.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            third.document.id.as_str(),
+            second.document.id.as_str(),
+            first.document.id.as_str()
+        ],
+        "newly created projects must appear first"
+    );
+
+    // Updating the oldest project bumps it back to the top of the recent list.
+    tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+    let mut updated_doc = first.document.clone();
+    updated_doc.name = "Oldest Revisited".to_string();
+    store
+        .update_project(
+            &first.document.id,
+            updated_doc,
+            first.revision,
+            UpdateProjectOptions::default(),
+        )
+        .await
+        .expect("update oldest");
+
+    let after_edit = store.list_projects().await.expect("list after edit");
+    let after_ids: Vec<&str> = after_edit.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(
+        after_ids,
+        vec![
+            first.document.id.as_str(),
+            third.document.id.as_str(),
+            second.document.id.as_str()
+        ],
+        "recently edited project must move to the front"
+    );
+}
+
+#[tokio::test]
 async fn document_media_ids_extracts_all_sources_and_derived_media_carry_drop() {
     let temp = TempDir::new("kino-store-media-extract");
     let media_root = temp.0.join("media");

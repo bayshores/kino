@@ -179,7 +179,7 @@ pub(crate) fn picture_eligible_for_stage(path: &str) -> bool {
     let w = src.width();
     let h = src.height();
     // Always allow horizontal strips/sheets even if row height is compact (e.g. 135px).
-    if detect_sheet_layout(&src, path).is_some() {
+    if detect_sheet_layout(&src, path, false).is_some() {
         return w >= MIN_STAGE_PICTURE_DIM && h >= 48;
     }
     w >= MIN_STAGE_PICTURE_DIM && h >= MIN_STAGE_PICTURE_DIM
@@ -203,8 +203,16 @@ pub(crate) fn has_transparent_corners(img: &RgbaImage) -> bool {
 }
 
 /// Detects whether an image is a horizontal reference strip (`1xN`) or a 2D contact sheet
-/// (`4x3`, `3x2`, `6xN`, etc.) that should be sliced and played as a smooth looping flipbook.
-pub(crate) fn detect_sheet_layout(src: &RgbaImage, path: &str) -> Option<SheetLayout> {
+/// (`4x3`, `3x2`, `6xN`, etc.) that should be sliced into individual frames.
+///
+/// Only slices wide horizontal strips when `is_reference` is true, when the filename explicitly
+/// indicates a strip/sheet, or when the aspect ratio is unmistakably strip-wide (`>= 5.2:1`,
+/// e.g. `1440x135`), so normal wide banners like `banner.png` (`1280x320`, `4:1`) stay whole.
+pub(crate) fn detect_sheet_layout(
+    src: &RgbaImage,
+    path: &str,
+    is_reference: bool,
+) -> Option<SheetLayout> {
     if has_transparent_corners(src) {
         return None;
     }
@@ -214,9 +222,22 @@ pub(crate) fn detect_sheet_layout(src: &RgbaImage, path: &str) -> Option<SheetLa
         return None;
     }
 
+    let lower = path.to_ascii_lowercase();
+    let path_hint = [
+        "sheet",
+        "contact",
+        "strip",
+        "frames",
+        "grid",
+        "storyboard",
+        "thumbs",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+
     // 1. Horizontal reference strip (`1xN`, e.g. `1440 x 135` 6-frame strip).
     let aspect = w as f32 / h as f32;
-    if aspect >= 2.6 {
+    if (is_reference && aspect >= 2.6) || (path_hint && aspect >= 2.6) || aspect >= 5.2 {
         let ideal = (h as f32 * (16.0 / 9.0)).max(1.0);
         let cols = (w as f32 / ideal).round() as usize;
         let cols = cols.clamp(2, MAX_FLIPBOOK_FRAMES);
@@ -260,19 +281,6 @@ pub(crate) fn detect_sheet_layout(src: &RgbaImage, path: &str) -> Option<SheetLa
     }
 
     // 4. General 2D contact sheets (either path-hinted or confirmed by uniform grid seams).
-    let lower = path.to_ascii_lowercase();
-    let path_hint = [
-        "sheet",
-        "contact",
-        "strip",
-        "frames",
-        "grid",
-        "storyboard",
-        "thumbs",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw));
-
     let candidates: [(usize, usize); 7] = [(4, 3), (4, 2), (3, 3), (3, 2), (2, 2), (5, 3), (6, 2)];
 
     for (cols, rows) in candidates {
@@ -293,7 +301,7 @@ pub(crate) fn detect_sheet_layout(src: &RgbaImage, path: &str) -> Option<SheetLa
                 seam_px: 3,
             });
         }
-        if path_hint && (1.25..=2.05).contains(&tile_aspect) {
+        if (is_reference || path_hint) && (1.25..=2.05).contains(&tile_aspect) {
             return Some(SheetLayout {
                 cols,
                 rows,
@@ -764,7 +772,7 @@ fn fit_dimensions(
 ) -> (f32, f32) {
     let nw = natural_w.max(1) as f32;
     let nh = natural_h.max(1) as f32;
-    let aspect = (nw / nh).clamp(0.45, 2.4);
+    let aspect = (nw / nh).clamp(0.20, 6.0);
     let mut cap_w = max_w.max(64.0);
     let mut cap_h = max_h.max(64.0);
     if let Some(mult) = cap_upscale {
@@ -786,6 +794,7 @@ fn fit_dimensions(
 /// transparent app icon, or standalone still image.
 pub(crate) fn flipbook_deck(
     path: &str,
+    is_reference: bool,
     max_w: f32,
     max_h: f32,
     corner_radius: f32,
@@ -800,7 +809,8 @@ pub(crate) fn flipbook_deck(
     let mw = max_w.round().max(64.0) as i32;
     let mh = max_h.round().max(64.0) as i32;
     let cache_key = format!(
-        "deck:{path}:{len}:{mtime_secs}:{mw}x{mh}:{}:{}",
+        "deck:{path}:{}:{len}:{mtime_secs}:{mw}x{mh}:{}:{}",
+        u8::from(is_reference),
         u8::from(dark),
         (shadow_strength * 100.0).round() as i32
     );
@@ -808,7 +818,7 @@ pub(crate) fn flipbook_deck(
         return Some(hit);
     }
 
-    if let Some(layout) = detect_sheet_layout(&src, path) {
+    if let Some(layout) = detect_sheet_layout(&src, path, is_reference) {
         let (tiles, best_index) = extract_sheet_frames(&src, layout);
         let first = tiles.first()?;
         let (fw, fh) = fit_dimensions(first.width(), first.height(), max_w, max_h, None);
@@ -930,7 +940,8 @@ mod tests {
     #[test]
     fn strip_detector_slices_horizontal_strip_and_skips_black_fade_frames() {
         let strip = make_strip_with_black_ends();
-        let layout = detect_sheet_layout(&strip, "/tmp/ref_strip.jpg").expect("strip detected");
+        let layout =
+            detect_sheet_layout(&strip, "/tmp/ref_strip.jpg", true).expect("strip detected");
         assert_eq!(layout.cols, 6);
         assert_eq!(layout.rows, 1);
 
@@ -941,9 +952,16 @@ mod tests {
     }
 
     #[test]
+    fn wide_banner_image_is_never_sliced_in_half() {
+        let banner = RgbaImage::from_pixel(1280, 320, image::Rgba([28, 30, 36, 255]));
+        assert!(detect_sheet_layout(&banner, "/tmp/banner.png", false).is_none());
+    }
+
+    #[test]
     fn grid_detector_slices_4x3_contact_sheet_and_skips_empty_trailing_cells() {
         let sheet = make_4x3_contact_sheet();
-        let layout = detect_sheet_layout(&sheet, "/tmp/footage_scan.jpg").expect("4x3 detected");
+        let layout =
+            detect_sheet_layout(&sheet, "/tmp/footage_scan.jpg", false).expect("4x3 detected");
         assert_eq!(layout.cols, 4);
         assert_eq!(layout.rows, 3);
 
@@ -955,7 +973,8 @@ mod tests {
     #[test]
     fn all_black_strip_falls_back_to_single_frame() {
         let black = RgbaImage::from_pixel(1440, 135, image::Rgba([4, 4, 4, 255]));
-        let layout = detect_sheet_layout(&black, "/tmp/dark_strip.jpg").expect("strip detected");
+        let layout =
+            detect_sheet_layout(&black, "/tmp/dark_strip.jpg", true).expect("strip detected");
         let (frames, best_idx) = extract_sheet_frames(&black, layout);
         assert_eq!(frames.len(), 1);
         assert_eq!(best_idx, 0);
@@ -969,6 +988,6 @@ mod tests {
                 icon.put_pixel(x, y, image::Rgba([65, 135, 245, 255]));
             }
         }
-        assert!(detect_sheet_layout(&icon, "/tmp/icon_sheet.png").is_none());
+        assert!(detect_sheet_layout(&icon, "/tmp/icon_sheet.png", false).is_none());
     }
 }
