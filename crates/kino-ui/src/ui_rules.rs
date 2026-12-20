@@ -838,12 +838,22 @@ mod tests {
                 ));
             }
         }
-        if svg.contains("fill=\"none\"") && svg.contains("stroke=") {
-            bad.push(format!(
-                "  {name}: contains stroked `fill=\"none\"` registration/corner-bracket group"
-            ));
+        // Detect banned registration/corner-bracket IDs.
+        let lower = svg.to_ascii_lowercase();
+        for banned_id in [
+            "id=\"corner",
+            "id=\"bracket",
+            "id=\"tick",
+            "id=\"registration",
+        ] {
+            if lower.contains(banned_id) {
+                bad.push(format!(
+                    "  {name}: contains banned corner-bracket group/element `{banned_id}`"
+                ));
+            }
         }
         // Detect 4+ open L-shaped corner tick `<path d="M ... L ... L ..."/>` paths (no close/curves).
+        // Legitimate 2D vector motif strokes (open curves/waves/slices inside `motif-paths`) are allowed.
         let mut open_l_paths = 0usize;
         for line in svg.lines() {
             let trimmed = line.trim();
@@ -952,8 +962,12 @@ mod tests {
             !check_corner_frame_brackets_rs("desk_view.rs", "let s = \"\u{250c} title \u{2518}\";")
                 .is_empty()
         );
-        let clean_svg =
-            "<svg viewBox=\"0 0 400 120\"><path d=\"M10 10L90 10L90 90Z\" fill=\"#ffffff\"/></svg>";
+        let clean_svg = concat!(
+            "<svg viewBox=\"0 0 520 210\">",
+            "<g id=\"motif-paths\"><path id=\"m0\" d=\"M 20 100 C 120 40 240 160 460 95\" fill=\"none\" stroke=\"#ffffff\"/></g>",
+            "<g id=\"hero-glyphs\"><path id=\"h0\" d=\"M10 10L90 10L90 90Z\" fill=\"#ffffff\"/></g>",
+            "</svg>"
+        );
         assert!(check_corner_frame_brackets_svg("clean.svg", clean_svg).is_empty());
     }
 

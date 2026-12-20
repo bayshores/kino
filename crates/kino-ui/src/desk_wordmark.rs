@@ -1,37 +1,27 @@
-//! Sculpted 3D beveled liquid-chrome stage wordmarks for the crafting centerpiece.
+//! Native 60fps 2D Metal GPU vector SVG animation engine for crafting stage wordmarks.
 //!
-//! Each phrase is authored as a 2-line architectural lockup in Unbounded Black (SIL OFL) with
-//! kino's keyframe-diamond `i` tittles, stored as clean pure-`<path>` vector masks. At render
-//! time, `desk_wordmark` rasterizes the mask at 2x Retina (`usvg` + `resvg`), computes an exact
-//! 2D Euclidean Distance Transform (Felzenszwalb-Huttenlocher `O(W*H)`), sculpts a rounded
-//! pillow bevel and crowned heightfield with 3x3 Sobel normals, renders 16-layer metallic depth
-//! extrusion over a grounded studio contact shadow, and shades the front and bevels with a
-//! physically-based liquid-chrome horizon reflection, studio softboxes, thin-film iridescence,
-//! and ACES filmic tone mapping.
+//! Each studio phrase is authored as a pure 2D graphic-design SVG composition organized into
+//! four semantic vector layers (`motif-paths`, `outline-glyphs`, `hero-glyphs`, `accent-sparks`)
+//! with a graceful fallback for flat 2-path silhouettes. Each SVG is parsed ONCE via `usvg`,
+//! pre-flattened into arc-length contours for zero-tessellation stroke-trim tracing, and cached
+//! in bounded thread-local LRU storage (`MAX_PARSED_CACHE = 16`). Every frame paints directly
+//! on macOS Metal via `gpui::canvas` + `gpui::PathBuilder` + `window.paint_path` with zero
+//! per-frame CPU bitmap rasterization, zero texture atlas churn, and zero idle CPU when paused
+//! or under Reduce Motion.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use gpui::RenderImage;
-use image::{Frame, RgbaImage};
-use smallvec::smallvec;
-use tiny_skia::{Pixmap, Transform};
+use gpui::{
+    Bounds, Div, FillOptions, FillRule, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels,
+    Point, Rgba, StrokeOptions, Window, canvas, div, point, prelude::*, px,
+};
 
-/// Render scale factor for crisp Retina output on macOS displays.
-const WORDMARK_SCALE: f32 = 2.0;
-/// Maximum cached shaded wordmark textures in thread-local LRU memory.
-const MAX_WORDMARK_CACHE: usize = 32;
-/// Maximum cached rasterized geometry/normal buffers (reused across live tilt steps).
-const MAX_GEOM_CACHE: usize = 6;
-/// Number of stepped 3D metallic depth layers behind the front chrome face.
-const EXTRUSION_STEPS: usize = 26;
-/// Discrete quantization half-range for horizontal tilt (9 steps: -4..=4).
-const TILT_X_HALF_STEPS: i32 = 4;
-/// Discrete quantization half-range for vertical tilt (5 steps: -2..=2).
-const TILT_Y_HALF_STEPS: i32 = 2;
-/// Large finite sentinel for the 2D Euclidean distance transform.
-const EDT_INF: f32 = 1.0e8;
+use crate::theme::hex;
+
+/// Maximum parsed vector wordmarks kept in thread-local LRU storage.
+const MAX_PARSED_CACHE: usize = 16;
 
 /// High-level creative mood of the active agent turn, used to pick an appropriate studio phrase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +32,7 @@ pub(crate) enum WordmarkMood {
     Polishing,
 }
 
-/// Curated sculpted 3D liquid-chrome display wordmarks shown in the center of the crafting stage.
+/// Curated 2D graphic-design SVG wordmarks shown in the center of the crafting stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StageWordmark {
     KinoCooking,
@@ -76,7 +66,7 @@ impl StageWordmark {
         }
     }
 
-    /// Plain accessible text describing this 3D chrome wordmark.
+    /// Plain accessible text describing this animated 2D vector wordmark.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::KinoCooking => "kino is cooking",
@@ -93,13 +83,15 @@ impl StageWordmark {
         }
     }
 
-    /// Raw embedded pure-`<path>` SVG silhouette mask.
+    /// Raw embedded pure-`<path>` 2D SVG composition.
     fn template_svg(self) -> &'static str {
         match self {
             Self::KinoCooking => include_str!("../assets/stage-wordmarks/kino_cooking.svg"),
             Self::FindingRhythm => include_str!("../assets/stage-wordmarks/finding_rhythm.svg"),
             Self::StudyingCraft => include_str!("../assets/stage-wordmarks/studying_craft.svg"),
-            Self::GatheringPieces => include_str!("../assets/stage-wordmarks/gathering_pieces.svg"),
+            Self::GatheringPieces => {
+                include_str!("../assets/stage-wordmarks/gathering_pieces.svg")
+            }
             Self::CuttingEdit => include_str!("../assets/stage-wordmarks/cutting_edit.svg"),
             Self::ShapingStory => include_str!("../assets/stage-wordmarks/shaping_story.svg"),
             Self::BuildingCut => include_str!("../assets/stage-wordmarks/building_cut.svg"),
@@ -143,965 +135,308 @@ pub(crate) fn project_seed(project_id: &str, title: &str) -> u64 {
     h
 }
 
-/// Cached 2x Retina sculpted 3D liquid-chrome wordmark ready to place on the stage.
-#[derive(Clone)]
-pub(crate) struct WordmarkCard {
-    pub image: Arc<RenderImage>,
-    pub width: f32,
-    pub height: f32,
+#[derive(Clone, Copy, Debug)]
+enum PathSeg {
+    MoveTo(f32, f32),
+    LineTo(f32, f32),
+    QuadTo(f32, f32, f32, f32),
+    CubicTo(f32, f32, f32, f32, f32, f32),
+    Close,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct WordmarkCacheKey {
+#[derive(Clone, Debug)]
+struct SampledContour {
+    points: Vec<(f32, f32)>,
+    cum_len: Vec<f32>,
+    total_len: f32,
+    closed: bool,
+}
+
+#[derive(Clone, Debug)]
+struct VectorGlyph {
+    segments: Vec<PathSeg>,
+    cx: f32,
+    cy: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    contours: Vec<SampledContour>,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedWordmark {
+    view_w: f32,
+    view_h: f32,
+    motif_paths: Vec<VectorGlyph>,
+    outline_glyphs: Vec<VectorGlyph>,
+    hero_glyphs: Vec<VectorGlyph>,
+    accent_sparks: Vec<VectorGlyph>,
+}
+
+struct CachedParsedWordmark {
     wordmark: StageWordmark,
-    dark: bool,
-    bucket_w: i32,
-    qx: i32,
-    qy: i32,
-}
-
-struct CachedWordmark {
-    key: WordmarkCacheKey,
-    card: WordmarkCard,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct GeomCacheKey {
-    wordmark: StageWordmark,
-    bucket_w: i32,
-}
-
-/// Precomputed 2x Retina mask, 3D bevel normals, bevel shoulder factor, and blurred contact shadow
-/// shared across quantized tilt frames for the same `(wordmark, bucket_w)`.
-struct WordmarkGeometry {
-    logical_w: f32,
-    logical_h: f32,
-    px_w: usize,
-    px_h: usize,
-    alpha: Vec<f32>,
-    bevel_u: Vec<f32>,
-    nx: Vec<f32>,
-    ny: Vec<f32>,
-    nz: Vec<f32>,
-    shadow: Vec<f32>,
-    glyph_min_x: usize,
-    glyph_max_x: usize,
-    glyph_min_y: usize,
-    glyph_max_y: usize,
-}
-
-struct CachedGeom {
-    key: GeomCacheKey,
-    geom: Arc<WordmarkGeometry>,
+    parsed: Arc<ParsedWordmark>,
 }
 
 thread_local! {
-    static WORDMARK_CACHE: RefCell<VecDeque<CachedWordmark>> =
-        const { RefCell::new(VecDeque::new()) };
-    static GEOM_CACHE: RefCell<VecDeque<CachedGeom>> =
+    static PARSED_CACHE: RefCell<VecDeque<CachedParsedWordmark>> =
         const { RefCell::new(VecDeque::new()) };
 }
 
-#[derive(Clone, Copy)]
-struct Vec3 {
-    x: f32,
-    y: f32,
-    z: f32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayerKind {
+    Motif,
+    Outline,
+    Hero,
+    Sparks,
 }
 
-impl Vec3 {
-    #[inline]
-    const fn new(x: f32, y: f32, z: f32) -> Self {
-        Self { x, y, z }
-    }
+#[inline]
+fn dist_2d(a: (f32, f32), b: (f32, f32)) -> f32 {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    (dx * dx + dy * dy).sqrt()
+}
 
-    #[inline]
-    fn dot(self, other: Self) -> f32 {
-        self.x * other.x + self.y * other.y + self.z * other.z
+fn finalize_contour(points: &mut Vec<(f32, f32)>, closed: bool, out: &mut Vec<SampledContour>) {
+    if points.len() < 2 {
+        points.clear();
+        return;
     }
-
-    #[inline]
-    fn normalize(self) -> Self {
-        let len_sq = self.dot(self);
-        if len_sq <= 1.0e-12 {
-            return Self::new(0.0, 0.0, 1.0);
-        }
-        let inv = len_sq.sqrt().recip();
-        Self::new(self.x * inv, self.y * inv, self.z * inv)
+    let mut cum_len = Vec::with_capacity(points.len());
+    cum_len.push(0.0);
+    let mut total = 0.0f32;
+    for pair in points.windows(2) {
+        total += dist_2d(pair[0], pair[1]);
+        cum_len.push(total);
+    }
+    if total > 1.0e-3 {
+        out.push(SampledContour {
+            points: std::mem::take(points),
+            cum_len,
+            total_len: total,
+            closed,
+        });
+    } else {
+        points.clear();
     }
 }
 
-#[derive(Clone, Copy)]
-struct Rgb {
-    r: f32,
-    g: f32,
-    b: f32,
-}
-
-impl Rgb {
-    #[inline]
-    const fn new(r: f32, g: f32, b: f32) -> Self {
-        Self { r, g, b }
-    }
-
-    #[inline]
-    fn lerp(self, other: Self, t: f32) -> Self {
-        Self::new(
-            self.r + (other.r - self.r) * t,
-            self.g + (other.g - self.g) * t,
-            self.b + (other.b - self.b) * t,
+fn build_vector_glyph(path: &usvg::Path) -> Option<VectorGlyph> {
+    let t = path.abs_transform();
+    let map_pt = |pt: usvg::tiny_skia_path::Point| -> (f32, f32) {
+        (
+            t.sx * pt.x + t.kx * pt.y + t.tx,
+            t.ky * pt.x + t.sy * pt.y + t.ty,
         )
-    }
+    };
 
-    #[inline]
-    fn scale(self, s: f32) -> Self {
-        Self::new(self.r * s, self.g * s, self.b * s)
-    }
+    let mut segments = Vec::new();
+    let mut contours = Vec::new();
+    let mut cur_pts: Vec<(f32, f32)> = Vec::new();
+    let mut start = (0.0f32, 0.0f32);
+    let mut cur = (0.0f32, 0.0f32);
 
-    #[inline]
-    fn add(self, other: Self) -> Self {
-        Self::new(self.r + other.r, self.g + other.g, self.b + other.b)
-    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut include_pt = |p: (f32, f32)| {
+        min_x = min_x.min(p.0);
+        min_y = min_y.min(p.1);
+        max_x = max_x.max(p.0);
+        max_y = max_y.max(p.1);
+    };
 
-    #[inline]
-    fn mul(self, other: Self) -> Self {
-        Self::new(self.r * other.r, self.g * other.g, self.b * other.b)
-    }
-}
-
-#[inline]
-fn srgb_to_linear_ch(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-#[inline]
-fn linear_to_srgb_ch(c: f32) -> f32 {
-    let clamped = c.clamp(0.0, 1.0);
-    if clamped <= 0.003_130_8 {
-        clamped * 12.92
-    } else {
-        1.055 * clamped.powf(1.0 / 2.4) - 0.055
-    }
-}
-
-#[inline]
-fn rgb_from_hex_linear(hex: u32) -> Rgb {
-    let r = ((hex >> 16) & 0xff) as f32 / 255.0;
-    let g = ((hex >> 8) & 0xff) as f32 / 255.0;
-    let b = (hex & 0xff) as f32 / 255.0;
-    Rgb::new(
-        srgb_to_linear_ch(r),
-        srgb_to_linear_ch(g),
-        srgb_to_linear_ch(b),
-    )
-}
-
-#[inline]
-fn aces_filmic(x: f32) -> f32 {
-    let x = x.max(0.0);
-    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
-}
-
-#[inline]
-fn tonemap_to_srgb(hdr: Rgb, exposure: f32) -> Rgb {
-    Rgb::new(
-        linear_to_srgb_ch(aces_filmic(hdr.r * exposure)),
-        linear_to_srgb_ch(aces_filmic(hdr.g * exposure)),
-        linear_to_srgb_ch(aces_filmic(hdr.b * exposure)),
-    )
-}
-
-#[inline]
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// 1D squared Euclidean distance transform in O(n) time (Felzenszwalb & Huttenlocher).
-fn edt_1d(f: &[f32], out: &mut [f32], v: &mut [usize], z: &mut [f64]) {
-    let n = f.len();
-    if n == 0 {
-        return;
-    }
-    let mut k: usize = 0;
-    v[0] = 0;
-    z[0] = f64::NEG_INFINITY;
-    z[1] = f64::INFINITY;
-    for q in 1..n {
-        let fq = f64::from(f[q]);
-        let qf = q as f64;
-        let s = loop {
-            let vk = v[k];
-            let vkf = vk as f64;
-            let intersect = ((fq + qf * qf) - (f64::from(f[vk]) + vkf * vkf)) / (2.0 * (qf - vkf));
-            if intersect <= z[k] {
-                if k == 0 {
-                    break intersect;
-                }
-                k -= 1;
-            } else {
-                break intersect;
+    for seg in path.data().segments() {
+        match seg {
+            usvg::tiny_skia_path::PathSegment::MoveTo(p) => {
+                finalize_contour(&mut cur_pts, false, &mut contours);
+                let pt = map_pt(p);
+                segments.push(PathSeg::MoveTo(pt.0, pt.1));
+                include_pt(pt);
+                start = pt;
+                cur = pt;
+                cur_pts.push(pt);
             }
-        };
-        k += 1;
-        v[k] = q;
-        z[k] = s;
-        z[k + 1] = f64::INFINITY;
-    }
-    let mut idx = 0;
-    for (q, dst) in out.iter_mut().enumerate() {
-        let qf = q as f64;
-        while z[idx + 1] < qf {
-            idx += 1;
-        }
-        let vk = v[idx];
-        let d = qf - vk as f64;
-        *dst = (d * d + f64::from(f[vk])) as f32;
-    }
-}
-
-/// Computes exact 2D Euclidean distance inside the glyph mask to the nearest exterior pixel.
-fn edt_2d_interior(alpha: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let n = w * h;
-    let mut tmp = vec![0.0f32; n];
-    let mut dist = vec![0.0f32; n];
-    let max_dim = w.max(h);
-    let mut col_in = vec![0.0f32; h];
-    let mut col_out = vec![0.0f32; h];
-    let mut v = vec![0usize; max_dim];
-    let mut z = vec![0.0f64; max_dim + 1];
-
-    // Pass 1: columns
-    for x in 0..w {
-        for y in 0..h {
-            let a = alpha[y * w + x];
-            col_in[y] = if a >= 0.5 { EDT_INF } else { 0.0 };
-        }
-        edt_1d(&col_in, &mut col_out, &mut v, &mut z);
-        for y in 0..h {
-            tmp[y * w + x] = col_out[y];
-        }
-    }
-
-    // Pass 2: rows
-    let mut row_out = vec![0.0f32; w];
-    for y in 0..h {
-        let row_start = y * w;
-        edt_1d(&tmp[row_start..row_start + w], &mut row_out, &mut v, &mut z);
-        for x in 0..w {
-            let d = row_out[x].max(0.0).sqrt();
-            // Subpixel anti-aliased boundary refinement removes pixel-grid stepping on bevels.
-            let a = alpha[row_start + x];
-            dist[row_start + x] = if a <= 0.002 {
-                0.0
-            } else if d <= 1.5 {
-                (d - 0.5 + a).max(0.0)
-            } else {
-                d
-            };
-        }
-    }
-    dist
-}
-
-/// Fast separable 5-tap `[1, 4, 6, 4, 1] / 16` Gaussian smoothing pass on a scalar field.
-fn smooth_field_5tap(src: &[f32], dst: &mut [f32], scratch: &mut [f32], w: usize, h: usize) {
-    let wm1 = w.saturating_sub(1);
-    let hm1 = h.saturating_sub(1);
-    for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            let x_m2 = x.saturating_sub(2);
-            let x_m1 = x.saturating_sub(1);
-            let x_p1 = (x + 1).min(wm1);
-            let x_p2 = (x + 2).min(wm1);
-            scratch[row + x] = (src[row + x_m2]
-                + 4.0 * src[row + x_m1]
-                + 6.0 * src[row + x]
-                + 4.0 * src[row + x_p1]
-                + src[row + x_p2])
-                * 0.0625;
+            usvg::tiny_skia_path::PathSegment::LineTo(p) => {
+                let pt = map_pt(p);
+                segments.push(PathSeg::LineTo(pt.0, pt.1));
+                include_pt(pt);
+                if dist_2d(cur, pt) > 1.0e-4 {
+                    cur_pts.push(pt);
+                }
+                cur = pt;
+            }
+            usvg::tiny_skia_path::PathSegment::QuadTo(c, p) => {
+                let cp = map_pt(c);
+                let pt = map_pt(p);
+                segments.push(PathSeg::QuadTo(cp.0, cp.1, pt.0, pt.1));
+                let est = dist_2d(cur, cp) + dist_2d(cp, pt);
+                let steps = (est / 3.0).ceil().clamp(4.0, 20.0) as usize;
+                for k in 1..=steps {
+                    let u = k as f32 / steps as f32;
+                    let inv = 1.0 - u;
+                    let sx = inv * inv * cur.0 + 2.0 * inv * u * cp.0 + u * u * pt.0;
+                    let sy = inv * inv * cur.1 + 2.0 * inv * u * cp.1 + u * u * pt.1;
+                    let sp = (sx, sy);
+                    include_pt(sp);
+                    cur_pts.push(sp);
+                }
+                cur = pt;
+            }
+            usvg::tiny_skia_path::PathSegment::CubicTo(c1, c2, p) => {
+                let p1 = map_pt(c1);
+                let p2 = map_pt(c2);
+                let pt = map_pt(p);
+                segments.push(PathSeg::CubicTo(p1.0, p1.1, p2.0, p2.1, pt.0, pt.1));
+                let est = dist_2d(cur, p1) + dist_2d(p1, p2) + dist_2d(p2, pt);
+                let steps = (est / 3.0).ceil().clamp(6.0, 28.0) as usize;
+                for k in 1..=steps {
+                    let u = k as f32 / steps as f32;
+                    let inv = 1.0 - u;
+                    let b0 = inv * inv * inv;
+                    let b1 = 3.0 * inv * inv * u;
+                    let b2 = 3.0 * inv * u * u;
+                    let b3 = u * u * u;
+                    let sx = b0 * cur.0 + b1 * p1.0 + b2 * p2.0 + b3 * pt.0;
+                    let sy = b0 * cur.1 + b1 * p1.1 + b2 * p2.1 + b3 * pt.1;
+                    let sp = (sx, sy);
+                    include_pt(sp);
+                    cur_pts.push(sp);
+                }
+                cur = pt;
+            }
+            usvg::tiny_skia_path::PathSegment::Close => {
+                segments.push(PathSeg::Close);
+                if dist_2d(cur, start) > 1.0e-4 {
+                    cur_pts.push(start);
+                }
+                cur = start;
+                finalize_contour(&mut cur_pts, true, &mut contours);
+            }
         }
     }
-    for y in 0..h {
-        let y_m2 = y.saturating_sub(2) * w;
-        let y_m1 = y.saturating_sub(1) * w;
-        let y_0 = y * w;
-        let y_p1 = (y + 1).min(hm1) * w;
-        let y_p2 = (y + 2).min(hm1) * w;
-        for x in 0..w {
-            dst[y_0 + x] = (scratch[y_m2 + x]
-                + 4.0 * scratch[y_m1 + x]
-                + 6.0 * scratch[y_0 + x]
-                + 4.0 * scratch[y_p1 + x]
-                + scratch[y_p2 + x])
-                * 0.0625;
-        }
-    }
-}
+    finalize_contour(&mut cur_pts, false, &mut contours);
 
-/// Fast O(W*H) separable box blur (3 passes approximates a smooth Gaussian contact shadow).
-fn box_blur_separable(buf: &mut [f32], scratch: &mut [f32], w: usize, h: usize, radius: usize) {
-    if radius == 0 || w == 0 || h == 0 {
-        return;
-    }
-    let inv = 1.0 / (2 * radius + 1) as f32;
-    let r_i = radius as isize;
-    let w_i = w as isize;
-    let h_i = h as isize;
-
-    // Horizontal pass
-    for y in 0..h {
-        let row = y * w;
-        let mut sum = 0.0f32;
-        for k in -r_i..=r_i {
-            let sx = k.clamp(0, w_i - 1) as usize;
-            sum += buf[row + sx];
-        }
-        for x in 0..w {
-            scratch[row + x] = sum * inv;
-            let add_x = (x as isize + r_i + 1).clamp(0, w_i - 1) as usize;
-            let sub_x = (x as isize - r_i).clamp(0, w_i - 1) as usize;
-            sum += buf[row + add_x] - buf[row + sub_x];
-        }
-    }
-
-    // Vertical pass
-    for x in 0..w {
-        let mut sum = 0.0f32;
-        for k in -r_i..=r_i {
-            let sy = k.clamp(0, h_i - 1) as usize;
-            sum += scratch[sy * w + x];
-        }
-        for y in 0..h {
-            buf[y * w + x] = sum * inv;
-            let add_y = (y as isize + r_i + 1).clamp(0, h_i - 1) as usize;
-            let sub_y = (y as isize - r_i).clamp(0, h_i - 1) as usize;
-            sum += scratch[add_y * w + x] - scratch[sub_y * w + x];
-        }
-    }
-}
-
-/// Bilinear alpha sample from the rasterized 2x Retina mask.
-#[inline]
-fn sample_bilinear(buf: &[f32], w: usize, h: usize, fx: f32, fy: f32) -> f32 {
-    if fx < 0.0 || fy < 0.0 {
-        return 0.0;
-    }
-    let x0 = fx.floor() as usize;
-    let y0 = fy.floor() as usize;
-    if x0 + 1 >= w || y0 + 1 >= h {
-        return 0.0;
-    }
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let row0 = y0 * w + x0;
-    let row1 = row0 + w;
-    let a00 = buf[row0];
-    let a10 = buf[row0 + 1];
-    let a01 = buf[row1];
-    let a11 = buf[row1 + 1];
-    let top = a00 + (a10 - a00) * tx;
-    let bot = a01 + (a11 - a01) * tx;
-    top + (bot - top) * ty
-}
-
-fn build_geometry(wordmark: StageWordmark, bucket_w: i32) -> Option<Arc<WordmarkGeometry>> {
-    let key = GeomCacheKey { wordmark, bucket_w };
-    if let Some(hit) = GEOM_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|c| c.key == key)
-            .map(|c| Arc::clone(&c.geom))
-    }) {
-        return Some(hit);
-    }
-
-    let svg = wordmark.template_svg();
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
-    let natural = tree.size();
-    let nw = natural.width().max(1.0);
-    let nh = natural.height().max(1.0);
-
-    let target_w = nw.min(bucket_w as f32).max(180.0);
-    let scale_logical = target_w / nw;
-    let logical_w = (nw * scale_logical).round().max(16.0);
-    let logical_h = (nh * scale_logical).round().max(16.0);
-
-    let px_w = (logical_w * WORDMARK_SCALE).round().max(4.0) as usize;
-    let px_h = (logical_h * WORDMARK_SCALE).round().max(4.0) as usize;
-    let mut pix = Pixmap::new(px_w as u32, px_h as u32)?;
-    let sx = px_w as f32 / nw;
-    let sy = px_h as f32 / nh;
-    resvg::render(&tree, Transform::from_scale(sx, sy), &mut pix.as_mut());
-
-    let n = px_w * px_h;
-    let mut alpha = vec![0.0f32; n];
-    let mut glyph_min_x = px_w;
-    let mut glyph_max_x = 0usize;
-    let mut glyph_min_y = px_h;
-    let mut glyph_max_y = 0usize;
-
-    for (idx, px_bytes) in pix.data().as_chunks::<4>().0.iter().enumerate() {
-        let a = f32::from(px_bytes[3]) / 255.0;
-        alpha[idx] = a;
-        if a > 0.01 {
-            let x = idx % px_w;
-            let y = idx / px_w;
-            glyph_min_x = glyph_min_x.min(x);
-            glyph_max_x = glyph_max_x.max(x);
-            glyph_min_y = glyph_min_y.min(y);
-            glyph_max_y = glyph_max_y.max(y);
-        }
-    }
-    if glyph_min_x > glyph_max_x {
+    if segments.is_empty() || !min_x.is_finite() || !min_y.is_finite() {
         return None;
     }
 
-    // 1. Exact 2D Euclidean Distance Transform inside the glyph silhouette, then smooth out
-    // diagonal raster staircase ripples so bevel reflections glide like poured liquid chrome.
-    let mut dist = edt_2d_interior(&alpha, px_w, px_h);
-    let mut dist_tmp = vec![0.0f32; n];
-    let mut scratch = vec![0.0f32; n];
-    smooth_field_5tap(&dist, &mut dist_tmp, &mut scratch, px_w, px_h);
-    smooth_field_5tap(&dist_tmp, &mut dist, &mut scratch, px_w, px_h);
-
-    // 2. Sculpt a sleek CNC-machined rounded bevel framing a wide, gently crowned mirror face
-    // (avoiding pointy pyramid miter creases down narrow stems, matching Cinema4D / title3d.js).
-    let bevel_r = (px_w as f32 * 0.0072).clamp(5.2, 7.8);
-    let mut height = vec![0.0f32; n];
-    let mut bevel_u = vec![0.0f32; n];
-    for i in 0..n {
-        let d = dist[i];
-        if d <= 0.0 {
-            continue;
-        }
-        let u = (d / bevel_r).clamp(0.0, 1.0);
-        bevel_u[i] = u;
-        // Smooth C1 rounded fillet: steep at the rim, easing cleanly to flat at u = 1.
-        let fillet = 1.0 - (1.0 - u).powi(3);
-        let dome = (1.0 - (1.0 - u) * (1.0 - u)).max(0.0).sqrt();
-        let bevel_h = fillet * 0.45 + dome * 0.55;
-        // Broad, gentle pillow crown across the interior face for organic liquid reflections.
-        let crown_u = ((d - bevel_r) / (bevel_r * 3.8)).clamp(0.0, 1.0);
-        let crown_h = smoothstep(0.0, 1.0, crown_u) * 0.14;
-        height[i] = (bevel_h + crown_h) * bevel_r * 0.88;
-    }
-
-    // Two additional 5-tap Gaussian passes on the heightfield produce glass-smooth normals.
-    let mut height_sm = vec![0.0f32; n];
-    smooth_field_5tap(&height, &mut height_sm, &mut scratch, px_w, px_h);
-    smooth_field_5tap(&height_sm, &mut height, &mut scratch, px_w, px_h);
-
-    // 3. Compute 3D unit surface normals via 3x3 Scharr gradients + studio horizon curvature.
-    let mut nx = vec![0.0f32; n];
-    let mut ny = vec![0.0f32; n];
-    let mut nz = vec![1.0f32; n];
-    let span_x = (glyph_max_x.saturating_sub(glyph_min_x)).max(1) as f32;
-    let span_y = (glyph_max_y.saturating_sub(glyph_min_y)).max(1) as f32;
-    let normal_strength = 1.18;
-
-    for y in 1..px_h.saturating_sub(1) {
-        let row_t = (y - 1) * px_w;
-        let row_c = y * px_w;
-        let row_b = (y + 1) * px_w;
-        // uv_y: +1 at top of sculpture, -1 at bottom (matches 3D world +Y up).
-        let uv_y = 1.0 - 2.0 * ((y as f32 - glyph_min_y as f32) / span_y).clamp(0.0, 1.0);
-        for x in 1..px_w.saturating_sub(1) {
-            let idx = row_c + x;
-            if alpha[idx] <= 0.002 && dist[idx] <= 0.002 {
-                continue;
-            }
-            let tl = height[row_t + x - 1];
-            let t = height[row_t + x];
-            let tr = height[row_t + x + 1];
-            let l = height[row_c + x - 1];
-            let r = height[row_c + x + 1];
-            let bl = height[row_b + x - 1];
-            let b = height[row_b + x];
-            let br = height[row_b + x + 1];
-
-            // Rotation-invariant 3x3 Scharr derivative weights (3, 10, 3) / 32.
-            let gx = (-3.0 * tl + 3.0 * tr - 10.0 * l + 10.0 * r - 3.0 * bl + 3.0 * br) * 0.03125;
-            let gy = (-3.0 * tl - 10.0 * t - 3.0 * tr + 3.0 * bl + 10.0 * b + 3.0 * br) * 0.03125;
-
-            let uv_x = 2.0 * ((x as f32 - glyph_min_x as f32) / span_x).clamp(0.0, 1.0) - 1.0;
-            // Sculptural studio perspective curvature: upper line reflects cobalt sky, center
-            // cuts the bright white horizon flash, lower line catches glowing coral reflections.
-            let wave_x = 0.035 * (uv_x * 5.2 + uv_y * 1.8).sin();
-            let wave_y = 0.048 * (uv_x * 3.8 - uv_y * 2.2).cos();
-            let n_vec = Vec3::new(
-                -gx * normal_strength + uv_x * 0.14 + wave_x,
-                gy * normal_strength + uv_y * 0.28 + wave_y,
-                1.0,
-            )
-            .normalize();
-            nx[idx] = n_vec.x;
-            ny[idx] = n_vec.y;
-            nz[idx] = n_vec.z;
-        }
-    }
-
-    // 4. Grounded studio contact shadow underneath (shifted down-right, 3-pass Gaussian blur).
-    let scale_ref = (px_w as f32 / 960.0).clamp(0.45, 1.25);
-    let sh_dx = (11.0 * scale_ref).round() as isize;
-    let sh_dy = (19.0 * scale_ref).round() as isize;
-    let mut shadow = vec![0.0f32; n];
-    for y in 0..px_h {
-        let sy = y as isize - sh_dy;
-        if sy < 0 || sy >= px_h as isize {
-            continue;
-        }
-        let src_row = sy as usize * px_w;
-        let dst_row = y * px_w;
-        for x in 0..px_w {
-            let sx = x as isize - sh_dx;
-            if sx < 0 || sx >= px_w as isize {
-                continue;
-            }
-            shadow[dst_row + x] = alpha[src_row + sx as usize];
-        }
-    }
-    let blur_r = (9.0 * scale_ref).round().clamp(4.0, 13.0) as usize;
-    for _ in 0..3 {
-        box_blur_separable(&mut shadow, &mut scratch, px_w, px_h, blur_r);
-    }
-
-    let geom = Arc::new(WordmarkGeometry {
-        logical_w,
-        logical_h,
-        px_w,
-        px_h,
-        alpha,
-        bevel_u,
-        nx,
-        ny,
-        nz,
-        shadow,
-        glyph_min_x,
-        glyph_max_x,
-        glyph_min_y,
-        glyph_max_y,
-    });
-
-    GEOM_CACHE.with(|cache| {
-        let mut q = cache.borrow_mut();
-        q.retain(|c| c.key != key);
-        q.push_back(CachedGeom {
-            key,
-            geom: Arc::clone(&geom),
-        });
-        while q.len() > MAX_GEOM_CACHE {
-            q.pop_front();
-        }
-    });
-    Some(geom)
+    Some(VectorGlyph {
+        segments,
+        cx: (min_x + max_x) * 0.5,
+        cy: (min_y + max_y) * 0.5,
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        contours,
+    })
 }
 
-/// Samples the piecewise-linear studio chrome horizon gradient in linear HDR space.
-fn sample_horizon(t: f32, stops: &[(f32, Rgb)]) -> Rgb {
-    let tc = t.clamp(0.0, 1.0);
-    for pair in stops.windows(2) {
-        let (t0, c0) = pair[0];
-        let (t1, c1) = pair[1];
-        if tc <= t1 {
-            let u = ((tc - t0) / (t1 - t0).max(1.0e-5)).clamp(0.0, 1.0);
-            return c0.lerp(c1, u);
-        }
-    }
-    stops.last().map_or(Rgb::new(0.0, 0.0, 0.0), |s| s.1)
+struct LayerCollector {
+    motif_paths: Vec<VectorGlyph>,
+    outline_glyphs: Vec<VectorGlyph>,
+    hero_glyphs: Vec<VectorGlyph>,
+    accent_sparks: Vec<VectorGlyph>,
+    unassigned: Vec<VectorGlyph>,
 }
 
-struct ChromePalette {
-    horizon: [(f32, Rgb); 10],
-    key_white: Rgb,
-    rim_coral: Rgb,
-    rim_teal: Rgb,
-    rim_cobalt: Rgb,
-    side_base: Rgb,
-    side_highlight: Rgb,
-    shadow_srgb: Rgb,
-    shadow_alpha: f32,
-    exposure: f32,
-    iridescence_amt: f32,
-    edge_darkening: f32,
-    edge_rim_boost: f32,
-}
-
-fn build_palette(dark: bool) -> ChromePalette {
-    if dark {
-        // Mirror Liquid Chrome modeled after kino-site/src/title3d.js:
-        // midnight -> deep cobalt -> electric blue -> bright silver -> HDR white horizon flash ->
-        // warm peach -> glowing coral -> deep ember -> obsidian.
-        ChromePalette {
-            horizon: [
-                (0.000, rgb_from_hex_linear(0x060b18)),
-                (0.240, rgb_from_hex_linear(0x1b40a0)),
-                (0.385, rgb_from_hex_linear(0x478aff).scale(1.15)),
-                (0.458, rgb_from_hex_linear(0xd6e6ff).scale(1.30)),
-                (0.496, rgb_from_hex_linear(0xffffff).scale(2.15)),
-                (0.514, rgb_from_hex_linear(0xffd3c2).scale(1.45)),
-                (0.562, rgb_from_hex_linear(0xff5a36).scale(1.35)),
-                (0.650, rgb_from_hex_linear(0x5c190c)),
-                (0.790, rgb_from_hex_linear(0x111216)),
-                (1.000, rgb_from_hex_linear(0x06080d)),
-            ],
-            key_white: rgb_from_hex_linear(0xffffff).scale(2.4),
-            rim_coral: rgb_from_hex_linear(0xff5a36).scale(2.0),
-            rim_teal: rgb_from_hex_linear(0x19c2b0).scale(1.90),
-            rim_cobalt: rgb_from_hex_linear(0x6e88b0).scale(0.85),
-            side_base: rgb_from_hex_linear(0x0b101b),
-            side_highlight: rgb_from_hex_linear(0x314569),
-            shadow_srgb: Rgb::new(0.01, 0.012, 0.02),
-            shadow_alpha: 0.64,
-            exposure: 1.15,
-            iridescence_amt: 0.20,
-            edge_darkening: 0.0,
-            edge_rim_boost: 0.42,
-        }
-    } else {
-        // Smoked Titanium / Dark Liquid Mercury Chrome for warm alabaster (#eceae4):
-        // deep obsidian-slate -> gunmetal cobalt -> brushed steel -> crisp silver-white flash ->
-        // warm copper-coral -> deep espresso -> charcoal.
-        ChromePalette {
-            horizon: [
-                (0.000, rgb_from_hex_linear(0x0a0f1a)),
-                (0.220, rgb_from_hex_linear(0x1d3158)),
-                (0.370, rgb_from_hex_linear(0x5a76aa)),
-                (0.455, rgb_from_hex_linear(0xd8e4f7).scale(1.05)),
-                (0.495, rgb_from_hex_linear(0xf5f9ff).scale(1.55)),
-                (0.518, rgb_from_hex_linear(0xeb9c80).scale(1.05)),
-                (0.568, rgb_from_hex_linear(0xd45a36).scale(1.10)),
-                (0.665, rgb_from_hex_linear(0x3d1e15)),
-                (0.815, rgb_from_hex_linear(0x181211)),
-                (1.000, rgb_from_hex_linear(0x090c12)),
-            ],
-            key_white: rgb_from_hex_linear(0xf5f9ff).scale(1.55),
-            rim_coral: rgb_from_hex_linear(0xd45a36).scale(1.40),
-            rim_teal: rgb_from_hex_linear(0x149a8c).scale(1.25),
-            rim_cobalt: rgb_from_hex_linear(0x4b6288).scale(0.65),
-            side_base: rgb_from_hex_linear(0x080c14),
-            side_highlight: rgb_from_hex_linear(0x273652),
-            shadow_srgb: Rgb::new(0.04, 0.055, 0.09),
-            shadow_alpha: 0.24,
-            exposure: 1.02,
-            iridescence_amt: 0.14,
-            edge_darkening: 0.34,
-            edge_rim_boost: 0.0,
-        }
-    }
-}
-
-/// Subtle physical thin-film iridescence tint driven by viewing angle `ndotv` (glides cleanly
-/// from cool silver-cyan to warm champagne-amber with zero purple/magenta cast).
-#[inline]
-fn thin_film_tint(ndotv: f32) -> Rgb {
-    let u = (1.0 - ndotv).clamp(0.0, 1.0);
-    let cool = Rgb::new(0.88, 0.98, 1.08);
-    let warm = Rgb::new(1.08, 0.99, 0.90);
-    cool.lerp(warm, smoothstep(0.15, 0.85, u))
-}
-
-#[derive(Clone, Copy)]
-struct StudioLights {
-    key: Vec3,
-    coral: Vec3,
-    teal: Vec3,
-    cobalt: Vec3,
-}
-
-impl StudioLights {
-    fn standard() -> Self {
+impl LayerCollector {
+    fn new() -> Self {
         Self {
-            key: Vec3::new(-0.08, 0.80, 0.59).normalize(),
-            coral: Vec3::new(-0.88, 0.14, 0.45).normalize(),
-            teal: Vec3::new(0.88, 0.04, 0.47).normalize(),
-            cobalt: Vec3::new(0.0, -0.82, 0.57).normalize(),
+            motif_paths: Vec::new(),
+            outline_glyphs: Vec::new(),
+            hero_glyphs: Vec::new(),
+            accent_sparks: Vec::new(),
+            unassigned: Vec::new(),
         }
     }
-}
 
-/// Shades a single front/bevel chrome pixel in straight sRGB `[0, 1]`.
-#[inline]
-fn shade_front_chrome(
-    n: Vec3,
-    v: Vec3,
-    bevel_u: f32,
-    pal: &ChromePalette,
-    lights: &StudioLights,
-) -> Rgb {
-    let ndotv = n.dot(v).clamp(0.0, 1.0);
-    // Reflected studio ray R = 2*(N.V)*N - V
-    let r = Vec3::new(
-        2.0 * ndotv * n.x - v.x,
-        2.0 * ndotv * n.y - v.y,
-        2.0 * ndotv * n.z - v.z,
-    )
-    .normalize();
-
-    // Classic chrome horizon line sweeping along R.y + R.x * 0.14
-    let h_coord = r.y + r.x * 0.14;
-    let h_t = (0.50 - h_coord * 0.54).clamp(0.0, 1.0);
-    let mut hdr = sample_horizon(h_t, &pal.horizon);
-
-    // Overhead white studio key softbox (broad glossy reflection + crisp specular core).
-    let key_dot = r.dot(lights.key).max(0.0);
-    let key_broad = key_dot.powi(10) * 0.32;
-    let key_sharp = key_dot.powi(48) * 1.15;
-    hdr = hdr.add(pal.key_white.scale(key_broad + key_sharp));
-
-    // Left coral vertical strip softbox + right teal vertical strip softbox + subtle cool steel
-    // under-rim (strictly on sharp lower bevels so red+blue never blends into purple on faces).
-    let coral_dot = r.dot(lights.coral).max(0.0);
-    let teal_dot = r.dot(lights.teal).max(0.0);
-    let cobalt_dot = r.dot(lights.cobalt).max(0.0);
-    hdr = hdr.add(
-        pal.rim_coral
-            .scale(coral_dot.powi(8) * 0.48 + coral_dot.powi(32) * 0.65),
-    );
-    hdr = hdr.add(
-        pal.rim_teal
-            .scale(teal_dot.powi(8) * 0.48 + teal_dot.powi(32) * 0.62),
-    );
-    hdr = hdr.add(pal.rim_cobalt.scale(cobalt_dot.powi(10) * 0.30));
-
-    // Crisp specular bevel glint right along the rounded shoulder transition.
-    let shoulder = (1.0 - (bevel_u - 0.36).abs() / 0.36).clamp(0.0, 1.0);
-    let bevel_glint = shoulder * shoulder * key_dot.powi(14) * 0.78;
-    hdr = hdr.add(pal.key_white.scale(bevel_glint));
-
-    // Fresnel grazing boost and subtle thin-film iridescence (matching title3d.js IOR 1.7).
-    let fresnel = (1.0 - ndotv).powi(3);
-    let film = thin_film_tint(ndotv);
-    let tinted = hdr.mul(film);
-    hdr = hdr.lerp(tinted, pal.iridescence_amt * (0.45 + 0.55 * fresnel));
-
-    // Dark mode: crisp illuminated edge rim so dark reflections pop cleanly off #08090c.
-    if pal.edge_rim_boost > 0.0 {
-        let rim_mix = if n.x < 0.0 {
-            pal.rim_coral.lerp(pal.key_white, 0.52)
-        } else {
-            pal.rim_teal.lerp(pal.key_white, 0.58)
-        };
-        hdr = hdr.add(rim_mix.scale(fresnel * pal.edge_rim_boost));
-    }
-
-    // Light mode: subtle dark-mercury edge containment so bright horizon flashes stay razor sharp
-    // against warm alabaster #eceae4.
-    if pal.edge_darkening > 0.0 {
-        let edge_outer = (1.0 - smoothstep(0.0, 0.32, bevel_u)) * pal.edge_darkening;
-        hdr = hdr.scale(1.0 - edge_outer);
-    }
-
-    tonemap_to_srgb(hdr, pal.exposure)
-}
-
-/// Shades a single 3D metallic depth extrusion sidewall sample in straight sRGB `[0, 1]`.
-#[inline]
-fn shade_extrusion_sidewall(
-    t: f32,
-    snx: f32,
-    sny: f32,
-    pal: &ChromePalette,
-    lights: &StudioLights,
-) -> Rgb {
-    // Smooth outward sidewall normal derived from the pre-smoothed 3D bevel normal field.
-    let n_side = Vec3::new(snx, sny, 0.24).normalize();
-    // Recessed ambient occlusion crease immediately behind the front bevel, brightening smoothly
-    // along the machined metallic wall with a subtle rear rim catch.
-    let ao = 0.28 + 0.72 * smoothstep(0.0, 0.30, t);
-    let rear_rim = smoothstep(0.80, 1.0, t) * 0.24;
-    let depth_fade = 1.0 - 0.18 * t;
-
-    let coral_kick = n_side.dot(lights.coral).max(0.0).powi(4) * 0.34;
-    let teal_kick = n_side.dot(lights.teal).max(0.0).powi(4) * 0.32;
-    let cobalt_kick = n_side.dot(lights.cobalt).max(0.0).powi(3) * 0.24;
-    // Sleek metallic sheen where the curved wall turns toward the overhead light.
-    let wall_sheen = (1.0 - (n_side.x - 0.35).abs() * 1.4)
-        .clamp(0.0, 1.0)
-        .powi(2);
-
-    let mut hdr = pal
-        .side_base
-        .lerp(
-            pal.side_highlight,
-            (0.18 + 0.62 * wall_sheen + rear_rim).clamp(0.0, 1.0),
-        )
-        .scale(ao * depth_fade);
-    hdr = hdr.add(pal.rim_coral.scale(coral_kick * ao));
-    hdr = hdr.add(pal.rim_teal.scale(teal_kick * ao));
-    hdr = hdr.add(pal.rim_cobalt.scale(cobalt_kick * ao));
-
-    tonemap_to_srgb(hdr, pal.exposure)
-}
-
-/// Renders the full 3D liquid-chrome wordmark into a straight RGBA8 buffer `(width, height, rgba)`.
-fn render_wordmark_rgba(geom: &WordmarkGeometry, dark: bool, tilt_x: f32, tilt_y: f32) -> Vec<u8> {
-    let w = geom.px_w;
-    let h = geom.px_h;
-    let mut out = vec![0u8; w * h * 4];
-
-    let pal = build_palette(dark);
-    let lights = StudioLights::standard();
-    let v = Vec3::new(tilt_x * 0.30, tilt_y * 0.24, 1.0).normalize();
-
-    let scale_ref = (w as f32 / 960.0).clamp(0.45, 1.25);
-    let ex_total = (8.5 - tilt_x * 2.6) * scale_ref;
-    let ey_total = (13.0 - tilt_y * 2.2) * scale_ref;
-    let ext_pad_x = ex_total.abs().ceil() as usize + 2;
-    let ext_pad_y = ey_total.abs().ceil() as usize + 2;
-
-    let ext_min_x = geom.glyph_min_x.saturating_sub(ext_pad_x);
-    let ext_max_x = (geom.glyph_max_x + ext_pad_x).min(w - 1);
-    let ext_min_y = geom.glyph_min_y.saturating_sub(ext_pad_y);
-    let ext_max_y = (geom.glyph_max_y + ext_pad_y).min(h - 1);
-
-    for y in 0..h {
-        let row = y * w;
-        let in_ext_y = y >= ext_min_y && y <= ext_max_y;
-        for x in 0..w {
-            let idx = row + x;
-            let front_a = geom.alpha[idx];
-            let sh = geom.shadow[idx] * pal.shadow_alpha;
-
-            // Fast skip for completely transparent pixels outside the glyph + extrusion + shadow.
-            if front_a <= 0.002 && sh <= 0.002 && (!in_ext_y || x < ext_min_x || x > ext_max_x) {
-                continue;
-            }
-
-            // Front-to-back premultiplied-alpha accumulation (Porter-Duff dst-over).
-            let mut acc_r = 0.0f32;
-            let mut acc_g = 0.0f32;
-            let mut acc_b = 0.0f32;
-            let mut acc_a = 0.0f32;
-
-            // 1. Front sculpted liquid-chrome face + bevel.
-            if front_a > 0.002 {
-                let n = Vec3::new(geom.nx[idx], geom.ny[idx], geom.nz[idx]);
-                let c = shade_front_chrome(n, v, geom.bevel_u[idx], &pal, &lights);
-                acc_r = c.r * front_a;
-                acc_g = c.g * front_a;
-                acc_b = c.b * front_a;
-                acc_a = front_a;
-            }
-
-            // 2. Stepped 3D metallic depth extrusion behind the front face (skipped for opaque
-            // interior pixels, so only the visible extrusion rim pays the step cost).
-            if acc_a < 0.995 && in_ext_y && x >= ext_min_x && x <= ext_max_x {
-                for step in 1..=EXTRUSION_STEPS {
-                    let t = step as f32 / EXTRUSION_STEPS as f32;
-                    let sx = x as f32 - ex_total * t;
-                    let sy = y as f32 - ey_total * t;
-                    let la = sample_bilinear(&geom.alpha, w, h, sx, sy);
-                    if la <= 0.015 {
-                        continue;
-                    }
-                    let snx = sample_bilinear(&geom.nx, w, h, sx, sy);
-                    let sny = sample_bilinear(&geom.ny, w, h, sx, sy);
-                    let side_c = shade_extrusion_sidewall(t, snx, sny, &pal, &lights);
-                    let remain = 1.0 - acc_a;
-                    acc_r += remain * side_c.r * la;
-                    acc_g += remain * side_c.g * la;
-                    acc_b += remain * side_c.b * la;
-                    acc_a += remain * la;
-                    if acc_a >= 0.995 {
-                        break;
+    fn walk_nodes(&mut self, nodes: &[usvg::Node], current_layer: Option<LayerKind>) {
+        for node in nodes {
+            match node {
+                usvg::Node::Group(g) => {
+                    let next_layer = match g.id() {
+                        "motif-paths" => Some(LayerKind::Motif),
+                        "outline-glyphs" => Some(LayerKind::Outline),
+                        "hero-glyphs" => Some(LayerKind::Hero),
+                        "accent-sparks" => Some(LayerKind::Sparks),
+                        _ => current_layer,
+                    };
+                    self.walk_nodes(g.children(), next_layer);
+                }
+                usvg::Node::Path(p) => {
+                    if let Some(glyph) = build_vector_glyph(p) {
+                        match current_layer {
+                            Some(LayerKind::Motif) => self.motif_paths.push(glyph),
+                            Some(LayerKind::Outline) => self.outline_glyphs.push(glyph),
+                            Some(LayerKind::Hero) => self.hero_glyphs.push(glyph),
+                            Some(LayerKind::Sparks) => self.accent_sparks.push(glyph),
+                            None => self.unassigned.push(glyph),
+                        }
                     }
                 }
-            }
-
-            // 3. Soft grounded studio contact shadow underneath.
-            if acc_a < 0.995 && sh > 0.002 {
-                let remain = 1.0 - acc_a;
-                acc_r += remain * pal.shadow_srgb.r * sh;
-                acc_g += remain * pal.shadow_srgb.g * sh;
-                acc_b += remain * pal.shadow_srgb.b * sh;
-                acc_a += remain * sh;
-            }
-
-            if acc_a > 0.002 {
-                let inv_a = acc_a.recip();
-                let o = idx * 4;
-                out[o] = ((acc_r * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out[o + 1] = ((acc_g * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out[o + 2] = ((acc_b * inv_a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out[o + 3] = (acc_a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                usvg::Node::Text(t) => {
+                    self.walk_nodes(t.flattened().children(), current_layer);
+                }
+                usvg::Node::Image(_) => {}
             }
         }
     }
-    out
 }
 
-/// Converts a straight RGBA8 buffer into a GPUI `RenderImage` (straight BGRA8 pixel order).
-fn rgba_to_render_image(rgba: &[u8], w: u32, h: u32) -> Option<Arc<RenderImage>> {
-    let mut bgra = vec![0u8; rgba.len()];
-    for (s, d) in rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(bgra.as_chunks_mut::<4>().0)
-    {
-        d[0] = s[2];
-        d[1] = s[1];
-        d[2] = s[0];
-        d[3] = s[3];
+fn parse_svg_wordmark(svg: &str) -> Option<ParsedWordmark> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let view_w = tree.size().width().max(1.0);
+    let view_h = tree.size().height().max(1.0);
+
+    let mut col = LayerCollector::new();
+    col.walk_nodes(tree.root().children(), None);
+
+    let has_named = !col.motif_paths.is_empty()
+        || !col.outline_glyphs.is_empty()
+        || !col.hero_glyphs.is_empty()
+        || !col.accent_sparks.is_empty();
+
+    if !has_named && !col.unassigned.is_empty() {
+        // Graceful fallback for flat 2-path SVGs without semantic group IDs:
+        // first path becomes the hollow kinetic outline line, remaining paths become hero line.
+        let mut iter = col.unassigned.into_iter();
+        if let Some(first) = iter.next() {
+            col.outline_glyphs.push(first);
+        }
+        col.hero_glyphs.extend(iter);
     }
-    let buf = RgbaImage::from_raw(w, h, bgra)?;
-    Some(Arc::new(RenderImage::new(smallvec![Frame::new(buf)])))
+
+    if col.motif_paths.is_empty()
+        && col.outline_glyphs.is_empty()
+        && col.hero_glyphs.is_empty()
+        && col.accent_sparks.is_empty()
+    {
+        return None;
+    }
+
+    Some(ParsedWordmark {
+        view_w,
+        view_h,
+        motif_paths: col.motif_paths,
+        outline_glyphs: col.outline_glyphs,
+        hero_glyphs: col.hero_glyphs,
+        accent_sparks: col.accent_sparks,
+    })
 }
 
-/// Quantizes `(tilt_x, tilt_y)` into discrete `(qx, qy)` cache buckets (~9x5 grid) so live
-/// pointer and ambient breath motion glides smoothly across cached chrome frames with zero CPU
-/// churn.
-#[inline]
-fn quantize_tilt(tilt_x: f32, tilt_y: f32) -> (i32, i32, f32, f32) {
-    let tx = tilt_x.clamp(-1.0, 1.0);
-    let ty = tilt_y.clamp(-1.0, 1.0);
-    let qx = (tx * TILT_X_HALF_STEPS as f32)
-        .round()
-        .clamp(-TILT_X_HALF_STEPS as f32, TILT_X_HALF_STEPS as f32) as i32;
-    let qy = (ty * TILT_Y_HALF_STEPS as f32)
-        .round()
-        .clamp(-TILT_Y_HALF_STEPS as f32, TILT_Y_HALF_STEPS as f32) as i32;
-    (
-        qx,
-        qy,
-        qx as f32 / TILT_X_HALF_STEPS as f32,
-        qy as f32 / TILT_Y_HALF_STEPS as f32,
-    )
-}
-
-/// Renders (or retrieves from thread-local LRU cache) the sculpted 3D liquid-chrome wordmark
-/// scaled cleanly to fit `max_w`, lit according to `dark` and live studio tilt `(tilt_x, tilt_y)`.
-pub(crate) fn render_wordmark(
-    wordmark: StageWordmark,
-    max_w: f32,
-    dark: bool,
-    tilt_x: f32,
-    tilt_y: f32,
-) -> Option<WordmarkCard> {
-    let bucket_w = ((max_w.clamp(180.0, 560.0) / 16.0).round() * 16.0) as i32;
-    let (qx, qy, snapped_x, snapped_y) = quantize_tilt(tilt_x, tilt_y);
-    let cache_key = WordmarkCacheKey {
-        wordmark,
-        dark,
-        bucket_w,
-        qx,
-        qy,
-    };
-
-    if let Some(hit) = WORDMARK_CACHE.with(|cache| {
+fn get_or_parse_wordmark(wordmark: StageWordmark) -> Option<Arc<ParsedWordmark>> {
+    if let Some(hit) = PARSED_CACHE.with(|cache| {
         let mut q = cache.borrow_mut();
-        if let Some(pos) = q.iter().position(|c| c.key == cache_key) {
+        if let Some(pos) = q.iter().position(|c| c.wordmark == wordmark) {
             let entry = q.remove(pos)?;
-            let card = entry.card.clone();
+            let parsed = Arc::clone(&entry.parsed);
             q.push_back(entry);
-            Some(card)
+            Some(parsed)
         } else {
             None
         }
@@ -1109,27 +444,502 @@ pub(crate) fn render_wordmark(
         return Some(hit);
     }
 
-    let geom = build_geometry(wordmark, bucket_w)?;
-    let rgba = render_wordmark_rgba(&geom, dark, snapped_x, snapped_y);
-    let image = rgba_to_render_image(&rgba, geom.px_w as u32, geom.px_h as u32)?;
-
-    let card = WordmarkCard {
-        image,
-        width: geom.logical_w,
-        height: geom.logical_h,
-    };
-    WORDMARK_CACHE.with(|cache| {
+    let parsed = Arc::new(parse_svg_wordmark(wordmark.template_svg())?);
+    PARSED_CACHE.with(|cache| {
         let mut q = cache.borrow_mut();
-        q.retain(|c| c.key != cache_key);
-        q.push_back(CachedWordmark {
-            key: cache_key,
-            card: card.clone(),
+        q.retain(|c| c.wordmark != wordmark);
+        q.push_back(CachedParsedWordmark {
+            wordmark,
+            parsed: Arc::clone(&parsed),
         });
-        while q.len() > MAX_WORDMARK_CACHE {
+        while q.len() > MAX_PARSED_CACHE {
             q.pop_front();
         }
     });
-    Some(card)
+    Some(parsed)
+}
+
+/// Interpolates a point along a pre-sampled contour at normalized arc-length `frac` in `[0, 1]`.
+fn sample_contour_point(contour: &SampledContour, frac: f32) -> Option<(f32, f32)> {
+    if contour.points.len() < 2 || contour.total_len <= 1.0e-4 {
+        return None;
+    }
+    let target = frac.rem_euclid(1.0) * contour.total_len;
+    let idx = contour
+        .cum_len
+        .partition_point(|&d| d < target)
+        .saturating_sub(1)
+        .min(contour.points.len() - 2);
+    let d0 = contour.cum_len[idx];
+    let d1 = contour.cum_len[idx + 1];
+    let seg_len = (d1 - d0).max(1.0e-5);
+    let u = ((target - d0) / seg_len).clamp(0.0, 1.0);
+    let p0 = contour.points[idx];
+    let p1 = contour.points[idx + 1];
+    Some((p0.0 + (p1.0 - p0.0) * u, p0.1 + (p1.1 - p0.1) * u))
+}
+
+/// Appends a single monotonic `[start_frac, end_frac]` arc-length slice (`0 <= start < end <= 1`)
+/// to `pb`. When `continue_path` is true, joins smoothly without issuing a new `move_to`.
+fn append_contour_slice(
+    pb: &mut PathBuilder,
+    contour: &SampledContour,
+    start_frac: f32,
+    end_frac: f32,
+    continue_path: bool,
+    map_pt: &impl Fn(f32, f32) -> Point<Pixels>,
+) {
+    if contour.points.len() < 2 || contour.total_len <= 1.0e-4 || end_frac <= start_frac + 1.0e-4 {
+        return;
+    }
+    let s_dist = start_frac.clamp(0.0, 1.0) * contour.total_len;
+    let e_dist = end_frac.clamp(0.0, 1.0) * contour.total_len;
+    if e_dist <= s_dist + 1.0e-4 {
+        return;
+    }
+
+    let n = contour.points.len();
+    let i0 = contour
+        .cum_len
+        .partition_point(|&d| d < s_dist)
+        .saturating_sub(1)
+        .min(n - 2);
+    let d0 = contour.cum_len[i0];
+    let d1 = contour.cum_len[i0 + 1];
+    let u0 = ((s_dist - d0) / (d1 - d0).max(1.0e-5)).clamp(0.0, 1.0);
+    let p0 = contour.points[i0];
+    let p1 = contour.points[i0 + 1];
+    let start_xy = (p0.0 + (p1.0 - p0.0) * u0, p0.1 + (p1.1 - p0.1) * u0);
+
+    if continue_path {
+        pb.line_to(map_pt(start_xy.0, start_xy.1));
+    } else {
+        pb.move_to(map_pt(start_xy.0, start_xy.1));
+    }
+
+    let mut idx = i0 + 1;
+    while idx < n && contour.cum_len[idx] < e_dist {
+        let pt = contour.points[idx];
+        pb.line_to(map_pt(pt.0, pt.1));
+        idx += 1;
+    }
+
+    if idx < n {
+        let prev = idx.saturating_sub(1);
+        let pd0 = contour.cum_len[prev];
+        let pd1 = contour.cum_len[idx];
+        let ue = ((e_dist - pd0) / (pd1 - pd0).max(1.0e-5)).clamp(0.0, 1.0);
+        let ep0 = contour.points[prev];
+        let ep1 = contour.points[idx];
+        let end_xy = (ep0.0 + (ep1.0 - ep0.0) * ue, ep0.1 + (ep1.1 - ep0.1) * ue);
+        pb.line_to(map_pt(end_xy.0, end_xy.1));
+    }
+}
+
+/// Traces `[start_t, end_t]` along `contour` with seamless wrap-around for closed contours and
+/// clean split subpaths for open curves (never bridging end back to start on open paths).
+fn trim_contour(
+    pb: &mut PathBuilder,
+    contour: &SampledContour,
+    start_t: f32,
+    end_t: f32,
+    map_pt: &impl Fn(f32, f32) -> Point<Pixels>,
+) {
+    let span = (end_t - start_t).clamp(0.0, 1.0);
+    if span <= 1.0e-4 {
+        return;
+    }
+    let a = start_t.rem_euclid(1.0);
+    let b = a + span;
+    if b <= 1.0 {
+        append_contour_slice(pb, contour, a, b, false, map_pt);
+    } else {
+        append_contour_slice(pb, contour, a, 1.0, false, map_pt);
+        let tail = (b - 1.0).clamp(0.0, 1.0);
+        if tail > 1.0e-4 {
+            append_contour_slice(pb, contour, 0.0, tail, contour.closed, map_pt);
+        }
+    }
+}
+
+fn emit_glyph_segments(
+    pb: &mut PathBuilder,
+    glyph: &VectorGlyph,
+    map_pt: impl Fn(f32, f32) -> Point<Pixels>,
+) {
+    for &seg in &glyph.segments {
+        match seg {
+            PathSeg::MoveTo(x, y) => pb.move_to(map_pt(x, y)),
+            PathSeg::LineTo(x, y) => pb.line_to(map_pt(x, y)),
+            PathSeg::QuadTo(cx, cy, x, y) => pb.curve_to(map_pt(x, y), map_pt(cx, cy)),
+            PathSeg::CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                pb.cubic_bezier_to(map_pt(x, y), map_pt(c1x, c1y), map_pt(c2x, c2y));
+            }
+            PathSeg::Close => pb.close(),
+        }
+    }
+}
+
+#[inline]
+fn fill_nonzero_builder() -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }))
+}
+
+#[inline]
+fn smooth_stroke_builder(width: Pixels) -> PathBuilder {
+    PathBuilder::stroke(width).with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: f32::from(width),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    }))
+}
+
+/// Linear RGBA blend so warm chalk and vermilion transition cleanly with zero purple hue shift.
+#[inline]
+fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let u = t.clamp(0.0, 1.0);
+    let ra: Rgba = a.into();
+    let rb: Rgba = b.into();
+    Rgba {
+        r: ra.r + (rb.r - ra.r) * u,
+        g: ra.g + (rb.g - ra.g) * u,
+        b: ra.b + (rb.b - ra.b) * u,
+        a: ra.a + (rb.a - ra.a) * u,
+    }
+    .into()
+}
+
+#[derive(Clone, Copy)]
+struct VectorInkPalette {
+    hero_fill: Hsla,
+    hero_echo_base: Hsla,
+    hero_echo_accent: Hsla,
+    outline_base: Hsla,
+    outline_trace: Hsla,
+    outline_tip: Hsla,
+    spark_primary: Hsla,
+    spark_secondary: Hsla,
+    motif_base: Hsla,
+    motif_dash_primary: Hsla,
+    motif_dash_secondary: Hsla,
+}
+
+impl VectorInkPalette {
+    fn of(dark: bool) -> Self {
+        if dark {
+            Self {
+                hero_fill: hex(0xf4f2ec),
+                hero_echo_base: hex(0xf4f2ec).opacity(0.24),
+                hero_echo_accent: hex(0xff5a36).opacity(0.38),
+                outline_base: hex(0xf4f2ec).opacity(0.42),
+                outline_trace: hex(0xf4f2ec).opacity(0.95),
+                outline_tip: hex(0xff5a36).opacity(0.96),
+                spark_primary: hex(0xff5a36),
+                spark_secondary: hex(0xf4f2ec),
+                motif_base: hex(0xf4f2ec).opacity(0.16),
+                motif_dash_primary: hex(0xff5a36).opacity(0.72),
+                motif_dash_secondary: hex(0x38d9c0).opacity(0.55),
+            }
+        } else {
+            Self {
+                hero_fill: hex(0x111318),
+                hero_echo_base: hex(0x111318).opacity(0.20),
+                hero_echo_accent: hex(0xe64522).opacity(0.32),
+                outline_base: hex(0x111318).opacity(0.38),
+                outline_trace: hex(0x111318).opacity(0.92),
+                outline_tip: hex(0xe64522).opacity(0.95),
+                spark_primary: hex(0xe64522),
+                spark_secondary: hex(0x111318),
+                motif_base: hex(0x111318).opacity(0.15),
+                motif_dash_primary: hex(0xe64522).opacity(0.72),
+                motif_dash_secondary: hex(0x0d9488).opacity(0.55),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_animated_wordmark(
+    parsed: &ParsedWordmark,
+    bounds: Bounds<Pixels>,
+    dark: bool,
+    time_secs: f32,
+    px_norm: f32,
+    py_norm: f32,
+    reduce_motion: bool,
+    window: &mut Window,
+) {
+    let bw = f32::from(bounds.size.width).max(1.0);
+    let bh = f32::from(bounds.size.height).max(1.0);
+    let sx = bw / parsed.view_w;
+    let sy = bh / parsed.view_h;
+    let scale = sx.min(sy);
+    let ox = f32::from(bounds.origin.x) + (bw - parsed.view_w * scale) * 0.5;
+    let oy = f32::from(bounds.origin.y) + (bh - parsed.view_h * scale) * 0.5;
+
+    let t = if reduce_motion { 0.0 } else { time_secs };
+    let px_n = if reduce_motion {
+        0.0
+    } else {
+        px_norm.clamp(-1.0, 1.0)
+    };
+    let py_n = if reduce_motion {
+        0.0
+    } else {
+        py_norm.clamp(-1.0, 1.0)
+    };
+
+    let pal = VectorInkPalette::of(dark);
+    let stroke_scale = scale.clamp(0.68, 1.25);
+    let sw = |base_px: f32| px((base_px * stroke_scale).max(0.8));
+
+    // Layer 1: Motif paths behind typography (base vector stroke + traveling kinetic trim +
+    // leading 2D diamond keyframe marker on the primary motif path).
+    for (i, motif) in parsed.motif_paths.iter().enumerate() {
+        let mdx = px_n * 0.9;
+        let mdy = py_n * 0.6;
+        let map_motif =
+            |x: f32, y: f32| point(px(ox + (x + mdx) * scale), px(oy + (y + mdy) * scale));
+
+        let mut base_pb = smooth_stroke_builder(sw(1.15));
+        emit_glyph_segments(&mut base_pb, motif, map_motif);
+        if let Ok(path) = base_pb.build() {
+            window.paint_path(path, pal.motif_base);
+        }
+
+        let head = if reduce_motion {
+            (0.62 + i as f32 * 0.23).rem_euclid(1.0)
+        } else {
+            (t * 0.34 + i as f32 * 0.31).rem_euclid(1.0)
+        };
+        let dash_col = if i % 2 == 0 {
+            pal.motif_dash_primary
+        } else {
+            pal.motif_dash_secondary
+        };
+
+        let mut trim_pb = smooth_stroke_builder(sw(1.55));
+        for contour in &motif.contours {
+            trim_contour(&mut trim_pb, contour, head - 0.28, head, &map_motif);
+        }
+        if let Ok(path) = trim_pb.build() {
+            window.paint_path(path, dash_col);
+        }
+
+        if i == 0
+            && let Some(first_contour) = motif.contours.first()
+            && let Some((kx, ky)) = sample_contour_point(first_contour, head)
+        {
+            let center = map_motif(kx, ky);
+            let r = px(3.1 * stroke_scale);
+            let mut diamond = fill_nonzero_builder();
+            diamond.move_to(point(center.x, center.y - r));
+            diamond.line_to(point(center.x + r, center.y));
+            diamond.line_to(point(center.x, center.y + r));
+            diamond.line_to(point(center.x - r, center.y));
+            diamond.close();
+            if let Ok(path) = diamond.build() {
+                window.paint_path(path, pal.spark_primary);
+            }
+        }
+    }
+
+    // Layer 2: Line 1 hollow outline glyphs with live animated SVG contour line-draw tracing.
+    for (i, glyph) in parsed.outline_glyphs.iter().enumerate() {
+        let dy = if reduce_motion {
+            0.0
+        } else {
+            (t * 2.1 - i as f32 * 0.42).sin() * 1.8
+        };
+        let dx = px_n * 1.1;
+        let dy_total = dy + py_n * 0.8;
+        let map_outline =
+            |x: f32, y: f32| point(px(ox + (x + dx) * scale), px(oy + (y + dy_total) * scale));
+
+        let mut base_pb = smooth_stroke_builder(sw(1.35));
+        emit_glyph_segments(&mut base_pb, glyph, map_outline);
+        if let Ok(path) = base_pb.build() {
+            window.paint_path(path, pal.outline_base);
+        }
+
+        let head = if reduce_motion {
+            (0.60 + i as f32 * 0.09).rem_euclid(1.0)
+        } else {
+            (t * 0.28 - i as f32 * 0.08).rem_euclid(1.0)
+        };
+
+        let mut trace_pb = smooth_stroke_builder(sw(1.85));
+        for contour in &glyph.contours {
+            trim_contour(
+                &mut trace_pb,
+                contour,
+                head - 0.34,
+                head - 0.10,
+                &map_outline,
+            );
+        }
+        if let Ok(path) = trace_pb.build() {
+            window.paint_path(path, pal.outline_trace);
+        }
+
+        let mut tip_pb = smooth_stroke_builder(sw(2.0));
+        for contour in &glyph.contours {
+            trim_contour(&mut tip_pb, contour, head - 0.12, head, &map_outline);
+        }
+        if let Ok(path) = tip_pb.build() {
+            window.paint_path(path, pal.outline_tip);
+        }
+    }
+
+    // Layer 3: Line 2 bold 2D graphic-design hero glyphs with 2D kinetic offset wireframe echo
+    // and rhythmic traveling highlight wave.
+    let hero_count = parsed.hero_glyphs.len().max(1) as f32;
+    let wave_pos = if reduce_motion {
+        -10.0
+    } else {
+        (t / 3.4).fract() * (hero_count + 2.4) - 1.2
+    };
+
+    for (i, glyph) in parsed.hero_glyphs.iter().enumerate() {
+        let dist = (i as f32 - wave_pos).abs();
+        let raw_pulse = (1.0 - dist / 1.35).clamp(0.0, 1.0);
+        let pulse = raw_pulse * raw_pulse * (3.0 - 2.0 * raw_pulse);
+
+        let (dy, scale_y, echo_dx, echo_dy) = if reduce_motion {
+            (0.0, 1.0, 3.2, 2.8)
+        } else {
+            let phase = t * 2.0 - i as f32 * 0.36;
+            let dy = phase.sin() * 2.4 - pulse * 1.5;
+            let scale_y = 1.0 + (phase * 0.5).cos() * 0.022 + pulse * 0.015;
+            let echo_dx = 3.2 + (t * 1.15).sin() * 1.4 + px_n * 2.4;
+            let echo_dy = 2.8 + (t * 0.95).cos() * 1.2 + py_n * 1.6;
+            (dy, scale_y, echo_dx, echo_dy)
+        };
+
+        let gcy = glyph.cy;
+
+        // Pass 1: 2D offset wireframe echo shifted cleanly behind the solid letterform.
+        let echo_col = lerp_hsla(pal.hero_echo_base, pal.hero_echo_accent, pulse);
+        let mut echo_pb = smooth_stroke_builder(sw(1.15));
+        emit_glyph_segments(&mut echo_pb, glyph, |x, y| {
+            let tx = x + echo_dx;
+            let ty = gcy + (y - gcy) * scale_y + dy + echo_dy;
+            point(px(ox + tx * scale), px(oy + ty * scale))
+        });
+        if let Ok(path) = echo_pb.build() {
+            window.paint_path(path, echo_col);
+        }
+
+        // Pass 2: Bold 2D solid editorial ink fill (NonZero winding preserves counters and joints).
+        let mut fill_pb = fill_nonzero_builder();
+        emit_glyph_segments(&mut fill_pb, glyph, |x, y| {
+            let ty = gcy + (y - gcy) * scale_y + dy;
+            point(px(ox + x * scale), px(oy + ty * scale))
+        });
+        if let Ok(path) = fill_pb.build() {
+            window.paint_path(path, pal.hero_fill);
+        }
+    }
+
+    // Layer 4: Rotating 2D 4-point accent sparks and `i` dots with scale pulse.
+    for (i, spark) in parsed.accent_sparks.iter().enumerate() {
+        let (angle, scale_s) = if reduce_motion {
+            (0.0, 1.0)
+        } else {
+            let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let speed = 0.85 + (i % 2) as f32 * 0.35;
+            let angle = t * speed * dir;
+            let scale_s = 1.0 + (t * 2.6 + i as f32 * 1.3).sin() * 0.14;
+            (angle, scale_s)
+        };
+        let (sin_a, cos_a) = angle.sin_cos();
+        let scx = spark.cx;
+        let scy = spark.cy;
+        let sdx = px_n * 1.6;
+        let sdy = py_n * 1.2;
+
+        let mut spark_pb = fill_nonzero_builder();
+        emit_glyph_segments(&mut spark_pb, spark, |x, y| {
+            let rx = (x - scx) * scale_s;
+            let ry = (y - scy) * scale_s;
+            let tx = scx + rx * cos_a - ry * sin_a + sdx;
+            let ty = scy + rx * sin_a + ry * cos_a + sdy;
+            point(px(ox + tx * scale), px(oy + ty * scale))
+        });
+        let spark_col = if i % 2 == 0 {
+            pal.spark_primary
+        } else {
+            pal.spark_secondary
+        };
+        if let Ok(path) = spark_pb.build() {
+            window.paint_path(path, spark_col);
+        }
+
+        // Razor-thin counter-rotating hairline diamond halo on the primary spark.
+        if i == 0 {
+            let span = (spark.max_x - spark.min_x).max(spark.max_y - spark.min_y);
+            let halo_r = (span * 0.72).clamp(6.0, 16.0);
+            let (h_sin, h_cos) = (-angle * 0.7).sin_cos();
+            let halo_pt = |lx: f32, ly: f32| {
+                let tx = scx + lx * h_cos - ly * h_sin + sdx;
+                let ty = scy + lx * h_sin + ly * h_cos + sdy;
+                point(px(ox + tx * scale), px(oy + ty * scale))
+            };
+            let mut halo_pb = smooth_stroke_builder(sw(0.9));
+            halo_pb.move_to(halo_pt(0.0, -halo_r));
+            halo_pb.line_to(halo_pt(halo_r, 0.0));
+            halo_pb.line_to(halo_pt(0.0, halo_r));
+            halo_pb.line_to(halo_pt(-halo_r, 0.0));
+            halo_pb.close();
+            if let Ok(path) = halo_pb.build() {
+                window.paint_path(path, pal.spark_primary.opacity(0.42));
+            }
+        }
+    }
+}
+
+/// Renders a fixed-size GPUI Metal vector canvas animating `wordmark` live at 60fps.
+///
+/// The returned box preserves the SVG `viewBox` aspect ratio clamped to `max_w` and never changes
+/// size across animation frames, pointer motion, or theme switches.
+pub(crate) fn render_animated_wordmark(
+    wordmark: StageWordmark,
+    max_w: f32,
+    dark: bool,
+    time_secs: f32,
+    px_norm: f32,
+    py_norm: f32,
+    reduce_motion: bool,
+) -> Option<Div> {
+    let parsed = get_or_parse_wordmark(wordmark)?;
+    let target_w = parsed.view_w.min(max_w.clamp(180.0, 560.0)).max(180.0);
+    let scale_logical = target_w / parsed.view_w;
+    let wm_w = (parsed.view_w * scale_logical).round().max(16.0);
+    let wm_h = (parsed.view_h * scale_logical).round().max(16.0);
+
+    Some(
+        div().relative().w(px(wm_w)).h(px(wm_h)).child(
+            canvas(
+                move |_bounds, _window, _cx| {},
+                move |bounds, _, window, _cx| {
+                    paint_animated_wordmark(
+                        &parsed,
+                        bounds,
+                        dark,
+                        time_secs,
+                        px_norm,
+                        py_norm,
+                        reduce_motion,
+                        window,
+                    );
+                },
+            )
+            .size_full(),
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -1151,76 +961,114 @@ mod tests {
     ];
 
     #[test]
-    fn every_custom_svg_wordmark_rasterizes_cleanly_in_dark_and_light() {
+    fn every_custom_svg_wordmark_parses_and_caches_cleanly() {
         for wm in ALL_WORDMARKS {
-            let svg = wm.template_svg();
+            let first = get_or_parse_wordmark(wm)
+                .unwrap_or_else(|| panic!("wordmark {} failed to parse", wm.key()));
+            let second = get_or_parse_wordmark(wm)
+                .unwrap_or_else(|| panic!("wordmark {} failed cache lookup", wm.key()));
             assert!(
-                !svg.contains("stroke=") && !svg.contains("fill=\"none\"") && svg.contains("<path"),
-                "wordmark {} must be pure filled path geometry with zero corner brackets or strokes",
+                Arc::ptr_eq(&first, &second),
+                "wordmark {} must be reused from cache without reparsing",
                 wm.key()
             );
+            assert!(first.view_w >= 200.0 && first.view_h >= 80.0);
+            assert!(
+                !first.outline_glyphs.is_empty() && !first.hero_glyphs.is_empty(),
+                "wordmark {} must yield both outline and hero vector layers",
+                wm.key()
+            );
+            for glyph in first.outline_glyphs.iter().chain(first.hero_glyphs.iter()) {
+                assert!(!glyph.segments.is_empty());
+                assert!(!glyph.contours.is_empty());
+                assert!(glyph.cx.is_finite() && glyph.cy.is_finite());
+            }
+
             for dark in [true, false] {
-                let card = render_wordmark(wm, 520.0, dark, 0.15, -0.10)
-                    .unwrap_or_else(|| panic!("wordmark {} failed to rasterize", wm.key()));
-                assert!(
-                    card.width >= 180.0 && card.width <= 528.0,
-                    "unexpected width {} for {}",
-                    card.width,
-                    wm.key()
-                );
-                assert!(
-                    card.height >= 120.0 && card.height <= 240.0,
-                    "unexpected height {} for {}",
-                    card.height,
-                    wm.key()
-                );
+                for reduce_motion in [false, true] {
+                    assert!(
+                        render_animated_wordmark(wm, 520.0, dark, 1.25, 0.15, -0.10, reduce_motion)
+                            .is_some(),
+                        "wordmark {} failed to build canvas (dark={dark}, reduce_motion={reduce_motion})",
+                        wm.key()
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn chrome_shader_produces_real_3d_depth_and_no_clipped_edges() {
-        let geom = build_geometry(StageWordmark::KinoCooking, 480).expect("geometry");
-        let rgba_dark = render_wordmark_rgba(&geom, true, 0.12, -0.08);
-        let rgba_light = render_wordmark_rgba(&geom, false, 0.12, -0.08);
+    fn four_layer_contract_parses_named_groups_and_transforms() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 210" width="520" height="210">
+          <g id="motif-paths" transform="translate(10, 5)">
+            <path id="m0" d="M 20 100 C 120 40 240 160 460 95" fill="none" stroke="#ffffff"/>
+          </g>
+          <g id="outline-glyphs">
+            <path id="o0" d="M 100 40 L 140 40 L 140 80 L 100 80 Z" fill="#ffffff"/>
+            <path id="o1" d="M 150 40 L 190 40 L 190 80 L 150 80 Z" fill="#ffffff"/>
+          </g>
+          <g id="hero-glyphs">
+            <path id="h0" d="M 80 110 L 160 110 L 160 180 L 80 180 Z M 100 130 L 100 160 L 140 160 L 140 130 Z" fill="#ffffff"/>
+          </g>
+          <g id="accent-sparks">
+            <path id="s0" d="M 220 20 Q 220 30 230 30 Q 220 30 220 40 Q 220 30 210 30 Q 220 30 220 20 Z" fill="#ffffff"/>
+          </g>
+        </svg>"##;
 
-        // Verify zero border clipping: outermost 2px frame must remain fully transparent.
-        for &(label, buf) in &[("dark", &rgba_dark), ("light", &rgba_light)] {
-            for x in 0..geom.px_w {
-                for y in [0, 1, geom.px_h - 2, geom.px_h - 1] {
-                    let a = buf[(y * geom.px_w + x) * 4 + 3];
-                    assert!(
-                        a <= 2,
-                        "{label} wordmark clipped top/bottom edge at ({x},{y}) alpha={a}"
-                    );
-                }
-            }
-            for y in 0..geom.px_h {
-                for x in [0, 1, geom.px_w - 2, geom.px_w - 1] {
-                    let a = buf[(y * geom.px_w + x) * 4 + 3];
-                    assert!(
-                        a <= 2,
-                        "{label} wordmark clipped left/right edge at ({x},{y}) alpha={a}"
-                    );
-                }
-            }
-        }
+        let parsed = parse_svg_wordmark(svg).expect("parse 4-layer svg");
+        assert_eq!(parsed.motif_paths.len(), 1);
+        assert_eq!(parsed.outline_glyphs.len(), 2);
+        assert_eq!(parsed.hero_glyphs.len(), 1);
+        assert_eq!(parsed.accent_sparks.len(), 1);
 
-        // Verify genuine multi-tone liquid-chrome specular range (both deep shadow and bright flash).
-        let mut dark_min_lum = 255u8;
-        let mut dark_max_lum = 0u8;
-        for px in rgba_dark.as_chunks::<4>().0 {
-            if px[3] >= 240 {
-                let lum = ((u16::from(px[0]) * 77 + u16::from(px[1]) * 150 + u16::from(px[2]) * 29)
-                    >> 8) as u8;
-                dark_min_lum = dark_min_lum.min(lum);
-                dark_max_lum = dark_max_lum.max(lum);
-            }
-        }
-        assert!(
-            dark_min_lum < 60 && dark_max_lum > 230,
-            "expected high-contrast chrome specular range, got min={dark_min_lum} max={dark_max_lum}"
-        );
+        // Verify abs_transform translate(10, 5) applied to motif path endpoints.
+        assert!((parsed.motif_paths[0].min_x - 30.0).abs() < 1.0);
+        assert!(!parsed.motif_paths[0].contours[0].closed);
+
+        // Verify compound hero glyph preserves both outer and inner counter contours.
+        assert_eq!(parsed.hero_glyphs[0].contours.len(), 2);
+        assert!(parsed.hero_glyphs[0].contours[0].closed);
+        assert!(parsed.hero_glyphs[0].contours[1].closed);
+
+        // Verify spark centroid is centered on (220, 30).
+        assert!((parsed.accent_sparks[0].cx - 220.0).abs() < 0.5);
+        assert!((parsed.accent_sparks[0].cy - 30.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn contour_trimming_wraps_closed_and_splits_open_cleanly() {
+        let closed = SampledContour {
+            points: vec![
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (10.0, 10.0),
+                (0.0, 10.0),
+                (0.0, 0.0),
+            ],
+            cum_len: vec![0.0, 10.0, 20.0, 30.0, 40.0],
+            total_len: 40.0,
+            closed: true,
+        };
+        let open = SampledContour {
+            points: vec![(0.0, 0.0), (20.0, 0.0), (40.0, 0.0)],
+            cum_len: vec![0.0, 20.0, 40.0],
+            total_len: 40.0,
+            closed: false,
+        };
+        let map_id = |x: f32, y: f32| point(px(x), px(y));
+
+        // Wrap-around across 0.0 on both closed and open contours builds valid paths.
+        let mut pb_closed = smooth_stroke_builder(px(1.5));
+        trim_contour(&mut pb_closed, &closed, -0.15, 0.20, &map_id);
+        assert!(pb_closed.build().is_ok());
+
+        let mut pb_open = smooth_stroke_builder(px(1.5));
+        trim_contour(&mut pb_open, &open, 0.85, 1.15, &map_id);
+        assert!(pb_open.build().is_ok());
+
+        // Midpoint sampling hits exact coordinates.
+        let mid = sample_contour_point(&open, 0.5).expect("midpoint");
+        assert!((mid.0 - 20.0).abs() < 1.0e-3 && mid.1.abs() < 1.0e-3);
     }
 
     #[test]
@@ -1231,48 +1079,5 @@ mod tests {
             seen.insert(StageWordmark::pick(WordmarkMood::Cooking, seed));
         }
         assert_eq!(seen.len(), 4);
-    }
-
-    #[test]
-    fn export_wordmark_previews_when_requested() {
-        let Ok(out_dir) = std::env::var("KINO_WORDMARK_PREVIEW_DIR") else {
-            return;
-        };
-        std::fs::create_dir_all(&out_dir).expect("create preview dir");
-        for wm in [StageWordmark::KinoCooking, StageWordmark::StudyingCraft] {
-            let geom = build_geometry(wm, 512).expect("geometry");
-            for (mode, dark, bg) in [
-                ("dark", true, [0x08u8, 0x09, 0x0c]),
-                ("light", false, [0xec, 0xea, 0xe4]),
-            ] {
-                let rgba = render_wordmark_rgba(&geom, dark, 0.14, -0.06);
-                let pad = 64usize;
-                let cw = geom.px_w + pad * 2;
-                let ch = geom.px_h + pad * 2;
-                let mut canvas = vec![0u8; cw * ch * 4];
-                for px in canvas.as_chunks_mut::<4>().0 {
-                    px[0] = bg[0];
-                    px[1] = bg[1];
-                    px[2] = bg[2];
-                    px[3] = 255;
-                }
-                for y in 0..geom.px_h {
-                    for x in 0..geom.px_w {
-                        let s = (y * geom.px_w + x) * 4;
-                        let d = ((y + pad) * cw + (x + pad)) * 4;
-                        let a = f32::from(rgba[s + 3]) / 255.0;
-                        for ch_idx in 0..3 {
-                            let fg = f32::from(rgba[s + ch_idx]);
-                            let bg_c = f32::from(bg[ch_idx]);
-                            canvas[d + ch_idx] = (fg * a + bg_c * (1.0 - a)).round() as u8;
-                        }
-                        canvas[d + 3] = 255;
-                    }
-                }
-                let img = RgbaImage::from_raw(cw as u32, ch as u32, canvas).expect("canvas");
-                let path = std::path::Path::new(&out_dir).join(format!("{}-{mode}.png", wm.key()));
-                img.save(&path).expect("save preview png");
-            }
-        }
     }
 }

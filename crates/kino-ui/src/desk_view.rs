@@ -5,10 +5,10 @@
 //!    agent touches launches smoothly from below the bottom edge across 5 non-overlapping lanes
 //!    and drifts gently upward until floating cleanly out of view at the top. Rapid bursts of
 //!    agent file reads enqueue cleanly instead of strobing or flashing the screen.
-//! 2. **Foreground 3D liquid-chrome centerpiece**: a sculpted metallic display wordmark
+//! 2. **Foreground animated 2D vector SVG centerpiece**: a bespoke 2D graphic-design SVG wordmark
 //!    (`kino is cooking`, `finding the rhythm`, `cutting the edit`, `locking to the beat`, etc.,
-//!    varied per project and phase) anchored calmly in the center with live tilt-driven horizon
-//!    reflections and a stabilized quiet phase line below it.
+//!    varied per project and phase) animated live at 60fps on macOS Metal with hollow stroke
+//!    tracing, 2D offset wireframe echo, rotating vector sparks, and a quiet phase line below it.
 //!
 //! Zero glowy background orbs, zero 4-corner frame brackets, zero React card boxes, zero 1px grid
 //! hairlines, zero clipped side text, zero rapid strobe switches, and zero idle CPU when settled,
@@ -28,7 +28,7 @@ use gpui::{
 
 use crate::desk::DeskItem;
 use crate::desk_cards::{RotatedCard, flipbook_deck, picture_eligible_for_stage};
-use crate::desk_wordmark::{StageWordmark, WordmarkMood, project_seed, render_wordmark};
+use crate::desk_wordmark::{StageWordmark, WordmarkMood, project_seed, render_animated_wordmark};
 use crate::motion::motion_reduced;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, KinoTheme, ThemeMode, hex};
@@ -628,12 +628,14 @@ impl RisingStreamState {
     }
 }
 
-/// Smooth pose sampled per frame for calm buoyancy, subtle pointer parallax, and rising particles.
+/// Smooth pose sampled per frame for calm buoyancy, subtle pointer parallax, live vector clock,
+/// and rising particles.
 #[derive(Clone, Debug, Default)]
 struct SpatialPose {
     px: f32,
     py: f32,
     float_a: f32,
+    active_secs: f32,
     particles: Vec<RisingParticle>,
     subtitle: String,
 }
@@ -745,6 +747,7 @@ impl SpatialMotionState {
                 px: self.cur_x,
                 py: self.cur_y,
                 float_a: fa,
+                active_secs: self.active_secs,
                 particles: self.stream.particles.clone(),
                 subtitle: self.stream.shown_subtitle.clone(),
             },
@@ -938,7 +941,7 @@ fn particle_layout(
     let fade_in = smoothstep(0.0, 0.16, p.progress);
     let fade_out = 1.0 - smoothstep(0.78, 0.98, p.progress);
 
-    // Gentle center-zone attenuation behind the 3D chrome centerpiece so typography stays sharp.
+    // Gentle center-zone attenuation behind the animated 2D vector centerpiece so type stays sharp.
     let dx_n = (center_x / stage_w.max(1.0) - 0.5) / 0.28;
     let dy_n = (center_y / stage_h.max(1.0) - 0.49) / 0.22;
     let dist = (dx_n * dx_n + dy_n * dy_n).sqrt();
@@ -1192,7 +1195,7 @@ pub(crate) fn render_desk(
 }
 
 /// Renders the active crafting canvas: clean matte cinema surface + rising artifact stream +
-/// sculpted 3D liquid-chrome wordmark centered on top.
+/// animated 2D vector SVG centerpiece centered on top.
 #[allow(clippy::too_many_arguments)]
 fn render_crafting_stage(
     wordmark: StageWordmark,
@@ -1241,13 +1244,18 @@ fn render_crafting_stage(
                     }
                 }
 
-                // Foreground layer: sculpted 3D liquid-chrome centerpiece anchored calmly in the
-                // center with zero box, zero pill, and zero corner brackets; live tilt glides the
-                // chrome horizon reflection with pointer motion and calm breathing buoyancy.
-                let tilt_x = (pose.px + pose.float_a * 0.25).clamp(-1.0, 1.0);
-                let tilt_y = pose.py.clamp(-1.0, 1.0);
-                let wordmark_card =
-                    render_wordmark(wordmark, max_wordmark_w, pal.dark, tilt_x, tilt_y);
+                // Foreground layer: animated 2D vector SVG centerpiece anchored calmly in the
+                // center with zero box, zero pill, and zero corner brackets; live 60fps Metal
+                // vector animation runs on `pose.active_secs` with subtle pointer parallax.
+                let wordmark_canvas = render_animated_wordmark(
+                    wordmark,
+                    max_wordmark_w,
+                    pal.dark,
+                    pose.active_secs,
+                    pose.px,
+                    pose.py,
+                    reduce_motion,
+                );
 
                 let mut center_inner = div()
                     .relative()
@@ -1260,17 +1268,11 @@ fn render_crafting_stage(
                     .items_center()
                     .gap(px(10.0));
 
-                if let Some(card) = wordmark_card {
-                    let wm_w = card.width;
-                    let wm_h = card.height;
+                if let Some(wordmark_el) = wordmark_canvas {
                     center_inner = center_inner.child(
                         crate::motion::entrance(
                             SharedString::from(format!("wm-{wordmark_key}")),
-                            div()
-                                .relative()
-                                .w(px(wm_w))
-                                .h(px(wm_h))
-                                .child(img(card.image).size_full().object_fit(ObjectFit::Fill)),
+                            wordmark_el,
                         )
                         .rise(6.0)
                         .duration(Duration::from_millis(360)),
@@ -1623,6 +1625,7 @@ mod tests {
         );
         assert!(running2);
         assert!(pose2.float_a.abs() > 0.0);
+        assert!(pose2.active_secs > 0.0);
         assert!(!pose2.particles.is_empty());
 
         let (reduced_pose, reduced_running) = st.step(
@@ -1634,6 +1637,7 @@ mod tests {
             t0 + Duration::from_millis(160),
         );
         assert_eq!(reduced_pose.float_a, 0.0);
+        assert_eq!(reduced_pose.active_secs, 0.0);
         assert!(!reduced_running);
     }
 }

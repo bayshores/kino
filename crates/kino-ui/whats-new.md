@@ -7,7 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-20
 
-- 3D chrome stage titles with rising live stream.
+- Live animated 2D SVG stage titles.
 - Recent videos appear first in the project switcher.
 - Live stage shows active steps while researching.
 - Queue next prompts or steer the agent mid-turn.
