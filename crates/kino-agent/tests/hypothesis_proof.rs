@@ -303,8 +303,9 @@ fn synth_sfx_wav(path: &Path, dur_s: f64, freq_start: f64, freq_end: f64, amp: f
     write_wav_file(path, &audio, WavSampleFormat::Pcm16).expect("write synth sfx wav");
 }
 
-/// Generate a crisp 640x360 synthetic SaaS B-roll MP4 using `ffmpeg` lavfi (with stereo audio
-/// track so J/L-cut timing and audio mixing work on real video media).
+/// Generate a crisp 1280x720 synthetic SaaS B-roll MP4 using `ffmpeg` lavfi (with stereo audio
+/// track so J/L-cut timing and audio mixing work on real video media, and full-frame 16:9 bleed
+/// at 1920x1080 stays within 1.5x without triggering `soft_upscale`).
 fn generate_synthetic_mp4(path: &Path, video_filter: &str, audio_freq: f64, duration_s: u32) {
     let ffmpeg = kino_schema::tools::media_tool("ffmpeg");
     let audio_src = format!("sine=frequency={audio_freq}:sample_rate=48000:duration={duration_s}");
@@ -360,44 +361,44 @@ async fn seed_real_synthetic_saas_pool(svc: &AgentService) -> SeededPool {
         (
             "11111111-1111-4111-8111-111111111101.mp4",
             "workspace.mp4",
-            "color=c=#868c96:s=640x360:d=14:r=24,\
-             drawgrid=w=80:h=60:t=1:c=white@0.18,\
-             drawbox=x=40+mod(t*22\\,110):y=54:w=250:h=150:c=#cfd6e0@0.75:t=fill,\
-             drawbox=x=330:y=120:w=240:h=160:c=#535e70@0.80:t=fill,\
-             drawbox=x=60:y=250:w=520:h=18:c=#a5b0c0@0.70:t=fill",
+            "color=c=#868c96:s=1280x720:d=14:r=24,\
+             drawgrid=w=160:h=120:t=2:c=white@0.18,\
+             drawbox=x=80+mod(t*44\\,220):y=108:w=500:h=300:c=#cfd6e0@0.75:t=fill,\
+             drawbox=x=660:y=240:w=480:h=320:c=#535e70@0.80:t=fill,\
+             drawbox=x=120:y=500:w=1040:h=36:c=#a5b0c0@0.70:t=fill",
             220.0,
-            json!({ "width": 640.0, "height": 360.0, "duration": 14.0, "scale": "ws", "motion": 0.24, "luma": 0.56, "faces": [[0.36, 0.22, 0.24, 0.34]], "hasAudio": true }),
+            json!({ "width": 1280.0, "height": 720.0, "duration": 14.0, "scale": "ws", "motion": 0.24, "luma": 0.56, "faces": [[0.36, 0.22, 0.24, 0.34]], "hasAudio": true }),
         ),
         (
             "11111111-1111-4111-8111-111111111102.mp4",
             "dashboard.mp4",
-            "color=c=#788290:s=640x360:d=14:r=24,\
-             drawbox=x=36:y=32:w=568:h=42:c=#9ca6b5@0.85:t=fill,\
-             drawbox=x=36:y=92:w=172:h=228:c=#5c6675@0.85:t=fill,\
-             drawbox=x=228:y=92:w=376:h=104:c=#bcc5d1@0.80:t=fill,\
-             drawbox=x=228+mod(t*28\\,140):y=214:w=180:h=106:c=#6f7c91@0.85:t=fill",
+            "color=c=#788290:s=1280x720:d=14:r=24,\
+             drawbox=x=72:y=64:w=1136:h=84:c=#9ca6b5@0.85:t=fill,\
+             drawbox=x=72:y=184:w=344:h=456:c=#5c6675@0.85:t=fill,\
+             drawbox=x=456:y=184:w=752:h=208:c=#bcc5d1@0.80:t=fill,\
+             drawbox=x=456+mod(t*56\\,280):y=428:w=360:h=212:c=#6f7c91@0.85:t=fill",
             262.0,
-            json!({ "width": 640.0, "height": 360.0, "duration": 14.0, "scale": "ui", "motion": 0.46, "luma": 0.50, "hasAudio": true }),
+            json!({ "width": 1280.0, "height": 720.0, "duration": 14.0, "scale": "ui", "motion": 0.46, "luma": 0.50, "hasAudio": true }),
         ),
         (
             "11111111-1111-4111-8111-111111111103.mp4",
             "founder.mp4",
-            "color=c=#807a74:s=640x360:d=14:r=24,\
-             drawbox=x=210+mod(t*16\\,60):y=44:w=180:h=272:c=#b5aba0@0.80:t=fill,\
-             drawbox=x=245+mod(t*16\\,60):y=72:w=110:h=110:c=#d9cec2@0.85:t=fill,\
-             drawbox=x=40:y=260:w=560:h=68:c=#5e5852@0.75:t=fill",
+            "color=c=#807a74:s=1280x720:d=14:r=24,\
+             drawbox=x=420+mod(t*32\\,120):y=88:w=360:h=544:c=#b5aba0@0.80:t=fill,\
+             drawbox=x=490+mod(t*32\\,120):y=144:w=220:h=220:c=#d9cec2@0.85:t=fill,\
+             drawbox=x=80:y=520:w=1120:h=136:c=#5e5852@0.75:t=fill",
             294.0,
-            json!({ "width": 640.0, "height": 360.0, "duration": 14.0, "scale": "cu", "motion": 0.64, "luma": 0.48, "faces": [[0.38, 0.18, 0.22, 0.35]], "hasAudio": true }),
+            json!({ "width": 1280.0, "height": 720.0, "duration": 14.0, "scale": "cu", "motion": 0.64, "luma": 0.48, "faces": [[0.38, 0.18, 0.22, 0.35]], "hasAudio": true }),
         ),
         (
             "11111111-1111-4111-8111-111111111104.mp4",
             "detail.mp4",
-            "color=c=#6e7782:s=640x360:d=14:r=24,\
-             drawgrid=w=40:h=40:t=1:c=white@0.20,\
-             drawbox=x=80+mod(t*64\\,280):y=60:w=160:h=240:c=#aeb9c7@0.78:t=fill,\
-             drawbox=x=320-mod(t*44\\,180):y=130:w=220:h=90:c=#d4dbe4@0.75:t=fill",
+            "color=c=#6e7782:s=1280x720:d=14:r=24,\
+             drawgrid=w=80:h=80:t=2:c=white@0.20,\
+             drawbox=x=160+mod(t*128\\,560):y=120:w=320:h=480:c=#aeb9c7@0.78:t=fill,\
+             drawbox=x=640-mod(t*88\\,360):y=260:w=440:h=180:c=#d4dbe4@0.75:t=fill",
             330.0,
-            json!({ "width": 640.0, "height": 360.0, "duration": 14.0, "scale": "ecu", "motion": 0.84, "luma": 0.46, "hasAudio": true }),
+            json!({ "width": 1280.0, "height": 720.0, "duration": 14.0, "scale": "ecu", "motion": 0.84, "luma": 0.46, "hasAudio": true }),
         ),
     ];
 
@@ -2167,8 +2168,7 @@ async fn hypothesis_c_ten_consecutive_saas_trailers_diversity_and_first_try_righ
                         "footage": ["workspace.mp4", "dashboard.mp4", "founder.mp4", "detail.mp4"],
                         "music": "bed.wav",
                         "duration": 16.0,
-                        "title": name,
-                        "end": "Try it today"
+                        "title": name
                     }]
                 }),
                 caller.clone(),
