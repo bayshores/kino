@@ -8378,7 +8378,12 @@ done
         for _ in 0..2 {
             let view = call(ToolVerb::Library, read.clone()).await.expect("read");
             let lines: Vec<&str> = view.text.lines().collect();
-            assert_eq!(lines.len(), 3, "{}", view.text);
+            assert!(lines.len() >= 3, "{}", view.text);
+            assert!(
+                view.text.contains("dna yt:dQw4w9WgXcQ"),
+                "expected compact RefDna readout in {}",
+                view.text
+            );
             assert_eq!(
                 lines[1],
                 "most replayed (viewers' public graph, 100 parts of 2 s, graph median 0.2, a hump rises 0.1 over it (a starting guess), it spans 200 s, the video 212 s): 102-108 s top 0.9 (past the 1.8 s kino measured) · at the start, apart: 0-2 s top 1 (kino measured 0-1.8 s of it: 2 shots, median 0.92 s)"
