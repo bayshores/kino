@@ -29,6 +29,9 @@ pub const HELP: &str = "match_color {layer | layers, to, at?}: grades footage (v
 
 const WHEELS_NAME: &str = "Color match";
 const SATURATION_NAME: &str = "Color match saturation";
+const GRAIN_NAME: &str = "Color match grain";
+const HALATION_NAME: &str = "Color match halation";
+const ROLLOFF_NAME: &str = "Color match rolloff";
 const MATCH_WIDTH: f64 = 96.0;
 const MAX_SIDE: f64 = 2048.0;
 const MAX_LAYERS: usize = 12;
@@ -269,13 +272,12 @@ fn hue_distance(a: f64, b: f64) -> f64 {
     if d > 180.0 { 360.0 - d } else { d }
 }
 
-/// Solves the grade that matches `current` pixels to `reference` pixels: (x, before, after).
+/// Solves the grade that matches `current` pixels to a target Oklab `Stats`: (x, before, after).
 /// FilmCraft `solve`.
-fn solve_match(current: &[u8], reference: &[u8]) -> (Vec<f64>, f64, f64) {
+fn solve_match_to_stats(current: &[u8], target: &Stats) -> (Vec<f64>, f64, f64) {
     let linear = Linear::new();
-    let target = color_stats(reference, None, true, &linear);
     let cost = |x: &[f64]| {
-        let r = residuals(&color_stats(current, Some(x), true, &linear), &target);
+        let r = residuals(&color_stats(current, Some(x), true, &linear), target);
         let c = r.iter().map(|v| v * v).sum::<f64>()
             + REGULARIZE.powi(2) * x.iter().map(|v| v * v).sum::<f64>();
         (r, c)
@@ -362,6 +364,53 @@ fn solve_match(current: &[u8], reference: &[u8]) -> (Vec<f64>, f64, f64) {
         c = cost(&x).1;
     }
     (x, before, c.sqrt())
+}
+
+/// Solves the grade that matches `current` pixels to `reference` pixels: (x, before, after).
+/// FilmCraft `solve`.
+fn solve_match(current: &[u8], reference: &[u8]) -> (Vec<f64>, f64, f64) {
+    let linear = Linear::new();
+    let target = color_stats(reference, None, true, &linear);
+    solve_match_to_stats(current, &target)
+}
+
+/// Build an Oklab 3-band target `Stats` directly from a [`kino_schema::GradeDna`].
+fn stats_from_grade_dna(grade: &kino_schema::GradeDna) -> Stats {
+    let band = |w: f64, b: kino_schema::OklabBand| {
+        [
+            w,
+            f64::from(b.l).clamp(0.02, 0.98),
+            f64::from(b.a).clamp(-0.35, 0.35),
+            f64::from(b.b).clamp(-0.35, 0.35),
+        ]
+    };
+    Stats {
+        bands: [
+            band(0.30, grade.shadows),
+            band(0.42, grade.midtones),
+            band(0.28, grade.highlights),
+        ],
+        chroma: f64::from(grade.chroma).clamp(0.0, 0.35),
+        skin: [0.0, 0.0, 0.0],
+    }
+}
+
+/// Solve Oklab 3-band lift/gamma/gain + saturation with <= 8-degree skin protection targeting
+/// a [`kino_schema::GradeDna`].
+pub(crate) fn solve_match_grade_dna(
+    current: &[u8],
+    grade: &kino_schema::GradeDna,
+) -> (Vec<f64>, f64, f64) {
+    let target = stats_from_grade_dna(grade);
+    solve_match_to_stats(current, &target)
+}
+
+/// True when `to` targets Directing DNA (`"dna"`) or a cached reference (`"yt:<id>"`, `"file:<hash>"`).
+pub(crate) fn is_dna_target(to: &str) -> bool {
+    let trimmed = to.trim();
+    trimmed.eq_ignore_ascii_case("dna")
+        || trimmed.starts_with("yt:")
+        || trimmed.starts_with("file:")
 }
 
 /// The solved unknowns as kino effect parameters: (color-wheels parameters, saturation).
@@ -472,6 +521,19 @@ fn layer_frames(
 }
 
 pub fn apply(svc: &crate::AgentService, doc: &Document, op: &Value) -> Result<Reached, String> {
+    apply_with_state(svc, doc, op, None, None)
+}
+
+/// Apply `match_color` / `color_match`, supporting both layer-to-layer pixel matching and
+/// `to: "yt:<id>" | "file:<hash>" | "dna"` (targeting `RefDna.grade` / `DirectionDna.grade`
+/// with optional `optics: true` film grain, halation, and black-lift rolloff).
+pub(crate) fn apply_with_state(
+    svc: &crate::AgentService,
+    doc: &Document,
+    op: &Value,
+    state: Option<&kino_store::AgentState>,
+    active_dna: Option<&kino_schema::DirectionDna>,
+) -> Result<Reached, String> {
     let scene_id = op.get("sceneId").and_then(Value::as_str).unwrap_or("");
     let si = doc
         .scenes
@@ -480,6 +542,16 @@ pub fn apply(svc: &crate::AgentService, doc: &Document, op: &Value) -> Result<Re
         .or((!doc.scenes.is_empty() && scene_id.is_empty()).then_some(0))
         .ok_or_else(|| format!("No scene \"{scene_id}\"."))?;
     let scene = &doc.scenes[si];
+    let to = op
+        .get("toId")
+        .or_else(|| op.get("to"))
+        .and_then(Value::as_str)
+        .ok_or("match_color needs to: a reference layer, \"dna\", or \"yt:<id>\".")?;
+
+    if is_dna_target(to) {
+        return apply_to_grade_dna(svc, doc, si, op, to, state, active_dna);
+    }
+
     let mut ids: Vec<String> = Vec::new();
     let listed = op.get("layerIds").and_then(Value::as_array);
     for id in listed
@@ -495,10 +567,6 @@ pub fn apply(svc: &crate::AgentService, doc: &Document, op: &Value) -> Result<Re
     if ids.is_empty() {
         return Err("match_color needs layer or layers: the footage to grade.".into());
     }
-    let to = op
-        .get("toId")
-        .and_then(Value::as_str)
-        .ok_or("match_color needs to: the video or image layer whose color to match.")?;
     let at = match op.get("at") {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_f64() {
@@ -609,6 +677,210 @@ pub fn apply(svc: &crate::AgentService, doc: &Document, op: &Value) -> Result<Re
     })
 }
 
+fn apply_to_grade_dna(
+    svc: &crate::AgentService,
+    doc: &Document,
+    si: usize,
+    op: &Value,
+    to: &str,
+    state: Option<&kino_store::AgentState>,
+    active_dna: Option<&kino_schema::DirectionDna>,
+) -> Result<Reached, String> {
+    let (grade, source_label) =
+        crate::footage_compose::resolve_grade_dna(svc, state, op, to, active_dna)?;
+    let optics = op.get("optics").and_then(Value::as_bool).unwrap_or(false);
+
+    let scene = &doc.scenes[si];
+    let mut ids: Vec<String> = Vec::new();
+    let listed = op.get("layerIds").and_then(Value::as_array);
+    for id in listed
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(op.get("layerId").and_then(Value::as_str))
+    {
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_string());
+        }
+    }
+    if ids.is_empty() {
+        ids = scene
+            .layers
+            .iter()
+            .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image))
+            .take(MAX_LAYERS)
+            .map(|l| l.id.clone())
+            .collect();
+    }
+    if ids.is_empty() {
+        return Err("match_color: no video or image layers in this scene to grade.".into());
+    }
+    if ids.len() > MAX_LAYERS {
+        return Err(format!(
+            "match_color grades at most {MAX_LAYERS} layers at once."
+        ));
+    }
+
+    let media = StageMedia::new(svc.media());
+    let mut next = doc.clone();
+    let mut report = Vec::new();
+    let mut summary = Vec::new();
+    let scene_duration = scene.duration;
+
+    // Linear-HDR pipeline + optical finish on scene when optics matching is enabled.
+    next.scenes[si].color_space = kino_schema::ColorSpace::LinearHdr;
+    if optics {
+        let mut fin = next.scenes[si].finish.clone().unwrap_or_default();
+        if grade.grain > 0.01 {
+            fin.grain = Some(round3(f64::from(grade.grain).clamp(0.0, 0.55)));
+        }
+        if grade.halation > 0.01 {
+            fin.halation = Some(round3(f64::from(grade.halation).clamp(0.0, 0.75)));
+        }
+        if grade.black_lift > 0.005 {
+            fin.black_lift = Some(round3(f64::from(grade.black_lift).clamp(0.0, 0.25)));
+        }
+        if grade.softness > 0.01 {
+            fin.soften = Some(round3(f64::from(grade.softness).clamp(0.0, 0.45)));
+        }
+        next.scenes[si].finish = Some(fin);
+    }
+
+    let (_, _, _, halation_tint) = kino_blocks::world_palette_from_grade(&grade);
+
+    for id in &ids {
+        let layer = scene
+            .layers
+            .iter()
+            .find(|l| &l.id == id)
+            .ok_or_else(|| format!("No layer \"{id}\" in this scene."))?;
+        let shot = layer_frames(svc, &media, layer, &sample_times(scene, layer, None))
+            .ok()
+            .map(|frames| frame_pixels(&frames))
+            .filter(|px| !px.is_empty());
+
+        let (wheels, saturation, contrast, distance) = if let Some(pixels) = shot {
+            let (x, before, after) = solve_match_grade_dna(&pixels, &grade);
+            let (mut wheels, sat) = match_parameters(&x);
+            if grade.black_lift > 0.005 {
+                wheels.insert(
+                    "lift".to_string(),
+                    json!(round3(f64::from(grade.black_lift).clamp(0.0, 0.25) * 0.45)),
+                );
+            }
+            let contrast = round3(
+                (0.88 + f64::from(grade.contrast_s).clamp(0.0, 1.0) * 0.36).clamp(0.85, 1.28),
+            );
+            (
+                wheels,
+                sat,
+                contrast,
+                [round2(before * 100.0), round2(after * 100.0)],
+            )
+        } else {
+            let (wheels, sat, contrast) = kino_blocks::grade_dna_wheel_params(&grade, None);
+            (wheels, sat, contrast, [0.0, 0.0])
+        };
+
+        let target_layer = next.scenes[si]
+            .layers
+            .iter_mut()
+            .find(|l| &l.id == id)
+            .expect("found above");
+        target_layer.animations.retain(|a| {
+            !matches!(
+                a.name(),
+                WHEELS_NAME | SATURATION_NAME | GRAIN_NAME | HALATION_NAME | ROLLOFF_NAME
+            )
+        });
+        let mut add = |key: &str, effect: &str, params: BTreeMap<String, Value>, name: &str| {
+            let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+            let animation_id = format!("{id}-{key}-{short}");
+            create_effect_animation(
+                effect,
+                target_layer,
+                0.0,
+                scene_duration,
+                animation_id,
+                &params,
+            )
+            .map(|mut made| {
+                made.name = name.to_string();
+                target_layer.animations.push(Animation::Effect(made));
+            })
+            .map_err(|e| format!("The {effect} effect could not be made: {e}"))
+        };
+
+        add("color-match", "color-wheels", wheels.clone(), WHEELS_NAME)?;
+        if (saturation - 1.0).abs() >= 0.01 {
+            let params = BTreeMap::from([("saturation".to_string(), json!(saturation))]);
+            add(
+                "color-match-saturation",
+                "hue-saturation",
+                params,
+                SATURATION_NAME,
+            )?;
+        }
+        if optics {
+            if grade.grain > 0.02 {
+                let params = BTreeMap::from([
+                    (
+                        "amount".to_string(),
+                        json!(round3(f64::from(grade.grain).clamp(0.0, 0.55))),
+                    ),
+                    ("size".to_string(), json!(1.4)),
+                    ("monochrome".to_string(), json!(true)),
+                ]);
+                add("color-match-grain", "grain", params, GRAIN_NAME)?;
+            }
+            if grade.halation > 0.02 {
+                let params = BTreeMap::from([
+                    (
+                        "strength".to_string(),
+                        json!(round3(f64::from(grade.halation).clamp(0.0, 0.85))),
+                    ),
+                    ("radius".to_string(), json!(24.0)),
+                    ("color".to_string(), json!(halation_tint)),
+                    ("colorMix".to_string(), json!(0.35)),
+                ]);
+                add("color-match-halation", "glow", params, HALATION_NAME)?;
+            }
+            if (contrast - 1.0).abs() >= 0.02 {
+                let params = BTreeMap::from([("contrast".to_string(), json!(contrast))]);
+                add("color-match-rolloff", "color-grade", params, ROLLOFF_NAME)?;
+            }
+        }
+
+        summary.push(format!(
+            "{} matched to {source_label} ({}{})",
+            layer.name,
+            grade.polarity.as_str(),
+            if optics { ", optics" } else { "" }
+        ));
+        report.push(json!({
+            "layer": layer.name,
+            "polarity": grade.polarity.as_str(),
+            "wheels": wheels,
+            "saturation": saturation,
+            "optics": optics,
+            "distance": distance,
+        }));
+    }
+
+    let color = json!({
+        "to": source_label,
+        "polarity": grade.polarity.as_str(),
+        "colorSpace": "linear-hdr",
+        "optics": optics,
+        "layers": report,
+        "summary": summary.join("; "),
+    });
+    Ok(Reached {
+        document: next,
+        notes: vec![format!("color: {color}")],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +906,43 @@ mod tests {
         assert!(x[6] > x[8], "{x:?}");
         let (_, same_before, _) = solve_match(&tinted(80, 80, 80), &tinted(80, 80, 80));
         assert!(same_before < 1e-9);
+    }
+
+    #[test]
+    fn grade_dna_solver_diverges_warm_daylight_vs_cool_nocturnal_with_skin_guard() {
+        let neutral = tinted(90, 90, 90);
+        let warm_paper = kino_schema::GradeDna {
+            shadows: kino_schema::OklabBand::new(0.32, 0.02, 0.05),
+            midtones: kino_schema::OklabBand::new(0.68, 0.03, 0.07),
+            highlights: kino_schema::OklabBand::new(0.92, 0.02, 0.05),
+            chroma: 0.11,
+            black_lift: 0.08,
+            white_rolloff: 0.35,
+            contrast_s: 0.45,
+            halation: 0.06,
+            grain: 0.10,
+            polarity: kino_schema::GradePolarity::Light,
+            ..kino_schema::GradeDna::default()
+        };
+        let cool_nocturnal = kino_schema::GradeDna {
+            shadows: kino_schema::OklabBand::new(0.14, -0.02, -0.08),
+            midtones: kino_schema::OklabBand::new(0.36, -0.02, -0.06),
+            highlights: kino_schema::OklabBand::new(0.78, 0.01, -0.04),
+            chroma: 0.16,
+            black_lift: 0.02,
+            white_rolloff: 0.65,
+            contrast_s: 0.85,
+            halation: 0.45,
+            grain: 0.35,
+            polarity: kino_schema::GradePolarity::Dark,
+            ..kino_schema::GradeDna::default()
+        };
+
+        let (xa, ba, aa) = solve_match_grade_dna(&neutral, &warm_paper);
+        let (xb, bb, ab) = solve_match_grade_dna(&neutral, &cool_nocturnal);
+        assert!(aa < ba, "warm grade should reduce residual ({ba} -> {aa})");
+        assert!(ab < bb, "cool grade should reduce residual ({bb} -> {ab})");
+        // Warm grade lifts red over blue; cool grade lifts blue over red.
+        assert!(xa[6] - xa[8] > xb[6] - xb[8], "xa={xa:?} xb={xb:?}");
     }
 }
