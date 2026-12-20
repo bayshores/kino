@@ -12,7 +12,7 @@ use gpui::{
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
     edits_history_mark, liquid_glass_sheet, lock_clamp_mark, machined_well, optical_drop_shadows,
-    optical_surface_backdrop, start_shutter_mark,
+    optical_surface_backdrop, primary_button, start_shutter_mark,
 };
 use crate::input::render_editable_multiline;
 use crate::live_bridge::NoteActionKind;
@@ -810,7 +810,7 @@ where
         .child(header_right.flex_shrink_0());
     // The header's vertical padding eases open and shut with its chips without hairline dividers.
     let header = crate::motion::tween_on("chat-header-pad", header_has_content, move |t| {
-        header.pt(px(12.0 * t)).pb(px(6.0 * t))
+        header.pt(px(12.0 * t)).pb(px(10.0 * t))
     });
 
     // Multi-agent Crew strip eases in automatically when 2+ agents run.
@@ -865,7 +865,7 @@ where
         .w_full()
         .overflow_y_scroll()
         .px(px(PANEL_INSET))
-        .pt(px(if header_has_content { 6.0 } else { 14.0 }))
+        .pt(px(if header_has_content { 10.0 } else { 14.0 }))
         .pb(px(12.0))
         .flex()
         .flex_col()
@@ -1056,7 +1056,6 @@ where
                     plan_open,
                     any_working,
                     state.held,
-                    state.settings.reduce_motion,
                     !has_stop_decision,
                     theme,
                     fonts,
@@ -1064,8 +1063,9 @@ where
                 ));
             }
 
-            let live_list = any_working && !state.live_steps.is_empty();
-            if live_list {
+            let shown_live_steps = visible_live_steps(&state.live_steps, any_working);
+            if !shown_live_steps.is_empty() {
+                let animate_running = any_working && !state.held && !state.settings.reduce_motion;
                 let work_block = div()
                     .w_full()
                     .py(px(4.0))
@@ -1073,12 +1073,12 @@ where
                     .flex_col()
                     .gap(px(4.0))
                     .child(render_step_rows(
-                        &state.live_steps,
+                        &shown_live_steps,
                         crate::state::LIVE_STEPS_ID,
                         state.open_steps.contains(crate::state::LIVE_STEPS_ID),
                         &state.open_steps,
                         &state.studying.saved,
-                        any_working && !state.held,
+                        animate_running,
                         theme,
                         fonts,
                         on_event.clone(),
@@ -1172,7 +1172,6 @@ fn render_plan_card<F>(
     expanded: bool,
     working: bool,
     held: bool,
-    _reduce_motion: bool,
     show_approve_controls: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -1328,8 +1327,13 @@ where
         .bg(card_bg)
         .flex()
         .flex_col()
-        .child(header)
-        .child(div().w_full().pt(px(8.0)).child(progress_bar));
+        .child(header);
+
+    // Only show progress once the plan is approved; an unapproved draft at 0/N stays clean
+    // without a short horizontal accent bar under the title.
+    if !draft {
+        card = card.child(div().w_full().pt(px(8.0)).child(progress_bar));
+    }
 
     if !expanded && !plan.current.is_empty() {
         card = card.child(
@@ -1400,28 +1404,33 @@ where
     if draft && show_approve_controls {
         let on_approve = on_event.clone();
         let on_change = on_event.clone();
-        card =
-            card.child(
-                div()
-                    .w_full()
-                    .pt(px(10.0))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        compact_button("drawer-plan-approve", "Approve plan", true, theme)
-                            .on_click(move |_, window, cx| {
-                                on_approve(DrawerEvent::ApprovePlan, window, cx);
-                            }),
+        card = card.child(
+            div()
+                .w_full()
+                .pt(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    primary_button(
+                        "drawer-plan-approve",
+                        "Approve plan",
+                        Geometry::BTN_COMPACT_H,
+                        theme,
                     )
-                    .child(
-                        compact_button("drawer-plan-change", "Suggest changes", false, theme)
-                            .on_click(move |_, window, cx| {
-                                on_change(DrawerEvent::FocusComposer, window, cx);
-                            }),
+                    .on_click(move |_, window, cx| {
+                        on_approve(DrawerEvent::ApprovePlan, window, cx);
+                    }),
+                )
+                .child(
+                    compact_button("drawer-plan-change", "Suggest changes", false, theme).on_click(
+                        move |_, window, cx| {
+                            on_change(DrawerEvent::FocusComposer, window, cx);
+                        },
                     ),
-            );
+                ),
+        );
     }
 
     card
@@ -1587,7 +1596,7 @@ fn matching_step_strip_path<'a>(
     step: &WorkStep,
     saved: &'a [crate::state::SavedRefView],
 ) -> Option<&'a str> {
-    if saved.is_empty() {
+    if saved.is_empty() || !step_relates_to_references(step) {
         return None;
     }
     let haystack = format!(
@@ -1615,9 +1624,6 @@ fn matching_step_strip_path<'a>(
         }
     }
 
-    if !step_relates_to_references(step) {
-        return None;
-    }
     saved
         .iter()
         .rev()
@@ -1678,12 +1684,47 @@ fn step_row_copy(step: &WorkStep) -> (String, Option<String>) {
     }
 }
 
-/// Stable animation key for one step so transitioning from running to done (populating `at_ms`
-/// or `result`) never re-keys, replays entrance, or collapses an expanded row.
-fn step_stable_key(list_id: &str, step: &WorkStep, fallback_ix: usize) -> String {
+/// Steps shown in the live work feed: every step while working, plus any failed steps kept
+/// visible after the turn settles so real errors (such as a failed download) never disappear.
+fn visible_live_steps(steps: &[WorkStep], any_working: bool) -> Vec<WorkStep> {
+    if any_working {
+        steps.to_vec()
+    } else {
+        steps.iter().filter(|s| s.failed).cloned().collect()
+    }
+}
+
+/// Computes content-anchored keys for each step in `steps` using `(summary, detail, target)`
+/// plus its per-signature occurrence count (`0, 1, ...`), so inserting or shifting an earlier
+/// step never changes keys, replays entrance animations, or collapses expanded rows.
+fn step_stable_keys(list_id: &str, steps: &[WorkStep]) -> Vec<String> {
+    let mut seen: std::collections::HashMap<(&str, &str, &str), usize> =
+        std::collections::HashMap::with_capacity(steps.len());
+    steps
+        .iter()
+        .map(|step| {
+            let sig = (
+                step.summary.as_str(),
+                step.detail.as_str(),
+                step.target.as_str(),
+            );
+            let occ = {
+                let entry = seen.entry(sig).or_insert(0);
+                let cur = *entry;
+                *entry += 1;
+                cur
+            };
+            step_stable_key(list_id, step, occ)
+        })
+        .collect()
+}
+
+/// Stable animation key for one step keyed by its content signature and occurrence count
+/// (never raw list index or `at_ms`).
+fn step_stable_key(list_id: &str, step: &WorkStep, occurrence: usize) -> String {
     let hash = text_key(&format!(
         "{}|{}|{}|{}",
-        fallback_ix, step.summary, step.detail, step.target
+        step.summary, step.detail, step.target, occurrence
     ));
     format!("{list_id}-{hash:x}")
 }
@@ -1752,7 +1793,10 @@ where
 {
     let (title, subtitle) = step_row_copy(step);
     let strip_thumb = matching_step_strip(step, saved_refs);
-    let bar_h = if strip_thumb.is_some() {
+    let has_places = !step.places.is_empty();
+    let bar_h = if has_places {
+        36.0
+    } else if strip_thumb.is_some() {
         32.0
     } else if subtitle.is_some() {
         26.0
@@ -1775,8 +1819,8 @@ where
                         0.88
                     } else {
                         let t = age.unwrap_or(0.0);
-                        let wave = 0.5 + 0.5 * (t * std::f32::consts::TAU / 2.8).sin();
-                        0.45 + 0.55 * wave
+                        let wave = 0.5 + 0.5 * (t * std::f32::consts::TAU / 5.2).sin();
+                        0.55 + 0.45 * wave
                     };
                     window.paint_quad(PaintQuad {
                         bounds,
@@ -1841,6 +1885,33 @@ where
                 .child(sub),
         );
     }
+    if has_places {
+        let mut words = format!(
+            "{} {}",
+            if !step.done {
+                "Looking in"
+            } else {
+                "Looked in"
+            },
+            join_places(&step.places)
+        );
+        if !step.done {
+            words.push_str(". macOS may ask you to allow kino.");
+        }
+        copy_col = copy_col.child(
+            div()
+                .w_full()
+                .pt(px(2.0))
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.0))
+                .text_color(if !step.done {
+                    theme.needs_orange
+                } else {
+                    theme.fg_mid
+                })
+                .child(words),
+        );
+    }
 
     let raw_target = step.target.trim();
     let has_target =
@@ -1859,6 +1930,7 @@ where
     let mut row = div()
         .id(SharedString::from(format!("step-row-{step_key}")))
         .w_full()
+        .min_h(px(34.0))
         .rounded(px(if indented { 8.0 } else { 10.0 }))
         .bg(row_bg)
         .when(indented, |d| d.pl(px(22.0)).pr(px(10.0)).py(px(5.0)))
@@ -1870,9 +1942,14 @@ where
         .child(mark)
         .child(copy_col);
     if !step.result.is_empty() {
+        let result_max_w = if strip_thumb.is_some() { 88.0 } else { 128.0 };
         row = row.child(
             div()
                 .flex_shrink_0()
+                .max_w(px(result_max_w))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .font_family(fonts.ui_sans.clone())
                 .text_size(px(12.0))
                 .text_color(sub_ink)
@@ -1933,15 +2010,6 @@ where
                 ))
         },
     ));
-    if !step.places.is_empty() {
-        block = block.child(
-            div()
-                .pl(px(pad_left))
-                .pr(px(10.0))
-                .pt(px(4.0))
-                .child(places_line(&step.places, !step.done, theme)),
-        );
-    }
     block
 }
 
@@ -1962,6 +2030,7 @@ fn render_step_rows<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let step_keys = step_stable_keys(list_id, steps);
     let entries = group_work_steps(steps);
     let shown = crate::state::WORK_STEPS_SHOWN;
     let hidden = if open {
@@ -2004,7 +2073,7 @@ where
     for entry in entries.into_iter().skip(hidden) {
         match entry {
             FeedEntry::Single(ix, step) => {
-                let key = step_stable_key(list_id, step, ix);
+                let key = step_keys[ix].clone();
                 let block = render_single_step_row(
                     step,
                     key.clone(),
@@ -2025,7 +2094,7 @@ where
             FeedEntry::Group { summary, items } => {
                 let first_key = items
                     .first()
-                    .map(|(ix, s)| step_stable_key(list_id, s, *ix))
+                    .map(|(ix, _)| step_keys[*ix].clone())
                     .unwrap_or_else(|| list_id.to_string());
                 let group_key = format!("grp-{first_key}");
                 let expanded = open_steps.contains(&group_key);
@@ -2037,10 +2106,11 @@ where
                 let toggle = on_event.clone();
                 let click_key = group_key.clone();
                 let hover_bg = theme.fg0.opacity(0.035);
-                let bar_h = if group_thumb.is_some() { 32.0 } else { 20.0 };
+                let bar_h = if group_thumb.is_some() { 32.0 } else { 18.0 };
                 let mut header = div()
                     .id(SharedString::from(format!("step-group-{group_key}")))
                     .w_full()
+                    .min_h(px(34.0))
                     .rounded(px(10.0))
                     .px(px(10.0))
                     .py(px(7.0))
@@ -2102,7 +2172,7 @@ where
                 let group_children = expanded.then(|| {
                     items
                         .iter()
-                        .map(|(ix, s)| (step_stable_key(list_id, s, *ix), (*s).clone()))
+                        .map(|(ix, s)| (step_keys[*ix].clone(), (*s).clone()))
                         .collect::<Vec<_>>()
                 });
                 let open_clone = open_steps.clone();
@@ -3269,7 +3339,7 @@ where
             app_word,
             doing,
             recent,
-            Some(actions.when(matte, |d| d.ml(px(-12.0)))),
+            Some(actions),
             theme,
             fonts,
         ));
@@ -3503,14 +3573,19 @@ where
                     gpui::Role::Status
                 })
                 .aria_label(spoken)
-                .max_w(px(if found.sound { 260.0 } else { 220.0 }))
-                .px(px(7.0))
-                .when(found.sound, |d| d.pr(px(2.0)))
-                .h(px(22.0))
+                .max_w(px(if found.sound { 300.0 } else { 220.0 }))
+                .px(px(8.0))
+                .when(found.sound, |d| d.pr(px(4.0)))
+                .min_h(px(if found.sound {
+                    Geometry::BTN_COMPACT_H + 4.0
+                } else {
+                    26.0
+                }))
+                .py(px(2.0))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .bg(theme.bg2)
                 .text_size(px(12.0))
                 .child(crate::motion::tween_on(
@@ -3565,9 +3640,9 @@ where
     let (fill, quiet, lit) = (theme.fg0, theme.fg2, theme.fg0);
     let ring = crate::input::input_border_color(true, theme);
     let face = div()
-        .h(px(20.0))
-        .px(px(6.0))
-        .rounded(px(4.0))
+        .h(px(Geometry::BTN_COMPACT_H))
+        .px(px(10.0))
+        .rounded(px(6.0))
         .flex()
         .items_center()
         .text_size(px(12.0))
@@ -4213,9 +4288,60 @@ mod status_and_edits_tests {
         finished.result = "4 frames".into();
 
         assert_eq!(
-            step_stable_key("live", &running, 2),
-            step_stable_key("live", &finished, 2)
+            step_stable_key("live", &running, 0),
+            step_stable_key("live", &finished, 0)
         );
+    }
+
+    #[test]
+    fn step_stable_keys_survive_earlier_insertions_and_disambiguate_duplicates() {
+        let a = WorkStep {
+            summary: "Reading a file".into(),
+            target: "/tmp/a.md".into(),
+            done: true,
+            ..Default::default()
+        };
+        let b = WorkStep {
+            summary: "Looking at frames".into(),
+            detail: "check act 1".into(),
+            done: false,
+            ..Default::default()
+        };
+        let earlier = WorkStep {
+            summary: "Setting up the project".into(),
+            detail: "import song".into(),
+            done: true,
+            ..Default::default()
+        };
+
+        let before = step_stable_keys("live", &[a.clone(), b.clone()]);
+        let after = step_stable_keys("live", &[earlier, a.clone(), b.clone()]);
+        assert_eq!(before[0], after[1]);
+        assert_eq!(before[1], after[2]);
+
+        let dup = step_stable_keys("live", &[a.clone(), a]);
+        assert_ne!(dup[0], dup[1]);
+    }
+
+    #[test]
+    fn visible_live_steps_keeps_failed_steps_when_idle() {
+        let ok_step = WorkStep {
+            summary: "Editing".into(),
+            done: true,
+            failed: false,
+            ..Default::default()
+        };
+        let err_step = WorkStep {
+            summary: "Fetching Scorned".into(),
+            detail: "yt-dlp failed: timeout".into(),
+            done: true,
+            failed: true,
+            ..Default::default()
+        };
+        let all = vec![ok_step.clone(), err_step.clone()];
+        assert_eq!(visible_live_steps(&all, true).len(), 2);
+        assert_eq!(visible_live_steps(&all, false), vec![err_step]);
+        assert!(visible_live_steps(&[ok_step], false).is_empty());
     }
 
     #[test]
@@ -4300,13 +4426,21 @@ mod status_and_edits_tests {
             Some("/tmp/linear-strip.png")
         );
 
-        // Unrelated editing step shows no reference strip.
+        // Unrelated editing or planning step never false-matches even a short ref stem.
+        let mut with_short_stem = saved.clone();
+        with_short_stem.push(crate::state::SavedRefView {
+            id: "ref-3".into(),
+            title: "plan.mp4".into(),
+            take: "clean cut".into(),
+            strip_path: Some("/tmp/plan-strip.png".into()),
+            studied: true,
+        });
         let unrelated = WorkStep {
-            summary: "Editing".into(),
+            summary: "Writing the plan".into(),
             detail: "Set 46.6s 1080p60 scene".into(),
             done: true,
             ..Default::default()
         };
-        assert_eq!(matching_step_strip_path(&unrelated, &saved), None);
+        assert_eq!(matching_step_strip_path(&unrelated, &with_short_stem), None);
     }
 }
