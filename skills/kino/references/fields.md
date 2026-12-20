@@ -22,8 +22,8 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 ## Layers
 
-- `add_layer {scene?, layerType, properties: {…, audioLead?, audioTrail?, audioFx?: {eq?, reverb?, delay?, saturation?, transient?, stereoWidth?, sidechain?}}, animations?}`
-- `update_layer {scene?, layer, properties: {…, audioLead?, audioTrail?, audioFx?}}`
+- `add_layer {scene?, layerType: rectangle|ellipse|star|text|image|video|path|group|audio|component|script|camera, properties: {…, z?, camera?: {fovDeg?, focalLengthMm?, focusDistance?, apertureFstop?, dofStrength?, panDeg?, tiltDeg?, rollDeg?, handheldShake?, handheldFreqHz?}, material?: extrude|chrome|glass|ink-bleed|{kind, depthPx?, bevelPx?, lightAngleDeg?, roughness?, metallic?, refraction?, tint?, intensity?}, procedural?: {preset: liquid-metal|optical-caustics|kinetic-halftone|volumetric-haze|chromatic-ribbon, speed?, scale?, detail?, contrast?, seed?, colorA?, colorB?, colorC?, intensity?}, textPath?: {kind: arc|wave|circle|bezier, radius?, amplitude?, frequency?, offset?, alignToTangent?, points?}, depthCut?: {zThreshold?, feather?, invert?, dofFromDepth?, mediaLayerId?}, stemMix?: {vocalsDb?, drumsDb?, bassDb?, otherDb?, duckVocalsUnderVoiceDb?, drumDropoutWindows?}, mediaInterpolation?: nearest|blend|flow, audioLead?, audioTrail?, audioFx?: {eq?, reverb?, delay?, saturation?, transient?, stereoWidth?, sidechain?}}, animations?}`
+- `update_layer {scene?, layer, properties: {…, z?, camera?, material?, procedural?, textPath?, depthCut?, stemMix?, mediaInterpolation?, audioLead?, audioTrail?, audioFx?}}`
 - `update_layers {scene?, layers, properties}`
 - `delete_layer {scene?, layer}`
 - `duplicate_layers {layers, offset?:24, count?:1..50, layout?:line|grid|radial, spacing?:{x,y}, columns?, radius?, stagger?:s, at?:[s or "cue:x"], withMoves?:true, vary?:{key:[first,last] or one per place}}`
@@ -56,7 +56,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 ## Animations
 
-- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, keys}`
+- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt), keys?, easing?, spring?}`
 - `update_animation {scene?, layer, animation, properties}`
 - `update_animations {scene?, animationIds, properties}`
 - `delete_animation {scene?, layer, animation, pair?}`

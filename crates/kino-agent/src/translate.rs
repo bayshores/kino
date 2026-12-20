@@ -371,6 +371,7 @@ pub fn layer_type_from_word(word: &str) -> Option<&'static str> {
         "star" | "polygon" => Some("star"),
         "component" => Some("component"),
         "script" => Some("script"),
+        "camera" | "cam" => Some("camera"),
         _ => None,
     }
 }
@@ -500,6 +501,7 @@ fn is_known_layer_prop(key: &str) -> bool {
             | "parentId"
             | "x"
             | "y"
+            | "z"
             | "width"
             | "height"
             | "rotation"
@@ -561,6 +563,18 @@ fn is_known_layer_prop(key: &str) -> bool {
             | "jitter"
             | "textLoop"
             | "axes"
+            | "material"
+            | "camera"
+            | "procedural"
+            | "textPath"
+            | "depthCut"
+            | "stemMix"
+            | "audioLead"
+            | "audioTrail"
+            | "audioFx"
+            | "mediaInterpolation"
+            | "mediaPitch"
+            | "mediaMotionBlur"
             | "path"
             | "fillRule"
             | "pathBounds"
@@ -1118,7 +1132,7 @@ fn shape_by_hand(
     let mut anim = Map::new();
     for key in [
         "id", "name", "kind", "preset", "start", "duration", "easing", "from", "to", "keys",
-        "text", "enabled",
+        "text", "enabled", "spring", "behavior", "unit", "stagger", "anchor",
     ] {
         if let Some(value) = obj.remove(key) {
             anim.insert(key.to_string(), value);
@@ -1258,6 +1272,13 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                         || obj.get("properties").and_then(|p| p.get("text")).is_some()
                     {
                         Some("text")
+                    } else if obj.contains_key("camera")
+                        || obj
+                            .get("properties")
+                            .and_then(|p| p.get("camera"))
+                            .is_some()
+                    {
+                        Some("camera")
                     } else if obj.contains_key("path")
                         || obj.get("properties").and_then(|p| p.get("path")).is_some()
                     {
