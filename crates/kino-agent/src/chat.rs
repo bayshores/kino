@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Local, Utc};
@@ -33,6 +34,9 @@ pub const MAX_CHAT_FOLDERS: usize = 100;
 
 /// Maximum number of idle chat threads cached in memory.
 const MAX_IDLE_CHATS_IN_MEMORY: usize = 20;
+
+/// Maximum queued follow-up prompts kept per chat thread.
+pub const MAX_QUEUED_MESSAGES: usize = 20;
 
 /// Maximum messages included in a dashboard snapshot.
 const SNAPSHOT_MESSAGES_SHOWN: usize = 50;
@@ -178,6 +182,32 @@ pub struct ChatMessage {
     pub project_rev: Option<u64>,
 }
 
+/// A prompt queued by the user to run automatically after the active agent turn ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessage {
+    pub id: String,
+    pub text: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_time_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_ms: Option<(i64, i64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot: Option<(i64, i64)>,
+}
+
+impl QueuedMessage {
+    pub fn frame_time_secs(&self) -> Option<f64> {
+        self.frame_time_ms.map(|ms| ms as f64 / 1000.0)
+    }
+
+    pub fn range_secs(&self) -> Option<(f64, f64)> {
+        self.range_ms
+            .map(|(a, b)| (a as f64 / 1000.0, b as f64 / 1000.0))
+    }
+}
+
 /// Full persisted chat thread stored at `<data_dir>/agent/chat/<id>/chat.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +224,8 @@ pub struct ChatThread {
     pub updated_at: String,
     #[serde(default)]
     pub messages: Vec<ChatMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<QueuedMessage>,
     #[serde(default)]
     pub permissions: Vec<PermissionRecord>,
     #[serde(default)]
@@ -214,6 +246,8 @@ pub struct ChatThread {
     pub next_message: u64,
     #[serde(default = "default_one")]
     pub next_permission: u64,
+    #[serde(default = "default_one")]
+    pub next_queued: u64,
     /// In-memory tool calls observed during the active turn (never persisted to disk).
     #[serde(skip)]
     pub live_tools: Vec<ToolCallSummary>,
@@ -257,6 +291,8 @@ pub struct ChatSnapshot {
     pub routing: MentionRoute,
     pub pending_permissions: Vec<PermissionRecord>,
     pub messages: Vec<ChatMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<QueuedMessage>,
     pub updated_at: String,
 }
 
@@ -291,6 +327,7 @@ impl ChatThread {
             routing: self.routing.clone(),
             pending_permissions,
             messages: self.messages[start..].to_vec(),
+            queued: self.queued.clone(),
             updated_at: self.updated_at.clone(),
         }
     }
@@ -299,6 +336,10 @@ impl ChatThread {
         if self.messages.len() > MAX_MESSAGES_KEPT {
             let drop_n = self.messages.len() - MAX_MESSAGES_KEPT;
             self.messages.drain(..drop_n);
+        }
+        if self.queued.len() > MAX_QUEUED_MESSAGES {
+            let drop_n = self.queued.len() - MAX_QUEUED_MESSAGES;
+            self.queued.drain(..drop_n);
         }
         let mut total_bytes: usize = self.messages.iter().map(|m| m.text.len()).sum();
         while total_bytes > MAX_CHAT_TEXT_BYTES && self.messages.len() > 1 {
@@ -408,7 +449,8 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
 pub struct ChatManager {
     chat_dir: PathBuf,
     threads: Arc<RwLock<HashMap<String, ChatThread>>>,
-    active_cancels: Arc<RwLock<HashMap<String, RunCancelHandle>>>,
+    active_cancels: Arc<RwLock<HashMap<String, (u64, RunCancelHandle)>>>,
+    next_run_id: Arc<AtomicU64>,
 }
 
 impl ChatManager {
@@ -418,6 +460,7 @@ impl ChatManager {
             chat_dir: data_dir.as_ref().join("agent").join("chat"),
             threads: Arc::new(RwLock::new(HashMap::new())),
             active_cancels: Arc::new(RwLock::new(HashMap::new())),
+            next_run_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -452,6 +495,7 @@ impl ChatManager {
             created_at: now.clone(),
             updated_at: now,
             messages: Vec::new(),
+            queued: Vec::new(),
             permissions: Vec::new(),
             routing: MentionRoute {
                 target_provider: Some(app),
@@ -465,6 +509,7 @@ impl ChatManager {
             waiting: 0,
             next_message: 1,
             next_permission: 1,
+            next_queued: 1,
             live_tools: Vec::new(),
             run_started_at_ms: None,
         };
@@ -609,6 +654,7 @@ impl ChatManager {
         }
         let removed = thread.messages[idx].clone();
         thread.messages.truncate(idx);
+        thread.queued.clear();
         thread.session = None;
         thread.state = ChatRunState::Idle;
         thread.active_tool = None;
@@ -662,20 +708,104 @@ impl ChatManager {
         Ok(msg)
     }
 
+    /// Enqueue a prompt to run automatically after the current agent turn finishes.
+    pub fn enqueue_message(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        text: &str,
+        frame_time: Option<f64>,
+        range: Option<(f64, f64)>,
+        spot: Option<(i64, i64)>,
+    ) -> Result<QueuedMessage, AgentError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::InvalidInput(
+                "Queued message cannot be empty.".to_string(),
+            ));
+        }
+        let mut thread = self.require_thread(chat_id)?;
+        let item = QueuedMessage {
+            id: format!("q{}", thread.next_queued),
+            text: truncate_utf8(trimmed, MAX_MESSAGE_BYTES),
+            at: Utc::now().to_rfc3339(),
+            frame_time_ms: frame_time.map(|t| (t * 1000.0).round() as i64),
+            range_ms: range
+                .map(|(a, b)| ((a * 1000.0).round() as i64, (b * 1000.0).round() as i64)),
+            spot,
+        };
+        thread.next_queued += 1;
+        thread.queued.push(item.clone());
+        thread.updated_at = Utc::now().to_rfc3339();
+        thread.enforce_bounds();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, None);
+        Ok(item)
+    }
+
+    /// Pop the next queued prompt (FIFO) to run once the active turn finishes.
+    pub fn take_next_queued(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+    ) -> Result<Option<QueuedMessage>, AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        if thread.queued.is_empty() {
+            return Ok(None);
+        }
+        let item = thread.queued.remove(0);
+        thread.updated_at = Utc::now().to_rfc3339();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, None);
+        Ok(Some(item))
+    }
+
+    /// Remove and return a specific queued prompt by id (used by Remove and Steer/Send now).
+    pub fn remove_queued(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        queued_id: &str,
+    ) -> Result<Option<QueuedMessage>, AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        let Some(idx) = thread.queued.iter().position(|q| q.id == queued_id) else {
+            return Ok(None);
+        };
+        let item = thread.queued.remove(idx);
+        thread.updated_at = Utc::now().to_rfc3339();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, None);
+        Ok(Some(item))
+    }
+
     /// Register a new active provider run and return a Tokio cancellation receiver.
     pub fn start_run(
         &self,
         svc: &AgentService,
         chat_id: &str,
     ) -> Result<watch::Receiver<bool>, AgentError> {
+        self.start_run_tracked(svc, chat_id).map(|(_, rx)| rx)
+    }
+
+    /// Register a new active provider run with a monotonic generation token so superseded turns
+    /// (for example when steering interrupts a running turn) never clobber the newer run.
+    pub fn start_run_tracked(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+    ) -> Result<(u64, watch::Receiver<bool>), AgentError> {
         let mut thread = self.require_thread(chat_id)?;
+        let run_id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
         let (handle, rx) = RunCancelHandle::new();
         {
             let mut cancels = self
                 .active_cancels
                 .write()
                 .expect("active cancels lock poisoned");
-            if let Some(prev) = cancels.insert(chat_id.to_string(), handle) {
+            if let Some((_, prev)) = cancels.insert(chat_id.to_string(), (run_id, handle)) {
                 prev.cancel();
             }
         }
@@ -689,7 +819,16 @@ impl ChatManager {
         self.save_thread(&thread)?;
         self.cache_thread(thread.clone());
         self.emit_chat_event(svc, &thread, None);
-        Ok(rx)
+        Ok((run_id, rx))
+    }
+
+    /// Return whether `run_id` is still the current active run for `chat_id`.
+    pub fn is_active_run(&self, chat_id: &str, run_id: u64) -> bool {
+        let cancels = self
+            .active_cancels
+            .read()
+            .expect("active cancels lock poisoned");
+        cancels.get(chat_id).is_some_and(|(id, _)| *id == run_id)
     }
 
     /// Cancel an active run on `chat_id` via its Tokio cancellation handle.
@@ -700,7 +839,7 @@ impl ChatManager {
                 .active_cancels
                 .write()
                 .expect("active cancels lock poisoned");
-            cancels.remove(chat_id)
+            cancels.remove(chat_id).map(|(_, handle)| handle)
         };
         if let Some(handle) = cancelled_handle {
             handle.cancel();
@@ -939,6 +1078,36 @@ impl ChatManager {
         Ok(updated)
     }
 
+    /// Apply one normalized `ChatStreamEvent` from `providers.rs` only if `run_id` is still the
+    /// active run on `chat_id`. Returns `Ok(false)` when a newer steering run superseded `run_id`.
+    pub fn apply_provider_event_for_run(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        run_id: u64,
+        event: &ChatStreamEvent,
+    ) -> Result<bool, AgentError> {
+        if !self.is_active_run(chat_id, run_id) {
+            return Ok(false);
+        }
+        if let ChatStreamEvent::End {
+            ok, text, error, ..
+        } = event
+        {
+            let finished = self.finish_run_for_run(
+                svc,
+                chat_id,
+                run_id,
+                *ok,
+                (!text.is_empty()).then_some(text.as_str()),
+                error.as_deref(),
+            )?;
+            return Ok(finished.is_some());
+        }
+        self.apply_provider_event(svc, chat_id, event)?;
+        Ok(true)
+    }
+
     /// Apply one normalized `ChatStreamEvent` from `providers.rs` to the thread.
     pub fn apply_provider_event(
         &self,
@@ -1021,6 +1190,37 @@ impl ChatManager {
         Ok(())
     }
 
+    /// Finalize an active run only if `run_id` is still the active run on `chat_id`.
+    /// Returns `Ok(None)` when `run_id` was already superseded by a newer steering run or
+    /// explicitly cancelled.
+    pub fn finish_run_for_run(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        run_id: u64,
+        ok: bool,
+        reply: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<Option<ChatThread>, AgentError> {
+        let matched = {
+            let mut cancels = self
+                .active_cancels
+                .write()
+                .expect("active cancels lock poisoned");
+            if cancels.get(chat_id).is_some_and(|(id, _)| *id == run_id) {
+                cancels.remove(chat_id);
+                true
+            } else {
+                false
+            }
+        };
+        if !matched {
+            return Ok(None);
+        }
+        self.finish_run_inner(svc, chat_id, ok, reply, error)
+            .map(Some)
+    }
+
     /// Finalize an active run, clearing its cancel handle and persisting final reply/error.
     pub fn finish_run(
         &self,
@@ -1037,6 +1237,17 @@ impl ChatManager {
                 .expect("active cancels lock poisoned");
             cancels.remove(chat_id);
         }
+        self.finish_run_inner(svc, chat_id, ok, reply, error)
+    }
+
+    fn finish_run_inner(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        ok: bool,
+        reply: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<ChatThread, AgentError> {
         let mut thread = self.require_thread(chat_id)?;
         let was_cancelled = thread.state == ChatRunState::Cancelled;
         thread.state = if was_cancelled {
@@ -1403,6 +1614,91 @@ mod tests {
         assert!(reloaded.last_reply.is_none());
         let ids: Vec<&str> = reloaded.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec![m1.id.as_str(), a1.id.as_str()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn queue_fifo_and_generation_guarded_steer_never_clobbers_newer_run() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-chat-queue-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
+        let mgr = ChatManager::new(&dir);
+
+        let thread = mgr
+            .create_thread(&svc, ProviderKind::ClaudeCode, Some("proj-q"))
+            .await
+            .expect("create thread");
+
+        // Enqueue two prompts in order and verify FIFO pop + explicit removal.
+        let q1 = mgr
+            .enqueue_message(&svc, &thread.id, "After turn 1", Some(2.5), None, None)
+            .expect("q1");
+        let q2 = mgr
+            .enqueue_message(
+                &svc,
+                &thread.id,
+                "After turn 2",
+                None,
+                Some((1.0, 3.0)),
+                None,
+            )
+            .expect("q2");
+        assert_eq!(q1.frame_time_secs(), Some(2.5));
+        assert_eq!(q2.range_secs(), Some((1.0, 3.0)));
+
+        let removed = mgr
+            .remove_queued(&svc, &thread.id, &q2.id)
+            .expect("remove q2")
+            .expect("q2 existed");
+        assert_eq!(removed.text, "After turn 2");
+
+        let popped = mgr
+            .take_next_queued(&svc, &thread.id)
+            .expect("pop q1")
+            .expect("q1 existed");
+        assert_eq!(popped.id, q1.id);
+        assert!(
+            mgr.take_next_queued(&svc, &thread.id)
+                .expect("empty")
+                .is_none()
+        );
+
+        // Start run 1, then immediately steer with run 2: run 1 is cancelled, and stale events
+        // or finish_run_for_run(run_1) must not clobber run 2's active state.
+        let (run1, rx1) = mgr.start_run_tracked(&svc, &thread.id).expect("run 1");
+        let (run2, rx2) = mgr.start_run_tracked(&svc, &thread.id).expect("run 2");
+        assert!(*rx1.borrow());
+        assert!(!*rx2.borrow());
+        assert!(!mgr.is_active_run(&thread.id, run1));
+        assert!(mgr.is_active_run(&thread.id, run2));
+
+        let applied_stale = mgr
+            .apply_provider_event_for_run(
+                &svc,
+                &thread.id,
+                run1,
+                &ChatStreamEvent::Words {
+                    text: "stale chunk".into(),
+                },
+            )
+            .expect("stale event ignored");
+        assert!(!applied_stale);
+        let stale_finish = mgr
+            .finish_run_for_run(&svc, &thread.id, run1, false, None, Some("cancelled"))
+            .expect("stale finish ignored");
+        assert!(stale_finish.is_none());
+        assert!(mgr.is_active_run(&thread.id, run2));
+
+        let live = mgr.load_thread(&thread.id).expect("load").expect("thread");
+        assert!(live.state.is_alive());
+
+        let finished2 = mgr
+            .finish_run_for_run(&svc, &thread.id, run2, true, Some("Steered done"), None)
+            .expect("finish run 2")
+            .expect("run 2 finished");
+        assert_eq!(finished2.state, ChatRunState::Ended);
+        assert_eq!(finished2.last_reply.as_deref(), Some("Steered done"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -85,6 +85,17 @@ enum ShellSignal {
     PressEnded,
 }
 
+/// How a note submitted from the chat composer should be delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatSendIntent {
+    /// Normal send when idle (falls back to queuing if a turn is already running).
+    Normal,
+    /// Queue to run automatically once the active agent turn finishes.
+    Queue,
+    /// Interrupt the active turn and immediately redirect the agent.
+    Steer,
+}
+
 /// Which editor split edge is being dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelResizeKind {
@@ -2659,15 +2670,25 @@ impl KinoWorkspaceView {
                 }
                 cx.notify();
             }
-            TextKeyOutcome::Submit(submitted) | TextKeyOutcome::SubmitUrgent(submitted) => {
+            TextKeyOutcome::Submit(submitted) => {
                 cx.stop_propagation();
-                self.submit_active_field(submitted, cx);
+                self.submit_active_field(submitted, false, cx);
+                cx.notify();
+            }
+            TextKeyOutcome::SubmitUrgent(submitted) => {
+                cx.stop_propagation();
+                self.submit_active_field(submitted, true, cx);
                 cx.notify();
             }
         }
     }
 
-    fn submit_active_field(&mut self, field: ActiveTextField, cx: &mut Context<Self>) {
+    fn submit_active_field(
+        &mut self,
+        field: ActiveTextField,
+        urgent: bool,
+        cx: &mut Context<Self>,
+    ) {
         match field {
             ActiveTextField::None => {}
             ActiveTextField::NewVideoPrompt => {
@@ -2675,7 +2696,16 @@ impl KinoWorkspaceView {
                 self.submit_new_video(cx);
             }
             ActiveTextField::ChatComposer | ActiveTextField::StageNote => {
-                self.submit_chat(cx);
+                let intent = if self.any_agent_working() {
+                    if urgent {
+                        ChatSendIntent::Steer
+                    } else {
+                        ChatSendIntent::Queue
+                    }
+                } else {
+                    ChatSendIntent::Normal
+                };
+                self.submit_chat(intent, cx);
             }
             ActiveTextField::PaletteQuery => {
                 let query = if let OverlayState::Palette { query } = &self.state.overlay {
@@ -2787,6 +2817,7 @@ impl KinoWorkspaceView {
         // Clear any leftover state from the previously open video immediately so the new project
         // opens clean and responsive before the bridge sync arrives.
         self.state.chat_messages.clear();
+        self.state.queued_messages.clear();
         self.state.live_steps.clear();
         self.state.plan_progress = None;
         self.state.plan_steps.clear();
@@ -2848,7 +2879,7 @@ impl KinoWorkspaceView {
         });
     }
 
-    fn submit_chat(&mut self, _cx: &mut Context<Self>) {
+    fn submit_chat(&mut self, intent: ChatSendIntent, _cx: &mut Context<Self>) {
         let text = message_with_tools(&self.state.chat_tools, self.chat_draft.trim());
         if text.is_empty() {
             return;
@@ -2875,26 +2906,6 @@ impl KinoWorkspaceView {
             .then(|| self.state.pointed_spot.take())
             .flatten()
             .filter(|_| range.is_none());
-        let next_id = self.state.chat_messages.len() + 1;
-        self.state.chat_messages.push(ChatMessage {
-            id: format!("msg-local-{next_id}"),
-            sender: "You".to_string(),
-            is_user: true,
-            text: text.clone(),
-            timestamp_label: "Just now".to_string(),
-            frame_time_secs: frame_time,
-            is_frame_note: frame_time.is_some(),
-            work_steps: Vec::new(),
-            project_rev: Some(self.state.project.rev),
-        });
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
-        self.state.voice.working = true;
-        self.state.voice.work_started_at_ms = now_ms;
-        self.state.voice.work_phase = "Working on your note".to_string();
-        self.state.voice.headline = "Working on your note...".to_string();
         // Timeline items selected via "Ask Agent" accompany the note so the agent knows which
         // clips/shots to edit, while the user's bubble stays concise.
         let pointed = std::mem::take(&mut self.state.pointed_items);
@@ -2911,7 +2922,68 @@ impl KinoWorkspaceView {
             format!("[Selected on timeline: {}]\n{text}", refs.join(", "))
         };
         let (w, h) = (self.state.project.width, self.state.project.height);
-        match (range, spot, frame_time) {
+        let spot_px =
+            spot.map(|(x, y)| ((x * w as f32).round() as i64, (y * h as f32).round() as i64));
+
+        let working = self.any_agent_working();
+        let effective = match (intent, working) {
+            (ChatSendIntent::Queue, true) | (ChatSendIntent::Normal, true) => ChatSendIntent::Queue,
+            (ChatSendIntent::Steer, _) => ChatSendIntent::Steer,
+            _ => ChatSendIntent::Normal,
+        };
+
+        if effective == ChatSendIntent::Queue {
+            let next_id = self.state.queued_messages.len() + 1;
+            self.state
+                .queued_messages
+                .push(crate::state::QueuedChatItem {
+                    id: format!("q-local-{next_id}"),
+                    text,
+                    frame_time_secs: frame_time,
+                });
+            self.state.status_flash = Some("Queued for after this turn.".to_string());
+            self.send_bridge_cmd(UiCommand::QueueChat {
+                text: agent_text,
+                frame_time,
+                range,
+                spot: spot_px,
+            });
+            return;
+        }
+
+        let next_id = self.state.chat_messages.len() + 1;
+        self.state.chat_messages.push(ChatMessage {
+            id: format!("msg-local-{next_id}"),
+            sender: "You".to_string(),
+            is_user: true,
+            text,
+            timestamp_label: "Just now".to_string(),
+            frame_time_secs: frame_time,
+            is_frame_note: frame_time.is_some(),
+            work_steps: Vec::new(),
+            project_rev: Some(self.state.project.rev),
+        });
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        self.state.voice.working = true;
+        self.state.voice.work_started_at_ms = now_ms;
+        if effective == ChatSendIntent::Steer {
+            self.state.voice.work_phase = "Steering agent".to_string();
+            self.state.voice.headline = "Steering agent...".to_string();
+            self.state.status_flash = Some("Steering agent now.".to_string());
+            self.send_bridge_cmd(UiCommand::SteerChat {
+                text: agent_text,
+                frame_time,
+                range,
+                spot: spot_px,
+            });
+            return;
+        }
+        self.state.voice.work_phase = "Working on your note".to_string();
+        self.state.voice.headline = "Working on your note...".to_string();
+        match (range, spot_px, frame_time) {
             (Some((start, end)), _, _) => self.send_bridge_cmd(UiCommand::SendRangeNote {
                 text: agent_text,
                 start,
@@ -2920,8 +2992,8 @@ impl KinoWorkspaceView {
             (None, Some((x, y)), Some(time)) => self.send_bridge_cmd(UiCommand::SendSpotNote {
                 text: agent_text,
                 time,
-                x: (x * w as f32).round() as i64,
-                y: (y * h as f32).round() as i64,
+                x,
+                y,
             }),
             _ => self.send_bridge_cmd(UiCommand::SendChat {
                 text: agent_text,
@@ -3264,7 +3336,58 @@ impl KinoWorkspaceView {
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
             DrawerEvent::SendChat => {
-                self.submit_chat(cx);
+                self.submit_chat(ChatSendIntent::Normal, cx);
+            }
+            DrawerEvent::QueueChat => {
+                self.submit_chat(ChatSendIntent::Queue, cx);
+            }
+            DrawerEvent::SteerChat => {
+                self.submit_chat(ChatSendIntent::Steer, cx);
+            }
+            DrawerEvent::SendQueuedNow(queued_id) => {
+                if self.engine_off() {
+                    return;
+                }
+                let was_working = self.any_agent_working();
+                if let Some(pos) = self
+                    .state
+                    .queued_messages
+                    .iter()
+                    .position(|q| q.id == queued_id)
+                {
+                    let item = self.state.queued_messages.remove(pos);
+                    let next_id = self.state.chat_messages.len() + 1;
+                    self.state.chat_messages.push(ChatMessage {
+                        id: format!("msg-local-{next_id}"),
+                        sender: "You".to_string(),
+                        is_user: true,
+                        text: item.text,
+                        timestamp_label: "Just now".to_string(),
+                        frame_time_secs: item.frame_time_secs,
+                        is_frame_note: item.frame_time_secs.is_some(),
+                        work_steps: Vec::new(),
+                        project_rev: Some(self.state.project.rev),
+                    });
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|d| i64::try_from(d.as_millis()).ok());
+                    self.state.voice.working = true;
+                    self.state.voice.work_started_at_ms = now_ms;
+                    if was_working {
+                        self.state.voice.work_phase = "Steering agent".to_string();
+                        self.state.voice.headline = "Steering agent...".to_string();
+                        self.state.status_flash = Some("Steering agent now.".to_string());
+                    } else {
+                        self.state.voice.work_phase = "Working on your note".to_string();
+                        self.state.voice.headline = "Working on your note...".to_string();
+                    }
+                }
+                self.send_bridge_cmd(UiCommand::SendQueuedChatNow { queued_id });
+            }
+            DrawerEvent::RemoveQueued(queued_id) => {
+                self.state.queued_messages.retain(|q| q.id != queued_id);
+                self.send_bridge_cmd(UiCommand::RemoveQueuedChat { queued_id });
             }
             DrawerEvent::ToggleCommentOnFrame => {
                 self.comment_on_frame = !self.comment_on_frame;
@@ -10129,5 +10252,118 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.state.new_video_prompt.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn composer_queues_on_enter_and_steers_on_cmd_enter_while_working(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(register_workspace_keybindings);
+        let tmp =
+            std::env::temp_dir().join(format!("kino-shell-queue-steer-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let mut cfg = kino_agent::ServiceConfig::new(&tmp);
+        cfg.no_outside = true;
+        let service = std::sync::Arc::new(kino_agent::AgentService::open(cfg).expect("service"));
+        let (bridge, mut cmd_rx) =
+            LiveDesktopBridge::new_test_capture(service, rt.handle().clone());
+
+        let mut state = AppState::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Live;
+        state.drawer_open = true;
+        state.drawer_tab = DrawerTab::Chat;
+        state.voice.working = true;
+        state.voice.headline = "Working...".to_string();
+        let initial_msgs = state.chat_messages.len();
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut v =
+                KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx);
+            v.live_bridge = Some(bridge);
+            v
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+            v.chat_draft = "add punchy beat cuts".to_string();
+            cx.notify();
+        });
+        cx.refresh().ok();
+
+        // Enter while working queues the prompt without interrupting the active turn.
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.chat_draft.is_empty());
+            assert_eq!(v.state.chat_messages.len(), initial_msgs);
+            assert_eq!(v.state.queued_messages.len(), 1);
+            assert_eq!(v.state.queued_messages[0].text, "add punchy beat cuts");
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::QueueChat { ref text, .. }) if text == "add punchy beat cuts"
+        ));
+
+        // Typing a second prompt and pressing Cmd+Enter immediately steers instead of queuing.
+        view.update(cx, |v, cx| {
+            v.chat_draft = "switch to darker lighting now".to_string();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("cmd-enter");
+        view.read_with(cx, |v, _| {
+            assert!(v.chat_draft.is_empty());
+            assert_eq!(v.state.chat_messages.len(), initial_msgs + 1);
+            assert_eq!(
+                v.state.chat_messages.last().unwrap().text,
+                "switch to darker lighting now"
+            );
+            assert_eq!(v.state.voice.work_phase, "Steering agent");
+            // The previously queued item remains waiting in the queue.
+            assert_eq!(v.state.queued_messages.len(), 1);
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::SteerChat { ref text, .. }) if text == "switch to darker lighting now"
+        ));
+
+        // Promoting the queued item removes it from queued_messages and sends SendQueuedChatNow.
+        let queued_id = view.read_with(cx, |v, _| v.state.queued_messages[0].id.clone());
+        view.update_in(cx, |v, window, cx| {
+            v.handle_drawer_event(DrawerEvent::SendQueuedNow(queued_id.clone()), window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.state.queued_messages.is_empty());
+            assert_eq!(v.state.chat_messages.len(), initial_msgs + 2);
+            assert_eq!(
+                v.state.chat_messages.last().unwrap().text,
+                "add punchy beat cuts"
+            );
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::SendQueuedChatNow { queued_id: ref id }) if id == &queued_id
+        ));
+
+        // Queueing and then removing drops the queued item cleanly and emits RemoveQueuedChat.
+        view.update_in(cx, |v, window, cx| {
+            v.chat_draft = "throwaway idea".to_string();
+            v.handle_drawer_event(DrawerEvent::QueueChat, window, cx);
+        });
+        let _ = cmd_rx.try_recv(); // QueueChat
+        let remove_id = view.read_with(cx, |v, _| v.state.queued_messages[0].id.clone());
+        view.update_in(cx, |v, window, cx| {
+            v.handle_drawer_event(DrawerEvent::RemoveQueued(remove_id.clone()), window, cx);
+        });
+        view.read_with(cx, |v, _| {
+            assert!(v.state.queued_messages.is_empty());
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().ok(),
+            Some(UiCommand::RemoveQueuedChat { queued_id: ref id }) if id == &remove_id
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

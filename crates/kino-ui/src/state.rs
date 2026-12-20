@@ -907,6 +907,15 @@ pub struct ChatMessage {
     pub project_rev: Option<u64>,
 }
 
+/// One prompt waiting in the queue to run automatically after the active agent turn finishes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QueuedChatItem {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub frame_time_secs: Option<f64>,
+}
+
 /// Single tool call inside Drawer -> `Activity`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallItem {
@@ -1400,6 +1409,9 @@ pub struct AppState {
     pub lanes: crate::lanes::TimelineLanes,
     pub voice: VoiceState,
     pub chat_messages: Vec<ChatMessage>,
+    /// Prompts waiting to run automatically after the current agent turn finishes.
+    #[serde(default)]
+    pub queued_messages: Vec<QueuedChatItem>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
     /// What the agent studies now (found and saved references), shown in the activity view.
@@ -1699,6 +1711,7 @@ impl AppState {
                 work_phase: String::new(),
             },
             chat_messages: Vec::new(),
+            queued_messages: Vec::new(),
             activity_turns: Vec::new(),
             crew: Vec::new(),
             studying: StudyingView::default(),

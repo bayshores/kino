@@ -95,6 +95,14 @@ pub enum DrawerEvent {
     ToggleWorkSteps(String),
     FocusComposer,
     SendChat,
+    /// Queue the typed note to run automatically after the active agent turn finishes.
+    QueueChat,
+    /// Interrupt the active turn and immediately steer the agent with the typed note.
+    SteerChat,
+    /// Promote a queued prompt to run now (steers when working, sends when idle).
+    SendQueuedNow(String),
+    /// Remove a waiting prompt from the queue.
+    RemoveQueued(String),
     ToggleCommentOnFrame,
     /// Clears timeline items attached for `Ask Agent`.
     ClearPointedItems,
@@ -2651,13 +2659,13 @@ where
 }
 
 /// A small quiet label over a card ("Blocked edit", "Missing media").
-fn card_label(text: &'static str, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn card_label(text: impl Into<SharedString>, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
     div()
         .font_family(fonts.display.clone())
         .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(quiet_ink(theme))
-        .child(text)
+        .child(text.into())
 }
 
 /// The frame shared by the stopped-edit and material-need cards.
@@ -2982,8 +2990,12 @@ where
     let plus_btn = ease_tones("chat-add-tool-tone", plus_btn, picker_open, plus_tones);
 
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
-    let show_stop = any_working && input.composer_text.trim().is_empty();
+    let has_text = !input.composer_text.trim().is_empty();
+    let show_stop = any_working && !has_text;
+    let show_queue_steer = any_working && has_text;
     let on_stop_composer = on_event.clone();
+    let on_queue = on_event.clone();
+    let on_steer = on_event.clone();
     // Matte look: a compact row. Tall capsules made the composer the heaviest thing on screen.
     let row_h = if matte { 32.0 } else { 46.0 };
     let primary_btn = if show_stop {
@@ -3021,6 +3033,81 @@ where
                 .child(crate::components::control_wash(999.0, true, theme))
                 .child("Stop")
         }
+        .into_any_element()
+    } else if show_queue_steer {
+        let queue_bg = if dark {
+            hexa(0xffffff14)
+        } else {
+            hexa(0x12161f10)
+        };
+        let queue_btn = div()
+            .id("chat-queue")
+            .role(gpui::Role::Button)
+            .aria_label("Queue for after this turn")
+            .h(px(row_h))
+            .px(px(if matte { 12.0 } else { 15.0 }))
+            .rounded(px(999.0))
+            .flex_shrink_0()
+            .relative()
+            .bg(queue_bg)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .font_family(fonts.display.clone())
+            .text_size(px(if matte { 12.5 } else { 13.5 }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.fg0)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_queue(DrawerEvent::QueueChat, window, cx);
+            })
+            .child(crate::components::control_wash(999.0, false, theme))
+            .child("Queue");
+
+        let steer_mat = if matte {
+            OpticalMaterial::SoftCapLens { sapphire: false }
+        } else {
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
+        };
+        let steer_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
+        let steer_btn = div()
+            .id("chat-steer")
+            .role(gpui::Role::Button)
+            .aria_label("Steer agent now")
+            .h(px(row_h))
+            .px(px(if matte { 13.0 } else { 18.0 }))
+            .rounded(px(999.0))
+            .flex_shrink_0()
+            .relative()
+            .shadow(optical_drop_shadows(steer_mat, false, theme))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .font_family(fonts.display.clone())
+            .text_size(px(if matte { 12.5 } else { 13.5 }))
+            .font_weight(FontWeight::BOLD)
+            .text_color(steer_ink)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_steer(DrawerEvent::SteerChat, window, cx);
+            })
+            .child(optical_surface_backdrop(steer_mat, 999.0, theme))
+            .child(crate::components::control_wash(999.0, true, theme))
+            .child("Steer");
+
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(queue_btn)
+            .child(steer_btn)
+            .into_any_element()
     } else {
         let send_mat = if matte {
             OpticalMaterial::SoftCapLens { sapphire: false }
@@ -3054,7 +3141,16 @@ where
             .child(crate::components::control_wash(999.0, true, theme))
             .when(!matte, |d| d.child(start_shutter_mark(send_ink)))
             .child("Send")
+            .into_any_element()
     };
+
+    let composer = composer.children(render_queued_strip(
+        &state.queued_messages,
+        any_working,
+        theme,
+        fonts,
+        on_event.clone(),
+    ));
 
     // The brushed well reads as gray stripes on a light panel: use a clean white field there.
     let field = if theme.mode == ThemeMode::Dark || matte {
@@ -3076,6 +3172,11 @@ where
         .gap(px(6.0))
         .child(plus_btn)
         .child(at_pill);
+    let placeholder = if any_working {
+        "Queue next or steer..."
+    } else {
+        "Ask kino..."
+    };
     let text_input = div()
         .id("chat-composer-input")
         .min_w(px(0.0))
@@ -3088,7 +3189,7 @@ where
         .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
         .child(render_editable_multiline(
             input.composer_text,
-            "Ask kino...",
+            placeholder,
             input.composer_focused,
             theme.fg2,
             theme.fg0,
@@ -3096,8 +3197,9 @@ where
         ));
 
     // A short note sits on one row between the tools and Send. A note too long for that
-    // narrow gap gets the full width, with the tools and Send on a row under it.
-    let one_row_text_w = (width - COMPOSER_ROW_CHROME_W).max(40.0);
+    // narrow gap gets the full width, with the tools and actions on a row under it.
+    let extra_action_w = if show_queue_steer { 82.0 } else { 0.0 };
+    let one_row_text_w = (width - (COMPOSER_ROW_CHROME_W + extra_action_w)).max(40.0);
     let note = input.composer_text;
     // Once stacked it stays stacked until the note is clearly short again (80% of the row), so
     // typing or deleting around the limit does not flip the box back and forth.
@@ -3215,6 +3317,146 @@ where
                 .child(primary_btn),
         )
     })
+}
+
+/// Compact tonal strip above the composer showing prompts queued to run after this turn.
+fn render_queued_strip<F>(
+    queued: &[crate::state::QueuedChatItem],
+    any_working: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Option<Div>
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    if queued.is_empty() {
+        return None;
+    }
+    let dark = theme.mode == ThemeMode::Dark;
+    let pill_bg = if dark {
+        hexa(0xffffff12)
+    } else {
+        hexa(0x12161f0e)
+    };
+    let heading = if queued.len() == 1 {
+        "Next up".to_string()
+    } else {
+        format!("Next up ({})", queued.len())
+    };
+    let send_label = if any_working { "Steer" } else { "Send" };
+    let items_list = div()
+        .id("chat-queued-list")
+        .w_full()
+        .max_h(px(210.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .children(queued.iter().map(|item| {
+            let send_id = item.id.clone();
+            let remove_id = item.id.clone();
+            let on_send_now = on_event.clone();
+            let on_remove = on_event.clone();
+            let display = match item.frame_time_secs {
+                Some(t) => format!("[{}] {}", format_short_time(t), item.text),
+                None => item.text.clone(),
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(13.0))
+                        .line_height(px(18.0))
+                        .text_color(theme.fg0)
+                        .line_clamp(2)
+                        .child(display),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("queued-send-{}", item.id)))
+                                .role(gpui::Role::Button)
+                                .aria_label(if any_working {
+                                    "Steer agent with this queued prompt now"
+                                } else {
+                                    "Send this queued prompt now"
+                                })
+                                .h(px(Geometry::BTN_COMPACT_H))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .relative()
+                                .bg(pill_bg)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg0)
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .child(crate::components::control_wash(999.0, false, theme))
+                                .on_click(move |_, window, cx| {
+                                    on_send_now(
+                                        DrawerEvent::SendQueuedNow(send_id.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child(send_label),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("queued-remove-{}", item.id)))
+                                .role(gpui::Role::Button)
+                                .aria_label("Remove queued prompt")
+                                .h(px(Geometry::BTN_COMPACT_H))
+                                .px(px(12.0))
+                                .rounded(px(999.0))
+                                .relative()
+                                .bg(pill_bg)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.fg1)
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .child(crate::components::control_wash(999.0, false, theme))
+                                .on_click(move |_, window, cx| {
+                                    on_remove(
+                                        DrawerEvent::RemoveQueued(remove_id.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child("Remove"),
+                        ),
+                )
+        }));
+
+    Some(
+        answer_card(theme)
+            .mt(px(4.0))
+            .mb(px(8.0))
+            .gap(px(8.0))
+            .child(card_label(heading, theme, fonts))
+            .child(items_list),
+    )
 }
 
 /// Fill, rim and ink of a small toggle.

@@ -19,7 +19,8 @@ use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
 use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs};
 use kino_agent::providers::{
-    McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, run_provider_turn,
+    ChatStreamEvent, McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode,
+    run_provider_turn,
 };
 use kino_agent::ready::resolve_login_path;
 use kino_agent::setup::{SetupClient, SetupOptions, SingleClient, home_data_dir};
@@ -49,11 +50,11 @@ use crate::state::{
     CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
     FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption,
     NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote,
-    PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter, QualityCheck, REACTION_MARK_LAG_SECS,
-    ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary, SettingsState,
-    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint, StoppedEdit,
-    StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment, VoiceState, WorkStep,
-    format_short_time,
+    PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter, QualityCheck, QueuedChatItem,
+    REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary,
+    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
+    StoppedEdit, StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment,
+    VoiceState, WorkStep, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -106,6 +107,28 @@ pub enum UiCommand {
     SendChat {
         text: String,
         frame_time: Option<f64>,
+    },
+    /// Queue a prompt to run automatically once the active agent turn finishes.
+    QueueChat {
+        text: String,
+        frame_time: Option<f64>,
+        range: Option<(f64, f64)>,
+        spot: Option<(i64, i64)>,
+    },
+    /// Interrupt the active turn and immediately steer the agent with this prompt.
+    SteerChat {
+        text: String,
+        frame_time: Option<f64>,
+        range: Option<(f64, f64)>,
+        spot: Option<(i64, i64)>,
+    },
+    /// Promote a queued prompt to run now (steering if the agent is working).
+    SendQueuedChatNow {
+        queued_id: String,
+    },
+    /// Remove a queued prompt without sending it.
+    RemoveQueuedChat {
+        queued_id: String,
     },
     /// A note about the stretch of time the person pointed at on the timeline.
     SendRangeNote {
@@ -311,6 +334,7 @@ pub struct WorkspaceSyncPayload {
     pub desk: Vec<crate::desk::DeskEntry>,
     pub plan_progress: Option<PlanProgress>,
     pub chat_messages: Vec<ChatMessage>,
+    pub queued_messages: Vec<QueuedChatItem>,
     pub activity_turns: Vec<ActivityTurn>,
     pub crew: Vec<CrewMember>,
     pub checks: Vec<QualityCheck>,
@@ -461,6 +485,7 @@ impl WorkspaceSyncPayload {
             state.desk = self.desk.clone();
             state.plan_progress = self.plan_progress.clone();
             state.chat_messages = self.chat_messages.clone();
+            state.queued_messages = self.queued_messages.clone();
             state.activity_turns = self.activity_turns.clone();
             state.crew = self.crew.clone();
             state.checks = self.checks.clone();
@@ -551,6 +576,7 @@ impl WorkspaceSyncPayload {
             state.desk.clear();
             state.plan_progress = None;
             state.chat_messages.clear();
+            state.queued_messages.clear();
             state.activity_turns.clear();
             state.crew = self.crew.clone();
             state.checks.clear();
@@ -662,6 +688,28 @@ pub struct LiveDesktopBridge {
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     event_rx: Arc<Mutex<VecDeque<LiveEvent>>>,
     notify_tx: broadcast::Sender<()>,
+}
+
+#[cfg(test)]
+impl LiveDesktopBridge {
+    /// Lightweight test bridge that captures outgoing `UiCommand`s without running background tasks.
+    pub(crate) fn new_test_capture(
+        service: Arc<AgentService>,
+        rt: tokio::runtime::Handle,
+    ) -> (Self, mpsc::UnboundedReceiver<UiCommand>) {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (notify_tx, _) = broadcast::channel(8);
+        (
+            Self {
+                service,
+                rt,
+                cmd_tx,
+                event_rx: Arc::new(Mutex::new(VecDeque::new())),
+                notify_tx,
+            },
+            cmd_rx,
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1646,6 +1694,7 @@ pub fn build_clean_empty_state(
             work_phase: String::new(),
         },
         chat_messages: Vec::new(),
+        queued_messages: Vec::new(),
         activity_turns: Vec::new(),
         crew: Vec::new(),
         checks: Vec::new(),
@@ -2460,6 +2509,7 @@ async fn handle_ui_command(
                             None,
                             None,
                             None,
+                            false,
                         )
                         .await
                         {
@@ -2643,15 +2693,22 @@ async fn handle_ui_command(
 
         UiCommand::SendChat { .. }
         | UiCommand::SendRangeNote { .. }
-        | UiCommand::SendSpotNote { .. } => {
-            let (text, frame_time, range, spot) = match cmd {
+        | UiCommand::SendSpotNote { .. }
+        | UiCommand::SteerChat { .. } => {
+            let (text, frame_time, range, spot, steer) = match cmd {
                 UiCommand::SendRangeNote { text, start, end } => {
-                    (text, Some(start), Some((start, end)), None)
+                    (text, Some(start), Some((start, end)), None, false)
                 }
-                UiCommand::SendChat { text, frame_time } => (text, frame_time, None, None),
+                UiCommand::SendChat { text, frame_time } => (text, frame_time, None, None, false),
                 UiCommand::SendSpotNote { text, time, x, y } => {
-                    (text, Some(time), None, Some((x, y)))
+                    (text, Some(time), None, Some((x, y)), false)
                 }
+                UiCommand::SteerChat {
+                    text,
+                    frame_time,
+                    range,
+                    spot,
+                } => (text, frame_time, range, spot, true),
                 _ => return,
             };
             let trimmed = text.trim();
@@ -2668,7 +2725,8 @@ async fn handle_ui_command(
                 );
                 return;
             };
-            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
+            match send_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot, steer)
+                .await
             {
                 Ok((flash, start)) => {
                     bridge_state.note_agent_start(&pid, &start);
@@ -2680,6 +2738,105 @@ async fn handle_ui_command(
                     push_event(queue, notify, LiveEvent::ErrorFlash(err));
                 }
             }
+        }
+
+        UiCommand::QueueChat {
+            text,
+            frame_time,
+            range,
+            spot,
+        } => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(
+                        "Create or open a video before queueing a message.".to_string(),
+                    ),
+                );
+                return;
+            };
+            match queue_chat_message_live(service, rt, &pid, trimmed, frame_time, range, spot).await
+            {
+                Ok((flash, maybe_start)) => {
+                    if let Some(start) = maybe_start {
+                        bridge_state.note_agent_start(&pid, &start);
+                    }
+                    bridge_state.mark_storage_dirty();
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::SendQueuedChatNow { queued_id } => {
+            let Some(pid) = service.current_project().read() else {
+                return;
+            };
+            let thread = match service.chat().thread_for_project(service, &pid).await {
+                Ok(Some(t)) => t,
+                _ => return,
+            };
+            let was_running = thread.state.is_alive() || service.chat().is_running(&thread.id);
+            let removed = match service
+                .chat()
+                .remove_queued(service, &thread.id, &queued_id)
+            {
+                Ok(Some(item)) => item,
+                Ok(None) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    return;
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not send queued message: {err}")),
+                    );
+                    return;
+                }
+            };
+            match send_chat_message_live(
+                service,
+                rt,
+                &pid,
+                &removed.text,
+                removed.frame_time_secs(),
+                removed.range_secs(),
+                removed.spot,
+                was_running,
+            )
+            .await
+            {
+                Ok((flash, start)) => {
+                    bridge_state.note_agent_start(&pid, &start);
+                    bridge_state.mark_storage_dirty();
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::RemoveQueuedChat { queued_id } => {
+            let Some(pid) = service.current_project().read() else {
+                return;
+            };
+            if let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await {
+                let _ = service
+                    .chat()
+                    .remove_queued(service, &thread.id, &queued_id);
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
         }
 
         UiCommand::RetryAgent => {
@@ -3730,6 +3887,7 @@ async fn retry_agent(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_chat_message_live(
     service: &AgentService,
     rt: &tokio::runtime::Handle,
@@ -3738,10 +3896,11 @@ async fn send_chat_message_live(
     frame_time: Option<f64>,
     range: Option<(f64, f64)>,
     spot: Option<(i64, i64)>,
+    steer: bool,
 ) -> Result<(String, AgentStart), String> {
     // A pointed range starts where the note's time is.
     let frame_time = range.map(|(start, _)| start).or(frame_time);
-    // A spot clicked on the frame: the note points at that 1×1 area of the scene.
+    // A spot clicked on the frame: the note points at that 1x1 area of the scene.
     let area = spot.map(|(x, y)| json!({ "x": x, "y": y, "width": 1, "height": 1 }));
     // 1. If pinned to a frame timestamp, persist as a real frame-pinned note + store comment.
     let mut note_id: Option<String> = None;
@@ -3777,10 +3936,10 @@ async fn send_chat_message_live(
             .map(ToString::to_string);
     }
 
-    // 2. Ensure a persisted ChatThread exists for this project and append the user message.
+    // 2. Ensure a persisted ChatThread exists for this project.
     let settings = service.dashboard_state().settings();
     let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
-    let thread = match service.chat().thread_for_project(service, project_id).await {
+    let mut thread = match service.chat().thread_for_project(service, project_id).await {
         Ok(Some(existing)) => existing,
         Ok(None) => service
             .chat()
@@ -3789,6 +3948,15 @@ async fn send_chat_message_live(
             .map_err(|e| format!("Could not create chat thread: {e}"))?,
         Err(err) => return Err(format!("Could not load chat thread: {err}")),
     };
+
+    // When steering an active turn, cancel it cleanly first and reload the thread so we pick up
+    // the latest provider session ID before launching the replacement turn.
+    if steer {
+        let _ = service.chat().cancel_run(service, &thread.id);
+        if let Ok(Some(fresh)) = service.chat().load_thread(&thread.id) {
+            thread = fresh;
+        }
+    }
 
     let display_text = match (range, frame_time) {
         (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
@@ -3817,7 +3985,7 @@ async fn send_chat_message_live(
         .update(project_id, |st| {
             let id = format!("M{}", st.inbox.len() + 1);
             // noteId lets the agent's next call mark the note as being worked on.
-            st.inbox.push(json!({
+            let mut entry = json!({
                 "id": id,
                 "from": "You",
                 "text": inbox_text,
@@ -3825,19 +3993,68 @@ async fn send_chat_message_live(
                 "range": range.map(|(start, end)| json!([start, end])),
                 "area": area,
                 "noteId": note_id,
-            }));
+            });
+            if steer {
+                entry["steer"] = json!(true);
+            }
+            st.inbox.push(entry);
         })
         .await;
 
     // 4. Start the agent app's turn on this note, when it can run here.
-    let start = Box::pin(start_agent_run(service, rt, &thread, &display_text)).await?;
-    let flash = match (&start, frame_time) {
-        (AgentStart::Started(label), _) => format!("Sent to {label}."),
-        (AgentStart::Missing(label), _) => format!("{label} is not set up on this Mac."),
-        (AgentStart::Off, Some(t)) => format!("Pinned note at {}.", format_short_time(t)),
-        (AgentStart::Off, None) => "Message saved for Agent.".to_string(),
+    let start = start_agent_run(service, rt, &thread, &display_text).await?;
+    let flash = match (&start, frame_time, steer) {
+        (AgentStart::Started(label), _, true) => format!("Steering {label} now."),
+        (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
+        (AgentStart::Missing(label), _, _) => format!("{label} is not set up on this Mac."),
+        (AgentStart::Off, _, true) => "Steer note saved for Agent.".to_string(),
+        (AgentStart::Off, Some(t), false) => format!("Pinned note at {}.", format_short_time(t)),
+        (AgentStart::Off, None, false) => "Message saved for Agent.".to_string(),
     };
     Ok((flash, start))
+}
+
+/// Queue a prompt to run automatically once the active agent turn finishes. If the agent already
+/// became idle before the command arrived, sends it right away so nothing gets stranded.
+async fn queue_chat_message_live(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    project_id: &str,
+    text: &str,
+    frame_time: Option<f64>,
+    range: Option<(f64, f64)>,
+    spot: Option<(i64, i64)>,
+) -> Result<(String, Option<AgentStart>), String> {
+    let settings = service.dashboard_state().settings();
+    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
+    let thread = match service.chat().thread_for_project(service, project_id).await {
+        Ok(Some(existing)) => existing,
+        Ok(None) => service
+            .chat()
+            .create_thread(service, provider, Some(project_id))
+            .await
+            .map_err(|e| format!("Could not create chat thread: {e}"))?,
+        Err(err) => return Err(format!("Could not load chat thread: {err}")),
+    };
+    let crew_working = service.crew().snapshot().live.iter().any(|p| {
+        p.name != "Desktop"
+            && p.project_id.as_deref() == Some(project_id)
+            && (p.running > 0 || p.phase == "working")
+    });
+    let agent_busy =
+        thread.state.is_alive() || service.chat().is_running(&thread.id) || crew_working;
+    if !agent_busy {
+        let (flash, start) = send_chat_message_live(
+            service, rt, project_id, text, frame_time, range, spot, false,
+        )
+        .await?;
+        return Ok((flash, Some(start)));
+    }
+    service
+        .chat()
+        .enqueue_message(service, &thread.id, text, frame_time, range, spot)
+        .map_err(|e| format!("Could not queue message: {e}"))?;
+    Ok(("Queued for after this turn.".to_string(), None))
 }
 
 /// What happened to the agent app when a note was sent.
@@ -3854,97 +4071,161 @@ enum AgentStart {
 /// Starts a background turn of the chosen agent app on `prompt`, streaming into `ChatManager`.
 /// The app is looked up across the login shell's PATH and common tool folders, because an app
 /// opened from Finder gets only `/usr/bin:/bin:/usr/sbin:/sbin`.
-async fn start_agent_run(
-    service: &AgentService,
-    rt: &tokio::runtime::Handle,
-    thread: &kino_agent::chat::ChatThread,
-    prompt: &str,
-) -> Result<AgentStart, String> {
-    if service.config().no_outside || kino_platform::is_outside_blocked() {
-        return Ok(AgentStart::Off);
-    }
-    let settings = service.dashboard_state().settings();
-    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
-    let target_provider = thread.routing.target_provider.unwrap_or(provider);
-    let agent_env = service.ready_probe().effective_env().await;
-    let Some(program) = find_provider_binary(target_provider, &agent_env) else {
-        return Ok(AgentStart::Missing(target_provider.label().to_string()));
-    };
-    let cancel_rx = service
-        .chat()
-        .start_run(service, &thread.id)
-        .map_err(|e| format!("Could not start agent turn: {e}"))?;
-
-    let chat_dir = service
-        .config()
-        .data_dir
-        .join("agent")
-        .join("chat")
-        .join(&thread.id);
-    let work_dir = chat_dir.join("work");
-    let kino_bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(ToString::to_string))
-        .unwrap_or_else(|| "kino".to_string());
-    let app_key = target_provider.as_str();
-    let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
-    let saved_model = settings.agents.models.get(app_key).map(String::as_str);
-    let launch = model_cache.launch(
-        target_provider,
-        saved_model,
-        settings.agents.efforts.get(app_key).map(String::as_str),
-    );
-    let watches_video =
-        model_cache.watches_video(target_provider, launch.model.as_deref(), saved_model);
-
-    let config = ProviderConfig {
-        kind: target_provider,
-        program,
-        cwd: work_dir,
-        folder: chat_dir,
-        mcp: McpServerSpec {
-            command: kino_bin,
-            args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
-            env: std::collections::BTreeMap::new(),
-        },
-        session: thread.session.clone(),
-        // The chosen model and effort while the app still lists them; otherwise its own.
-        model: launch.model,
-        effort: launch.effort,
-        tools: match settings.agents.tools {
-            kino_schema::AgentTools::Read => ProviderToolsMode::Read,
-            kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
-        },
-        stream: true,
-        watches_video,
-        // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
-        env_overrides: agent_env
-            .get("PATH")
-            .map(|p| std::collections::BTreeMap::from([("PATH".to_string(), p.clone())]))
-            .unwrap_or_default(),
-    };
-
-    let svc_bg = service.clone();
-    let thread_id = thread.id.clone();
-    let prompt_owned = prompt.to_string();
-    rt.spawn(async move {
-        let outcome = run_provider_turn(
-            &config,
-            &prompt_owned,
-            |ev| {
-                let _ = svc_bg.chat().apply_provider_event(&svc_bg, &thread_id, &ev);
-            },
-            cancel_rx,
-        )
-        .await;
-        if let Err(err) = outcome {
-            let _ =
-                svc_bg
-                    .chat()
-                    .finish_run(&svc_bg, &thread_id, false, None, Some(&err.to_string()));
+fn start_agent_run<'a>(
+    service: &'a AgentService,
+    rt: &'a tokio::runtime::Handle,
+    thread: &'a kino_agent::chat::ChatThread,
+    prompt: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AgentStart, String>> + Send + 'a>> {
+    Box::pin(async move {
+        if service.config().no_outside || kino_platform::is_outside_blocked() {
+            return Ok(AgentStart::Off);
         }
-    });
-    Ok(AgentStart::Started(target_provider.label().to_string()))
+        let settings = service.dashboard_state().settings();
+        let provider =
+            ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
+        let target_provider = thread.routing.target_provider.unwrap_or(provider);
+        let agent_env = service.ready_probe().effective_env().await;
+        let Some(program) = find_provider_binary(target_provider, &agent_env) else {
+            return Ok(AgentStart::Missing(target_provider.label().to_string()));
+        };
+        let (run_id, cancel_rx) = service
+            .chat()
+            .start_run_tracked(service, &thread.id)
+            .map_err(|e| format!("Could not start agent turn: {e}"))?;
+
+        let chat_dir = service
+            .config()
+            .data_dir
+            .join("agent")
+            .join("chat")
+            .join(&thread.id);
+        let work_dir = chat_dir.join("work");
+        let kino_bin = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(ToString::to_string))
+            .unwrap_or_else(|| "kino".to_string());
+        let app_key = target_provider.as_str();
+        let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
+        let saved_model = settings.agents.models.get(app_key).map(String::as_str);
+        let launch = model_cache.launch(
+            target_provider,
+            saved_model,
+            settings.agents.efforts.get(app_key).map(String::as_str),
+        );
+        let watches_video =
+            model_cache.watches_video(target_provider, launch.model.as_deref(), saved_model);
+
+        let config = ProviderConfig {
+            kind: target_provider,
+            program,
+            cwd: work_dir,
+            folder: chat_dir,
+            mcp: McpServerSpec {
+                command: kino_bin,
+                args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
+                env: std::collections::BTreeMap::new(),
+            },
+            session: thread.session.clone(),
+            // The chosen model and effort while the app still lists them; otherwise its own.
+            model: launch.model,
+            effort: launch.effort,
+            tools: match settings.agents.tools {
+                kino_schema::AgentTools::Read => ProviderToolsMode::Read,
+                kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
+            },
+            stream: true,
+            watches_video,
+            // The agent gets the same wide PATH, so its own node, ffmpeg and tools resolve.
+            env_overrides: agent_env
+                .get("PATH")
+                .map(|p| std::collections::BTreeMap::from([("PATH".to_string(), p.clone())]))
+                .unwrap_or_default(),
+        };
+
+        let svc_bg = service.clone();
+        let rt_bg = rt.clone();
+        let thread_id = thread.id.clone();
+        let project_id = thread.project_id.clone();
+        let prompt_owned = prompt.to_string();
+        rt.spawn(async move {
+            let mut ended_cleanly = false;
+            let outcome = run_provider_turn(
+                &config,
+                &prompt_owned,
+                |ev| {
+                    let is_ok_end = matches!(ev, ChatStreamEvent::End { ok: true, .. });
+                    if let Ok(applied) = svc_bg
+                        .chat()
+                        .apply_provider_event_for_run(&svc_bg, &thread_id, run_id, &ev)
+                        && applied
+                        && is_ok_end
+                    {
+                        ended_cleanly = true;
+                    }
+                },
+                cancel_rx,
+            )
+            .await;
+            match outcome {
+                Ok(result) => {
+                    // Guard against providers that exit cleanly without emitting an End event.
+                    if result.ok
+                        && !result.cancelled
+                        && !ended_cleanly
+                        && svc_bg.chat().is_active_run(&thread_id, run_id)
+                        && let Ok(Some(_)) = svc_bg.chat().finish_run_for_run(
+                            &svc_bg,
+                            &thread_id,
+                            run_id,
+                            true,
+                            (!result.text.is_empty()).then_some(result.text.as_str()),
+                            None,
+                        )
+                    {
+                        ended_cleanly = true;
+                    }
+                    if result.cancelled {
+                        ended_cleanly = false;
+                    }
+                }
+                Err(err) => {
+                    ended_cleanly = false;
+                    let _ = svc_bg.chat().finish_run_for_run(
+                        &svc_bg,
+                        &thread_id,
+                        run_id,
+                        false,
+                        None,
+                        Some(&err.to_string()),
+                    );
+                }
+            }
+            // Auto-drain the next queued prompt only after a clean, uncancelled completion.
+            if ended_cleanly
+                && let Some(pid) = project_id
+                && !svc_bg.chat().is_running(&thread_id)
+                && matches!(
+                    svc_bg.chat().load_thread(&thread_id),
+                    Ok(Some(ref t)) if t.state == ChatRunState::Ended
+                )
+                && let Ok(Some(next)) = svc_bg.chat().take_next_queued(&svc_bg, &thread_id)
+            {
+                let _ = send_chat_message_live(
+                    &svc_bg,
+                    &rt_bg,
+                    &pid,
+                    &next.text,
+                    next.frame_time_secs(),
+                    next.range_secs(),
+                    next.spot,
+                    false,
+                )
+                .await;
+            }
+        });
+        Ok(AgentStart::Started(target_provider.label().to_string()))
+    })
 }
 
 /// Removes a leading frame timestamp or range tag added when a note was pinned.
@@ -4424,6 +4705,7 @@ async fn build_workspace_snapshot_inner(
     let mut brief_summary = String::new();
     let mut plan_steps = Vec::new();
     let mut chat_messages = Vec::new();
+    let mut queued_messages = Vec::new();
     let mut activity_turns = Vec::new();
     let mut checks = Vec::new();
     let mut stops = Vec::new();
@@ -4556,6 +4838,19 @@ async fn build_workspace_snapshot_inner(
 
         chat_messages =
             project_chat_messages(thread.as_ref(), &agent_state, &crew_snap.calls, &pid);
+        queued_messages = thread
+            .as_ref()
+            .map(|t| {
+                t.queued
+                    .iter()
+                    .map(|q| QueuedChatItem {
+                        id: q.id.clone(),
+                        text: q.text.clone(),
+                        frame_time_secs: q.frame_time_secs(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         notes_view = project_notes_view(&agent_state, &chat_messages);
         // What waits for the person here leads the needs list.
         for need in notes_view.needs.iter().filter(|n| n.answered.is_none()) {
@@ -4807,6 +5102,7 @@ async fn build_workspace_snapshot_inner(
         desk,
         plan_progress,
         chat_messages,
+        queued_messages,
         activity_turns,
         crew,
         checks,
@@ -8514,6 +8810,7 @@ mod tests {
             desk: state.desk.clone(),
             plan_progress: state.plan_progress.clone(),
             chat_messages: state.chat_messages.clone(),
+            queued_messages: state.queued_messages.clone(),
             activity_turns: state.activity_turns.clone(),
             crew: state.crew.clone(),
             checks: state.checks.clone(),
@@ -8817,6 +9114,7 @@ mod tests {
             created_at: "2026-12-18T10:00:00Z".into(),
             updated_at: "2026-12-18T10:00:00Z".into(),
             messages: Vec::new(),
+            queued: Vec::new(),
             permissions: Vec::new(),
             routing: Default::default(),
             state: ChatRunState::Running,
@@ -8827,6 +9125,7 @@ mod tests {
             waiting: 0,
             next_message: 1,
             next_permission: 1,
+            next_queued: 1,
             live_tools: vec![
                 kino_agent::chat::ToolCallSummary {
                     name: "read_file".into(),
@@ -9515,5 +9814,166 @@ mod tests {
         let with_board = storyboard_from_document(&board_doc);
         assert_eq!(with_board.len(), 1);
         assert_eq!(with_board[0].title, "Cold open");
+    }
+
+    #[tokio::test]
+    async fn queue_steer_promote_and_remove_live_commands_work_end_to_end() {
+        let temp = TempDir::new("queue-steer-live");
+        let mut cfg = kino_agent::ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = AgentService::open(cfg).expect("open service");
+        let mut bridge_state = BridgeRuntimeState::new();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, _) = broadcast::channel(16);
+        let rt = tokio::runtime::Handle::current();
+
+        let created = service
+            .call(
+                ToolVerb::Project,
+                json!({ "action": "create", "name": "Queue Test", "width": 1920, "height": 1080 }),
+                desktop_caller(None),
+            )
+            .await
+            .expect("create project");
+        let pid = created.data["project"].as_str().unwrap().to_string();
+        let thread = service
+            .chat()
+            .create_thread(&service, ProviderKind::ClaudeCode, Some(&pid))
+            .await
+            .expect("create thread");
+
+        // Start an active run so QueueChat holds prompts instead of sending immediately.
+        let (_run1, mut cancel1) = service
+            .chat()
+            .start_run_tracked(&service, &thread.id)
+            .expect("start run 1");
+
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::QueueChat {
+                text: "tighten intro pacing".to_string(),
+                frame_time: Some(2.0),
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::QueueChat {
+                text: "boost bass on drop".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+
+        let (snap, _) = build_workspace_snapshot(&service).await;
+        assert_eq!(snap.queued_messages.len(), 2);
+        assert_eq!(snap.queued_messages[0].text, "tighten intro pacing");
+        assert_eq!(snap.queued_messages[0].frame_time_secs, Some(2.0));
+        assert_eq!(snap.queued_messages[1].text, "boost bass on drop");
+        // Queued prompts must not leak into agent_state.inbox while waiting.
+        let agent_st = service.agent_state().read(&pid).await.unwrap();
+        assert!(agent_st.inbox.is_empty());
+
+        // Remove the second queued prompt.
+        let second_id = snap.queued_messages[1].id.clone();
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::RemoveQueuedChat {
+                queued_id: second_id,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        let (snap_after_remove, _) = build_workspace_snapshot(&service).await;
+        assert_eq!(snap_after_remove.queued_messages.len(), 1);
+
+        // Steer immediately cancels run 1, appends to chat + inbox with steer=true, and keeps queue intact.
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::SteerChat {
+                text: "use high contrast black and white".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        assert!(*cancel1.borrow_and_update());
+        let agent_st = service.agent_state().read(&pid).await.unwrap();
+        assert_eq!(agent_st.inbox.len(), 1);
+        assert_eq!(agent_st.inbox[0]["steer"], json!(true));
+        let (snap_after_steer, _) = build_workspace_snapshot(&service).await;
+        assert_eq!(snap_after_steer.queued_messages.len(), 1);
+        assert!(
+            snap_after_steer
+                .chat_messages
+                .iter()
+                .any(|m| m.text.contains("high contrast black and white"))
+        );
+
+        // Promote the remaining queued prompt immediately.
+        let first_id = snap_after_steer.queued_messages[0].id.clone();
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::SendQueuedChatNow {
+                queued_id: first_id,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        let (snap_after_promote, _) = build_workspace_snapshot(&service).await;
+        assert!(snap_after_promote.queued_messages.is_empty());
+        assert!(
+            snap_after_promote
+                .chat_messages
+                .iter()
+                .any(|m| m.text.contains("tighten intro pacing"))
+        );
+
+        // QueueChat when idle falls through and sends immediately so nothing gets stranded.
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::QueueChat {
+                text: "export preview".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        let (snap_idle, _) = build_workspace_snapshot(&service).await;
+        assert!(snap_idle.queued_messages.is_empty());
+        assert!(
+            snap_idle
+                .chat_messages
+                .iter()
+                .any(|m| m.text.contains("export preview"))
+        );
     }
 }

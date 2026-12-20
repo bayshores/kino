@@ -102,6 +102,11 @@ fn main() {
         run_pen_parity_qa();
         return;
     }
+    if std::env::var_os("KINO_QUEUE_STEER_QA").is_some() {
+        let keep = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
+        multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep.as_deref());
+        return;
+    }
     let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
     if let Some(dir) = &keep_dir {
         fs::create_dir_all(dir).expect("create keep dir");
@@ -1375,6 +1380,7 @@ ffmpeg -i out.mp4 -af ebur128 -f null -
 
     steady_menus();
     every_screen_has_no_redundant_controls();
+    multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir.as_deref());
 }
 
 /// The Home menus keep one place and size whatever the pointer rests on or picks (AGENTS.md,
@@ -1975,4 +1981,68 @@ fn run_pen_parity_qa() {
         "stationary-mouse live session must visibly animate across frames (moved={moved_frames})"
     );
     let _ = fs::remove_file(&icon_path);
+}
+
+fn multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir: Option<&std::path::Path>) {
+    use kino_ui::state::QueuedChatItem;
+    use kino_ui::{DriveStep, drive_workspace};
+
+    let temp_dir = std::env::temp_dir().join("kino-queue-steer-qa");
+    let out_dir = keep_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp_dir.clone());
+    fs::create_dir_all(&out_dir).expect("create qa out dir");
+
+    for (mode, suffix) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let mut s = AppState::demo_populated();
+        s.settings.theme_mode = mode;
+        s.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        s.screen = AppScreen::YourVideo;
+        s.stage_mode = StageMode::Live;
+        s.drawer_open = true;
+        s.drawer_tab = DrawerTab::Chat;
+        s.voice.working = true;
+        s.voice.work_phase = "Editing".to_string();
+        s.voice.headline = "Editing the hero reveal...".to_string();
+        s.queued_messages = vec![
+            QueuedChatItem {
+                id: "q-1".to_string(),
+                text: "tighten intro pacing to hit the bass drop at 0:04".to_string(),
+                frame_time_secs: Some(4.0),
+            },
+            QueuedChatItem {
+                id: "q-2".to_string(),
+                text: "add subtle warm grain over the closing logo".to_string(),
+                frame_time_secs: None,
+            },
+        ];
+
+        // Click inside the composer field, type a prompt so Queue + Steer appear alongside Next up.
+        let steps = vec![
+            DriveStep::Wait(120),
+            DriveStep::Shot(format!("queue-steer-empty-{suffix}")),
+            DriveStep::Click(1100.0, 738.0),
+            DriveStep::Wait(40),
+            DriveStep::Type("switch to darker lighting now".to_string()),
+            DriveStep::Wait(120),
+            DriveStep::Shot(format!("queue-steer-typed-{suffix}")),
+        ];
+        let written = drive_workspace(s, 1280.0, 800.0, &steps, &out_dir).expect("drive workspace");
+        assert_eq!(written.len(), 2);
+        for path in &written {
+            let p = std::path::Path::new(path);
+            assert!(p.exists(), "expected rendered frame {}", p.display());
+            assert!(
+                fs::metadata(p).map(|m| m.len()).unwrap_or(0) > 10_000,
+                "rendered PNG should be non-trivial"
+            );
+        }
+    }
+
+    if keep_dir.is_none() {
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 }
