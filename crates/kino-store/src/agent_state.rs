@@ -35,6 +35,9 @@ pub const MAX_BOOKKEEPING_PROJECTS: usize = 256;
 pub const RECENT_DECKS_KEPT: usize = 16;
 
 pub const HOUSE_MAX: usize = 40;
+pub const HOUSE_FINGERPRINT_VERSION: u32 = 1;
+pub const HOUSE_VISUAL_VEC_MAX_CHARS: usize = 4096;
+pub const HOUSE_PACING_CURVE_MAX: usize = 16;
 pub const TASTE_LOG_BYTES: u64 = 4 * 1024 * 1024;
 pub const TASTE_LOG_KEEP: f64 = 0.75;
 pub const TASTE_LOG_FILE: &str = "choices.jsonl";
@@ -888,6 +891,286 @@ pub fn family_of(name: &str) -> String {
     plain
 }
 
+/// Audio mix and rhythm profile captured on a rendered project's house fingerprint.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HouseAudioProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrated_lufs: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat_lock_ratio: Option<f32>,
+    #[serde(default)]
+    pub has_voice: bool,
+    #[serde(default)]
+    pub has_music: bool,
+    #[serde(default)]
+    pub sfx_density: f32,
+}
+
+/// Compact 6-axis fingerprint stored at top-level camelCase keys inside `HouseMemoryRecord`
+/// (via `#[serde(flatten)] extra`) for Active Recall novelty repulsion and visual sameness checks:
+///
+/// 1. SigLIP visual vector (`visual_vec_version`, `visual_vec`, capped at 4096 chars)
+/// 2. Palette & polarity (`world_polarity`, `primary_bg_hex`)
+/// 3. Typography & reveal grammar (`display_fonts`, `body_fonts`, `dominant_reveal`)
+/// 4. Narrative / opening / ending device class (`narrative_form`, `opening_device`, `ending_device`)
+/// 5. Pacing & motion (`phrase_pacing_curve`, `shot_length_cv`, `motion_density`)
+/// 6. Compact 24-dim `DnaStyleVector` + `HouseAudioProfile`
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HouseFingerprint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_vec_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_vec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_polarity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_bg_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_fonts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_fonts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dominant_reveal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrative_form: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phrase_pacing_curve: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_length_cv: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_density: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dna_style_vec: Option<kino_schema::dna::DnaStyleVector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_profile: Option<HouseAudioProfile>,
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<(f32, f32, f32)> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f32 / 255.0;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f32 / 255.0;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()? as f32 / 255.0;
+    Some((r, g, b))
+}
+
+fn norm_opt_str(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_ascii_lowercase())
+}
+
+impl HouseFingerprint {
+    /// Sanitize bounds (vector length, curve length, finite floats) before persisting.
+    pub fn sanitized(&self) -> Self {
+        let mut out = self.clone();
+        out.fingerprint_version = Some(HOUSE_FINGERPRINT_VERSION);
+        if out
+            .visual_vec
+            .as_deref()
+            .is_some_and(|v| v.is_empty() || v.len() > HOUSE_VISUAL_VEC_MAX_CHARS)
+        {
+            out.visual_vec = None;
+            out.visual_vec_version = None;
+        } else if out.visual_vec.is_some() && out.visual_vec_version.is_none() {
+            out.visual_vec_version = Some(1);
+        }
+        out.phrase_pacing_curve.retain(|v| v.is_finite());
+        out.phrase_pacing_curve.truncate(HOUSE_PACING_CURVE_MAX);
+        if out.shot_length_cv.is_some_and(|v| !v.is_finite()) {
+            out.shot_length_cv = None;
+        }
+        if out.motion_density.is_some_and(|v| !v.is_finite()) {
+            out.motion_density = None;
+        }
+        if let Some(ref mut audio) = out.audio_profile {
+            if audio.bpm.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+                audio.bpm = None;
+            }
+            if audio.integrated_lufs.is_some_and(|v| !v.is_finite()) {
+                audio.integrated_lufs = None;
+            }
+            if audio.beat_lock_ratio.is_some_and(|v| !v.is_finite()) {
+                audio.beat_lock_ratio = None;
+            }
+            if !audio.sfx_density.is_finite() {
+                audio.sfx_density = 0.0;
+            }
+        }
+        out
+    }
+
+    /// Lowercased deduplicated union of display and body font families.
+    pub fn all_fonts_lower(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in self.display_fonts.iter().chain(self.body_fonts.iter()) {
+            let lower = f.trim().to_ascii_lowercase();
+            if !lower.is_empty() && lower != "unknown" && !out.contains(&lower) {
+                out.push(lower);
+            }
+        }
+        out
+    }
+
+    /// Pure 6-axis non-ML scalar distance in `[0.0, 1.0]` between two fingerprints (`0.0` = identical,
+    /// `1.0` = maximally contrasting across polarity/palette, typography, narrative/opening/ending
+    /// devices, pacing curve, `DnaStyleVector`, and audio profile). Returns `None` if no axis overlaps.
+    pub fn six_axis_distance(&self, other: &Self) -> Option<f32> {
+        let mut weighted_sum = 0.0_f32;
+        let mut total_weight = 0.0_f32;
+
+        // Axis 2: Palette & polarity
+        let pol_a = norm_opt_str(&self.world_polarity);
+        let pol_b = norm_opt_str(&other.world_polarity);
+        if let (Some(a), Some(b)) = (pol_a, pol_b) {
+            let pol_d = if a == b { 0.0 } else { 1.0 };
+            let hex_d = match (
+                self.primary_bg_hex.as_deref().and_then(parse_hex_rgb),
+                other.primary_bg_hex.as_deref().and_then(parse_hex_rgb),
+            ) {
+                (Some((r1, g1, b1)), Some((r2, g2, b2))) => {
+                    let dr = r1 - r2;
+                    let dg = g1 - g2;
+                    let db = b1 - b2;
+                    ((dr * dr + dg * dg + db * db) / 3.0).sqrt().clamp(0.0, 1.0)
+                }
+                _ => pol_d,
+            };
+            weighted_sum += 0.20 * (0.65 * pol_d + 0.35 * hex_d);
+            total_weight += 0.20;
+        }
+
+        // Axis 3: Typography + dominant reveal grammar
+        let fa = self.all_fonts_lower();
+        let fb = other.all_fonts_lower();
+        if !fa.is_empty() && !fb.is_empty() {
+            let shared = fa.iter().filter(|f| fb.contains(f)).count() as f32;
+            let union = (fa.len() + fb.len()) as f32 - shared;
+            let font_d = if union > 0.0 {
+                1.0 - (shared / union)
+            } else {
+                0.0
+            };
+            let rev_d = match (
+                norm_opt_str(&self.dominant_reveal),
+                norm_opt_str(&other.dominant_reveal),
+            ) {
+                (Some(ra), Some(rb)) => {
+                    if ra == rb {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                }
+                _ => font_d,
+            };
+            weighted_sum += 0.18 * (0.7 * font_d + 0.3 * rev_d);
+            total_weight += 0.18;
+        }
+
+        // Axis 4: Narrative form + opening/ending devices
+        let mut dev_sum = 0.0_f32;
+        let mut dev_n = 0.0_f32;
+        for (a, b) in [
+            (
+                norm_opt_str(&self.narrative_form),
+                norm_opt_str(&other.narrative_form),
+            ),
+            (
+                norm_opt_str(&self.opening_device),
+                norm_opt_str(&other.opening_device),
+            ),
+            (
+                norm_opt_str(&self.ending_device),
+                norm_opt_str(&other.ending_device),
+            ),
+        ] {
+            if let (Some(va), Some(vb)) = (a, b) {
+                dev_sum += if va == vb { 0.0 } else { 1.0 };
+                dev_n += 1.0;
+            }
+        }
+        if dev_n > 0.0 {
+            weighted_sum += 0.20 * (dev_sum / dev_n);
+            total_weight += 0.20;
+        }
+
+        // Axis 5: Phrase pacing curve + shot-length CV + motion density
+        let mut pace_sum = 0.0_f32;
+        let mut pace_n = 0.0_f32;
+        if !self.phrase_pacing_curve.is_empty() && !other.phrase_pacing_curve.is_empty() {
+            let n = self
+                .phrase_pacing_curve
+                .len()
+                .min(other.phrase_pacing_curve.len());
+            let mut sq = 0.0_f32;
+            for i in 0..n {
+                let d = (self.phrase_pacing_curve[i] - other.phrase_pacing_curve[i]) / 12.0;
+                sq += d * d;
+            }
+            pace_sum += (sq / n as f32).sqrt().clamp(0.0, 1.0);
+            pace_n += 1.0;
+        }
+        if let (Some(a), Some(b)) = (self.shot_length_cv, other.shot_length_cv) {
+            pace_sum += ((a - b).abs() / 0.8).clamp(0.0, 1.0);
+            pace_n += 1.0;
+        }
+        if let (Some(a), Some(b)) = (self.motion_density, other.motion_density) {
+            pace_sum += (a - b).abs().clamp(0.0, 1.0);
+            pace_n += 1.0;
+        }
+        if pace_n > 0.0 {
+            weighted_sum += 0.14 * (pace_sum / pace_n);
+            total_weight += 0.14;
+        }
+
+        // Axis 6: DnaStyleVector + audio profile
+        if let (Some(da), Some(db)) = (&self.dna_style_vec, &other.dna_style_vec) {
+            let d = (da.distance(db) / 0.70).clamp(0.0, 1.0);
+            weighted_sum += 0.22 * d;
+            total_weight += 0.22;
+        }
+        if let (Some(aa), Some(ab)) = (&self.audio_profile, &other.audio_profile) {
+            let mut a_sum = 0.0_f32;
+            let mut a_n = 0.0_f32;
+            if let (Some(ba), Some(bb)) = (aa.bpm, ab.bpm) {
+                a_sum += ((ba - bb).abs() / 50.0).clamp(0.0, 1.0);
+                a_n += 1.0;
+            }
+            a_sum += if aa.has_voice == ab.has_voice {
+                0.0
+            } else {
+                1.0
+            };
+            a_n += 1.0;
+            a_sum += ((aa.sfx_density - ab.sfx_density).abs() / 0.6).clamp(0.0, 1.0);
+            a_n += 1.0;
+            weighted_sum += 0.06 * (a_sum / a_n);
+            total_weight += 0.06;
+        }
+
+        if total_weight <= 0.0 {
+            None
+        } else {
+            let d = (weighted_sum / total_weight).clamp(0.0, 1.0);
+            Some(if d < 1e-6 { 0.0 } else { d })
+        }
+    }
+}
+
 /// Persisted house memory record (`<dataRoot>/house/<encoded-projectId>.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -909,6 +1192,115 @@ pub struct HouseMemoryRecord {
     pub type_sig: Option<Value>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl HouseMemoryRecord {
+    /// Read the typed 6-axis fingerprint from this record's persisted top-level fields,
+    /// falling back cleanly to legacy `type_sig` / `extra.fonts` on older records.
+    pub fn fingerprint(&self) -> HouseFingerprint {
+        let obj: serde_json::Map<String, Value> = self
+            .extra
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut fp: HouseFingerprint =
+            serde_json::from_value(Value::Object(obj)).unwrap_or_default();
+        if fp.display_fonts.is_empty() {
+            if let Some(fam) = self
+                .type_sig
+                .as_ref()
+                .and_then(|t| t.get("family"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|f| !f.is_empty() && *f != "unknown")
+            {
+                fp.display_fonts.push(fam.to_string());
+            } else if let Some(first) = self
+                .extra
+                .get("fonts")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|f| !f.is_empty() && *f != "unknown")
+            {
+                fp.display_fonts.push(first.to_string());
+            }
+        }
+        if fp.body_fonts.is_empty()
+            && let Some(arr) = self.extra.get("fonts").and_then(Value::as_array)
+        {
+            for item in arr.iter().skip(1).filter_map(Value::as_str) {
+                let clean = item.trim();
+                if !clean.is_empty()
+                    && clean != "unknown"
+                    && !fp
+                        .display_fonts
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(clean))
+                {
+                    fp.body_fonts.push(clean.to_string());
+                }
+            }
+        }
+        fp
+    }
+
+    /// Persist a sanitized 6-axis fingerprint into `self.extra` at top-level camelCase keys
+    /// (serialized flat alongside `projectId`, `moments`, etc.) while preserving legacy `fonts`.
+    pub fn set_fingerprint(&mut self, fp: &HouseFingerprint) {
+        let clean = fp.sanitized();
+        if let Ok(Value::Object(map)) = serde_json::to_value(&clean) {
+            for key in [
+                "fingerprintVersion",
+                "visualVecVersion",
+                "visualVec",
+                "worldPolarity",
+                "primaryBgHex",
+                "displayFonts",
+                "bodyFonts",
+                "dominantReveal",
+                "narrativeForm",
+                "openingDevice",
+                "endingDevice",
+                "phrasePacingCurve",
+                "shotLengthCv",
+                "motionDensity",
+                "dnaStyleVec",
+                "audioProfile",
+            ] {
+                if let Some(val) = map.get(key) {
+                    self.extra.insert(key.to_string(), val.clone());
+                } else {
+                    self.extra.remove(key);
+                }
+            }
+        }
+        // Keep legacy `fonts` union populated so older readers stay in sync.
+        let mut merged_fonts: Vec<String> = self
+            .extra
+            .get("fonts")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "unknown")
+                    .collect()
+            })
+            .unwrap_or_default();
+        for f in clean.all_fonts_lower() {
+            if !merged_fonts.contains(&f) {
+                merged_fonts.push(f);
+            }
+        }
+        if !merged_fonts.is_empty() {
+            self.extra.insert(
+                "fonts".to_string(),
+                Value::Array(merged_fonts.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
 }
 
 pub const HOUSE_MAX_FILES: usize = 64;
@@ -1335,6 +1727,147 @@ mod tests {
         assert_eq!(rej.fonts, vec!["anybody"]);
         assert_eq!(rej.moves, vec!["whip"]);
         assert_eq!(rej.tags, vec!["neon", "poster"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn six_axis_house_fingerprint_roundtrips_and_computes_distance() {
+        let dir = std::env::temp_dir().join(format!("kino-house-6axis-{}", uuid::Uuid::new_v4()));
+        let house = HouseMemory::new(&dir);
+
+        let style_light = kino_schema::dna::DnaStyleVector {
+            cuts_per_10s: 10.0,
+            grade_l: 0.86,
+            bpm: 132.0,
+            ..Default::default()
+        };
+
+        let fp_light = HouseFingerprint {
+            fingerprint_version: Some(HOUSE_FINGERPRINT_VERSION),
+            visual_vec_version: Some(1),
+            visual_vec: Some("AAAA".to_string()),
+            world_polarity: Some("light".to_string()),
+            primary_bg_hex: Some("#F6F2EA".to_string()),
+            display_fonts: vec!["Sporting Grotesque".to_string()],
+            body_fonts: vec!["Absans".to_string()],
+            dominant_reveal: Some("letters".to_string()),
+            narrative_form: Some("swiss-kinetic-print".to_string()),
+            opening_device: Some("cold-open-footage".to_string()),
+            ending_device: Some("statement-card".to_string()),
+            phrase_pacing_curve: vec![4.0, 8.0, 12.0, 6.0],
+            shot_length_cv: Some(0.58),
+            motion_density: Some(0.72),
+            dna_style_vec: Some(style_light),
+            audio_profile: Some(HouseAudioProfile {
+                bpm: Some(132.0),
+                integrated_lufs: Some(-12.5),
+                beat_lock_ratio: Some(0.84),
+                has_voice: false,
+                has_music: true,
+                sfx_density: 0.45,
+            }),
+        };
+
+        let mut rec = HouseMemoryRecord {
+            project_id: "p-light".to_string(),
+            name: "Light Editorial".to_string(),
+            family: String::new(),
+            rev: 2,
+            sig_version: 2,
+            saved_at: "2026-12-19T12:00:00Z".to_string(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: None,
+            type_sig: None,
+            extra: BTreeMap::new(),
+        };
+        rec.set_fingerprint(&fp_light);
+        house.record(rec).expect("record 6-axis house entry");
+
+        // Verify persisted top-level camelCase keys and exact round-trip via HouseMemory::others.
+        let raw: Value =
+            serde_json::from_str(&fs::read_to_string(house.file_of("p-light")).expect("read json"))
+                .expect("parse json");
+        assert_eq!(raw["worldPolarity"], serde_json::json!("light"));
+        assert_eq!(raw["primaryBgHex"], serde_json::json!("#F6F2EA"));
+        assert_eq!(
+            raw["narrativeForm"],
+            serde_json::json!("swiss-kinetic-print")
+        );
+        assert_eq!(raw["openingDevice"], serde_json::json!("cold-open-footage"));
+        assert_eq!(raw["endingDevice"], serde_json::json!("statement-card"));
+        assert_eq!(raw["dominantReveal"], serde_json::json!("letters"));
+        assert!(raw["dnaStyleVec"].is_object());
+        assert!(raw["audioProfile"].is_object());
+
+        let others = house.others("p-other", None);
+        assert_eq!(others.len(), 1);
+        let loaded_fp = others[0].fingerprint();
+        assert_eq!(loaded_fp, fp_light);
+
+        // Legacy record with zero 6-axis keys deserializes cleanly and falls back to type_sig.
+        let legacy: HouseMemoryRecord = serde_json::from_value(serde_json::json!({
+            "projectId": "p-legacy",
+            "name": "Legacy",
+            "family": "legacy",
+            "rev": 1,
+            "sigVersion": 2,
+            "savedAt": "2026-01-01T00:00:00Z",
+            "moments": [],
+            "type": { "family": "Syne" }
+        }))
+        .expect("legacy deserialize");
+        let legacy_fp = legacy.fingerprint();
+        assert_eq!(legacy_fp.display_fonts, vec!["Syne"]);
+        assert!(legacy_fp.world_polarity.is_none());
+
+        // Oversized visual_vec is stripped cleanly by set_fingerprint.
+        let mut bad = fp_light.clone();
+        bad.visual_vec = Some("x".repeat(HOUSE_VISUAL_VEC_MAX_CHARS + 10));
+        let mut rec_bad = others[0].clone();
+        rec_bad.set_fingerprint(&bad);
+        assert!(rec_bad.fingerprint().visual_vec.is_none());
+
+        // Distance: identical -> 0.0; contrasting dark/slow -> high distance (> 0.6).
+        assert_eq!(loaded_fp.six_axis_distance(&loaded_fp), Some(0.0));
+        let style_dark = kino_schema::dna::DnaStyleVector {
+            cuts_per_10s: 3.0,
+            grade_l: 0.14,
+            bpm: 84.0,
+            ..Default::default()
+        };
+        let fp_dark = HouseFingerprint {
+            world_polarity: Some("dark".to_string()),
+            primary_bg_hex: Some("#0A0A0C".to_string()),
+            display_fonts: vec!["Ortica".to_string()],
+            body_fonts: vec!["Commit Mono".to_string()],
+            dominant_reveal: Some("clip".to_string()),
+            narrative_form: Some("cold-open-doc".to_string()),
+            opening_device: Some("voice-lead".to_string()),
+            ending_device: Some("footage-hold".to_string()),
+            phrase_pacing_curve: vec![2.0, 2.0, 3.0, 1.0],
+            shot_length_cv: Some(0.18),
+            motion_density: Some(0.20),
+            dna_style_vec: Some(style_dark),
+            audio_profile: Some(HouseAudioProfile {
+                bpm: Some(84.0),
+                integrated_lufs: Some(-16.0),
+                beat_lock_ratio: Some(0.3),
+                has_voice: true,
+                has_music: true,
+                sfx_density: 0.05,
+            }),
+            ..HouseFingerprint::default()
+        };
+        let dist = loaded_fp
+            .six_axis_distance(&fp_dark)
+            .expect("six_axis_distance");
+        assert!(
+            dist > 0.65,
+            "expected contrasting distance > 0.65, got {dist}"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

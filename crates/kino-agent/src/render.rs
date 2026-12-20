@@ -241,9 +241,670 @@ fn should_record_house_memory(is_final: bool, format: ExportOutputFormat) -> boo
     is_final && format.is_video()
 }
 
-/// Compute layout, structure, and type signatures for a completed final video render and persist
-/// them into `<data>/house/` via `HouseMemory::record`. Returns an error string on failure so
-/// callers can warn without failing the render receipt.
+/// Number of recent house memory projects compared for SigLIP visual sameness and 6-axis DNA recall.
+pub(crate) const RECENT_HOUSE_RECALL_WINDOW: usize = 18;
+
+/// Plain scalar recall similarity facts computed in Layer 4 (`kino-agent`) against the newest
+/// `RECENT_HOUSE_RECALL_WINDOW` house memory projects.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct HouseRecallScalars {
+    pub compared_projects: usize,
+    pub max_visual_cosine: Option<f32>,
+    pub closest_visual_project: Option<String>,
+    pub min_dna_distance: Option<f32>,
+    pub closest_dna_project: Option<String>,
+}
+
+fn paint_primary_hex(paint: &kino_schema::Paint) -> Option<String> {
+    let raw = match paint {
+        kino_schema::Paint::Solid(s) => s.as_str(),
+        kino_schema::Paint::Gradient(g) => g.stops.first().map(|st| st.color.as_str())?,
+    };
+    normalize_hex6(raw)
+}
+
+fn normalize_hex6(raw: &str) -> Option<String> {
+    let clean = raw.trim().trim_start_matches('#');
+    if clean.len() == 3 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        let mut out = String::with_capacity(7);
+        out.push('#');
+        for ch in clean.chars() {
+            let up = ch.to_ascii_uppercase();
+            out.push(up);
+            out.push(up);
+        }
+        return Some(out);
+    }
+    if (clean.len() == 6 || clean.len() == 8) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(format!("#{}", clean[..6].to_ascii_uppercase()));
+    }
+    None
+}
+
+fn classify_hex_polarity(hex: &str) -> (&'static str, f32, f32) {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() < 6 {
+        return ("neutral", 0.5, 0.0);
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(128) as f32 / 255.0;
+    let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(128) as f32 / 255.0;
+    let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(128) as f32 / 255.0;
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let chroma = max_c - min_c;
+    let sat = if max_c > 1e-4 { chroma / max_c } else { 0.0 };
+    let polarity = if sat >= 0.35 && chroma >= 0.16 && (0.12..=0.88).contains(&luma) {
+        "chromatic"
+    } else if luma >= 0.60 {
+        "light"
+    } else if luma <= 0.22 {
+        "dark"
+    } else {
+        "neutral"
+    };
+    (polarity, luma, chroma)
+}
+
+fn layer_time_window(layer: &kino_schema::Layer, scene_dur: f64) -> (f64, f64) {
+    if matches!(layer.layer_type, LayerType::Video | LayerType::Audio) {
+        let start = layer.media_start.max(0.0);
+        let end = if layer.media_duration > 0.0 {
+            (start + layer.media_duration).min(scene_dur)
+        } else {
+            scene_dur
+        };
+        return (start, end.max(start));
+    }
+    let mut start: Option<f64> = None;
+    let mut end: Option<f64> = None;
+    for anim in &layer.animations {
+        match anim {
+            kino_schema::Animation::In(a) => {
+                start = Some(start.map_or(a.start, |s| s.min(a.start)));
+            }
+            kino_schema::Animation::Out(a) => {
+                let t = a.start + a.duration;
+                end = Some(end.map_or(t, |e| e.max(t)));
+            }
+            _ => {}
+        }
+    }
+    let s = start.unwrap_or(0.0).clamp(0.0, scene_dur);
+    let e = end.unwrap_or(scene_dur).clamp(s, scene_dur);
+    (s, e)
+}
+
+fn detect_dominant_reveal(scene: &Scene, type_sig: Option<&Value>) -> Option<String> {
+    if let Some(rev) = type_sig
+        .and_then(|t| t.get("reveal").or_else(|| t.get("entrance")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "unknown")
+    {
+        return Some(rev.to_ascii_lowercase());
+    }
+    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    for layer in &scene.layers {
+        if layer.layer_type != LayerType::Text {
+            continue;
+        }
+        for anim in &layer.animations {
+            if let kino_schema::Animation::In(a) = anim {
+                let kind = match a.unit {
+                    Some(kino_schema::TextUnit::Letters) => "letters",
+                    Some(kino_schema::TextUnit::Words) => "words",
+                    _ => {
+                        if a.from.contains_key("clipPath") || a.to.contains_key("clipPath") {
+                            "clip"
+                        } else if a.from.contains_key("scaleX") || a.from.contains_key("scaleY") {
+                            "grows"
+                        } else if a.from.contains_key("x") || a.from.contains_key("y") {
+                            "slides"
+                        } else {
+                            "whole"
+                        }
+                    }
+                };
+                *counts.entry(kind).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)))
+        .map(|(k, _)| k.to_string())
+}
+
+fn classify_opening_device(scene: &Scene) -> String {
+    let early = scene.duration.clamp(0.5, 2.5);
+    let mut has_video = false;
+    let mut has_ui = false;
+    let mut has_logo = false;
+    let mut has_headline = false;
+    let mut has_voice_first = false;
+    for layer in &scene.layers {
+        let (start, _) = layer_time_window(layer, scene.duration);
+        if start > early {
+            continue;
+        }
+        match layer.layer_type {
+            LayerType::Video => {
+                has_video = true;
+                let lname = layer.name.to_ascii_lowercase();
+                if layer.role == Some(kino_schema::LayerRole::Ui)
+                    || lname.contains("screen")
+                    || lname.contains("ui")
+                {
+                    has_ui = true;
+                }
+            }
+            LayerType::Text => {
+                if layer.font_size >= 48.0
+                    || matches!(
+                        layer.role,
+                        Some(kino_schema::LayerRole::Headline | kino_schema::LayerRole::Hero)
+                    )
+                {
+                    has_headline = true;
+                }
+            }
+            LayerType::Audio => {
+                let lname = layer.name.to_ascii_lowercase();
+                if start <= 0.4 && (lname.contains("voice") || lname.contains("narration")) {
+                    has_voice_first = true;
+                }
+            }
+            LayerType::Path | LayerType::Image | LayerType::Component
+                if layer.role == Some(kino_schema::LayerRole::Logo)
+                    || layer.name.to_ascii_lowercase().contains("logo") =>
+            {
+                has_logo = true;
+            }
+            _ => {}
+        }
+    }
+    if has_voice_first {
+        "voice-lead".to_string()
+    } else if has_ui {
+        "ui-macro".to_string()
+    } else if has_logo && !has_video {
+        "logo-sting".to_string()
+    } else if has_video && !has_headline {
+        "cold-open-footage".to_string()
+    } else if has_headline && !has_video {
+        "title-card".to_string()
+    } else if has_headline {
+        "kinetic-headline".to_string()
+    } else {
+        "mixed-open".to_string()
+    }
+}
+
+fn classify_ending_device(scene: &Scene) -> String {
+    let tail_start = (scene.duration * 0.80).max(0.0);
+    let mut has_video = false;
+    let mut has_logo = false;
+    let mut has_text = false;
+    let mut has_ui = false;
+    for layer in &scene.layers {
+        let (start, end) = layer_time_window(layer, scene.duration);
+        if end < tail_start || start > scene.duration {
+            continue;
+        }
+        match layer.layer_type {
+            LayerType::Video => {
+                has_video = true;
+                if layer.role == Some(kino_schema::LayerRole::Ui)
+                    || layer.name.to_ascii_lowercase().contains("ui")
+                {
+                    has_ui = true;
+                }
+            }
+            LayerType::Text => {
+                if !layer.text.trim().is_empty() {
+                    has_text = true;
+                }
+            }
+            LayerType::Path | LayerType::Image | LayerType::Component
+                if layer.role == Some(kino_schema::LayerRole::Logo)
+                    || layer.name.to_ascii_lowercase().contains("logo") =>
+            {
+                has_logo = true;
+            }
+            _ => {}
+        }
+    }
+    if has_logo && has_text {
+        "logo-lockup".to_string()
+    } else if has_ui {
+        "product-freeze".to_string()
+    } else if has_text && !has_video {
+        "statement-card".to_string()
+    } else if has_video {
+        "footage-hold".to_string()
+    } else {
+        "mixed-end".to_string()
+    }
+}
+
+fn pacing_and_motion_stats(scene: &Scene) -> (Vec<f32>, f32, f32, f32, f32) {
+    let dur = scene.duration.max(0.5);
+    let mut cut_times: Vec<f64> = Vec::new();
+    let mut animated_layers = 0usize;
+    let mut visual_layers = 0usize;
+    for layer in &scene.layers {
+        if layer.layer_type == LayerType::Audio {
+            continue;
+        }
+        visual_layers += 1;
+        if !layer.animations.is_empty() {
+            animated_layers += 1;
+        }
+        let (st, _) = layer_time_window(layer, dur);
+        if matches!(
+            layer.layer_type,
+            LayerType::Video | LayerType::Image | LayerType::Text
+        ) {
+            cut_times.push(st);
+        }
+    }
+    cut_times.sort_by(f64::total_cmp);
+    let mut dedup: Vec<f64> = Vec::new();
+    for t in cut_times {
+        if dedup.last().is_none_or(|prev| (t - *prev).abs() >= 0.12) {
+            dedup.push(t);
+        }
+    }
+    // 4-slice phrase pacing curve (cuts/entrances per 10s in each quarter of the edit).
+    let mut buckets = [0.0_f32; 4];
+    let slice_dur = (dur / 4.0).max(0.25);
+    for &t in &dedup {
+        let idx = ((t / slice_dur).floor() as usize).min(3);
+        buckets[idx] += 1.0;
+    }
+    let curve: Vec<f32> = buckets
+        .iter()
+        .map(|&c| ((c / slice_dur as f32) * 10.0 * 100.0).round() / 100.0)
+        .collect();
+
+    let mut spans = Vec::new();
+    for pair in dedup.windows(2) {
+        let len = pair[1] - pair[0];
+        if len >= 0.1 {
+            spans.push(len as f32);
+        }
+    }
+    if let Some(&last) = dedup.last() {
+        let tail = dur - last;
+        if tail >= 0.1 {
+            spans.push(tail as f32);
+        }
+    }
+    let (shot_cv, median_shot) = if spans.len() >= 2 {
+        let mean = spans.iter().sum::<f32>() / spans.len() as f32;
+        let var = spans
+            .iter()
+            .map(|s| {
+                let d = s - mean;
+                d * d
+            })
+            .sum::<f32>()
+            / spans.len() as f32;
+        let cv = if mean > 1e-4 {
+            (var.sqrt() / mean).clamp(0.0, 3.0)
+        } else {
+            0.0
+        };
+        spans.sort_by(f32::total_cmp);
+        let med = spans[spans.len() / 2];
+        ((cv * 100.0).round() / 100.0, med)
+    } else {
+        (0.0, spans.first().copied().unwrap_or(dur as f32))
+    };
+    let cuts_per_10s = ((dedup.len() as f64 / dur) * 10.0) as f32;
+    let motion_density = if visual_layers > 0 {
+        ((animated_layers as f32 / visual_layers as f32) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    (curve, shot_cv, motion_density, cuts_per_10s, median_shot)
+}
+
+/// Extract a complete 6-axis `HouseFingerprint` from a document, scene, optional agent state,
+/// optional `CheckView` / `type_sig`, and optional cached SigLIP mean vector.
+pub(crate) fn extract_house_fingerprint(
+    doc: &Document,
+    scene_id: &str,
+    state: Option<&kino_store::AgentState>,
+    type_sig: Option<&Value>,
+    mean_vector_b64: Option<String>,
+) -> kino_store::agent_state::HouseFingerprint {
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|s| s.id == scene_id)
+        .or_else(|| doc.scenes.first());
+
+    let dir_dna: Option<kino_schema::dna::DirectionDna> = state
+        .and_then(|st| st.extra.get("directionDna"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+    // Axis 2: Palette & polarity
+    let bg_hex = scene.and_then(|sc| {
+        sc.layers
+            .iter()
+            .find(|l| {
+                l.role == Some(kino_schema::LayerRole::Background)
+                    && matches!(l.layer_type, LayerType::Rectangle)
+                    && l.fill_enabled
+            })
+            .and_then(|l| paint_primary_hex(&l.fill))
+            .or_else(|| {
+                if sc.background_enabled {
+                    paint_primary_hex(&sc.background)
+                } else {
+                    None
+                }
+            })
+    });
+    let (inferred_polarity, bg_luma, bg_chroma) = bg_hex
+        .as_deref()
+        .map(classify_hex_polarity)
+        .unwrap_or(("neutral", 0.5, 0.0));
+    let world_polarity = dir_dna
+        .as_ref()
+        .filter(|d| {
+            d.world_polarity != kino_schema::dna::GradePolarity::Neutral || bg_hex.is_none()
+        })
+        .map(|d| d.world_polarity.as_str().to_string())
+        .unwrap_or_else(|| inferred_polarity.to_string());
+
+    // Axis 3: Display/body font families + dominant reveal grammar
+    let mut display_fonts: Vec<String> = Vec::new();
+    let mut body_fonts: Vec<String> = Vec::new();
+    let push_font = |list: &mut Vec<String>, raw: &str| {
+        let clean = raw.trim();
+        if !clean.is_empty()
+            && !clean.eq_ignore_ascii_case("unknown")
+            && !list.iter().any(|f| f.eq_ignore_ascii_case(clean))
+        {
+            list.push(clean.to_string());
+        }
+    };
+    for sc in doc.scenes.iter().filter(|s| !s.is_component) {
+        for layer in &sc.layers {
+            if layer.layer_type != LayerType::Text {
+                continue;
+            }
+            let is_display = layer.font_size >= 48.0
+                || matches!(
+                    layer.role,
+                    Some(
+                        kino_schema::LayerRole::Headline
+                            | kino_schema::LayerRole::Hero
+                            | kino_schema::LayerRole::Cta
+                    )
+                );
+            if is_display {
+                push_font(&mut display_fonts, &layer.font_family);
+            } else {
+                push_font(&mut body_fonts, &layer.font_family);
+            }
+        }
+    }
+    if let Some(t_fam) = type_sig
+        .and_then(|t| t.get("family"))
+        .and_then(Value::as_str)
+    {
+        push_font(&mut display_fonts, t_fam);
+    }
+    let dominant_reveal = dir_dna
+        .as_ref()
+        .map(|d| format!("{:?}", d.typography.dominant_reveal).to_ascii_lowercase())
+        .or_else(|| scene.and_then(|sc| detect_dominant_reveal(sc, type_sig)));
+
+    // Axis 4: Narrative / opening / ending device class
+    let narrative_form = dir_dna
+        .as_ref()
+        .map(|d| d.narrative_form.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            state
+                .and_then(|st| st.extra.get("grammar").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .or_else(|| {
+            state
+                .and_then(|st| {
+                    st.deck
+                        .as_ref()
+                        .and_then(|d| d.get("novelty"))
+                        .and_then(|n| n.get("narrativeForm"))
+                        .and_then(Value::as_str)
+                })
+                .map(ToString::to_string)
+        })
+        .or_else(|| {
+            scene.map(|sc| {
+                let videos = sc
+                    .layers
+                    .iter()
+                    .filter(|l| l.layer_type == LayerType::Video)
+                    .count();
+                let texts = sc
+                    .layers
+                    .iter()
+                    .filter(|l| l.layer_type == LayerType::Text)
+                    .count();
+                if videos >= 3 {
+                    "footage-montage".to_string()
+                } else if texts > videos * 2 && texts >= 2 {
+                    "kinetic-editorial".to_string()
+                } else if videos > 0 {
+                    "mixed-editorial".to_string()
+                } else {
+                    "graphic-title".to_string()
+                }
+            })
+        });
+    let opening_device = scene.map(classify_opening_device);
+    let ending_device = scene.map(classify_ending_device);
+
+    // Axis 5: Phrase pacing curve + shot-length CV + motion density
+    let (phrase_pacing_curve, shot_length_cv, motion_density, cuts_per_10s, median_shot) = scene
+        .map(pacing_and_motion_stats)
+        .unwrap_or_else(|| (Vec::new(), 0.0, 0.0, 0.0, 0.0));
+
+    // Axis 6: DnaStyleVector + audio profile
+    let bpm = doc
+        .rhythm
+        .as_ref()
+        .map(|r| r.bpm as f32)
+        .filter(|b| b.is_finite() && *b > 0.0)
+        .or_else(|| {
+            dir_dna
+                .as_ref()
+                .map(|d| d.sound.bpm)
+                .filter(|b| b.is_finite() && *b > 0.0)
+        });
+    let (has_voice, has_music, sfx_density) = scene
+        .map(|sc| {
+            let mut voice = false;
+            let mut music = false;
+            let mut sfx_count = 0usize;
+            for layer in &sc.layers {
+                if layer.layer_type != LayerType::Audio {
+                    continue;
+                }
+                let lname = layer.name.to_ascii_lowercase();
+                let (start, end) = layer_time_window(layer, sc.duration);
+                if lname.contains("voice") || lname.contains("narration") || lname.contains("vo") {
+                    voice = true;
+                } else if lname.contains("sfx")
+                    || lname.contains("whoosh")
+                    || lname.contains("hit")
+                    || lname.contains("riser")
+                    || lname.contains("click")
+                    || (end - start) < 2.5
+                {
+                    sfx_count += 1;
+                } else {
+                    music = true;
+                }
+            }
+            let density =
+                ((sfx_count as f32 / sc.duration.max(1.0) as f32) * 100.0).round() / 100.0;
+            (voice, music, density)
+        })
+        .unwrap_or((false, false, 0.0));
+    let audio_profile = kino_store::agent_state::HouseAudioProfile {
+        bpm,
+        integrated_lufs: dir_dna
+            .as_ref()
+            .map(|d| d.sound.integrated_lufs)
+            .filter(|v| v.is_finite() && *v != 0.0),
+        beat_lock_ratio: dir_dna
+            .as_ref()
+            .map(|d| d.sound.beat_lock_ratio)
+            .filter(|v| v.is_finite() && *v > 0.0),
+        has_voice,
+        has_music,
+        sfx_density,
+    };
+
+    let dna_style_vec = match dir_dna {
+        Some(ref d) if d.style_vec != kino_schema::dna::DnaStyleVector::default() => d.style_vec,
+        _ => {
+            let text_share = scene
+                .map(|sc| {
+                    let vis = sc
+                        .layers
+                        .iter()
+                        .filter(|l| l.layer_type != LayerType::Audio)
+                        .count();
+                    let txt = sc
+                        .layers
+                        .iter()
+                        .filter(|l| l.layer_type == LayerType::Text)
+                        .count();
+                    if vis > 0 {
+                        txt as f32 / vis as f32
+                    } else {
+                        0.0
+                    }
+                })
+                .unwrap_or(0.0);
+            kino_schema::dna::DnaStyleVector {
+                cuts_per_10s,
+                shot_len_median_s: median_shot,
+                pacing_variance: shot_length_cv,
+                motion_energy: motion_density,
+                grade_l: bg_luma,
+                chroma: bg_chroma,
+                text_share,
+                bpm: bpm.unwrap_or(0.0),
+                beat_lock_ratio: audio_profile.beat_lock_ratio.unwrap_or(0.0),
+                ..kino_schema::dna::DnaStyleVector::default()
+            }
+        }
+    };
+
+    let visual_vec = mean_vector_b64.filter(|v| {
+        !v.is_empty() && v.len() <= kino_store::agent_state::HOUSE_VISUAL_VEC_MAX_CHARS
+    });
+    kino_store::agent_state::HouseFingerprint {
+        fingerprint_version: Some(kino_store::agent_state::HOUSE_FINGERPRINT_VERSION),
+        visual_vec_version: visual_vec.as_ref().map(|_| 1),
+        visual_vec,
+        world_polarity: Some(world_polarity),
+        primary_bg_hex: bg_hex,
+        display_fonts,
+        body_fonts,
+        dominant_reveal,
+        narrative_form,
+        opening_device,
+        ending_device,
+        phrase_pacing_curve,
+        shot_length_cv: Some(shot_length_cv),
+        motion_density: Some(motion_density),
+        dna_style_vec: Some(dna_style_vec),
+        audio_profile: Some(audio_profile),
+    }
+}
+
+/// Build a lightweight 6-axis probe `HouseMemoryRecord` for a scene currently being checked
+/// (used by `check_facts.rs` to compute live SigLIP visual sameness + 6-axis DNA distance).
+pub(crate) fn build_probe_house_record(
+    doc: &Document,
+    scene_id: &str,
+    rev: u64,
+    state: Option<&kino_store::AgentState>,
+    mean_vector_b64: Option<String>,
+) -> kino_store::HouseMemoryRecord {
+    let fp = extract_house_fingerprint(doc, scene_id, state, None, mean_vector_b64);
+    let mut record = kino_store::HouseMemoryRecord {
+        project_id: doc.id.clone(),
+        name: doc.name.clone(),
+        family: kino_store::family_of(&doc.name),
+        rev,
+        sig_version: kino_quality::signatures::SIGNATURE_VERSION,
+        saved_at: String::new(),
+        moments: Vec::new(),
+        struct_version: None,
+        structure: None,
+        type_version: None,
+        type_sig: None,
+        extra: std::collections::BTreeMap::new(),
+    };
+    record.set_fingerprint(&fp);
+    record
+}
+
+/// Compare `current` against the newest `window` (typically 15-20) house memory projects using
+/// live SigLIP cosine similarity (`visual_sameness_cosine`) and 6-axis `HouseFingerprint` distance.
+pub(crate) fn compute_house_recall_scalars(
+    current: &kino_store::HouseMemoryRecord,
+    others: &[kino_store::HouseMemoryRecord],
+    window: usize,
+) -> HouseRecallScalars {
+    let recent = crate::direction_lock::sort_house_newest_first(others);
+    let cur_fp = current.fingerprint();
+    let mut out = HouseRecallScalars::default();
+    for other in recent.into_iter().take(window) {
+        out.compared_projects += 1;
+        if let Some(sim) = visual_sameness_cosine(current, other)
+            && out.max_visual_cosine.is_none_or(|best| sim > best)
+        {
+            out.max_visual_cosine = Some(sim);
+            out.closest_visual_project = Some(other.name.clone());
+        }
+        let other_fp = other.fingerprint();
+        let dist = match (cur_fp.dna_style_vec, other_fp.dna_style_vec) {
+            (Some(a), Some(b)) => {
+                let vec_d = (a.distance(&b) / 0.70).clamp(0.0, 1.0);
+                match cur_fp.six_axis_distance(&other_fp) {
+                    Some(six_d) => Some(0.5 * six_d + 0.5 * vec_d),
+                    None => Some(vec_d),
+                }
+            }
+            _ => cur_fp.six_axis_distance(&other_fp),
+        };
+        if let Some(d) = dist
+            && out.min_dna_distance.is_none_or(|best| d < best)
+        {
+            out.min_dna_distance = Some(d);
+            out.closest_dna_project = Some(other.name.clone());
+        }
+    }
+    out
+}
+
+/// Compute layout, structure, type, and 6-axis fingerprint signatures for a completed final video
+/// render and persist them into `<data>/house/` via `HouseMemory::record`. Returns an error string
+/// on failure so callers can warn without failing the render receipt.
 pub(crate) async fn record_house_memory(
     svc: &AgentService,
     doc: &Document,
@@ -314,7 +975,8 @@ pub(crate) async fn record_house_memory(
     if !used_fonts.is_empty() {
         extra.insert("fonts".to_string(), json!(used_fonts));
     }
-    if let Ok(state) = svc.agent_state().read(&doc.id).await
+    let agent_state = svc.agent_state().read(&doc.id).await.ok();
+    if let Some(state) = agent_state.as_ref()
         && let Some(deck) = &state.deck
     {
         let mut tags: Vec<String> = Vec::new();
@@ -349,15 +1011,18 @@ pub(crate) async fn record_house_memory(
             extra.insert("deckCards".to_string(), json!(tags));
         }
     }
-    if let Some(cached) =
+    let mean_vector_b64 =
         crate::check_facts::cached_perception(&svc.config().data_dir, &doc.id, rev, scene_id)
-        && let Some(vec_b64) = cached.mean_vector_b64
-        && vec_b64.len() <= 4096
-    {
-        extra.insert("visualVecVersion".to_string(), json!(1));
-        extra.insert("visualVec".to_string(), json!(vec_b64));
-    }
-    let record = kino_store::HouseMemoryRecord {
+            .and_then(|cached| cached.mean_vector_b64)
+            .filter(|vec_b64| vec_b64.len() <= kino_store::agent_state::HOUSE_VISUAL_VEC_MAX_CHARS);
+    let fingerprint = extract_house_fingerprint(
+        doc,
+        scene_id,
+        agent_state.as_ref(),
+        type_sig.as_ref(),
+        mean_vector_b64,
+    );
+    let mut record = kino_store::HouseMemoryRecord {
         project_id: doc.id.clone(),
         name: doc.name.clone(),
         family: String::new(),
@@ -375,12 +1040,26 @@ pub(crate) async fn record_house_memory(
         type_sig,
         extra,
     };
+    record.set_fingerprint(&fingerprint);
+    let others = svc.house().others(&doc.id, Some(&doc.name));
+    let recall = compute_house_recall_scalars(&record, &others, RECENT_HOUSE_RECALL_WINDOW);
+    if recall.compared_projects > 0 {
+        record.extra.insert(
+            "recallSummary".to_string(),
+            json!({
+                "comparedProjects": recall.compared_projects,
+                "maxVisualCosine": recall.max_visual_cosine,
+                "closestVisualProject": recall.closest_visual_project,
+                "minDnaDistance": recall.min_dna_distance,
+                "closestDnaProject": recall.closest_dna_project,
+            }),
+        );
+    }
     svc.house().record(record).map_err(|e| e.to_string())
 }
 
-/// Optional cosine visual-sameness comparison between two `HouseMemoryRecord` entries that carry
+/// Live cosine visual-sameness comparison between two `HouseMemoryRecord` entries that carry
 /// a cached local SigLIP mean vector. Returns `None` cleanly for legacy records without `visualVec`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn visual_sameness_cosine(
     a: &kino_store::HouseMemoryRecord,
     b: &kino_store::HouseMemoryRecord,
@@ -1955,6 +2634,29 @@ mod tests {
         let sim = visual_sameness_cosine(&roundtrip, &rec_b).expect("cosine similarity");
         assert!(sim > 0.99, "expected identical vectors near 1.0, got {sim}");
         assert!(visual_sameness_cosine(&roundtrip, &legacy).is_none());
+
+        // Contrasting (orthogonal) SigLIP vectors yield near-0 cosine similarity.
+        let vec_ortho = kino_ml::l2_normalize(&[1.0_f32, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0]);
+        let mut rec_ortho = legacy.clone();
+        rec_ortho.extra.insert("visualVecVersion".into(), json!(1));
+        rec_ortho.extra.insert(
+            "visualVec".into(),
+            json!(kino_ml::encode_vector(&vec_ortho)),
+        );
+        let sim_ortho = visual_sameness_cosine(&roundtrip, &rec_ortho).expect("ortho similarity");
+        assert!(
+            sim_ortho.abs() < 0.05,
+            "expected orthogonal vectors near 0.0, got {sim_ortho}"
+        );
+
+        // Live compute_house_recall_scalars compares across recent window and reports max cosine.
+        let scalars = compute_house_recall_scalars(
+            &roundtrip,
+            &[rec_ortho, rec_b.clone()],
+            RECENT_HOUSE_RECALL_WINDOW,
+        );
+        assert_eq!(scalars.compared_projects, 2);
+        assert!(scalars.max_visual_cosine.unwrap() > 0.99);
 
         // Reject wrong visualVecVersion and oversized visualVec payloads cleanly.
         let mut wrong_ver = rec_a.clone();
