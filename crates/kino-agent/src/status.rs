@@ -132,62 +132,80 @@ fn is_video_record(rec: &kino_store::MediaRecord) -> bool {
         || name.ends_with(".m4v")
 }
 
-fn first_video_media_id(svc: &AgentService, doc: &Document) -> Option<String> {
+/// Maximum number of footage clips passed to `compose {footage}` (matches `footage_compose::MAX_FOOTAGE`).
+const MAX_EMPTY_SCENE_FOOTAGE: usize = 12;
+
+fn project_video_media_ids(svc: &AgentService, doc: &Document) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut push_unique = |id: String| {
+        if !id.is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
     for scene in &doc.scenes {
         for layer in &scene.layers {
             if layer.layer_type == kino_schema::LayerType::Video
                 && let Some(id) = kino_ops::components::media_id_from_source(&layer.src)
             {
-                return Some(id);
+                push_unique(id);
             }
         }
     }
-    // Check media already referenced by this project first without scanning media_root.
+    // Check media already referenced by this project first.
     for id in kino_store::document_media_ids(doc) {
         if let Ok(Some(rec)) = svc.media().read_record(&id)
             && kino_store::media_allowed_in(&rec, &doc.id)
             && is_video_record(&rec)
         {
-            return Some(rec.id);
+            push_unique(rec.id);
         }
     }
-    // Fall back to scanning media_root for unreferenced video uploaded to this project,
-    // strictly filtering by media_allowed_in and stopping at the first match.
+    // Also collect all unreferenced video clips imported into this project, strictly filtered by
+    // media_allowed_in and sorted deterministically by name then id.
     let id_is_plain_ascii = !doc.id.is_empty()
         && doc
             .id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    let entries = std::fs::read_dir(svc.media().media_root()).ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if !name_str.ends_with(".json") {
-            continue;
+    if let Ok(entries) = std::fs::read_dir(svc.media().media_root()) {
+        let mut discovered: Vec<(String, String)> = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !name_str.ends_with(".json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            if id_is_plain_ascii && !text.contains(&doc.id) {
+                continue;
+            }
+            if let Ok(rec) = serde_json::from_str::<kino_store::MediaRecord>(&text)
+                && kino_store::media_allowed_in(&rec, &doc.id)
+                && is_video_record(&rec)
+            {
+                let sort_key = rec.name.unwrap_or_else(|| rec.id.clone()).to_lowercase();
+                discovered.push((sort_key, rec.id));
+            }
         }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        if id_is_plain_ascii && !text.contains(&doc.id) {
-            continue;
-        }
-        if let Ok(rec) = serde_json::from_str::<kino_store::MediaRecord>(&text)
-            && kino_store::media_allowed_in(&rec, &doc.id)
-            && is_video_record(&rec)
-        {
-            return Some(rec.id);
+        discovered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, id) in discovered {
+            push_unique(id);
         }
     }
-    None
+    ids.truncate(MAX_EMPTY_SCENE_FOOTAGE);
+    ids
 }
 
 fn empty_scene_next(svc: &AgentService, doc: &Document) -> String {
-    if let Some(media_id) = first_video_media_id(svc, doc) {
+    let media_ids = project_video_media_ids(svc, doc);
+    if !media_ids.is_empty() {
         format!(
             "edit {}",
-            json!({ "ops": [{ "op": "compose", "footage": [media_id] }] })
+            json!({ "ops": [{ "op": "compose", "footage": media_ids }] })
         )
     } else {
         format!(
@@ -274,31 +292,106 @@ fn plural(count: usize, singular: &str) -> String {
     }
 }
 
+fn board_approval_lapsed(state: &kino_store::AgentState, round: &Value) -> bool {
+    if round["kind"].as_str() != Some("board") {
+        return false;
+    }
+    state
+        .boards
+        .iter()
+        .rev()
+        .find(|entry| entry["stop"] == round["id"])
+        .is_some_and(|entry| !entry["lapsed"].is_null())
+}
+
+fn round_is_non_passing(state: &kino_store::AgentState, round: &Value) -> bool {
+    let status = round["status"].as_str().unwrap_or("");
+    let read = round["answer"]["read_as"]
+        .as_str()
+        .or_else(|| round["readAs"].as_str());
+    matches!(
+        status,
+        "waiting" | "lapsed" | "rejected" | "reopened" | "cleared"
+    ) || (status == "answered" && read == Some("redo"))
+        || board_approval_lapsed(state, round)
+}
+
+fn next_stop_step(
+    kind: &str,
+    ask: impl Fn(&str) -> Value,
+    state: &kino_store::AgentState,
+    video: &crate::brief_save::Video,
+) -> (String, Option<Value>) {
+    if kind == "board" {
+        return (
+            "ask board, then follow the plan".to_string(),
+            Some(ask("board")),
+        );
+    }
+    // For post-build stops (rough, color, sound), build first if the scene is still empty.
+    if video.doc.is_some() && video.layers() == 0 {
+        return crate::brief_save::next_move(state, video, Some(kind));
+    }
+    let step = match kind {
+        "rough" => "ask rough, then grade color",
+        "color" => "ask color, then finish sound",
+        "sound" => "ask sound, then render final",
+        other => return (format!("ask {other}"), Some(ask(other))),
+    };
+    (step.to_string(), Some(ask(kind)))
+}
+
 /// What status says comes next (the original's statusMove): its direction line, its step and the
 /// exact call for the step (none when the step is building). Before any stop round they are the
-/// brief's (`brief_save::next_move`), whose step names the board stop once the brief is settled;
-/// after, they follow the latest round. A critique round counts only while it waits. Not ported:
-/// the other stops of the plan (rough, color, sound), an earlier stop that opened again and a
-/// storyboard approval that lapsed.
+/// brief's (`brief_save::next_move`); after, they follow the active stop round across all stops of
+/// the plan (board, rough, color, sound), including reopened earlier stops and lapsed storyboard
+/// approvals. A critique round counts only while it waits.
 pub(crate) fn status_move(
     state: &kino_store::AgentState,
     video: &crate::brief_save::Video,
     stop: Option<&str>,
 ) -> (String, String, Option<Value>) {
     use crate::brief_save::{direction_line, next_move, reply_count};
-    let latest = state
+    let ask =
+        |kind: &str| json!({ "tool": "notes", "input": { "action": "checkpoint", "id": kind } });
+    // Priority: a waiting round (including critique), then a non-passing round for the active
+    // open stop (reopened earlier stop, lapsed board approval, redo), then the latest non-critique
+    // stop round.
+    let active_round = state
         .stops
         .iter()
         .rev()
-        .find(|round| round["kind"] != "critique" || round["status"] == "waiting");
-    let Some(round) = latest else {
+        .find(|round| round["status"] == "waiting")
+        .or_else(|| {
+            let target = stop?;
+            state
+                .stops
+                .iter()
+                .rev()
+                .find(|round| round["kind"] == target)
+                .filter(|round| round_is_non_passing(state, round))
+        })
+        .or_else(|| {
+            state
+                .stops
+                .iter()
+                .rev()
+                .find(|round| round["kind"] != "critique")
+        });
+    let Some(round) = active_round else {
+        if let Some(kind @ ("rough" | "color" | "sound")) = stop
+            && video.doc.is_some()
+            && video.layers() > 0
+            && state.checked.is_some()
+        {
+            let (step, call) = next_stop_step(kind, ask, state, video);
+            return (direction_line(state), step, call);
+        }
         let (step, call) = next_move(state, video, stop);
         return (direction_line(state), step, call);
     };
     let (count, _, _, _) = reply_count(state);
     let kind = round["kind"].as_str().unwrap_or("");
-    let ask =
-        |kind: &str| json!({ "tool": "notes", "input": { "action": "checkpoint", "id": kind } });
     let is_board = kind == "board";
     let (check_first, check_then) = if is_board {
         ("", "")
@@ -313,15 +406,9 @@ pub(crate) fn status_move(
         };
         (format!("{check_then}ask {kind} again"), Some(call))
     };
-    let onward = || {
-        if stop == Some("board") {
-            (
-                "ask board, then follow the plan".to_string(),
-                Some(ask("board")),
-            )
-        } else {
-            next_move(state, video, None)
-        }
+    let onward = || match stop {
+        Some(next_kind) => next_stop_step(next_kind, ask, state, video),
+        None => next_move(state, video, None),
     };
     let status = round["status"].as_str().unwrap_or("");
     // The original's answer object, or this app's flat readAs (stop_answer.rs).
@@ -357,6 +444,9 @@ pub(crate) fn status_move(
         }
         // Reopened by the person (this app stores it as cleared).
         "reopened" | "cleared" => ("reopened".to_string(), check_then_ask()),
+        _ if board_approval_lapsed(state, round) => {
+            ("changed since approved".to_string(), check_then_ask())
+        }
         _ => {
             let words = if status == "allowed" {
                 if round["allowedBy"] == "chat" {
@@ -645,8 +735,14 @@ pub async fn handle_status(
     // their study, treatments), then the board stop and the build. Building before the order is
     // done is refused (order_needed).
     let settings = svc.dashboard_state().settings();
-    let stop = crate::order::board_gate(&state, &settings, caller, doc, doc.board.is_some())
-        .map(|_| "board");
+    let stop = if crate::order::by_person(caller) || crate::order::is_minimal_brief(&state) {
+        None
+    } else {
+        crate::order::open_stops(&state, &settings, doc)
+            .into_iter()
+            .next()
+            .map(|(kind, _)| kind)
+    };
     let picture = crate::order::ProjectFiles {
         svc,
         project_id: &project_id,
@@ -1076,5 +1172,148 @@ mod tests {
         };
         assert_eq!(review_step_next(&watcher), "look {\"mode\":\"video\"}");
         assert_single_json_next(Some(review_step_next(&watcher)));
+    }
+
+    #[tokio::test]
+    async fn empty_scene_next_includes_all_three_imported_project_videos() {
+        let dir = std::env::temp_dir().join(format!("kino-status-3vid-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
+        let mut doc = create_document();
+        doc.id = "p-three".to_string();
+        doc.name = "Three Clips".to_string();
+        doc.scenes = vec![create_scene_with_id("s1")];
+        store
+            .create_project(doc.clone(), None)
+            .await
+            .expect("create project");
+        let svc = AgentService::new(store, crate::ServiceConfig::new(&dir)).expect("svc");
+
+        let mut expected_ids = Vec::new();
+        for (name, ext) in [
+            ("alpha.mp4", "mp4"),
+            ("beta.mov", "mov"),
+            ("gamma.webm", "webm"),
+        ] {
+            let id = format!("{}.{ext}", uuid::Uuid::new_v4());
+            let rec = kino_store::MediaRecord {
+                id: id.clone(),
+                src: Some(format!("/api/media/{id}")),
+                name: Some(name.to_string()),
+                mime: Some("video/mp4".to_string()),
+                size: Some(16),
+                project_id: Some("p-three".to_string()),
+                used_in_projects: None,
+                extra: Default::default(),
+            };
+            svc.media()
+                .write_record(&id, &rec)
+                .await
+                .expect("write video");
+            expected_ids.push(id);
+        }
+        // Also write an unrelated project's video to prove isolation still holds.
+        let other_id = format!("{}.mp4", uuid::Uuid::new_v4());
+        svc.media()
+            .write_record(
+                &other_id,
+                &kino_store::MediaRecord {
+                    id: other_id.clone(),
+                    src: Some(format!("/api/media/{other_id}")),
+                    name: Some("other.mp4".to_string()),
+                    mime: Some("video/mp4".to_string()),
+                    size: Some(16),
+                    project_id: Some("p-other".to_string()),
+                    used_in_projects: None,
+                    extra: Default::default(),
+                },
+            )
+            .await
+            .expect("write other video");
+
+        let next = empty_scene_next(&svc, &doc);
+        assert_single_json_next(Some(&next));
+        let (_, args) = next.split_once(' ').expect("verb json");
+        let parsed: Value = serde_json::from_str(args).expect("json");
+        let footage = parsed["ops"][0]["footage"]
+            .as_array()
+            .expect("footage array");
+        let got: Vec<&str> = footage.iter().filter_map(Value::as_str).collect();
+        assert_eq!(got.len(), 3, "expected all 3 videos: {next}");
+        for id in &expected_ids {
+            assert!(got.contains(&id.as_str()), "missing {id} in {got:?}");
+        }
+        assert!(
+            !got.contains(&other_id.as_str()),
+            "cross-project leak: {got:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_move_guides_board_rough_color_sound_reopened_and_lapsed_stops() {
+        let mut doc = create_document();
+        doc.scenes[0]
+            .layers
+            .push(create_layer_with_id(LayerType::Text, "t1"));
+        let built = crate::brief_save::Video {
+            doc: Some(&doc),
+            picture: &crate::order::NoFiles,
+        };
+        let mut state = kino_store::AgentState::default();
+        state.stops.push(json!({
+            "id": "C1", "kind": "board", "status": "approved", "rev": 2
+        }));
+
+        // After board approved -> rough stop
+        let (dir, step, call) = status_move(&state, &built, Some("rough"));
+        assert!(dir.contains("C1 board approved"), "{dir}");
+        assert!(step.contains("rough"), "{step}");
+        assert_eq!(
+            call.expect("rough call")["input"],
+            json!({ "action": "checkpoint", "id": "rough" })
+        );
+
+        // After rough approved -> color stop
+        state.stops.push(json!({
+            "id": "C2", "kind": "rough", "status": "approved", "rev": 3
+        }));
+        let (dir, step, call) = status_move(&state, &built, Some("color"));
+        assert!(dir.contains("C2 rough approved"), "{dir}");
+        assert!(step.contains("color"), "{step}");
+        assert_eq!(
+            call.expect("color call")["input"],
+            json!({ "action": "checkpoint", "id": "color" })
+        );
+
+        // After color approved -> sound stop
+        state.stops.push(json!({
+            "id": "C3", "kind": "color", "status": "approved", "rev": 4
+        }));
+        let (dir, step, call) = status_move(&state, &built, Some("sound"));
+        assert!(dir.contains("C3 color approved"), "{dir}");
+        assert!(step.contains("sound"), "{step}");
+        assert_eq!(
+            call.expect("sound call")["input"],
+            json!({ "action": "checkpoint", "id": "sound" })
+        );
+
+        // Reopened earlier stop (rough cleared while color was approved) surfaces rough again.
+        state.stops[1]["status"] = json!("cleared");
+        let (dir, step, call) = status_move(&state, &built, Some("rough"));
+        assert!(dir.contains("C2 rough reopened"), "{dir}");
+        assert!(step.contains("ask rough again"), "{step}");
+        assert_eq!(call.expect("check call")["tool"], "check");
+
+        // Lapsed storyboard approval surfaces board again directly.
+        state
+            .boards
+            .push(json!({ "stop": "C1", "lapsed": { "rev": 5 } }));
+        let (dir, step, call) = status_move(&state, &built, Some("board"));
+        assert!(dir.contains("C1 board changed since approved"), "{dir}");
+        assert!(step.contains("ask board again"), "{step}");
+        assert_eq!(
+            call.expect("board re-ask")["input"],
+            json!({ "action": "checkpoint", "id": "board" })
+        );
     }
 }

@@ -17,42 +17,90 @@ use crate::brief_save::{brief_call, has_brief, truthy};
 /// Past this many layers a video is more than a rough first pass.
 pub(crate) const ROUGH_LAYERS: usize = 30;
 /// Number of most recent house-memory projects to steer fonts away from.
-pub(crate) const RECENT_HOUSE_PROJECTS: usize = 3;
+pub(crate) const RECENT_HOUSE_PROJECTS: usize = 15;
 const IDEA_SPINE: [&str; 6] = ["hook", "problem", "turn", "signature", "payoff", "end"];
 const APPROVING: &str = "<their words approving it>";
 
 /// The faces each kind of edit offers (engine/typeKinds.js KIND_FACES): what the kind is, and its
-/// pairs as (display, caption) families.
+/// curated pairs as (display, caption) families drawn from the open-foundry catalog
+/// (`assets/foundry-fonts.json`, `font_catalog.rs`) paired with clean readable body faces.
 struct KindFaces {
     about: &'static str,
-    pairs: [(&'static str, &'static str); 2],
+    pairs: &'static [(&'static str, &'static str)],
 }
 
 const ALL_KIND_NAMES: [&str; 4] = ["music", "lyric", "captions", "product"];
+
+const MUSIC_PAIRS: &[(&str, &str)] = &[
+    ("Big Shoulders", "Instrument Sans"),
+    ("Anybody", "Schibsted Grotesk"),
+    ("Commune Nuit Debout", "Absans"),
+    ("Mattone", "Commit Mono"),
+    ("Lment", "Necto Mono"),
+    ("Boeticher", "Ronzino"),
+    ("Trickster", "Apfel Grotezk"),
+    ("Typefesse", "Departure Mono"),
+];
+
+const LYRIC_PAIRS: &[(&str, &str)] = &[
+    ("Bodoni Moda", "Syne"),
+    ("Young Serif", "Familjen Grotesk"),
+    ("Mazius Display", "Absans"),
+    ("Ortica", "Ronzino"),
+    ("Sinistre", "Apfel Grotezk"),
+    ("Daubenton", "Commit Mono"),
+    ("Victorianna", "Sporting Grotesque"),
+    ("Mourier", "Necto Mono"),
+];
+
+const CAPTIONS_PAIRS: &[(&str, &str)] = &[
+    ("Syne", "Familjen Grotesk"),
+    ("Gloock", "Schibsted Grotesk"),
+    ("Apfel Grotezk", "Absans"),
+    ("Ronzino", "Commit Mono"),
+    ("Sporting Grotesque", "Necto Mono"),
+    ("Ribes", "Instrument Sans"),
+];
+
+/// Curated display+body pairings for product, SaaS, app, and trailer edits: 16 non-overlapping
+/// pairs drawing display and mono/grotesk faces from the 41-face open-foundry catalog
+/// (`assets/foundry-fonts.json`) so consecutive trailers do not recycle the same 2 pairs.
+const PRODUCT_PAIRS: &[(&str, &str)] = &[
+    ("Sporting Grotesque", "Absans"),
+    ("Apfel Grotezk", "Commit Mono"),
+    ("Ronzino", "Necto Mono"),
+    ("Ribes", "Instrument Sans"),
+    ("Mattone", "Hanken Grotesk"),
+    ("Mazius Display", "Schibsted Grotesk"),
+    ("Ortica", "Familjen Grotesk"),
+    ("Coconat", "DM Sans"),
+    ("Sprat", "Work Sans"),
+    ("Format 1452", "Manrope"),
+    ("Messapia", "Karla"),
+    ("Aujournuit Condensed", "Plus Jakarta Sans"),
+    ("Halibut", "Geist"),
+    ("Sneaky Times", "Departure Mono"),
+    ("Unbounded", "Courrrier"),
+    ("Syne", "Space Grotesk"),
+];
 
 fn kind_faces(kind: &str) -> Option<KindFaces> {
     Some(match kind {
         "music" => KindFaces {
             about: "a hard music edit (cut on the beat, AMV, hype)",
-            pairs: [
-                ("Big Shoulders", "Instrument Sans"),
-                ("Anybody", "Schibsted Grotesk"),
-            ],
+            pairs: MUSIC_PAIRS,
         },
         "lyric" => KindFaces {
             about: "a lyric or kinetic type video",
-            pairs: [("Bodoni Moda", "Syne"), ("Young Serif", "Familjen Grotesk")],
+            pairs: LYRIC_PAIRS,
         },
         "captions" => KindFaces {
             about: "spoken-word captions (podcast, talk, interview)",
-            pairs: [
-                ("Syne", "Familjen Grotesk"),
-                ("Gloock", "Schibsted Grotesk"),
-            ],
+            pairs: CAPTIONS_PAIRS,
         },
         "product" => KindFaces {
             about: "a product, car or app spot, or a trailer",
-            pairs: [("Unbounded", "Instrument Sans"), ("Syne", "Hanken Grotesk")],
+            pairs: PRODUCT_PAIRS,
         },
         _ => return None,
     })
@@ -124,13 +172,21 @@ pub(crate) fn ranked_kind_pairs(
     if !fresh_in_kind.is_empty() {
         return Some((entry.about, fresh_in_kind));
     }
+    let fresh_display_in_kind: Vec<(&'static str, &'static str)> = pairs
+        .iter()
+        .copied()
+        .filter(|p| !recent_fonts.contains(&p.0.to_ascii_lowercase()))
+        .collect();
+    if !fresh_display_in_kind.is_empty() {
+        return Some((entry.about, fresh_display_in_kind));
+    }
     let mut fresh_other: Vec<(&'static str, &'static str)> = Vec::new();
     for other_kind in ALL_KIND_NAMES {
         if other_kind == kind {
             continue;
         }
         if let Some(other) = kind_faces(other_kind) {
-            for pair in other.pairs {
+            for &pair in other.pairs {
                 if overlap(&pair) == 0 && !fresh_other.contains(&pair) {
                     fresh_other.push(pair);
                 }
@@ -509,6 +565,7 @@ pub(crate) fn lock_call_with_house(
             "<font: the face your references show; else for {about}: {}>",
             pairs
                 .iter()
+                .take(2)
                 .map(|(display, cap)| if caption { *cap } else { *display })
                 .collect::<Vec<_>>()
                 .join(" or ")
@@ -823,7 +880,8 @@ mod tests {
     }
 
     #[test]
-    fn house_memory_rotates_kind_faces_using_last_three_projects() {
+    fn house_memory_rotates_kind_faces_using_recent_window_and_product_catalog_does_not_repeat() {
+        assert_eq!(RECENT_HOUSE_PROJECTS, 15);
         let rec = |id: &str, saved_at: &str, fonts: Vec<&str>| HouseMemoryRecord {
             project_id: id.to_string(),
             name: id.to_string(),
@@ -838,42 +896,97 @@ mod tests {
             type_sig: Some(json!({ "family": fonts[0] })),
             extra: std::iter::once(("fonts".to_string(), json!(fonts))).collect(),
         };
-        let house = vec![
-            rec("old-1", "2026-01-01T00:00:00Z", vec!["big shoulders"]),
-            rec("p2", "2026-02-01T00:00:00Z", vec!["anybody"]),
-            rec("p3", "2026-03-01T00:00:00Z", vec!["syne"]),
-            rec("p4", "2026-04-01T00:00:00Z", vec!["gloock"]),
-        ];
+
+        // 16th-oldest project ages out once RECENT_HOUSE_PROJECTS (15) newer projects exist.
+        let mut house = vec![rec("oldest", "2026-01-01T00:00:00Z", vec!["big shoulders"])];
+        for i in 1..=RECENT_HOUSE_PROJECTS {
+            house.push(rec(
+                &format!("p{i}"),
+                &format!("2026-02-{:02}T00:00:00Z", i),
+                vec!["anybody"],
+            ));
+        }
         let recent = recent_house_fonts(&house, RECENT_HOUSE_PROJECTS);
         assert!(
             !recent.contains("big shoulders"),
-            "4th-oldest project should age out"
+            "16th-oldest project should age out"
         );
         assert!(recent.contains("anybody"));
         let (_, pairs) = ranked_kind_pairs("music", &recent).expect("music pairs");
-        assert_eq!(pairs, vec![("Big Shoulders", "Instrument Sans")]);
+        assert_eq!(pairs[0], ("Big Shoulders", "Instrument Sans"));
 
-        // If every pair in `music` was used in the last 3 projects, fall back to fresh pairs from other kinds.
-        let both_used = vec![
-            rec(
-                "r1",
-                "2026-04-01T00:00:00Z",
-                vec!["big shoulders", "instrument sans"],
-            ),
-            rec(
-                "r2",
-                "2026-04-02T00:00:00Z",
-                vec!["anybody", "schibsted grotesk"],
-            ),
-        ];
-        let recent_both = recent_house_fonts(&both_used, RECENT_HOUSE_PROJECTS);
-        let (_, fallback) = ranked_kind_pairs("music", &recent_both).expect("fallback pairs");
+        // If every pair in `music` was used in the recent window, fall back to fresh pairs from
+        // other kinds.
+        let all_music_used: Vec<HouseMemoryRecord> = MUSIC_PAIRS
+            .iter()
+            .enumerate()
+            .map(|(idx, (d, c))| {
+                rec(
+                    &format!("m{idx}"),
+                    &format!("2026-04-{:02}T00:00:00Z", idx + 1),
+                    vec![d, c],
+                )
+            })
+            .collect();
+        let recent_music = recent_house_fonts(&all_music_used, RECENT_HOUSE_PROJECTS);
+        let (_, fallback) = ranked_kind_pairs("music", &recent_music).expect("fallback pairs");
         assert!(
             fallback
                 .iter()
-                .all(|(d, c)| !recent_both.contains(&d.to_ascii_lowercase())
-                    && !recent_both.contains(&c.to_ascii_lowercase())),
+                .all(|(d, c)| !recent_music.contains(&d.to_ascii_lowercase())
+                    && !recent_music.contains(&c.to_ascii_lowercase())),
             "expected unused fallback pairs, got {fallback:?}"
+        );
+
+        // Across 12 consecutive product/SaaS trailers, direction_lock produces >= 10 distinct
+        // non-repeating (display, body) font pairs.
+        let mut prod_house: Vec<HouseMemoryRecord> = Vec::new();
+        let mut picked_pairs: Vec<(&'static str, &'static str)> = Vec::new();
+        let mut unique_pairs: HashSet<(&'static str, &'static str)> = HashSet::new();
+        for i in 1..=12usize {
+            let recent_prod = recent_house_fonts(&prod_house, RECENT_HOUSE_PROJECTS);
+            let (_, candidates) =
+                ranked_kind_pairs("product", &recent_prod).expect("product pairs");
+            let pair = candidates[0];
+            assert!(
+                unique_pairs.insert(pair),
+                "project {i} repeated font pair {pair:?} after {picked_pairs:?}"
+            );
+            picked_pairs.push(pair);
+            prod_house.push(rec(
+                &format!("saas-{i}"),
+                &format!("2026-05-{:02}T00:00:00Z", i),
+                vec![pair.0, pair.1],
+            ));
+        }
+        assert!(
+            unique_pairs.len() >= 10,
+            "expected >= 10 distinct product pairs across 12 projects, got {}",
+            unique_pairs.len()
+        );
+        assert_eq!(unique_pairs.len(), 12);
+
+        // Confirm open-foundry pairings match real families in assets/foundry-fonts.json.
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root");
+        let foundry = crate::font_catalog::foundry(Some(repo_root));
+        assert!(
+            !foundry.is_empty(),
+            "expected foundry-fonts.json to load from repo root"
+        );
+        let foundry_names: HashSet<String> = foundry
+            .iter()
+            .map(|f| f.family.to_ascii_lowercase())
+            .collect();
+        let foundry_backed_product = PRODUCT_PAIRS
+            .iter()
+            .filter(|(d, _)| foundry_names.contains(&d.to_ascii_lowercase()))
+            .count();
+        assert!(
+            foundry_backed_product >= 12,
+            "expected >= 12 open-foundry display families in PRODUCT_PAIRS, got {foundry_backed_product}"
         );
     }
 }

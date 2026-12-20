@@ -499,8 +499,14 @@ async fn build_next(
     };
     let doc = &entry.document;
     let settings = svc.dashboard_state().settings();
-    let stop = crate::order::board_gate(state, &settings, caller, doc, doc.board.is_some())
-        .map(|_| "board");
+    let stop = if crate::order::by_person(caller) || crate::order::is_minimal_brief(state) {
+        None
+    } else {
+        crate::order::open_stops(state, &settings, doc)
+            .into_iter()
+            .next()
+            .map(|(kind, _)| kind)
+    };
     let picture = crate::order::ProjectFiles { svc, project_id };
     let video = crate::brief_save::Video {
         doc: Some(doc),

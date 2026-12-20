@@ -768,7 +768,7 @@ struct DealPlan {
 
 /// Whether a people scan kept beside a media file found a face (`.people-v1` samples with
 /// faces; the original's peopleCache.saved). Never a new scan.
-fn has_saved_face(svc: &AgentService, src: &str) -> bool {
+pub(crate) fn has_saved_face(svc: &AgentService, src: &str) -> bool {
     let Some(id) = kino_store::parse_media_source(src)
         .map(|source| source.id)
         .filter(|id| kino_store::is_valid_media_id(id))

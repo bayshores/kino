@@ -809,10 +809,26 @@ pub(crate) fn seed_from_ask(
         "hype",
         "moody",
         "bright",
+        "daylight",
+        "sunlit",
+        "paper",
+        "light",
+        "airy",
+        "chromatic",
+        "cobalt",
+        "terracotta",
+        "forest",
+        "sage",
+        "vibrant",
         "dark",
         "crisp",
         "smooth",
         "snappy",
+        "tactile",
+        "kinetic",
+        "documentary",
+        "technical",
+        "playful",
     ] {
         if lower.contains(kw) && !tones.contains(&kw) {
             tones.push(kw);
@@ -1701,7 +1717,7 @@ pub(crate) struct Video<'a> {
 }
 
 impl Video<'_> {
-    fn layers(&self) -> usize {
+    pub(crate) fn layers(&self) -> usize {
         self.doc
             .map_or(0, |d| d.scenes.iter().map(|s| s.layers.len()).sum())
     }
@@ -1862,10 +1878,45 @@ pub(crate) fn next_move(
     {
         return (step, Some(call));
     }
-    // Minimal-intent briefs on an empty project go straight to compose (status.rs supplies the
-    // media-aware edit compose call via empty_scene_next).
-    if crate::order::is_minimal_brief(state) && video.doc.is_some() && video.layers() == 0 {
-        return ("build the video (edit compose)".into(), None);
+    // Minimal-intent briefs steer constructively through reference study -> A/B/C sketches ->
+    // build without imposing playback or compliance refusal gauntlets (`edit` stays unblocked).
+    if crate::order::is_minimal_brief(state) {
+        if video.layers() == 0 {
+            let latest_sketch = state
+                .extra
+                .get("tries")
+                .and_then(Value::as_array)
+                .and_then(|rounds| rounds.iter().rev().find(|r| r["kind"] == "sketch"));
+            match latest_sketch {
+                None => {
+                    if let Some(doc) = video.doc
+                        && let Some(order) =
+                            crate::order::order_steps_with(state, doc, false, video.picture)
+                                .into_iter()
+                                .next()
+                    {
+                        let call = json!({ "tool": order.tool, "input": order.input });
+                        return (order.step, Some(call));
+                    }
+                    return (
+                        "build 3 auto-generated A/B/C sketches to pick a direction".into(),
+                        Some(
+                            json!({ "tool": "notes", "input": { "action": "tries", "kind": "sketch", "auto": true } }),
+                        ),
+                    );
+                }
+                Some(round) if round["status"] == "waiting" => {
+                    return (
+                        "inspect the A/B/C sketches and pick a direction".into(),
+                        Some(json!({ "tool": "look", "input": { "mode": "try" } })),
+                    );
+                }
+                Some(_) => {
+                    return ("build the video (edit compose)".into(), None);
+                }
+            }
+        }
+        return ("build on".into(), None);
     }
     if !settled && !out_of_replies && !past_playback {
         if saved["autoSeeded"] == true
@@ -2581,11 +2632,68 @@ mod tests {
         let (_, json_part) = unbriefed_text.split_once(' ').expect("verb json");
         assert!(serde_json::from_str::<Value>(json_part).is_ok());
 
-        // Minimal brief on an empty document returns None so status.rs emits empty_scene_next.
+        // Minimal brief on an empty 15s document steers constructively:
+        // 1) reference study (library inspire) when < 2 refs saved,
+        // 2) A/B/C auto-sketches once refs are saved (or doc is short / None),
+        // 3) look try while sketch round is waiting,
+        // 4) build (None -> status.rs emits empty_scene_next) once sketch is picked.
         let mut empty_doc = kino_schema::create_document();
+        empty_doc.scenes[0].duration = 15.0;
         empty_doc.scenes[0].layers.clear();
-        let (min_step, min_call) = next_move(
+        let (ref_step, ref_call) = next_move(
             &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(ref_step.contains("reference"), "{ref_step}");
+        assert_eq!(ref_call.as_ref().unwrap()["tool"], "library");
+        assert_eq!(ref_call.unwrap()["input"]["topic"], "inspire");
+
+        // After 2 references are saved, sketch generation is reachable BEFORE the first build.
+        let mut with_refs = state.clone();
+        with_refs.extra.insert(
+            "references".into(),
+            json!({ "saved": ["yt:ref1", "yt:ref2"] }),
+        );
+        let (sketch_step, sketch_call) = next_move(
+            &with_refs,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(sketch_step.contains("A/B/C sketches"), "{sketch_step}");
+        assert_eq!(sketch_call.unwrap()["input"]["auto"], true);
+
+        // Waiting sketch round steers to look try.
+        let mut with_waiting_sketch = with_refs.clone();
+        with_waiting_sketch.extra.insert(
+            "tries".into(),
+            json!([{ "id": "T1", "kind": "sketch", "status": "waiting" }]),
+        );
+        let (look_step, look_call) = next_move(
+            &with_waiting_sketch,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            None,
+        );
+        assert!(look_step.contains("sketches"), "{look_step}");
+        assert_eq!(look_call.unwrap()["tool"], "look");
+
+        // Once sketch is picked, returns None so status.rs emits empty_scene_next.
+        let mut with_picked_sketch = with_refs.clone();
+        with_picked_sketch.extra.insert(
+            "tries".into(),
+            json!([{ "id": "T1", "kind": "sketch", "status": "picked", "pick": "A" }]),
+        );
+        let (min_step, min_call) = next_move(
+            &with_picked_sketch,
             &Video {
                 doc: Some(&empty_doc),
                 picture: &crate::order::NoFiles,
@@ -2595,7 +2703,7 @@ mod tests {
         assert!(min_step.contains("compose"), "{min_step}");
         assert!(min_call.is_none());
 
-        // next_move routes minimal briefs straight to auto A/B/C sketches before playback.
+        // Without a doc, minimal brief also routes straight to auto A/B/C sketches.
         let (step, call) = next_move(
             &state,
             &Video {
@@ -2656,8 +2764,8 @@ mod tests {
             struct_version: None,
             structure: None,
             type_version: Some(1),
-            type_sig: Some(json!({ "family": "Unbounded" })),
-            extra: std::iter::once(("fonts".to_string(), json!(["Unbounded", "Instrument Sans"])))
+            type_sig: Some(json!({ "family": "Sporting Grotesque" })),
+            extra: std::iter::once(("fonts".to_string(), json!(["Sporting Grotesque", "Absans"])))
                 .collect(),
         }]);
         let (_, call) = next_move(
@@ -2672,13 +2780,13 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let syne_at = display_offer
-            .find("Syne")
-            .unwrap_or_else(|| panic!("expected Syne first in {display_offer}"));
-        let unbounded_at = display_offer.find("Unbounded").unwrap_or(usize::MAX);
         assert!(
-            syne_at < unbounded_at,
-            "expected Syne ranked ahead of recently used Unbounded: {display_offer}"
+            !display_offer.contains("Sporting Grotesque"),
+            "recently used Sporting Grotesque should be rotated out: {display_offer}"
+        );
+        assert!(
+            display_offer.contains("Apfel Grotezk"),
+            "expected next fresh open-foundry pair Apfel Grotezk in {display_offer}"
         );
     }
 
