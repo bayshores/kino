@@ -408,17 +408,18 @@ pub async fn dispatch(
     }
 
     // 3. Dispatch to the verb handler.
+    // Box each handler future so `AgentService::call` keeps a tiny stack frame in debug builds.
     let result = match verb {
-        ToolVerb::Status => handle_status(svc, &input, &caller).await,
-        ToolVerb::Edit => handle_edit(svc, &input, &caller).await,
-        ToolVerb::Check => handle_check(svc, &input, &caller).await,
-        ToolVerb::Inspect => handle_inspect(svc, &input, &caller).await,
-        ToolVerb::Look => handle_look(svc, &input, &caller).await,
-        ToolVerb::Render => handle_render(svc, &input, &caller).await,
-        ToolVerb::Notes => handle_notes(svc, &input, &caller).await,
-        ToolVerb::Library => handle_library(svc, &input, &caller).await,
-        ToolVerb::Project => handle_project(svc, &input, &caller).await,
-        ToolVerb::History => handle_history(svc, &input, &caller).await,
+        ToolVerb::Status => Box::pin(handle_status(svc, &input, &caller)).await,
+        ToolVerb::Edit => Box::pin(handle_edit(svc, &input, &caller)).await,
+        ToolVerb::Check => Box::pin(handle_check(svc, &input, &caller)).await,
+        ToolVerb::Inspect => Box::pin(handle_inspect(svc, &input, &caller)).await,
+        ToolVerb::Look => Box::pin(handle_look(svc, &input, &caller)).await,
+        ToolVerb::Render => Box::pin(handle_render(svc, &input, &caller)).await,
+        ToolVerb::Notes => Box::pin(handle_notes(svc, &input, &caller)).await,
+        ToolVerb::Library => Box::pin(handle_library(svc, &input, &caller)).await,
+        ToolVerb::Project => Box::pin(handle_project(svc, &input, &caller)).await,
+        ToolVerb::History => Box::pin(handle_history(svc, &input, &caller)).await,
     };
 
     svc.crew().presence_done(
