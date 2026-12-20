@@ -1,9 +1,9 @@
 //! Complete 155-rule quality catalog and execution runner.
 //!
-//! Matches `/Users/seane/Code/kino/engine/quality/index.js` 1:1:
-//! - 155 rules total: 28 `Error`, 111 `Warn`, 16 `Info`
+//! Objective-gate catalog:
+//! - 155 rules total: 25 `Error`, 84 `Warn`, 46 `Info`
 //! - 13 pixel rules (`needs_pixels: true`)
-//! - 2 `final_only` gates (`signature_missing`, `effect_fit`)
+//! - 1 `final_only` gate (`effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
 //! - 1 `unlisted` rule (`script_layer_error`)
 //! - 17 `TASTE_RULES` (including the 8 `TASTE_WARNINGS` from `consistency.js`)
@@ -135,7 +135,7 @@ pub const TASTE_RULES: &[&str] = &[
 ];
 
 /// Warnings while editing that become hard gates at final render (`FINAL_GATES`).
-pub const FINAL_GATES: &[&str] = &["signature_missing", "effect_fit"];
+pub const FINAL_GATES: &[&str] = &["effect_fit"];
 
 /// Warn-severity technical defects that still hard-block final renders on real edits.
 /// All other Warn rules remain active in findings/receipts as advisory notes so subjective
@@ -153,6 +153,9 @@ pub const TECHNICAL_WARN_GATES: &[&str] = &[
     "music_hard_stop",
     "voice_under_bed",
     "speech_unplayed",
+    "perception_ocr_clipped",
+    "perception_ocr_missing",
+    "perception_focal_occlusion",
 ];
 
 /// Style rules silenced when a backed wanted technique is present in `style.backed`.
@@ -270,7 +273,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "same_motion",
-        Severity::Error,
+        Severity::Info,
         motion::same_motion,
         "4+ animated layers do not all share one easing and duration",
         false,
@@ -278,7 +281,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "promo_basics",
-        Severity::Error,
+        Severity::Info,
         motion::promo_basics,
         "promo/ad: logo and message by 5s, a >= 30% hero, a CTA in the last 20%",
         false,
@@ -358,7 +361,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "spine_drift",
-        Severity::Error,
+        Severity::Info,
         direction::check_spine_drift,
         "with a story spine: no gap > 2s, problem beat by 15%/3s, one payoff, beats in order",
         false,
@@ -781,7 +784,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "sfx_restraint",
-        Severity::Warn,
+        Severity::Info,
         audio::check_sfx_restraint,
         "sound effects play <= 4 in any 16s and one sound file plays < 3 times",
         false,
@@ -821,7 +824,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "duration_band",
-        Severity::Warn,
+        Severity::Info,
         motion::duration_band,
         "durations in the band for the layer's size",
         false,
@@ -845,7 +848,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "stagger_order",
-        Severity::Warn,
+        Severity::Info,
         motion::stagger_order,
         "entrances in role order",
         false,
@@ -853,7 +856,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "first_entrance",
-        Severity::Warn,
+        Severity::Info,
         motion::first_entrance,
         "first entrance 0.1 to 0.3s after a cut",
         false,
@@ -861,7 +864,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "easing_repeat",
-        Severity::Warn,
+        Severity::Info,
         motion::easing_repeat,
         "at most 2 motions share an easing and duration",
         false,
@@ -869,7 +872,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "bouncy_layers",
-        Severity::Warn,
+        Severity::Info,
         motion::bouncy_layers,
         "at most one bouncy or elastic layer",
         false,
@@ -925,7 +928,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "centered_run",
-        Severity::Warn,
+        Severity::Info,
         layout::centered_run,
         "not everything centered in 3 sections in a row",
         false,
@@ -933,7 +936,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "card_grid",
-        Severity::Warn,
+        Severity::Info,
         layout::card_grid,
         "no identical card grids",
         false,
@@ -949,7 +952,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "accent_stripe",
-        Severity::Warn,
+        Severity::Info,
         layout::accent_stripe,
         "no left-edge accent stripes",
         false,
@@ -957,7 +960,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "glow_blob_pill",
-        Severity::Warn,
+        Severity::Info,
         layout::glow_blob_pill,
         "not glow + blob + pill together",
         false,
@@ -965,7 +968,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "gradient_text",
-        Severity::Warn,
+        Severity::Info,
         typography::gradient_text,
         "no gradient text",
         false,
@@ -973,7 +976,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "neon_on_dark",
-        Severity::Warn,
+        Severity::Info,
         typography::neon_on_dark,
         "no neon cyan or purple-blue on near-black",
         false,
@@ -981,7 +984,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "pure_frame",
-        Severity::Warn,
+        Severity::Info,
         typography::pure_frame,
         "no full frames of pure #000 or #fff",
         false,
@@ -1069,7 +1072,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "word_by_word",
-        Severity::Warn,
+        Severity::Info,
         tells::check_word_by_word,
         "not every text (3+) revealed word-by-word or letter-by-letter",
         false,
@@ -1077,7 +1080,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "soft_cuts",
-        Severity::Warn,
+        Severity::Info,
         tells::check_soft_cuts,
         "not a fade or blur at every section change (3+)",
         false,
@@ -1085,7 +1088,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "blurred_backdrop",
-        Severity::Warn,
+        Severity::Info,
         tells::check_blurred_backdrop,
         "centered text over blurred full-frame footage on < 3 beats",
         false,
@@ -1093,7 +1096,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "text_glow",
-        Severity::Warn,
+        Severity::Info,
         tells::check_text_glow,
         "no glow on text",
         false,
@@ -1109,7 +1112,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "fade_only_entrances",
-        Severity::Warn,
+        Severity::Info,
         tells::check_fade_only_entrances,
         "at most 60% of 5+ entrances only fade",
         false,
@@ -1117,7 +1120,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "drift_on_every_shot",
-        Severity::Warn,
+        Severity::Info,
         tells::check_drift_on_every_shot,
         "not every full-frame shot (3+) drifts 0.5% to 5%",
         false,
@@ -1167,7 +1170,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "reference_kinds",
-        Severity::Warn,
+        Severity::Info,
         direction::check_reference_kinds,
         "on-screen kinds shown by 2+ labeled references appear in the edit",
         false,
@@ -1207,7 +1210,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "text_slides",
-        Severity::Warn,
+        Severity::Info,
         style::check_text_slides,
         "in >= 8s video, text over still flat background <= 25%, no card > 3s",
         false,
@@ -1215,7 +1218,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "few_techniques",
-        Severity::Warn,
+        Severity::Info,
         style::check_few_techniques,
         "in >= 8s video, at least one designed device (two from 70s)",
         false,
@@ -1223,7 +1226,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "plain_beats",
-        Severity::Warn,
+        Severity::Info,
         style::check_plain_beats,
         "key beats with footage hold a designed technique",
         false,
@@ -1231,7 +1234,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "technique_repeat",
-        Severity::Warn,
+        Severity::Info,
         style::check_technique_repeat,
         "monotony guard: transitions, accents and entrances do not repeat excessively",
         false,
@@ -1327,7 +1330,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "template_end",
-        Severity::Warn,
+        Severity::Info,
         direction::check_template_end,
         "video >= 8s does not end on a generic centered two-line card for 1.5s",
         false,
@@ -1351,7 +1354,7 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "text_only_open",
-        Severity::Warn,
+        Severity::Info,
         direction::check_text_only_open,
         "in promo/ad >= 8s, <= 3s of first 4s show text with no picture or logo",
         false,
@@ -1359,10 +1362,10 @@ pub static RULES: &[RuleSpec] = &[
     ),
     data_rule(
         "signature_missing",
-        Severity::Warn,
+        Severity::Info,
         style::check_signature_missing,
         "with style.idea, a signature range holds a designed technique or full-frame visual",
-        true,
+        false,
         false,
     ),
     data_rule(
@@ -1511,9 +1514,10 @@ fn as_advice(spec: &RuleSpec, findings: &mut [Finding]) {
         return;
     }
     for f in findings.iter_mut() {
-        if f.severity == Severity::Warn {
+        if f.severity != Severity::Info {
             f.severity = Severity::Info;
         }
+        f.final_gate = false;
     }
 }
 

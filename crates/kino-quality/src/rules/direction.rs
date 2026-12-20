@@ -92,7 +92,7 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             out.push(
                 Finding::new(
                     "spine_drift",
-                    Severity::Error,
+                    Severity::Info,
                     format!(
                         "Spine beat \"{}\" ({:.2}s to {:.2}s) runs past the scene end ({:.2}s).",
                         beat.role, beat.from, beat.to, view.duration
@@ -105,7 +105,7 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             out.push(
                 Finding::new(
                     "spine_drift",
-                    Severity::Error,
+                    Severity::Info,
                     format!(
                         "Spine beat \"{}\" at {:.2}s is out of chronological order.",
                         beat.role, beat.from
@@ -124,7 +124,7 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
                 out.push(
                     Finding::new(
                         "spine_drift",
-                        Severity::Error,
+                        Severity::Info,
                         format!(
                             "Problem beat starts at {:.2}s (must arrive by {:.2}s).",
                             beat.from, limit
@@ -144,7 +144,7 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             out.push(
                 Finding::new(
                     "spine_drift",
-                    Severity::Error,
+                    Severity::Info,
                     format!(
                         "No spine beat covers {:.2}s to {:.2}s ({:.2}s gap, limit 2s).",
                         covered_to,
@@ -161,7 +161,7 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         out.push(
             Finding::new(
                 "spine_drift",
-                Severity::Error,
+                Severity::Info,
                 format!(
                     "No spine beat covers the final {:.2}s (limit 2s).",
                     view.duration - covered_to
@@ -176,7 +176,7 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         out.push(
             Finding::new(
                 "spine_drift",
-                Severity::Warn,
+                Severity::Info,
                 format!(
                     "Second payoff beat at {:.2}s dilutes the climax.",
                     second.from
@@ -192,7 +192,7 @@ pub fn check_spine_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
                 out.push(
                     Finding::new(
                         "spine_drift",
-                        Severity::Error,
+                        Severity::Info,
                         format!(
                             "Story beat \"{}\" comes after the payoff at {:.2}s.",
                             after.role, after.from

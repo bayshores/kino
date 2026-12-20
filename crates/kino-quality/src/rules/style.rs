@@ -111,7 +111,7 @@ pub fn check_text_slides(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     if total_slide / view.duration > 0.25 || long_card.is_some() || cards_12 >= 3 {
         let mut f = Finding::new(
             "text_slides",
-            Severity::Warn,
+            Severity::Info,
             format!(
                 "Text over still flat frames covers {:.0}% of the edit ({} cards >= 1.2s).",
                 (total_slide / view.duration) * 100.0,
@@ -145,7 +145,7 @@ pub fn check_few_techniques(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fi
         return vec![
             Finding::new(
                 "few_techniques",
-                Severity::Warn,
+                Severity::Info,
                 format!(
                     "Video uses {} designed techniques (need at least {} for {:.0}s runtime).",
                     designed.len(),
@@ -211,13 +211,12 @@ pub fn check_plain_beats(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         }
     }
 
-    let all_plain = !plain.is_empty() && plain.len() == key_windows.len();
     plain
         .into_iter()
         .map(|(name, from, to)| {
-            let mut f = Finding::new(
+            Finding::new(
                 "plain_beats",
-                Severity::Warn,
+                Severity::Info,
                 format!(
                     "Key beat \"{}\" ({:.2}s to {:.2}s) has no designed technique.",
                     name, from, to
@@ -226,11 +225,7 @@ pub fn check_plain_beats(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             .with_span(from, to)
             .with_fix(FixSpec::hint(
                 "Add a designed move, reveal, or transition on the key beat.",
-            ));
-            if all_plain {
-                f.final_gate = true;
-            }
-            f
+            ))
         })
         .collect()
 }
@@ -261,7 +256,7 @@ pub fn check_technique_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
                     out.push(
                         Finding::new(
                             "technique_repeat",
-                            Severity::Warn,
+                            Severity::Info,
                             format!(
                                 "Transition \"{}\" repeats {} times (over 75% of transitions).",
                                 kind, cnt
@@ -284,7 +279,7 @@ pub fn check_technique_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
             out.push(
                 Finding::new(
                     "technique_repeat",
-                    Severity::Warn,
+                    Severity::Info,
                     format!(
                         "Loud accent \"{}\" fires {} times (limit {} for {:.0}s).",
                         acc, cnt, accent_limit, view.duration
@@ -321,7 +316,7 @@ pub fn check_technique_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
                 out.push(
                     Finding::new(
                         "technique_repeat",
-                        Severity::Warn,
+                        Severity::Info,
                         format!(
                             "Text entrance \"{}\" is used on {} of {} texts (>= 75%).",
                             kind,
@@ -1166,7 +1161,7 @@ pub fn check_signature_missing(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
     if style.signature_ranges.is_empty() {
         return vec![Finding::new(
             "signature_missing",
-            Severity::Warn,
+            Severity::Info,
             "Style spec defines an idea, but no signature range (spine signature beat or signatures[].at) is set.",
         )
         .with_fix(FixSpec::hint(
@@ -1195,7 +1190,7 @@ pub fn check_signature_missing(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<
         let r = &style.signature_ranges[0];
         return vec![Finding::new(
             "signature_missing",
-            Severity::Warn,
+            Severity::Info,
             format!(
                 "Signature range ({:.2}s to {:.2}s) lacks a designed technique or full-frame visual.",
                 r.from, r.to
