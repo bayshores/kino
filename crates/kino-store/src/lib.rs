@@ -63,10 +63,11 @@ pub use pieces::{
     SavePieceInput, StoredPiece, piece_line,
 };
 pub use pruner::{
-    CHECK_PROXY_LIMIT_BYTES, CachePruner, DraftRenderPruneOptions, FLOW_CACHE_LIMIT_BYTES,
-    INSPIRE_DNA_LIMIT_BYTES, INSPIRE_DNA_MAX_FILES, LOOK_CACHE_LIMIT_BYTES, LruTrimOptions,
-    POSTER_CACHE_LIMIT_BYTES, PruneReport, RENDER_DRAFT_LIMIT_BYTES, RENDER_PRUNE_MIN_INTERVAL_MS,
-    RenderPruneThrottle, prune_draft_renders, render_stem, trim_lru_cache_dir,
+    CHECK_PROXY_LIMIT_BYTES, CachePruner, DEPTH_CACHE_LIMIT_BYTES, DraftRenderPruneOptions,
+    FLOW_CACHE_LIMIT_BYTES, INSPIRE_DNA_LIMIT_BYTES, INSPIRE_DNA_MAX_FILES, LOOK_CACHE_LIMIT_BYTES,
+    LruTrimOptions, POSTER_CACHE_LIMIT_BYTES, PruneReport, RENDER_DRAFT_LIMIT_BYTES,
+    RENDER_PRUNE_MIN_INTERVAL_MS, RenderPruneThrottle, STEMS_CACHE_LIMIT_BYTES,
+    prune_draft_renders, render_stem, trim_lru_cache_dir,
 };
 pub use shares::{
     Access, AccessRole, CreatedShare, MAX_ACTIVE_SHARES_PER_PROJECT, SHARE_LINK_RESULT,

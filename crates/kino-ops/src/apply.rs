@@ -12,8 +12,9 @@ use kino_geom::{
     place_without_overlap, safe_area, seeded_style_for_project,
 };
 use kino_schema::{
-    Animation, AudioFxRack, Document, FillRule, FrameRate, Layer, LayerType, MAX_VOLUME, MaskMode,
-    Paint, Scene, create_layer, create_scene, is_valid_id, parse_document_value,
+    Animation, AudioFxRack, CameraSpec, DepthCutSpec, Document, FillRule, FrameRate, Layer,
+    LayerMaterialSpec, LayerType, MAX_VOLUME, MaskMode, Paint, ProceduralBackdropSpec, Scene,
+    StemMixSpec, TextPathSpec, create_layer, create_scene, is_valid_id, parse_document_value,
 };
 use kino_text::{FontRegistry, merge_axes, normalize_axes};
 use serde::{Deserialize, Serialize};
@@ -371,6 +372,171 @@ fn validate_audio_cut_and_fx(
             )?;
         }
     }
+    Ok(())
+}
+
+fn normalize_phase5_layer_patch(
+    before: Option<&Layer>,
+    props: &mut Map<String, Value>,
+    op_name: &str,
+) -> Result<(), OpsError> {
+    // Shallow-merge partial `camera` patches onto the layer's existing `CameraSpec` so
+    // `update_layer` can adjust one field (e.g. `panDeg`) without resetting `fovDeg`/`dofStrength`.
+    if let Some(existing_cam) = before.and_then(|l| l.camera)
+        && let Some(Value::Object(cam_patch)) = props.get("camera")
+    {
+        let mut merged = serde_json::to_value(existing_cam)
+            .map_err(|e| OpsError::Operation(format!("{op_name} camera: {e}")))?;
+        if let Some(obj) = merged.as_object_mut() {
+            for (k, v) in cam_patch {
+                if v.is_null() {
+                    obj.remove(k);
+                } else {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        props.insert("camera".to_string(), merged);
+    }
+
+    // Normalize shorthand string material specs (e.g. "chrome") into canonical LayerMaterialSpec JSON.
+    if let Some(mat_val) = props.get("material")
+        && mat_val.is_string()
+    {
+        let spec = LayerMaterialSpec::from_value(mat_val)
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+        props.insert("material".to_string(), spec.to_value());
+    }
+    Ok(())
+}
+
+fn validate_phase5_layer_fields(
+    layers: &[&Layer],
+    properties: Option<&Map<String, Value>>,
+    op_name: &str,
+) -> Result<(), OpsError> {
+    let Some(props) = properties else {
+        return Ok(());
+    };
+
+    if let Some(cam_val) = props.get("camera")
+        && !cam_val.is_null()
+    {
+        if layers.is_empty() || layers.iter().any(|l| l.layer_type != LayerType::Camera) {
+            return Err(OpsError::Operation(format!(
+                "{op_name} camera can only be set on camera layers."
+            )));
+        }
+        let spec: CameraSpec = serde_json::from_value(cam_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} camera has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(z_val) = props.get("z")
+        && !z_val.is_null()
+    {
+        if layers.is_empty() || layers.iter().any(|l| l.layer_type == LayerType::Audio) {
+            return Err(OpsError::Operation(format!(
+                "{op_name} z cannot be set on audio layers."
+            )));
+        }
+        let z = z_val
+            .as_f64()
+            .ok_or_else(|| OpsError::Operation(format!("{op_name} z must be a number or null.")))?;
+        check_finite_range(z, -100_000.0, 100_000.0, op_name, "z")?;
+    }
+
+    if let Some(mat_val) = props.get("material")
+        && !mat_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| matches!(l.layer_type, LayerType::Audio | LayerType::Camera))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} material can only be set on drawn layers."
+            )));
+        }
+        LayerMaterialSpec::from_value(mat_val)
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(proc_val) = props.get("procedural")
+        && !proc_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| matches!(l.layer_type, LayerType::Audio | LayerType::Camera))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} procedural can only be set on drawn layers."
+            )));
+        }
+        let spec: ProceduralBackdropSpec =
+            serde_json::from_value(proc_val.clone()).map_err(|e| {
+                OpsError::Operation(format!("{op_name} procedural has an invalid shape: {e}"))
+            })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(tp_val) = props.get("textPath")
+        && !tp_val.is_null()
+    {
+        if layers.is_empty() || layers.iter().any(|l| l.layer_type != LayerType::Text) {
+            return Err(OpsError::Operation(format!(
+                "{op_name} textPath can only be set on text layers."
+            )));
+        }
+        let spec: TextPathSpec = serde_json::from_value(tp_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} textPath has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(dc_val) = props.get("depthCut")
+        && !dc_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| matches!(l.layer_type, LayerType::Audio | LayerType::Camera))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} depthCut can only be set on drawn layers."
+            )));
+        }
+        let spec: DepthCutSpec = serde_json::from_value(dc_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} depthCut has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
+    if let Some(sm_val) = props.get("stemMix")
+        && !sm_val.is_null()
+    {
+        if layers.is_empty()
+            || layers
+                .iter()
+                .any(|l| !matches!(l.layer_type, LayerType::Audio | LayerType::Video))
+        {
+            return Err(OpsError::Operation(format!(
+                "{op_name} stemMix can only be set on audio or video layers."
+            )));
+        }
+        let spec: StemMixSpec = serde_json::from_value(sm_val.clone()).map_err(|e| {
+            OpsError::Operation(format!("{op_name} stemMix has an invalid shape: {e}"))
+        })?;
+        spec.validate()
+            .map_err(|e| OpsError::Operation(format!("{op_name} {e}.")))?;
+    }
+
     Ok(())
 }
 
@@ -795,6 +961,16 @@ fn apply_smart_add_layer_defaults(
                         added.volume,
                         0.0,
                     ));
+            }
+        }
+        LayerType::Camera => {
+            let pos_omitted = !props.contains_key("x") && !props.contains_key("y");
+            let size_omitted = !props.contains_key("width") && !props.contains_key("height");
+            if pos_omitted && size_omitted {
+                added.x = 0.0;
+                added.y = 0.0;
+                added.width = scene.width;
+                added.height = scene.height;
             }
         }
         _ => {}
@@ -1226,6 +1402,8 @@ fn apply_single_operation(
             if let Some(custom_id) = props.get("id").and_then(Value::as_str) {
                 base.id = custom_id.to_string();
             }
+            normalize_phase5_layer_patch(Some(&base), &mut props, "add_layer")?;
+            validate_phase5_layer_fields(&[&base], Some(&props), "add_layer")?;
             let mut added = apply_json_patch_to_layer(&base, &props)?;
             apply_smart_add_layer_defaults(
                 &mut added,
@@ -1575,7 +1753,7 @@ fn apply_single_operation(
         }
         "update_layers" => {
             let layer_ids = parse_layer_id_list(op.get("layerIds"), "update_layers")?;
-            let props = op
+            let mut props = op
                 .get("properties")
                 .and_then(Value::as_object)
                 .ok_or_else(|| {
@@ -1583,7 +1761,9 @@ fn apply_single_operation(
                         "update_layers needs properties: an object of layer properties, such as { \"opacity\": 0.5 }."
                             .to_string(),
                     )
-                })?;
+                })?
+                .clone();
+            normalize_phase5_layer_patch(None, &mut props, "update_layers")?;
             let old_layers: HashMap<String, Layer> = {
                 let scene = &document.scenes[scene_idx];
                 let mut selected_refs = Vec::with_capacity(layer_ids.len());
@@ -1596,16 +1776,17 @@ fn apply_single_operation(
                     selected_refs.push(l);
                     old_map.insert(l.id.clone(), l.clone());
                 }
-                validate_path_fill_rule(&selected_refs, Some(props), "update_layers")?;
-                validate_mask_fields(&selected_refs, Some(props), "update_layers")?;
-                validate_audio_cut_and_fx(&selected_refs, Some(props), "update_layers")?;
+                validate_path_fill_rule(&selected_refs, Some(&props), "update_layers")?;
+                validate_mask_fields(&selected_refs, Some(&props), "update_layers")?;
+                validate_audio_cut_and_fx(&selected_refs, Some(&props), "update_layers")?;
+                validate_phase5_layer_fields(&selected_refs, Some(&props), "update_layers")?;
                 old_map
             };
 
             let next_layers = edit_layers(
                 &document.scenes[scene_idx].layers,
                 &layer_ids,
-                props,
+                &props,
                 &document.scenes,
                 ctx.fonts,
             )?;
@@ -1914,9 +2095,11 @@ fn apply_single_operation(
                 raw_props.clone()
             };
             let poses = changes.remove("poses");
+            normalize_phase5_layer_patch(Some(&before), &mut changes, "update_layer")?;
             validate_path_fill_rule(&[&before], Some(&changes), "update_layer")?;
             validate_mask_fields(&[&before], Some(&changes), "update_layer")?;
             validate_audio_cut_and_fx(&[&before], Some(&changes), "update_layer")?;
+            validate_phase5_layer_fields(&[&before], Some(&changes), "update_layer")?;
 
             // Merge font axes per axis (`mergeAxes`).
             if let Some(axes_val) = changes.get("axes").cloned()
