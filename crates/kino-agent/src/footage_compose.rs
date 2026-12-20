@@ -1020,6 +1020,387 @@ fn staying_of(message: &str) -> Option<f64> {
     number.trim().parse().ok()
 }
 
+/// Mean luma (0.0..=1.0) of a clip from its measured `samples` (or `shots` fallback).
+fn clip_mean_luma(clip: &Value) -> Option<f64> {
+    let normalize = |v: f64| {
+        if v > 1.0 {
+            (v / 255.0).clamp(0.0, 1.0)
+        } else {
+            v.clamp(0.0, 1.0)
+        }
+    };
+    let sample_lumas: Vec<f64> = clip
+        .get("samples")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("luma").and_then(Value::as_f64))
+        .filter(|v| v.is_finite())
+        .map(normalize)
+        .collect();
+    if !sample_lumas.is_empty() {
+        return Some(sample_lumas.iter().sum::<f64>() / sample_lumas.len() as f64);
+    }
+    let shot_lumas: Vec<f64> = clip
+        .get("shots")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("luma").and_then(Value::as_f64))
+        .filter(|v| v.is_finite())
+        .map(normalize)
+        .collect();
+    if !shot_lumas.is_empty() {
+        return Some(shot_lumas.iter().sum::<f64>() / shot_lumas.len() as f64);
+    }
+    None
+}
+
+fn sample_has_subject(sample: &Value) -> bool {
+    ["faces", "people", "subject", "boxes"].iter().any(|key| {
+        sample
+            .get(*key)
+            .and_then(Value::as_array)
+            .is_some_and(|list| !list.is_empty())
+    })
+}
+
+fn clip_has_subject(clip: &Value) -> bool {
+    if clip
+        .get("subjects")
+        .and_then(Value::as_array)
+        .is_some_and(|list| !list.is_empty())
+    {
+        return true;
+    }
+    if clip
+        .get("subjectSamples")
+        .and_then(Value::as_array)
+        .is_some_and(|samples| samples.iter().any(sample_has_subject))
+    {
+        return true;
+    }
+    clip.get("samples")
+        .and_then(Value::as_array)
+        .is_some_and(|samples| samples.iter().any(sample_has_subject))
+}
+
+/// Count spoken utterance lines from timestamped word tokens (splits on >0.6s pauses or sentence
+/// punctuation so deck/planner receives a real line count rather than 0).
+fn count_spoken_lines(words: &[Value]) -> usize {
+    if words.is_empty() {
+        return 0;
+    }
+    let mut lines = 1usize;
+    let mut prev_end: Option<f64> = None;
+    let mut ended_sentence = false;
+    for word in words {
+        let start = word.get("start").and_then(Value::as_f64);
+        let end = word.get("end").and_then(Value::as_f64).or(start);
+        if ended_sentence || matches!((prev_end, start), (Some(pe), Some(st)) if st - pe > 0.6) {
+            lines += 1;
+        }
+        let text = word
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        ended_sentence = text.ends_with('.') || text.ends_with('!') || text.ends_with('?');
+        prev_end = end;
+    }
+    lines
+}
+
+/// Build `deck_variant::Material` from real analyzed clip facts (subjects/faces, speech lines,
+/// luma/darkness, device recordings, sound) instead of hardcoded zeroes.
+pub(crate) fn footage_material(
+    clips: &[Value],
+    voice: &Value,
+    music: &Value,
+    saved_face_clips: usize,
+    saved_transcript_lines: usize,
+) -> crate::deck_variant::Material {
+    let clip_words = |clip: &Value| -> Vec<Value> {
+        clip.get("words")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let voice_words: Vec<Value> = voice
+        .get("words")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let spoken = clips.iter().any(|c| !clip_words(c).is_empty()) || !voice_words.is_empty();
+    let all_words: String = clips
+        .iter()
+        .flat_map(clip_words)
+        .chain(voice_words.iter().cloned())
+        .filter_map(|w| w.get("text").and_then(Value::as_str).map(str::to_string))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let name_of = |c: &Value| c["name"].as_str().unwrap_or("").to_lowercase();
+
+    let detected_subject_clips = clips.iter().filter(|c| clip_has_subject(c)).count();
+    let subject_clips = detected_subject_clips.max(saved_face_clips);
+    let word_lines: usize = clips
+        .iter()
+        .map(|c| count_spoken_lines(&clip_words(c)))
+        .sum::<usize>()
+        + count_spoken_lines(&voice_words);
+    let lines = word_lines.max(saved_transcript_lines);
+    let dark = clips
+        .iter()
+        .filter(|c| clip_mean_luma(c).is_some_and(|l| l < 0.24))
+        .count();
+
+    crate::deck_variant::Material {
+        known: true,
+        video: clips.iter().any(|c| c["kind"] != "picture"),
+        pictures: !clips.is_empty(),
+        picture_count: clips.len(),
+        text: spoken,
+        numbers: all_words.chars().any(|c| c.is_ascii_digit()),
+        sound: !music.is_null() || !voice.is_null() || clips.iter().any(|c| !c["sound"].is_null()),
+        device: clips.iter().any(|c| {
+            let name = name_of(c);
+            name.contains("screen")
+                || name.contains("recording")
+                || name
+                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                    .any(|w| w == "rec")
+                || c["height"].as_f64().unwrap_or(0.0) >= 1.8 * c["width"].as_f64().unwrap_or(0.0)
+        }),
+        subject: subject_clips > 0,
+        subject_clips,
+        cut_out: subject_clips > 0 && !clips.is_empty(),
+        lines,
+        dark,
+    }
+}
+
+/// Extract saved reference `seen` label evidence for deck dealing.
+pub(crate) fn saved_ref_evidence(
+    state: &kino_store::AgentState,
+) -> (Vec<crate::deck_variant::Evidence>, usize) {
+    let saved = crate::references::saved_refs(state);
+    let refs: Vec<(String, Vec<crate::references::SeenLabel>)> = saved
+        .saved
+        .iter()
+        .filter_map(|id| {
+            let seen = saved.seen.get(id).filter(|labels| !labels.is_empty())?;
+            Some((id.clone(), seen.clone()))
+        })
+        .collect();
+    let count = refs.len();
+    (crate::deck_variant::label_evidence(&refs), count)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CanvasWorld {
+    pub bg: String,
+    pub surface: String,
+    pub text: String,
+    pub label: &'static str,
+}
+
+fn hex_relative_luminance(hex: &str) -> Option<f64> {
+    let raw = hex.strip_prefix('#')?;
+    if raw.len() != 6 && raw.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).ok()? as f64 / 255.0;
+    let g = u8::from_str_radix(&raw[2..4], 16).ok()? as f64 / 255.0;
+    let b = u8::from_str_radix(&raw[4..6], 16).ok()? as f64 / 255.0;
+    let lin = |c: f64| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b))
+}
+
+/// Select the scene canvas and high-contrast polarity from brief/direction/references and clip
+/// brightness instead of unconditionally forcing `#0A0A0C`.
+pub(crate) fn choose_canvas_world(
+    brief: Option<&Value>,
+    clips: &[Value],
+    state: &kino_store::AgentState,
+) -> CanvasWorld {
+    // 1. Honor explicit hex background in locked style/direction first.
+    if let Some(hex) = brief
+        .and_then(|b| {
+            b.pointer("/style/colors/bg")
+                .or_else(|| b.pointer("/style/bg"))
+                .or_else(|| b.pointer("/style/background"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|h| hex_relative_luminance(h).is_some())
+    {
+        let light = hex_relative_luminance(hex).unwrap_or(0.0) > 0.42;
+        return CanvasWorld {
+            bg: hex.to_string(),
+            surface: if light { "#EAE7DF" } else { "#17171B" }.to_string(),
+            text: if light { "#141418" } else { "#F5F3EE" }.to_string(),
+            label: if light {
+                "direction-light"
+            } else {
+                "direction-custom"
+            },
+        };
+    }
+
+    // 2. Collect directional text cues from brief fields, style notes, and saved reference labels.
+    let mut corpus = String::new();
+    if let Some(b) = brief {
+        for key in ["look_sound", "about", "message", "idea", "never"] {
+            if key == "never" {
+                continue;
+            }
+            if let Some(text) = b["fields"][key]["text"].as_str() {
+                corpus.push(' ');
+                corpus.push_str(text);
+            }
+        }
+        if let Some(asks) = b["fields"]["ask"].as_array() {
+            for a in asks {
+                if let Some(t) = a["text"].as_str() {
+                    corpus.push(' ');
+                    corpus.push_str(t);
+                }
+            }
+        }
+        for ptr in [
+            "/style/palette",
+            "/style/mood",
+            "/style/world",
+            "/style/idea",
+        ] {
+            if let Some(t) = b.pointer(ptr).and_then(Value::as_str) {
+                corpus.push(' ');
+                corpus.push_str(t);
+            }
+        }
+    }
+    let saved = crate::references::saved_refs(state);
+    for labels in saved.seen.values() {
+        for label in labels {
+            corpus.push(' ');
+            corpus.push_str(&label.words);
+        }
+    }
+    let lower = corpus.to_ascii_lowercase();
+    let has_any = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    let has_word = |words: &[&str]| {
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|tok| words.contains(&tok))
+    };
+
+    // Explicit dark world cue wins when requested.
+    if has_any(&["dark mode", "moody dark"])
+        || has_word(&["dark", "noir", "midnight", "obsidian", "night", "neon"])
+    {
+        return CanvasWorld {
+            bg: "#0A0A0C".into(),
+            surface: "#17171B".into(),
+            text: "#F5F3EE".into(),
+            label: "dark",
+        };
+    }
+    // Chromatic worlds checked before generic paper/print so "cobalt blueprint" stays cobalt.
+    if has_any(&["electric blue"]) || has_word(&["cobalt", "indigo", "blueprint"]) {
+        return CanvasWorld {
+            bg: "#0F274D".into(),
+            surface: "#1A396B".into(),
+            text: "#F5F7FA".into(),
+            label: "chromatic-cobalt",
+        };
+    }
+    if has_any(&["warm rust"]) || has_word(&["terracotta", "clay", "ochre"]) {
+        return CanvasWorld {
+            bg: "#8C3B2B".into(),
+            surface: "#A34B3A".into(),
+            text: "#FAF6F0".into(),
+            label: "chromatic-terracotta",
+        };
+    }
+    if has_word(&["forest", "emerald", "botanical"]) {
+        return CanvasWorld {
+            bg: "#133229".into(),
+            surface: "#1D473B".into(),
+            text: "#F4F3EE".into(),
+            label: "chromatic-forest",
+        };
+    }
+    if has_word(&["sage", "pastel", "eucalyptus", "chromatic"]) {
+        return CanvasWorld {
+            bg: "#E3EAE1".into(),
+            surface: "#D4DFD1".into(),
+            text: "#142119".into(),
+            label: "chromatic-sage",
+        };
+    }
+    // Bright / daylight / paper / editorial worlds.
+    if has_any(&["warm cream", "off-white"])
+        || has_word(&[
+            "paper",
+            "editorial",
+            "magazine",
+            "newspaper",
+            "print",
+            "ivory",
+            "parchment",
+        ])
+    {
+        return CanvasWorld {
+            bg: "#F5F2EA".into(),
+            surface: "#EAE5D9".into(),
+            text: "#141418".into(),
+            label: "editorial-paper",
+        };
+    }
+    if has_any(&[
+        "clean white",
+        "light mode",
+        "minimal light",
+        "white canvas",
+        "studio white",
+    ]) || has_word(&["daylight", "sunlit", "bright", "airy"])
+    {
+        return CanvasWorld {
+            bg: "#F7F8FA".into(),
+            surface: "#EBEEF2".into(),
+            text: "#111318".into(),
+            label: "daylight",
+        };
+    }
+
+    // 3. Neutral brief with bright daylight footage: match bright footage instead of dark bars.
+    let lumas: Vec<f64> = clips.iter().filter_map(clip_mean_luma).collect();
+    if !lumas.is_empty() {
+        let avg = lumas.iter().sum::<f64>() / lumas.len() as f64;
+        if avg >= 0.62 {
+            return CanvasWorld {
+                bg: "#F4F3EE".into(),
+                surface: "#E8E6DF".into(),
+                text: "#141418".into(),
+                label: "daylight-footage",
+            };
+        }
+    }
+
+    CanvasWorld {
+        bg: "#0A0A0C".into(),
+        surface: "#17171B".into(),
+        text: "#F5F3EE".into(),
+        label: "dark",
+    }
+}
+
 /// What a compose {footage} leaves for its edit (`work.footage`, `work.plan`): the scene it built,
 /// whether the finishing pass matches it to the references first, and the plan in words.
 pub(crate) struct FootageWork {
@@ -1106,47 +1487,29 @@ pub(crate) async fn apply(
             .cloned()
             .unwrap_or_default()
     };
-    let voice_words: Vec<Value> = facts
-        .voice
-        .get("words")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let spoken = facts.clips.iter().any(|c| !clip_words(c).is_empty()) || !voice_words.is_empty();
-    let all_words: String = facts
+    let saved_face_clips = facts
         .clips
         .iter()
-        .flat_map(clip_words)
-        .chain(voice_words.iter().cloned())
-        .filter_map(|w| w.get("text").and_then(Value::as_str).map(str::to_string))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let name_of = |c: &Value| c["name"].as_str().unwrap_or("").to_lowercase();
-    let material = crate::deck_variant::Material {
-        known: true,
-        video: facts.clips.iter().any(|c| c["kind"] != "picture"),
-        pictures: true,
-        picture_count: facts.clips.len(),
-        text: spoken,
-        numbers: all_words.chars().any(|c| c.is_ascii_digit()),
-        sound: !facts.music.is_null()
-            || !facts.voice.is_null()
-            || facts.clips.iter().any(|c| !c["sound"].is_null()),
-        device: facts.clips.iter().any(|c| {
-            let name = name_of(c);
-            name.contains("screen")
-                || name.contains("recording")
-                || name
-                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                    .any(|w| w == "rec")
-                || c["height"].as_f64().unwrap_or(0.0) >= 1.8 * c["width"].as_f64().unwrap_or(0.0)
-        }),
-        subject: false,
-        subject_clips: 0,
-        cut_out: false,
-        lines: 0,
-        dark: 0,
-    };
+        .filter(|c| {
+            c.get("src")
+                .and_then(Value::as_str)
+                .is_some_and(|src| crate::deck_notes::has_saved_face(svc, src))
+        })
+        .count();
+    let saved_transcript_lines: usize = facts
+        .clips
+        .iter()
+        .filter_map(|c| c.get("src").and_then(Value::as_str))
+        .map(|src| crate::deck_notes::saved_lines_of(svc, doc, state.brief.as_ref(), src).len())
+        .sum();
+    let material = footage_material(
+        &facts.clips,
+        &facts.voice,
+        &facts.music,
+        saved_face_clips,
+        saved_transcript_lines,
+    );
+    let (ref_evidence, labeled_refs) = saved_ref_evidence(&state);
     let brief = crate::brief::load_brief(&state);
     let pick = state
         .brief
@@ -1187,12 +1550,28 @@ pub(crate) async fn apply(
                 style: style.as_ref(),
                 material: &material,
                 recent: recent_set,
-                evidence: &[],
+                evidence: &ref_evidence,
                 asked: &asked,
             };
             let reroll = input.get("seed").and_then(Value::as_u64).unwrap_or(0) as u32;
             let mut deck = crate::deck_variant::deal_deck(&doc.id, reroll, &inputs);
             deck["lockedBy"] = json!("compose");
+            let mut deck_facts = Map::new();
+            if material.lines > 0 {
+                deck_facts.insert("lines".into(), json!(material.lines));
+            }
+            if material.subject_clips > 0 {
+                deck_facts.insert("subjectClips".into(), json!(material.subject_clips));
+            }
+            if material.dark > 0 {
+                deck_facts.insert("dark".into(), json!(material.dark));
+            }
+            if labeled_refs > 0 {
+                deck_facts.insert("labeledRefs".into(), json!(labeled_refs));
+            }
+            if !deck_facts.is_empty() {
+                deck["facts"] = Value::Object(deck_facts);
+            }
             let kept = deck.clone();
             svc.agent_state()
                 .update(&doc.id, move |draft| {
@@ -1326,11 +1705,12 @@ pub(crate) async fn apply(
     footage_record["made"] = json!([]);
     footage_record["moves"] = json!([]);
     scene_value["footage"] = footage_record;
+    let canvas_world = choose_canvas_world(state.brief.as_ref(), &facts.clips, &state);
     let mut scene: Scene = serde_json::from_value(scene_value).map_err(|e| e.to_string())?;
     scene.width = f64::from(frame.width);
     scene.height = f64::from(frame.height);
     scene.duration = plan["duration"].as_f64().unwrap_or(scene.duration);
-    scene.background = Paint::Solid("#0A0A0C".into());
+    scene.background = Paint::Solid(canvas_world.bg.clone());
     scene.background_enabled = true;
     let kept: HashSet<String> = scene.layers.iter().map(|l| l.id.clone()).collect();
     let kept_moves: HashSet<String> = scene.moves.iter().flatten().map(|m| m.id.clone()).collect();
@@ -1372,11 +1752,17 @@ pub(crate) async fn apply(
             list = suffix_footage_ops(&list, &tail);
         }
         let kit = brand.is_none().then(|| {
-            footage_brand(
+            let mut kit = footage_brand(
                 plan["treatment"].as_str().unwrap_or("calm"),
                 seed,
                 !from_refs,
-            )
+            );
+            if let Some(colors) = kit.get_mut("colors").and_then(Value::as_object_mut) {
+                colors.insert("bg".into(), json!(canvas_world.bg));
+                colors.insert("surface".into(), json!(canvas_world.surface));
+                colors.insert("text".into(), json!(canvas_world.text));
+            }
+            kit
         });
         if let Some(kit) = &kit {
             let mut set = json!({ "op": "set_brand", "name": brand_name });
@@ -1393,6 +1779,12 @@ pub(crate) async fn apply(
     let (mut ops_list, mut suffix, mut kit) = ops_of(&plan);
     ids_from_names(&mut ops_list, &working);
     let mut notes = Vec::new();
+    if canvas_world.label != "dark" {
+        notes.push(format!(
+            "canvas world auto-applied: {} (bg {}, text {})",
+            canvas_world.label, canvas_world.bg, canvas_world.text
+        ));
+    }
     let end_id = format!("end-card{suffix}");
     let end_op = ops_list
         .iter()
@@ -2923,5 +3315,102 @@ mod tests {
             "compose refused its own plan:\n{}",
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn footage_compose_forwards_real_clip_facts_evidence_and_canvas_world() {
+        let clips = vec![
+            json!({
+                "key": "c1",
+                "name": "founder_talk.mp4",
+                "kind": "camera",
+                "width": 1920.0,
+                "height": 1080.0,
+                "samples": [
+                    { "t": 0.0, "luma": 0.14, "faces": [[30.0, 20.0, 20.0, 25.0]] },
+                    { "t": 1.0, "luma": 0.16, "faces": [[31.0, 20.0, 20.0, 25.0]] }
+                ],
+                "words": [
+                    { "text": "Ship", "start": 0.2, "end": 0.5 },
+                    { "text": "faster.", "start": 0.55, "end": 0.9 },
+                    { "text": "Zero", "start": 2.0, "end": 2.3 },
+                    { "text": "wait.", "start": 2.35, "end": 2.7 }
+                ],
+                "sound": { "src": "/api/media/c1.mp4", "loud": -16.0 }
+            }),
+            json!({
+                "key": "c2",
+                "name": "screen_rec.mp4",
+                "kind": "camera",
+                "width": 1920.0,
+                "height": 1080.0,
+                "samples": [
+                    { "t": 0.0, "luma": 0.72 },
+                    { "t": 1.0, "luma": 0.76 }
+                ],
+                "words": [],
+                "sound": null
+            }),
+        ];
+        let mat = footage_material(&clips, &Value::Null, &Value::Null, 0, 0);
+        assert!(mat.subject, "detected face should set subject=true");
+        assert_eq!(mat.subject_clips, 1);
+        assert!(mat.cut_out, "detected subject clip should enable cut_out");
+        assert_eq!(mat.lines, 2, "two spoken sentences should report 2 lines");
+        assert_eq!(mat.dark, 1, "clip with luma 0.15 should report dark=1");
+        assert!(mat.device, "screen_rec should set device=true");
+
+        // Saved reference evidence flows into deck dealing instead of empty &[]
+        let mut state = kino_store::AgentState::default();
+        state.extra.insert(
+            "references".into(),
+            json!({
+                "saved": ["yt:ref1", "yt:ref2"],
+                "seen": {
+                    "yt:ref1": [{ "at": 1.0, "words": "split-fields over bright editorial paper canvas", "kinds": ["split-fields"] }],
+                    "yt:ref2": [{ "at": 2.0, "words": "whip-pan into bright editorial headline", "kinds": ["whip-pan"] }]
+                }
+            }),
+        );
+        let (evidence, labeled_refs) = saved_ref_evidence(&state);
+        assert_eq!(labeled_refs, 2);
+        assert!(
+            !evidence.is_empty(),
+            "saved reference seen labels must produce non-empty deck evidence"
+        );
+
+        // Bright/paper/editorial/chromatic/daylight worlds do NOT collapse to #0A0A0C.
+        let paper_brief = json!({
+            "fields": { "look_sound": { "text": "warm editorial paper print feel" } }
+        });
+        let paper_world = choose_canvas_world(
+            Some(&paper_brief),
+            &clips,
+            &kino_store::AgentState::default(),
+        );
+        assert_ne!(paper_world.bg, "#0A0A0C");
+        assert_eq!(paper_world.label, "editorial-paper");
+        assert_eq!(paper_world.text, "#141418");
+
+        let cobalt_brief = json!({
+            "fields": { "look_sound": { "text": "bold cobalt blueprint graphics" } }
+        });
+        let cobalt_world = choose_canvas_world(
+            Some(&cobalt_brief),
+            &clips,
+            &kino_store::AgentState::default(),
+        );
+        assert_ne!(cobalt_world.bg, "#0A0A0C");
+        assert_eq!(cobalt_world.label, "chromatic-cobalt");
+
+        // Bright daylight clips with neutral brief also avoid forcing #0A0A0C.
+        let bright_clips = vec![json!({
+            "key": "b1",
+            "samples": [{ "t": 0.0, "luma": 0.78 }, { "t": 1.0, "luma": 0.81 }]
+        })];
+        let daylight_world =
+            choose_canvas_world(None, &bright_clips, &kino_store::AgentState::default());
+        assert_ne!(daylight_world.bg, "#0A0A0C");
+        assert_eq!(daylight_world.label, "daylight-footage");
     }
 }

@@ -555,10 +555,34 @@ pub(crate) fn is_minimal_brief(state: &AgentState) -> bool {
 }
 
 /// The parts of the order still open, without the person's message: find 2 references, then
-/// study each of the first 2 saved. None for a video without a saved brief, under 5 s, minimal
-/// intent (`autoSeeded`), or whose references are waived.
+/// study each of the first 2 saved. None for a video without a saved brief, under 5 s, or whose
+/// references are waived. For minimal-intent (`autoSeeded`) briefs, surfaces only the constructive
+/// reference-study step (never the regex `seen` labeling or 9-field treatment compliance gauntlet),
+/// while `refuse_out_of_order` keeps `edit` unblocked.
 fn open_parts(state: &AgentState, doc: &Document, picture: Picture) -> Vec<Step> {
-    if !brief_saved(state) || is_minimal_brief(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
+    if !brief_saved(state) || seconds_of(doc) < REFERENCE_SKIP_UNDER {
+        return Vec::new();
+    }
+    if is_minimal_brief(state) {
+        if waived(doc, "reference") {
+            return Vec::new();
+        }
+        let saved = crate::references::saved_refs(state);
+        if saved.saved.len() < crate::references::REFERENCES_WANTED {
+            let song = song_title(state);
+            let query = reference_searches(state, &song)
+                .map(|found| found.search)
+                .unwrap_or_else(|| "<an edit like yours>".to_string());
+            let left = crate::references::REFERENCES_WANTED - saved.saved.len();
+            return vec![Step::new(
+                format!(
+                    "study {left} reference{} to ground look, pacing and type (or go straight to sketches / compose)",
+                    if left == 1 { "" } else { "s" }
+                ),
+                "library",
+                json!({ "topic": "inspire", "search": query }),
+            )];
+        }
         return Vec::new();
     }
     let mut open = if waived(doc, "reference") {
@@ -2113,7 +2137,7 @@ mod tests {
     }
 
     #[test]
-    fn minimal_brief_skips_order_needed_and_seen_regex_loops() {
+    fn minimal_brief_steers_to_references_without_blocking_edit_or_seen_regex_loops() {
         let (mut state, doc) = briefed(15.0);
         state
             .brief
@@ -2122,8 +2146,23 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .insert("autoSeeded".into(), json!(true));
+        state.brief.as_mut().unwrap()["fields"]["ask"] =
+            json!([{ "text": "Cut a 15s SaaS launch trailer", "at": "" }]);
         assert!(is_minimal_brief(&state));
+        // Constructive reference study is surfaced on minimal briefs (no silent bypass),
+        // without imposing regex `seen` labeling or 9-field treatment gates.
+        let min_steps = order_steps(&state, &doc, true);
+        assert_eq!(min_steps.len(), 1);
+        assert_eq!(min_steps[0].tool, "library");
+        assert_eq!(min_steps[0].input["topic"], "inspire");
+        // Once 2 references are saved, minimal briefs have zero remaining compliance gates.
+        state
+            .extra
+            .insert("references".into(), json!({ "saved": ["yt:r1", "yt:r2"] }));
         assert!(order_steps(&state, &doc, true).is_empty());
+        state.extra.remove("references");
+
+        // `edit` and drafts stay completely unblocked for minimal briefs (no refusal gauntlet).
         let settings = DashboardSettings::default();
         assert!(!board_stop_applies(&state, &settings, &doc));
         let caller = CallerContext {
