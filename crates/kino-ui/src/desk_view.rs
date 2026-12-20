@@ -43,10 +43,8 @@ const AMBIENT_BREATH_PERIOD_SECS: f32 = 7.6;
 const PARALLAX_DAMP_RATE: f32 = 7.5;
 /// Exponential ease rate when starting or pausing ambient drift (~300ms silky transition).
 const DRIFT_EASE_RATE: f32 = 3.2;
-/// Maximum horizontal glide travel (in px) for the panoramic lower filmstrip.
-const STRIP_PAN_TRAVEL_PX: f32 = 38.0;
-/// Extra horizontal bleed on each side of the panoramic filmstrip so edges never pull in.
-const STRIP_BLEED_PX: f32 = 58.0;
+/// Maximum horizontal glide travel (in px) for the inset rounded panoramic lower filmstrip.
+const STRIP_PAN_TRAVEL_PX: f32 = 14.0;
 
 #[derive(Clone, Copy)]
 struct TablePalette {
@@ -663,6 +661,7 @@ impl VisualTableLayout {
         has_file: bool,
         has_hero: bool,
         has_strip: bool,
+        has_wing_still: bool,
         has_note: bool,
     ) -> Self {
         let w = frame_w.max(240.0);
@@ -672,25 +671,23 @@ impl VisualTableLayout {
         let inner_w = (w - inset_x * 2.0).max(200.0);
 
         let show_file = has_file && (!has_hero || w >= 660.0);
-        let show_wings = w >= 680.0 && h >= 320.0;
+        let show_wings = if has_hero {
+            w >= 680.0 && h >= 320.0
+        } else {
+            w >= 460.0 && h >= 250.0
+        };
         let show_note = has_note && w >= 420.0;
 
         // Lower active panoramic filmstrip floats with matching horizontal inset and rounded corners.
         let main_strip_h = if has_hero {
             (h * 0.195).clamp(72.0, 112.0)
         } else {
-            // Strips-only mode (no separate Picture): give the primary panoramic strip hero prominence.
-            (h * 0.27).clamp(92.0, 144.0)
+            // Strips-only mode (no separate Picture): prominent panoramic strip while leaving
+            // generous room for the upper reference wings and floating note slip.
+            (h * 0.255).clamp(84.0, 128.0)
         };
-        let main_strip_y = (h - main_strip_h - inset_y).max(h * 0.56);
+        let main_strip_y = (h - main_strip_h - inset_y).max(h * 0.58);
         let main_strip_rect = (inset_x, main_strip_y, inner_w, main_strip_h);
-
-        // Recessed 3rd strip only appears when there is generous vertical breathing room.
-        let show_wing_strip = has_strip && h >= 470.0 && w >= 720.0;
-        let wing_strip_w = (inner_w * 0.88).max(200.0);
-        let wing_strip_h = (main_strip_h * 0.72).clamp(54.0, 82.0);
-        let wing_strip_x = (w - wing_strip_w) * 0.5;
-        let wing_strip_y = (main_strip_y - wing_strip_h * 0.62).max(h * 0.50);
 
         let strip_clearance = if has_strip {
             (h - main_strip_y) + 20.0
@@ -711,19 +708,48 @@ impl VisualTableLayout {
         let file_x = inset_x;
         let file_y = inset_y;
 
-        // Top-right recessed wing still.
-        let wing_w = (inner_w * 0.24).clamp(150.0, 214.0);
-        let wing_h = (wing_w * 9.0 / 16.0).min(usable_h * 0.40);
-        let wing_x = (w - inset_x - wing_w).max(w * 0.52);
-        let wing_y = inset_y;
+        // Secondary wing still (strip[1]) and tertiary wing strip (strip[2]).
+        // In hero mode, wing_still sits top-right and wing_strip tucks behind main_strip on tall stages.
+        // In strips-only mode without a FileText card, strip[1] anchors upper-left and strip[2]
+        // balances upper-right so all 3 saved references compose cleanly even at 1280x800.
+        let (wing_still_rect, show_wing_strip, wing_strip_rect) = if !has_hero && !show_file {
+            let w1 = (inner_w * 0.45).clamp(176.0, 300.0);
+            let h1 = (usable_h * 0.62).clamp(86.0, 148.0);
+            let x1 = inset_x;
+            let y1 = inset_y + 4.0;
+
+            let show_third = has_strip && w >= 480.0 && h >= 260.0;
+            let w2 = (inner_w * 0.34).clamp(136.0, 232.0);
+            let h2 = (usable_h * 0.46).clamp(68.0, 114.0);
+            let x2 = (w - inset_x - w2).max(x1 + w1 * 0.65);
+            let y2 = inset_y;
+            ((x1, y1, w1, h1), show_third, (x2, y2, w2, h2))
+        } else {
+            let wing_w = (inner_w * 0.24).clamp(150.0, 214.0);
+            let wing_h = (wing_w * 9.0 / 16.0).min(usable_h * 0.40);
+            let wing_x = (w - inset_x - wing_w).max(w * 0.52);
+            let wing_y = inset_y;
+
+            let show_third = has_strip && h >= 470.0 && w >= 720.0;
+            let ws_w = (inner_w * 0.88).max(200.0);
+            let ws_h = (main_strip_h * 0.72).clamp(54.0, 82.0);
+            let ws_x = (w - ws_w) * 0.5;
+            let ws_y = (main_strip_y - ws_h * 0.62).max(h * 0.50);
+            (
+                (wing_x, wing_y, wing_w, wing_h),
+                show_third,
+                (ws_x, ws_y, ws_w, ws_h),
+            )
+        };
+        let (wing_x, wing_y, wing_w, wing_h) = wing_still_rect;
 
         // Note slip dimensions (balanced to lightly kiss or sit beside hero without covering hero UI).
         let note_w = if w >= 660.0 {
             (inner_w * 0.285).clamp(204.0, 256.0)
         } else {
-            (inner_w * 0.36).clamp(168.0, 216.0)
+            (inner_w * 0.38).clamp(176.0, 236.0)
         };
-        let note_h = (usable_h * 0.44).clamp(96.0, 134.0);
+        let note_h = (usable_h * 0.46).clamp(92.0, 134.0);
 
         // Front-and-center borderless 16:9 hero frame.
         let (hero_x, hero_y, hero_w, hero_h) = if show_note {
@@ -771,7 +797,7 @@ impl VisualTableLayout {
             (hx, hy, hw, hh)
         };
 
-        // Place floating matte `take` note slip cleanly beside hero (or top-right in strips-only mode).
+        // Place floating matte `take` note slip cleanly beside hero (or balanced with wings in strips-only mode).
         let (note_x, note_y) = if has_hero {
             let kiss_px = if w >= 660.0 { 16.0 } else { 10.0 };
             let nx = (hero_x + hero_w - kiss_px)
@@ -786,14 +812,24 @@ impl VisualTableLayout {
             let max_ny = (main_strip_y - note_h - 14.0).max(inset_y);
             let ny = desired_ny.max(min_ny).min(max_ny).clamp(inset_y, max_ny);
             (nx, ny)
+        } else if show_file {
+            let nx = (file_x + file_w + 22.0)
+                .min(w - inset_x - note_w)
+                .max(inset_x);
+            let ny = (inset_y + (usable_h - note_h) * 0.48)
+                .clamp(inset_y, (main_strip_y - note_h - 16.0).max(inset_y));
+            (nx, ny)
+        } else if show_wings && has_wing_still {
+            // Strips-only mode with upper wings: anchor note slip to the right-lower side of
+            // strip[1], bridging cleanly below recessed strip[2] and above the lower panoramic strip.
+            let nx = (wing_x + wing_w - 16.0)
+                .min(w - inset_x - note_w)
+                .max(inset_x);
+            let max_ny = (main_strip_y - note_h - 16.0).max(inset_y);
+            let ny = (inset_y + (usable_h - note_h) * 0.84).clamp(inset_y + 24.0, max_ny);
+            (nx, ny)
         } else {
-            let nx = if has_file {
-                (file_x + file_w + 24.0)
-                    .min(w - inset_x - note_w)
-                    .max(inset_x)
-            } else {
-                ((w - note_w) * 0.5).max(inset_x)
-            };
+            let nx = ((w - note_w) * 0.5).max(inset_x);
             let ny = (inset_y + (usable_h - note_h) * 0.48)
                 .clamp(inset_y, (main_strip_y - note_h - 16.0).max(inset_y));
             (nx, ny)
@@ -802,7 +838,7 @@ impl VisualTableLayout {
         Self {
             file_rect: (file_x, file_y, file_w, file_h),
             wing_still_rect: (wing_x, wing_y, wing_w, wing_h),
-            wing_strip_rect: (wing_strip_x, wing_strip_y, wing_strip_w, wing_strip_h),
+            wing_strip_rect,
             main_strip_rect,
             hero_rect: (hero_x, hero_y, hero_w, hero_h),
             note_rect: (note_x, note_y, note_w, note_h),
@@ -936,6 +972,7 @@ fn render_visual_spatial_table(
         content.file.is_some(),
         hero.is_some(),
         primary_strip.is_some(),
+        wing_still.is_some(),
         take_note.is_some(),
     );
     let fonts = fonts.clone();
@@ -992,12 +1029,18 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 2 (Back-right): Distinct 2nd reference strip tucked softly in depth.
+                    // Plane 2 (Secondary wing): Distinct 2nd reference strip tucked softly in depth.
                     if layout.show_wings
                         && let Some((ref wid, ref wimg)) = wing_still
                     {
                         let (wx, wy, ww, wh) = layout.wing_still_rect;
-                        let wing_op = if pal.dark { 0.52 } else { 0.86 };
+                        let wing_op = if hero.is_some() {
+                            if pal.dark { 0.52 } else { 0.86 }
+                        } else if pal.dark {
+                            0.84
+                        } else {
+                            0.94
+                        };
                         let wing_card = div()
                             .w(px(ww))
                             .h(px(wh))
@@ -1008,6 +1051,7 @@ fn render_visual_spatial_table(
                             .child(
                                 img(Arc::clone(wimg))
                                     .size_full()
+                                    .rounded(px(10.0))
                                     .object_fit(ObjectFit::Cover),
                             );
                         canvas = canvas.child(
@@ -1026,34 +1070,50 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 3 (Lower-mid rear): Distinct 3rd panoramic strip only when 3+ exist.
+                    // Plane 3 (Tertiary wing): Distinct 3rd saved strip when 3+ exist.
                     if layout.show_wing_strip
                         && let Some((ref wsid, ref wsimg)) = wing_strip
                     {
                         let (sx, sy, sw, sh) = layout.wing_strip_rect;
-                        let drift = -pose.pan_norm * 18.0 - pose.px * 3.0;
-                        let back_strip = div()
-                            .w(px(sw))
-                            .h(px(sh))
-                            .rounded(px(8.0))
-                            .overflow_hidden()
-                            .opacity(0.46)
-                            .child(
-                                div()
-                                    .w(px(sw + STRIP_BLEED_PX))
-                                    .h_full()
-                                    .relative()
-                                    .left(px(-STRIP_BLEED_PX * 0.5 + drift))
-                                    .child(
-                                        img(Arc::clone(wsimg))
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover),
-                                    ),
-                            );
+                        let upper_wing_card = hero.is_none() && !layout.show_file;
+                        let back_strip = if upper_wing_card {
+                            let op = if pal.dark { 0.54 } else { 0.84 };
+                            div()
+                                .w(px(sw))
+                                .h(px(sh))
+                                .rounded(px(10.0))
+                                .overflow_hidden()
+                                .opacity(op)
+                                .shadow(pal.sheet_shadows())
+                                .child(
+                                    img(Arc::clone(wsimg))
+                                        .size_full()
+                                        .rounded(px(10.0))
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                        } else {
+                            div()
+                                .w(px(sw))
+                                .h(px(sh))
+                                .rounded(px(8.0))
+                                .overflow_hidden()
+                                .opacity(0.46)
+                                .child(
+                                    img(Arc::clone(wsimg))
+                                        .size_full()
+                                        .rounded(px(8.0))
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                        };
+                        let drift = if upper_wing_card {
+                            -pose.px * 2.5
+                        } else {
+                            -pose.pan_norm * 10.0 - pose.px * 3.0
+                        };
                         canvas = canvas.child(
                             div()
                                 .absolute()
-                                .left(px(sx))
+                                .left(px(sx + drift))
                                 .top(px(sy - pose.py * 1.5))
                                 .child(
                                     crate::motion::entrance(
@@ -1067,9 +1127,10 @@ fn render_visual_spatial_table(
                     }
 
                     // Plane 4 (Lower active plane): Inset rounded panoramic filmstrip gliding calmly.
+                    // Rounding the `img` directly keeps all 4 corners crisp at 10px in GPUI.
                     if let Some((ref sid, ref simg)) = primary_strip {
                         let (sx, sy, sw, sh) = layout.main_strip_rect;
-                        let pan_x = pose.pan_norm * STRIP_PAN_TRAVEL_PX + pose.px * 5.0;
+                        let pan_x = pose.pan_norm * STRIP_PAN_TRAVEL_PX + pose.px * 4.0;
                         let strip_op = if hero.is_some() {
                             if pal.dark { 0.90 } else { 0.98 }
                         } else {
@@ -1083,21 +1144,15 @@ fn render_visual_spatial_table(
                             .opacity(strip_op)
                             .shadow(pal.strip_shadows())
                             .child(
-                                div()
-                                    .w(px(sw + STRIP_BLEED_PX * 2.0))
-                                    .h_full()
-                                    .relative()
-                                    .left(px(-STRIP_BLEED_PX + pan_x))
-                                    .child(
-                                        img(Arc::clone(simg))
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover),
-                                    ),
+                                img(Arc::clone(simg))
+                                    .size_full()
+                                    .rounded(px(10.0))
+                                    .object_fit(ObjectFit::Cover),
                             );
                         canvas = canvas.child(
                             div()
                                 .absolute()
-                                .left(px(sx))
+                                .left(px(sx + pan_x))
                                 .top(px(sy + pose.py * 2.0))
                                 .child(
                                     crate::motion::entrance(
@@ -1135,6 +1190,7 @@ fn render_visual_spatial_table(
                             .child(
                                 img(Arc::clone(himg))
                                     .size_full()
+                                    .rounded(px(10.0))
                                     .object_fit(ObjectFit::Cover),
                             )
                             .child(subtle_hover_rim("desk-hero-sheen", 10.0, pal.sheen_rim));
@@ -1984,7 +2040,7 @@ mod tests {
             (520.0, 320.0),
             (420.0, 260.0),
         ] {
-            let layout = VisualTableLayout::compute(w, h, true, true, true, true);
+            let layout = VisualTableLayout::compute(w, h, true, true, true, true, true);
             let (fx, _fy, fw, _fh) = layout.file_rect;
             let (hx, hy, hw, hh) = layout.hero_rect;
             let (nx, ny, nw, nh) = layout.note_rect;
@@ -2020,6 +2076,27 @@ mod tests {
                     fx + fw - 18.0
                 );
             }
+        }
+    }
+
+    #[test]
+    fn strips_only_layout_shows_all_three_refs_on_standard_1280x800_stage() {
+        for (w, h) in [(645.0, 365.0), (620.0, 350.0), (560.0, 315.0)] {
+            let layout = VisualTableLayout::compute(w, h, false, false, true, true, true);
+            assert!(layout.show_wings, "2nd saved strip must show on {w}x{h}");
+            assert!(
+                layout.show_wing_strip,
+                "3rd saved strip must show on {w}x{h}"
+            );
+            assert!(layout.show_note, "take note slip must show on {w}x{h}");
+            let (wx, wy, ww, wh) = layout.wing_still_rect;
+            let (tx, ty, tw, th) = layout.wing_strip_rect;
+            let (nx, ny, nw, nh) = layout.note_rect;
+            let (sx, sy, sw, sh) = layout.main_strip_rect;
+            assert!(wx >= 0.0 && wx + ww <= w + 1.0 && wy >= 0.0 && wy + wh <= sy);
+            assert!(tx >= 0.0 && tx + tw <= w + 1.0 && ty >= 0.0 && ty + th <= sy);
+            assert!(nx >= 0.0 && nx + nw <= w + 1.0 && ny >= 0.0 && ny + nh <= sy);
+            assert!(sx > 0.0 && sx + sw < w && sy + sh <= h + 1.0);
         }
     }
 }
