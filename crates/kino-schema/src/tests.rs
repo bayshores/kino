@@ -562,7 +562,7 @@ fn all_eleven_layer_types_and_all_animation_kinds_and_gradients() {
 
     let json_text = serialize_document(&doc).unwrap();
     let parsed = parse_document(&json_text).unwrap();
-    assert_eq!(parsed.scenes[1].layers.len(), 11);
+    assert_eq!(parsed.scenes[1].layers.len(), 12);
     assert_eq!(parsed.fps, Some(FrameRate::FPS_29_97));
     assert_eq!(parsed.scenes[1].layers[0].animations.len(), 6);
     assert_eq!(parsed.scenes[1].layers[3].animations.len(), 2);
@@ -1302,4 +1302,221 @@ fn project_stub_backward_compatibility() {
         ProjectStub::from_json(r#"{"id":"p1","name":"Test","width":1920,"height":1080,"fps":30}"#)
             .unwrap();
     assert_eq!(stub.width, 1920);
+}
+
+#[test]
+fn phase5_schema_types_roundtrip_and_omit_defaults_on_legacy_layers() {
+    // 1. Legacy layer with zero z and None Phase 5 fields must NOT emit any new JSON keys.
+    let legacy_rect = create_layer_with_id(LayerType::Rectangle, "legacy-rect");
+    let legacy_json = serde_json::to_value(&legacy_rect).unwrap();
+    let legacy_obj = legacy_json.as_object().unwrap();
+    for key in [
+        "z",
+        "camera",
+        "material",
+        "procedural",
+        "textPath",
+        "depthCut",
+        "stemMix",
+    ] {
+        assert!(
+            !legacy_obj.contains_key(key),
+            "legacy layer should omit default Phase 5 field {key}"
+        );
+    }
+
+    // 2. Full Phase 5 document roundtrip covering Camera, z-depth, LayerMaterialSpec,
+    //    ProceduralBackdropSpec, TextPathSpec, DepthCutSpec, StemMixSpec, SpringPhysicsSpec,
+    //    and variable-font axis animation channels.
+    let mut doc = create_document();
+    doc.id = "phase5-roundtrip".into();
+    let mut scene = create_scene_with_id("main");
+
+    let mut cam = create_layer_with_id(LayerType::Camera, "cam-1");
+    cam.z = -120.0;
+    cam.camera = Some(CameraSpec {
+        fov_deg: 42.0,
+        focal_length_mm: 50.0,
+        focus_distance: 240.0,
+        aperture_fstop: 1.8,
+        handheld_shake: 0.15,
+        handheld_freq_hz: 2.2,
+        pan_deg: 12.5,
+        tilt_deg: -4.0,
+        roll_deg: 1.5,
+        dof_strength: 0.65,
+    });
+
+    let mut backdrop = create_layer_with_id(LayerType::Rectangle, "bg-proc");
+    backdrop.z = 400.0;
+    backdrop.procedural = Some(ProceduralBackdropSpec {
+        preset: ProceduralBackdropPreset::OpticalCaustics,
+        speed: 1.4,
+        scale: 2.5,
+        detail: 0.75,
+        contrast: 1.3,
+        seed: 42,
+        color_a: "#0f172a".into(),
+        color_b: "#38bdf8".into(),
+        color_c: Some("#f472b6".into()),
+        intensity: 0.9,
+    });
+
+    let mut headline = create_layer_with_id(LayerType::Text, "hero-text");
+    headline.text = "Kinetic Depth".into();
+    headline.z = 85.0;
+    headline.set_material_spec(Some(LayerMaterialSpec {
+        kind: LayerMaterialKind::Chrome,
+        depth_px: 14.0,
+        bevel_px: 3.5,
+        light_angle_deg: 290.0,
+        roughness: 0.12,
+        metallic: 0.95,
+        refraction: 0.0,
+        tint: Some("#e2e8f0".into()),
+        intensity: 1.25,
+    }));
+    headline.text_path = Some(TextPathSpec {
+        kind: TextPathKind::Bezier,
+        radius: 300.0,
+        amplitude: 20.0,
+        frequency: 1.5,
+        offset: 0.1,
+        align_to_tangent: true,
+        points: vec![[0.0, 0.0], [160.0, -80.0], [320.0, 0.0]],
+    });
+    headline.depth_cut = Some(DepthCutSpec {
+        z_threshold: 0.42,
+        feather: 0.06,
+        invert: false,
+        dof_from_depth: 0.5,
+        media_layer_id: Some("vid-fg".into()),
+    });
+    let spring = SpringPhysicsSpec {
+        stiffness: 260.0,
+        damping: 20.0,
+        mass: 1.1,
+        initial_velocity: 3.2,
+    };
+    assert!(spring.validate().is_ok());
+    assert!(spring.damping_ratio() > 0.0);
+    let mut anim = TimedAnimation {
+        id: "anim-spring-varfont".into(),
+        name: "Spring Weight".into(),
+        start: 0.2,
+        duration: 0.9,
+        easing: EasingSpec::spring(),
+        intensity: None,
+        from: [
+            ("fontWght".into(), json!(300.0)),
+            ("fontWdth".into(), json!(85.0)),
+            ("fontOpsz".into(), json!(14.0)),
+            ("fontSlnt".into(), json!(-8.0)),
+        ]
+        .into(),
+        to: [
+            ("fontWght".into(), json!(800.0)),
+            ("fontWdth".into(), json!(115.0)),
+            ("fontOpsz".into(), json!(72.0)),
+            ("fontSlnt".into(), json!(0.0)),
+        ]
+        .into(),
+        unit: None,
+        stagger: None,
+        delays: None,
+        order: None,
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: None,
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: Default::default(),
+    };
+    anim.set_spring_physics(Some(spring));
+    assert!(anim.easing.is_spring());
+    assert_eq!(anim.spring_physics(), Some(spring));
+    let axes_from = animated_variable_font_axes(&anim.from);
+    assert_eq!(axes_from.get("wght"), Some(&300.0));
+    assert_eq!(axes_from.get("wdth"), Some(&85.0));
+    assert_eq!(axes_from.get("opsz"), Some(&14.0));
+    assert_eq!(axes_from.get("slnt"), Some(&-8.0));
+    for ch in VARIABLE_FONT_AXIS_CHANNELS {
+        assert!(is_variable_font_axis_channel(ch));
+        let tag = variable_font_axis_tag(ch).unwrap();
+        assert_eq!(variable_font_axis_property(tag), Some(ch));
+        assert!(variable_font_axis_bounds(ch).is_some());
+    }
+    headline.animations.push(Animation::Custom(anim));
+
+    let mut music = create_layer_with_id(LayerType::Audio, "bgm-stems");
+    music.src = "/api/media/track.wav".into();
+    music.stem_mix = Some(StemMixSpec {
+        vocals_db: -18.0,
+        drums_db: 1.5,
+        bass_db: -2.0,
+        other_db: 0.0,
+        duck_vocals_under_voice_db: 12.0,
+        drum_dropout_windows: vec![(1.5, 2.25), (4.0, 4.5)],
+    });
+
+    scene.layers = vec![cam, backdrop, headline, music];
+    doc.scenes = vec![scene];
+
+    let json_text = serialize_document(&doc).expect("serialize phase5 doc");
+    let reparsed = parse_document(&json_text).expect("parse phase5 doc");
+    let layers = &reparsed.scenes[0].layers;
+    assert_eq!(layers.len(), 4);
+
+    assert_eq!(layers[0].layer_type, LayerType::Camera);
+    assert_eq!(layers[0].z, -120.0);
+    assert_eq!(layers[0].camera.unwrap().fov_deg, 42.0);
+    assert_eq!(layers[0].camera.unwrap().dof_strength, 0.65);
+
+    assert_eq!(layers[1].z, 400.0);
+    assert_eq!(
+        layers[1].procedural.as_ref().unwrap().preset,
+        ProceduralBackdropPreset::OpticalCaustics
+    );
+    assert_eq!(
+        layers[1].procedural.as_ref().unwrap().color_c.as_deref(),
+        Some("#f472b6")
+    );
+
+    assert_eq!(layers[2].z, 85.0);
+    assert_eq!(
+        layers[2].material_spec().unwrap().kind,
+        LayerMaterialKind::Chrome
+    );
+    assert_eq!(
+        layers[2].text_path.as_ref().unwrap().kind,
+        TextPathKind::Bezier
+    );
+    assert_eq!(layers[2].text_path.as_ref().unwrap().points.len(), 3);
+    assert_eq!(
+        layers[2]
+            .depth_cut
+            .as_ref()
+            .unwrap()
+            .media_layer_id
+            .as_deref(),
+        Some("vid-fg")
+    );
+    assert_eq!(layers[2].animations[0].spring_physics(), Some(spring));
+
+    let sm = layers[3].stem_mix.as_ref().unwrap();
+    assert_eq!(sm.vocals_db, -18.0);
+    assert_eq!(sm.duck_vocals_under_voice_db, 12.0);
+    assert_eq!(sm.drum_dropout_windows, vec![(1.5, 2.25), (4.0, 4.5)]);
 }

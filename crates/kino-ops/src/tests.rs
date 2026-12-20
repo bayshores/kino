@@ -2725,3 +2725,318 @@ fn add_and_update_layer_wire_jl_cut_audio_fx_and_auto_tail_fade() {
     );
     assert!(bad_delay.is_err(), "delay feedback > 0.95 must fail");
 }
+
+#[test]
+fn phase5_layers_camera_depth_material_procedural_textpath_depthcut_stemmix() {
+    let doc = doc_with_scene("s1");
+    let ctx = OperationContext::default();
+
+    // 1. add_layer for camera, procedural backdrop, stylized text-on-path + depthCut, and stemMix audio.
+    let res = apply_operations(
+        &doc,
+        &[
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "camera",
+                "properties": {
+                    "id": "cam1",
+                    "z": -80.0,
+                    "camera": {
+                        "fovDeg": 38.0,
+                        "focalLengthMm": 50.0,
+                        "focusDistance": 120.0,
+                        "apertureFstop": 2.0,
+                        "handheldShake": 0.12,
+                        "handheldFreqHz": 1.8,
+                        "panDeg": 6.0,
+                        "tiltDeg": -2.0,
+                        "rollDeg": 0.5,
+                        "dofStrength": 0.55
+                    }
+                }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "rectangle",
+                "properties": {
+                    "id": "bg1",
+                    "z": 350.0,
+                    "procedural": {
+                        "preset": "liquid-metal",
+                        "speed": 1.2,
+                        "scale": 1.8,
+                        "detail": 0.65,
+                        "contrast": 1.25,
+                        "seed": 9,
+                        "colorA": "#0b1120",
+                        "colorB": "#6366f1",
+                        "colorC": "#ec4899",
+                        "intensity": 0.95
+                    }
+                }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "text",
+                "properties": {
+                    "id": "title1",
+                    "text": "DEPTH KINETIC",
+                    "z": 60.0,
+                    "material": {
+                        "kind": "extrude",
+                        "depthPx": 16.0,
+                        "bevelPx": 3.0,
+                        "lightAngleDeg": 300.0,
+                        "roughness": 0.2,
+                        "metallic": 0.8,
+                        "refraction": 0.0,
+                        "tint": "#f8fafc",
+                        "intensity": 1.1
+                    },
+                    "textPath": {
+                        "kind": "arc",
+                        "radius": 280.0,
+                        "amplitude": 24.0,
+                        "frequency": 1.0,
+                        "offset": 0.05,
+                        "alignToTangent": true
+                    },
+                    "depthCut": {
+                        "zThreshold": 0.45,
+                        "feather": 0.05,
+                        "invert": false,
+                        "dofFromDepth": 0.4,
+                        "mediaLayerId": "fg-clip"
+                    }
+                }
+            }),
+            json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "audio",
+                "properties": {
+                    "id": "music1",
+                    "src": "/api/media/beat.wav",
+                    "mediaStart": 0.0,
+                    "mediaDuration": 4.0,
+                    "stemMix": {
+                        "vocalsDb": -14.0,
+                        "drumsDb": 2.0,
+                        "bassDb": -1.5,
+                        "otherDb": 0.0,
+                        "duckVocalsUnderVoiceDb": 10.0,
+                        "drumDropoutWindows": [[1.0, 1.5], [2.5, 3.0]]
+                    }
+                }
+            }),
+        ],
+        &ctx,
+    )
+    .expect("add_layer Phase 5 fields");
+
+    let layers = &res.document.scenes[0].layers;
+    let cam = layers.iter().find(|l| l.id == "cam1").unwrap();
+    assert_eq!(cam.layer_type, LayerType::Camera);
+    assert_eq!(cam.x, 0.0);
+    assert_eq!(cam.width, 1280.0);
+    assert_eq!(cam.height, 720.0);
+    assert_eq!(cam.z, -80.0);
+    assert_eq!(cam.camera.unwrap().fov_deg, 38.0);
+    assert_eq!(cam.camera.unwrap().dof_strength, 0.55);
+
+    let bg = layers.iter().find(|l| l.id == "bg1").unwrap();
+    assert_eq!(bg.z, 350.0);
+    assert_eq!(
+        bg.procedural.as_ref().unwrap().preset,
+        kino_schema::ProceduralBackdropPreset::LiquidMetal
+    );
+
+    let title = layers.iter().find(|l| l.id == "title1").unwrap();
+    assert_eq!(title.z, 60.0);
+    assert_eq!(
+        title.material_spec().unwrap().kind,
+        kino_schema::LayerMaterialKind::Extrude
+    );
+    assert_eq!(
+        title.text_path.as_ref().unwrap().kind,
+        kino_schema::TextPathKind::Arc
+    );
+    assert_eq!(
+        title.depth_cut.as_ref().unwrap().media_layer_id.as_deref(),
+        Some("fg-clip")
+    );
+
+    let music = layers.iter().find(|l| l.id == "music1").unwrap();
+    assert_eq!(
+        music.stem_mix.as_ref().unwrap().drum_dropout_windows,
+        vec![(1.0, 1.5), (2.5, 3.0)]
+    );
+
+    // 2. update_layer shallow-merges camera, normalizes shorthand material, updates textPath/stemMix,
+    //    and update_layers updates z across multiple layers at once.
+    let updated = apply_operations(
+        &res.document,
+        &[
+            json!({
+                "type": "update_layer",
+                "sceneId": "s1",
+                "layerId": "cam1",
+                "properties": {
+                    "camera": { "panDeg": 18.0 }
+                }
+            }),
+            json!({
+                "type": "update_layer",
+                "sceneId": "s1",
+                "layerId": "title1",
+                "properties": {
+                    "material": "chrome",
+                    "textPath": {
+                        "kind": "wave",
+                        "amplitude": 40.0,
+                        "frequency": 2.0
+                    },
+                    "depthCut": null
+                }
+            }),
+            json!({
+                "type": "update_layer",
+                "sceneId": "s1",
+                "layerId": "music1",
+                "properties": {
+                    "stemMix": {
+                        "vocalsDb": -24.0,
+                        "drumsDb": 0.0,
+                        "bassDb": 0.0,
+                        "otherDb": 0.0,
+                        "duckVocalsUnderVoiceDb": 8.0,
+                        "drumDropoutWindows": []
+                    }
+                }
+            }),
+            json!({
+                "type": "update_layers",
+                "sceneId": "s1",
+                "layerIds": ["bg1", "title1"],
+                "properties": {
+                    "z": 125.0
+                }
+            }),
+        ],
+        &ctx,
+    )
+    .expect("update_layer and update_layers Phase 5 fields");
+
+    let u_layers = &updated.document.scenes[0].layers;
+    let u_cam = u_layers.iter().find(|l| l.id == "cam1").unwrap();
+    assert_eq!(u_cam.camera.unwrap().pan_deg, 18.0);
+    // Shallow merge preserved fovDeg from initial creation.
+    assert_eq!(u_cam.camera.unwrap().fov_deg, 38.0);
+
+    let u_title = u_layers.iter().find(|l| l.id == "title1").unwrap();
+    assert_eq!(u_title.z, 125.0);
+    assert_eq!(
+        u_title.material_spec().unwrap().kind,
+        kino_schema::LayerMaterialKind::Chrome
+    );
+    assert_eq!(
+        u_title.text_path.as_ref().unwrap().kind,
+        kino_schema::TextPathKind::Wave
+    );
+    assert!(u_title.depth_cut.is_none());
+
+    let u_bg = u_layers.iter().find(|l| l.id == "bg1").unwrap();
+    assert_eq!(u_bg.z, 125.0);
+
+    let u_music = u_layers.iter().find(|l| l.id == "music1").unwrap();
+    assert_eq!(u_music.stem_mix.as_ref().unwrap().vocals_db, -24.0);
+
+    // 3. Validation rejects wrong layer types and out-of-bounds parameters.
+    assert!(
+        apply_operations(
+            &doc,
+            &[json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "rectangle",
+                "properties": { "camera": { "fovDeg": 50.0 } }
+            })],
+            &ctx,
+        )
+        .is_err(),
+        "camera on rectangle must fail"
+    );
+    assert!(
+        apply_operations(
+            &doc,
+            &[json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "rectangle",
+                "properties": { "textPath": { "kind": "arc" } }
+            })],
+            &ctx,
+        )
+        .is_err(),
+        "textPath on rectangle must fail"
+    );
+    assert!(
+        apply_operations(
+            &doc,
+            &[json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "text",
+                "properties": { "stemMix": { "vocalsDb": -6.0 } }
+            })],
+            &ctx,
+        )
+        .is_err(),
+        "stemMix on text must fail"
+    );
+    assert!(
+        apply_operations(
+            &doc,
+            &[json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "camera",
+                "properties": { "camera": { "fovDeg": 200.0 } }
+            })],
+            &ctx,
+        )
+        .is_err(),
+        "out-of-range camera.fovDeg must fail"
+    );
+    assert!(
+        apply_operations(
+            &doc,
+            &[json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "rectangle",
+                "properties": { "procedural": { "preset": "liquid-metal", "speed": 99.0 } }
+            })],
+            &ctx,
+        )
+        .is_err(),
+        "out-of-range procedural.speed must fail"
+    );
+    assert!(
+        apply_operations(
+            &doc,
+            &[json!({
+                "type": "add_layer",
+                "sceneId": "s1",
+                "layerType": "audio",
+                "properties": { "stemMix": { "drumDropoutWindows": [[2.0, 1.0]] } }
+            })],
+            &ctx,
+        )
+        .is_err(),
+        "inverted drumDropoutWindows must fail"
+    );
+}

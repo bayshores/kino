@@ -1567,7 +1567,7 @@ fn build_node(
                 .unwrap_or(Value::Null),
         },
         LayerType::Audio => RenderNodeKind::Audio,
-        LayerType::Component => RenderNodeKind::Component,
+        LayerType::Component | LayerType::Camera => RenderNodeKind::Component,
     };
 
     let world_bounds = if state.layer_type == LayerType::Audio || !node_visible {

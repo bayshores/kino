@@ -27,9 +27,11 @@ pub use animation::{
     AudioBehavior, BehaviorSpec, ComposedAnimation, CounterAnimation, DiscreteSpec, EasingSpec,
     EffectAnimation, FollowBehavior, Handle2D, KeepStill, LoopBehavior, LoopMode, MotionPath,
     MotionPathPoint, OscillateBehavior, OvershootBehavior, PresetMetadata, RampBehavior,
-    RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel,
-    TextChangeAnimation, TextEffect, TextUnit, TextUnitOrder, TimedAnimation, VisibilityAnimation,
-    WaveShape, WiggleBehavior,
+    RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel, SpringPhysicsSpec,
+    TextChangeAnimation, TextEffect, TextUnit, TextUnitOrder, TimedAnimation,
+    VARIABLE_FONT_AXIS_CHANNELS, VisibilityAnimation, WaveShape, WiggleBehavior,
+    animated_variable_font_axes, is_variable_font_axis_channel, variable_font_axis_bounds,
+    variable_font_axis_property, variable_font_axis_tag,
 };
 pub use board::{
     Board, BoardAlt, BoardCrop, BoardFollow, BoardInPoint, BoardLift, BoardMove, BoardMoveKind,
@@ -51,11 +53,14 @@ pub use document::{
 };
 pub use fps::{FPS_HELP, FrameRate, NTSC_DEN, NTSC_NUMERATORS, NTSC_TOLERANCE};
 pub use layer::{
-    AudioFxRack, BoxStyleKind, ComponentVisibility, DelayFx, EqBand, FillRule, FontStyle, Layer,
-    LayerMove, LayerPin, LayerRecipe, LayerRole, LayerType, LetterJitter, MaskMode, MediaFreeze,
-    MediaInterpolation, MediaPitch, ParametricEq4, PathBounds, PlaybackWindow, ReverbFx,
-    SaturationFx, SidechainDuckFx, TextAlign, TextCase, TextLoop, TextRangeStyle, TextResize,
-    TextStyleRange, TransientShaperFx, VerticalAlign, create_layer, create_layer_with_id,
+    AudioFxRack, BoxStyleKind, CameraSpec, ComponentVisibility, DelayFx, DepthCutSpec, EqBand,
+    FillRule, FontStyle, Layer, LayerMaterialKind, LayerMaterialSpec, LayerMove, LayerPin,
+    LayerRecipe, LayerRole, LayerType, LetterJitter, MAX_STEM_DROPOUT_WINDOWS,
+    MAX_TEXT_PATH_POINTS, MaskMode, MediaFreeze, MediaInterpolation, MediaPitch, ParametricEq4,
+    PathBounds, PlaybackWindow, ProceduralBackdropPreset, ProceduralBackdropSpec, ReverbFx,
+    SaturationFx, SidechainDuckFx, StemMixSpec, TextAlign, TextCase, TextLoop, TextPathKind,
+    TextPathSpec, TextRangeStyle, TextResize, TextStyleRange, TransientShaperFx, VerticalAlign,
+    create_layer, create_layer_with_id,
 };
 pub use limits::*;
 pub use migrate::{migrate_document_value, migrate_layers_value, migrate_scene_value};

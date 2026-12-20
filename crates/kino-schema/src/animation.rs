@@ -69,7 +69,7 @@ impl EasingSpec {
                     "overshoot" => "overshoot",
                     "impulse" => "impulse",
                     "swing" => "swing",
-                    "spring" => "spring",
+                    "spring" | "springphysics" => "spring",
                     "steps" | "stepped" => "steps",
                     "backout" | "easeoutback" | "outback" => "back-out",
                     _ => return Err(format!("unsupported easing \"{raw}\"")),
@@ -108,6 +108,154 @@ impl EasingSpec {
             Self::CubicBezier(curve) => serde_json::json!(curve),
         }
     }
+
+    /// Construct the canonical `"spring"` named easing spec.
+    pub fn spring() -> Self {
+        Self::Named("spring".to_string())
+    }
+
+    /// True when this easing uses the spring physics solver (`"spring"`).
+    pub fn is_spring(&self) -> bool {
+        matches!(self, Self::Named(name) if name == "spring")
+    }
+}
+
+fn default_spring_stiffness() -> f64 {
+    180.0
+}
+
+fn default_spring_damping() -> f64 {
+    22.0
+}
+
+fn default_spring_mass() -> f64 {
+    1.0
+}
+
+/// Continuous-velocity damped harmonic oscillator spring physics parameters.
+///
+/// Can be attached to `BehaviorSpec::spring` or top-level `"spring"` on a `TimedAnimation`
+/// (typically paired with `EasingSpec::Named("spring")`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringPhysicsSpec {
+    #[serde(default = "default_spring_stiffness")]
+    pub stiffness: f64,
+    #[serde(default = "default_spring_damping")]
+    pub damping: f64,
+    #[serde(default = "default_spring_mass")]
+    pub mass: f64,
+    #[serde(default)]
+    pub initial_velocity: f64,
+}
+
+impl Default for SpringPhysicsSpec {
+    fn default() -> Self {
+        Self {
+            stiffness: default_spring_stiffness(),
+            damping: default_spring_damping(),
+            mass: default_spring_mass(),
+            initial_velocity: 0.0,
+        }
+    }
+}
+
+impl SpringPhysicsSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.stiffness.is_finite() || self.stiffness < 1.0 || self.stiffness > 10_000.0 {
+            return Err("spring.stiffness must be a number between 1 and 10000".to_string());
+        }
+        if !self.damping.is_finite() || self.damping < 0.1 || self.damping > 1_000.0 {
+            return Err("spring.damping must be a number between 0.1 and 1000".to_string());
+        }
+        if !self.mass.is_finite() || self.mass < 0.05 || self.mass > 100.0 {
+            return Err("spring.mass must be a number between 0.05 and 100".to_string());
+        }
+        if !self.initial_velocity.is_finite()
+            || self.initial_velocity < -10_000.0
+            || self.initial_velocity > 10_000.0
+        {
+            return Err(
+                "spring.initialVelocity must be a number between -10000 and 10000".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let spec: Self =
+            serde_json::from_value(value.clone()).map_err(|e| format!("spring: {e}"))?;
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).expect("SpringPhysicsSpec serializes")
+    }
+
+    /// Dimensionless damping ratio `zeta = c / (2 * sqrt(k * m))`.
+    pub fn damping_ratio(&self) -> f64 {
+        let denom = 2.0 * (self.stiffness.max(1e-6) * self.mass.max(1e-6)).sqrt();
+        self.damping / denom
+    }
+}
+
+/// Supported animatable variable-font axis property names in `AnimatedValues` (`from`/`to`/`keys`).
+pub const VARIABLE_FONT_AXIS_CHANNELS: [&str; 4] = ["fontWght", "fontWdth", "fontOpsz", "fontSlnt"];
+
+/// Map an animatable variable-font property name (`fontWght`, `fontWdth`, `fontOpsz`, `fontSlnt`)
+/// to its four-character OpenType variation axis tag (`wght`, `wdth`, `opsz`, `slnt`).
+pub fn variable_font_axis_tag(property: &str) -> Option<&'static str> {
+    match property {
+        "fontWght" => Some("wght"),
+        "fontWdth" => Some("wdth"),
+        "fontOpsz" => Some("opsz"),
+        "fontSlnt" => Some("slnt"),
+        _ => None,
+    }
+}
+
+/// Map a four-character OpenType variation axis tag (`wght`, `wdth`, `opsz`, `slnt`)
+/// to its animatable property channel name.
+pub fn variable_font_axis_property(tag: &str) -> Option<&'static str> {
+    match tag {
+        "wght" => Some("fontWght"),
+        "wdth" => Some("fontWdth"),
+        "opsz" => Some("fontOpsz"),
+        "slnt" => Some("fontSlnt"),
+        _ => None,
+    }
+}
+
+/// Inclusive valid numeric range `(min, max)` for an animatable variable-font axis channel.
+pub fn variable_font_axis_bounds(property: &str) -> Option<(f64, f64)> {
+    match property {
+        "fontWght" => Some((1.0, 1000.0)),
+        "fontWdth" => Some((25.0, 200.0)),
+        "fontOpsz" => Some((6.0, 144.0)),
+        "fontSlnt" => Some((-90.0, 90.0)),
+        _ => None,
+    }
+}
+
+/// True when `property` is one of the supported animated variable-font axis channels.
+pub fn is_variable_font_axis_channel(property: &str) -> bool {
+    variable_font_axis_tag(property).is_some()
+}
+
+/// Extract finite animated variable-font axis overrides from an `AnimatedValues` map keyed by
+/// their four-character OpenType axis tag (`wght`, `wdth`, `opsz`, `slnt`).
+pub fn animated_variable_font_axes(values: &AnimatedValues) -> BTreeMap<&'static str, f64> {
+    let mut out = BTreeMap::new();
+    for (key, val) in values {
+        if let Some(tag) = variable_font_axis_tag(key)
+            && let Some(num) = val.as_f64()
+            && num.is_finite()
+        {
+            out.insert(tag, num);
+        }
+    }
+    out
 }
 
 /// Map of animated property names to their JSON values (`Values` in `engine/schema.js`).
@@ -429,6 +577,8 @@ pub struct BehaviorSpec {
     pub audio: Option<AudioBehavior>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overshoot: Option<OvershootBehavior>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring: Option<SpringPhysicsSpec>,
     #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
     pub loop_mode: Option<LoopBehavior>,
     #[serde(flatten)]
@@ -521,6 +671,35 @@ pub struct TimedAnimation {
     pub fill: Option<AnimationFillMode>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl TimedAnimation {
+    /// Return spring physics parameters from `behavior.spring` or top-level `extra["spring"]`.
+    pub fn spring_physics(&self) -> Option<SpringPhysicsSpec> {
+        if let Some(spec) = self.behavior.as_ref().and_then(|b| b.spring) {
+            return Some(spec);
+        }
+        self.extra
+            .get("spring")
+            .and_then(|v| SpringPhysicsSpec::from_value(v).ok())
+    }
+
+    /// Set or clear spring physics parameters on this animation (`behavior.spring`).
+    pub fn set_spring_physics(&mut self, spec: Option<SpringPhysicsSpec>) {
+        self.extra.remove("spring");
+        match spec {
+            Some(s) => {
+                self.behavior
+                    .get_or_insert_with(BehaviorSpec::default)
+                    .spring = Some(s);
+            }
+            None => {
+                if let Some(ref mut behavior) = self.behavior {
+                    behavior.spring = None;
+                }
+            }
+        }
+    }
 }
 
 /// Instant visibility toggle (`hide` or `show`).
@@ -721,5 +900,13 @@ impl Animation {
             Self::Effect(a) => a.enabled,
         };
         flag != Some(false)
+    }
+
+    /// Return spring physics parameters if this is a timed animation with spring settings.
+    pub fn spring_physics(&self) -> Option<SpringPhysicsSpec> {
+        match self {
+            Self::In(a) | Self::Out(a) | Self::Custom(a) => a.spring_physics(),
+            _ => None,
+        }
     }
 }
