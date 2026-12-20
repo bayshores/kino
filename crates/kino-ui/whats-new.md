@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-19
 
+- Spatial light table for real files and strips.
 - Draft plans pause for your OK before building.
 - Calm working monitor with real files and strips.
 - Removed Bricolage Grotesque from app and presets.
