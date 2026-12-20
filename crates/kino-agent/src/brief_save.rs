@@ -2358,7 +2358,152 @@ pub(crate) fn saved_text(
     if count_n >= REPLY_LIMIT {
         lines.push(format!("replies: {count_n} of {REPLY_LIMIT}; make the remaining calls yourself and say \"my call\"."));
     }
+    if let Some(sheet) = pre_action_cheat_sheet(state, video, step) {
+        lines.push(sheet);
+    }
     lines.join("\n")
+}
+
+const BRIEF_CHEAT_SHEET_MAX_CHARS: usize = 1650;
+
+/// Compact pre-action Creative Cheat Sheet appended to `notes {action:"brief"}` saves before the
+/// first build (`video.layers() == 0`). Steers palette, open-foundry font pair, and narrative
+/// device away from recent `HouseMemory` projects via 6-axis farthest-point repulsion, includes
+/// safe contrast/sizing/framing/speech reminders and audio beat/section targets, and stays strictly
+/// under ~410 tokens (`BRIEF_CHEAT_SHEET_MAX_CHARS = 1650`).
+pub(crate) fn pre_action_cheat_sheet(
+    state: &AgentState,
+    video: &Video,
+    step: &str,
+) -> Option<String> {
+    if video.layers() > 0 {
+        return None;
+    }
+    let picture = video.picture.picture();
+    let song = video.picture.song(state);
+    let has_dna = state.extra.contains_key("directionDna");
+    if video.doc.is_none() && picture.is_none() && song.is_none() && !has_dna {
+        return None;
+    }
+
+    let doc_id = video.doc.map_or("project", |d| d.id.as_str());
+    let house = video.picture.house(video.doc);
+    let novel = crate::deck_variant::choose_novel_direction(
+        doc_id,
+        &house,
+        crate::deck_variant::RECENT_PROJECTS,
+    );
+
+    let (canvas_w, canvas_h) = video
+        .doc
+        .and_then(|d| d.scenes.first())
+        .map(|s| (s.width.max(360.0), s.height.max(360.0)))
+        .unwrap_or((1920.0, 1080.0));
+    let scale = (canvas_h / 1080.0).clamp(0.5, 2.0);
+    let disp_min = (64.0 * scale).round() as u32;
+    let disp_max = (136.0 * scale).round() as u32;
+    let body_min = (26.0 * scale).round().max(20.0) as u32;
+    let body_max = (44.0 * scale).round() as u32;
+    let margin_x = (canvas_w * 0.05).round() as u32;
+    let margin_y = (canvas_h * 0.05).round() as u32;
+
+    let mut lines = Vec::new();
+    lines.push("creative cheat sheet (first-try right):".to_string());
+
+    if let Some(pic) = picture {
+        lines.push(format!(
+            "  media: lead asset '{pic}' | keep face headroom >=10%, safe margin >={margin_x}x{margin_y}px, cut outside spoken words"
+        ));
+    } else {
+        lines.push(format!(
+            "  framing: safe margin >={margin_x}x{margin_y}px, keep face headroom >=10%, cut outside spoken words"
+        ));
+    }
+
+    let dir_dna: Option<kino_schema::dna::DirectionDna> = state
+        .extra
+        .get("directionDna")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let contrast =
+        crate::deck_variant::wcag_contrast_ratio(novel.palette.bg_hex, novel.palette.fg_hex);
+    if let Some(ref dna) = dir_dna {
+        let form = if dna.narrative_form.is_empty() {
+            novel.narrative_form
+        } else {
+            dna.narrative_form.as_str()
+        };
+        lines.push(format!(
+            "  direction: active DirectionDna ({form}, {}) | palette {} bg {} fg {} accent {} (contrast {contrast:.1}:1)",
+            dna.world_polarity.as_str(),
+            novel.palette.name,
+            novel.palette.bg_hex,
+            novel.palette.fg_hex,
+            novel.palette.accent_hex,
+        ));
+    } else {
+        lines.push(format!(
+            "  direction: {} ({} open, {} close) | palette {} ({}) bg {} fg {} accent {} (contrast {contrast:.1}:1)",
+            novel.narrative_form,
+            novel.opening_device,
+            novel.ending_device,
+            novel.palette.name,
+            novel.palette.polarity,
+            novel.palette.bg_hex,
+            novel.palette.fg_hex,
+            novel.palette.accent_hex,
+        ));
+    }
+
+    lines.push(format!(
+        "  type: display '{}' {disp_min}-{disp_max}px, body '{}' {body_min}-{body_max}px (reveal: {})",
+        novel.display_font, novel.body_font, novel.dominant_reveal
+    ));
+
+    if let Some(song) = song {
+        let bpm = if song.grid.beat > 0.0 {
+            format!("{:.0} BPM", 60.0 / song.grid.beat)
+        } else {
+            "measured track".to_string()
+        };
+        let secs: Vec<String> = song
+            .sections
+            .iter()
+            .take(3)
+            .map(|s| format!("{} @{:.1}s", s.kind, s.at))
+            .collect();
+        let sec_note = if secs.is_empty() {
+            String::new()
+        } else {
+            format!(" | targets {}", secs.join(", "))
+        };
+        lines.push(format!(
+            "  audio: {bpm} ({:.1}s){sec_note} | fade out >=0.4s (prevents music_hard_stop)",
+            song.seconds
+        ));
+    }
+
+    let (_, call) = next_move(state, video, None);
+    let ready_next = call.as_ref().map(call_text).unwrap_or_else(|| {
+        if step.contains("compose") {
+            "edit {\"ops\":[{\"op\":\"compose\",\"footage\":[\"<clip-id>\"]}]}".to_string()
+        } else {
+            "notes {\"action\":\"tries\",\"kind\":\"sketch\",\"auto\":true}".to_string()
+        }
+    });
+    lines.push(format!("  ready next: {ready_next}"));
+
+    let mut out = lines.join("\n");
+    if out.len() > BRIEF_CHEAT_SHEET_MAX_CHARS {
+        let cut = out
+            .char_indices()
+            .take_while(|(i, _)| *i < BRIEF_CHEAT_SHEET_MAX_CHARS - 20)
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(BRIEF_CHEAT_SHEET_MAX_CHARS - 20);
+        out.truncate(cut);
+        out.push_str("\n  ...");
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -2848,6 +2993,107 @@ mod tests {
         assert!(
             brief_changes(&normalized(None), &bad_len, &[], false, None).is_err(),
             "invalid fields.length must return an error"
+        );
+    }
+
+    #[test]
+    fn brief_saved_text_includes_compact_pre_action_cheat_sheet_steered_by_house() {
+        struct MediaFixture {
+            house: Vec<kino_store::HouseMemoryRecord>,
+        }
+        impl crate::order::ProjectReads for MediaFixture {
+            fn picture(&self) -> Option<String> {
+                Some("demo-clip.mp4".to_string())
+            }
+            fn song(&self, _state: &AgentState) -> Option<crate::audio_measure::SongFacts> {
+                Some(crate::audio_measure::SongFacts {
+                    sections: vec![
+                        kino_audio_plan::beats::SongSection {
+                            kind: "turn".to_string(),
+                            at: 6.4,
+                            weight: Some(0.8),
+                            bar: Some(4),
+                        },
+                        kino_audio_plan::beats::SongSection {
+                            kind: "drop".to_string(),
+                            at: 12.8,
+                            weight: Some(1.0),
+                            bar: Some(8),
+                        },
+                    ],
+                    seconds: 32.0,
+                    whole: false,
+                    grid: kino_audio_plan::beats::BarGrid {
+                        bar: 2.0,
+                        beat: 0.5,
+                        downbeat: 0.0,
+                    },
+                })
+            }
+            fn house(
+                &self,
+                _doc: Option<&kino_schema::Document>,
+            ) -> Vec<kino_store::HouseMemoryRecord> {
+                self.house.clone()
+            }
+        }
+
+        let mut doc = kino_schema::create_document();
+        doc.id = "p-brief-sheet".to_string();
+        doc.scenes[0].layers.clear();
+        doc.scenes[0].width = 1920.0;
+        doc.scenes[0].height = 1080.0;
+
+        let mut prev = kino_store::HouseMemoryRecord {
+            project_id: "prev-dark".to_string(),
+            name: "Prev Dark".to_string(),
+            family: "prev dark".to_string(),
+            rev: 1,
+            sig_version: 2,
+            saved_at: "2026-12-19T10:00:00Z".to_string(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: Some(1),
+            type_sig: Some(json!({ "family": "Sporting Grotesque" })),
+            extra: Default::default(),
+        };
+        prev.set_fingerprint(&kino_store::agent_state::HouseFingerprint {
+            world_polarity: Some("dark".to_string()),
+            primary_bg_hex: Some("#0F1115".to_string()),
+            display_fonts: vec!["Sporting Grotesque".to_string()],
+            body_fonts: vec!["Absans".to_string()],
+            ..kino_store::agent_state::HouseFingerprint::default()
+        });
+
+        let mut state = AgentState::default();
+        let input = json!({ "action": "brief", "ask": "Make a 20s SaaS launch film" });
+        let mut changes = brief_changes(&normalized(None), &input, &[], false, None).unwrap();
+        apply_changes(&mut state, &mut changes, &Value::Null, Some("cli")).unwrap();
+
+        let fixture = MediaFixture { house: vec![prev] };
+        let video = Video {
+            doc: Some(&doc),
+            picture: &fixture,
+        };
+        let text = saved_text(&state, &changes, "build sketches", &video);
+
+        assert!(text.contains("creative cheat sheet"), "{text}");
+        assert!(text.contains("demo-clip.mp4"), "{text}");
+        assert!(text.contains("120 BPM"), "{text}");
+        assert!(text.contains("turn @6.4s"), "{text}");
+        assert!(text.contains("drop @12.8s"), "{text}");
+        assert!(text.contains("contrast"), "{text}");
+        assert!(text.contains("ready next:"), "{text}");
+        // Must steer away from dark polarity and Sporting Grotesque from prev house entry.
+        assert!(
+            !text.contains("display 'Sporting Grotesque'"),
+            "should repel recent display font: {text}"
+        );
+        let approx_tokens = text.len() / 4;
+        assert!(
+            approx_tokens < 600,
+            "brief saved_text with cheat sheet exceeded 600 tokens: ~{approx_tokens}"
         );
     }
 }

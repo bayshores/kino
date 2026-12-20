@@ -266,9 +266,112 @@ pub fn vet_search_candidate(
     }
 }
 
+/// Novelty evaluation of a candidate `RefDna` against the last 15-20 `HouseMemory` projects.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RefNovelty {
+    pub score: f32,
+    pub label: &'static str,
+    pub closest_project: Option<String>,
+}
+
+/// Score how novel `dna` is compared to the newest `window` (15-20) `HouseMemory` projects across
+/// `DnaStyleVector` distance, `world_polarity`, and pacing density (`cuts_per_10s`).
+/// Higher score (`0.0..=1.0`) means fresher / farther from recent projects.
+pub(crate) fn score_ref_novelty(
+    dna: &kino_schema::dna::RefDna,
+    house: &[kino_store::HouseMemoryRecord],
+    window: usize,
+) -> RefNovelty {
+    let recent = crate::direction_lock::sort_house_newest_first(house);
+    if recent.is_empty() {
+        return RefNovelty {
+            score: 1.0,
+            label: "fresh",
+            closest_project: None,
+        };
+    }
+    let ref_pol = dna.grade.polarity.as_str();
+    let ref_cuts = if dna.arc.is_empty() {
+        dna.style_vec.cuts_per_10s
+    } else {
+        dna.arc.iter().map(|a| a.cuts_per_10s).sum::<f32>() / dna.arc.len() as f32
+    };
+
+    let mut max_repulsion = 0.0_f32;
+    let mut closest: Option<String> = None;
+    for (rank, rec) in recent.into_iter().take(window).enumerate() {
+        let fp = rec.fingerprint();
+        let mut w_sum = 0.0_f32;
+        let mut d_sum = 0.0_f32;
+
+        if let Some(prev_vec) = fp.dna_style_vec {
+            let dna_d = (dna.style_vec.distance(&prev_vec) / 0.45).clamp(0.0, 1.0);
+            d_sum += 0.55 * dna_d;
+            w_sum += 0.55;
+        }
+        if let Some(prev_pol) = fp.world_polarity.as_deref() {
+            let pol_d = if prev_pol.eq_ignore_ascii_case(ref_pol) {
+                0.0
+            } else {
+                1.0
+            };
+            d_sum += 0.25 * pol_d;
+            w_sum += 0.25;
+        }
+        let prev_cuts = if !fp.phrase_pacing_curve.is_empty() {
+            Some(fp.phrase_pacing_curve.iter().sum::<f32>() / fp.phrase_pacing_curve.len() as f32)
+        } else {
+            fp.dna_style_vec
+                .map(|v| v.cuts_per_10s)
+                .filter(|c| *c > 0.0)
+        };
+        if let Some(pc) = prev_cuts
+            && ref_cuts > 0.0
+        {
+            let pace_d = ((ref_cuts - pc).abs() / 10.0).clamp(0.0, 1.0);
+            d_sum += 0.20 * pace_d;
+            w_sum += 0.20;
+        }
+        if w_sum <= 0.0 {
+            continue;
+        }
+        let dist = (d_sum / w_sum).clamp(0.0, 1.0);
+        let decay = 0.90_f32.powi(rank as i32);
+        let repulsion = (1.0 - dist).max(0.0) * decay;
+        if repulsion > max_repulsion {
+            max_repulsion = repulsion;
+            closest = Some(rec.name.clone());
+        }
+    }
+    let score = (((1.0 - max_repulsion).clamp(0.0, 1.0)) * 100.0).round() / 100.0;
+    let label = if score >= 0.65 {
+        "fresh"
+    } else if score >= 0.35 {
+        "varied"
+    } else {
+        "similar"
+    };
+    RefNovelty {
+        score,
+        label,
+        closest_project: if label == "similar" { closest } else { None },
+    }
+}
+
 /// Annotate and sort search results with slop `doubt:` flags and `richnessScore`, ranking clean
 /// craft edits ahead of low-effort templates or static loops.
+#[cfg(test)]
 pub(crate) fn vet_and_rank_search_results(data_dir: &Path, results: &mut [Value]) {
+    vet_and_rank_search_results_with_house(data_dir, &[], results);
+}
+
+/// Same as [`vet_and_rank_search_results`], adding Active Novelty Repulsion against recent
+/// `HouseMemory` projects when candidates have cached `RefDna`.
+pub(crate) fn vet_and_rank_search_results_with_house(
+    data_dir: &Path,
+    house: &[kino_store::HouseMemoryRecord],
+    results: &mut [Value],
+) {
     let mut scored: Vec<(bool, f32, usize)> = Vec::with_capacity(results.len());
     for (idx, item) in results.iter_mut().enumerate() {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
@@ -283,7 +386,13 @@ pub(crate) fn vet_and_rank_search_results(data_dir: &Path, results: &mut [Value]
         let record = crate::references::read_record(data_dir, id);
         let dna = record
             .as_ref()
-            .and_then(|r| crate::ref_dna::load_cached_ref_dna_for_record(data_dir, r));
+            .and_then(|r| crate::ref_dna::load_cached_ref_dna_for_record(data_dir, r))
+            .or_else(|| {
+                let path = kino_store::dna_cache::ref_dna_path(data_dir, id).ok()?;
+                let bytes = fs::read(path).ok()?;
+                let d: kino_schema::dna::RefDna = serde_json::from_slice(&bytes).ok()?;
+                (d.version == kino_schema::dna::REF_DNA_VERSION && d.ref_id == id).then_some(d)
+            });
         let static_loop = record
             .as_ref()
             .filter(|r| r.strips.len() >= 4)
@@ -299,8 +408,21 @@ pub(crate) fn vet_and_rank_search_results(data_dir: &Path, results: &mut [Value]
             static_loop,
             dna.as_ref().map(|d| d.richness_score),
         );
+        let novelty = if !house.is_empty() {
+            dna.as_ref()
+                .map(|d| score_ref_novelty(d, house, crate::render::RECENT_HOUSE_RECALL_WINDOW))
+        } else {
+            None
+        };
         if let Some(map) = item.as_object_mut() {
             map.insert("richnessScore".to_string(), json!(verdict.richness_score));
+            if let Some(ref nov) = novelty {
+                map.insert("noveltyScore".to_string(), json!(nov.score));
+                map.insert("novelty".to_string(), json!(nov.label));
+                if let Some(ref closest) = nov.closest_project {
+                    map.insert("closestHouseProject".to_string(), json!(closest));
+                }
+            }
             if !verdict.doubt.is_empty() {
                 map.insert("doubt".to_string(), json!(verdict.doubt));
             }
@@ -308,9 +430,13 @@ pub(crate) fn vet_and_rank_search_results(data_dir: &Path, results: &mut [Value]
                 map.insert("staticLoop".to_string(), json!(true));
             }
         }
-        scored.push((verdict.doubt.is_empty(), verdict.richness_score, idx));
+        let effective_score = match novelty {
+            Some(ref nov) => verdict.richness_score * (0.45 + 0.55 * nov.score),
+            None => verdict.richness_score,
+        };
+        scored.push((verdict.doubt.is_empty(), effective_score, idx));
     }
-    // Sort clean candidates first, then higher richness score, preserving original rank on ties.
+    // Sort clean candidates first, then highest novelty-adjusted richness, preserving original rank on ties.
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| b.1.total_cmp(&a.1))
@@ -353,6 +479,20 @@ pub(crate) fn format_vetted_search_lines(results: &[Value]) -> String {
             .get("richnessScore")
             .and_then(Value::as_f64)
             .unwrap_or(0.5);
+        let novelty_part = match (
+            item.get("noveltyScore").and_then(Value::as_f64),
+            item.get("novelty").and_then(Value::as_str),
+        ) {
+            (Some(ns), Some(nl)) => {
+                if let Some(closest) = item.get("closestHouseProject").and_then(Value::as_str) {
+                    let short: String = closest.chars().take(18).collect();
+                    format!(", novelty {ns:.2} {nl}:{short}")
+                } else {
+                    format!(", novelty {ns:.2} {nl}")
+                }
+            }
+            _ => String::new(),
+        };
         let doubt = item
             .get("doubt")
             .and_then(Value::as_array)
@@ -365,7 +505,7 @@ pub(crate) fn format_vetted_search_lines(results: &[Value]) -> String {
             .filter(|s| !s.is_empty());
         let flag = doubt.map(|d| format!(" | doubt: {d}")).unwrap_or_default();
         lines.push(format!(
-            "- {id} ({dur}, {maker}) \"{title}\" [richness {richness:.2}]{flag}"
+            "- {id} ({dur}, {maker}) \"{title}\" [richness {richness:.2}{novelty_part}]{flag}"
         ));
     }
     lines.join("\n")
@@ -787,6 +927,25 @@ fn replay_lines_of(data_dir: &Path, entry: &Value) -> Vec<String> {
     crate::ref_replay::replay_lines(Some(&replay), duration, measured.as_ref())
 }
 
+async fn house_for_inspire(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Vec<kino_store::HouseMemoryRecord> {
+    if let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) {
+        let name = svc
+            .store()
+            .get_project_readonly(&project_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|e| e.document.name.clone());
+        svc.house().others(&project_id, name.as_deref())
+    } else {
+        svc.house().others("", None)
+    }
+}
+
 /// Handle `library { topic: "inspire", ... }` requests.
 pub async fn handle_inspire(
     svc: &AgentService,
@@ -841,12 +1000,16 @@ pub async fn handle_inspire(
         ))
         .await;
     }
-    let cached = list_cached_refs(data_dir);
+    let mut cached = list_cached_refs(data_dir);
+    let house = house_for_inspire(svc, input, caller).await;
 
     // Listing cached references when no query/target is provided.
     if search.trim().is_empty() && target.is_none() {
         let ytdlp = probe_ytdlp_available();
         let offline = is_offline(svc);
+        if !cached.is_empty() && !house.is_empty() {
+            vet_and_rank_search_results_with_house(data_dir, &house, &mut cached);
+        }
         let text = if cached.is_empty() {
             format!(
                 "No saved inspiration references yet (offline={}, yt-dlp={}).",
@@ -860,7 +1023,14 @@ pub async fn handle_inspire(
                 .map(|r| {
                     let id = r.get("id").and_then(Value::as_str).unwrap_or("?");
                     let title = r.get("title").and_then(Value::as_str).unwrap_or("Untitled");
-                    format!("- {id}: {title}")
+                    let nov = match (
+                        r.get("noveltyScore").and_then(Value::as_f64),
+                        r.get("novelty").and_then(Value::as_str),
+                    ) {
+                        (Some(s), Some(l)) => format!(" [novelty {s:.2} {l}]"),
+                        _ => String::new(),
+                    };
+                    format!("- {id}: {title}{nov}")
                 })
                 .collect();
             format!("{} saved reference(s):\n{}", cached.len(), lines.join("\n"))
@@ -957,6 +1127,13 @@ pub async fn handle_inspire(
                 text.push('\n');
                 text.push_str(&dna_text);
                 resp_data["dna"] = dna_json;
+                if !house.is_empty() {
+                    let nov =
+                        score_ref_novelty(dna, &house, crate::render::RECENT_HOUSE_RECALL_WINDOW);
+                    text.push_str(&format!("\nnovelty: {:.2} ({})", nov.score, nov.label));
+                    resp_data["noveltyScore"] = json!(nov.score);
+                    resp_data["novelty"] = json!(nov.label);
+                }
             }
             return Ok(ToolResponse::ok(resp_data, text));
         }
@@ -982,6 +1159,13 @@ pub async fn handle_inspire(
                 text.push('\n');
                 text.push_str(&dna_text);
                 resp_data["dna"] = dna_json;
+                if !house.is_empty() {
+                    let nov =
+                        score_ref_novelty(dna, &house, crate::render::RECENT_HOUSE_RECALL_WINDOW);
+                    text.push_str(&format!("\nnovelty: {:.2} ({})", nov.score, nov.label));
+                    resp_data["noveltyScore"] = json!(nov.score);
+                    resp_data["novelty"] = json!(nov.label);
+                }
             }
             return Ok(ToolResponse::ok(resp_data, text));
         }
@@ -998,7 +1182,7 @@ pub async fn handle_inspire(
                         .is_some_and(|t| t.to_ascii_lowercase().contains(&q_lower))
             })
             .collect();
-        vet_and_rank_search_results(data_dir, &mut matches);
+        vet_and_rank_search_results_with_house(data_dir, &house, &mut matches);
         let text = if matches.is_empty() {
             "Offline mode (no_outside=1): external reference lookup is disabled and no local cache entry matched."
                 .to_string()
@@ -1095,7 +1279,7 @@ pub async fn handle_inspire(
             map.remove("replay");
         }
     }
-    vet_and_rank_search_results(data_dir, &mut results);
+    vet_and_rank_search_results_with_house(data_dir, &house, &mut results);
 
     let mut text = format!(
         "Found {} reference(s) via yt-dlp {ytdlp_ver}:\n{}",
@@ -1393,6 +1577,136 @@ mod tests {
             approx_tokens < 2_000,
             "10-result inspire reply exceeded 2,000-token budget: ~{approx_tokens} tokens"
         );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn active_novelty_repulsion_penalizes_recent_house_clusters_and_promotes_fresh_ref_dna() {
+        let tmp = std::env::temp_dir().join(format!("kino-inspire-nov-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let make_dna = |ref_id: &str, dark: bool, cuts: f32, richness: f32| {
+            let mut dna = kino_schema::dna::RefDna {
+                ref_id: ref_id.to_string(),
+                duration_s: 42.0,
+                fps: 24.0,
+                arc: vec![kino_schema::dna::ActDna {
+                    role: kino_schema::dna::ActRole::Drop,
+                    start_frac: 0.0,
+                    end_frac: 1.0,
+                    cuts_per_10s: cuts,
+                    shot_len_p10: if dark { 1.4 } else { 0.4 },
+                    shot_len_p50: if dark { 2.4 } else { 0.8 },
+                    shot_len_p90: if dark { 3.8 } else { 1.6 },
+                    motion_energy: if dark { 0.25 } else { 0.85 },
+                    graphic_ratio: if dark { 0.15 } else { 0.65 },
+                    loudness_lufs: -12.0,
+                }],
+                grade: kino_schema::dna::GradeDna {
+                    midtones: kino_schema::dna::OklabBand::new(
+                        if dark { 0.18 } else { 0.84 },
+                        if dark { -0.01 } else { 0.08 },
+                        if dark { -0.02 } else { 0.10 },
+                    ),
+                    chroma: if dark { 0.05 } else { 0.22 },
+                    contrast_s: if dark { 0.72 } else { 0.42 },
+                    polarity: if dark {
+                        kino_schema::dna::GradePolarity::Dark
+                    } else {
+                        kino_schema::dna::GradePolarity::Light
+                    },
+                    ..kino_schema::dna::GradeDna::default()
+                },
+                sound: kino_schema::dna::SoundDna {
+                    bpm: if dark { 90.0 } else { 136.0 },
+                    beat_lock_ratio: if dark { 0.45 } else { 0.90 },
+                    ..kino_schema::dna::SoundDna::default()
+                },
+                richness_score: richness,
+                ..kino_schema::dna::RefDna::default()
+            };
+            dna.refresh_style_vec();
+            dna
+        };
+
+        let dark_dna = make_dna("yt:darkref0001", true, 4.0, 0.90);
+        let light_dna = make_dna("yt:lightref001", false, 13.0, 0.82);
+
+        // Persist cached RefDna for both candidates (and minimal reference records via write_record).
+        let save_rec_and_dna = |id: &str, dna: &kino_schema::dna::RefDna| {
+            let rec_dir = tmp.join("inspire").join("records");
+            fs::create_dir_all(&rec_dir).unwrap();
+            let rec = json!({
+                "id": id,
+                "title": id,
+                "channel": "Studio",
+                "duration": 42.0,
+                "shots": 12,
+                "strips": [],
+            });
+            let safe_id = id.replace(':', "-");
+            fs::write(
+                rec_dir.join(format!("{safe_id}.json")),
+                serde_json::to_vec(&rec).unwrap(),
+            )
+            .unwrap();
+            kino_store::save_ref_dna(&tmp, dna).expect("save ref dna");
+        };
+        save_rec_and_dna("yt:darkref0001", &dark_dna);
+        save_rec_and_dna("yt:lightref001", &light_dna);
+
+        // Recent house memory has a dark slow project closely matching dark_dna.
+        let mut prev = kino_store::HouseMemoryRecord {
+            project_id: "recent-dark".to_string(),
+            name: "Recent Dark SaaS".to_string(),
+            family: "recent dark saas".to_string(),
+            rev: 1,
+            sig_version: 2,
+            saved_at: "2026-12-19T20:00:00Z".to_string(),
+            moments: Vec::new(),
+            struct_version: None,
+            structure: None,
+            type_version: None,
+            type_sig: None,
+            extra: Default::default(),
+        };
+        prev.set_fingerprint(&kino_store::agent_state::HouseFingerprint {
+            world_polarity: Some("dark".to_string()),
+            phrase_pacing_curve: vec![4.0, 4.0, 4.0, 4.0],
+            dna_style_vec: Some(dark_dna.style_vec),
+            ..kino_store::agent_state::HouseFingerprint::default()
+        });
+
+        let mut results = vec![
+            json!({
+                "id": "yt:darkref0001",
+                "title": "Moody Dark Product Reveal",
+                "maker": "Atelier Dark",
+                "duration": 42.0,
+            }),
+            json!({
+                "id": "yt:lightref001",
+                "title": "Sunlit Kinetic Launch Film",
+                "maker": "Atelier Light",
+                "duration": 42.0,
+            }),
+        ];
+        vet_and_rank_search_results_with_house(&tmp, &[prev], &mut results);
+
+        // Even though dark_dna had higher raw richness (0.90 vs 0.82), active novelty repulsion
+        // promotes light_dna to #1 and marks dark_dna as "similar".
+        assert_eq!(results[0]["id"], "yt:lightref001");
+        assert_eq!(results[0]["novelty"], "fresh");
+        assert!(results[0]["noveltyScore"].as_f64().unwrap() >= 0.70);
+        assert_eq!(results[1]["id"], "yt:darkref0001");
+        assert_eq!(results[1]["novelty"], "similar");
+        assert!(results[1]["noveltyScore"].as_f64().unwrap() <= 0.15);
+
+        let formatted = format_vetted_search_lines(&results);
+        assert!(formatted.contains("novelty"), "{formatted}");
+        assert!(formatted.contains("fresh"), "{formatted}");
+        assert!(formatted.contains("similar"), "{formatted}");
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }
