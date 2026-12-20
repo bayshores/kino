@@ -62,14 +62,93 @@ pub enum DeskItem {
     },
 }
 
-/// The desk in order: the brief first, then everything else by time, newest last, keeping the
-/// newest `DESK_MAX`.
+/// The desk in order: the brief first, then real artifacts and recent words by time, newest last.
+/// Rapid command/tool bursts (`Words`) never evict real files, pictures, songs, or references
+/// already laid out on the light table.
 pub fn arrange(brief: Option<DeskEntry>, mut moments: Vec<(i64, DeskEntry)>) -> Vec<DeskEntry> {
     moments.sort_by_key(|(at, _)| *at);
+
+    // Keep distinct real artifacts per kind (newest kept) so 20+ rapid tool calls never wipe
+    // opened pictures, code sheets, waveforms, or saved reference strips off the light table.
+    const MAX_FILES: usize = 2;
+    const MAX_PICTURES: usize = 3;
+    const MAX_SOUNDS: usize = 2;
+    const MAX_REFS: usize = 4;
+    const MAX_WORDS_WITH_MEDIA: usize = 3;
+
+    let mut has_rich_material = false;
+    let mut keep_flags = vec![false; moments.len()];
+    let mut seen_files: Vec<String> = Vec::new();
+    let mut seen_pics: Vec<String> = Vec::new();
+    let mut seen_sounds: Vec<String> = Vec::new();
+    let mut seen_refs: Vec<String> = Vec::new();
+    let mut access_kept = 0usize;
+    let mut words_indices: Vec<usize> = Vec::new();
+
+    for (idx, (_, entry)) in moments.iter().enumerate().rev() {
+        match &entry.item {
+            DeskItem::FileText { name, .. } => {
+                has_rich_material = true;
+                if seen_files.len() < MAX_FILES && !seen_files.iter().any(|n| n == name) {
+                    seen_files.push(name.clone());
+                    keep_flags[idx] = true;
+                }
+            }
+            DeskItem::Picture { path, .. } => {
+                has_rich_material = true;
+                if seen_pics.len() < MAX_PICTURES && !seen_pics.iter().any(|p| p == path) {
+                    seen_pics.push(path.clone());
+                    keep_flags[idx] = true;
+                }
+            }
+            DeskItem::Sound { src, name, .. } => {
+                has_rich_material = true;
+                let id = if src.is_empty() { name } else { src };
+                if seen_sounds.len() < MAX_SOUNDS && !seen_sounds.iter().any(|s| s == id) {
+                    seen_sounds.push(id.clone());
+                    keep_flags[idx] = true;
+                }
+            }
+            DeskItem::Reference { strip, .. } => {
+                has_rich_material = true;
+                if seen_refs.len() < MAX_REFS && !seen_refs.iter().any(|s| s == strip) {
+                    seen_refs.push(strip.clone());
+                    keep_flags[idx] = true;
+                }
+            }
+            DeskItem::Access { running, .. } => {
+                if *running || access_kept == 0 {
+                    access_kept += 1;
+                    keep_flags[idx] = true;
+                }
+            }
+            DeskItem::Words { .. } => {
+                words_indices.push(idx);
+            }
+            DeskItem::Brief { .. } => {
+                keep_flags[idx] = true;
+            }
+        }
+    }
+
+    if !has_rich_material {
+        let mut desk: Vec<DeskEntry> = brief.into_iter().collect();
+        desk.extend(moments.into_iter().map(|(_, entry)| entry));
+        let extra = desk.len().saturating_sub(DESK_MAX);
+        desk.drain(..extra);
+        return desk;
+    }
+
+    for &idx in words_indices.iter().take(MAX_WORDS_WITH_MEDIA) {
+        keep_flags[idx] = true;
+    }
+
     let mut desk: Vec<DeskEntry> = brief.into_iter().collect();
-    desk.extend(moments.into_iter().map(|(_, entry)| entry));
-    let extra = desk.len().saturating_sub(DESK_MAX);
-    desk.drain(..extra);
+    for ((_, entry), keep) in moments.into_iter().zip(keep_flags) {
+        if keep {
+            desk.push(entry);
+        }
+    }
     desk
 }
 
@@ -379,5 +458,65 @@ mod tests {
             DeskItem::Access { places, running: true, .. } if places == vec!["Music"]
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arrange_preserves_pictures_files_and_sounds_under_heavy_tool_bursts() {
+        let brief = DeskEntry {
+            key: "brief".to_string(),
+            item: DeskItem::Brief {
+                text: "make me a trailer".to_string(),
+            },
+        };
+        let mut moments = vec![
+            (
+                10,
+                DeskEntry {
+                    key: "file-fly".into(),
+                    item: DeskItem::FileText {
+                        name: "fly.py".into(),
+                        lines: vec!["# hero loop".into()],
+                    },
+                },
+            ),
+            (
+                20,
+                DeskEntry {
+                    key: "pic-icon".into(),
+                    item: DeskItem::Picture {
+                        name: "icon.png".into(),
+                        path: "/tmp/icon.png".into(),
+                    },
+                },
+            ),
+            (
+                30,
+                DeskEntry {
+                    key: "sound-scorned".into(),
+                    item: DeskItem::Sound {
+                        name: "Rawthang - Scorned".into(),
+                        src: "soundtrack:yt:ZiWd1hcDQGM".into(),
+                        peaks: vec![0.4, 0.8, 1.0],
+                    },
+                },
+            ),
+        ];
+        for i in 0..20 {
+            moments.push((40 + i, words(&format!("cmd-{i}"))));
+        }
+        let desk = arrange(Some(brief), moments);
+        assert!(
+            desk.iter()
+                .any(|e| matches!(e.item, DeskItem::FileText { .. }))
+        );
+        assert!(
+            desk.iter()
+                .any(|e| matches!(e.item, DeskItem::Picture { .. }))
+        );
+        assert!(
+            desk.iter()
+                .any(|e| matches!(e.item, DeskItem::Sound { .. }))
+        );
+        assert_eq!(desk.last().unwrap().key, "cmd-19");
     }
 }

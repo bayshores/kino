@@ -5246,14 +5246,16 @@ fn stage_awaiting_visuals(layers: &[TimelineLayer]) -> bool {
 }
 
 /// Real status of one candidate in `agent_state.extra["soundtrack"]["candidates"]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct SoundtrackCandidateStatus {
     id: String,
     title: String,
+    named: Option<String>,
     failed: Option<String>,
     queued: bool,
     measured_bpm: Option<u32>,
     picked: bool,
+    energy: Vec<f32>,
 }
 
 fn extract_soundtrack_candidates(agent_state: &AgentState) -> Vec<SoundtrackCandidateStatus> {
@@ -5296,6 +5298,12 @@ fn extract_soundtrack_candidates(agent_state: &AgentState) -> Vec<SoundtrackCand
             .filter(|s| !s.is_empty())
             .unwrap_or(id)
             .to_string();
+        let named = entry
+            .get("named")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let queued = entry
             .get("queued")
             .and_then(Value::as_bool)
@@ -5310,13 +5318,29 @@ fn extract_soundtrack_candidates(agent_state: &AgentState) -> Vec<SoundtrackCand
             .get("picked")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let energy = entry
+            .get("measure")
+            .and_then(|m| m.get("energy"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                let raw: Vec<f32> = arr
+                    .iter()
+                    .filter_map(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| (v as f32 / 100.0).clamp(0.0, 1.0))
+                    .collect();
+                crate::desk::wave_bars(&raw, 72)
+            })
+            .unwrap_or_default();
         out.push(SoundtrackCandidateStatus {
             id: id.to_string(),
             title,
+            named,
             failed,
             queued,
             measured_bpm,
             picked,
+            energy,
         });
     }
     out
@@ -5526,6 +5550,39 @@ fn desk_entries(
         };
         let at = bridge_state.desk_seen.at(&key, now);
         moments.push((at, DeskEntry { key, item }));
+    }
+    // Surface picked or measured soundtrack candidates with real `measure.energy` bars directly
+    // onto the desk as `DeskItem::Sound`, so the Spatial Light Table shows the real song waveform
+    // even before the track is imported into `project.media`.
+    let has_media_sound = moments
+        .iter()
+        .any(|(_, e)| matches!(e.item, DeskItem::Sound { .. }));
+    if !has_media_sound
+        && let Some(cand) = soundtrack_cands
+            .iter()
+            .rev()
+            .find(|c| c.picked && !c.energy.is_empty())
+            .or_else(|| {
+                soundtrack_cands
+                    .iter()
+                    .rev()
+                    .find(|c| c.failed.is_none() && !c.energy.is_empty())
+            })
+    {
+        let key = format!("soundtrack-wave-{}", cand.id);
+        let at = bridge_state.desk_seen.at(&key, now);
+        let label = cand.named.clone().unwrap_or_else(|| cand.title.clone());
+        moments.push((
+            at,
+            DeskEntry {
+                key,
+                item: DeskItem::Sound {
+                    name: label,
+                    src: format!("soundtrack:{}", cand.id),
+                    peaks: cand.energy.clone(),
+                },
+            },
+        ));
     }
     for saved in &studying.saved {
         let Some(strip) = saved.strip_path.clone() else {

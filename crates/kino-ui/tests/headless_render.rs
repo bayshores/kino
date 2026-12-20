@@ -98,6 +98,10 @@ fn timeline_lanes_state() -> AppState {
 }
 
 fn main() {
+    if std::env::var_os("KINO_PEN_PARITY_QA").is_some() {
+        run_pen_parity_qa();
+        return;
+    }
     let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
     if let Some(dir) = &keep_dir {
         fs::create_dir_all(dir).expect("create keep dir");
@@ -1631,4 +1635,337 @@ fn every_screen_has_no_redundant_controls() {
             }
         }
     }
+}
+
+fn run_pen_parity_qa() {
+    use gpui::{App, AppContext, HeadlessAppContext, px, size};
+    use kino_ui::desk::{DeskEntry, DeskItem};
+    use kino_ui::state::{PlanProgress, PlanStepItem, SavedRefView, WorkStep};
+    use kino_ui::theme::register_bundled_fonts;
+
+    let out_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/kino-pen-parity-qa"));
+    fs::create_dir_all(&out_dir).expect("create qa dir");
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .to_path_buf();
+    let refs_dir = repo_root.join(".scratch/whole-app-redesign/real-refs");
+    let raycast_strip = refs_dir.join("raycast_strip_mid.jpg");
+    let figma_strip = refs_dir.join("figma_strip_mid.jpg");
+    let apple_strip = refs_dir.join("apple_strip_mid.jpg");
+
+    // 1. Exact Pen-parity state (`g0x28F` Dark + `Awtog` Light) with real reference strips.
+    let pen_state = |mode: ThemeMode| {
+        let mut s = AppState::demo_agent_working(false);
+        s.settings.theme_mode = mode;
+        s.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        s.timeline_open = true;
+        s.drawer_open = true;
+        s.drawer_idle_rail = false;
+        s.drawer_tab = DrawerTab::Chat;
+        s.layers.clear();
+        s.desk = vec![
+            DeskEntry {
+                key: "readme".into(),
+                item: DeskItem::FileText {
+                    name: "README.md".into(),
+                    lines: vec![
+                        "# godspeed".into(),
+                        "Focused learning workspace".into(),
+                        "with live source recall,".into(),
+                        "practice cards and review of".into(),
+                        "what you miss.".into(),
+                    ],
+                },
+            },
+            DeskEntry {
+                key: "words".into(),
+                item: DeskItem::Words {
+                    said: "Studying reference trailers".into(),
+                    target: "3 saved strips with notes".into(),
+                },
+            },
+        ];
+        s.studying.saved = vec![
+            SavedRefView {
+                id: "raycast".into(),
+                title: "Raycast launch".into(),
+                take: "Extreme close-up dark glass UI, slow push per shot, shallow focus edges."
+                    .into(),
+                strip_path: raycast_strip
+                    .is_file()
+                    .then(|| raycast_strip.to_string_lossy().into_owned()),
+                studied: true,
+            },
+            SavedRefView {
+                id: "figma".into(),
+                title: "Figma launch".into(),
+                take: "Macro pans over clean canvas surfaces.".into(),
+                strip_path: figma_strip
+                    .is_file()
+                    .then(|| figma_strip.to_string_lossy().into_owned()),
+                studied: true,
+            },
+            SavedRefView {
+                id: "apple".into(),
+                title: "Apple launch".into(),
+                take: "Bold editorial cuts on clean matte planes.".into(),
+                strip_path: apple_strip
+                    .is_file()
+                    .then(|| apple_strip.to_string_lossy().into_owned()),
+                studied: true,
+            },
+        ];
+        s.plan_progress = Some(PlanProgress {
+            done: 0,
+            total: 4,
+            current: "Research launch trailers and inspect app captures".into(),
+            awaiting_approval: true,
+            steps: vec![
+                PlanStepItem {
+                    text: "Research launch trailers and inspect app captures".into(),
+                    done: false,
+                },
+                PlanStepItem {
+                    text: "Import soundtrack, assets, and fonts".into(),
+                    done: false,
+                },
+                PlanStepItem {
+                    text: "Build kinetic scenes synced to the track".into(),
+                    done: false,
+                },
+                PlanStepItem {
+                    text: "Review frames across every act and render".into(),
+                    done: false,
+                },
+            ],
+        });
+        s.live_steps = vec![
+            WorkStep {
+                summary: "Read README.md".into(),
+                detail: "learnharness".into(),
+                done: true,
+                ..Default::default()
+            },
+            WorkStep {
+                summary: "Studying reference trailers".into(),
+                detail: "3 saved strips with notes".into(),
+                done: false,
+                ..Default::default()
+            },
+            WorkStep {
+                summary: "Fetching Scorned".into(),
+                detail: "Waiting on download retry".into(),
+                done: true,
+                failed: true,
+                ..Default::default()
+            },
+        ];
+        s
+    };
+
+    for (tag, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let path = out_dir.join(format!("pen-parity-{tag}.png"));
+        capture_workspace_png(pen_state(mode), 1440, 900, &path).expect("pen parity render");
+        println!("pen_parity_qa: wrote {}", path.display());
+    }
+
+    // 2. Re-verify Bug 1 (draft plan + waveform) and Bug 2 (startup working + playable audio).
+    for (tag, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut s = AppState::demo_agent_working(false);
+        s.settings.theme_mode = mode;
+        s.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        s.timeline_open = true;
+        s.layers.clear();
+        s.studying.saved = vec![
+            SavedRefView {
+                id: "r1".into(),
+                title: "Raycast".into(),
+                take: "extreme close-up dark glass UI, slow push per shot".into(),
+                strip_path: None,
+                studied: true,
+            },
+            SavedRefView {
+                id: "r2".into(),
+                title: "Linear".into(),
+                take: "3D tilted dark UI drifting on pure black, clean depth".into(),
+                strip_path: None,
+                studied: true,
+            },
+        ];
+        let p1 = out_dir.join(format!("verify-bug1-material-{tag}.png"));
+        capture_workspace_png(s, 1280, 800, &p1).expect("bug1 render");
+
+        let mut s2 = AppState::demo_agent_working(false);
+        s2.settings.theme_mode = mode;
+        s2.settings.theme_preference = match mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
+        let p2 = out_dir.join(format!("verify-bug2-playable-audio-{tag}.png"));
+        capture_workspace_png(s2, 1280, 800, &p2).expect("bug2 render");
+    }
+
+    // 3. Real `godspeed`-style live working session with stationary mouse (`reduce_motion = false`),
+    // square 512x512 blue icon, `fly.py`, real `Rawthang - Scorned` energy waveform, and live steps.
+    let icon_path = out_dir.join("godspeed-square-icon.png");
+    {
+        let mut img_buf = image::RgbaImage::new(512, 512);
+        for (x, y, px_out) in img_buf.enumerate_pixels_mut() {
+            let fx = (x as f32 - 256.0) / 256.0;
+            let fy = (y as f32 - 256.0) / 256.0;
+            let r = (fx * fx + fy * fy).sqrt();
+            let ring = (r - 0.34).abs() < 0.085;
+            if ring {
+                *px_out = image::Rgba([242, 246, 255, 255]);
+            } else {
+                let g = (108.0 + (1.0 - fy * 0.5) * 38.0).clamp(0.0, 255.0) as u8;
+                let b = (212.0 + (1.0 - r * 0.4) * 35.0).clamp(0.0, 255.0) as u8;
+                *px_out = image::Rgba([54, g, b, 255]);
+            }
+        }
+        img_buf.save(&icon_path).expect("save square icon");
+    }
+
+    let mut live_state = AppState::demo_agent_working(false);
+    live_state.settings.theme_mode = ThemeMode::Dark;
+    live_state.settings.theme_preference = ThemePreference::Dark;
+    live_state.timeline_open = true;
+    live_state.layers.clear();
+    live_state.desk = vec![
+        DeskEntry {
+            key: "fly".into(),
+            item: DeskItem::FileText {
+                name: "fly.py".into(),
+                lines: vec![
+                    "# The hero loop, second cut.".into(),
+                    "# camera flies round the rim.".into(),
+                    "import csv, glob, math, os".into(),
+                    "import numpy as np".into(),
+                    "FILM = '/Users/seane/Code/learnharness'".into(),
+                ],
+            },
+        },
+        DeskEntry {
+            key: "icon".into(),
+            item: DeskItem::Picture {
+                name: "godspeed-icon.png".into(),
+                path: icon_path.to_string_lossy().into_owned(),
+            },
+        },
+        DeskEntry {
+            key: "scorned".into(),
+            item: DeskItem::Sound {
+                name: "Rawthang - Scorned".into(),
+                src: "soundtrack:yt:ZiWd1hcDQGM".into(),
+                peaks: (0..72)
+                    .map(|i| {
+                        let t = i as f32 / 72.0;
+                        let drop = if t > 0.58 { 0.96 } else { 0.62 };
+                        (drop * (0.45 + 0.55 * ((i * 7) % 11) as f32 / 10.0)).clamp(0.12, 1.0)
+                    })
+                    .collect(),
+            },
+        },
+        DeskEntry {
+            key: "step".into(),
+            item: DeskItem::Words {
+                said: "Save Apple Creator Studio kinetic morphing type reference".into(),
+                target: "Searching library".into(),
+            },
+        },
+    ];
+    live_state.live_steps = vec![
+        WorkStep {
+            summary: "Analyze Rawthang - Scorned loudness and structure".into(),
+            done: true,
+            ..Default::default()
+        },
+        WorkStep {
+            summary: "Searching library".into(),
+            detail: "Save Apple Creator Studio kinetic morphing type reference".into(),
+            done: false,
+            ..Default::default()
+        },
+    ];
+
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let win = cx
+        .open_window(size(px(1440.0), px(900.0)), move |_, cx: &mut App| {
+            let fonts = register_bundled_fonts(cx);
+            register_workspace_keybindings(cx);
+            cx.new(|cx| KinoWorkspaceView::new(live_state, fonts, None, cx))
+        })
+        .expect("open live animation window");
+
+    // Advance real wall-clock frames with ZERO mouse movement to verify visible continuous motion.
+    let mut prev_stage_bytes: Option<Vec<u8>> = None;
+    let mut moved_frames = 0usize;
+    for step_idx in 0..5 {
+        if step_idx > 0 {
+            for _ in 0..18 {
+                std::thread::sleep(std::time::Duration::from_millis(65));
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .expect("draw frame");
+            }
+        } else {
+            // Let initial entrance settle ~400ms first, then capture t=0..t=4 steady working motion.
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(45));
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .expect("draw settle frame");
+            }
+        }
+        let img = cx
+            .capture_screenshot(win.into())
+            .expect("capture live frame");
+        let raw = img.as_raw().to_vec();
+        if let Some(prev) = &prev_stage_bytes {
+            let changed = prev
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(raw.as_chunks::<4>().0)
+                .filter(|(a, b)| {
+                    a[0].abs_diff(b[0]) > 4 || a[1].abs_diff(b[1]) > 4 || a[2].abs_diff(b[2]) > 4
+                })
+                .count();
+            let pct = (changed as f64 / (raw.len() as f64 / 4.0)) * 100.0;
+            println!("godspeed stationary-mouse frame {step_idx}: changed={pct:.2}%");
+            if pct > 0.25 {
+                moved_frames += 1;
+            }
+        }
+        prev_stage_bytes = Some(raw);
+        let p = out_dir.join(format!("godspeed-live-t{step_idx}.png"));
+        let file = fs::File::create(&p).expect("create png");
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.width(), img.height());
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().expect("png header");
+        w.write_image_data(img.as_raw()).expect("png data");
+    }
+    assert!(
+        moved_frames >= 3,
+        "stationary-mouse live session must visibly animate across frames (moved={moved_frames})"
+    );
+    let _ = fs::remove_file(&icon_path);
 }

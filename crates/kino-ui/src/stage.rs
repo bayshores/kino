@@ -450,17 +450,26 @@ pub fn render_live_stage(
     let frame_x = ((stage_w - frame_w) * 0.5).max(0.0);
     let frame_y = ((video_area_h - frame_h) * 0.5).max(0.0);
 
+    // A video with nothing built yet has nothing to play: no bar, no scrim, until the agent's
+    // first edit, when both ease in.
+    let playable = !state.video_empty();
+    let desk_h = if below && playable {
+        video_area_h
+    } else {
+        stage_h
+    };
+    let prep = crate::desk_view::render_desk(state, theme, fonts, stage_w, desk_h);
+    let show_prep = prep.is_some();
+
     let mut panel = div()
         .w(px(stage_w))
         .h(px(stage_h))
         .flex_shrink_0()
         .relative()
         .rounded(px(stage_panel_radius()))
+        .overflow_hidden()
         .when(!matte, |d| {
-            d.bg(hex(0x040508))
-                .border_1()
-                .border_color(rim_color)
-                .overflow_hidden()
+            d.bg(hex(0x040508)).border_1().border_color(rim_color)
         })
         .child(
             div()
@@ -472,6 +481,7 @@ pub fn render_live_stage(
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(show_prep, |d| d.opacity(0.0))
                 .child(render_video_canvas(
                     state,
                     theme,
@@ -483,11 +493,25 @@ pub fn render_live_stage(
                     video_image,
                     options,
                 )),
-        );
+        )
+        // While awaiting the first visual layer, the Spatial Light Table fills the full stage
+        // edge-to-edge (above the transport bar when audio is playable, otherwise full height);
+        // the first real frame cross-fades in smoothly once any visual layer exists.
+        .child(crate::motion::presence(
+            "stage-material",
+            show_prep,
+            move |t| {
+                prep.unwrap_or_else(div)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(stage_w))
+                    .h(px(desk_h))
+                    .overflow_hidden()
+                    .when(t < 1.0, |el| el.opacity(t))
+            },
+        ));
 
-    // A video with nothing built yet has nothing to play: no bar, no scrim, until the agent's
-    // first edit, when both ease in.
-    let playable = !state.video_empty();
     if !below && playable {
         // Soft scrim so the glass bar reads over bright footage.
         panel = panel.child(
@@ -767,21 +791,6 @@ fn render_video_canvas(
                 stand_in
             };
             stand_in.when(t < 1.0, |el| el.opacity(t))
-        },
-    ));
-
-    // While awaiting the first visual layer, the desk shows what the agent opens; the first
-    // real frame cross-fades over it.
-    let prep = crate::desk_view::render_desk(state, app_theme, fonts, frame_w, frame_h);
-    let show_prep = prep.is_some();
-    frame = frame.child(crate::motion::presence(
-        "stage-material",
-        show_prep,
-        move |t| {
-            prep.unwrap_or_else(div)
-                .absolute()
-                .inset_0()
-                .when(t < 1.0, |el| el.opacity(t))
         },
     ));
 

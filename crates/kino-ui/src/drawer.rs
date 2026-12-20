@@ -1205,9 +1205,18 @@ where
         theme.ok
     };
     let card_bg = if draft {
-        if dark { theme.bg1 } else { theme.well }
+        if dark { hex(0x11151d) } else { hex(0xf0eee8) }
     } else {
         theme.fg0.opacity(if dark { 0.045 } else { 0.04 })
+    };
+    let card_border = if draft {
+        if dark {
+            hexa(0xf5a52455)
+        } else {
+            hexa(0xd9770648)
+        }
+    } else {
+        transparent_black()
     };
     let has_steps = !plan.steps.is_empty();
 
@@ -1325,6 +1334,8 @@ where
         .py(px(12.0))
         .rounded(px(12.0))
         .bg(card_bg)
+        .border_1()
+        .border_color(card_border)
         .flex()
         .flex_col()
         .child(header);
@@ -1918,9 +1929,20 @@ where
         !raw_target.is_empty() && !raw_target.eq_ignore_ascii_case(step.summary.trim());
     let expanded = has_target && open_steps.contains(&step_key);
     let row_bg = if !step.done {
-        if dark { theme.bg2 } else { hex(0xffffff) }
+        if dark { hex(0x1c212d) } else { hex(0xffffff) }
     } else {
         transparent_black()
+    };
+    let row_shadows = if !step.done && !dark {
+        vec![gpui::BoxShadow {
+            color: hexa(0x12161f12),
+            offset: gpui::point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    } else {
+        Vec::new()
     };
     let hover_bg = if !step.done {
         row_bg
@@ -1933,6 +1955,7 @@ where
         .min_h(px(34.0))
         .rounded(px(if indented { 8.0 } else { 10.0 }))
         .bg(row_bg)
+        .shadow(row_shadows)
         .when(indented, |d| d.pl(px(22.0)).pr(px(10.0)).py(px(5.0)))
         .when(!indented, |d| d.px(px(10.0)).py(px(7.0)))
         .flex()

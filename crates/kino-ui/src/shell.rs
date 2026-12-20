@@ -7815,8 +7815,13 @@ impl KinoWorkspaceView {
             return;
         }
         // A song on the stage's desk first: the desk shows it while there is no picture yet.
+        // Skip songs whose peaks were already populated (for example from soundtrack measure.energy).
         let desk_song = self.state.desk.iter().find_map(|entry| match &entry.item {
-            crate::desk::DeskItem::Sound { src, .. } if !self.sound_peaks.has(src) => {
+            crate::desk::DeskItem::Sound { src, peaks, .. }
+                if peaks.is_empty()
+                    && !src.starts_with("soundtrack:")
+                    && !self.sound_peaks.has(src) =>
+            {
                 Some(src.clone())
             }
             _ => None,
