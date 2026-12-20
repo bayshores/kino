@@ -6995,7 +6995,9 @@ impl KinoWorkspaceView {
             } else {
                 row.child(drawer)
             };
-            if show_drawer && !idle_rail && !self.state.video_empty() && keep >= 0.99 {
+            if show_drawer && !idle_rail && keep >= 0.99 {
+                let hit_w =
+                    (side_gap + Geometry::SPLITTER_HIT_PX * 0.5).max(Geometry::SPLITTER_HIT_PX);
                 let splitter = self
                     .render_panel_splitter(
                         "wide-drawer-splitter",
@@ -7006,9 +7008,9 @@ impl KinoWorkspaceView {
                         cx,
                     )
                     .absolute()
-                    .left(px(left_col_w + side_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .left(px(left_col_w))
                     .top_0()
-                    .w(px(Geometry::SPLITTER_HIT_PX))
+                    .w(px(hit_w))
                     .h(px(aligned_row_h));
                 row = row.child(splitter);
             }
@@ -7272,7 +7274,9 @@ impl KinoWorkspaceView {
                     (viewport_w, viewport_h),
                     cx,
                 ));
-                if show_drawer && !idle_rail && !self.state.video_empty() && keep >= 0.99 {
+                if show_drawer && !idle_rail && keep >= 0.99 {
+                    let hit_w = (active_gap + Geometry::SPLITTER_HIT_PX * 0.5)
+                        .max(Geometry::SPLITTER_HIT_PX);
                     let splitter = self
                         .render_panel_splitter(
                             "medium-drawer-splitter",
@@ -7283,9 +7287,9 @@ impl KinoWorkspaceView {
                             cx,
                         )
                         .absolute()
-                        .left(px(left_col_w + active_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                        .left(px(left_col_w))
                         .top_0()
-                        .w(px(Geometry::SPLITTER_HIT_PX))
+                        .w(px(hit_w))
                         .h(px(aligned_row_h));
                     row = row.child(splitter);
                 }
@@ -7431,11 +7435,7 @@ impl KinoWorkspaceView {
                             .child(drawer_el),
                     ),
             );
-            if show_stacked_drawer
-                && stacked_open >= 0.99
-                && !self.state.video_empty()
-                && keep >= 0.99
-            {
+            if show_stacked_drawer && stacked_open >= 0.99 && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "compact-drawer-splitter",
@@ -7644,7 +7644,7 @@ impl KinoWorkspaceView {
                 .overflow_hidden()
                 .opacity(keep)
                 .child(div().w(px(col_w)).h(px(narrow_drawer_h)).child(drawer_el));
-            if !self.state.video_empty() && keep >= 0.99 {
+            if keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
                         "narrow-drawer-splitter",
@@ -9587,6 +9587,111 @@ mod tests {
 
         view.read_with(cx, |v, _| {
             assert_eq!(v.state.panel_sizes.drawer_width, None);
+        });
+    }
+
+    #[gpui::test]
+    fn drawer_splitter_works_on_empty_project_before_first_clip(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point};
+        cx.update(register_workspace_keybindings);
+        let mut state = AppState::demo_agent_working(false);
+        state.scenes = vec![crate::state::SceneSummary {
+            id: "s1".into(),
+            name: "Scene 1".into(),
+            duration_secs: 5.0,
+            empty: true,
+        }];
+        state.settings.reduce_motion = true;
+        state.stage_mode = StageMode::Live;
+        state.drawer_open = true;
+        state.drawer_idle_rail = false;
+        state.timeline_open = true;
+        assert!(state.video_empty());
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (vw, _vh) = cx.update(|window, _| {
+            let vp = window.viewport_size();
+            (f32::from(vp.width), f32::from(vp.height))
+        });
+        let margin = Geometry::page_margin_for_width(vw);
+        let gap = Geometry::panel_gap_for_width(vw);
+        let inner_w = (vw - 2.0 * margin).max(360.0);
+        let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
+            Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
+            _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
+        };
+        // Drag starting from the middle of the gap seam between stage and sidebar.
+        let handle_x = vw - margin - default_drawer_w - gap * 0.5;
+        let handle_y = Geometry::TOPBAR_H + 160.0;
+
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x), px(handle_y)),
+                    pressed_button: None,
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position: point(px(handle_x), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x - 4.0), px(handle_y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(handle_x - 60.0), px(handle_y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(MouseUpEvent {
+                    position: point(px(handle_x - 60.0), px(handle_y)),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: 1,
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+
+        let expected_w = match Geometry::breakpoint_for_width(vw) {
+            Breakpoint::Wide => {
+                Geometry::clamp_drawer_width_wide(Some(default_drawer_w + 60.0), inner_w, gap)
+            }
+            _ => Geometry::clamp_drawer_width_medium(Some(default_drawer_w + 60.0), inner_w, gap),
+        };
+        view.read_with(cx, |v, _| {
+            let got = v
+                .state
+                .panel_sizes
+                .drawer_width
+                .expect("drawer_width set even when video_empty");
+            assert!(
+                (got - expected_w).abs() < 2.0,
+                "expected drawer_width ~{expected_w}, got {got}"
+            );
         });
     }
 

@@ -846,187 +846,68 @@ where
         theme,
         fonts,
     ));
-    let show_plan_slots =
-        visual.is_empty() && !has_film && state.plan_progress.as_ref().is_some_and(|p| p.total > 0);
-    if show_plan_slots && let Some(plan_prog) = state.plan_progress.as_ref().filter(|p| p.total > 0)
-    {
-        let total = plan_prog.total.max(1);
-        let working = (state.voice.working || state.crew.iter().any(|c| c.working))
-            && !state.held
-            && !state.settings.reduce_motion;
-        let active_idx = plan_prog.steps.iter().position(|s| !s.done);
-        let draft = plan_prog.awaiting_approval;
-        let ok = theme.ok;
-        let amber = theme.needs_orange;
-        let slot_bg = if theme.mode == ThemeMode::Dark {
-            theme.fg0.opacity(0.055)
-        } else {
-            theme.bg1.opacity(0.92)
-        };
-        let gap = 6.0_f32;
-        let slot_w = ((track_w - gap * (total.saturating_sub(1) as f32)) / total as f32).max(16.0);
-        let mut slot_lane = div()
-            .id("timeline-plan-slots")
-            .absolute()
-            .left(px(track_left))
-            .top(px(y))
-            .w(px(track_w))
-            .h(px(plan.lane_h))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(gap));
-        for idx in 0..total {
-            let is_done = plan_prog.steps.get(idx).is_some_and(|s| s.done);
-            let is_active = active_idx == Some(idx);
-            let label = plan_prog
-                .steps
-                .get(idx)
-                .map(|s| s.text.clone())
-                .unwrap_or_else(|| format!("Step {}", idx + 1));
-            let base = if is_done {
-                ok.opacity(0.14)
-            } else if draft && is_active {
-                amber.opacity(0.14)
-            } else if is_active {
-                ok.opacity(0.14)
-            } else {
-                slot_bg
-            };
-            let accent_bar = if is_done {
-                Some(ok.opacity(0.75))
-            } else if draft && is_active {
-                Some(amber)
-            } else if is_active {
-                Some(ok)
-            } else {
-                None
-            };
-            let mut slot = div()
-                .w(px(slot_w))
-                .h(px(plan.lane_h))
-                .rounded(px(6.0))
-                .bg(base)
-                .overflow_hidden()
-                .relative()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(7.0))
-                .pl(px(if accent_bar.is_some() { 6.0 } else { 10.0 }))
-                .pr(px(10.0));
-            if is_active && working && !draft {
-                slot = slot.child(div().absolute().inset_0().child(
-                    crate::desk_view::breathing_fill(
-                        SharedString::from(format!("timeline-slot-pulse-{label}")),
-                        true,
-                        ok,
-                        0.05,
-                        0.10,
-                        0.18,
-                    ),
-                ));
-            }
-            if let Some(bar_col) = accent_bar {
-                slot = slot.child(
-                    div()
-                        .relative()
-                        .flex_shrink_0()
-                        .w(px(3.0))
-                        .h(px((plan.lane_h - 14.0).max(12.0)))
-                        .rounded(px(1.5))
-                        .bg(bar_col),
-                );
-            }
-            slot = slot.child(
-                div()
-                    .relative()
-                    .min_w(px(0.0))
-                    .flex_1()
-                    .font_family(fonts.display.clone())
-                    .text_size(px(12.0))
-                    .text_color(if is_active || is_done {
-                        theme.fg0
-                    } else {
-                        theme.fg_mid
-                    })
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(format!("{}  {label}", idx + 1)),
-            );
-            slot_lane = slot_lane.child(slot);
-        }
-        content = content.child(
-            crate::motion::entrance("timeline-plan-slots-in", slot_lane)
-                .rise(3.0)
-                .duration(crate::motion::MotionSpec::ITEM_ENTER),
+    for lane_idx in 0..n_visual {
+        let members: Vec<&TimelineLayer> = visual_lanes
+            .get(lane_idx)
+            .map(|lane| lane.iter().map(|&i| visual[i]).collect())
+            .unwrap_or_default();
+        let hits = members
+            .iter()
+            .map(|l| {
+                let (s, e) = preview_layer_span(l, edit_ui.preview);
+                LaneHit::Layer(l.id.clone(), s, e)
+            })
+            .collect();
+        let mut lane = lane_shell(
+            SharedString::from(format!("timeline-lane-{lane_idx}")),
+            y,
+            plan.lane_h,
+            track_left,
+            track_w,
+            view_start,
+            view_dur,
+            hits,
+            theme,
+            on_event.clone(),
         );
-        y += plan.lane_h + plan.lane_gap;
-    } else {
-        for lane_idx in 0..n_visual {
-            let members: Vec<&TimelineLayer> = visual_lanes
-                .get(lane_idx)
-                .map(|lane| lane.iter().map(|&i| visual[i]).collect())
-                .unwrap_or_default();
-            let hits = members
-                .iter()
-                .map(|l| {
-                    let (s, e) = preview_layer_span(l, edit_ui.preview);
-                    LaneHit::Layer(l.id.clone(), s, e)
-                })
-                .collect();
-            let mut lane = lane_shell(
-                SharedString::from(format!("timeline-lane-{lane_idx}")),
-                y,
-                plan.lane_h,
-                track_left,
-                track_w,
-                view_start,
-                view_dur,
-                hits,
-                theme,
-                on_event.clone(),
-            );
-            for layer in members {
-                let (s, e) = preview_layer_span(layer, edit_ui.preview);
-                if let Some((left, width)) = clip_span(s, e, view_start, view_dur, track_w) {
-                    recorded_boxes.push(TimelineHitBox {
-                        layer_id: Some(layer.id.clone()),
-                        shot_idx: None,
-                        local_left: track_left + left,
-                        local_top: y,
-                        local_right: track_left + left + width,
-                        local_bottom: y + plan.lane_h,
-                    });
-                    lane = lane.child(render_layer_clip(
-                        layer,
-                        left,
-                        width,
-                        plan.lane_h,
-                        theme,
-                        fonts,
-                    ));
-                    lane = lane.child(clip_drag_handles(
-                        layer.id.clone(),
-                        s,
-                        e,
-                        left,
-                        width,
-                        plan.lane_h,
-                        track_w,
-                        view_start,
-                        view_dur,
-                        layer.selected,
-                        selection_active,
-                        on_event.clone(),
-                    ));
-                    lane = lane.child(change_mark(layer, left, width, theme));
-                }
+        for layer in members {
+            let (s, e) = preview_layer_span(layer, edit_ui.preview);
+            if let Some((left, width)) = clip_span(s, e, view_start, view_dur, track_w) {
+                recorded_boxes.push(TimelineHitBox {
+                    layer_id: Some(layer.id.clone()),
+                    shot_idx: None,
+                    local_left: track_left + left,
+                    local_top: y,
+                    local_right: track_left + left + width,
+                    local_bottom: y + plan.lane_h,
+                });
+                lane = lane.child(render_layer_clip(
+                    layer,
+                    left,
+                    width,
+                    plan.lane_h,
+                    theme,
+                    fonts,
+                ));
+                lane = lane.child(clip_drag_handles(
+                    layer.id.clone(),
+                    s,
+                    e,
+                    left,
+                    width,
+                    plan.lane_h,
+                    track_w,
+                    view_start,
+                    view_dur,
+                    layer.selected,
+                    selection_active,
+                    on_event.clone(),
+                ));
+                lane = lane.child(change_mark(layer, left, width, theme));
             }
-            content = content.child(lane);
-            y += plan.lane_h + plan.lane_gap;
         }
+        content = content.child(lane);
+        y += plan.lane_h + plan.lane_gap;
     }
     y += plan.group_gap - plan.lane_gap;
 

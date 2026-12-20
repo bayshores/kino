@@ -1667,6 +1667,13 @@ fn run_pen_parity_qa() {
             ThemeMode::Light => ThemePreference::Light,
         };
         s.timeline_open = true;
+        s.project.duration_secs = 5.0;
+        s.scenes = vec![kino_ui::state::SceneSummary {
+            id: "s1".into(),
+            name: "Scene 1".into(),
+            duration_secs: 5.0,
+            empty: true,
+        }];
         s.drawer_open = true;
         s.drawer_idle_rail = false;
         s.drawer_tab = DrawerTab::Chat;

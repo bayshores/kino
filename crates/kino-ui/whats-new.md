@@ -5,6 +5,12 @@ changes reached main (YYYY-MM-DD). The app shows the newest day once on Home aft
 and every day in Settings > Updates. One line per change, under 54 characters (one line on the card), about something
 people can see or do. Programmers' notes go in CHANGELOG.md.
 
+## 2026-12-20
+
+- Single-focus crafting stage with looping flipbooks.
+- Empty timeline hides starter Scene 1 until clips land.
+- Sidebar resize works before the first clip is added.
+
 ## 2026-12-19
 
 - Spatial light table for real files and strips.

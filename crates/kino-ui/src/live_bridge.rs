@@ -6395,6 +6395,11 @@ pub(crate) fn storyboard_from_document(doc: &Document) -> Vec<StoryboardShot> {
             })
             .collect();
     }
+    // Hide the auto-created empty starter scene until a storyboard, a second scene, or a real
+    // layer exists so the timeline tracks stay cleanly empty before editing starts.
+    if doc.scenes.len() <= 1 && doc.scenes.iter().all(|s| s.layers.is_empty()) {
+        return Vec::new();
+    }
     doc.scenes
         .iter()
         .enumerate()
@@ -9458,5 +9463,57 @@ mod tests {
         let second = studying_view_cached(&mut cache, &temp.path, &agent_state);
         assert_eq!(second, first);
         assert_eq!(cache.record_parses, 1);
+    }
+
+    #[test]
+    fn storyboard_from_document_hides_empty_starter_scene_until_real_content_lands() {
+        let mut doc = kino_schema::create_document();
+        // Brand-new default document has one empty starter Scene 1 -> hidden from Film track.
+        assert!(storyboard_from_document(&doc).is_empty());
+
+        // Changing duration/background alone (still 0 layers, no board) stays hidden.
+        doc.scenes[0].duration = 6.0;
+        doc.scenes[0].background = kino_schema::Paint::Solid("#07090c".into());
+        assert!(storyboard_from_document(&doc).is_empty());
+
+        // Adding a real layer makes Scene 1 appear in the Film track.
+        doc.scenes[0]
+            .layers
+            .push(kino_schema::create_layer(kino_schema::LayerType::Text));
+        let with_layer = storyboard_from_document(&doc);
+        assert_eq!(with_layer.len(), 1);
+        assert_eq!(with_layer[0].title, "Scene 1");
+
+        // Adding a second scene also shows scenes even if layers are empty.
+        doc.scenes[0].layers.clear();
+        doc.scenes.push(kino_schema::create_scene());
+        assert_eq!(storyboard_from_document(&doc).len(), 2);
+
+        // Explicit storyboard shots always appear even before any layers exist.
+        let mut board_doc = kino_schema::create_document();
+        board_doc.board = Some(
+            serde_json::from_value(json!({
+                "rev": 1,
+                "music": "track-1",
+                "shots": [{
+                    "id": "shot-1",
+                    "cue": 0.0,
+                    "dur": 2.5,
+                    "pacing": "beat_cut",
+                    "media": "clip-1",
+                    "in": 0.0,
+                    "crop": "center",
+                    "subject": "center",
+                    "follow": "none",
+                    "text": "none",
+                    "sound": "music",
+                    "why": "Cold open"
+                }]
+            }))
+            .expect("valid board json"),
+        );
+        let with_board = storyboard_from_document(&board_doc);
+        assert_eq!(with_board.len(), 1);
+        assert_eq!(with_board[0].title, "Cold open");
     }
 }
