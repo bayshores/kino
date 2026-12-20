@@ -6,8 +6,7 @@
 
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Corners, Div, Edges, FontWeight, Hsla, PaintQuad,
-    SharedString, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, size, transparent_black,
+    SharedString, Stateful, Window, canvas, div, prelude::*, px, size, transparent_black,
 };
 
 use crate::components::{
@@ -339,7 +338,7 @@ where
                                         .relative()
                                         .text_color(theme.redo_ink)
                                         .font_family(fonts.display.clone())
-                                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                        .text_size(px(12.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(optical_surface_backdrop(pill_mat, 999.0, theme))
                                         .child(count_badge),
@@ -435,7 +434,7 @@ where
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                        .text_size(px(12.0))
                         .text_color(theme.fg_mid)
                         .child("‹"),
                 ),
@@ -476,23 +475,17 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         (_, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
     };
     if crate::theme::matte_look() {
-        let (bg, rim, fg) = match tone {
-            1 => (theme.fg0.opacity(0.12), theme.line, theme.fg0),
-            2 => (theme.ok.opacity(0.10), theme.ok.opacity(0.28), theme.ok),
-            3 => (
-                theme.needs_orange.opacity(0.12),
-                theme.needs_orange.opacity(0.32),
-                theme.needs_orange,
-            ),
-            _ => (theme.fg0.opacity(0.04), theme.line_soft, theme.fg_mid),
+        let (bg, fg) = match tone {
+            1 => (theme.fg0.opacity(0.11), theme.fg0),
+            2 => (theme.ok.opacity(0.12), theme.ok),
+            3 => (theme.needs_orange.opacity(0.14), theme.needs_orange),
+            _ => (theme.fg0.opacity(0.05), theme.fg_mid),
         };
         return div()
-            .h(px(26.0))
-            .px(px(9.0))
+            .h(px(Geometry::BTN_COMPACT_H))
+            .px(px(10.0))
             .rounded(px(8.0))
             .bg(bg)
-            .border_1()
-            .border_color(rim)
             .flex()
             .flex_row()
             .items_center()
@@ -504,7 +497,7 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
             .whitespace_nowrap();
     }
     div()
-        .h(px(26.0))
+        .h(px(Geometry::BTN_COMPACT_H))
         .px(px(10.0))
         .rounded(px(999.0))
         .bg(bg)
@@ -515,7 +508,7 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         .items_center()
         .gap(px(6.0))
         .font_family(fonts.ui_sans.clone())
-        .text_size(px(11.0))
+        .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .whitespace_nowrap()
@@ -625,7 +618,7 @@ where
         status_chip = status_chip.child(
             div()
                 .font_family(fonts.display.clone())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(quiet_ink(theme))
                 .child(elapsed),
         );
@@ -739,7 +732,7 @@ where
         .child(
             div()
                 .font_family(fonts.display.clone())
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(if edits_open {
                     theme.fg1
                 } else {
@@ -803,12 +796,10 @@ where
         || any_working
         || no_agent
         || !state.locked_beats.is_empty();
-    let header_line = theme.line_soft;
     let header = div()
         .w_full()
         .flex_shrink_0()
         .px(px(PANEL_INSET))
-        .border_b_1()
         .flex()
         .flex_row()
         .flex_wrap()
@@ -817,11 +808,9 @@ where
         .gap(px(6.0))
         .child(header_left.flex_shrink_0())
         .child(header_right.flex_shrink_0());
-    // The header's padding and subtle bottom hairline ease open and shut with its chips.
+    // The header's vertical padding eases open and shut with its chips without hairline dividers.
     let header = crate::motion::tween_on("chat-header-pad", header_has_content, move |t| {
-        let mut rim = header_line;
-        rim.a *= t;
-        header.py(px(10.0 * t)).border_color(rim)
+        header.pt(px(12.0 * t)).pb(px(6.0 * t))
     });
 
     // Multi-agent Crew strip eases in automatically when 2+ agents run.
@@ -917,7 +906,7 @@ where
                         .child(
                             div()
                                 .font_family(fonts.display.clone())
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .text_color(quiet_ink(theme))
                                 .child(total.to_string()),
                         ),
@@ -1036,6 +1025,7 @@ where
                             msg,
                             state.notes_view.note_for(&msg.id),
                             &state.open_steps,
+                            &state.studying.saved,
                             marked,
                             theme,
                             fonts,
@@ -1081,12 +1071,14 @@ where
                     .py(px(4.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .child(render_step_rows(
                         &state.live_steps,
                         crate::state::LIVE_STEPS_ID,
                         state.open_steps.contains(crate::state::LIVE_STEPS_ID),
                         &state.open_steps,
+                        &state.studying.saved,
+                        any_working && !state.held,
                         theme,
                         fonts,
                         on_event.clone(),
@@ -1115,7 +1107,7 @@ where
                             .child(
                                 div()
                                     .font_family(headline_font)
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(headline_ink)
                                     .child("Next up"),
@@ -1180,7 +1172,7 @@ fn render_plan_card<F>(
     expanded: bool,
     working: bool,
     held: bool,
-    reduce_motion: bool,
+    _reduce_motion: bool,
     show_approve_controls: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -1213,21 +1205,10 @@ where
     } else {
         theme.ok
     };
-    let sheen_col = if dark {
-        hexa(0xffffff55)
-    } else {
-        hexa(0xffffffaa)
-    };
-    let animate = working && !held && !draft && !reduce_motion && plan.done < plan.total;
     let card_bg = if draft {
-        theme.needs_orange.opacity(if dark { 0.08 } else { 0.07 })
+        if dark { theme.bg1 } else { theme.well }
     } else {
-        theme.fg0.opacity(if dark { 0.04 } else { 0.035 })
-    };
-    let card_border = if draft {
-        theme.needs_orange.opacity(0.42)
-    } else {
-        theme.line_soft
+        theme.fg0.opacity(if dark { 0.045 } else { 0.04 })
     };
     let has_steps = !plan.steps.is_empty();
 
@@ -1253,25 +1234,21 @@ where
             div()
                 .flex()
                 .flex_row()
-                .items_center()
+                .items_baseline()
                 .gap(px(8.0))
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(12.0))
+                        .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
+                        .text_color(if draft { theme.needs_orange } else { theme.fg0 })
                         .child(if draft { "Draft plan" } else { "Plan" }),
                 )
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(11.5))
-                        .text_color(if draft {
-                            theme.needs_orange
-                        } else {
-                            quiet_ink(theme)
-                        })
+                        .text_size(px(12.0))
+                        .text_color(quiet_ink(theme))
                         .child(crate::motion::text_swap(
                             "drawer-plan-count",
                             if draft {
@@ -1286,7 +1263,7 @@ where
             d.child(
                 div()
                     .font_family(fonts.display.clone())
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(quiet_ink(theme))
                     .child(crate::motion::text_swap(
                         "drawer-plan-toggle-words",
@@ -1321,44 +1298,6 @@ where
                             border_color: transparent_black(),
                             border_style: BorderStyle::Solid,
                         });
-                        if animate && fill_w > 18.0 {
-                            let t = crate::components::animation_clock_secs();
-                            let cycle = (t / 1.8).fract();
-                            let s = cycle * cycle * (3.0 - 2.0 * cycle);
-                            let glow_w = (fill_w * 0.48).clamp(24.0, 68.0);
-                            let half = glow_w * 0.5;
-                            let cx = -half + (fill_w + glow_w) * s;
-                            window.paint_quad(PaintQuad {
-                                bounds: Bounds::new(
-                                    point(bounds.origin.x + px(cx - half), bounds.origin.y),
-                                    size(px(half), bounds.size.height),
-                                ),
-                                corner_radii: Corners::all(px(0.0)),
-                                background: linear_gradient(
-                                    90.0,
-                                    linear_color_stop(sheen_col.opacity(0.0), 0.0),
-                                    linear_color_stop(sheen_col, 1.0),
-                                ),
-                                border_widths: Edges::all(px(0.0)),
-                                border_color: transparent_black(),
-                                border_style: BorderStyle::Solid,
-                            });
-                            window.paint_quad(PaintQuad {
-                                bounds: Bounds::new(
-                                    point(bounds.origin.x + px(cx), bounds.origin.y),
-                                    size(px(half), bounds.size.height),
-                                ),
-                                corner_radii: Corners::all(px(0.0)),
-                                background: linear_gradient(
-                                    90.0,
-                                    linear_color_stop(sheen_col, 0.0),
-                                    linear_color_stop(sheen_col.opacity(0.0), 1.0),
-                                ),
-                                border_widths: Edges::all(px(0.0)),
-                                border_color: transparent_black(),
-                                border_style: BorderStyle::Solid,
-                            });
-                        }
                     },
                 )
                 .absolute()
@@ -1372,8 +1311,9 @@ where
         (
             plan.steps.clone(),
             active_idx,
-            working && !held,
+            working && !held && !draft,
             theme.ok,
+            running_bar_accent(theme),
             theme.fg0,
             theme.fg_mid,
             theme.fg2,
@@ -1382,95 +1322,80 @@ where
 
     let mut card = div()
         .w_full()
-        .px(px(12.0))
-        .py(px(10.0))
+        .px(px(14.0))
+        .py(px(12.0))
         .rounded(px(12.0))
         .bg(card_bg)
-        .border_1()
-        .border_color(card_border)
         .flex()
         .flex_col()
-        .gap(px(7.0))
         .child(header)
-        .child(progress_bar);
+        .child(div().w_full().pt(px(8.0)).child(progress_bar));
 
     if !expanded && !plan.current.is_empty() {
         card = card.child(
             div()
                 .w_full()
-                .text_size(px(12.5))
+                .pt(px(8.0))
+                .text_size(px(13.0))
                 .text_color(theme.fg0)
                 .child(plan.current.clone()),
         );
     }
 
-    card = card.child(crate::motion::presence_keep_h(
-        "drawer-plan-checklist",
-        expanded_steps,
-        move |(steps, active_ix, is_working, ok, fg0, fg_mid, fg2), t| {
-            let mut col = div()
-                .w_full()
-                .pt(px(2.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .opacity(t);
-            for (idx, step) in steps.into_iter().enumerate() {
-                let is_active = active_ix == Some(idx);
-                let mark = if step.done {
-                    div()
-                        .w(px(10.0))
-                        .h(px(2.5))
-                        .rounded(px(999.0))
-                        .bg(ok.opacity(0.45))
-                } else if is_active && is_working {
-                    div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(ok)
-                } else if is_active {
-                    div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(fg0)
-                } else {
-                    div()
-                        .w(px(10.0))
-                        .h(px(2.0))
-                        .rounded(px(999.0))
-                        .bg(fg2.opacity(0.35))
-                };
-                let ink = if step.done {
-                    fg_mid
-                } else if is_active {
-                    fg0
-                } else {
-                    fg2
-                };
-                col = col.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_start()
-                        .gap(px(8.0))
-                        .child(
+    card =
+        card.child(crate::motion::presence_keep_h(
+            "drawer-plan-checklist",
+            expanded_steps,
+            move |(steps, active_ix, is_working, ok, run_accent, fg0, fg_mid, fg2), t| {
+                let mut col = div()
+                    .w_full()
+                    .pt(px(8.0 * t))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .opacity(t);
+                for (idx, step) in steps.into_iter().enumerate() {
+                    let is_active = active_ix == Some(idx);
+                    let bar_col = if step.done {
+                        ok.opacity(0.55)
+                    } else if is_active && is_working {
+                        run_accent
+                    } else if is_active {
+                        fg0.opacity(0.75)
+                    } else {
+                        fg2.opacity(0.32)
+                    };
+                    let ink = if step.done {
+                        fg_mid
+                    } else if is_active {
+                        fg0
+                    } else {
+                        fg_mid
+                    };
+                    col =
+                        col.child(
                             div()
-                                .w(px(14.0))
-                                .h(px(18.0))
+                                .w_full()
                                 .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .child(mark),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(12.5))
-                                .text_color(ink)
-                                .child(step.text),
-                        ),
-                );
-            }
-            col
-        },
-    ));
+                                .flex_row()
+                                .items_start()
+                                .gap(px(10.0))
+                                .child(div().pt(px(2.0)).flex_shrink_0().child(
+                                    div().w(px(3.0)).h(px(14.0)).rounded(px(999.0)).bg(bar_col),
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(13.0))
+                                        .text_color(ink)
+                                        .child(step.text),
+                                ),
+                        );
+                }
+                col
+            },
+        ));
 
     if draft && show_approve_controls {
         let on_approve = on_event.clone();
@@ -1479,7 +1404,7 @@ where
             card.child(
                 div()
                     .w_full()
-                    .pt(px(2.0))
+                    .pt(px(10.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1544,12 +1469,12 @@ fn places_line(places: &[String], running: bool, theme: &KinoTheme) -> Div {
         .w_full()
         .flex()
         .flex_row()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
             div()
-                .w(px(2.0))
+                .w(px(3.0))
                 .flex_shrink_0()
-                .rounded(px(1.0))
+                .rounded(px(999.0))
                 .bg(theme.needs_orange),
         )
         .child(
@@ -1595,6 +1520,15 @@ fn step_group_label(summary: &str, count: usize) -> String {
     }
 }
 
+/// Warm accent color for the vertical left state bar on an actively running step.
+fn running_bar_accent(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hex(0xff5f38)
+    } else {
+        hex(0xd94826)
+    }
+}
+
 /// True when a target string looks like a noisy inline shell/script snippet rather than a
 /// short filename or human-readable phrase.
 fn looks_like_shell_snippet(target: &str) -> bool {
@@ -1603,24 +1537,153 @@ fn looks_like_shell_snippet(target: &str) -> bool {
         || t.starts_with("/opt/")
         || t.starts_with("/bin/")
         || t.starts_with("mkdir ")
+        || t.starts_with("ls ")
+        || t.starts_with("mdfind ")
+        || t.starts_with("find ")
+        || t.starts_with("cat ")
+        || t.starts_with("rg ")
+        || t.starts_with("grep ")
+        || t.starts_with("curl ")
         || t.starts_with("python")
         || t.starts_with("ffmpeg")
         || t.starts_with("ffprobe")
         || t.starts_with("yt-dlp")
         || t.contains(" && ")
         || t.contains(" | ")
+        || t.contains("; ")
         || t.contains(" -c ")
 }
 
-/// Stable animation key for one step so new arrivals never re-key or flicker existing rows.
+/// True when a work step relates to studying references or contact strips.
+fn step_relates_to_references(step: &WorkStep) -> bool {
+    let haystack = format!(
+        "{} {} {} {}",
+        step.summary, step.detail, step.target, step.result
+    )
+    .to_ascii_lowercase();
+    [
+        "studying",
+        "study ",
+        "reference",
+        "inspire",
+        "looking up moves",
+        "contact sheet",
+        "preview sheet",
+        "strip",
+    ]
+    .iter()
+    .any(|needle| haystack.contains(needle))
+        || (step.summary.eq_ignore_ascii_case("Searching library")
+            && (haystack.contains("trailer")
+                || haystack.contains("edit")
+                || haystack.contains("motion")
+                || haystack.contains("ref")))
+}
+
+/// Finds the best matching `strip_path` in `saved` for a step that relates to studying
+/// references: prefers a direct title/stem/id match, then falls back to the newest studied
+/// (or any) saved reference with a non-empty `strip_path`.
+fn matching_step_strip_path<'a>(
+    step: &WorkStep,
+    saved: &'a [crate::state::SavedRefView],
+) -> Option<&'a str> {
+    if saved.is_empty() {
+        return None;
+    }
+    let haystack = format!(
+        "{} {} {} {}",
+        step.summary, step.detail, step.target, step.result
+    )
+    .to_ascii_lowercase();
+
+    for item in saved.iter().rev() {
+        let Some(path) = item.strip_path.as_deref().filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let title_low = item.title.trim().to_ascii_lowercase();
+        let stem_low = std::path::Path::new(item.title.trim())
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let id_low = item.id.trim().to_ascii_lowercase();
+        let matched = (!title_low.is_empty() && haystack.contains(&title_low))
+            || (stem_low.len() >= 3 && haystack.contains(&stem_low))
+            || (id_low.len() >= 4 && haystack.contains(&id_low));
+        if matched {
+            return Some(path);
+        }
+    }
+
+    if !step_relates_to_references(step) {
+        return None;
+    }
+    saved
+        .iter()
+        .rev()
+        .find(|item| item.studied && item.strip_path.as_deref().is_some_and(|p| !p.is_empty()))
+        .or_else(|| {
+            saved
+                .iter()
+                .rev()
+                .find(|item| item.strip_path.as_deref().is_some_and(|p| !p.is_empty()))
+        })
+        .and_then(|item| item.strip_path.as_deref())
+}
+
+/// Decoded miniature contact strip for a reference-studying step, cached via `strip_picture`.
+fn matching_step_strip(
+    step: &WorkStep,
+    saved: &[crate::state::SavedRefView],
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let path = matching_step_strip_path(step, saved)?;
+    strip_picture(path)
+}
+
+/// Splits a step into a crisp human title and an optional plain-English subtitle, never jamming
+/// a raw shell command or monospace slug+note onto one line.
+fn step_row_copy(step: &WorkStep) -> (String, Option<String>) {
+    let summary = step.summary.trim();
+    let detail = step.detail.trim();
+    let raw_target = step.target.trim();
+    let has_detail = !detail.is_empty() && !detail.eq_ignore_ascii_case(summary);
+    let has_clean_target = !raw_target.is_empty()
+        && !raw_target.eq_ignore_ascii_case(summary)
+        && !looks_like_shell_snippet(raw_target);
+    let target_lbl = if has_clean_target {
+        let lbl = step.target_label();
+        (!lbl.is_empty() && !lbl.eq_ignore_ascii_case(summary)).then_some(lbl)
+    } else {
+        None
+    };
+
+    let generic_summary = matches!(
+        summary,
+        "Running a command" | "Reading a file" | "Writing a file" | "Searching files"
+    );
+    if generic_summary && has_detail {
+        let sub = target_lbl.filter(|t| !t.eq_ignore_ascii_case(detail));
+        (detail.to_string(), sub)
+    } else if !summary.is_empty() {
+        let sub = if has_detail {
+            Some(detail.to_string())
+        } else {
+            target_lbl
+        };
+        (summary.to_string(), sub)
+    } else if has_detail {
+        (detail.to_string(), target_lbl)
+    } else {
+        (target_lbl.unwrap_or_else(|| "Working".to_string()), None)
+    }
+}
+
+/// Stable animation key for one step so transitioning from running to done (populating `at_ms`
+/// or `result`) never re-keys, replays entrance, or collapses an expanded row.
 fn step_stable_key(list_id: &str, step: &WorkStep, fallback_ix: usize) -> String {
     let hash = text_key(&format!(
-        "{}|{}|{}|{}|{}",
-        step.at_ms.unwrap_or(fallback_ix as i64),
-        step.summary,
-        step.detail,
-        step.target,
-        fallback_ix
+        "{}|{}|{}|{}",
+        fallback_ix, step.summary, step.detail, step.target
     ));
     format!("{list_id}-{hash:x}")
 }
@@ -1669,13 +1732,16 @@ fn group_work_steps<'a>(steps: &'a [WorkStep]) -> Vec<FeedEntry<'a>> {
     out
 }
 
-/// Renders one single step row with deduplicated text, clean target hiding, and smooth
-/// animated active indicator.
+/// Renders one single step row with a `3px` vertical left state bar, subtle elevated tonal fill
+/// while running, clean plain-English hierarchy (`>= 12px`), and an inline `64x32px` reference
+/// strip thumbnail when the step studies a saved reference with a strip on disk.
 #[allow(clippy::too_many_arguments)]
 fn render_single_step_row<F>(
     step: &WorkStep,
     step_key: String,
     open_steps: &std::collections::HashSet<String>,
+    saved_refs: &[crate::state::SavedRefView],
+    animate_running: bool,
     indented: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -1684,140 +1750,165 @@ fn render_single_step_row<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let (title, subtitle) = step_row_copy(step);
+    let strip_thumb = matching_step_strip(step, saved_refs);
+    let bar_h = if strip_thumb.is_some() {
+        32.0
+    } else if subtitle.is_some() {
+        26.0
+    } else {
+        18.0
+    };
+    let dark = theme.mode == ThemeMode::Dark;
     let mark = if !step.done {
-        let ok = theme.ok;
+        let accent = running_bar_accent(theme);
+        let active = animate_running;
         div()
-            .w(px(12.0))
-            .h(px(2.5))
+            .w(px(3.0))
+            .h(px(bar_h))
+            .flex_shrink_0()
             .child(crate::motion::loop_canvas(
                 SharedString::from(format!("step-live-bar-{step_key}")),
-                true,
+                active,
                 move |bounds, age, still, window| {
-                    let w = f32::from(bounds.size.width);
-                    let h = f32::from(bounds.size.height);
-                    let wave = if still {
-                        0.85
+                    let alpha = if still || age.is_none() {
+                        0.88
                     } else {
                         let t = age.unwrap_or(0.0);
-                        0.5 + 0.5 * (t * std::f32::consts::TAU * 0.65).sin()
+                        let wave = 0.5 + 0.5 * (t * std::f32::consts::TAU / 2.8).sin();
+                        0.45 + 0.55 * wave
                     };
-                    let bar_w = (w * (0.45 + 0.55 * wave)).max(4.0);
-                    let ox = bounds.origin.x + px((w - bar_w) * 0.5);
-                    window.paint_quad(gpui::fill(
-                        Bounds::new(point(ox, bounds.origin.y), size(px(bar_w), px(h))),
-                        ok.opacity(0.65 + 0.35 * wave),
-                    ));
+                    window.paint_quad(PaintQuad {
+                        bounds,
+                        corner_radii: Corners::all(px(1.5)),
+                        background: accent.opacity(alpha).into(),
+                        border_widths: Edges::all(px(0.0)),
+                        border_color: transparent_black(),
+                        border_style: BorderStyle::Solid,
+                    });
                 },
             ))
     } else if step.failed {
         div()
-            .w(px(10.0))
-            .h(px(2.5))
+            .w(px(3.0))
+            .h(px(bar_h))
+            .flex_shrink_0()
             .rounded(px(999.0))
             .bg(theme.needs_orange)
     } else {
         div()
-            .w(px(10.0))
-            .h(px(2.5))
+            .w(px(3.0))
+            .h(px(bar_h))
+            .flex_shrink_0()
             .rounded(px(999.0))
-            .bg(theme.ok.opacity(0.45))
+            .bg(theme.ok.opacity(if dark { 0.55 } else { 0.65 }))
     };
 
     let ink = if step.done { theme.fg_mid } else { theme.fg0 };
-    let raw_target = step.target.trim();
-    let has_target =
-        !raw_target.is_empty() && !raw_target.eq_ignore_ascii_case(step.summary.trim());
-    let hide_inline_target = has_target && looks_like_shell_snippet(raw_target);
-    let clean_detail = step.detail.trim();
-    let has_detail =
-        !clean_detail.is_empty() && !clean_detail.eq_ignore_ascii_case(step.summary.trim());
-    let lead = if has_detail && (has_target || step.target.is_empty()) {
-        clean_detail.to_string()
+    let sub_ink = if step.failed {
+        theme.needs_orange
     } else {
-        step.summary.clone()
+        quiet_ink(theme)
     };
-    let trailing_text = if has_target && !hide_inline_target {
-        let lbl = step.target_label();
-        (!lbl.eq_ignore_ascii_case(lead.trim())).then_some((lbl, true))
-    } else if has_detail && !clean_detail.eq_ignore_ascii_case(lead.trim()) {
-        Some((clean_detail.to_string(), false))
-    } else {
-        None
-    };
-
-    let mut line = div()
+    let mut copy_col = div()
         .flex_1()
         .min_w(px(0.0))
         .flex()
-        .flex_row()
-        .items_baseline()
-        .gap(px(6.0))
-        .text_size(px(12.5))
+        .flex_col()
+        .gap(px(2.0))
         .child(
             div()
-                .flex_shrink_0()
-                .max_w(gpui::relative(0.92))
+                .w_full()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
+                .font_family(fonts.display.clone())
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ink)
-                .child(lead),
+                .child(title),
         );
-    if let Some((text, mono)) = trailing_text {
-        line = line.child(
+    if let Some(sub) = subtitle {
+        copy_col = copy_col.child(
             div()
-                .flex_1()
-                .min_w(px(0.0))
+                .w_full()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .when(mono, |d| d.font_family(fonts.code_mono.clone()))
-                .text_size(px(11.5))
-                .text_color(quiet_ink(theme))
-                .child(text),
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.0))
+                .text_color(sub_ink)
+                .child(sub),
         );
     }
 
+    let raw_target = step.target.trim();
+    let has_target =
+        !raw_target.is_empty() && !raw_target.eq_ignore_ascii_case(step.summary.trim());
     let expanded = has_target && open_steps.contains(&step_key);
+    let row_bg = if !step.done {
+        if dark { theme.bg2 } else { hex(0xffffff) }
+    } else {
+        transparent_black()
+    };
+    let hover_bg = if !step.done {
+        row_bg
+    } else {
+        theme.fg0.opacity(0.035)
+    };
     let mut row = div()
         .id(SharedString::from(format!("step-row-{step_key}")))
         .w_full()
-        .when(indented, |d| d.pl(px(18.0)))
+        .rounded(px(if indented { 8.0 } else { 10.0 }))
+        .bg(row_bg)
+        .when(indented, |d| d.pl(px(22.0)).pr(px(10.0)).py(px(5.0)))
+        .when(!indented, |d| d.px(px(10.0)).py(px(7.0)))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .w(px(14.0))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .child(mark),
-        )
-        .child(line);
+        .gap(px(10.0))
+        .child(mark)
+        .child(copy_col);
     if !step.result.is_empty() {
         row = row.child(
             div()
                 .flex_shrink_0()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(quiet_ink(theme))
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.0))
+                .text_color(sub_ink)
                 .child(step.result.clone()),
+        );
+    }
+    if let Some(picture) = strip_thumb {
+        row = row.child(
+            div()
+                .w(px(64.0))
+                .h(px(32.0))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .overflow_hidden()
+                .bg(theme.bg2)
+                .child(
+                    gpui::img(picture)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover),
+                ),
         );
     }
     if has_target {
         let toggle = on_event;
         let key = step_key.clone();
-        row = row.cursor_pointer().on_click(move |_, window, cx| {
-            toggle(DrawerEvent::ToggleWorkSteps(key.clone()), window, cx);
-        });
+        row = row
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(move |_, window, cx| {
+                toggle(DrawerEvent::ToggleWorkSteps(key.clone()), window, cx);
+            });
     }
 
-    let mut block = div().w_full().flex().flex_col().gap(px(4.0)).child(row);
+    let mut block = div().w_full().flex().flex_col().child(row);
     let target_text = (expanded).then(|| step.target.clone());
-    let pad_left = if indented { 40.0 } else { 22.0 };
+    let pad_left = if indented { 35.0 } else { 23.0 };
     let code_mono = fonts.code_mono.clone();
     let fg_mid = theme.fg_mid;
     let sel_bg = theme.accent.opacity(0.32);
@@ -1828,8 +1919,11 @@ where
         move |text, t| {
             div()
                 .pl(px(pad_left))
+                .pr(px(10.0))
+                .pt(px(4.0 * t))
+                .pb(px(2.0 * t))
                 .font_family(code_mono.clone())
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(fg_mid)
                 .opacity(t)
                 .child(crate::select_text::selectable(
@@ -1840,11 +1934,13 @@ where
         },
     ));
     if !step.places.is_empty() {
-        block = block.child(div().pl(px(pad_left)).child(places_line(
-            &step.places,
-            !step.done,
-            theme,
-        )));
+        block = block.child(
+            div()
+                .pl(px(pad_left))
+                .pr(px(10.0))
+                .pt(px(4.0))
+                .child(places_line(&step.places, !step.done, theme)),
+        );
     }
     block
 }
@@ -1857,6 +1953,8 @@ fn render_step_rows<F>(
     list_id: &str,
     open: bool,
     open_steps: &std::collections::HashSet<String>,
+    saved_refs: &[crate::state::SavedRefView],
+    animate_running: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -1871,7 +1969,8 @@ where
     } else {
         entries.len().saturating_sub(shown)
     };
-    let mut rows = div().w_full().flex().flex_col().gap(px(5.0));
+    let dark = theme.mode == ThemeMode::Dark;
+    let mut rows = div().w_full().flex().flex_col().gap(px(3.0));
     if hidden > 0 || (open && entries.len() > shown) {
         let id = list_id.to_string();
         let on_more = on_event.clone();
@@ -1889,7 +1988,7 @@ where
             format!("+{hidden_calls} earlier")
         };
         rows = rows.child(
-            div().flex().child(
+            div().pb(px(2.0)).flex().child(
                 note_chip(0, theme, fonts)
                     .id(SharedString::from(format!("steps-more-{list_id}")))
                     .cursor_pointer()
@@ -1910,6 +2009,8 @@ where
                     step,
                     key.clone(),
                     open_steps,
+                    saved_refs,
+                    animate_running,
                     false,
                     theme,
                     fonts,
@@ -1929,38 +2030,44 @@ where
                 let group_key = format!("grp-{first_key}");
                 let expanded = open_steps.contains(&group_key);
                 let label = step_group_label(&summary, items.len());
+                let group_thumb = items
+                    .iter()
+                    .rev()
+                    .find_map(|(_, s)| matching_step_strip(s, saved_refs));
                 let toggle = on_event.clone();
                 let click_key = group_key.clone();
-                let header = div()
+                let hover_bg = theme.fg0.opacity(0.035);
+                let bar_h = if group_thumb.is_some() { 32.0 } else { 20.0 };
+                let mut header = div()
                     .id(SharedString::from(format!("step-group-{group_key}")))
                     .w_full()
+                    .rounded(px(10.0))
+                    .px(px(10.0))
+                    .py(px(7.0))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
                     .on_click(move |_, window, cx| {
                         toggle(DrawerEvent::ToggleWorkSteps(click_key.clone()), window, cx);
                     })
                     .child(
                         div()
-                            .w(px(14.0))
-                            .flex()
+                            .w(px(3.0))
+                            .h(px(bar_h))
                             .flex_shrink_0()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(10.0))
-                                    .h(px(2.5))
-                                    .rounded(px(999.0))
-                                    .bg(theme.ok.opacity(0.42)),
-                            ),
+                            .rounded(px(999.0))
+                            .bg(theme.ok.opacity(if dark { 0.55 } else { 0.65 })),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(12.5))
+                            .font_family(fonts.display.clone())
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg_mid)
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -1970,11 +2077,27 @@ where
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(fonts.display.clone())
-                            .text_size(px(11.0))
+                            .font_family(fonts.ui_sans.clone())
+                            .text_size(px(12.0))
                             .text_color(quiet_ink(theme))
                             .child(if expanded { "Hide" } else { "Show" }),
                     );
+                if let Some(picture) = group_thumb {
+                    header = header.child(
+                        div()
+                            .w(px(64.0))
+                            .h(px(32.0))
+                            .flex_shrink_0()
+                            .rounded(px(4.0))
+                            .overflow_hidden()
+                            .bg(theme.bg2)
+                            .child(
+                                gpui::img(picture)
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            ),
+                    );
+                }
 
                 let group_children = expanded.then(|| {
                     items
@@ -1983,16 +2106,12 @@ where
                         .collect::<Vec<_>>()
                 });
                 let open_clone = open_steps.clone();
+                let saved_clone = saved_refs.to_vec();
                 let theme_clone = *theme;
                 let fonts_clone = fonts.clone();
                 let ev_clone = on_event.clone();
-                let block = div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(header)
-                    .child(crate::motion::presence_keep_h(
+                let block = div().w_full().flex().flex_col().child(header).child(
+                    crate::motion::presence_keep_h(
                         SharedString::from(format!("step-group-body-{group_key}")),
                         group_children,
                         move |children, t| {
@@ -2000,14 +2119,16 @@ where
                                 .w_full()
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
-                                .pt(px(2.0))
+                                .gap(px(2.0))
+                                .pt(px(3.0 * t))
                                 .opacity(t);
                             for (ck, cs) in children {
                                 col = col.child(render_single_step_row(
                                     &cs,
                                     ck,
                                     &open_clone,
+                                    &saved_clone,
+                                    false,
                                     true,
                                     &theme_clone,
                                     &fonts_clone,
@@ -2016,7 +2137,8 @@ where
                             }
                             col
                         },
-                    ));
+                    ),
+                );
                 rows = rows.child(
                     crate::motion::entrance(SharedString::from(format!("step-{group_key}")), block)
                         .duration(crate::motion::MotionSpec::ITEM_ENTER)
@@ -2036,10 +2158,12 @@ fn text_key(text: &str) -> u64 {
     hasher.finish()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_chat_message<F>(
     msg: &ChatMessage,
     note: Option<&NoteRow>,
     open_steps: &std::collections::HashSet<String>,
+    saved_refs: &[crate::state::SavedRefView],
     rewind_marked: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -2049,33 +2173,19 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let note_line = note.map(|n| render_note_line(n, theme, fonts, on_event.clone()));
-    let sender = if msg.is_user { "You" } else { "kino" };
-    let sender_color = if msg.is_user {
-        theme.fg1
-    } else {
-        quiet_ink(theme)
-    };
 
     let mut left_meta = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(Geometry::GAP))
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(11.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(sender_color)
-                .child(sender),
-        );
+        .gap(px(Geometry::GAP));
 
     if let Some(secs) = msg.frame_time_secs {
         let on_seek = on_event.clone();
         let chip = if crate::theme::matte_look() {
             div()
                 .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if msg.is_frame_note {
                     theme.accent
@@ -2093,7 +2203,7 @@ where
                 .border_1()
                 .border_color(theme.sapphire_rim)
                 .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if theme.mode == ThemeMode::Dark {
                     theme.sapphire_ink
@@ -2116,8 +2226,8 @@ where
     }
 
     let mut right_meta = div().flex().flex_row().items_center().gap(px(8.0));
-    // Copy and Reply show while the pointer is on the message, or while words in it are
-    // selected; they act on the selected words, or on the whole message.
+    // Copy, Reply, and Rewind reveal on hover (or while words in the message are selected);
+    // they sit cleanly in a quiet footer below the message body with zero sender eyebrows.
     let group = SharedString::from(format!("chat-row-{}", msg.id));
     let selected_here = crate::select_text::selected_in(&msg.id).is_some();
     let quiet_action = |id: &str, label: &'static str, event: DrawerEvent| {
@@ -2130,9 +2240,9 @@ where
             .px(px(5.0))
             .py(px(1.0))
             .rounded(px(6.0))
-            .font_family(fonts.display.clone())
-            .text_size(px(Geometry::TEXT_MONO_CHIP))
-            .text_color(theme.fg2)
+            .font_family(fonts.ui_sans.clone())
+            .text_size(px(12.0))
+            .text_color(quiet_ink(theme))
             .cursor_pointer()
             .when(!selected_here, |d| {
                 d.opacity(0.0)
@@ -2146,7 +2256,8 @@ where
             })
             .child(label)
     };
-    if msg.id != "streaming" && !msg.text.is_empty() {
+    let has_text_actions = msg.id != "streaming" && !msg.text.is_empty();
+    if has_text_actions {
         right_meta = right_meta
             .child(quiet_action(
                 "copy",
@@ -2160,9 +2271,11 @@ where
             ));
     }
     // Quiet rewind trigger on persisted user notes (matches Claude Code CLI rewind).
-    if msg.is_user && !msg.id.starts_with("note-") && msg.id != "streaming" {
+    let has_rewind = msg.is_user && !msg.id.starts_with("note-") && msg.id != "streaming";
+    if has_rewind {
         let on_rewind = on_event.clone();
         let rewind_id = msg.id.clone();
+        let group_rewind = group.clone();
         right_meta = right_meta.child(
             div()
                 .id(SharedString::from(format!("chat-rewind-{}", msg.id)))
@@ -2171,10 +2284,13 @@ where
                 .px(px(5.0))
                 .py(px(1.0))
                 .rounded(px(6.0))
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(theme.fg2)
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.0))
+                .text_color(quiet_ink(theme))
                 .cursor_pointer()
+                .when(!selected_here, |d| {
+                    d.opacity(0.0).group_hover(group_rewind, |s| s.opacity(1.0))
+                })
                 .child(crate::components::control_wash(6.0, false, theme))
                 .on_click(move |_, window, cx| {
                     on_rewind(DrawerEvent::OpenRewind(rewind_id.clone()), window, cx);
@@ -2182,23 +2298,30 @@ where
                 .child("Rewind"),
         );
     }
-    right_meta = right_meta.child(
-        div()
-            .font_family(fonts.display.clone())
-            .text_size(px(Geometry::TEXT_MONO_CHIP))
-            .text_color(theme.fg2)
-            .child(msg.timestamp_label.clone()),
-    );
+    let has_time = !msg.timestamp_label.trim().is_empty();
+    if has_time {
+        right_meta = right_meta.child(
+            div()
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.0))
+                .text_color(quiet_ink(theme))
+                .child(msg.timestamp_label.clone()),
+        );
+    }
 
-    let meta_row = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(Geometry::GAP))
-        .child(left_meta)
-        .child(right_meta);
+    let has_meta = msg.frame_time_secs.is_some() || has_text_actions || has_rewind || has_time;
+    let meta_row = has_meta.then(|| {
+        div()
+            .w_full()
+            .pt(px(2.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(Geometry::GAP))
+            .child(left_meta)
+            .child(right_meta)
+    });
 
     let on_open_link = on_event.clone();
     let body_color = if msg.is_user { theme.fg0 } else { theme.fg_mid };
@@ -2208,7 +2331,6 @@ where
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .child(meta_row)
         .child(crate::markdown::render_markdown(
             &msg.id,
             &msg.text,
@@ -2244,28 +2366,45 @@ where
                 on_toggle(DrawerEvent::ToggleWorkSteps(msg_id.clone()), window, cx);
             })
             .child(words);
+        let expanded_steps = open.then(|| msg.work_steps.clone());
+        let list_id = msg.id.clone();
+        let open_clone = open_steps.clone();
+        let saved_clone = saved_refs.to_vec();
+        let theme_clone = *theme;
+        let fonts_clone = fonts.clone();
+        let ev_clone = on_event.clone();
         let mut steps_box = div()
             .w_full()
             .mt(px(4.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .child(div().flex().child(chip));
-        if open {
-            steps_box = steps_box.child(render_step_rows(
-                &msg.work_steps,
-                &msg.id,
-                true,
-                open_steps,
-                theme,
-                fonts,
-                on_event.clone(),
+            .child(div().flex().child(chip))
+            .child(crate::motion::presence_keep_h(
+                SharedString::from(format!("msg-steps-body-{}", msg.id)),
+                expanded_steps,
+                move |steps, t| {
+                    div()
+                        .w_full()
+                        .pt(px(6.0 * t))
+                        .opacity(t)
+                        .child(render_step_rows(
+                            &steps,
+                            &list_id,
+                            true,
+                            &open_clone,
+                            &saved_clone,
+                            false,
+                            &theme_clone,
+                            &fonts_clone,
+                            ev_clone.clone(),
+                        ))
+                },
             ));
-        }
         // What the agent reached outside the project stays in sight after the turn.
         let places = reply_places(&msg.work_steps);
         if !places.is_empty() && !msg.is_user {
-            steps_box = steps_box.child(places_line(&places, false, theme));
+            steps_box =
+                steps_box.child(div().pt(px(6.0)).child(places_line(&places, false, theme)));
         }
         inner = inner.child(steps_box);
     }
@@ -2273,22 +2412,24 @@ where
     if let Some(line) = note_line {
         inner = inner.child(line);
     }
+    if let Some(meta) = meta_row {
+        inner = inner.child(meta);
+    }
 
     if msg.is_user {
-        // Your notes sit on the same quiet surface as the box you type them in; kino's replies
-        // are plain text beside them. While rewinding, the note it rolls back to gets a ring
-        // (the border is always there, so marking it never moves anything).
+        // Your notes sit on a quiet tonal surface; kino's replies sit plain below them.
+        // While rewinding, the note it rolls back to gets a ring (border stays constant for R2).
         div()
             .group(group.clone())
             .w_full()
-            .px(px(12.0))
-            .py(px(10.0))
-            .rounded(px(14.0))
-            .bg(theme.fg0.opacity(if theme.mode == ThemeMode::Dark {
-                0.05
+            .px(px(14.0))
+            .py(px(11.0))
+            .rounded(px(12.0))
+            .bg(if theme.mode == ThemeMode::Dark {
+                theme.bg1
             } else {
-                0.04
-            }))
+                theme.well
+            })
             .border_1()
             .border_color(if rewind_marked {
                 theme.fg0.opacity(0.32)
@@ -2333,7 +2474,7 @@ where
                 .role(gpui::Role::Status)
                 .aria_label(format!("Note {}", note.status.word()))
                 .font_family(fonts.display.clone())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(word_ink)
                 .mr(px(4.0))
@@ -2418,7 +2559,7 @@ where
 fn card_label(text: &'static str, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
     div()
         .font_family(fonts.display.clone())
-        .text_size(px(11.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(quiet_ink(theme))
         .child(text)
@@ -2428,11 +2569,14 @@ fn card_label(text: &'static str, theme: &KinoTheme, fonts: &BundledFonts) -> Di
 fn answer_card(theme: &KinoTheme) -> Div {
     div()
         .w_full()
-        .px(px(12.0))
-        .py(px(10.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(theme.line_soft)
+        .px(px(14.0))
+        .py(px(12.0))
+        .rounded(px(12.0))
+        .bg(if theme.mode == ThemeMode::Dark {
+            theme.bg1
+        } else {
+            theme.well
+        })
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -2585,7 +2729,7 @@ where
                         .flex()
                         .flex_row()
                         .gap(px(8.0))
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(quiet_ink(theme))
                         .child(option.cost.clone())
                         .when(option.recommended, |d| {
@@ -2687,14 +2831,14 @@ where
     };
     let at_pill = div()
         .id("chat-comment-frame")
-        .h(px(28.0))
-        .px(px(if matte { 6.0 } else { 10.0 }))
+        .h(px(Geometry::BTN_COMPACT_H))
+        .px(px(if matte { 8.0 } else { 10.0 }))
         .rounded(px(999.0))
         .border_1()
         .flex()
         .items_center()
         .font_family(fonts.display.clone())
-        .text_size(px(11.0))
+        .text_size(px(12.0))
         .font_weight(FontWeight::BOLD)
         .whitespace_nowrap()
         .cursor_pointer()
@@ -2725,8 +2869,8 @@ where
         .role(gpui::Role::Button)
         .aria_label("Add a tool")
         .aria_expanded(picker_open)
-        .w(px(28.0))
-        .h(px(28.0))
+        .w(px(Geometry::BTN_COMPACT_H))
+        .h(px(Geometry::BTN_COMPACT_H))
         .rounded(px(999.0))
         .border_1()
         .flex()
@@ -2890,7 +3034,7 @@ where
             .id("chat-pointed-items-chip")
             .role(gpui::Role::Button)
             .aria_label("Clear selected timeline items")
-            .h(px(28.0))
+            .h(px(Geometry::BTN_COMPACT_H))
             .px(px(10.0))
             .rounded(px(999.0))
             .bg(bg)
@@ -2901,7 +3045,7 @@ where
             .items_center()
             .gap(px(6.0))
             .font_family(fonts.display.clone())
-            .text_size(px(11.0))
+            .text_size(px(12.0))
             .font_weight(FontWeight::BOLD)
             .text_color(ink)
             .whitespace_nowrap()
@@ -2912,7 +3056,7 @@ where
             .child(label)
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(ink.opacity(0.75))
                     .child("x"),
             )
@@ -3172,12 +3316,7 @@ fn render_crew_row(
                 .px(px(12.0))
                 .py(px(10.0))
         })
-        .when(matte, |d| {
-            d.pt(px(6.0))
-                .pb(px(4.0))
-                .border_b_1()
-                .border_color(theme.line_soft.opacity(0.6))
-        })
+        .when(matte, |d| d.pt(px(6.0)).pb(px(6.0)))
         .flex()
         .flex_col()
         .gap(px(if matte { 4.0 } else { 10.0 }))
@@ -3259,25 +3398,23 @@ fn render_studying<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let matte = crate::theme::matte_look();
     let mut section = div()
         .id("studying")
         .role(gpui::Role::Group)
         .aria_label("References")
         .w_full()
         .flex_shrink_0()
-        .px(px(if matte { PANEL_INSET } else { 14.0 }))
-        .pt(px(6.0))
-        .pb(px(8.0))
+        .pt(px(4.0))
+        .pb(px(6.0))
         .flex()
         .flex_col()
         .gap(px(8.0))
         .child(
             div()
                 .font_family(fonts.display.clone())
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg2)
+                .text_color(quiet_ink(theme))
                 .child("References"),
         );
     for saved in &studying.saved {
@@ -3402,10 +3539,7 @@ where
         }
         section = section.child(chips);
     }
-    // Closed by a hairline, like the crew rows above it.
     section
-        .border_b_1()
-        .border_color(theme.line_soft.opacity(0.6))
 }
 
 /// A found sound's Use or Skip: kept as the person's sound taste. The marked one takes a quiet
@@ -3431,12 +3565,12 @@ where
     let (fill, quiet, lit) = (theme.fg0, theme.fg2, theme.fg0);
     let ring = crate::input::input_border_color(true, theme);
     let face = div()
-        .h(px(18.0))
+        .h(px(20.0))
         .px(px(6.0))
         .rounded(px(4.0))
         .flex()
         .items_center()
-        .text_size(px(11.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .child(if used { "Use" } else { "Skip" });
     div()
@@ -3509,12 +3643,12 @@ fn render_recent_calls(member: &CrewMember, theme: &KinoTheme) -> Option<Div> {
                 .role(gpui::Role::Status)
                 .aria_label(spoken)
                 .px(px(7.0))
-                .h(px(20.0))
+                .h(px(22.0))
                 .flex()
                 .items_center()
                 .rounded(px(6.0))
                 .bg(theme.bg2)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(if call.ok { theme.fg1 } else { theme.err })
                 // The newest call stands out a little; older ones step back.
                 .opacity(if n == 0 { 1.0 } else { 0.72 })
@@ -3638,9 +3772,7 @@ where
         .w_full()
         .rounded(px(turn_radius))
         .relative()
-        .when(matte, |d| {
-            d.bg(theme.bg1).border_1().border_color(theme.line_soft)
-        })
+        .when(matte, |d| d.bg(theme.bg1))
         .shadow(optical_drop_shadows(turn_mat, false, theme))
         .flex()
         .flex_col()
@@ -3770,7 +3902,7 @@ where
                             .flex_1()
                             .min_w(px(0.0))
                             .font_family(fonts.display.clone())
-                            .text_size(px(Geometry::TEXT_MONO_CHIP))
+                            .text_size(px(12.0))
                             .text_color(theme.fg1)
                             .child(call.detail.clone()),
                     ),
@@ -3800,7 +3932,7 @@ where
                 move |t| {
                     div()
                         .font_family(display)
-                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                        .text_size(px(12.0))
                         .text_color(ink)
                         .opacity(t)
                         .child(label)
@@ -3848,8 +3980,8 @@ where
         .gap(px(10.0))
         .child(
             div()
-                .w(px(8.0))
-                .h(px(3.0))
+                .w(px(3.0))
+                .h(px(16.0))
                 .rounded(px(999.0))
                 .flex_shrink_0()
                 .bg(dot_color),
@@ -3857,13 +3989,7 @@ where
         .child(content)
         .child(trailing);
 
-    let mut wrapper = div()
-        .w_full()
-        .border_t_1()
-        .border_color(theme.line_soft.opacity(0.65))
-        .flex()
-        .flex_col()
-        .child(top_row);
+    let mut wrapper = div().w_full().flex().flex_col().child(top_row);
 
     if !call.inspected_frames.is_empty() {
         wrapper = wrapper.child(render_inspected_frames(
@@ -4069,5 +4195,118 @@ mod status_and_edits_tests {
         assert!(matches!(&grouped[1], FeedEntry::Single(_, s) if s.summary == "Editing"));
         assert!(matches!(&grouped[2], FeedEntry::Single(_, s) if !s.done));
         assert_eq!(step_group_label("Running a command", 3), "Ran 3 commands");
+    }
+
+    #[test]
+    fn step_stable_key_holds_steady_when_running_step_finishes() {
+        let running = WorkStep {
+            summary: "Looking at frames".into(),
+            detail: "check opening beat".into(),
+            target: "/tmp/scene.json".into(),
+            done: false,
+            at_ms: None,
+            ..Default::default()
+        };
+        let mut finished = running.clone();
+        finished.done = true;
+        finished.at_ms = Some(1_735_000_000_000);
+        finished.result = "4 frames".into();
+
+        assert_eq!(
+            step_stable_key("live", &running, 2),
+            step_stable_key("live", &finished, 2)
+        );
+    }
+
+    #[test]
+    fn step_row_copy_promotes_specific_command_detail_and_hides_shell_snippets() {
+        let cmd = WorkStep {
+            summary: "Running a command".into(),
+            detail: "Inspect catalog fonts".into(),
+            target: "/usr/bin/python3 -c 'import json'".into(),
+            done: true,
+            ..Default::default()
+        };
+        assert_eq!(step_row_copy(&cmd), ("Inspect catalog fonts".into(), None));
+
+        let read = WorkStep {
+            summary: "Reading a file".into(),
+            target: "/Users/you/Code/learnharness/README.md".into(),
+            done: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            step_row_copy(&read),
+            ("Reading a file".into(), Some("README.md".into()))
+        );
+
+        let check = WorkStep {
+            summary: "Checking the video".into(),
+            detail: "before the first look".into(),
+            result: "2 errors".into(),
+            done: true,
+            failed: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            step_row_copy(&check),
+            (
+                "Checking the video".into(),
+                Some("before the first look".into())
+            )
+        );
+    }
+
+    #[test]
+    fn matching_step_strip_path_links_reference_steps_to_saved_strips() {
+        let saved = vec![
+            crate::state::SavedRefView {
+                id: "ref-1".into(),
+                title: "05-raycast-new.mp4".into(),
+                take: "slow push per shot".into(),
+                strip_path: Some("/tmp/raycast-strip.png".into()),
+                studied: true,
+            },
+            crate::state::SavedRefView {
+                id: "ref-2".into(),
+                title: "02-linear-launch.mp4".into(),
+                take: "3D tilted dark UI".into(),
+                strip_path: Some("/tmp/linear-strip.png".into()),
+                studied: true,
+            },
+        ];
+
+        // Direct stem match selects the exact reference strip.
+        let direct = WorkStep {
+            summary: "Reading a file".into(),
+            detail: "Inspecting 05-raycast-new contact sheet".into(),
+            done: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            matching_step_strip_path(&direct, &saved),
+            Some("/tmp/raycast-strip.png")
+        );
+
+        // Generic reference-studying step picks the newest studied strip.
+        let general = WorkStep {
+            summary: "Looking up moves".into(),
+            detail: "reference trailers".into(),
+            done: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            matching_step_strip_path(&general, &saved),
+            Some("/tmp/linear-strip.png")
+        );
+
+        // Unrelated editing step shows no reference strip.
+        let unrelated = WorkStep {
+            summary: "Editing".into(),
+            detail: "Set 46.6s 1080p60 scene".into(),
+            done: true,
+            ..Default::default()
+        };
+        assert_eq!(matching_step_strip_path(&unrelated, &saved), None);
     }
 }
