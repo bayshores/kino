@@ -1033,6 +1033,498 @@ fn test_gpu_phase1_craft_unblocks_pixels() {
 }
 
 #[test]
+fn test_gpu_phase2_hdr_optics_pixels() {
+    use kino_schema::{ColorSpace, SceneFinish};
+
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let opts_clean = RenderFrameOptions {
+        width: Some(240),
+        height: Some(120),
+        include_finish: true,
+        no_grain: true,
+        ..RenderFrameOptions::default()
+    };
+
+    // (a) LinearHdr pyramidal halation produces wide red/orange scatter around bright highlights
+    {
+        let build_hal_doc = |halation: Option<f64>| {
+            let mut sc = create_scene_with_id("s-hdr-hal");
+            sc.width = 240.0;
+            sc.height = 120.0;
+            sc.duration = 2.0;
+            sc.color_space = ColorSpace::LinearHdr;
+            sc.background = Paint::solid("#000000");
+            sc.finish = halation.map(|h| SceneFinish {
+                halation: Some(h),
+                ..SceneFinish::default()
+            });
+            let mut sun = create_layer_with_id(LayerType::Rectangle, "bright-core");
+            sun.x = 96.0;
+            sun.y = 36.0;
+            sun.width = 48.0;
+            sun.height = 48.0;
+            sun.fill = Paint::solid("#ffffff");
+            sc.layers.push(sun);
+            doc_with_scene(sc)
+        };
+
+        let no_hal = comp
+            .render_frame_rgba(&build_hal_doc(None), "s-hdr-hal", 0.5, &opts_clean, None)
+            .expect("render LinearHdr without halation");
+        let with_hal = comp
+            .render_frame_rgba(
+                &build_hal_doc(Some(0.95)),
+                "s-hdr-hal",
+                0.5,
+                &opts_clean,
+                None,
+            )
+            .expect("render LinearHdr with pyramidal halation");
+
+        // Sample dark pixel 12 px outside the bright square edge (x=84, y=60, well beyond 4px stub)
+        let px_off = pixel_at(&no_hal, 240, 84, 60);
+        let px_on = pixel_at(&with_hal, 240, 84, 60);
+        assert!(
+            px_off[0] <= 4 && px_off[1] <= 4 && px_off[2] <= 4,
+            "without halation, pixel 12px outside highlight should be black, got {px_off:?}"
+        );
+        assert!(
+            px_on[0] >= 18 && px_on[0] > px_on[1] + 6 && px_on[1] >= px_on[2],
+            "LinearHdr pyramidal halation must cast warm red/orange scatter 12px out, got {px_on:?}"
+        );
+
+        // LinearHdr multi-sample shutter accumulation runs cleanly through HDR finish + AgX
+        let hdr_shutter_opts = RenderFrameOptions {
+            shutter_samples: 4,
+            ..opts_clean.clone()
+        };
+        let hdr_shutter = comp
+            .render_frame_rgba(
+                &build_hal_doc(Some(0.6)),
+                "s-hdr-hal",
+                0.5,
+                &hdr_shutter_opts,
+                None,
+            )
+            .expect("render LinearHdr shutter accumulation");
+        assert!(pixel_at(&hdr_shutter, 240, 120, 60)[0] > 180);
+    }
+
+    // (b) Organic silver-halide film grain variance is higher in midtones than near-black/near-white
+    {
+        let mut sc = create_scene_with_id("s-grain");
+        sc.width = 240.0;
+        sc.height = 120.0;
+        sc.duration = 2.0;
+        sc.color_space = ColorSpace::LinearHdr;
+        sc.background = Paint::solid("#000000");
+        sc.finish = Some(SceneFinish {
+            grain: Some(0.95),
+            ..SceneFinish::default()
+        });
+
+        let bands = [
+            ("band-dark", 0.0, "#080808"),
+            ("band-mid", 80.0, "#808080"),
+            ("band-bright", 160.0, "#f8f8f8"),
+        ];
+        for (id, x, hex) in bands {
+            let mut r = create_layer_with_id(LayerType::Rectangle, id);
+            r.x = x;
+            r.y = 0.0;
+            r.width = 80.0;
+            r.height = 120.0;
+            r.fill = Paint::solid(hex);
+            sc.layers.push(r);
+        }
+        let doc = doc_with_scene(sc);
+        let grain_opts = RenderFrameOptions {
+            no_grain: false,
+            ..opts_clean.clone()
+        };
+        let buf = comp
+            .render_frame_rgba(&doc, "s-grain", 0.5, &grain_opts, None)
+            .expect("render organic film grain");
+
+        let patch_variance = |x0: u32, x1: u32| -> f64 {
+            let mut vals = Vec::new();
+            for y in 12..108u32 {
+                for x in x0..x1 {
+                    let px = pixel_at(&buf, 240, x, y);
+                    let luma = 0.2126 * f64::from(px[0])
+                        + 0.7152 * f64::from(px[1])
+                        + 0.0722 * f64::from(px[2]);
+                    vals.push(luma);
+                }
+            }
+            let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+            vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64
+        };
+
+        let var_dark = patch_variance(10, 70);
+        let var_mid = patch_variance(90, 150);
+        let var_bright = patch_variance(170, 230);
+        assert!(
+            var_mid > 12.0 && var_mid > var_dark * 2.5 && var_mid > var_bright * 2.5,
+            "organic grain variance must peak in midtones (dark={var_dark:.2}, mid={var_mid:.2}, bright={var_bright:.2})"
+        );
+    }
+
+    // (c) Real 8-band HSL (color-ranges) shifts red pixels without shifting blue pixels
+    {
+        let render_hsl = |comp: &mut GpuCompositor, fx_params: &[(&str, Value)]| {
+            let mut sc = create_scene_with_id("s-hsl");
+            sc.width = 240.0;
+            sc.height = 120.0;
+            sc.duration = 2.0;
+            sc.background = Paint::solid("#000000");
+
+            let mut grp = create_layer_with_id(LayerType::Group, "swatches");
+            grp.x = 0.0;
+            grp.y = 0.0;
+            grp.width = 240.0;
+            grp.height = 120.0;
+            if !fx_params.is_empty() {
+                grp.animations
+                    .push(make_effect("fx-hsl", "color-ranges", fx_params));
+            }
+
+            let mut red_box = create_layer_with_id(LayerType::Rectangle, "red-patch");
+            red_box.parent_id = Some("swatches".to_string());
+            red_box.x = 10.0;
+            red_box.y = 10.0;
+            red_box.width = 100.0;
+            red_box.height = 100.0;
+            red_box.fill = Paint::solid("#e61e1e");
+
+            let mut blue_box = create_layer_with_id(LayerType::Rectangle, "blue-patch");
+            blue_box.parent_id = Some("swatches".to_string());
+            blue_box.x = 130.0;
+            blue_box.y = 10.0;
+            blue_box.width = 100.0;
+            blue_box.height = 100.0;
+            blue_box.fill = Paint::solid("#1e3ce6");
+
+            sc.layers = vec![grp, red_box, blue_box];
+            comp.render_frame_rgba(&doc_with_scene(sc), "s-hsl", 0.5, &opts_clean, None)
+                .expect("render color-ranges")
+        };
+
+        let base = render_hsl(&mut comp, &[]);
+        let red_shifted = render_hsl(&mut comp, &[("redHue", json!(120.0))]);
+        let blue_desat = render_hsl(&mut comp, &[("blueSaturation", json!(-0.95))]);
+
+        let base_red = pixel_at(&base, 240, 60, 60);
+        let base_blue = pixel_at(&base, 240, 180, 60);
+        let sh_red = pixel_at(&red_shifted, 240, 60, 60);
+        let sh_blue = pixel_at(&red_shifted, 240, 180, 60);
+
+        assert!(
+            sh_red[1] > sh_red[0] + 60,
+            "redHue=+120 must rotate red pixels toward green (base={base_red:?}, shifted={sh_red:?})"
+        );
+        let blue_drift = base_blue[0].abs_diff(sh_blue[0])
+            + base_blue[1].abs_diff(sh_blue[1])
+            + base_blue[2].abs_diff(sh_blue[2]);
+        assert!(
+            blue_drift <= 4,
+            "redHue=+120 must NOT shift blue pixels (base={base_blue:?}, shifted={sh_blue:?}, drift={blue_drift})"
+        );
+
+        let ds_red = pixel_at(&blue_desat, 240, 60, 60);
+        let ds_blue = pixel_at(&blue_desat, 240, 180, 60);
+        let blue_chroma = ds_blue[2].saturating_sub(ds_blue[0]);
+        let red_chroma = ds_red[0].saturating_sub(ds_red[1]);
+        assert!(
+            blue_chroma < 25 && red_chroma > 140,
+            "blueSaturation=-0.95 must desaturate blue ({ds_blue:?}) while keeping red saturated ({ds_red:?})"
+        );
+    }
+
+    // (d) Multi-frame temporal echo renders distinct lagged ghost trails for a moving layer
+    {
+        let mut sc = create_scene_with_id("s-echo");
+        sc.width = 240.0;
+        sc.height = 120.0;
+        sc.duration = 2.0;
+        sc.background = Paint::solid("#000000");
+
+        let mut dot = create_layer_with_id(LayerType::Rectangle, "mover");
+        dot.x = 20.0;
+        dot.y = 48.0;
+        dot.width = 16.0;
+        dot.height = 24.0;
+        dot.fill = Paint::solid("#ffffff");
+        // Moves linearly 20 -> 220 over 1.0s (200 px/s)
+        dot.animations.push(
+            serde_json::from_value::<Animation>(json!({
+                "kind": "custom",
+                "id": "mv-echo",
+                "name": "mv-echo",
+                "start": 0.0,
+                "duration": 1.0,
+                "easing": "linear",
+                "from": { "x": 20.0 },
+                "to": { "x": 220.0 }
+            }))
+            .expect("move anim"),
+        );
+        dot.animations.push(make_effect(
+            "fx-echo",
+            "echo",
+            &[
+                ("count", json!(3.0)),
+                ("every", json!(0.15)),
+                ("decay", json!(0.65)),
+                ("mode", json!("screen")),
+            ],
+        ));
+        sc.layers.push(dot);
+
+        // At t=0.65s:
+        // live x = 20 + 130 = 150 (center 158)
+        // ghost 1 (t=0.50s): x = 120 (center 128)
+        // ghost 2 (t=0.35s): x = 90  (center 98)
+        // ghost 3 (t=0.20s): x = 60  (center 68)
+        // gap between live & ghost 1: x = 143 (dark!)
+        // ahead of motion: x = 190 (dark!)
+        let buf = comp
+            .render_frame_rgba(&doc_with_scene(sc), "s-echo", 0.65, &opts_clean, None)
+            .expect("render temporal echo");
+        let live = pixel_at(&buf, 240, 158, 60)[0];
+        let g1 = pixel_at(&buf, 240, 128, 60)[0];
+        let g2 = pixel_at(&buf, 240, 98, 60)[0];
+        let g3 = pixel_at(&buf, 240, 68, 60)[0];
+        let gap = pixel_at(&buf, 240, 143, 60)[0];
+        let ahead = pixel_at(&buf, 240, 190, 60)[0];
+        assert!(
+            live > 240 && g1 > 120 && g2 > 70 && g3 > 35,
+            "temporal echo must render distinct lagged ghosts (live={live}, g1={g1}, g2={g2}, g3={g3})"
+        );
+        assert!(
+            live > g1 && g1 > g2 && g2 > g3,
+            "echo ghosts must decay monotonically (live={live}, g1={g1}, g2={g2}, g3={g3})"
+        );
+        assert!(
+            gap < 15 && ahead < 5,
+            "echo trails must be distinct lagged frames, not a smeared blur (gap={gap}, ahead={ahead})"
+        );
+    }
+
+    // (e) GPU procedural light-leaks & fog produce smooth continuous gradients + bokeh/embers/sparks/radial CA
+    {
+        let render_fx_box = |comp: &mut GpuCompositor, effect: &str, params: &[(&str, Value)]| {
+            let mut sc = create_scene_with_id("s-proc-fx");
+            sc.width = 240.0;
+            sc.height = 120.0;
+            sc.duration = 2.0;
+            sc.background = Paint::solid("#000000");
+            let mut r = create_layer_with_id(LayerType::Rectangle, "fx-layer");
+            r.x = 0.0;
+            r.y = 0.0;
+            r.width = 240.0;
+            r.height = 120.0;
+            r.fill_enabled = false;
+            r.animations
+                .push(make_effect(&format!("fx-{effect}"), effect, params));
+            sc.layers.push(r);
+            comp.render_frame_rgba(&doc_with_scene(sc), "s-proc-fx", 0.5, &opts_clean, None)
+                .expect("render procedural GPU effect")
+        };
+
+        let check_smooth_gradient = |name: &str, buf: &[u8]| {
+            let mut min_v = 255u8;
+            let mut max_v = 0u8;
+            let mut step_sum = 0u64;
+            let mut max_step = 0u8;
+            let mut count = 0u64;
+            for y in 4..116u32 {
+                for x in 4..235u32 {
+                    let a = pixel_at(buf, 240, x, y);
+                    let b = pixel_at(buf, 240, x + 1, y);
+                    let la = a[0].max(a[1]).max(a[2]);
+                    min_v = min_v.min(la);
+                    max_v = max_v.max(la);
+                    let d = a[0]
+                        .abs_diff(b[0])
+                        .max(a[1].abs_diff(b[1]))
+                        .max(a[2].abs_diff(b[2]));
+                    step_sum += u64::from(d);
+                    max_step = max_step.max(d);
+                    count += 1;
+                }
+            }
+            let mean_step = step_sum as f64 / count.max(1) as f64;
+            assert!(
+                max_v.saturating_sub(min_v) >= 20,
+                "GPU {name} must produce visible dynamic range (min={min_v}, max={max_v})"
+            );
+            assert!(
+                mean_step < 4.0 && max_step < 24,
+                "GPU {name} must produce smooth continuous gradients without hard disc steps (mean_step={mean_step:.2}, max_step={max_step})"
+            );
+        };
+
+        let leaks = render_fx_box(
+            &mut comp,
+            "light-leaks",
+            &[("opacity", json!(0.85)), ("seed", json!(7.0))],
+        );
+        check_smooth_gradient("light-leaks", &leaks);
+
+        let fog = render_fx_box(
+            &mut comp,
+            "fog",
+            &[("opacity", json!(0.65)), ("seed", json!(3.0))],
+        );
+        check_smooth_gradient("fog", &fog);
+
+        for (fx_name, params) in [
+            (
+                "bokeh",
+                vec![("opacity", json!(0.7)), ("count", json!(35.0))],
+            ),
+            (
+                "embers",
+                vec![("opacity", json!(1.0)), ("count", json!(180.0))],
+            ),
+            (
+                "sparks",
+                vec![("opacity", json!(1.0)), ("count", json!(200.0))],
+            ),
+        ] {
+            let buf = render_fx_box(&mut comp, fx_name, &params);
+            let lit = buf
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > 20 || p[1] > 20 || p[2] > 20)
+                .count();
+            assert!(
+                lit > 80,
+                "GPU procedural {fx_name} must render visible pixels (got {lit})"
+            );
+        }
+
+        // Radial r^2 optical chromatic aberration: zero fringe at center, measurable R/B split at outer edge
+        let mut sc_ca = create_scene_with_id("s-ca");
+        sc_ca.width = 240.0;
+        sc_ca.height = 120.0;
+        sc_ca.duration = 2.0;
+        sc_ca.background = Paint::solid("#000000");
+
+        let mut grp = create_layer_with_id(LayerType::Group, "ca-grp");
+        grp.x = 0.0;
+        grp.y = 0.0;
+        grp.width = 240.0;
+        grp.height = 120.0;
+        grp.animations.push(make_effect(
+            "fx-ca",
+            "rgb-shift",
+            &[("amount", json!(0.9)), ("where", json!("edges"))],
+        ));
+
+        let mut center_bar = create_layer_with_id(LayerType::Rectangle, "center-bar");
+        center_bar.parent_id = Some("ca-grp".to_string());
+        center_bar.x = 116.0;
+        center_bar.y = 45.0;
+        center_bar.width = 8.0;
+        center_bar.height = 30.0;
+        center_bar.fill = Paint::solid("#ffffff");
+
+        let mut edge_bar = create_layer_with_id(LayerType::Rectangle, "edge-bar");
+        edge_bar.parent_id = Some("ca-grp".to_string());
+        edge_bar.x = 216.0;
+        edge_bar.y = 45.0;
+        edge_bar.width = 8.0;
+        edge_bar.height = 30.0;
+        edge_bar.fill = Paint::solid("#ffffff");
+
+        sc_ca.layers = vec![grp, center_bar, edge_bar];
+        let ca_buf = comp
+            .render_frame_rgba(&doc_with_scene(sc_ca), "s-ca", 0.5, &opts_clean, None)
+            .expect("render radial r^2 chromatic aberration");
+        let center_px = pixel_at(&ca_buf, 240, 120, 60);
+        assert!(
+            center_px[0].abs_diff(center_px[2]) <= 4,
+            "radial r^2 CA must keep frame center achromatic, got {center_px:?}"
+        );
+        let max_edge_fringe = (206..234u32)
+            .map(|x| {
+                let p = pixel_at(&ca_buf, 240, x, 60);
+                p[0].abs_diff(p[2])
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_edge_fringe > 60,
+            "radial r^2 CA must create strong R/B lateral dispersion near outer edges (max_fringe={max_edge_fringe})"
+        );
+
+        // Optical Brown-Conrady lens distortion warps outer edges smoothly while keeping center anchored
+        let build_lens_doc = |with_lens: bool| {
+            let mut sc = create_scene_with_id("s-lens");
+            sc.width = 240.0;
+            sc.height = 120.0;
+            sc.duration = 2.0;
+            sc.background = Paint::solid("#000000");
+
+            let mut g = create_layer_with_id(LayerType::Group, "lens-grp");
+            g.x = 0.0;
+            g.y = 0.0;
+            g.width = 240.0;
+            g.height = 120.0;
+            if with_lens {
+                g.animations.push(make_effect(
+                    "fx-lens",
+                    "bulge",
+                    &[
+                        ("amount", json!(0.85)),
+                        ("k2", json!(0.15)),
+                        ("dispersion", json!(0.08)),
+                    ],
+                ));
+            }
+
+            let mut center_sq = create_layer_with_id(LayerType::Rectangle, "lens-center");
+            center_sq.parent_id = Some("lens-grp".to_string());
+            center_sq.x = 112.0;
+            center_sq.y = 52.0;
+            center_sq.width = 16.0;
+            center_sq.height = 16.0;
+            center_sq.fill = Paint::solid("#ffffff");
+
+            let mut corner_sq = create_layer_with_id(LayerType::Rectangle, "lens-corner");
+            corner_sq.parent_id = Some("lens-grp".to_string());
+            corner_sq.x = 16.0;
+            corner_sq.y = 12.0;
+            corner_sq.width = 24.0;
+            corner_sq.height = 24.0;
+            corner_sq.fill = Paint::solid("#ffffff");
+
+            sc.layers = vec![g, center_sq, corner_sq];
+            doc_with_scene(sc)
+        };
+        let lens_plain = comp
+            .render_frame_rgba(&build_lens_doc(false), "s-lens", 0.5, &opts_clean, None)
+            .expect("render plain grid");
+        let lens_distorted = comp
+            .render_frame_rgba(&build_lens_doc(true), "s-lens", 0.5, &opts_clean, None)
+            .expect("render lens distortion");
+        let lc_plain = pixel_at(&lens_plain, 240, 120, 60);
+        let lc_dist = pixel_at(&lens_distorted, 240, 120, 60);
+        assert!(
+            lc_plain[0] > 240 && lc_dist[0] > 240 && lc_dist[0].abs_diff(lc_dist[2]) <= 4,
+            "lens distortion must keep frame center anchored and achromatic (dist={lc_dist:?})"
+        );
+        assert!(
+            mean_rgb_diff(&lens_plain, &lens_distorted) > 1.5,
+            "lens distortion must measurably warp outer geometry"
+        );
+    }
+}
+
+#[test]
 #[ignore]
 fn bench_1080p_gpu_fps() {
     let mut comp = GpuCompositor::new().expect("init GPU compositor");

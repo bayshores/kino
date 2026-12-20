@@ -36,7 +36,7 @@ pub use board::{
     BoardSubjectDetail, BoardText, BoardTextLine, BoardTextSpec, HoldUntil, normalize_board_value,
 };
 pub use document::{
-    Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink,
+    Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink, ColorSpace,
     ComponentPlayback, Cue, CueBand, CueKind, Document, MotionFeel, Rhythm, Scene, SceneAssertion,
     SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack, SceneVariant, SourceEntry,
     TemplateField, VideoType, create_document, create_scene, create_scene_with_id,

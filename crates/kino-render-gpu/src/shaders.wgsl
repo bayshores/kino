@@ -32,6 +32,78 @@ fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FsTriOut {
 }
 
 // ============================================================================
+// Color-space transforms & AgX filmic tone-mapping
+// ============================================================================
+
+fn srgb_to_linear_ch(c: f32) -> f32 {
+    let x = max(c, 0.0);
+    if (x <= 0.04045) {
+        return x / 12.92;
+    }
+    return pow((x + 0.055) / 1.055, 2.4);
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        srgb_to_linear_ch(c.r),
+        srgb_to_linear_ch(c.g),
+        srgb_to_linear_ch(c.b),
+    );
+}
+
+fn linear_to_srgb_ch(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    if (x <= 0.0031308) {
+        return x * 12.92;
+    }
+    return 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        linear_to_srgb_ch(c.r),
+        linear_to_srgb_ch(c.g),
+        linear_to_srgb_ch(c.b),
+    );
+}
+
+fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    return 15.5 * x4 * x2
+        - 40.14 * x4 * x
+        + 31.96 * x4
+        - 6.868 * x2 * x
+        + 0.4298 * x2
+        + 0.1191 * x
+        - 0.00232;
+}
+
+/// AgX filmic display transform: maps linear-light HDR RGB to display-encoded sRGB [0, 1]
+/// with natural highlight desaturation and zero hue skew.
+fn agx_tonemap(val: vec3<f32>) -> vec3<f32> {
+    let agx_mat = mat3x3<f32>(
+        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
+        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
+    );
+    let agx_mat_inv = mat3x3<f32>(
+        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116),
+    );
+    let min_ev: f32 = -12.47393;
+    let max_ev: f32 = 4.026069;
+    var v = max(val, vec3<f32>(1e-10));
+    v = agx_mat * v;
+    v = clamp(log2(v), vec3<f32>(min_ev), vec3<f32>(max_ev));
+    v = (v - vec3<f32>(min_ev)) / (max_ev - min_ev);
+    v = agx_default_contrast_approx(v);
+    v = agx_mat_inv * v;
+    return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// ============================================================================
 // 1. Background & letterbox pass
 // ============================================================================
 
@@ -49,7 +121,11 @@ struct BgUniforms {
 
 @fragment
 fn fs_bg(in: FsTriOut) -> @location(0) vec4<f32> {
-    var col = bg_u.color0;
+    let is_hdr = bg_u.viewport.w > 0.5;
+    let c0 = select(bg_u.color0, vec4<f32>(srgb_to_linear(bg_u.color0.rgb), bg_u.color0.a), is_hdr);
+    let c1 = select(bg_u.color1, vec4<f32>(srgb_to_linear(bg_u.color1.rgb), bg_u.color1.a), is_hdr);
+    let c2 = select(bg_u.color2, vec4<f32>(srgb_to_linear(bg_u.color2.rgb), bg_u.color2.a), is_hdr);
+    var col = c0;
     let kind = i32(round(bg_u.grad.x));
     if (kind == 1) {
         let dir = vec2<f32>(cos(bg_u.grad.y), sin(bg_u.grad.y));
@@ -58,24 +134,24 @@ fn fs_bg(in: FsTriOut) -> @location(0) vec4<f32> {
         if (bg_u.grad.z > 2.5) {
             let mid = clamp(bg_u.grad.w, 0.01, 0.99);
             if (t <= mid) {
-                col = mix(bg_u.color0, bg_u.color1, t / mid);
+                col = mix(c0, c1, t / mid);
             } else {
-                col = mix(bg_u.color1, bg_u.color2, (t - mid) / (1.0 - mid));
+                col = mix(c1, c2, (t - mid) / (1.0 - mid));
             }
         } else {
-            col = mix(bg_u.color0, bg_u.color1, t);
+            col = mix(c0, c1, t);
         }
     } else if (kind == 2) {
         let d = clamp(length((in.uv - vec2<f32>(0.5, 0.5)) * 2.0), 0.0, 1.0);
         if (bg_u.grad.z > 2.5) {
             let mid = clamp(bg_u.grad.w, 0.01, 0.99);
             if (d <= mid) {
-                col = mix(bg_u.color0, bg_u.color1, d / mid);
+                col = mix(c0, c1, d / mid);
             } else {
-                col = mix(bg_u.color1, bg_u.color2, (d - mid) / (1.0 - mid));
+                col = mix(c1, c2, (d - mid) / (1.0 - mid));
             }
         } else {
-            col = mix(bg_u.color0, bg_u.color1, d);
+            col = mix(c0, c1, d);
         }
     }
     return vec4<f32>(col.rgb * col.a, col.a);
@@ -101,6 +177,8 @@ struct LayerUniforms {
     reveal_geom: vec4<f32>,
     /// rgb = glowing edgeColor, a = edge alpha (0 when disabled)
     reveal_edge_color: vec4<f32>,
+    /// x = decode_srgb_src (0 or 1), y = is_linear_hdr (0 or 1), z = 0, w = 0
+    color_flags: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> layer_u: LayerUniforms;
@@ -371,12 +449,25 @@ fn eval_clip_alpha(screen_uv: vec2<f32>) -> f32 {
 fn fs_layer_normal(in: QuadOut) -> @location(0) vec4<f32> {
     let raw = textureSampleLevel(layer_tex, linear_sampler, in.uv, 0.0);
     let premul = layer_u.params1.w > 0.5;
+    let decode_srgb = layer_u.color_flags.x > 0.5;
+    let is_hdr = layer_u.color_flags.y > 0.5;
     let suv = in.pos.xy / max(layer_u.clip_params.zw, vec2<f32>(1.0));
     let rev = eval_reveal(in.uv);
     let mask_a = layer_u.params0.x * rev.x * eval_clip_alpha(suv);
-    if (rev.y > 0.0001 && layer_u.reveal_edge_color.a > 0.001) {
-        let sc_base = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
-        let sc = mix(sc_base, layer_u.reveal_edge_color.rgb, rev.y * layer_u.reveal_edge_color.a);
+    if (decode_srgb || (rev.y > 0.0001 && layer_u.reveal_edge_color.a > 0.001)) {
+        var sc_base = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
+        if (decode_srgb) {
+            sc_base = srgb_to_linear(sc_base);
+        }
+        var sc = sc_base;
+        if (rev.y > 0.0001 && layer_u.reveal_edge_color.a > 0.001) {
+            let edge_rgb = select(
+                layer_u.reveal_edge_color.rgb,
+                srgb_to_linear(layer_u.reveal_edge_color.rgb),
+                is_hdr,
+            );
+            sc = mix(sc_base, edge_rgb, rev.y * layer_u.reveal_edge_color.a);
+        }
         let out_a = clamp(raw.a * mask_a, 0.0, 1.0);
         return vec4<f32>(sc * out_a, out_a);
     }
@@ -389,13 +480,23 @@ fn fs_layer_normal(in: QuadOut) -> @location(0) vec4<f32> {
 fn fs_layer_blend(in: QuadOut) -> @location(0) vec4<f32> {
     let raw = textureSampleLevel(layer_tex, linear_sampler, in.uv, 0.0);
     let premul = layer_u.params1.w > 0.5;
+    let decode_srgb = layer_u.color_flags.x > 0.5;
+    let is_hdr = layer_u.color_flags.y > 0.5;
     let suv = in.pos.xy / max(layer_u.clip_params.zw, vec2<f32>(1.0));
     let rev = eval_reveal(in.uv);
     let mask_a = layer_u.params0.x * rev.x * eval_clip_alpha(suv);
     let sa = clamp(raw.a * mask_a, 0.0, 1.0);
     var sc = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
+    if (decode_srgb) {
+        sc = srgb_to_linear(sc);
+    }
     if (rev.y > 0.0001 && layer_u.reveal_edge_color.a > 0.001) {
-        sc = mix(sc, layer_u.reveal_edge_color.rgb, rev.y * layer_u.reveal_edge_color.a);
+        let edge_rgb = select(
+            layer_u.reveal_edge_color.rgb,
+            srgb_to_linear(layer_u.reveal_edge_color.rgb),
+            is_hdr,
+        );
+        sc = mix(sc, edge_rgb, rev.y * layer_u.reveal_edge_color.a);
     }
 
     let dst_p = textureSampleLevel(backdrop_tex, linear_sampler, clamp(suv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
@@ -420,8 +521,13 @@ fn fs_layer_blend(in: QuadOut) -> @location(0) vec4<f32> {
     }
 
     if (mode == 1) {
-        // Additive / plus-lighter in premultiplied space
-        let out_rgb = clamp(dst_p.rgb + sc * sa, vec3<f32>(0.0), vec3<f32>(1.0));
+        // Additive / plus-lighter in premultiplied space (unclamped HDR headroom in LinearHdr)
+        let raw_add = dst_p.rgb + sc * sa;
+        let out_rgb = select(
+            clamp(raw_add, vec3<f32>(0.0), vec3<f32>(1.0)),
+            max(raw_add, vec3<f32>(0.0)),
+            is_hdr,
+        );
         let out_a = clamp(da + sa, 0.0, 1.0);
         return vec4<f32>(out_rgb, out_a);
     }
@@ -429,7 +535,12 @@ fn fs_layer_blend(in: QuadOut) -> @location(0) vec4<f32> {
     let blended = blend_rgb(mode, dc, sc);
     let out_rgb = (1.0 - da) * sc * sa + (1.0 - sa) * dst_p.rgb + sa * da * blended;
     let out_a = sa + da * (1.0 - sa);
-    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(out_a, 0.0, 1.0));
+    let final_rgb = select(
+        clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)),
+        max(out_rgb, vec3<f32>(0.0)),
+        is_hdr,
+    );
+    return vec4<f32>(final_rgb, clamp(out_a, 0.0, 1.0));
 }
 
 // ============================================================================
@@ -564,9 +675,9 @@ fn fs_mask(in: FsTriOut) -> @location(0) vec4<f32> {
 struct EffectUniforms {
     /// x = effect_op_id, y = mix (0..1), z = time_s, w = progress (0..1)
     header: vec4<f32>,
-    /// x = width, y = height, z = seed, w = flags_bits
+    /// x = width, y = height, z = seed, w = is_linear_hdr (0 or 1)
     fx_meta: vec4<f32>,
-    /// 8 general-purpose parameter vec4s covering all effect families cleanly
+    /// 7 general-purpose parameter vec4s covering all effect families cleanly
     p0: vec4<f32>,
     p1: vec4<f32>,
     p2: vec4<f32>,
@@ -576,6 +687,8 @@ struct EffectUniforms {
     c2: vec4<f32>,
     lut_domain_min: vec4<f32>,
     lut_domain_max: vec4<f32>,
+    /// Canvas UV bounds of owning layer: (min_u, min_v, max_u, max_v)
+    box_uv: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> fx_u: EffectUniforms;
@@ -675,6 +788,93 @@ fn bayer4(px: vec2<f32>) -> f32 {
     return (m[idx] + 0.5) / 16.0;
 }
 
+/// Multi-scale silver-halide organic film grain:
+/// - Midtone-peaked luminance response (bell curve with strong shadow & highlight rolloff)
+/// - Multi-scale organic emulsion clumping (fine + medium + coarse value noise)
+/// - Optional subtle dye-cloud chroma variation at lower spatial frequency
+fn eval_organic_grain(
+    px: vec2<f32>,
+    luma_display: f32,
+    step_t: f32,
+    amount: f32,
+    size_px: f32,
+    seed: f32,
+    chroma_ratio: f32,
+) -> vec3<f32> {
+    let l = clamp(luma_display, 0.0, 1.0);
+    // Silver-halide density response: peaks across display midtones (l ~ 0.35..0.55) and rolls
+    // off cleanly in deep shadows (unexposed grains) and bright highlights (saturated emulsion).
+    let shadow_roll = smoothstep(0.02, 0.34, l);
+    let hi_roll = 1.0 - smoothstep(0.55, 0.88, l);
+    let luma_weight = 0.08 + 0.92 * pow(clamp(shadow_roll * hi_roll, 0.0, 1.0), 1.1);
+
+    let sz = max(size_px, 0.65);
+    let t_off_a = vec2<f32>(step_t * 17.31 + seed * 3.17, step_t * 11.73 + seed * 5.41);
+    let t_off_b = vec2<f32>(step_t * 29.13 + seed * 7.89, step_t * 23.47 + seed * 1.93);
+    let t_off_c = vec2<f32>(step_t * 43.29 + seed * 11.3, step_t * 37.61 + seed * 2.71);
+
+    // Triangular/Gaussian-like fine grain from two independent hashes
+    let cell = floor(px / sz);
+    let fine = (hash21(cell + t_off_a) + hash21(cell + t_off_b) - 1.0);
+    // Organic clumped medium & coarse silver-halide grain
+    let med = value_noise(px / (sz * 2.2) + t_off_a * 0.37) * 2.0 - 1.0;
+    let coarse = value_noise(px / (sz * 4.7) + t_off_c * 0.23) * 2.0 - 1.0;
+
+    let mono = fine * 0.56 + med * 0.31 + coarse * 0.13;
+    var gvec = vec3<f32>(mono);
+
+    if (chroma_ratio > 0.001) {
+        let c_pos = px / (sz * 2.6);
+        let cr = value_noise(c_pos + t_off_b * 0.41 + vec2<f32>(19.3, 7.1)) * 2.0 - 1.0;
+        let cg = value_noise(c_pos + t_off_c * 0.53 + vec2<f32>(41.7, 29.3)) * 2.0 - 1.0;
+        let cb = value_noise(c_pos + t_off_a * 0.67 + vec2<f32>(73.1, 53.9)) * 2.0 - 1.0;
+        let c_raw = vec3<f32>(cr, cg, cb);
+        let c_bal = c_raw - vec3<f32>(lum_rec709(c_raw));
+        gvec = vec3<f32>(mono) + c_bal * chroma_ratio;
+    }
+
+    return gvec * amount * luma_weight;
+}
+
+/// 8-band piecewise-smooth HSL selective adjustment curve (partition of unity around the wheel).
+/// Band centers (deg): Red 0, Orange 30, Yellow 60, Green 120, Aqua 180, Blue 240, Purple 275, Magenta 320.
+fn eval_hsl_8band(
+    h_deg: f32,
+    v03: vec4<f32>,
+    v47: vec4<f32>,
+) -> f32 {
+    var centers = array<f32, 9>(0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 320.0, 360.0);
+    var vals = array<f32, 9>(
+        v03.x, v03.y, v03.z, v03.w,
+        v47.x, v47.y, v47.z, v47.w,
+        v03.x,
+    );
+    let h = clamp(h_deg, 0.0, 360.0);
+    for (var i: i32 = 0; i < 8; i = i + 1) {
+        if (h >= centers[i] && h <= centers[i + 1]) {
+            let span = max(centers[i + 1] - centers[i], 1.0);
+            let t = clamp((h - centers[i]) / span, 0.0, 1.0);
+            let w = t * t * (3.0 - 2.0 * t);
+            return mix(vals[i], vals[i + 1], w);
+        }
+    }
+    return v03.x;
+}
+
+fn dist_to_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    let denom = max(dot(ab, ab), 1e-6);
+    let t = clamp(dot(p - a, ab) / denom, 0.0, 1.0);
+    return length(p - (a + ab * t));
+}
+
+fn sd_aperture_ngon(p: vec2<f32>, r: f32, blades: f32) -> f32 {
+    let an = 3.14159265 / max(blades, 3.0);
+    let ang = atan2(p.y, p.x);
+    let bn = (ang % (2.0 * an) + 2.0 * an) % (2.0 * an) - an;
+    return length(p) * cos(bn) / cos(an) - r;
+}
+
 @fragment
 fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
     let op = i32(round(fx_u.header.x));
@@ -684,6 +884,7 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
     let sz = max(fx_u.fx_meta.xy, vec2<f32>(1.0));
     let inv_sz = 1.0 / sz;
     let seed = fx_u.fx_meta.z;
+    let is_hdr = fx_u.fx_meta.w > 0.5;
 
     let orig = textureSampleLevel(fx_src, fx_sampler, in.uv, 0.0);
     let orig_a = orig.a;
@@ -693,13 +894,26 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
     switch op {
         // ---- DISTORTION (1..15) ----
         case 1: {
-            // bulge / barrel: p0.x = amount
+            // Optical Brown-Conrady radial lens distortion (bulge / barrel / lens-distortion):
+            // p0 = (k1, k2, chromatic_dispersion, zoom)
             let p = in.uv - vec2<f32>(0.5, 0.5);
-            let r = length(p) * 2.0;
-            if (r < 1.0 && r > 1e-5) {
-                let k = fx_u.p0.x;
-                let rn = pow(r, max(0.1, 1.0 + k));
-                let nuv = vec2<f32>(0.5, 0.5) + p * (rn / r);
+            let aspect = sz.x / max(sz.y, 1.0);
+            let pa = vec2<f32>(p.x * aspect, p.y);
+            let r2 = dot(pa, pa);
+            let k1 = fx_u.p0.x * 0.45;
+            let k2 = fx_u.p0.y * 0.25;
+            let disp = fx_u.p0.z;
+            let zoom = max(fx_u.p0.w, 0.25);
+            let scale_g = (1.0 + k1 * r2 + k2 * r2 * r2) / zoom;
+            if (abs(disp) > 0.0001) {
+                let scale_r = scale_g * (1.0 + disp * r2);
+                let scale_b = scale_g * (1.0 - disp * r2);
+                let sr = sample_bounds(vec2<f32>(0.5, 0.5) + p * scale_r);
+                let sg = sample_bounds(vec2<f32>(0.5, 0.5) + p * scale_g);
+                let sb = sample_bounds(vec2<f32>(0.5, 0.5) + p * scale_b);
+                out = vec4<f32>(sr.r, sg.g, sb.b, max(sr.a, max(sg.a, sb.a)));
+            } else {
+                let nuv = vec2<f32>(0.5, 0.5) + p * scale_g;
                 out = sample_bounds(nuv);
             }
         }
@@ -830,12 +1044,13 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             var c = orig_rgb * fx_u.p0.x * fx_u.p0.y;
             if (fx_u.p1.x > 0.001) {
                 let sh = fx_u.p1.x;
-                c = c / (vec3<f32>(1.0) + c * sh);
+                c = c / (vec3<f32>(1.0) + max(c, vec3<f32>(0.0)) * sh);
             }
-            c = (c - vec3<f32>(0.5)) * fx_u.p0.z + vec3<f32>(0.5);
+            let pivot = select(0.5, 0.18, is_hdr);
+            c = (c - vec3<f32>(pivot)) * fx_u.p0.z + vec3<f32>(pivot);
             let l = lum_rec709(c);
             c = mix(vec3<f32>(l), c, fx_u.p0.w);
-            c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+            c = select(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), max(c, vec3<f32>(0.0)), is_hdr);
             out = vec4<f32>(c * orig_a, orig_a);
         }
         case 21: {
@@ -892,12 +1107,40 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             out = vec4<f32>(c * orig_a, orig_a);
         }
         case 25: {
-            // color-ranges: p0=(highlights, shadows, sat_shift, hue_shift)
-            let l = lum_rec709(orig_rgb);
-            var c = orig_rgb + vec3<f32>(fx_u.p0.x * l * l + fx_u.p0.y * (1.0 - l) * (1.0 - l));
-            let hsl = rgb_to_hsl_fx(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
-            c = hsl_to_rgb_fx(vec3<f32>(hsl.x + fx_u.p0.w / 360.0, clamp(hsl.y * (1.0 + fx_u.p0.z), 0.0, 1.0), hsl.z));
-            out = vec4<f32>(c * orig_a, orig_a);
+            // Real 8-band per-hue-wedge HSL selective color grading:
+            // p0=(red..green hue), p1=(aqua..magenta hue)
+            // p2=(red..green sat), p3=(aqua..magenta sat)
+            // c0=(red..green lum), c1=(aqua..magenta lum)
+            // c2=(highlights, shadows, 0, 0)
+            var hdr_scale = 1.0;
+            var srgb_c = clamp(orig_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            if (is_hdr) {
+                let peak = max(orig_rgb.r, max(orig_rgb.g, orig_rgb.b));
+                hdr_scale = max(peak, 1.0);
+                srgb_c = linear_to_srgb(max(orig_rgb, vec3<f32>(0.0)) / hdr_scale);
+            }
+
+            let hsl = rgb_to_hsl_fx(srgb_c);
+            let h_deg = fract(hsl.x) * 360.0;
+            let hue_shift = eval_hsl_8band(h_deg, fx_u.p0, fx_u.p1);
+            let sat_shift = eval_hsl_8band(h_deg, fx_u.p2, fx_u.p3);
+            let lum_shift = eval_hsl_8band(h_deg, fx_u.c0, fx_u.c1);
+
+            // Gate hue-band shifts smoothly by chroma so pure neutral greys stay untinted.
+            let chroma_w = smoothstep(0.02, 0.12, hsl.y);
+            let new_h = fract(hsl.x + (hue_shift * chroma_w) / 360.0);
+            let new_s = clamp(hsl.y * (1.0 + sat_shift * chroma_w), 0.0, 1.0);
+            let lum_guard = 1.0 - abs(2.0 * hsl.z - 1.0) * 0.5;
+            let new_l = clamp(hsl.z + lum_shift * chroma_w * 0.45 * lum_guard, 0.0, 1.0);
+            var graded = hsl_to_rgb_fx(vec3<f32>(new_h, new_s, new_l));
+
+            let l = lum_rec709(graded);
+            let hi_w = smoothstep(0.45, 1.0, l);
+            let sh_w = 1.0 - smoothstep(0.0, 0.55, l);
+            graded = clamp(graded + vec3<f32>(fx_u.c2.x * hi_w * 0.35 + fx_u.c2.y * sh_w * 0.35), vec3<f32>(0.0), vec3<f32>(1.0));
+
+            let final_rgb = select(graded, srgb_to_linear(graded) * hdr_scale, is_hdr);
+            out = vec4<f32>(final_rgb * orig_a, orig_a);
         }
         case 26: {
             // curves (256x1 LUT in fx_aux): p0.x = strength
@@ -1034,14 +1277,23 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
                 let bmask = smoothstep(fx_u.p0.w, fx_u.p0.w + max(fx_u.p1.x, 0.05), bl);
                 bloom = bloom * bmask;
             }
-            let tinted = mix(bloom.rgb, fx_u.c0.rgb * max(bloom.a, lum_rec709(bloom.rgb)), fx_u.p0.y);
+            let glow_tint = select(fx_u.c0.rgb, srgb_to_linear(fx_u.c0.rgb), is_hdr);
+            let tinted = mix(bloom.rgb, glow_tint * max(bloom.a, lum_rec709(bloom.rgb)), fx_u.p0.y);
             let g_rgb = tinted * fx_u.p0.x;
             let mode = i32(round(fx_u.p0.z));
             if (mode == 1) {
                 // behind
-                out = vec4<f32>(orig.rgb + g_rgb * (1.0 - orig_a), clamp(orig_a + bloom.a * fx_u.p0.x, 0.0, 1.0));
+                let rgb = orig.rgb + g_rgb * (1.0 - orig_a);
+                out = vec4<f32>(
+                    select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), is_hdr),
+                    clamp(orig_a + bloom.a * fx_u.p0.x, 0.0, 1.0),
+                );
             } else {
-                out = vec4<f32>(clamp(orig.rgb + g_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(max(orig_a, bloom.a * 0.8), 0.0, 1.0));
+                let rgb = orig.rgb + g_rgb;
+                out = vec4<f32>(
+                    select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), is_hdr),
+                    clamp(max(orig_a, bloom.a * 0.8), 0.0, 1.0),
+                );
             }
         }
         case 51: {
@@ -1158,12 +1410,70 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             }
         }
         case 64: {
-            // rgb-shift: p0=(amount, dir_rad, 0, 0)
-            let off = vec2<f32>(cos(fx_u.p0.y), sin(fx_u.p0.y)) * fx_u.p0.x * 0.04;
-            let sr = sample_clamped(in.uv + off);
-            let sg = orig;
-            let sb = sample_clamped(in.uv - off);
-            out = vec4<f32>(sr.r, sg.g, sb.b, max(sr.a, max(sg.a, sb.a)));
+            // Optical radial r^2 chromatic aberration & directional rgb-shift:
+            // p0=(amount, dir_rad, is_radial, color_pair:0=rb,1=gm,2=rc,3=by)
+            // p1=(cx, cy, edge_threshold, falloff)
+            let is_radial = fx_u.p0.z > 0.5;
+            let pair = i32(round(fx_u.p0.w));
+            var off = vec2<f32>(cos(fx_u.p0.y), sin(fx_u.p0.y)) * fx_u.p0.x * 0.04;
+            if (is_radial) {
+                let center = fx_u.p1.xy;
+                let delta = in.uv - center;
+                let dist = length(delta);
+                let dir = select(vec2<f32>(0.0), delta / dist, dist > 1e-5);
+                // Physically scaled lateral chromatic aberration proportional to r^2
+                let r2 = dot(delta * 2.0, delta * 2.0);
+                let power = max(fx_u.p1.w, 0.5) * 0.5;
+                off = dir * pow(r2, power) * fx_u.p0.x * 0.045;
+            }
+            if (is_radial) {
+                // 5-tap spectral prism sampling for smooth optical fringe without stairsteps
+                let s_m2 = sample_clamped(in.uv - off);
+                let s_m1 = sample_clamped(in.uv - off * 0.5);
+                let s_0  = orig;
+                let s_p1 = sample_clamped(in.uv + off * 0.5);
+                let s_p2 = sample_clamped(in.uv + off);
+                let a_max = max(max(s_m2.a, s_p2.a), s_0.a);
+                if (pair == 1) {
+                    // green-magenta
+                    let g = (s_p2.g * 0.65 + s_p1.g * 0.35);
+                    let r = (s_m2.r * 0.65 + s_m1.r * 0.35);
+                    let b = (s_m2.b * 0.65 + s_m1.b * 0.35);
+                    out = vec4<f32>(r, g, b, a_max);
+                } else if (pair == 2) {
+                    // red-cyan
+                    let r = (s_p2.r * 0.7 + s_p1.r * 0.3);
+                    let g = (s_m1.g * 0.55 + s_m2.g * 0.45);
+                    let b = (s_m2.b * 0.7 + s_m1.b * 0.3);
+                    out = vec4<f32>(r, g, b, a_max);
+                } else if (pair == 3) {
+                    // blue-yellow
+                    let r = (s_p2.r * 0.65 + s_p1.r * 0.35);
+                    let g = (s_p1.g * 0.5 + s_0.g * 0.5);
+                    let b = (s_m2.b * 0.7 + s_m1.b * 0.3);
+                    out = vec4<f32>(r, g, b, a_max);
+                } else {
+                    // red-blue optical dispersion
+                    let r = (s_p2.r * 0.68 + s_p1.r * 0.32);
+                    let g = (s_p1.g * 0.2 + s_0.g * 0.6 + s_m1.g * 0.2);
+                    let b = (s_m2.b * 0.68 + s_m1.b * 0.32);
+                    out = vec4<f32>(r, g, b, a_max);
+                }
+            } else {
+                let sr = sample_clamped(in.uv + off);
+                let sg = orig;
+                let sb = sample_clamped(in.uv - off);
+                let a_max = max(sr.a, max(sg.a, sb.a));
+                if (pair == 1) {
+                    out = vec4<f32>(sb.r, sr.g, sb.b, a_max);
+                } else if (pair == 2) {
+                    out = vec4<f32>(sr.r, sb.g, sb.b, a_max);
+                } else if (pair == 3) {
+                    out = vec4<f32>(sr.r, sr.g, sb.b, a_max);
+                } else {
+                    out = vec4<f32>(sr.r, sg.g, sb.b, a_max);
+                }
+            }
         }
         case 65: {
             // edge-lines (Sobel edge detector): p0=(width_px, threshold, dim, keep_bg), c0=color
@@ -1188,18 +1498,29 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
             }
         }
         case 66: {
-            // grain: p0=(amount, size_px, monochrome, rate)
+            // Organic silver-halide film grain: p0=(amount, size_px, monochrome, rate)
             let step_t = floor(t * max(fx_u.p0.w, 1.0));
-            let cell = floor(in.uv * sz / max(fx_u.p0.y, 0.5));
-            let gr = (hash21(cell + vec2<f32>(seed + step_t * 17.3, step_t * 7.1)) +
-                      hash21(cell + vec2<f32>(seed + step_t * 3.7 + 19.0, 11.3))) * 0.5 - 0.5;
-            var gvec = vec3<f32>(gr);
-            if (fx_u.p0.z < 0.5) {
-                let gg = hash21(cell + vec2<f32>(seed + step_t * 23.1, 41.7)) - 0.5;
-                let gb = hash21(cell + vec2<f32>(seed + step_t * 31.9, 73.1)) - 0.5;
-                gvec = vec3<f32>(gr, gg, gb);
-            }
-            let c = clamp(orig_rgb + gvec * fx_u.p0.x * 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+            let display_luma = select(
+                lum_rec709(clamp(orig_rgb, vec3<f32>(0.0), vec3<f32>(1.0))),
+                lum_rec709(linear_to_srgb(clamp(orig_rgb, vec3<f32>(0.0), vec3<f32>(1.0)))),
+                is_hdr,
+            );
+            let chroma_ratio = select(0.35, 0.0, fx_u.p0.z > 0.5);
+            let gvec = eval_organic_grain(
+                in.uv * sz,
+                display_luma,
+                step_t,
+                fx_u.p0.x * 0.42,
+                fx_u.p0.y,
+                seed,
+                chroma_ratio,
+            );
+            let raw_c = orig_rgb + gvec;
+            let c = select(
+                clamp(raw_c, vec3<f32>(0.0), vec3<f32>(1.0)),
+                max(raw_c, vec3<f32>(0.0)),
+                is_hdr,
+            );
             out = vec4<f32>(c * orig_a, orig_a);
         }
         case 67: {
@@ -1350,14 +1671,317 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
         case 87: {
             // echo composite (fx_aux holds accumulated previous trail): p0=(decay, mode:0=add,1=screen,2=max, 0, 0), c0=tint
             let trail = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0) * fx_u.p0.x;
-            let t_rgb = trail.rgb * fx_u.c0.rgb;
+            let tint_rgb = select(fx_u.c0.rgb, srgb_to_linear(fx_u.c0.rgb), is_hdr);
+            let t_rgb = trail.rgb * tint_rgb;
             let mode = i32(round(fx_u.p0.y));
             if (mode == 0) {
-                out = vec4<f32>(clamp(orig.rgb + t_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(max(orig_a, trail.a), 0.0, 1.0));
+                let sum_rgb = orig.rgb + t_rgb;
+                out = vec4<f32>(
+                    select(clamp(sum_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(sum_rgb, vec3<f32>(0.0)), is_hdr),
+                    clamp(max(orig_a, trail.a), 0.0, 1.0),
+                );
             } else if (mode == 1) {
-                out = vec4<f32>(1.0 - (1.0 - orig.rgb) * (1.0 - t_rgb), clamp(max(orig_a, trail.a), 0.0, 1.0));
+                let scr = select(
+                    1.0 - (1.0 - orig.rgb) * (1.0 - t_rgb),
+                    orig.rgb + t_rgb - orig.rgb * min(t_rgb, vec3<f32>(1.0)),
+                    is_hdr,
+                );
+                out = vec4<f32>(max(scr, vec3<f32>(0.0)), clamp(max(orig_a, trail.a), 0.0, 1.0));
             } else {
                 out = vec4<f32>(max(orig.rgb, t_rgb), max(orig_a, trail.a));
+            }
+        }
+
+        // ---- GPU PROCEDURAL OPTICAL ATMOSPHERE & PARTICLES (90..93) ----
+        case 90: {
+            // GPU Procedural Optical Light-Leaks (multi-octave HDR film burn & prism wash):
+            // p0=(opacity, size_px, speed, dir_rad), p1=(count, turbulence, flicker, lifetime), c0=color, c1=color2
+            let bmin = fx_u.box_uv.xy;
+            let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
+            let luv = (in.uv - bmin) / bspan;
+            if (luv.x >= 0.0 && luv.x <= 1.0 && luv.y >= 0.0 && luv.y <= 1.0) {
+                let opacity = fx_u.p0.x;
+                let freq = clamp(650.0 / max(fx_u.p0.y, 80.0), 0.55, 3.8);
+                let spd = fx_u.p0.z * 0.004;
+                let dir = vec2<f32>(cos(fx_u.p0.w), sin(fx_u.p0.w));
+                let turb = clamp(fx_u.p1.y * 0.008, 0.05, 1.2);
+                let flick = 1.0 - fx_u.p1.z * 0.35 * (0.5 + 0.5 * sin(t * 7.3 + seed * 1.9));
+                let drift = dir * (t * spd) + vec2<f32>(seed * 0.37, seed * 0.71);
+
+                // Smooth domain-warped multi-octave optical caustic wash
+                let w1 = fbm(luv * freq * 1.35 + drift, 4);
+                let w2 = fbm(luv * freq * 1.85 - drift * 0.65 + vec2<f32>(4.3, 8.7), 4);
+                let warped = luv + vec2<f32>(w1 - 0.5, w2 - 0.5) * turb;
+
+                // Sweeping optical light curtains from film gate edges + diagonal prism flare
+                let n_main = fbm(warped * freq * 2.1 + drift * 0.85, 5);
+                let n_hot = fbm(warped * freq * 3.4 - drift * 1.15 + vec2<f32>(11.2, 3.9), 4);
+                let sweep = 0.5 + 0.5 * sin(dot(warped - vec2<f32>(0.5), dir) * 3.6 - t * spd * 3.5 + seed);
+                let edge_bias = smoothstep(0.0, 0.9, 1.0 - abs(warped.x - 0.32) * 1.15) * 0.65
+                              + smoothstep(0.0, 0.85, 1.0 - abs(warped.y - 0.65) * 1.25) * 0.35;
+                let intensity = clamp((n_main * 0.72 + sweep * 0.42) * (0.55 + 0.7 * edge_bias) * flick, 0.0, 1.4);
+                let hot_core = pow(clamp(n_hot * intensity * 1.25, 0.0, 1.4), 2.1);
+
+                let c_deep = select(fx_u.c0.rgb, srgb_to_linear(fx_u.c0.rgb), is_hdr);
+                let c_hot = select(fx_u.c1.rgb, srgb_to_linear(fx_u.c1.rgb), is_hdr);
+                let core_white = vec3<f32>(1.0, 0.96, 0.88);
+                var leak_rgb = mix(c_deep, c_hot, smoothstep(0.18, 0.82, intensity));
+                leak_rgb = mix(leak_rgb, core_white, clamp(hot_core * 0.65, 0.0, 0.85));
+
+                let hdr_boost = select(1.0, 1.65, is_hdr);
+                let leak_a = clamp(intensity * opacity, 0.0, 1.0);
+                let add_rgb = orig.rgb + leak_rgb * (intensity * opacity * hdr_boost);
+                out = vec4<f32>(
+                    select(clamp(add_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(add_rgb, vec3<f32>(0.0)), is_hdr),
+                    clamp(orig_a + leak_a * (1.0 - orig_a), 0.0, 1.0),
+                );
+            }
+        }
+        case 91: {
+            // GPU Procedural Volumetric FBM Fog / Atmospheric Haze:
+            // p0=(opacity, size_px, speed, dir_rad), p1=(count, turbulence, wind, lifetime), c0=color, c1=color2
+            let bmin = fx_u.box_uv.xy;
+            let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
+            let luv = (in.uv - bmin) / bspan;
+            if (luv.x >= 0.0 && luv.x <= 1.0 && luv.y >= 0.0 && luv.y <= 1.0) {
+                let opacity = fx_u.p0.x;
+                let freq = clamp(900.0 / max(fx_u.p0.y, 120.0), 0.85, 4.5);
+                let dir = vec2<f32>(cos(fx_u.p0.w), sin(fx_u.p0.w));
+                let vel = dir * (fx_u.p0.z * 0.004) + vec2<f32>(fx_u.p1.z * 0.002, 0.0);
+                let turb = clamp(fx_u.p1.y * 0.008, 0.05, 0.9);
+                let s_off = vec2<f32>(seed * 0.41, seed * 0.83);
+
+                // Two depth-parallaxed domain-warped FBM mist planes
+                let warp = vec2<f32>(
+                    fbm(luv * freq * 1.1 + vel * t * 0.6 + s_off, 4) - 0.5,
+                    fbm(luv * freq * 1.1 + vel * t * 0.6 + s_off + vec2<f32>(5.7, 9.2), 4) - 0.5,
+                ) * turb;
+                let mist_far = fbm((luv + warp * 0.7) * freq * 1.6 + vel * t * 0.7 + s_off, 5);
+                let mist_near = fbm((luv + warp) * freq * 2.8 + vel * t * 1.25 + s_off + vec2<f32>(13.1, 6.4), 5);
+                let density = smoothstep(0.16, 0.86, mist_far * 0.62 + mist_near * 0.38);
+                // Soft volumetric depth falloff across vertical axis (heavier low mist, airy upper haze)
+                let height_mod = mix(0.68, 1.12, smoothstep(0.0, 1.0, luv.y));
+                let fog_a = clamp(density * height_mod * opacity * 1.35, 0.0, 1.0);
+
+                let c_lit = select(fx_u.c0.rgb, srgb_to_linear(fx_u.c0.rgb), is_hdr);
+                let c_shd = select(fx_u.c1.rgb, srgb_to_linear(fx_u.c1.rgb), is_hdr);
+                let fog_rgb = mix(c_shd, c_lit, clamp(mist_near * 1.15, 0.0, 1.0));
+
+                let comp_rgb = fog_rgb * fog_a + orig.rgb * (1.0 - fog_a);
+                let comp_a = clamp(fog_a + orig_a * (1.0 - fog_a), 0.0, 1.0);
+                out = vec4<f32>(
+                    select(clamp(comp_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(comp_rgb, vec3<f32>(0.0)), is_hdr),
+                    comp_a,
+                );
+            }
+        }
+        case 92: {
+            // GPU Procedural Optical Aperture Bokeh (multi-plane 7-blade + cat's-eye + rim ring):
+            // p0=(opacity, size_px, speed, count), p1=(softness, turbulence, flicker, dir_rad), p2=(wind, lifetime, 0, 0)
+            let bmin = fx_u.box_uv.xy;
+            let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
+            let luv = (in.uv - bmin) / bspan;
+            if (luv.x >= 0.0 && luv.x <= 1.0 && luv.y >= 0.0 && luv.y <= 1.0) {
+                let box_px = bspan * sz;
+                let aspect = box_px.x / max(box_px.y, 1.0);
+                let opacity = fx_u.p0.x;
+                let size_norm = clamp(fx_u.p0.y / max(min(box_px.x, box_px.y), 16.0), 0.04, 0.45);
+                let spd = fx_u.p0.z * 0.0018;
+                let density_n = clamp(fx_u.p0.w / 30.0, 0.25, 3.5);
+                let soft = clamp(fx_u.p1.x, 0.04, 0.85);
+                let turb = fx_u.p1.y * 0.002;
+                let flick = fx_u.p1.z;
+                let dir = vec2<f32>(cos(fx_u.p1.w), sin(fx_u.p1.w));
+
+                let c_a = select(fx_u.c0.rgb, srgb_to_linear(fx_u.c0.rgb), is_hdr);
+                let c_b = select(fx_u.c1.rgb, srgb_to_linear(fx_u.c1.rgb), is_hdr);
+                let radial_v = luv - vec2<f32>(0.5, 0.5);
+                let radial_r = length(radial_v);
+                let radial_dir = select(vec2<f32>(1.0, 0.0), radial_v / radial_r, radial_r > 1e-4);
+
+                var acc_rgb = vec3<f32>(0.0);
+                var acc_a = 0.0;
+
+                // 3 parallax depth planes (far, mid, near)
+                for (var plane: i32 = 0; plane < 3; plane = plane + 1) {
+                    let fp = f32(plane);
+                    let grid_scale = (4.8 - fp * 1.15) * sqrt(density_n);
+                    let p_coord = vec2<f32>(luv.x * aspect, luv.y) * grid_scale
+                        - dir * (t * spd * (0.55 + fp * 0.35))
+                        - vec2<f32>(fx_u.p2.x * 0.001 * t, 0.0);
+                    let base_cell = floor(p_coord);
+                    let radius_cell = clamp(size_norm * grid_scale * (0.42 + fp * 0.22), 0.16, 0.68);
+
+                    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+                        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+                            let cell = base_cell + vec2<f32>(f32(dx), f32(dy));
+                            let h0 = hash21(cell + vec2<f32>(seed * 1.3 + fp * 19.7, fp * 31.1));
+                            if (h0 < 0.32) {
+                                continue;
+                            }
+                            let h1 = hash21(cell + vec2<f32>(seed * 2.7 + 7.3, fp * 13.9));
+                            let h2 = hash21(cell + vec2<f32>(seed * 4.1 + 17.1, fp * 23.3));
+                            let h3 = hash21(cell + vec2<f32>(seed * 5.9 + 29.3, fp * 41.7));
+
+                            let sway = vec2<f32>(
+                                sin(t * (0.8 + h2 * 0.9) + h1 * 6.2831),
+                                cos(t * (0.7 + h1 * 0.8) + h2 * 6.2831),
+                            ) * turb * 2.2;
+                            let center = cell + vec2<f32>(0.2 + h1 * 0.6, 0.2 + h2 * 0.6) + sway;
+                            let dvec = p_coord - center;
+                            let rad = radius_cell * (0.55 + h3 * 0.65);
+
+                            // 7-blade rounded aperture SDF blended with circular defocus
+                            let d_circ = length(dvec) - rad;
+                            let d_poly = sd_aperture_ngon(dvec, rad, 7.0);
+                            let d_ap = mix(d_poly, d_circ, clamp(soft * 1.15, 0.0, 1.0));
+
+                            // Optical cat's-eye vignetting near corners of the lens
+                            let cat_shift = radial_dir * (radial_r * 0.42 * rad);
+                            let d_cat = length(dvec - cat_shift) - rad * 1.04;
+                            let d_sdf = max(d_ap, d_cat);
+
+                            let feather = max(rad * (0.14 + soft * 0.42), 0.02);
+                            let mask = 1.0 - smoothstep(-feather, feather, d_sdf);
+                            if (mask <= 0.002) {
+                                continue;
+                            }
+                            // Spherical aberration bright rim ring
+                            let norm_r = clamp(length(dvec) / max(rad, 1e-4), 0.0, 1.0);
+                            let rim = 0.58 + 0.52 * smoothstep(0.62, 0.94, norm_r);
+                            let f_mod = 1.0 - flick * 0.4 * (0.5 + 0.5 * sin(t * (2.5 + h3 * 4.0) + h0 * 12.0));
+                            let w = mask * rim * f_mod * opacity * (0.48 + fp * 0.24);
+
+                            let col = mix(c_a, c_b, h3);
+                            // Subtle warm/cool chromatic rim fringe
+                            let fringe = vec3<f32>(1.0 + 0.14 * norm_r, 1.0, 1.0 - 0.12 * norm_r);
+                            acc_rgb += col * fringe * w;
+                            acc_a = max(acc_a, clamp(w, 0.0, 1.0));
+                        }
+                    }
+                }
+
+                let hdr_boost = select(1.0, 1.5, is_hdr);
+                let sum_rgb = orig.rgb + acc_rgb * hdr_boost;
+                out = vec4<f32>(
+                    select(clamp(sum_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(sum_rgb, vec3<f32>(0.0)), is_hdr),
+                    clamp(orig_a + acc_a * (1.0 - orig_a), 0.0, 1.0),
+                );
+            }
+        }
+        case 93: {
+            // GPU Procedural Optical Embers (p2.x < 0.5) & Ballistic Sparks (p2.x >= 0.5):
+            // p0=(opacity, size_px, speed, count), p1=(turbulence, wind, gravity, flicker)
+            // p2=(is_sparks, dir_rad, spread_rad, lifetime), p3=(origin_x, origin_y, trail, softness)
+            let bmin = fx_u.box_uv.xy;
+            let bspan = max(fx_u.box_uv.zw - bmin, vec2<f32>(1e-4));
+            let luv = (in.uv - bmin) / bspan;
+            if (luv.x >= 0.0 && luv.x <= 1.0 && luv.y >= 0.0 && luv.y <= 1.0) {
+                let box_px = bspan * sz;
+                let aspect = box_px.x / max(box_px.y, 1.0);
+                let opacity = fx_u.p0.x;
+                let size_px = max(fx_u.p0.y, 1.0);
+                let speed_n = fx_u.p0.z / max(box_px.y, 64.0);
+                let count_n = clamp(fx_u.p0.w / 140.0, 0.25, 4.0);
+                let turb_n = fx_u.p1.x / max(box_px.x, 64.0);
+                let wind_n = fx_u.p1.y / max(box_px.x, 64.0);
+                let grav_n = fx_u.p1.z / max(box_px.y, 64.0);
+                let flick = fx_u.p1.w;
+                let is_sparks = fx_u.p2.x > 0.5;
+                let life = max(fx_u.p2.w, 0.2);
+                let trail_s = max(fx_u.p3.z, select(0.0, 0.045, is_sparks));
+
+                let c_hot = select(fx_u.c0.rgb, srgb_to_linear(fx_u.c0.rgb), is_hdr);
+                let c_glow = select(fx_u.c1.rgb, srgb_to_linear(fx_u.c1.rgb), is_hdr);
+
+                var acc_rgb = vec3<f32>(0.0);
+                var acc_a = 0.0;
+
+                if (is_sparks) {
+                    // Ballistic sparks bursting from (originX, originY) with gravity arc & streaked motion trail
+                    let p_asp = vec2<f32>(luv.x * aspect, luv.y);
+                    let orig_asp = vec2<f32>(fx_u.p3.x * aspect, fx_u.p3.y);
+                    let spark_count = clamp(i32(round(fx_u.p0.w * 0.25)), 12, 48);
+                    let dir_base = fx_u.p2.y - 1.5707963;
+                    let spread = max(fx_u.p2.z, 0.35);
+                    let r_px = (size_px / max(box_px.y, 32.0)) * 0.85;
+
+                    for (var i: i32 = 0; i < spark_count; i = i + 1) {
+                        let fi = f32(i);
+                        let h0 = hash21(vec2<f32>(fi * 1.73 + seed, 11.3));
+                        let h1 = hash21(vec2<f32>(fi * 3.17 + seed, 29.7));
+                        let h2 = hash21(vec2<f32>(fi * 5.41 + seed, 53.1));
+                        let h3 = hash21(vec2<f32>(fi * 7.89 + seed, 71.9));
+
+                        let p_life = life * (0.55 + h0 * 0.85);
+                        let age = (t + h1 * p_life) % p_life;
+                        let u_life = clamp(age / p_life, 0.0, 1.0);
+
+                        let ang = dir_base + (h2 - 0.5) * spread;
+                        let spd = speed_n * (0.45 + h3 * 0.95);
+                        let vel = vec2<f32>(cos(ang) * spd + wind_n, sin(ang) * spd);
+                        let head = orig_asp + vel * age + vec2<f32>(0.0, 0.5 * grav_n * age * age);
+                        let prev_age = max(age - trail_s, 0.0);
+                        let tail = orig_asp + vel * prev_age + vec2<f32>(0.0, 0.5 * grav_n * prev_age * prev_age);
+
+                        let d = dist_to_segment(p_asp, tail, head);
+                        let rad = max(r_px * (0.55 + 0.7 * h0), 0.004);
+                        let core = exp(-pow(d / rad, 2.0));
+                        let halo = exp(-d / (rad * 3.2)) * 0.55;
+                        let fade = smoothstep(0.0, 0.08, u_life) * (1.0 - smoothstep(0.68, 1.0, u_life));
+                        let flk = 1.0 - flick * 0.45 * (0.5 + 0.5 * sin(age * 26.0 + fi * 4.1));
+                        let w = (core + halo) * fade * flk * opacity;
+                        if (w > 0.002) {
+                            acc_rgb += (c_hot * core + c_glow * halo) * (fade * flk * opacity);
+                            acc_a = max(acc_a, clamp(w, 0.0, 1.0));
+                        }
+                    }
+                } else {
+                    // Multi-layer rising thermal glowing embers with sinusoidal heat shimmer
+                    for (var plane: i32 = 0; plane < 3; plane = plane + 1) {
+                        let fp = f32(plane);
+                        let grid_n = (8.5 - fp * 1.8) * sqrt(count_n);
+                        let rise = vec2<f32>(-wind_n * t * (0.6 + fp * 0.3), speed_n * t * (0.45 + fp * 0.35));
+                        let p_coord = vec2<f32>(luv.x * aspect, luv.y) * grid_n + rise * grid_n;
+                        let base_cell = floor(p_coord);
+                        let rad_cell = clamp((size_px / max(box_px.y, 32.0)) * grid_n * (0.55 + fp * 0.28), 0.06, 0.38);
+
+                        for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+                            for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+                                let cell = base_cell + vec2<f32>(f32(dx), f32(dy));
+                                let h0 = hash21(cell + vec2<f32>(seed * 1.9 + fp * 17.3, fp * 29.1));
+                                if (h0 < 0.42) {
+                                    continue;
+                                }
+                                let h1 = hash21(cell + vec2<f32>(seed * 3.1 + 5.7, fp * 11.3));
+                                let h2 = hash21(cell + vec2<f32>(seed * 4.7 + 13.9, fp * 19.7));
+                                let h3 = hash21(cell + vec2<f32>(seed * 6.3 + 23.1, fp * 37.3));
+
+                                let sway_x = sin(t * (1.8 + h1 * 2.2) + h2 * 6.2831) * turb_n * grid_n * 1.4;
+                                let sway_y = cos(t * (1.4 + h2 * 1.9) + h1 * 6.2831) * turb_n * grid_n * 0.6;
+                                let center = cell + vec2<f32>(0.2 + h1 * 0.6, 0.2 + h2 * 0.6) + vec2<f32>(sway_x, sway_y);
+                                let d = length(p_coord - center);
+                                let rad = rad_cell * (0.55 + h3 * 0.75);
+                                let core = exp(-pow(d / max(rad * 0.55, 0.015), 2.0));
+                                let halo = exp(-d / max(rad * 1.85, 0.03)) * 0.65;
+                                let flk = 1.0 - flick * 0.5 * (0.5 + 0.5 * sin(t * (9.0 + h3 * 12.0) + h0 * 25.0));
+                                let w = (core + halo) * flk * opacity * (0.6 + fp * 0.2);
+                                if (w > 0.002) {
+                                    let ember_c = mix(c_glow, c_hot, clamp(core * 1.2 + h3 * 0.3, 0.0, 1.0));
+                                    acc_rgb += ember_c * w;
+                                    acc_a = max(acc_a, clamp(w, 0.0, 1.0));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let hdr_boost = select(1.0, 1.85, is_hdr);
+                let sum_rgb = orig.rgb + acc_rgb * hdr_boost;
+                out = vec4<f32>(
+                    select(clamp(sum_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(sum_rgb, vec3<f32>(0.0)), is_hdr),
+                    clamp(orig_a + acc_a * (1.0 - orig_a), 0.0, 1.0),
+                );
             }
         }
         default: {
@@ -1369,7 +1993,104 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
 }
 
 // ============================================================================
-// 7. Scene Finish (blackLift, halation, vignette, grain, soften, haze) + Letterbox + Export Dither
+// 6b. Pyramidal HDR Bloom & Optical Halation (13-tap Downsample + 9-tap Tent Upsample)
+// ============================================================================
+
+struct BloomUniforms {
+    /// x = texel_x, y = texel_y, z = threshold (down) or filter_radius (up), w = knee (down) or weight (up)
+    params: vec4<f32>,
+    /// rgb = spectral halation tint, w = is_prefilter (1.0 on mip0 downsample, 0.0 otherwise)
+    tint: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> bloom_u: BloomUniforms;
+@group(0) @binding(1) var bloom_src: texture_2d<f32>;
+@group(0) @binding(2) var bloom_sampler: sampler;
+
+fn bloom_prefilter(col: vec3<f32>, threshold: f32, knee: f32) -> vec3<f32> {
+    let c = max(col, vec3<f32>(0.0));
+    let br = max(c.r, max(c.g, c.b));
+    let k = max(knee, 1e-4);
+    let soft = clamp(br - threshold + k, 0.0, 2.0 * k);
+    let soft_contrib = (soft * soft) / (4.0 * k);
+    let contrib = max(soft_contrib, br - threshold) / max(br, 1e-4);
+    return c * contrib;
+}
+
+fn karis_weight(c: vec3<f32>) -> f32 {
+    return 1.0 / (1.0 + lum_rec709(max(c, vec3<f32>(0.0))));
+}
+
+@fragment
+fn fs_bloom_down(in: FsTriOut) -> @location(0) vec4<f32> {
+    let dx = bloom_u.params.x;
+    let dy = bloom_u.params.y;
+    let uv = in.uv;
+
+    // 13-tap Jimenez downsample filter
+    let a = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-2.0 * dx,  2.0 * dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let b = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( 0.0,       2.0 * dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let c = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( 2.0 * dx,  2.0 * dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let d = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-2.0 * dx,  0.0),      vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let e = textureSampleLevel(bloom_src, bloom_sampler, uv, 0.0).rgb;
+    let f = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( 2.0 * dx,  0.0),      vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let g = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-2.0 * dx, -2.0 * dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let h = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( 0.0,      -2.0 * dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let i = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( 2.0 * dx, -2.0 * dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let j = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-dx,  dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let k = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( dx,  dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let l = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-dx, -dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let m = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( dx, -dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+
+    var res = vec3<f32>(0.0);
+    if (bloom_u.tint.w > 0.5) {
+        // Prefilter pass with Karis-weighted 5-group average to prevent firefly shimmering
+        let th = bloom_u.params.z;
+        let kn = bloom_u.params.w;
+        let g0 = bloom_prefilter((j + k + l + m) * 0.25, th, kn);
+        let g1 = bloom_prefilter((a + b + d + e) * 0.25, th, kn);
+        let g2 = bloom_prefilter((b + c + e + f) * 0.25, th, kn);
+        let g3 = bloom_prefilter((d + e + g + h) * 0.25, th, kn);
+        let g4 = bloom_prefilter((e + f + h + i) * 0.25, th, kn);
+        let w0 = karis_weight(g0) * 0.5;
+        let w1 = karis_weight(g1) * 0.125;
+        let w2 = karis_weight(g2) * 0.125;
+        let w3 = karis_weight(g3) * 0.125;
+        let w4 = karis_weight(g4) * 0.125;
+        res = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-4);
+    } else {
+        res = e * 0.125
+            + (a + c + g + i) * 0.03125
+            + (b + d + f + h) * 0.0625
+            + (j + k + l + m) * 0.125;
+    }
+    return vec4<f32>(max(res, vec3<f32>(0.0)), 1.0);
+}
+
+@fragment
+fn fs_bloom_up(in: FsTriOut) -> @location(0) vec4<f32> {
+    let rad = max(bloom_u.params.z, 1.0);
+    let dx = bloom_u.params.x * rad;
+    let dy = bloom_u.params.y * rad;
+    let uv = in.uv;
+
+    // 9-tap tent filter upsample
+    let a = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-dx,  dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let b = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(0.0,  dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let c = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( dx,  dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let d = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-dx, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let e = textureSampleLevel(bloom_src, bloom_sampler, uv, 0.0).rgb;
+    let f = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( dx, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let g = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(-dx, -dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let h = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>(0.0, -dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let i = textureSampleLevel(bloom_src, bloom_sampler, clamp(uv + vec2<f32>( dx, -dy), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+
+    let tent = (e * 4.0 + (b + d + f + h) * 2.0 + (a + c + g + i)) / 16.0;
+    return vec4<f32>(max(tent, vec3<f32>(0.0)) * bloom_u.tint.rgb * bloom_u.params.w, 1.0);
+}
+
+// ============================================================================
+// 7. Scene Finish (blackLift, halation, vignette, grain, soften, haze) + AgX + Letterbox + Dither
 // ============================================================================
 
 struct FinishUniforms {
@@ -1379,12 +2100,15 @@ struct FinishUniforms {
     f1: vec4<f32>,
     /// x = width, y = height, z = letterbox_bar_px, w = frame_index
     viewport: vec4<f32>,
+    /// x = is_linear_hdr (0 or 1), y = bloom_strength, z = exposure_gain, w = 0
+    hdr: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> fin_u: FinishUniforms;
 @group(0) @binding(1) var fin_src: texture_2d<f32>;
 @group(0) @binding(2) var fin_blur: texture_2d<f32>;
 @group(0) @binding(3) var fin_sampler: sampler;
+@group(0) @binding(4) var fin_bloom: texture_2d<f32>;
 
 fn interleaved_gradient_noise(px: vec2<f32>) -> f32 {
     let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
@@ -1401,8 +2125,71 @@ fn fs_finish(in: FsTriOut) -> @location(0) vec4<f32> {
 
     let base = textureSampleLevel(fin_src, fin_sampler, in.uv, 0.0);
     let blurred = textureSampleLevel(fin_blur, fin_sampler, in.uv, 0.0);
+    let is_hdr = fin_u.hdr.x > 0.5;
     var col = base.rgb;
 
+    if (is_hdr) {
+        // ---- Linear-Light HDR Optics -> AgX Filmic Tone-Mapping -> Display Finish ----
+        // 1. Optical soften in linear light
+        if (fin_u.f1.x > 0.001) {
+            col = mix(col, blurred.rgb, clamp(fin_u.f1.x * 0.45, 0.0, 0.6));
+        }
+
+        // 2. Pyramidal HDR bloom + red/orange optical halation in linear light
+        let hal = fin_u.f0.y;
+        let bloom_amt = fin_u.hdr.y;
+        if (hal > 0.001 || bloom_amt > 0.001) {
+            let pyr = max(textureSampleLevel(fin_bloom, fin_sampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
+            // Spectral optical halation scatter: strong red-orange reflection off film base
+            let hal_tint = vec3<f32>(1.0, 0.28, 0.07);
+            col += pyr * hal_tint * (hal * 0.85) + pyr * (bloom_amt * 0.55);
+        }
+
+        // 3. Atmospheric haze lift in linear light
+        if (fin_u.f1.y > 0.001) {
+            let haze_lin = srgb_to_linear(vec3<f32>(0.78, 0.80, 0.84));
+            col = mix(col, haze_lin, clamp(fin_u.f1.y * 0.22, 0.0, 0.35));
+        }
+
+        // 4. Optical lens vignette in linear light
+        if (fin_u.f0.z > 0.001) {
+            let d = length((in.uv - vec2<f32>(0.5)) * 2.0);
+            let vig = smoothstep(0.65, 1.45, d) * fin_u.f0.z * 0.65;
+            col *= (1.0 - vig);
+        }
+
+        // 5. AgX Filmic Tone-Mapping (linear HDR -> display-encoded sRGB [0, 1])
+        let exp_gain = max(fin_u.hdr.z, 0.01);
+        col = agx_tonemap(max(col, vec3<f32>(0.0)) * exp_gain);
+
+        // 6. Matte black lift (print toe) in display space
+        if (fin_u.f0.x > 0.0001) {
+            let lift = clamp(fin_u.f0.x, 0.0, 0.25);
+            col = col * (1.0 - lift) + vec3<f32>(lift);
+        }
+
+        // 7. Organic silver-halide film grain (midtone-peaked, shadow/highlight rolloff, subtle chroma)
+        if (fin_u.f0.w > 0.001) {
+            let step_t = floor(fin_u.f1.w * 24.0);
+            let luma = lum_rec709(col);
+            let g = eval_organic_grain(px, luma, step_t, fin_u.f0.w * 0.22, 1.35, 17.0, 0.24);
+            col += g;
+        }
+
+        // 8. Export dithering (blue-noise default on LinearHdr to eliminate 8-bit gradient banding)
+        let dmode = i32(round(fin_u.f1.z));
+        if (dmode == 1) {
+            let n = (bayer4(px) - 0.5) / 255.0;
+            col += vec3<f32>(n);
+        } else {
+            let n = (interleaved_gradient_noise(px + vec2<f32>(fin_u.viewport.w * 11.0, fin_u.viewport.w * 7.0)) - 0.5) / 255.0;
+            col += vec3<f32>(n);
+        }
+
+        return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(base.a, 0.0, 1.0));
+    }
+
+    // ---- Legacy Srgb Finish Path (preserves golden_gpu_parity 100%) ----
     // Soften
     if (fin_u.f1.x > 0.001) {
         col = mix(col, blurred.rgb, clamp(fin_u.f1.x * 0.45, 0.0, 0.6));
@@ -1433,11 +2220,12 @@ fn fs_finish(in: FsTriOut) -> @location(0) vec4<f32> {
         col *= (1.0 - vig);
     }
 
-    // Film grain
+    // Organic silver-halide film grain (midtone-peaked, shadow/highlight rolloff, subtle chroma)
     if (fin_u.f0.w > 0.001) {
         let step_t = floor(fin_u.f1.w * 24.0);
-        let g = (hash21(floor(px) + vec2<f32>(step_t * 13.7, step_t * 5.3)) - 0.5) * fin_u.f0.w * 0.18;
-        col += vec3<f32>(g);
+        let luma = lum_rec709(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)));
+        let g = eval_organic_grain(px, luma, step_t, fin_u.f0.w * 0.22, 1.35, 17.0, 0.22);
+        col += g;
     }
 
     // Export dithering (1 = ordered 4x4 Bayer, 2 = blue-noise / interleaved gradient noise)
