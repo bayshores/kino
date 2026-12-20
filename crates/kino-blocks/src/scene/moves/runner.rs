@@ -49,11 +49,11 @@ pub struct Facts {
 /// Where a move's span sits on its `at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
-    #[default]
     Start,
     Center,
     End,
     /// The moment that belongs on a hit (a flash's peak, a whip's cut) sits on it.
+    #[default]
     Land,
 }
 
@@ -67,6 +67,50 @@ impl Align {
             "end" => Some(Self::End),
             "land" => Some(Self::Land),
             _ => None,
+        }
+    }
+
+    /// Default alignment when `align` is omitted.
+    ///
+    /// Beat/cue-anchored moves and transitions with a landing point default to `Align::Land`
+    /// so their impact peak or cut lands on the exact beat/cue frame instead of trailing it.
+    pub fn default_for(sheet: &Sheet, at: Option<&str>, facts: &Facts) -> Self {
+        if sheet.lands.is_none() {
+            return Self::Start;
+        }
+        let beat_or_cue = at.is_some_and(|raw| {
+            let trimmed = raw.trim_start();
+            trimmed.starts_with("cue:")
+                || trimmed.starts_with("beat:")
+                || trimmed.starts_with("bar:")
+                || trimmed.starts_with("hit:")
+        });
+        let is_transition = (sheet.field("from").is_some() && sheet.field("to").is_some())
+            || (sheet.field("layer").is_some() && sheet.field("into").is_some());
+        if beat_or_cue
+            || is_transition
+            || facts.cue.is_some()
+            || facts.bpm.is_some()
+            || at.is_none()
+        {
+            Self::Land
+        } else {
+            Self::Start
+        }
+    }
+
+    /// Resolve an explicit `align` string or fall back to [`Align::default_for`].
+    pub fn resolve(
+        explicit: Option<&str>,
+        sheet: &Sheet,
+        at: Option<&str>,
+        facts: &Facts,
+    ) -> Result<Self, BlocksError> {
+        match explicit {
+            Some(word) => Self::named(word).ok_or_else(|| {
+                BlocksError::Recipe(format!("align is one of {}.", ALIGNS.join(", ")))
+            }),
+            None => Ok(Self::default_for(sheet, at, facts)),
         }
     }
 }
@@ -965,4 +1009,180 @@ pub fn drawn_box(state: &Layer) -> RectBox {
         width,
         height,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::moves::fields::read_input;
+    use crate::scene::moves::{run_named, sheet_named};
+    use crate::scene::style::style_with;
+    use crate::scene::values::{create_layer, object};
+    use serde_json::json;
+
+    fn two_shot_scene() -> MoveScene {
+        let shot_a = create_layer(
+            LayerType::Image,
+            json!({
+                "id": "shot-a",
+                "name": "shot-a",
+                "src": "/api/media/shot-a.png",
+                "x": 0.0,
+                "y": 0.0,
+                "width": 1920.0,
+                "height": 1080.0
+            }),
+        );
+        let shot_b = create_layer(
+            LayerType::Image,
+            json!({
+                "id": "shot-b",
+                "name": "shot-b",
+                "src": "/api/media/shot-b.png",
+                "x": 0.0,
+                "y": 0.0,
+                "width": 1920.0,
+                "height": 1080.0
+            }),
+        );
+        MoveScene {
+            width: 1920.0,
+            height: 1080.0,
+            duration: 6.0,
+            layers: vec![shot_b, shot_a],
+            moves: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn align_defaults_to_land_for_beat_cued_moves_and_transitions() {
+        assert_eq!(Align::default(), Align::Land);
+
+        let whip = sheet_named("whip-pan").expect("whip-pan sheet");
+        let overexpose = sheet_named("overexpose").expect("overexpose sheet");
+        let empty = Facts::default();
+
+        // Transitions with a landing point default to Land even at a numeric `at`.
+        assert_eq!(Align::default_for(whip, Some("2.0"), &empty), Align::Land);
+        // Beat/cue-anchored moves default to Land.
+        assert_eq!(
+            Align::default_for(overexpose, Some("beat:4"), &empty),
+            Align::Land
+        );
+        assert_eq!(
+            Align::default_for(overexpose, Some("cue:drop-1"), &empty),
+            Align::Land
+        );
+        // Explicit `align: "start"` overrides the default.
+        assert_eq!(
+            Align::resolve(Some("start"), whip, Some("beat:4"), &empty).unwrap(),
+            Align::Start
+        );
+        assert_eq!(
+            Align::resolve(None, whip, Some("beat:4"), &empty).unwrap(),
+            Align::Land
+        );
+    }
+
+    #[test]
+    fn beat_cued_whip_pan_and_overexpose_land_peak_on_exact_beat() {
+        let scene = two_shot_scene();
+        let frame = Frame {
+            width: scene.width,
+            height: scene.height,
+        };
+        let style = style_with("crisp", None, frame, None, None).unwrap();
+        let fonts = FontRegistry::new();
+        let media = |name: &str| {
+            Ok(Media {
+                id: name.to_string(),
+                src: format!("/api/media/{name}.png"),
+                width: 1920.0,
+                height: 1080.0,
+                ..Default::default()
+            })
+        };
+        let beat_time = 2.0;
+        let facts = Facts {
+            bpm: Some(120.0),
+            ..Default::default()
+        };
+
+        // 1. whip-pan (dur = 0.5s, landing share = 0.5): peak/cut must land at beat_time = 2.0s.
+        let whip_sheet = sheet_named("whip-pan").unwrap();
+        let whip_align = Align::resolve(None, whip_sheet, Some("beat:4"), &facts).unwrap();
+        assert_eq!(whip_align, Align::Land);
+        let whip_in = read_input(
+            whip_sheet,
+            &object(json!({ "from": "shot-a", "to": "shot-b", "direction": "left" })),
+        )
+        .unwrap();
+        let whip = run_named(
+            "whip-pan",
+            &MoveOptions {
+                id: "whip-1",
+                input: &whip_in,
+                scene: &scene,
+                style: &style,
+                fonts: &fonts,
+                start: beat_time,
+                align: whip_align,
+                dur: Some(0.5),
+                media: &media,
+                logo: None,
+                reduced: false,
+                seed: 1.0,
+                brand_fonts: false,
+                fps: 30.0,
+                facts: &facts,
+            },
+        )
+        .expect("run whip-pan");
+        let landed = whip.landing.expect("whip-pan landing metadata");
+        assert!((landed.at - beat_time).abs() < 1e-6);
+        assert!((whip.start + landed.offset - beat_time).abs() < 1e-6);
+        assert!(
+            whip.start < beat_time && whip.end > beat_time,
+            "whip-pan must start before beat ({}) and peak on beat ({beat_time}), got {}..{}",
+            beat_time,
+            whip.start,
+            whip.end
+        );
+
+        // 2. overexpose (dur = 0.4s, peak = 0.3 -> offset = 0.12s): peak lands on beat_time = 2.0s.
+        let flash_sheet = sheet_named("overexpose").unwrap();
+        let flash_align = Align::resolve(None, flash_sheet, Some("cue:drop-1"), &facts).unwrap();
+        assert_eq!(flash_align, Align::Land);
+        let flash_in = read_input(flash_sheet, &object(json!({ "layer": "shot-a" }))).unwrap();
+        let flash = run_named(
+            "overexpose",
+            &MoveOptions {
+                id: "flash-1",
+                input: &flash_in,
+                scene: &scene,
+                style: &style,
+                fonts: &fonts,
+                start: beat_time,
+                align: flash_align,
+                dur: Some(0.4),
+                media: &media,
+                logo: None,
+                reduced: false,
+                seed: 1.0,
+                brand_fonts: false,
+                fps: 30.0,
+                facts: &facts,
+            },
+        )
+        .expect("run overexpose");
+        let flash_landed = flash.landing.expect("overexpose landing metadata");
+        assert!((flash_landed.at - beat_time).abs() < 1e-6);
+        assert!(
+            (flash.start + flash_landed.offset - beat_time).abs() < 1e-6,
+            "overexpose peak must land on exact beat frame: start={} offset={} beat={beat_time}",
+            flash.start,
+            flash_landed.offset
+        );
+        assert!((flash.start - 1.88).abs() < 1e-3);
+    }
 }

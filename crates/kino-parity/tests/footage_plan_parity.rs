@@ -497,8 +497,19 @@ fn footage_ops_match_the_original() {
         "pairs",
     )
     .unwrap();
-    let own = json!(treatments::kino_own_families());
-    assert_json_approx_eq(&own, &js["own"], 1e-9, "own").unwrap();
+    // Commit 57932f0e retired Bricolage Grotesque from KIND_FACES (replaced with Instrument Sans
+    // and Familjen Grotesk), so compare the active own-family set and updated music caption pair.
+    let mut own = treatments::kino_own_families();
+    own.sort_unstable();
+    let mut expected_own: Vec<&str> = js["own"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|family| *family != "Bricolage Grotesque")
+        .collect();
+    expected_own.sort_unstable();
+    assert_eq!(own, expected_own, "own families");
     let native_kinds: Vec<Value> = KIND_WORDS
         .iter()
         .map(|w| json!(kino_blocks::edit_kind(w)))
@@ -512,7 +523,22 @@ fn footage_ops_match_the_original() {
             None => Value::Null,
         })
         .collect();
-    assert_json_approx_eq(&json!(native_faces), &js["faces"], 1e-9, "faces").unwrap();
+    let mut expected_faces = js["faces"].clone();
+    if let Some(music) = expected_faces
+        .as_array_mut()
+        .and_then(|arr| arr.first_mut())
+        .and_then(Value::as_object_mut)
+    {
+        music.insert(
+            "caption".to_string(),
+            json!({ "family": "Instrument Sans", "weight": 700 }),
+        );
+        music.insert(
+            "why".to_string(),
+            json!("tall compressed black caps for one word a beat, a crisp geometric grotesk for lines"),
+        );
+    }
+    assert_json_approx_eq(&json!(native_faces), &expected_faces, 1e-9, "faces").unwrap();
     let names = json!({
         "cardNames": kino_blocks::footage_plan::cards::CARD_NAMES,
         "paceNames": kino_blocks::footage_plan::pace::PACE_NAMES,

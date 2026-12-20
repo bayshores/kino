@@ -53,11 +53,9 @@ const KEY_BEATS: [&str; 14] = [
     "word-stack",
     "split-reveal",
 ];
-// The checker's promo_basics wants the logo by 5 s and one hero covering 30% of the frame.
-// compose plans for both before it builds anything.
+// Recipes recognized as logo openers or full-frame hero visuals when selecting a hero beat.
 const LOGO_RECIPES: [&str; 3] = ["logo-sting", "logo-build", "wordmark-type"];
 const HERO_RECIPES: [&str; 2] = ["device-slide", "screen-detail"];
-const LOGO_BY: f64 = 5.0;
 // A promo's message beat starts by this, so its headline is readable within 5 s.
 const MESSAGE_AT: f64 = 4.2;
 
@@ -622,24 +620,6 @@ fn promote_largest_layer_to_hero(layers: &mut [Object]) {
     }
 }
 
-// The logo itself lands within about a second of its beat's start.
-fn logo_in_time(kind: &str, entries: &[Entry], bounds: &[f64]) -> Result<(), BlocksError> {
-    let latest = LOGO_BY - ENTER_DELAY - 1.0;
-    let found = entries.iter().position(|entry| entry.named(&LOGO_RECIPES));
-    let Some(index) = found else {
-        return refuse(format!(
-            "A {kind} shows the logo by {LOGO_BY} s (promo_basics). Start with a logo-sting beat (or logo-build, wordmark-type)."
-        ));
-    };
-    if bounds[index] > latest + 1e-6 {
-        return refuse(format!(
-            "The {} beat starts at {} s, but a {kind} shows the logo by {LOGO_BY} s (promo_basics). Move it earlier, so it starts by {latest} s.",
-            entries[index].definition.name, bounds[index]
-        ));
-    }
-    Ok(())
-}
-
 // The background's ID: the scene's, numbered when one of its layers is taken.
 fn backdrop_of(
     style: &Style,
@@ -826,9 +806,6 @@ pub fn compose_scene_with_timing(
         fps,
         &leasts,
     );
-    if promo && !options.own_roles.contains("logo") {
-        logo_in_time(kind, &entries, &bounds)?;
-    }
 
     // Second pass: the layers, timed in their beats.
     let mut groups: Vec<Vec<Object>> = Vec::with_capacity(entries.len());

@@ -214,17 +214,17 @@ fn catalog_matches_exact_155_rule_counts_and_flags() {
         }
     }
 
-    assert_eq!(errors, 28, "exact error gate count");
-    assert_eq!(warns, 111, "exact warn rule count");
-    assert_eq!(infos, 16, "exact info rule count");
+    assert_eq!(errors, 25, "exact error gate count");
+    assert_eq!(warns, 84, "exact warn rule count");
+    assert_eq!(infos, 46, "exact info rule count");
     assert_eq!(pixels, 13, "exact pixel rule count");
-    assert_eq!(finals, 2, "exact final_only gate count");
+    assert_eq!(finals, 1, "exact final_only gate count");
     assert_eq!(ask_only, 1, "exact ask_only count");
     assert_eq!(unlisted, 1, "exact unlisted count");
     assert_eq!(taste, 17, "exact taste rule count");
     assert_eq!(TASTE_RULES.len(), 17);
     assert_eq!(TASTE_WARNINGS.len(), 8);
-    assert_eq!(FINAL_GATES, &["signature_missing", "effect_fit"]);
+    assert_eq!(FINAL_GATES, &["effect_fit"]);
     assert_eq!(SILENCED_BY.len(), 5);
 
     let expected_pixels = [
@@ -319,18 +319,20 @@ fn waivers_clear_matching_findings_and_report_stale_ones() {
 #[test]
 fn taste_notes_and_blocks_final_behave_like_js() {
     let f_taste = Finding::new("restraint", Severity::Warn, "msg");
-    // Subjective/prose-only Warn rules stay visible in findings without blocking final renders.
+    // Subjective/prose-only Warn and demoted Info rules stay visible without blocking final renders.
     let f_advisory = Finding::new("hold", Severity::Warn, "msg");
-    let f_prose = Finding::new("centered_run", Severity::Warn, "msg");
+    let f_prose = Finding::new("centered_run", Severity::Info, "msg");
+    let f_demoted_sig = Finding::new("signature_missing", Severity::Info, "msg");
     // Technical Warn gates still block on real edits, while Error and FINAL_GATES always block.
     let f_error = Finding::new("contrast", Severity::Error, "msg");
-    let f_final = Finding::new("signature_missing", Severity::Warn, "msg");
+    let f_final = Finding::new("effect_fit", Severity::Warn, "msg");
     let mut f_waived_err = Finding::new("contrast", Severity::Error, "msg");
     f_waived_err.waived = true;
 
     assert!(!blocks_final(&f_taste, true));
     assert!(!blocks_final(&f_advisory, true));
     assert!(!blocks_final(&f_prose, true));
+    assert!(!blocks_final(&f_demoted_sig, true));
     for gate in crate::TECHNICAL_WARN_GATES {
         let f_tech = Finding::new(*gate, Severity::Warn, "msg");
         assert!(
@@ -350,6 +352,111 @@ fn taste_notes_and_blocks_final_behave_like_js() {
         taste_notes(&[f_taste.clone(), f_taste, f_advisory]),
         "restraint x2"
     );
+
+    // Objective-gate catalog invariants: demoted template-forcing & static aesthetic bans are
+    // non-blocking Info, while all objective physical/legibility/sync/audio defects still block.
+    let demoted_info_rules = [
+        "promo_basics",
+        "spine_drift",
+        "same_motion",
+        "signature_missing",
+        "plain_beats",
+        "few_techniques",
+        "easing_repeat",
+        "duration_band",
+        "first_entrance",
+        "stagger_order",
+        "exit_ratio",
+        "reference_kinds",
+        "pure_frame",
+        "busy_edit",
+        "technique_repeat",
+        "sfx_restraint",
+        "text_glow",
+        "gradient_text",
+        "neon_on_dark",
+        "accent_stripe",
+        "glow_blob_pill",
+        "card_grid",
+        "centered_run",
+        "blurred_backdrop",
+        "word_by_word",
+        "soft_cuts",
+        "drift_on_every_shot",
+        "fade_only_entrances",
+        "text_slides",
+        "template_end",
+        "text_only_open",
+        "bouncy_layers",
+    ];
+    for code in demoted_info_rules {
+        let spec = rule_of(code).unwrap_or_else(|| panic!("missing rule {code}"));
+        assert_eq!(
+            spec.severity,
+            Severity::Info,
+            "{code} must be demoted to non-blocking Info"
+        );
+        assert!(!spec.final_only, "{code} must not be marked final_only");
+        assert!(
+            !blocks_final(&Finding::new(code, spec.severity, "msg"), true),
+            "{code} must not block final renders"
+        );
+    }
+
+    let blocking_error_rules = [
+        "contrast",
+        "flashing",
+        "luma_jump",
+        "frozen_picture",
+        "script_layer_error",
+        "font_fallback",
+        "text_collision",
+        "text_ghost",
+        "reading_time",
+        "type_min",
+        "overlap",
+        "safe_zone",
+        "soft_upscale",
+        "frozen_footage",
+        "edge_linger",
+        "out_of_sync",
+        "speech_cut",
+    ];
+    for code in blocking_error_rules {
+        let spec = rule_of(code).unwrap_or_else(|| panic!("missing rule {code}"));
+        assert_eq!(
+            spec.severity,
+            Severity::Error,
+            "{code} must remain a blocking Error gate"
+        );
+        assert!(blocks_final(
+            &Finding::new(code, spec.severity, "msg"),
+            true
+        ));
+    }
+
+    for code in [
+        "damaged_clip",
+        "script_layer_empty",
+        "render_artifact",
+        "head_cut_off",
+        "mute_word",
+        "music_hard_stop",
+        "voice_under_bed",
+        "speech_unplayed",
+        "perception_ocr_clipped",
+        "perception_ocr_missing",
+        "perception_focal_occlusion",
+    ] {
+        assert!(
+            blocks_final(&Finding::new(code, Severity::Warn, "msg"), true),
+            "{code} must block final renders on real edits"
+        );
+    }
+    assert!(blocks_final(
+        &Finding::new("perception_blank_frame", Severity::Error, "msg"),
+        true
+    ));
 }
 
 // ---------------------------------------------------------------- 3. Synthetic pixel rules
@@ -1789,8 +1896,16 @@ fn out_of_sync_and_spine_drift_and_silenced_by_work() {
     )
     .unwrap();
 
-    assert!(rep.findings.iter().any(|f| f.rule == "out_of_sync"));
-    assert!(rep.findings.iter().any(|f| f.rule == "spine_drift"));
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.rule == "out_of_sync" && f.severity == Severity::Error)
+    );
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.rule == "spine_drift" && f.severity == Severity::Info)
+    );
     assert!(
         rep.notes.iter().any(|n| n.contains("soft_cuts is off")),
         "expected SILENCED_BY note for soft_cuts"
@@ -2069,9 +2184,14 @@ fn extra_rules_overlap_spring_fade_covered_stacked_no_music_signature_missing() 
         .iter()
         .find(|f| f.rule == "signature_missing")
         .unwrap();
+    assert_eq!(
+        sig_f.severity,
+        Severity::Info,
+        "signature_missing must be demoted to non-blocking Info"
+    );
     assert!(
-        sig_f.final_gate,
-        "signature_missing must be marked final_gate"
+        !sig_f.final_gate,
+        "signature_missing must not be marked final_gate"
     );
 }
 

@@ -1349,8 +1349,33 @@ pub fn follow_last_layers(scene: &mut Scene, was: f64, fps: f64) -> Option<Value
 // Behavior link baking (`engine/behaviorLinks.js`)
 // ---------------------------------------------------------------------------
 
+/// Per-band onset hit curves (`0.0..=1.0`) matching `AudioBands.hits` (`.bands` sidecar).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundBandHits {
+    #[serde(default)]
+    pub all: Vec<f64>,
+    #[serde(default)]
+    pub low: Vec<f64>,
+    #[serde(default)]
+    pub mid: Vec<f64>,
+    #[serde(default)]
+    pub high: Vec<f64>,
+}
+
+impl SoundBandHits {
+    pub fn band(&self, band: kino_schema::AudioBand) -> &[f64] {
+        match band {
+            kino_schema::AudioBand::All => &self.all,
+            kino_schema::AudioBand::Low => &self.low,
+            kino_schema::AudioBand::Mid => &self.mid,
+            kino_schema::AudioBand::High => &self.high,
+        }
+    }
+}
+
 /// Measured audio band levels supplied by the caller for `behavior.audio` baking.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoundLevelData {
     pub rate: f64,
@@ -1362,10 +1387,137 @@ pub struct SoundLevelData {
     pub mid: Vec<f64>,
     #[serde(default)]
     pub high: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hits: Option<SoundBandHits>,
+}
+
+impl SoundLevelData {
+    pub fn band(&self, band: kino_schema::AudioBand) -> &[f64] {
+        match band {
+            kino_schema::AudioBand::All => &self.all,
+            kino_schema::AudioBand::Low => &self.low,
+            kino_schema::AudioBand::Mid => &self.mid,
+            kino_schema::AudioBand::High => &self.high,
+        }
+    }
 }
 
 const FOLLOW_RATE: f64 = 60.0;
 const LEVEL_RATE: f64 = 30.0;
+/// Default anticipation lead in project frames when `behavior.audio.hits` is enabled
+/// without an explicit `lead` override, so motion leans into each transient (-2..0 frames)
+/// instead of reacting behind the beat.
+pub const DRIVE_DEFAULT_HIT_LEAD: u32 = 2;
+/// Default envelope release length in project frames (`engine/musicDrive.js DRIVE_RELEASE`).
+pub const DRIVE_DEFAULT_RELEASE: u32 = 6;
+const MAX_DRIVE_FRAMES: u32 = 60;
+const BAND_STRONG_SHARE: f64 = 0.04;
+const BAND_HIT_FLOOR: f64 = 0.12;
+
+fn audio_drives_envelope(audio: &kino_schema::AudioBehavior) -> bool {
+    audio.hits.unwrap_or(false)
+        || audio.lead.is_some()
+        || audio.attack.is_some()
+        || audio.release.is_some()
+}
+
+/// Fallback onset-hit extraction matching `kino_audio::analyze::hits_of` when a caller supplies
+/// raw band levels without precomputed `hits`.
+fn band_hits_from_levels(levels: &[f64]) -> Vec<f64> {
+    if levels.is_empty() {
+        return Vec::new();
+    }
+    let mut rises = Vec::with_capacity(levels.len());
+    rises.push(0.0);
+    for i in 1..levels.len() {
+        rises.push((levels[i] - levels[i - 1]).max(0.0));
+    }
+    let mut positive: Vec<f64> = rises.iter().copied().filter(|&r| r > 0.0).collect();
+    positive.sort_by(|a, b| b.total_cmp(a));
+    let take_count = ((rises.len() as f64 * BAND_STRONG_SHARE).ceil() as usize).max(1);
+    let top = &positive[..positive.len().min(take_count)];
+    let strong = if top.is_empty() {
+        0.0
+    } else {
+        top.iter().sum::<f64>() / top.len() as f64
+    };
+    rises
+        .into_iter()
+        .map(|rise| {
+            let hit = if strong > 0.0 {
+                (rise / strong).min(1.0)
+            } else {
+                0.0
+            };
+            if hit >= BAND_HIT_FLOOR {
+                round3(hit)
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+/// Driven hit envelope in `0.0..=1.0` at `seconds` (`engine/musicDrive.js driveEnvelope`).
+///
+/// Each impulse in `signal` (sampled at `rate` Hz) begins rising `lead_frames` before its
+/// timestamp, eases in quadratically over `attack_frames` (peaking at `t_hit - lead + attack`),
+/// and eases out quadratically over `release_frames`. Overlapping peaks keep the maximum.
+pub fn drive_envelope(
+    signal: &[f64],
+    rate: f64,
+    seconds: f64,
+    lead_frames: u32,
+    attack_frames: u32,
+    release_frames: u32,
+    fps: f64,
+) -> f64 {
+    if signal.is_empty() || !rate.is_finite() || rate <= 0.0 || !seconds.is_finite() {
+        return 0.0;
+    }
+    let frame = 1.0
+        / if fps.is_finite() && fps > 0.0 {
+            fps
+        } else {
+            30.0
+        };
+    let early = f64::from(lead_frames.min(MAX_DRIVE_FRAMES)) * frame;
+    let rise = f64::from(attack_frames.min(MAX_DRIVE_FRAMES)) * frame;
+    let fall = f64::from(release_frames.clamp(1, MAX_DRIVE_FRAMES)) * frame;
+    let first_f = ((seconds + early - rise - fall) * rate - 1e-9).ceil();
+    let last_f = ((seconds + early) * rate + 1e-9).floor();
+    if last_f < 0.0 {
+        return 0.0;
+    }
+    let first = first_f.max(0.0) as usize;
+    let last = (last_f as usize).min(signal.len() - 1);
+    if first > last {
+        return 0.0;
+    }
+    let mut level = 0.0_f64;
+    for (index, &value) in signal.iter().enumerate().take(last + 1).skip(first) {
+        if !value.is_finite() || value <= level {
+            continue;
+        }
+        let since = seconds - (index as f64 / rate - early);
+        let shape = if since < -1e-9 {
+            0.0
+        } else if rise > 0.0 && since < rise {
+            let u = (since.max(0.0) / rise).clamp(0.0, 1.0);
+            u * u
+        } else if since - rise < fall {
+            let u = ((since - rise).max(0.0) / fall).clamp(0.0, 1.0);
+            (1.0 - u) * (1.0 - u)
+        } else {
+            0.0
+        };
+        let shaped = value * shape;
+        if shaped > level {
+            level = shaped;
+        }
+    }
+    level
+}
 
 fn sample_grid(duration: f64, rate: f64) -> (f64, usize) {
     let fitted = rate.min((MAX_TRACK_VALUES - 1) as f64 / duration.max(1e-9));
@@ -1397,6 +1549,10 @@ pub fn refresh_behavior_links(
     document: &mut Document,
     sound_levels: Option<&HashMap<String, SoundLevelData>>,
 ) -> Result<(), OpsError> {
+    let project_fps = document
+        .fps
+        .unwrap_or(kino_schema::FrameRate::DEFAULT_PROJECT)
+        .as_f64();
     for scene in &mut document.scenes {
         let mut linked_layer_indices = Vec::new();
         for (idx, layer) in scene.layers.iter().enumerate() {
@@ -1431,6 +1587,7 @@ pub fn refresh_behavior_links(
             done: &mut HashSet<usize>,
             visiting: &mut HashSet<usize>,
             sound_levels: Option<&HashMap<String, SoundLevelData>>,
+            project_fps: f64,
         ) -> Result<(), OpsError> {
             if done.contains(&idx) || !linked.contains(&idx) {
                 return Ok(());
@@ -1483,7 +1640,15 @@ pub fn refresh_behavior_links(
                                     "behavior.follow.layer can't be the layer itself".to_string(),
                                 ));
                             }
-                            refresh_idx(scene, li, linked, done, visiting, sound_levels)?;
+                            refresh_idx(
+                                scene,
+                                li,
+                                linked,
+                                done,
+                                visiting,
+                                sound_levels,
+                                project_fps,
+                            )?;
                             let leader = &scene.layers[li];
                             follow.layer = leader.id.clone();
                             let mut props: Vec<String> = Vec::new();
@@ -1543,15 +1708,37 @@ pub fn refresh_behavior_links(
                         }
                         if let Some(file) = sound_levels.and_then(|m| m.get(&sound.src)) {
                             audio.layer = sound.id.clone();
-                            let band_slice = match audio.band.unwrap_or_default() {
-                                kino_schema::AudioBand::All => &file.all,
-                                kino_schema::AudioBand::Low => &file.low,
-                                kino_schema::AudioBand::Mid => &file.mid,
-                                kino_schema::AudioBand::High => &file.high,
+                            let band = audio.band.unwrap_or_default();
+                            let use_hits = audio.hits.unwrap_or(false);
+                            let derived_hits = (use_hits && file.hits.is_none())
+                                .then(|| band_hits_from_levels(file.band(band)));
+                            let band_slice: &[f64] = if use_hits {
+                                if let Some(ref hits) = file.hits {
+                                    hits.band(band)
+                                } else {
+                                    derived_hits.as_deref().unwrap_or(&[])
+                                }
+                            } else {
+                                file.band(band)
                             };
+                            let shaped = audio_drives_envelope(audio);
+                            let lead = audio
+                                .lead
+                                .unwrap_or(if use_hits { DRIVE_DEFAULT_HIT_LEAD } else { 0 })
+                                .min(MAX_DRIVE_FRAMES);
+                            let attack = audio.attack.unwrap_or(lead).min(MAX_DRIVE_FRAMES);
+                            let release = audio
+                                .release
+                                .unwrap_or(DRIVE_DEFAULT_RELEASE)
+                                .clamp(1, MAX_DRIVE_FRAMES);
                             let range = media_playback_range(sound, scene.duration);
                             let dur = duration.max(0.0);
-                            let (rate, count) = sample_grid(dur, LEVEL_RATE);
+                            let sample_rate = if shaped {
+                                LEVEL_RATE.max(project_fps.clamp(1.0, 120.0))
+                            } else {
+                                LEVEL_RATE
+                            };
+                            let (rate, count) = sample_grid(dur, sample_rate);
                             let mut vals = Vec::with_capacity(count);
                             for i in 0..count {
                                 let t = start + (i as f64 / rate).min(dur);
@@ -1561,16 +1748,37 @@ pub fn refresh_behavior_links(
                                     continue;
                                 }
                                 let sec = media_sound_time(sound, t).max(0.0);
+                                if shaped {
+                                    let driven = drive_envelope(
+                                        band_slice,
+                                        file.rate,
+                                        sec,
+                                        lead,
+                                        attack,
+                                        release,
+                                        project_fps,
+                                    );
+                                    vals.push(Value::from(round3(driven)));
+                                    continue;
+                                }
                                 let at = sec * file.rate;
                                 let fi = at.floor() as usize;
                                 let a = band_slice.get(fi).copied().unwrap_or(0.0);
                                 let b = band_slice.get(fi + 1).copied().unwrap_or(a);
                                 vals.push(Value::from(round3(a + (b - a) * (at - fi as f64))));
                             }
-                            audio.levels = Some(serde_json::json!({
-                                "rate": rate,
-                                "values": vals,
-                            }));
+                            audio.levels = Some(if shaped {
+                                serde_json::json!({
+                                    "rate": rate,
+                                    "values": vals,
+                                    "shaped": true,
+                                })
+                            } else {
+                                serde_json::json!({
+                                    "rate": rate,
+                                    "values": vals,
+                                })
+                            });
                         } else if audio.levels.is_none() {
                             return Err(OpsError::Operation(format!(
                                 "behavior.audio: the sound of \"{}\" has not been measured; send this edit through kino's edit tool, which measures it",
@@ -1601,6 +1809,7 @@ pub fn refresh_behavior_links(
                 &mut done,
                 &mut visiting,
                 sound_levels,
+                project_fps,
             )?;
         }
     }

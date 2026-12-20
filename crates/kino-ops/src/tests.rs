@@ -2347,3 +2347,227 @@ fn fit_new_text_uses_unified_portrait_safe_area() {
     assert_eq!(fitted.width, safe.width);
     assert_eq!(fitted.text_resize, TextResize::Height);
 }
+
+#[test]
+fn behavior_audio_hits_anticipates_and_peaks_on_transient() {
+    let fps = 30.0_f64;
+    let total_frames = 90usize;
+    let hit_frame = 30usize; // t = 1.0s
+    let mut low_levels = vec![0.05; total_frames];
+    let mut low_hits = vec![0.0; total_frames];
+    low_levels[hit_frame] = 0.95;
+    low_levels[hit_frame + 1] = 0.85;
+    low_levels[hit_frame + 2] = 0.70;
+    low_hits[hit_frame] = 1.0;
+
+    // Deserialize from `.bands`-compatible JSON (matching `AudioBands` with `hits`).
+    let level_data: SoundLevelData = serde_json::from_value(json!({
+        "rate": fps,
+        "all": low_levels,
+        "low": low_levels,
+        "mid": vec![0.0; total_frames],
+        "high": vec![0.0; total_frames],
+        "hits": {
+            "all": low_hits,
+            "low": low_hits,
+            "mid": vec![0.0; total_frames],
+            "high": vec![0.0; total_frames],
+        }
+    }))
+    .expect("deserialize SoundLevelData with hits");
+    let mut sound_levels = std::collections::HashMap::new();
+    sound_levels.insert("/api/media/song.mp3".to_string(), level_data);
+
+    let build_doc = |lead: Option<u32>, attack: Option<u32>, release: Option<u32>| {
+        let mut doc = doc_with_scene("s1");
+        doc.fps = Some(FrameRate::FPS_30);
+        doc.scenes[0].duration = 3.0;
+        let song = make_media_layer(
+            "song",
+            "Song",
+            LayerType::Audio,
+            "/api/media/song.mp3",
+            0.0,
+            3.0,
+            3.0,
+        );
+        let mut card = rect_layer("card", "Card", 100.0, 100.0, 400.0, 300.0);
+        card.scale_x = 1.0;
+        card.scale_y = 1.0;
+        let mut anim: TimedAnimation = serde_json::from_value(json!({
+            "id": "a1",
+            "name": "Hit pulse",
+            "start": 0.0,
+            "duration": 3.0,
+            "easing": "linear",
+            "from": { "scaleX": 1.0 },
+            "to": { "scaleX": 1.0 },
+            "enabled": true
+        }))
+        .expect("timed animation");
+        anim.behavior = Some(kino_schema::BehaviorSpec {
+            audio: Some(kino_schema::AudioBehavior {
+                layer: "song".to_string(),
+                band: Some(kino_schema::AudioBand::Low),
+                amount: kino_schema::AmountSpec::Scalar(0.25),
+                smoothing: Some(0.15),
+                hits: Some(true),
+                lead,
+                attack,
+                release,
+                shake: None,
+                levels: None,
+            }),
+            ..Default::default()
+        });
+        card.animations.push(Animation::Custom(anim));
+        doc.scenes[0].layers = vec![song, card];
+        doc
+    };
+
+    // Default `hits: true` anticipates into the transient (-2..0 frames) and peaks right on frame 30.
+    let mut doc = build_doc(None, None, None);
+    refresh_behavior_links(&mut doc, Some(&sound_levels)).expect("refresh default hit link");
+    let card = &doc.scenes[0].layers[1];
+    let Animation::Custom(anim) = &card.animations[0] else {
+        panic!("expected custom anim");
+    };
+    let levels = anim
+        .behavior
+        .as_ref()
+        .unwrap()
+        .audio
+        .as_ref()
+        .unwrap()
+        .levels
+        .as_ref()
+        .expect("baked levels");
+    assert_eq!(levels["shaped"], json!(true));
+
+    let ctx = kino_anim::EvalContext::default();
+    let scales: Vec<f64> = (0..total_frames)
+        .map(|f| {
+            kino_anim::evaluate_layer(card, f as f64 / fps, &ctx)
+                .unwrap()
+                .scale_x
+        })
+        .collect();
+    // Motion leans into the hit: already rising at hit_frame - 1 (1 frame before transient).
+    assert!(
+        scales[hit_frame - 1] > 1.01,
+        "expected anticipation rise 1 frame before hit, got {}",
+        scales[hit_frame - 1]
+    );
+    let peak_frame = scales
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .unwrap()
+        .0;
+    let delta_frames = peak_frame as i32 - hit_frame as i32;
+    assert!(
+        (-3..=1).contains(&delta_frames),
+        "expected hit-locked peak within -3..+1 frames of transient, got {delta_frames} (peak={peak_frame}, hit={hit_frame})"
+    );
+    assert_eq!(
+        peak_frame, hit_frame,
+        "default hits should peak on hit frame"
+    );
+    assert!((scales[peak_frame] - 1.25).abs() < 1e-3);
+    // Decays smoothly after release (6 frames).
+    assert!((scales[hit_frame + 7] - 1.0).abs() < 1e-3);
+
+    // Explicit negative-frame lead anticipation: lead=3, attack=1 peaks 2 frames before the hit (-2).
+    let mut early_doc = build_doc(Some(3), Some(1), Some(4));
+    refresh_behavior_links(&mut early_doc, Some(&sound_levels)).expect("refresh early lead link");
+    let early_card = &early_doc.scenes[0].layers[1];
+    let early_scales: Vec<f64> = (0..total_frames)
+        .map(|f| {
+            kino_anim::evaluate_layer(early_card, f as f64 / fps, &ctx)
+                .unwrap()
+                .scale_x
+        })
+        .collect();
+    let early_peak = early_scales
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .unwrap()
+        .0;
+    let early_delta = early_peak as i32 - hit_frame as i32;
+    assert_eq!(
+        early_delta, -2,
+        "lead=3 attack=1 should peak 2 frames before transient (-2)"
+    );
+    assert!((early_scales[early_peak] - 1.25).abs() < 1e-3);
+}
+
+#[test]
+fn behavior_audio_without_hit_fields_preserves_raw_levels() {
+    let mut doc = doc_with_scene("s1");
+    doc.scenes[0].duration = 1.0;
+    let song = make_media_layer(
+        "song",
+        "Song",
+        LayerType::Audio,
+        "/api/media/song.mp3",
+        0.0,
+        1.0,
+        1.0,
+    );
+    let mut card = rect_layer("card", "Card", 0.0, 0.0, 200.0, 200.0);
+    let mut anim: TimedAnimation = serde_json::from_value(json!({
+        "id": "a1",
+        "name": "Energy",
+        "start": 0.0,
+        "duration": 1.0,
+        "easing": "linear",
+        "from": { "opacity": 0.5 },
+        "to": { "opacity": 0.5 },
+        "enabled": true
+    }))
+    .expect("timed animation");
+    anim.behavior = Some(kino_schema::BehaviorSpec {
+        audio: Some(kino_schema::AudioBehavior {
+            layer: "song".to_string(),
+            band: Some(kino_schema::AudioBand::All),
+            amount: kino_schema::AmountSpec::Scalar(0.5),
+            smoothing: Some(0.1),
+            hits: None,
+            lead: None,
+            attack: None,
+            release: None,
+            shake: None,
+            levels: None,
+        }),
+        ..Default::default()
+    });
+    card.animations.push(Animation::Custom(anim));
+    doc.scenes[0].layers = vec![song, card];
+
+    let mut sound_levels = std::collections::HashMap::new();
+    sound_levels.insert(
+        "/api/media/song.mp3".to_string(),
+        SoundLevelData {
+            rate: 30.0,
+            all: vec![0.4; 31],
+            ..Default::default()
+        },
+    );
+    refresh_behavior_links(&mut doc, Some(&sound_levels)).expect("refresh raw levels");
+    let Animation::Custom(anim) = &doc.scenes[0].layers[1].animations[0] else {
+        panic!("expected custom anim");
+    };
+    let levels = anim
+        .behavior
+        .as_ref()
+        .unwrap()
+        .audio
+        .as_ref()
+        .unwrap()
+        .levels
+        .as_ref()
+        .unwrap();
+    assert!(levels.get("shaped").is_none());
+    assert_eq!(levels["values"][0], json!(0.4));
+}

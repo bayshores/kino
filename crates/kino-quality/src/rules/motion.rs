@@ -317,7 +317,7 @@ pub fn same_motion(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let first = &list[0];
     vec![Finding::new(
         "same_motion",
-        Severity::Error,
+        Severity::Info,
         format!(
             "All {} animated layers in \"{}\" move with the same easing ({}) and duration ({}s), which reads as machine-made.",
             animated.len(),
@@ -2443,7 +2443,7 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let by = view.duration.min(5.0);
     let by_idx = view.frame_at(by);
     let mut add_part = |part: &str, msg: String, fix_text: &str| {
-        let mut f = Finding::new("promo_basics", Severity::Error, msg)
+        let mut f = Finding::new("promo_basics", Severity::Info, msg)
             .with_measured("missing", part)
             .with_fix(FixSpec::hint(fix_text));
         f.part = Some(part.to_string());

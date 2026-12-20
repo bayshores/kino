@@ -88,13 +88,15 @@ pub use grouping::{
     visible_box_style_effect, with_drawn_box, world_matrix_of,
 };
 pub use helpers::{
-    BOARD_FOLLOW_SECONDS, BoardSpanSnapshot, FrameShotResult, HAND_DRAWN_EASING, OutlineTextResult,
-    SoundLevelData, apply_poses, apply_project_update, apply_style_text_range, board_span_before,
-    color_filter_steps, convert_layer_to_shape, draws_stroke, extract_focus_anchor, fit_new_text,
-    follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length, frame_shot,
-    kept_waivers, normalize_letterbox_value, normalize_scene_finish_value, normalize_shutter_angle,
-    outline_text_layers, patch_text_layer, refresh_behavior_links, resize_text_layer_schema,
-    script_patch, settle_deleted_moves, with_doodle, with_waiver, without_waiver,
+    BOARD_FOLLOW_SECONDS, BoardSpanSnapshot, DRIVE_DEFAULT_HIT_LEAD, DRIVE_DEFAULT_RELEASE,
+    FrameShotResult, HAND_DRAWN_EASING, OutlineTextResult, SoundBandHits, SoundLevelData,
+    apply_poses, apply_project_update, apply_style_text_range, board_span_before,
+    color_filter_steps, convert_layer_to_shape, draws_stroke, drive_envelope, extract_focus_anchor,
+    fit_new_text, follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length,
+    frame_shot, kept_waivers, normalize_letterbox_value, normalize_scene_finish_value,
+    normalize_shutter_angle, outline_text_layers, patch_text_layer, refresh_behavior_links,
+    resize_text_layer_schema, script_patch, settle_deleted_moves, with_doodle, with_waiver,
+    without_waiver,
 };
 pub use masking::{
     CreateMaskResult, RemoveMasksResult, create_mask, is_mask_group, remove_masks,
