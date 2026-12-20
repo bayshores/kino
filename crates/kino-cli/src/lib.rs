@@ -36,27 +36,29 @@ pub const ALL_COMMANDS: &[&str] = &[
 pub const HELP_TEXT: &str = "\
 kino: make motion videos from the command line or an AI agent.
 
-  kino status                          the open project as an outline
+  kino status                          open project outline, Pre-Action Cheat Sheet, plan and inbox
+  kino library inspire search=\"editorial launch film\"   search vetted references into RefDna
+  kino library inspire name=\"save yt:tgEWNHVbk3U\"       extract 7-signal Vision + Oklab + CLAP RefDna
+  kino notes try auto=true             render 3 contrasting 6s sketches (or kind=sound to audition audio)
+  kino look try                        inspect rendered sketch frames before picking
+  kino edit '[{\"op\":\"compose\",\"from\":\"dna\",\"ref\":\"yt:tgEWNHVbk3U\",\"footage\":[\"M1\",\"M2\"]}]'
   kino edit ops.json                   apply operations from a file (or - for stdin)
-  kino edit '[{\"op\":\"update_layer\",\"layer\":\"title\",\"properties\":{\"fill\":\"#ff5500\"}}]'
-  kino check                           problems and their fixes
+  kino check                           objective physical, legibility and sync defects with fix ops
   kino check fix=auto                  apply the fixes marked (auto)
-  kino look sheet                      the scene in one image (saved as a PNG; the path is printed)
-  kino look frame t=2.5                one frame
-  kino look try A                      frames of a notes try / sketch option (or t=, from=/to=, times=)
-  kino look source layer=clip t=2      a clip's whole frame, crop and boxes
-  kino look board page=2               the storyboard, 4 shots a page
+  kino look review                     review key moments and seams (or look versus for RefDna deltas)
+  kino look source layer=clip t=2      a clip's whole frame, crop and subject boxes
+  kino look frame t=2.5                one rendered frame (or look sheet for 12 shots)
   kino inspect title \"text[fontSize>40]\"   (or layers=title,body)
   kino render start quality=final out=~/Movies && kino render wait
-  kino library op add_animation        one operation's fields
+  kino library op compose              one operation's fields
   kino history                         turns; kino history revert T3 undoes one
-  kino notes add \"Make the logo bigger\" layer=logo
-  kino project create id=launch name=\"Launch\" duration=15
-  kino project import /path/to/logo.png   (or path=~/logo.png)
+  kino notes brief ask=\"30s product launch from my clips\"
+  kino project create id=launch name=\"Launch\" duration=30
+  kino project import /path/to/clip.mp4   (or path=~/clip.mp4)
 
   key=value sets any field (values are read as JSON when they can be: t=2 full=true).
   Dot-nested keys work too: options.fps=60. @file or - reads JSON input.
-  A JSON object after the verb sets all fields: kino look '{\"mode\":\"zoom\",\"layer\":\"logo\"}'.
+  A JSON object after the verb sets all fields: kino look '{\"mode\":\"versus\"}'.
   Fields are never --flags: kino look frame t=3, not --time 3. The only options are below.
 
 Options go before or after the verb: kino --project launch status, kino status --project launch.

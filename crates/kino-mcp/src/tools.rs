@@ -112,23 +112,20 @@ pub const ALWAYS_LOAD_TOOLS: &[&str] = &["status", "edit", "check", "look"];
 
 /// Server instructions returned during `initialize` (stays under 4,096 characters).
 pub const AGENT_INSTRUCTIONS: &str = concat!(
-    "kino makes motion videos: animated promos, social clips, explainers, title cards, logo animations, kinetic text and captions, rendered to MP4, GIF, WebM, MOV, PNG or Lottie. Use kino's tools whenever the person wants a video or animation made, changed, checked or exported. The loop: mcp__kino__status (read the open project) → mcp__kino__edit (all changes for a step in one call) → mcp__kino__check (quality gates) → mcp__kino__look (see rendered frames) → mcp__kino__render (export the file).\n\n",
-    "Load the other tools by searching for them when needed: mcp__kino__project (create, open, import media and fonts, share), mcp__kino__library (exact op fields, easings, fonts, recipes), mcp__kino__inspect (exact layer details), mcp__kino__history (undo a turn, restore a version) and mcp__kino__notes (the plan and the person's notes). Installed as a plugin, the names start with mcp__plugin_kino_kino__ instead.\n\n",
-    "How to work:\n",
-    "- Start with status, and deal with notes in its inbox first. A person may be watching in the kino app and can leave notes, approve or undo.\n",
-    "- New video: project create, then the brief from the chat (notes brief; library guide direction), then notes set_plan with a few steps; set_plan {done:[n]} ticks one off.\n",
-    "- Every answer ends with next: the most likely next call, written out. When unsure, send it as it is; put your own words where it has <angle brackets>.\n",
-    "- Read each edit's receipt instead of calling status again. Refer to layers, scenes and animations by name or code (L1, s1, A1).\n",
-    "- A refused edit saves nothing: its next call resends it with the fix (retry and fix).\n",
-    "- Check errors (in a real edit, warnings too, but not taste ones) block a final render; check fix:\"auto\" applies the safe fixes.\n",
-    "- Ask each stop when status next: names it (notes checkpoint). A stop may answer waiting_for_you: the person answers it in kino; tell them in one line, then notes wait. Until they answer, writes answer {waiting}; a reply in chat goes in notes answer.\n",
-    "- A question for the person with 2 to 4 answers (a length, a song, a wording) goes in the app, not the chat: notes {action:\"ask\", question, options:[{name, detail}], recommend:\"A\"}, then notes {action:\"ask\", id} waits for their answer.\n",
-    "- Look once per pass, then look mode:\"changed\" after fixes. Before a final render, look mode:\"review\" until every moment is reviewed, and fix what it shows.\n",
-    "- Media belongs to the person: prefer their own files and licensed CC or Commons sources. Only import external URLs or third-party clips they provide or ask for, and keep source credits with each file so they can review rights before publishing.\n",
-    "- Footage: look mode:\"source\" shows every clip (never FFmpeg sheets, grabs or re-encodes). To crop it to another shape, look source on its layer first, then mark the subject (library guide framing).\n",
-    "- Unsure of an op's fields: library topic:\"op\". Without the kino skill: library topic:\"guide\".\n",
-    "- If a tool says kino is not running, ask the person to open the kino app.\n",
-    "- Every tool takes why (a few words: the reason for this call) and next (what you do after it); the person watching sees them. project defaults to the open one; scene is a name or code (s1)."
+    "kino makes motion videos: footage-led films, promos, social clips, explainers, kinetic typography and music cut to the beat, rendered to MP4, GIF, WebM, MOV, PNG or Lottie. Use kino's tools whenever the person wants a video or animation made, changed, checked or exported. The loop: mcp__kino__status (project + Pre-Action Cheat Sheet) -> mcp__kino__edit (all changes for a step in one call) -> mcp__kino__check (objective defects) -> mcp__kino__look (real rendered frames) -> mcp__kino__render (export).\n\n",
+    "Load the other tools by searching for them when needed: mcp__kino__project (create, open, import media and fonts, share), mcp__kino__library (inspire RefDna, op fields, fonts, moves, blocks), mcp__kino__inspect (exact layer details), mcp__kino__history (undo a turn, restore a version) and mcp__kino__notes (brief, try sketches/sound auditions, plan, notes). Installed as a plugin, the names start with mcp__plugin_kino_kino__ instead.\n\n",
+    "5-Step Cinema Workflow (First-Try Right):\n",
+    "- Start with status and answer inbox notes first. A person may be watching in the kino app and can leave notes, approve or undo.\n",
+    "- 1) Import all footage and audio (project import), then run status, notes brief {ask}, and look mode:\"source\" to read the Pre-Action Cheat Sheet (usable clip spans, safe zones, speech boundaries, contrast tokens).\n",
+    "- 2) Study 2 vetted references into RefDna: library {topic:\"inspire\", search} -> skip doubt:/same frames slop -> save 2 high-richnessScore refs (name:\"save yt:...\").\n",
+    "- 3) Audition sound (notes {action:\"try\", kind:\"sound\"}) or render 3 contrasting 6s sketches (notes {action:\"try\", auto:true}) and inspect real frames with look {mode:\"try\"} before picking.\n",
+    "- 4) Build the full cut in 1-call DNA transfer ops: edit compose {from:\"dna\", ref, footage:[...]}, color_match {to:\"dna\", optics:true} (linear-hdr + Oklab), set_font {from:\"dna\"}, place_sounds {from:\"dna\"}, J/L-cuts (audioLead/audioTrail), audioFx, and optical transitions.\n",
+    "- 5) Inspect look mode:\"review\" and look mode:\"versus\" (structural DNA deltas), fix objective physical/legibility/sync defects with check fix:\"auto\" (taste findings are advisory), then render quality:\"final\".\n",
+    "- Every answer ends with next: the most likely next call. Read each edit's receipt instead of calling status again; refer to items by name or code (L1, s1, A1). A refused edit saves nothing: resend via retry and fix.\n",
+    "- Ask stops when status next: names them (notes checkpoint). A waiting_for_you stop or 2-to-4-option choice (notes {action:\"ask\", question, options, recommend:\"A\"}) is answered in the kino app: tell them in one line, then notes wait (chat replies go in notes answer).\n",
+    "- Media belongs to the person: prefer their own files and CC/Commons sources, keep source credits, and never decode 4K or run FFmpeg grabs (use look mode:\"source\" and mark_subject).\n",
+    "- Unsure of an op's fields: library topic:\"op\". Without the kino skill: library topic:\"guide\". If kino is not running, ask the person to open the kino app.\n",
+    "- Every tool takes why (a few words) and next (what follows); project defaults to the open one and scene is a name or code (s1)."
 );
 
 /// Extra instruction paragraph included when `claude/channel` notifications are enabled.
@@ -523,7 +520,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                 "description",
                 JsonNode::s(concat!(
                     "Apply ops in one revision; returns receipt (codes, changes, check counts). Each op: {op, ...fields}; refs use name, code (L3, s1, A2) or layer.kind.\n",
-                    "Core: add_layer {layerType, name, properties, animations?}, update_layer, delete_layer, add_animation {layer, preset, start, duration}, set_font. Refused edit: {retry:\"E1\", fix:{\"3\":{fields}}}."
+                    "DNA transfer: compose {from:\"dna\", ref?, footage:[...]}, color_match {to:\"dna\"|\"yt:<id>\", optics:true}, set_font {from:\"dna\"}, place_sounds {from:\"dna\"}. Core: add_layer (audioLead/audioTrail/audioFx), update_layer, add_animation. Refused: {retry:\"E1\", fix:{\"3\":{fields}}}."
                 )),
             ),
             (
@@ -537,7 +534,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                                 (
                                     "description",
                                     JsonNode::s(
-                                        "compose {format, look, duration, beats} or format {name, slots} build scenes/videos. Layout/blocks/cues: library blocks. at: seconds, after:x, with:x, cue:x, auto.",
+                                        "Footage-led compose {from:\"dna\", footage:[...]} or {footage, music}; color_match/set_font/place_sounds transfer RefDna; optical moves/transitions; library op for fields. at: seconds, after:x, with:x, cue:x, auto.",
                                     ),
                                 ),
                                 ("minItems", JsonNode::Int(1)),
@@ -959,7 +956,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "set_plan {steps|done}; add {text}; reply {id, text}; resolve/keep {id}; brief {fields?, log?, no_playback?}; deck {reroll|swap}; checkpoint {id}; answer {id, rev, words, read_as, rejected?}; ask {question, options}; release; judge {refs}; intents {beats}; viewer/critique {rev, ...}; verdict {of, rev, words, best}; needs {items|id}; publish {where}.",
+                    "brief {ask|fields?}; try {auto:true | kind:\"sound\"} (3 rendered sketches or sound auditions); set_plan {steps|done}; add/reply/resolve/keep; deck {reroll|swap}; checkpoint {id}; answer {id, rev, words, read_as}; ask {question, options}; release; judge; intents; viewer/critique; verdict; needs; publish.",
                 ),
             ),
             (
@@ -2119,16 +2116,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after adding notes action "wait".
-        assert_eq!(tools_hash(&tools), "b1b27b68a3977ea0");
+        // Catalog hash after updating edit/notes descriptions for footage-first RefDna + sketches.
+        assert_eq!(tools_hash(&tools), "1ec0c9ec433537b0");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_156);
-        assert_eq!(report.definition_tokens, 4_837);
+        assert_eq!(report.definition_chars, 10_252);
+        assert_eq!(report.definition_tokens, 4_882);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));

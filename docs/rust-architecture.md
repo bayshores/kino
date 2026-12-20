@@ -42,7 +42,7 @@ JavaScript reference lives at git tag `archive/js-reference`).
   copy/paste) through strict validation rules.
 - **`kino-blocks`**: Expands high-level creative building blocks (recipes, looks, moves, card
   decks, and footage assembly) into standard edits.
-- **`kino-quality`**: Runs all 155 quality rules (28 errors, 111 warnings, 16 info), parallel
+- **`kino-quality`**: Runs all 155 quality rules (25 errors, 84 warnings, 46 info), parallel
   scene checks, waivers, and automatic fixes.
 
 ### Layer 2: Persistent Storage (1 crate)
@@ -70,7 +70,7 @@ JavaScript reference lives at git tag `archive/js-reference`).
 - **`kino-server`**: Exposes the agent service and dashboard endpoints over Axum HTTP, Server-Sent
   Events (SSE), and WebSockets, including anonymous capability share links.
 - **`kino-mcp`**: Speaks stdio JSON-RPC 2.0 to coding agents, serving the exact 10-tool catalog
-  (`5,792 / 5,800` tokens, SHA-256 hash `b552bd9d41318fdc`) and MCP preview payloads.
+  (`4,882 / 5,800` tokens, SHA-256 hash `1ec0c9ec433537b0`) and MCP preview payloads.
 - **`kino-cli`**: Parses terminal commands and forwards verbs or runs local workflows (`serve`,
   `mcp`, `setup`, `doctor`, `watch`).
 
