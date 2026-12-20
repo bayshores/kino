@@ -198,8 +198,9 @@ piece names its source file.
 
 [AGPL-3.0-only](LICENSE). Full third-party license notices and source pointers live in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Plus Jakarta Sans,
-DM Mono, JetBrains Mono, and Unbounded keep their SIL Open Font Licenses
-([assets/fonts](assets/fonts/README.md), [assets/licenses/Unbounded-OFL.txt](assets/licenses/Unbounded-OFL.txt)).
+DM Mono, JetBrains Mono, Unbounded, and Bodoni Moda keep their SIL Open Font Licenses
+([assets/fonts](assets/fonts/README.md), [assets/licenses/Unbounded-OFL.txt](assets/licenses/Unbounded-OFL.txt),
+[assets/licenses/BodoniModa-OFL.txt](assets/licenses/BodoniModa-OFL.txt)).
 Animated GIF encoding links the [`gifski`](https://github.com/ImageOptim/gifski/blob/main/LICENSE)
 (AGPL-3.0-or-later) and `imagequant` (GPL-3.0-or-later, [assets/licenses/GPL-3.0.txt](assets/licenses/GPL-3.0.txt))
 Rust crates in `kino-render-gpu` (compatible with kino's AGPL-3.0-only), and the external `gifski`

@@ -85,6 +85,9 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **Unbounded** (SIL OFL-1.1, Copyright 2022 The Unbounded Project Authors): display lettering used
   in the stage wordmark SVGs (`crates/kino-ui/assets/stage-wordmarks/*.svg`); full license text in
   [assets/licenses/Unbounded-OFL.txt](assets/licenses/Unbounded-OFL.txt).
+- **Bodoni Moda** (SIL OFL-1.1, Copyright 2020 The Bodoni Moda Project Authors): editorial serif
+  display lettering used in the stage wordmark SVGs (`crates/kino-ui/assets/stage-wordmarks/*.svg`);
+  full license text in [assets/licenses/BodoniModa-OFL.txt](assets/licenses/BodoniModa-OFL.txt).
 - **Open-foundry catalog** (Velvetyne, Collletttivo, and independent SIL OFL-1.1 designers,
   downloaded on demand from pinned commits with SHA-256 verification): full OFL-1.1 texts and
   attributions in `assets/foundry-fonts.json`.
