@@ -1299,3 +1299,280 @@ fn general_wipes_diamond_barn_and_repeater_bounds() {
         wb.width
     );
 }
+
+#[test]
+fn continuous_velocity_spring_preserves_momentum_across_chained_targets() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "spring-box");
+    layer.x = 0.0;
+    layer.y = 100.0;
+    let spring = kino_schema::SpringPhysicsSpec {
+        stiffness: 180.0,
+        damping: 14.0,
+        mass: 1.0,
+        initial_velocity: 0.0,
+    };
+    let mut anim1 = TimedAnimation {
+        id: "sp1".into(),
+        name: "Move Right".into(),
+        start: 0.0,
+        duration: 1.0,
+        easing: EasingSpec::spring(),
+        intensity: None,
+        from: BTreeMap::from([("x".into(), json!(0.0))]),
+        to: BTreeMap::from([("x".into(), json!(400.0))]),
+        unit: None,
+        stagger: None,
+        delays: None,
+        order: None,
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: Some(true),
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: BTreeMap::new(),
+    };
+    anim1.set_spring_physics(Some(spring));
+
+    // Interrupt mid-flight at t = 0.18s while moving briskly right, reversing target to x = 0.
+    let mut anim2 = anim1.clone();
+    anim2.id = "sp2".into();
+    anim2.name = "Reverse Left".into();
+    anim2.start = 0.18;
+    anim2.from = BTreeMap::new();
+    anim2.from_current = Some(true);
+    anim2.to = BTreeMap::from([("x".into(), json!(0.0))]);
+    layer.animations = vec![Animation::Custom(anim1), Animation::Custom(anim2)];
+
+    let ctx = EvalContext::default();
+    let x_before = evaluate_layer(&layer, 0.175, &ctx).unwrap().x;
+    let x_handoff = evaluate_layer(&layer, 0.18, &ctx).unwrap().x;
+    let x_after = evaluate_layer(&layer, 0.205, &ctx).unwrap().x;
+    let x_later = evaluate_layer(&layer, 2.5, &ctx).unwrap().x;
+
+    assert!(
+        x_handoff > x_before && x_handoff > 50.0,
+        "first spring should be moving right before handoff (before={x_before}, handoff={x_handoff})"
+    );
+    assert!(
+        x_after > x_handoff + 5.0,
+        "continuous velocity handoff must carry momentum past handoff point before reversing (handoff={x_handoff}, after={x_after})"
+    );
+    assert!(
+        x_later.abs() < 2.0,
+        "interrupted spring must settle cleanly at new target 0.0 (got {x_later})"
+    );
+}
+
+#[test]
+fn camera_rig_evaluation_and_component_camera_option() {
+    let mut cam = create_layer_with_id(LayerType::Camera, "main-cam");
+    cam.x = 0.0;
+    cam.y = 0.0;
+    cam.z = 0.0;
+    cam.camera = Some(kino_schema::CameraSpec {
+        fov_deg: 50.0,
+        focal_length_mm: 50.0,
+        focus_distance: 0.0,
+        aperture_fstop: 2.0,
+        dof_strength: 0.8,
+        handheld_shake: 0.35,
+        handheld_freq_hz: 2.0,
+        ..Default::default()
+    });
+    cam.animations.push(Animation::Custom(TimedAnimation {
+        id: "cam-move".into(),
+        name: "Pan".into(),
+        start: 0.0,
+        duration: 1.0,
+        easing: EasingSpec::Named("linear".into()),
+        intensity: None,
+        from: BTreeMap::from([
+            ("x".into(), json!(0.0)),
+            ("panDeg".into(), json!(0.0)),
+            ("focusDistance".into(), json!(0.0)),
+        ]),
+        to: BTreeMap::from([
+            ("x".into(), json!(200.0)),
+            ("panDeg".into(), json!(12.0)),
+            ("focusDistance".into(), json!(400.0)),
+        ]),
+        unit: None,
+        stagger: None,
+        delays: None,
+        order: None,
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: Some(true),
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: BTreeMap::new(),
+    }));
+
+    let mut near = create_layer_with_id(LayerType::Rectangle, "near");
+    near.z = 0.0;
+    let mut far = create_layer_with_id(LayerType::Rectangle, "far");
+    far.z = 400.0;
+
+    let mut scene = create_scene_with_id("s-cam");
+    scene.width = 1280.0;
+    scene.height = 720.0;
+    scene.layers = vec![cam, near, far];
+    let mut doc = create_document();
+    doc.scenes = vec![scene];
+
+    let no_cam = expand_components(
+        &doc,
+        "s-cam",
+        &ExpandComponentsOptions {
+            camera: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !no_cam
+            .layers
+            .iter()
+            .any(|l| l.layer_type == LayerType::Camera),
+        "options.camera = false must exclude camera layers"
+    );
+
+    let opts = RenderTreeOptions::render_default();
+    let tree_reduced =
+        build_render_tree_with_reduced_motion(&doc, "s-cam", 0.5, &opts, true).unwrap();
+    let rc = tree_reduced.camera.expect("active camera evaluated");
+    approx(rc.state.x, 100.0, 1e-6);
+    approx(rc.state.pan_deg, 6.0, 1e-6);
+    approx(rc.state.focus_distance, 200.0, 1e-6);
+    approx(rc.state.dof_strength, 0.8, 1e-6);
+
+    let tree_live =
+        build_render_tree_with_reduced_motion(&doc, "s-cam", 0.5, &opts, false).unwrap();
+    let rc_live = tree_live.camera.expect("active camera evaluated");
+    assert!(
+        (rc_live.state.x - rc.state.x).abs() > 1e-3
+            || (rc_live.state.roll_deg - rc.state.roll_deg).abs() > 1e-3,
+        "handheld shake should perturb live camera while reduced_motion suppresses it"
+    );
+
+    let far_node = tree_reduced
+        .nodes
+        .iter()
+        .find(|n| n.id == "far")
+        .expect("far node");
+    approx(far_node.transform.world_z, 400.0, 1e-6);
+}
+
+#[test]
+fn variable_font_axes_and_text_path_flow_through_render_tree() {
+    let fonts = kino_text::FontRegistry::with_bundled();
+    let mut title = create_layer_with_id(LayerType::Text, "vf-title");
+    title.text = "WAVEFORM".into();
+    title.font_family = "Inter".into();
+    title.font_size = 48.0;
+    title.font_weight = 400.0;
+    title.width = 500.0;
+    title.height = 180.0;
+    title.text_path = Some(kino_schema::TextPathSpec {
+        kind: kino_schema::TextPathKind::Arc,
+        radius: 220.0,
+        align_to_tangent: true,
+        ..Default::default()
+    });
+    title.animations.push(Animation::Custom(TimedAnimation {
+        id: "vf1".into(),
+        name: "Weight Sweep".into(),
+        start: 0.0,
+        duration: 1.0,
+        easing: EasingSpec::Named("linear".into()),
+        intensity: None,
+        from: BTreeMap::from([
+            ("fontWght".into(), json!(400.0)),
+            ("fontWdth".into(), json!(85.0)),
+        ]),
+        to: BTreeMap::from([
+            ("fontWght".into(), json!(700.0)),
+            ("fontWdth".into(), json!(125.0)),
+        ]),
+        unit: None,
+        stagger: None,
+        delays: None,
+        order: None,
+        order_seed: None,
+        scatter: None,
+        range: None,
+        smoothing: None,
+        smoothing_intensity: None,
+        text_anchor: None,
+        text_clip: None,
+        anchor: None,
+        motion_path: None,
+        enabled: Some(true),
+        shadow_channels: None,
+        from_current: None,
+        preset: None,
+        discrete: None,
+        keys: None,
+        behavior: None,
+        fill: None,
+        extra: BTreeMap::new(),
+    }));
+
+    let mut scene = create_scene_with_id("s-vf");
+    scene.layers = vec![title];
+    let opts = RenderTreeOptions {
+        design: false,
+        include_finish: false,
+        fonts: Some(&fonts),
+        shape_text: true,
+    };
+    let t0 = build_render_tree_for_scene(&scene, 0.0, &opts).unwrap();
+    let t1 = build_render_tree_for_scene(&scene, 1.0, &opts).unwrap();
+
+    let RenderNodeKind::Text(td0) = &t0.nodes[0].kind else {
+        panic!("expected text");
+    };
+    let RenderNodeKind::Text(td1) = &t1.nodes[0].kind else {
+        panic!("expected text");
+    };
+    let li0 = td0.layout_input.as_ref().unwrap();
+    let li1 = td1.layout_input.as_ref().unwrap();
+    assert!(li0.font.animated_axes && li1.font.animated_axes);
+    approx(li0.font.axes["wght"], 400.0, 1e-6);
+    approx(li1.font.axes["wght"], 700.0, 1e-6);
+    approx(li0.font.axes["wdth"], 85.0, 1e-6);
+    approx(li1.font.axes["wdth"], 125.0, 1e-6);
+    assert!(td1.text_path.is_some());
+    let shaped1 = td1.shaped.as_ref().unwrap();
+    assert!(
+        shaped1.lines[0]
+            .glyphs
+            .iter()
+            .any(|g| g.rotation.abs() > 5.0),
+        "arc textPath should rotate glyphs along the curve tangent"
+    );
+}

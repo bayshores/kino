@@ -1059,6 +1059,10 @@ fn materialize_instance(
     next_reference_stack.push(source_scene.id.clone());
 
     for (index, source_layer) in source_layers.iter().enumerate() {
+        // Nested component sub-scenes never inject a camera rig into their parent scene.
+        if source_layer.layer_type == LayerType::Camera {
+            continue;
+        }
         let path = format!("{wrapper_path}/{}", source_layer.id);
         let component_path = join_component_path(&frame.component_path_prefix, &source_layer.id);
         let next_parent = match source_layer.parent_id.as_deref() {
@@ -1231,11 +1235,14 @@ pub fn expand_components(
     }
 
     let mut drawn = scene.clone();
+    if !options.camera {
+        ctx.output_layers
+            .retain(|l| l.layer_type != LayerType::Camera);
+    }
     drawn.layers = ctx.output_layers;
     if let (Some(doc_shutter), None) = (document.shutter_angle, scene.shutter_angle) {
         drawn.shutter_angle = Some(doc_shutter);
     }
-    let _ = options.camera;
     Ok(drawn)
 }
 

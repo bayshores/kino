@@ -886,6 +886,31 @@ pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
         })
         .collect();
 
+    let mut axes = layer.axes.clone().unwrap_or_default();
+    let mut font_weight = layer.font_weight;
+    let mut animated_axes = layer
+        .extra
+        .get("_animatedAxes")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    for prop in kino_schema::VARIABLE_FONT_AXIS_CHANNELS {
+        if let Some(raw) = layer.extra.get(prop).and_then(serde_json::Value::as_f64)
+            && raw.is_finite()
+            && let Some(tag) = kino_schema::variable_font_axis_tag(prop)
+        {
+            let clamped = if let Some((lo, hi)) = kino_schema::variable_font_axis_bounds(prop) {
+                raw.clamp(lo, hi)
+            } else {
+                raw
+            };
+            axes.insert(tag.to_string(), clamped);
+            if prop == "fontWght" {
+                font_weight = clamped;
+            }
+            animated_axes = true;
+        }
+    }
+
     kino_text::TextLayoutInput {
         text: layer.text.clone(),
         font: kino_text::FontSpec {
@@ -895,13 +920,13 @@ pub(crate) fn layer_to_text_style(layer: &Layer) -> kino_text::TextLayoutInput {
             } else {
                 Some(layer.font_source.clone())
             },
-            weight: layer.font_weight,
+            weight: font_weight,
             style: match layer.font_style {
                 kino_schema::FontStyle::Normal => kino_text::FontStyle::Normal,
                 kino_schema::FontStyle::Italic => kino_text::FontStyle::Italic,
             },
-            axes: layer.axes.clone().unwrap_or_default(),
-            animated_axes: false,
+            axes,
+            animated_axes,
         },
         font_size: layer.font_size,
         width: layer.width,

@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod outline;
 pub mod registry;
 pub mod text_change;
+pub mod text_path;
 pub mod utf16;
 
 use serde::{Deserialize, Serialize};
@@ -34,7 +35,9 @@ pub use easing::{
     Easing, NamedEasing, RangeMode, RangeShape, SweepValue, TextRangeSelector, TextUnitOrder,
     easing_at, easing_breakpoints, text_range_progress, total_unit_delay, unit_delay,
 };
-pub use layout::{TextLayoutCache, layout_text, resize_text_box, text_units, unit_glyphs};
+pub use layout::{
+    TextLayoutCache, layout_text, layout_text_with_path, resize_text_box, text_units, unit_glyphs,
+};
 pub use metrics::{
     DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, LETTER_SPACING_LIMIT, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
     LINE_HEIGHT_PRESET_STEP, LetterJitter, LetterJitterOffset, MIN_FONT_SIZE, layout_font_size,
@@ -60,6 +63,7 @@ pub use text_change::{
     text_change_schedule, text_change_spans, text_change_time_problem, text_drawings_at,
     text_effect_length, text_schedule_at, text_unit_count, units_without_fonts,
 };
+pub use text_path::{TextPathSample, apply_text_path, apply_text_path_to_line, sample_text_path};
 pub use utf16::{
     GraphemeSpan, MAX_TEXT_STYLE_PATCHES, MAX_TEXT_STYLE_RANGES, TextSourceMap, TextStyleSegment,
     apply_text_style_range, assert_grapheme_boundaries_utf16, display_text,

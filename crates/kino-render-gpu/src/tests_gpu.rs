@@ -1525,6 +1525,571 @@ fn test_gpu_phase2_hdr_optics_pixels() {
 }
 
 #[test]
+fn test_gpu_phase5b_camera_motion_materials_procedural_depth_pixels() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+
+    let doc_with_scene = |scene: kino_schema::Scene| {
+        let mut doc = create_document();
+        doc.scenes = vec![scene];
+        doc
+    };
+    let pixel_at = |buf: &[u8], w: u32, x: u32, y: u32| -> [u8; 4] {
+        let off = ((y * w + x) * 4) as usize;
+        [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
+    };
+    let mean_rgb_diff = |a: &[u8], b: &[u8]| -> f64 {
+        let n = a.len() / 4;
+        let mut sum = 0.0;
+        for i in 0..n {
+            let off = i * 4;
+            sum += (a[off] as f64 - b[off] as f64).abs()
+                + (a[off + 1] as f64 - b[off + 1] as f64).abs()
+                + (a[off + 2] as f64 - b[off + 2] as f64).abs();
+        }
+        sum / (n as f64 * 3.0)
+    };
+    let channel_centroid =
+        |buf: &[u8], w: u32, h: u32, pred: &dyn Fn([u8; 4]) -> bool| -> (f64, f64) {
+            let mut sum_x = 0.0;
+            let mut sum_y = 0.0;
+            let mut count = 0usize;
+            for y in 0..h {
+                for x in 0..w {
+                    let px = pixel_at(buf, w, x, y);
+                    if pred(px) {
+                        sum_x += x as f64;
+                        sum_y += y as f64;
+                        count += 1;
+                    }
+                }
+            }
+            assert!(count > 0, "expected matching pixels for centroid");
+            (sum_x / count as f64, sum_y / count as f64)
+        };
+    let row_edge_sharpness = |buf: &[u8], w: u32, y: u32, channel: usize| -> f64 {
+        let mut max_grad = 0.0_f64;
+        for x in 1..w {
+            let a = pixel_at(buf, w, x - 1, y)[channel] as f64;
+            let b = pixel_at(buf, w, x, y)[channel] as f64;
+            max_grad = max_grad.max((b - a).abs());
+        }
+        max_grad
+    };
+
+    // -------------------------------------------------------------------------
+    // (a) 3D Camera Rig: parallax between z=0 vs z=400 + focus-distance DOF blur
+    //     + rotated nested clip mask
+    // -------------------------------------------------------------------------
+    {
+        let w = 320u32;
+        let h = 180u32;
+        let opts = RenderFrameOptions {
+            width: Some(w),
+            height: Some(h),
+            no_grain: true,
+            include_finish: false,
+            ..RenderFrameOptions::default()
+        };
+        let mut sc = create_scene_with_id("s-cam3d");
+        sc.width = w as f64;
+        sc.height = h as f64;
+        sc.duration = 2.0;
+        sc.background = Paint::solid("#000000");
+
+        let mut cam = create_layer_with_id(LayerType::Camera, "cam3d");
+        cam.x = 0.0;
+        cam.y = 0.0;
+        cam.z = 0.0;
+        cam.camera = Some(kino_schema::CameraSpec {
+            fov_deg: 50.0,
+            focal_length_mm: 50.0,
+            focus_distance: 0.0,
+            aperture_fstop: 2.0,
+            dof_strength: 0.65,
+            ..Default::default()
+        });
+        cam.animations
+            .push(Animation::Custom(kino_schema::TimedAnimation {
+                id: "cam-pan-x".into(),
+                name: "Camera Move".into(),
+                start: 0.0,
+                duration: 1.0,
+                easing: EasingSpec::Named("linear".into()),
+                intensity: None,
+                from: BTreeMap::from([("x".into(), json!(0.0))]),
+                to: BTreeMap::from([("x".into(), json!(80.0))]),
+                unit: None,
+                stagger: None,
+                delays: None,
+                order: None,
+                order_seed: None,
+                scatter: None,
+                range: None,
+                smoothing: None,
+                smoothing_intensity: None,
+                text_anchor: None,
+                text_clip: None,
+                anchor: None,
+                motion_path: None,
+                enabled: Some(true),
+                shadow_channels: None,
+                from_current: None,
+                preset: None,
+                discrete: None,
+                keys: None,
+                behavior: None,
+                fill: None,
+                extra: BTreeMap::new(),
+            }));
+
+        // Near red box at z = 0 (top half, sharp in focus)
+        let mut near = create_layer_with_id(LayerType::Rectangle, "near-z0");
+        near.x = 135.0;
+        near.y = 18.0;
+        near.z = 0.0;
+        near.width = 50.0;
+        near.height = 46.0;
+        near.fill = Paint::solid("#ff2020");
+
+        // Far blue box at z = 400 (bottom half, out of focus + slower parallax shift)
+        let mut far = create_layer_with_id(LayerType::Rectangle, "far-z400");
+        far.x = 100.0;
+        far.y = 110.0;
+        far.z = 400.0;
+        far.width = 120.0;
+        far.height = 90.0;
+        far.fill = Paint::solid("#2060ff");
+
+        sc.layers = vec![cam, near, far];
+        let doc = doc_with_scene(sc);
+        let f0 = comp
+            .render_frame_rgba(&doc, "s-cam3d", 0.0, &opts, None)
+            .expect("render cam3d t=0");
+        let f1 = comp
+            .render_frame_rgba(&doc, "s-cam3d", 1.0, &opts, None)
+            .expect("render cam3d t=1");
+
+        let is_red = |px: [u8; 4]| px[0] > 80 && px[2] < 40;
+        let is_blue = |px: [u8; 4]| px[2] > 60 && px[0] < 40;
+        let (near_x0, near_y0) = channel_centroid(&f0, w, h, &is_red);
+        let (near_x1, _) = channel_centroid(&f1, w, h, &is_red);
+        let (far_x0, far_y0) = channel_centroid(&f0, w, h, &is_blue);
+        let (far_x1, _) = channel_centroid(&f1, w, h, &is_blue);
+
+        let near_shift = (near_x1 - near_x0).abs();
+        let far_shift = (far_x1 - far_x0).abs();
+        assert!(
+            near_shift > 65.0 && far_shift > 15.0 && near_shift > far_shift * 1.8,
+            "3D camera parallax must shift z=0 ({near_shift:.1}px) much further than z=400 ({far_shift:.1}px)"
+        );
+
+        // DOF check at t=0: near z=0 edge is razor sharp while far z=400 edge is smoothly blurred
+        let near_sharp = row_edge_sharpness(&f0, w, near_y0.round() as u32, 0);
+        let far_sharp = row_edge_sharpness(&f0, w, far_y0.round() as u32, 2);
+        assert!(
+            near_sharp > 180.0 && far_sharp < near_sharp * 0.65,
+            "DOF must keep z=0 sharp (grad={near_sharp:.1}) while blurring z=400 (grad={far_sharp:.1})"
+        );
+
+        // Rotated clip mask check: 45-deg rotated clipping group clips a full white square into a diamond
+        let mut sc_clip = create_scene_with_id("s-rotclip");
+        sc_clip.width = 160.0;
+        sc_clip.height = 160.0;
+        sc_clip.background = Paint::solid("#000000");
+
+        let mut g_clip = create_layer_with_id(LayerType::Group, "rot-clip-group");
+        g_clip.x = 40.0;
+        g_clip.y = 40.0;
+        g_clip.width = 80.0;
+        g_clip.height = 80.0;
+        g_clip.rotation = 45.0;
+        g_clip.clip_content = true;
+        g_clip.fill_enabled = false;
+
+        let mut big_fill = create_layer_with_id(LayerType::Rectangle, "clip-child");
+        big_fill.parent_id = Some("rot-clip-group".into());
+        big_fill.x = -60.0;
+        big_fill.y = -60.0;
+        big_fill.width = 200.0;
+        big_fill.height = 200.0;
+        big_fill.fill = Paint::solid("#ffffff");
+
+        sc_clip.layers = vec![g_clip, big_fill];
+        let clip_opts = RenderFrameOptions {
+            width: Some(160),
+            height: Some(160),
+            no_grain: true,
+            include_finish: false,
+            ..RenderFrameOptions::default()
+        };
+        let clip_buf = comp
+            .render_frame_rgba(&doc_with_scene(sc_clip), "s-rotclip", 0.0, &clip_opts, None)
+            .expect("render rotated clip mask");
+        let center_px = pixel_at(&clip_buf, 160, 80, 80);
+        // (42, 42) is inside the axis-aligned bounding box of the 45-deg rotated 80x80 square
+        // ([23..137]), but OUTSIDE the true rotated diamond!
+        let corner_outside_diamond = pixel_at(&clip_buf, 160, 42, 42);
+        assert!(
+            center_px[0] > 230 && corner_outside_diamond[0] < 15,
+            "rotated clip_content must mask to true rotated diamond (center={center_px:?}, outside_corner={corner_outside_diamond:?})"
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // (c) Variable-Font `fontWght` ink area + `arc`/`wave` Text-on-Path centroids
+    // -------------------------------------------------------------------------
+    {
+        let w = 360u32;
+        let h = 180u32;
+        let opts = RenderFrameOptions {
+            width: Some(w),
+            height: Some(h),
+            no_grain: true,
+            include_finish: false,
+            ..RenderFrameOptions::default()
+        };
+
+        let mut t_layer = create_layer_with_id(LayerType::Text, "vf-text");
+        t_layer.text = "BOLD".into();
+        t_layer.font_family = "Inter".into();
+        t_layer.font_size = 64.0;
+        t_layer.font_weight = 400.0;
+        t_layer.x = 40.0;
+        t_layer.y = 50.0;
+        t_layer.width = 280.0;
+        t_layer.height = 90.0;
+        t_layer.fill = Paint::solid("#ffffff");
+        t_layer
+            .animations
+            .push(Animation::Custom(kino_schema::TimedAnimation {
+                id: "vf-wght".into(),
+                name: "Weight".into(),
+                start: 0.0,
+                duration: 1.0,
+                easing: EasingSpec::Named("linear".into()),
+                intensity: None,
+                from: BTreeMap::from([("fontWght".into(), json!(400.0))]),
+                to: BTreeMap::from([("fontWght".into(), json!(700.0))]),
+                unit: None,
+                stagger: None,
+                delays: None,
+                order: None,
+                order_seed: None,
+                scatter: None,
+                range: None,
+                smoothing: None,
+                smoothing_intensity: None,
+                text_anchor: None,
+                text_clip: None,
+                anchor: None,
+                motion_path: None,
+                enabled: Some(true),
+                shadow_channels: None,
+                from_current: None,
+                preset: None,
+                discrete: None,
+                keys: None,
+                behavior: None,
+                fill: None,
+                extra: BTreeMap::new(),
+            }));
+        let mut sc_vf = create_scene_with_id("s-vf-gpu");
+        sc_vf.width = w as f64;
+        sc_vf.height = h as f64;
+        sc_vf.background = Paint::solid("#000000");
+        sc_vf.layers = vec![t_layer];
+        let doc_vf = doc_with_scene(sc_vf);
+
+        let light_buf = comp
+            .render_frame_rgba(&doc_vf, "s-vf-gpu", 0.0, &opts, None)
+            .expect("render wght 400");
+        let bold_buf = comp
+            .render_frame_rgba(&doc_vf, "s-vf-gpu", 1.0, &opts, None)
+            .expect("render wght 700");
+        let ink_count =
+            |buf: &[u8]| -> usize { buf.as_chunks::<4>().0.iter().filter(|p| p[0] > 128).count() };
+        let light_ink = ink_count(&light_buf);
+        let bold_ink = ink_count(&bold_buf);
+        assert!(
+            light_ink > 300 && bold_ink > (light_ink as f64 * 1.18) as usize,
+            "animated fontWght 400->700 must measurably thicken rendered glyph ink area (light={light_ink}, bold={bold_ink})"
+        );
+
+        // Text-on-path (`arc` and `wave`) displaces glyph vertical centroids compared to straight text
+        let render_text_path = |comp: &mut GpuCompositor, tp: Option<kino_schema::TextPathSpec>| {
+            let mut tl = create_layer_with_id(LayerType::Text, "tp-text");
+            tl.text = "KINETIC".into();
+            tl.font_family = "Inter".into();
+            tl.font_size = 42.0;
+            tl.font_weight = 700.0;
+            tl.x = 40.0;
+            tl.y = 60.0;
+            tl.width = 280.0;
+            tl.height = 80.0;
+            tl.fill = Paint::solid("#ffffff");
+            tl.text_path = tp;
+            let mut sc = create_scene_with_id("s-tp");
+            sc.width = w as f64;
+            sc.height = h as f64;
+            sc.background = Paint::solid("#000000");
+            sc.layers = vec![tl];
+            comp.render_frame_rgba(&doc_with_scene(sc), "s-tp", 0.0, &opts, None)
+                .expect("render text path")
+        };
+        let straight_buf = render_text_path(&mut comp, None);
+        let arc_buf = render_text_path(
+            &mut comp,
+            Some(kino_schema::TextPathSpec {
+                kind: kino_schema::TextPathKind::Arc,
+                radius: 160.0,
+                align_to_tangent: true,
+                ..Default::default()
+            }),
+        );
+        let wave_buf = render_text_path(
+            &mut comp,
+            Some(kino_schema::TextPathSpec {
+                kind: kino_schema::TextPathKind::Wave,
+                amplitude: 28.0,
+                frequency: 1.5,
+                align_to_tangent: true,
+                ..Default::default()
+            }),
+        );
+        assert!(
+            mean_rgb_diff(&straight_buf, &arc_buf) > 2.0,
+            "arc textPath must visibly curve rendered text pixels"
+        );
+        assert!(
+            mean_rgb_diff(&straight_buf, &wave_buf) > 2.0,
+            "wave textPath must visibly displace rendered text pixels along sine wave"
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // (d) 3D/Stylized Materials (`extrude`, `chrome`, `glass`, `ink-bleed`)
+    // -------------------------------------------------------------------------
+    {
+        let w = 240u32;
+        let h = 140u32;
+        let opts = RenderFrameOptions {
+            width: Some(w),
+            height: Some(h),
+            no_grain: true,
+            include_finish: false,
+            ..RenderFrameOptions::default()
+        };
+        let render_material =
+            |comp: &mut GpuCompositor, mat: Option<kino_schema::LayerMaterialSpec>| {
+                let mut bg_bar = create_layer_with_id(LayerType::Rectangle, "mat-bg-stripe");
+                bg_bar.x = 0.0;
+                bg_bar.y = 50.0;
+                bg_bar.width = 240.0;
+                bg_bar.height = 40.0;
+                bg_bar.fill = Paint::solid("#2244aa");
+
+                let mut tl = create_layer_with_id(LayerType::Text, "mat-title");
+                tl.text = "LUX".into();
+                tl.font_family = "Inter".into();
+                tl.font_size = 72.0;
+                tl.font_weight = 700.0;
+                tl.x = 30.0;
+                tl.y = 25.0;
+                tl.width = 180.0;
+                tl.height = 95.0;
+                tl.fill = Paint::solid("#d0d4dc");
+                tl.set_material_spec(mat);
+
+                let mut sc = create_scene_with_id("s-mat");
+                sc.width = w as f64;
+                sc.height = h as f64;
+                sc.background = Paint::solid("#101218");
+                sc.layers = vec![bg_bar, tl];
+                comp.render_frame_rgba(&doc_with_scene(sc), "s-mat", 0.0, &opts, None)
+                    .expect("render material")
+            };
+        let plain_buf = render_material(&mut comp, None);
+        for kind in [
+            kino_schema::LayerMaterialKind::Extrude,
+            kino_schema::LayerMaterialKind::Chrome,
+            kino_schema::LayerMaterialKind::Glass,
+            kino_schema::LayerMaterialKind::InkBleed,
+        ] {
+            let mat_buf = render_material(
+                &mut comp,
+                Some(kino_schema::LayerMaterialSpec {
+                    kind,
+                    depth_px: 12.0,
+                    bevel_px: 3.0,
+                    metallic: 0.9,
+                    refraction: 0.8,
+                    intensity: 1.2,
+                    ..Default::default()
+                }),
+            );
+            let diff = mean_rgb_diff(&plain_buf, &mat_buf);
+            assert!(
+                diff > 1.5,
+                "material {:?} must measurably alter rendered highlights/geometry (diff={diff:.2})",
+                kind
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // (e) All 5 Bounded-Uniform Procedural WGSL Backdrop Presets
+    // -------------------------------------------------------------------------
+    {
+        let w = 192u32;
+        let h = 108u32;
+        let opts = RenderFrameOptions {
+            width: Some(w),
+            height: Some(h),
+            no_grain: true,
+            include_finish: false,
+            ..RenderFrameOptions::default()
+        };
+        for preset in [
+            kino_schema::ProceduralBackdropPreset::LiquidMetal,
+            kino_schema::ProceduralBackdropPreset::OpticalCaustics,
+            kino_schema::ProceduralBackdropPreset::KineticHalftone,
+            kino_schema::ProceduralBackdropPreset::VolumetricHaze,
+            kino_schema::ProceduralBackdropPreset::ChromaticRibbon,
+        ] {
+            let mut bg = create_layer_with_id(LayerType::Rectangle, "proc-bg");
+            bg.x = 0.0;
+            bg.y = 0.0;
+            bg.width = w as f64;
+            bg.height = h as f64;
+            bg.procedural = Some(kino_schema::ProceduralBackdropSpec {
+                preset,
+                speed: 1.4,
+                scale: 1.2,
+                detail: 0.65,
+                contrast: 1.2,
+                seed: 7,
+                color_a: "#0b1020".into(),
+                color_b: "#3b82f6".into(),
+                color_c: Some("#f97316".into()),
+                intensity: 1.15,
+            });
+            let mut sc = create_scene_with_id("s-proc");
+            sc.width = w as f64;
+            sc.height = h as f64;
+            sc.background = Paint::solid("#000000");
+            sc.layers = vec![bg];
+            let doc = doc_with_scene(sc);
+
+            let f0 = comp
+                .render_frame_rgba(&doc, "s-proc", 0.0, &opts, None)
+                .expect("render procedural t=0");
+            let f1 = comp
+                .render_frame_rgba(&doc, "s-proc", 1.0, &opts, None)
+                .expect("render procedural t=1");
+
+            // Check non-flat spatial variance
+            let lumas: Vec<f64> = f0
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64)
+                .collect();
+            let mean = lumas.iter().sum::<f64>() / lumas.len() as f64;
+            let var = lumas.iter().map(|&l| (l - mean).powi(2)).sum::<f64>() / lumas.len() as f64;
+            let std_dev = var.sqrt();
+            assert!(
+                std_dev > 8.0,
+                "procedural preset {:?} must render a non-flat frame (std_dev={std_dev:.2})",
+                preset
+            );
+            let motion = mean_rgb_diff(&f0, &f1);
+            assert!(
+                motion > 3.0,
+                "procedural preset {:?} must animate over time (diff={motion:.2})",
+                preset
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // (f) ExternalDepthFrame Depth Cut Occlusion (near foreground hides text,
+    //     far background reveals text) + invert toggle
+    // -------------------------------------------------------------------------
+    {
+        let w = 200u32;
+        let h = 120u32;
+        let opts = RenderFrameOptions {
+            width: Some(w),
+            height: Some(h),
+            no_grain: true,
+            include_finish: false,
+            ..RenderFrameOptions::default()
+        };
+
+        // Synthetic depth map: left half is near foreground subject (depth=0.10),
+        // right half is far background (depth=0.90).
+        let mut depth_vals = vec![0.9_f32; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..(w / 2) {
+                depth_vals[(y * w + x) as usize] = 0.1;
+            }
+        }
+        let mut ext = crate::MemoryLayerSource::new();
+        ext.insert_depth_frame(
+            Some("footage".into()),
+            crate::ExternalDepthFrame {
+                width: w,
+                height: h,
+                values: depth_vals,
+            },
+        );
+
+        let build_dc_doc = |invert: bool| {
+            let mut banner = create_layer_with_id(LayerType::Rectangle, "dc-banner");
+            banner.x = 10.0;
+            banner.y = 30.0;
+            banner.width = 180.0;
+            banner.height = 60.0;
+            banner.fill = Paint::solid("#00ff66");
+            banner.depth_cut = Some(kino_schema::DepthCutSpec {
+                z_threshold: 0.5,
+                feather: 0.04,
+                invert,
+                dof_from_depth: 0.0,
+                media_layer_id: Some("footage".into()),
+            });
+
+            let mut sc = create_scene_with_id("s-depth");
+            sc.width = w as f64;
+            sc.height = h as f64;
+            sc.background = Paint::solid("#000000");
+            sc.layers = vec![banner];
+            doc_with_scene(sc)
+        };
+
+        let buf_norm = comp
+            .render_frame_rgba(&build_dc_doc(false), "s-depth", 0.0, &opts, Some(&ext))
+            .expect("render depth cut normal");
+        let left_px = pixel_at(&buf_norm, w, 40, 60);
+        let right_px = pixel_at(&buf_norm, w, 160, 60);
+        assert!(
+            left_px[1] < 10 && right_px[1] > 235,
+            "depth cut must occlude near foreground (left={left_px:?}) while showing over far background (right={right_px:?})"
+        );
+
+        let buf_inv = comp
+            .render_frame_rgba(&build_dc_doc(true), "s-depth", 0.0, &opts, Some(&ext))
+            .expect("render depth cut inverted");
+        let inv_left = pixel_at(&buf_inv, w, 40, 60);
+        let inv_right = pixel_at(&buf_inv, w, 160, 60);
+        assert!(
+            inv_left[1] > 235 && inv_right[1] < 10,
+            "inverted depth cut must flip visibility (left={inv_left:?}, right={inv_right:?})"
+        );
+    }
+}
+
+#[test]
 #[ignore]
 fn bench_1080p_gpu_fps() {
     let mut comp = GpuCompositor::new().expect("init GPU compositor");

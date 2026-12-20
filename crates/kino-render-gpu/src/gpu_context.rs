@@ -77,6 +77,40 @@ pub struct AccumUniforms {
     pub params: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+pub struct MaterialUniforms {
+    /// x = kind (0=extrude, 1=chrome, 2=glass, 3=ink-bleed), y = depth_px, z = bevel_px, w = light_angle_rad
+    pub p0: [f32; 4],
+    /// x = roughness, y = metallic, z = refraction, w = intensity
+    pub p1: [f32; 4],
+    /// rgb = tint, a = has_tint (0 or 1)
+    pub tint: [f32; 4],
+    /// x = 1/width, y = 1/height, z = raster_scale, w = is_linear_hdr
+    pub viewport: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+pub struct ProceduralUniforms {
+    pub color_a: [f32; 4],
+    pub color_b: [f32; 4],
+    pub color_c: [f32; 4],
+    /// x = preset_id (0..4), y = time * speed, z = scale, w = detail
+    pub p0: [f32; 4],
+    /// x = contrast, y = seed, z = intensity, w = is_linear_hdr
+    pub p1: [f32; 4],
+    /// x = width, y = height, z = aspect, w = 0
+    pub viewport: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Pod, Zeroable)]
+pub struct DepthCutUniforms {
+    /// x = z_threshold, y = feather, z = invert (0 or 1), w = dof_from_depth
+    pub params: [f32; 4],
+}
+
 /// Reusable 2D RGBA8 offscreen render target.
 pub struct RenderTarget {
     pub width: u32,
@@ -165,6 +199,9 @@ pub struct PipelineSet {
     pub glass_pipeline: wgpu::RenderPipeline,
     pub mask_pipeline: wgpu::RenderPipeline,
     pub effect_pipeline: wgpu::RenderPipeline,
+    pub material_pipeline: wgpu::RenderPipeline,
+    pub procedural_pipeline: wgpu::RenderPipeline,
+    pub depth_cut_pipeline: wgpu::RenderPipeline,
 }
 
 /// Holds the initialized `wgpu 31` device, queue, samplers, bind group layouts, and render
@@ -181,6 +218,9 @@ pub struct GpuContext {
     pub glass_bgl: wgpu::BindGroupLayout,
     pub mask_bgl: wgpu::BindGroupLayout,
     pub effect_bgl: wgpu::BindGroupLayout,
+    pub material_bgl: wgpu::BindGroupLayout,
+    pub procedural_bgl: wgpu::BindGroupLayout,
+    pub depth_cut_bgl: wgpu::BindGroupLayout,
 
     pub srgb_pipes: PipelineSet,
     pub hdr_pipes: PipelineSet,
@@ -315,6 +355,29 @@ impl GpuContext {
                 sampler_entry(4),
             ],
         });
+        let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material-bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                tex2d_entry(1),
+                tex2d_entry(2),
+                sampler_entry(3),
+            ],
+        });
+        let procedural_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("procedural-bgl"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
+        });
+        let depth_cut_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("depth-cut-bgl"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                tex2d_entry(1),
+                tex2d_entry(2),
+                tex2d_entry(3),
+                sampler_entry(4),
+            ],
+        });
 
         let build_pipeline_set = |fmt: wgpu::TextureFormat, tag: &str| {
             let add_blend = wgpu::BlendState {
@@ -407,6 +470,36 @@ impl GpuContext {
                     &shader,
                     "vs_fullscreen",
                     "fs_effect_uber",
+                    fmt,
+                    None,
+                ),
+                material_pipeline: create_pipe(
+                    &device,
+                    &format!("material-pipe-{tag}"),
+                    &[&material_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_material",
+                    fmt,
+                    None,
+                ),
+                procedural_pipeline: create_pipe(
+                    &device,
+                    &format!("procedural-pipe-{tag}"),
+                    &[&procedural_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_procedural",
+                    fmt,
+                    None,
+                ),
+                depth_cut_pipeline: create_pipe(
+                    &device,
+                    &format!("depth-cut-pipe-{tag}"),
+                    &[&depth_cut_bgl],
+                    &shader,
+                    "vs_fullscreen",
+                    "fs_depth_cut",
                     fmt,
                     None,
                 ),
@@ -535,6 +628,9 @@ impl GpuContext {
             glass_bgl,
             mask_bgl,
             effect_bgl,
+            material_bgl,
+            procedural_bgl,
+            depth_cut_bgl,
             srgb_pipes,
             hdr_pipes,
             finish_bgl,
