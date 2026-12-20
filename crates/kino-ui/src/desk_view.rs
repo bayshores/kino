@@ -5,11 +5,15 @@
 //! `Access`, `Brief`), `state.studying.saved` (`SavedRefView` strips and `take` notes),
 //! `state.plan_progress`, and `state.voice`.
 //!
-//! Matches the approved "Backend-True Spatial Table" Pen design (`g0x28F` Dark `#07090c` obsidian
-//! and `Awtog` Light `#eceae4` warm gallery stone): full-bleed stage canvas, real rotated physical
-//! studio cards (`-4 deg` file sheet with angled reading beam, `+5 deg` secondary card, `-1.6 deg`
-//! recessed back strip, full-bleed edge-to-edge lower filmstrip, crisp centered hero frame with
-//! smart aspect framing for square icons, and `+1.5 deg` floating matte note slip).
+//! Visual grammar (zero React-style bordered card wrappers, zero CSS scanner sweeps):
+//! - Media (`Picture`, contact sheets, icons, strips) sits borderless on the `#07090c` obsidian /
+//!   `#eceae4` warm stone light table at its true natural aspect ratio with soft grounded shadows.
+//!   Transparent PNGs (such as app icons) float directly with silhouette shadows and no matte box.
+//! - Active step and saved `take` text sit as bare, unboxed editorial typography in clean open
+//!   canvas breathing room (never inside dark bordered toast cards).
+//! - Open `.md` and code files (`FileText`) sit as raw, unboxed monospace lines directly on the
+//!   table surface, animated by gentle per-line typographic reading focus (letter ink luminance
+//!   and a subtle 5px horizontal focus ease) with zero glowing scanner bar.
 //!
 //! Continuous organic motion runs while the agent is actively working (even with a stationary
 //! mouse) and eases cleanly to zero frames on idle, pause/hold, or Reduce Motion.
@@ -20,18 +24,17 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, FontWeight, GlobalElementId,
-    Hsla, InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, ObjectFit, PathBuilder,
-    Pixels, SharedString, Window, div, img, point, prelude::*, px, relative, size,
+    Hsla, InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, ObjectFit, Pixels,
+    SharedString, Window, div, img, point, prelude::*, px, relative, size,
 };
 
 use crate::desk::DeskItem;
 use crate::desk_cards::{
-    ImageFraming, RotatedCard, rotated_file_sheet_card, rotated_image_card, rotated_note_slip_card,
-    strip_tile_count,
+    ImageFraming, RotatedCard, image_natural_size, rotated_image_card, strip_tile_count,
 };
 use crate::motion::motion_reduced;
 use crate::state::AppState;
-use crate::theme::{BundledFonts, KinoTheme, ThemeMode, hex, hexa};
+use crate::theme::{BundledFonts, KinoTheme, ThemeMode, hex};
 
 /// Shortest stage height that shows the full Spatial Light Table composition.
 const SPATIAL_MIN_H: f32 = 240.0;
@@ -39,8 +42,8 @@ const SPATIAL_MIN_H: f32 = 240.0;
 const PLANE_STAGGER_MS: u64 = 60;
 /// Calm full cycle for panoramic strip horizontal shuttle (>= 5s per Rule R7).
 const PAN_PERIOD_SECS: f32 = 12.0;
-/// Calm full cycle for the tilted FileText reading-band sweep (>= 5s per Rule R7).
-const READING_PERIOD_SECS: f32 = 6.0;
+/// Calm full cycle for per-line typographic reading focus (>= 5s per Rule R7).
+const READING_FOCUS_PERIOD_SECS: f32 = 7.2;
 /// Calm full cycle for the measured waveform beat-energy glide (>= 5s per Rule R7).
 const WAVE_GLIDE_PERIOD_SECS: f32 = 5.8;
 /// Calm full cycle for primary floating buoyancy (>= 5s per Rule R7).
@@ -65,8 +68,6 @@ struct TablePalette {
     ink: Hsla,
     dim: Hsla,
     amber: Hsla,
-    scan_beam: Hsla,
-    scan_edge: Hsla,
     wave_accent: Hsla,
     ambient_breath: Hsla,
 }
@@ -80,8 +81,6 @@ impl TablePalette {
                 ink: hex(0xf3f4f6),
                 dim: hex(0x94a0b4),
                 amber: theme.needs_orange,
-                scan_beam: hexa(0xff7a4d22),
-                scan_edge: hexa(0xff7a4dcc),
                 wave_accent: hex(0xff7a4d),
                 ambient_breath: hex(0xffffff),
             }
@@ -92,8 +91,6 @@ impl TablePalette {
                 ink: hex(0x12161f),
                 dim: hex(0x525b68),
                 amber: theme.needs_orange,
-                scan_beam: hexa(0xd9582e18),
-                scan_edge: hexa(0xd9582ebb),
                 wave_accent: hex(0xd9582e),
                 ambient_breath: hex(0x12161f),
             }
@@ -182,7 +179,7 @@ fn collect_table(state: &AppState, working: bool, show_file_sheet: bool) -> Tabl
                 });
             }
             DeskItem::FileText { name, lines } if file.is_none() => {
-                let preview_lines = compact_preview_lines(lines, 7);
+                let preview_lines = compact_preview_lines(lines, 10);
                 file = Some(FilePreview {
                     key: entry.key.clone(),
                     name: name.clone(),
@@ -314,7 +311,7 @@ fn collect_table(state: &AppState, working: bool, show_file_sheet: bool) -> Tabl
     }
 }
 
-/// Keeps real non-blank lines up to `limit` for crisp preview.
+/// Keeps real non-blank lines up to `limit` for crisp unboxed manuscript display.
 fn compact_preview_lines(lines: &[String], limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     for line in lines {
@@ -345,7 +342,7 @@ fn looks_noisy_command(s: &str) -> bool {
 }
 
 /// Smooth pose sampled per frame for multi-plane parallax, continuous stationary-mouse buoyancy,
-/// panoramic filmstrip shuttle, and strip-tile frame cycling.
+/// panoramic filmstrip shuttle, per-line typographic reading focus, and strip-tile frame cycling.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct SpatialPose {
     /// Normalized pointer offset on X in `[-1.0, 1.0]`.
@@ -358,6 +355,10 @@ struct SpatialPose {
     float_a: f32,
     /// Secondary counter-phase organic buoyancy in `[-1.0, 1.0]`.
     float_b: f32,
+    /// Normalized smooth reading focus position in `[0.0, 1.0]` across visible file lines.
+    read_norm: f32,
+    /// Smoothly eased motion amplitude in `[0.0, 1.0]` (`0.0` at rest / Reduce Motion).
+    drift_amp: f32,
     /// Elapsed active working seconds (drives slow reference hero tile cycling).
     active_secs: f32,
 }
@@ -450,12 +451,16 @@ impl SpatialMotionState {
         }
 
         let tau = std::f32::consts::TAU;
+        // Start at line 0 and glide smoothly down then back up over READING_FOCUS_PERIOD_SECS.
+        let read_wave = 0.5 - 0.5 * (self.active_secs * tau / READING_FOCUS_PERIOD_SECS).cos();
         let pose = SpatialPose {
             px: self.cur_x,
             py: self.cur_y,
             pan_norm: (self.active_secs * tau / PAN_PERIOD_SECS).sin() * self.drift_amp,
             float_a: (self.active_secs * tau / FLOAT_A_PERIOD_SECS).sin() * self.drift_amp,
             float_b: (self.active_secs * tau / FLOAT_B_PERIOD_SECS).cos() * self.drift_amp,
+            read_norm: read_wave * self.drift_amp,
+            drift_amp: self.drift_amp,
             active_secs: self.active_secs,
         };
         (pose, pointer_moving || drift_moving)
@@ -604,9 +609,13 @@ impl Element for SpatialTableMotion {
     }
 }
 
-/// Exact Pen-parity (`g0x28F` & `Awtog`, normalized from `1000 x 652`) geometry for the layered
-/// Spatial Light Table: full-bleed lower filmstrip, tilted back-left file sheet, tilted top-right
-/// wing card, tilted recessed back strip, centered 16:9 hero, and tilted right floating note slip.
+/// Editorial, non-overlapping gallery geometry for the Spatial Light Table:
+/// - Left open column: raw unboxed `.md`/code manuscript lines (no card, no border).
+/// - Center stage: borderless hero artwork sized to its exact natural aspect ratio.
+/// - Right open column: bare editorial typography for the active step or saved `take` note,
+///   with an optional tilted `+4.5 deg` reference frame floating above when there is vertical space.
+/// - Lower band: edge-to-edge shuttling panoramic filmstrip (with recessed `-1.6 deg` back strip)
+///   OR full-width real measured soundtrack waveform.
 #[derive(Clone, Copy, Debug)]
 struct VisualTableLayout {
     file_rect: (f32, f32, f32, f32),
@@ -626,6 +635,7 @@ impl VisualTableLayout {
     fn compute(
         stage_w: f32,
         stage_h: f32,
+        hero_aspect: f32,
         has_file: bool,
         has_hero: bool,
         has_primary_strip: bool,
@@ -635,67 +645,123 @@ impl VisualTableLayout {
     ) -> Self {
         let w = stage_w.max(320.0);
         let h = stage_h.max(240.0);
+        let aspect = hero_aspect.clamp(0.55, 2.2);
 
-        // Full-bleed panoramic lower filmstrip (`x: -4%`, `w: 108%`, `y: 76.7%`, `h: 18.1%`).
+        // Full-bleed panoramic lower filmstrip (`x: -4%`, `w: 108%`, `y: ~77%`, `h: ~18%`).
         let strip_h = (h * 0.182).clamp(70.0, 124.0);
         let strip_y = (h - strip_h - (h * 0.052).clamp(12.0, 34.0)).max(h * 0.62);
         let main_strip_rect = (-w * 0.04, strip_y, w * 1.08, strip_h);
 
         // Recessed `-1.6 deg` back panoramic strip peeking above the foreground strip.
         let back_strip_h = (strip_h * 0.94).clamp(64.0, 114.0);
-        let back_strip_y = (strip_y - back_strip_h * 0.46).max(h * 0.52);
+        let back_strip_y = (strip_y - back_strip_h * 0.44).max(h * 0.52);
         let wing_strip_rect = (w * 0.042, back_strip_y, w * 0.916, back_strip_h);
 
-        // Vertical ceiling above either the foreground strip or the lower measured waveform.
+        // Clean vertical floor above either the foreground strip or the lower measured waveform.
         let lower_floor = if has_primary_strip {
-            strip_y - 10.0
+            strip_y - 20.0
         } else if has_lower_sound {
-            (h - 110.0).max(h * 0.58)
+            (h - 112.0).max(h * 0.56)
         } else {
-            h - 24.0
+            h - 26.0
         };
 
-        // Hero frame (`x: 16.8%`, `y: 20.2%`, `w: 52.8%`, 16:9 ratio matching Pen `528x297`).
-        let hero_max_h = (lower_floor - h * 0.14).clamp(136.0, h * 0.52);
-        let hero_w = (w * 0.528)
-            .min(hero_max_h * (16.0 / 9.0))
-            .clamp(240.0, 560.0);
-        let hero_h = (hero_w * (9.0 / 16.0)).min(hero_max_h);
-        let hero_x = if has_file || has_note {
-            (w * 0.168).clamp(18.0, (w - hero_w - 18.0).max(18.0))
+        let top_pad = (h * 0.075).clamp(18.0, 44.0);
+        let upper_h = (lower_floor - top_pad).max(150.0);
+        let side_margin = (w * 0.042).clamp(20.0, 42.0);
+        let col_gap = (w * 0.032).clamp(20.0, 34.0);
+
+        // Decide which editorial columns fit without crowding or overlapping text over artwork.
+        let show_note = has_note && w >= 440.0;
+        let show_file = has_file && (w >= 640.0 || (!show_note && w >= 520.0));
+
+        let file_w = if show_file {
+            (w * 0.235).clamp(168.0, 236.0)
         } else {
-            ((w - hero_w) * 0.5).max(16.0)
+            0.0
         };
-        let hero_y = (h * 0.195).clamp(18.0, (lower_floor - hero_h).max(18.0));
+        let note_w = if show_note {
+            if show_file {
+                (w * 0.255).clamp(188.0, 276.0)
+            } else {
+                (w * 0.30).clamp(204.0, 300.0)
+            }
+        } else {
+            0.0
+        };
 
-        // Back-left `-4 deg` FileText sheet tucked behind the hero's upper-left corner
-        // (`x: 5.2%`, `y: 8.3%`, `w: 29.6%`, `h: 34.0%` matching Pen `296x222`).
-        let show_file = has_file && w >= 540.0;
-        let file_w = (w * 0.296).clamp(210.0, 310.0);
-        let file_h = (h * 0.34).clamp(158.0, 232.0);
-        let file_x = (w * 0.052).clamp(16.0, 58.0);
-        let file_y = (h * 0.082).clamp(14.0, 58.0);
+        // Available horizontal band for the natural-aspect hero artwork.
+        let left_bound = if show_file {
+            side_margin + file_w + col_gap
+        } else {
+            side_margin
+        };
+        let right_bound = if show_note {
+            (w - side_margin - note_w - col_gap).max(left_bound + 140.0)
+        } else {
+            w - side_margin
+        };
+        let hero_band_w = (right_bound - left_bound).max(140.0);
+        let hero_max_w = hero_band_w.min(w * 0.52).min(520.0);
+        let hero_max_h = (upper_h * 0.88).clamp(136.0, 320.0);
 
-        // Back-right `+5 deg` secondary wing card (`x: 69.6%`, `y: 10.1%`, `w: 24.8%`, `h: 21.5%`).
-        let show_wings = has_wing_still && w >= 520.0 && h >= 260.0;
-        let wing_w = (w * 0.248).clamp(158.0, 256.0);
-        let wing_h = (wing_w * (9.0 / 16.0)).clamp(90.0, 146.0);
-        let wing_x = (w * 0.696).min((w - wing_w - 20.0).max(16.0));
-        let wing_y = (h * 0.098).clamp(14.0, 68.0);
+        // Size hero to its exact natural aspect ratio inside `(hero_max_w, hero_max_h)`.
+        let (hero_w, hero_h) = if hero_max_w / hero_max_h > aspect {
+            let hh = hero_max_h;
+            let hw = (hh * aspect).min(hero_max_w);
+            (hw, hh)
+        } else {
+            let hw = hero_max_w;
+            let hh = (hw / aspect).min(hero_max_h);
+            (hw, hh)
+        };
+
+        // Center hero horizontally inside its clean band (or slightly left-weighted if no file).
+        let hero_x = if has_hero {
+            if show_file && show_note {
+                left_bound + (hero_band_w - hero_w) * 0.5
+            } else if show_note {
+                // Pull hero + bare editorial text together as one balanced editorial pair.
+                let pair_w = hero_w + col_gap + note_w;
+                ((w - pair_w) * 0.5).max(side_margin)
+            } else if show_file {
+                left_bound + (hero_band_w - hero_w) * 0.45
+            } else {
+                (w - hero_w) * 0.5
+            }
+        } else {
+            left_bound
+        };
+        let hero_y = (top_pad + (upper_h - hero_h) * 0.48).clamp(top_pad, lower_floor - hero_h);
+
+        // Left unboxed `.md` / code manuscript aligned cleanly to the hero's upper band.
+        let file_h = (upper_h * 0.86).clamp(144.0, 248.0);
+        let file_x = side_margin;
+        let file_y = (top_pad + (upper_h - file_h) * 0.42).clamp(top_pad, lower_floor - file_h);
+
+        // Top-right tilted `+4.5 deg` wing frame (only shown if it clears the bare editorial text).
+        let wing_w = (note_w.max(176.0) * 0.86).clamp(144.0, 214.0);
+        let wing_h = (wing_w * (9.0 / 16.0)).clamp(80.0, 120.0);
+        let wing_x = (w - side_margin - wing_w).max(hero_x + hero_w + 18.0);
+        let wing_y = top_pad.max(16.0);
+        let note_h = 112.0_f32.min(upper_h * 0.55);
+        let show_wings = has_wing_still
+            && w >= 620.0
+            && (!show_note || (wing_y + wing_h + 22.0 + note_h <= lower_floor));
+
+        // Bare editorial text positioned in open space to the right of the hero (zero overlap).
+        let note_x = if has_hero {
+            (hero_x + hero_w + col_gap).min((w - side_margin - note_w).max(side_margin))
+        } else {
+            ((w - note_w) * 0.5).max(side_margin)
+        };
+        let note_y = if show_wings {
+            (wing_y + wing_h + 24.0).min((lower_floor - note_h).max(top_pad))
+        } else {
+            (hero_y + (hero_h - note_h) * 0.5).clamp(top_pad, (lower_floor - note_h).max(top_pad))
+        };
 
         let show_wing_strip = has_primary_strip && w >= 500.0 && h >= 280.0;
-
-        // Foreground `+1.5 deg` matte note slip overlapping the hero's lower-right corner
-        // (`x: 66.8%`, `y: 38.0%`, `w: 27.4%`, `h: 21.2%` matching Pen `274x138`).
-        let show_note = has_note && w >= 420.0;
-        let note_w = (w * 0.274).clamp(206.0, 290.0);
-        let note_h = (h * 0.212).clamp(108.0, 146.0);
-        let note_x = if has_hero {
-            (w * 0.668).min((w - note_w - 20.0).max(16.0))
-        } else {
-            ((w - note_w) * 0.5).max(16.0)
-        };
-        let note_y = (h * 0.38).clamp(24.0, (lower_floor - note_h).max(24.0));
 
         Self {
             file_rect: (file_x, file_y, file_w, file_h),
@@ -786,10 +852,146 @@ fn place_rotated_card(card: RotatedCard, x: f32, y: f32, opacity: f32) -> Div {
         .child(img(card.image).size_full().object_fit(ObjectFit::Fill))
 }
 
-/// Mode 1: Pen-faithful full-bleed Backend-True Spatial Light Table with real rotated artifacts
-/// (`-4 deg` file sheet with angled luminous reading beam, `+5 deg` wing card, `-1.6 deg` recessed
-/// back strip, full-bleed shuttling panoramic strip, crisp centered hero frame, and `+1.5 deg`
-/// floating matte note slip).
+/// Renders an open `.md` or code file (`DeskItem::FileText`) directly on the table surface with
+/// zero card container, zero border, and zero CSS line sweep.
+///
+/// While active, a calm typographic focus spotlight glides smoothly from line to line: the line
+/// currently being read brightens cleanly into crisp ink and eases subtly `5px` forward, while
+/// distant lines rest quietly and bottom lines dissolve softly into the table background.
+#[allow(clippy::too_many_arguments)]
+fn render_file_manuscript(
+    file: &FilePreview,
+    width: f32,
+    max_lines: usize,
+    prominent: bool,
+    pose: SpatialPose,
+    live_anim: bool,
+    pal: TablePalette,
+    fonts: &BundledFonts,
+) -> Div {
+    let shown: Vec<&String> = file.lines.iter().take(max_lines.max(1)).collect();
+    let count = shown.len();
+    let focus_idx = if live_anim && count > 1 && pose.drift_amp > 0.01 {
+        Some(pose.read_norm * (count - 1) as f32)
+    } else {
+        None
+    };
+
+    let title_alpha = if prominent {
+        if pal.dark { 0.84 } else { 0.88 }
+    } else if pal.dark {
+        0.64
+    } else {
+        0.74
+    };
+    let (base_alpha, peak_alpha) = if prominent {
+        if pal.dark { (0.34, 0.94) } else { (0.40, 0.96) }
+    } else if pal.dark {
+        (0.24, 0.78)
+    } else {
+        (0.32, 0.86)
+    };
+
+    let mut col = div().w(px(width)).flex().flex_col().gap(px(4.0)).child(
+        div()
+            .pb(px(4.0))
+            .font_family(fonts.ui_sans.clone())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(12.5))
+            .text_color(pal.ink.opacity(title_alpha))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(file.name.clone()),
+    );
+
+    for (i, line) in shown.iter().enumerate() {
+        // Gentle per-line typographic focus: pure ink luminance + 5px horizontal focus ease.
+        let focus = focus_idx.map_or(0.0, |fi| {
+            let d = i as f32 - fi;
+            (-d * d * 1.15).exp()
+        });
+        // Soft natural fade on the trailing bottom lines so text dissolves into the table.
+        let edge_fade = if count >= 5 && i == count - 1 {
+            0.42
+        } else if count >= 6 && i == count - 2 {
+            0.72
+        } else {
+            1.0
+        };
+        let static_alpha = if prominent {
+            if pal.dark { 0.56 } else { 0.64 }
+        } else if pal.dark {
+            0.42
+        } else {
+            0.52
+        };
+        let alpha = if focus_idx.is_some() {
+            (base_alpha + (peak_alpha - base_alpha) * focus) * edge_fade
+        } else {
+            static_alpha * edge_fade
+        };
+        let nudge_x = focus * 5.0;
+
+        col = col.child(
+            div()
+                .pl(px(nudge_x))
+                .font_family(fonts.mono.clone())
+                .text_size(px(11.5))
+                .line_height(px(19.0))
+                .text_color(pal.ink.opacity(alpha.clamp(0.10, 0.98)))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child((*line).clone()),
+        );
+    }
+
+    col
+}
+
+/// Renders bare, unboxed editorial typography directly on the table canvas (zero card box,
+/// zero border, zero toast background).
+fn render_editorial_note(
+    id: &'static str,
+    body: String,
+    subtitle: String,
+    width: f32,
+    pal: TablePalette,
+    fonts: &BundledFonts,
+) -> Div {
+    let text_size = if body.chars().count() > 54 {
+        16.0
+    } else {
+        18.0
+    };
+    let mut col = div()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(render_headline_fade(id, body, text_size, false, pal, fonts));
+
+    if !subtitle.trim().is_empty() {
+        col = col.child(
+            div()
+                .w_full()
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(13.0))
+                .line_height(relative(1.42))
+                .text_color(pal.dim)
+                .line_clamp(2)
+                .child(subtitle),
+        );
+    }
+
+    col
+}
+
+/// Mode 1: Unboxed full-bleed Spatial Light Table with natural-aspect borderless hero artwork,
+/// raw unboxed `.md`/code manuscript lines with per-line typographic reading focus, bare
+/// editorial step/note typography in clean open space, tilted `+4.5 deg` wing reference frame,
+/// and edge-to-edge shuttling panoramic filmstrip (or live measured waveform).
 fn render_visual_spatial_table(
     content: &TableContent,
     pal: TablePalette,
@@ -823,9 +1025,6 @@ fn render_visual_spatial_table(
         return None;
     }
 
-    // Hero source: real opened Picture first (SmartHero framing so square icons never blur),
-    // otherwise a razor-sharp sliced 16:9 tile from the primary saved reference strip (matching
-    // Pen `g0x28F` and `Awtog`).
     let hero_is_picture = !pic_paths.is_empty();
     let hero_src: Option<(String, String)> = if let Some((k, p)) = pic_paths.first() {
         Some((format!("hero-pic-{k}"), p.clone()))
@@ -835,8 +1034,18 @@ fn render_visual_spatial_table(
             .map(|(id, p)| (format!("hero-strip-{id}"), p.clone()))
     };
 
+    // Match the hero frame directly to the artwork's true aspect ratio (no matte wrapper card).
+    let hero_aspect = if hero_is_picture {
+        hero_src
+            .as_ref()
+            .and_then(|(_, p)| image_natural_size(p))
+            .map(|(sw, sh)| sw as f32 / sh.max(1) as f32)
+            .unwrap_or(16.0 / 9.0)
+    } else {
+        16.0 / 9.0
+    };
+
     let primary_strip_src = strip_paths.first().cloned();
-    // Top-right `+5 deg` wing card: 2nd picture if available, else 2nd saved strip.
     let wing_still_src: Option<(String, String)> = if let Some((k, p)) = pic_paths.get(1) {
         Some((format!("wing-pic-{k}"), p.clone()))
     } else {
@@ -844,32 +1053,29 @@ fn render_visual_spatial_table(
             .get(1)
             .map(|(id, p)| (format!("wing-still-{id}"), p.clone()))
     };
-    // Back `-1.6 deg` panoramic strip: 3rd saved strip if 3+ exist, else 2nd strip when hero is a
-    // separate picture or when 2+ strips exist.
     let back_strip_src: Option<(String, String)> = strip_paths
         .get(2)
         .or_else(|| strip_paths.get(1))
         .map(|(id, p)| (format!("back-strip-{id}"), p.clone()));
 
-    // Floating `+1.5 deg` matte slip: saved `take` note if present, else current live agent step
-    // so the user always sees what the agent is doing right on the Spatial Light Table.
-    let note_payload: Option<(String, String, String)> = content
+    let note_payload: Option<(String, String)> = content
         .refs
         .iter()
         .find(|r| !r.take.trim().is_empty())
-        .map(|r| (format!("take-{}", r.id), r.take.clone(), String::new()))
+        .map(|r| (r.take.clone(), String::new()))
         .or_else(|| {
             let h = content.headline.trim();
             if h.is_empty() || h == "Send a note to start" {
                 None
             } else {
-                Some((format!("step-{h}"), h.to_string(), content.subtitle.clone()))
+                Some((h.to_string(), content.subtitle.clone()))
             }
         });
 
     let layout = VisualTableLayout::compute(
         stage_w,
         stage_h,
+        hero_aspect,
         content.file.is_some(),
         hero_src.is_some(),
         primary_strip_src.is_some(),
@@ -895,56 +1101,44 @@ fn render_visual_spatial_table(
                 move |pose| {
                     let mut canvas = div().size_full().relative().overflow_hidden();
 
-                    // Plane 1 (Back-left, `-4 deg`): Rotated matte FileText sheet + angled
-                    // luminous reading beam scanning smoothly down the code lines.
+                    // Plane 1 (Left open column): Unboxed raw `.md`/code manuscript with gentle
+                    // per-line typographic reading focus (zero card box, zero CSS scanner bar).
                     if layout.show_file
                         && let Some(ref f) = file
                     {
                         let (fx, fy, fw, fh) = layout.file_rect;
-                        let op = if pal.dark { 0.68 } else { 0.96 };
-                        let dx = -pose.px * 4.5 + pose.float_b * 2.2;
-                        let dy = -pose.py * 3.0 + pose.float_a * 3.2;
-                        if let Some(card) =
-                            rotated_file_sheet_card(&f.name, &f.lines, fw, fh, -4.0, pal.dark)
-                        {
-                            let placed = place_rotated_card(card, fx + dx, fy + dy, op);
-                            canvas = canvas.child(
+                        let dx = -pose.px * 4.0 + pose.float_b * 2.0;
+                        let dy = -pose.py * 2.5 + pose.float_a * 2.8;
+                        let max_lines = (((fh - 28.0) / 23.0).floor() as usize).clamp(4, 9);
+                        let manuscript = render_file_manuscript(
+                            f, fw, max_lines, false, pose, live_anim, pal, &fonts,
+                        );
+                        canvas = canvas.child(
+                            div().absolute().left(px(fx + dx)).top(px(fy + dy)).child(
                                 crate::motion::entrance(
                                     SharedString::from(format!("desk-file-{}", f.key)),
-                                    placed,
+                                    manuscript,
                                 )
-                                .rise(8.0)
-                                .duration(Duration::from_millis(320)),
-                            );
-                            if live_anim && !f.lines.is_empty() {
-                                canvas = canvas.child(render_angled_reading_beam(
-                                    SharedString::from(format!("desk-beam-{}", f.key)),
-                                    fx + dx,
-                                    fy + dy,
-                                    fw,
-                                    fh,
-                                    -4.0,
-                                    f.lines.len().clamp(1, 7),
-                                    pal,
-                                ));
-                            }
-                        }
+                                .rise(6.0)
+                                .duration(Duration::from_millis(300)),
+                            ),
+                        );
                     }
 
-                    // Plane 2 (Back-right, `+5 deg`): Secondary reference or picture card.
+                    // Plane 2 (Top-right, `+4.5 deg`): Borderless secondary reference or picture.
                     if layout.show_wings
                         && let Some((ref wid, ref wpath)) = wing_still_src
                     {
                         let (wx, wy, ww, wh) = layout.wing_still_rect;
-                        let op = if pal.dark { 0.54 } else { 0.92 };
-                        let dx = -pose.px * 3.5 - pose.float_a * 2.6;
-                        let dy = -pose.py * 2.5 + pose.float_b * 2.8;
+                        let op = if pal.dark { 0.56 } else { 0.90 };
+                        let dx = -pose.px * 3.5 - pose.float_a * 2.4;
+                        let dy = -pose.py * 2.2 + pose.float_b * 2.6;
                         if let Some(card) = rotated_image_card(
                             wpath,
                             ww,
                             wh,
-                            5.0,
-                            10.0,
+                            4.5,
+                            8.0,
                             ImageFraming::StripTile { tile_index: 1 },
                             pal.dark,
                             0.75,
@@ -972,7 +1166,7 @@ fn render_visual_spatial_table(
                             sw,
                             sh,
                             -1.6,
-                            8.0,
+                            6.0,
                             ImageFraming::Cover,
                             pal.dark,
                             0.55,
@@ -997,7 +1191,7 @@ fn render_visual_spatial_table(
                             sw,
                             sh,
                             0.0,
-                            6.0,
+                            5.0,
                             ImageFraming::Cover,
                             pal.dark,
                             0.85,
@@ -1024,15 +1218,14 @@ fn render_visual_spatial_table(
                         );
                     }
 
-                    // Plane 5 (Front-center, `0 deg`): Crisp 16:9 Hero showcase (SmartHero for
-                    // Pictures so square app icons sit cleanly framed, or sharp single 16:9 tile
-                    // sliced from the primary contact strip that advances calmly every 5s).
+                    // Plane 5 (Center): Borderless hero artwork at its true natural aspect ratio
+                    // (zero wrapper matte card, zero gray outline stroke).
                     if let Some((ref hid, ref hpath)) = hero_src {
                         let (hx, hy, hw, hh) = layout.hero_rect;
-                        let dx = pose.px * 6.5 + pose.float_a * 2.5;
-                        let dy = pose.py * 4.0 + pose.float_b * 3.0;
+                        let dx = pose.px * 6.0 + pose.float_a * 2.4;
+                        let dy = pose.py * 3.8 + pose.float_b * 2.8;
                         let framing = if hero_is_picture {
-                            ImageFraming::SmartHero
+                            ImageFraming::Natural
                         } else {
                             let count = strip_tile_count(hpath).max(1);
                             let tile_index = if live_anim {
@@ -1043,7 +1236,7 @@ fn render_visual_spatial_table(
                             ImageFraming::StripTile { tile_index }
                         };
                         if let Some(card) =
-                            rotated_image_card(hpath, hw, hh, 0.0, 10.0, framing, pal.dark, 1.0)
+                            rotated_image_card(hpath, hw, hh, 0.0, 8.0, framing, pal.dark, 1.0)
                         {
                             let placed = place_rotated_card(card, hx + dx, hy + dy, 1.0);
                             canvas = canvas.child(
@@ -1054,26 +1247,26 @@ fn render_visual_spatial_table(
                         }
                     }
 
-                    // Plane 6 (Front-right, `+1.5 deg`): Floating matte `take` or live-action slip.
+                    // Plane 6 (Right open column): Bare unboxed editorial typography for the
+                    // active agent step or saved `take` note (zero React card box).
                     if layout.show_note
-                        && let Some((ref nid, ref nbody, ref nsub)) = note_payload
+                        && let Some((ref nbody, ref nsub)) = note_payload
                     {
-                        let (nx, ny, nw, nh) = layout.note_rect;
-                        let dx = pose.px * 9.0 - pose.float_b * 2.4;
-                        let dy = pose.py * 5.5 + pose.float_a * 3.5;
-                        if let Some(card) =
-                            rotated_note_slip_card(nbody, nsub, nw, nh, 1.5, pal.dark, false)
-                        {
-                            let placed = place_rotated_card(card, nx + dx, ny + dy, 1.0);
-                            canvas = canvas.child(
-                                crate::motion::entrance(
-                                    SharedString::from(format!("desk-note-{nid}")),
-                                    placed,
-                                )
-                                .rise(8.0)
-                                .delay(Duration::from_millis(PLANE_STAGGER_MS * 3)),
-                            );
-                        }
+                        let (nx, ny, nw, _) = layout.note_rect;
+                        let dx = pose.px * 7.5 - pose.float_b * 2.0;
+                        let dy = pose.py * 4.5 + pose.float_a * 3.0;
+                        canvas = canvas.child(
+                            div().absolute().left(px(nx + dx)).top(px(ny + dy)).child(
+                                render_editorial_note(
+                                    "desk-visual-note",
+                                    nbody.clone(),
+                                    nsub.clone(),
+                                    nw,
+                                    pal,
+                                    &fonts,
+                                ),
+                            ),
+                        );
                     }
 
                     canvas
@@ -1082,10 +1275,10 @@ fn render_visual_spatial_table(
     )
 }
 
-/// Mode 2: Pen-faithful Spatial Light Table before pictures or strips arrive (or while an active
-/// macOS guarded-folder prompt needs attention). Uses the same `-4 deg` tilted file sheet with
-/// live angled reading beam, `+1.5 deg` floating matte note slips, full-width live measured
-/// waveform, and continuous stationary-mouse buoyancy so the stage never freezes.
+/// Mode 2: Unboxed Spatial Light Table before pictures or strips arrive (or while an active
+/// macOS guarded-folder prompt needs attention). Raw `.md`/code manuscript lines on the left
+/// with smooth per-line typographic reading focus, bare editorial headline and notes on the
+/// right, and full-width live measured waveform below.
 fn render_desk_material_table(
     content: TableContent,
     pal: TablePalette,
@@ -1101,25 +1294,24 @@ fn render_desk_material_table(
     let has_sound = content.sound.is_some();
     let sound_zone_h = if has_sound { 108.0 } else { 0.0 };
     let usable_h = (h - sound_zone_h).max(160.0);
-    let side_by_side = content.file.is_some() && w >= 560.0;
+    let side_by_side = content.file.is_some() && w >= 540.0;
 
-    let file_w = (w * 0.34).clamp(224.0, 326.0);
-    let file_h = (usable_h * 0.68).clamp(160.0, 232.0);
-    let file_x = (w * 0.065).clamp(20.0, 68.0);
-    let file_y = ((usable_h - file_h) * 0.44).clamp(18.0, usable_h * 0.24);
+    let file_w = (w * 0.36).clamp(216.0, 340.0);
+    let file_x = (w * 0.065).clamp(22.0, 68.0);
+    let file_max_lines = (((usable_h - 64.0) / 23.0).floor() as usize).clamp(5, 10);
+    let approx_file_h = 28.0 + file_max_lines as f32 * 23.0;
+    let file_y = ((usable_h - approx_file_h) * 0.44).clamp(20.0, usable_h * 0.24);
 
-    // Reserve clean clearance above the lower measured waveform so tilted note slips never touch
-    // or slide behind the audio bars.
-    let extra_header_h = if content.is_access { 56.0 } else { 0.0 }
+    let extra_header_h = if content.is_access { 44.0 } else { 0.0 }
         + if !content.subtitle.is_empty() {
             26.0
         } else {
             0.0
         };
-    let avail_for_notes = usable_h - file_y - 72.0 - extra_header_h;
-    let max_notes = if avail_for_notes >= 195.0 {
+    let avail_for_notes = usable_h - file_y - 76.0 - extra_header_h;
+    let max_notes = if avail_for_notes >= 130.0 {
         2
-    } else if avail_for_notes >= 92.0 {
+    } else if avail_for_notes >= 62.0 {
         1
     } else {
         0
@@ -1163,39 +1355,37 @@ fn render_desk_material_table(
             move |pose| {
                 let mut canvas = div().size_full().relative().overflow_hidden();
 
-                // Left tilted `-4 deg` FileText sheet with live angled reading beam.
-                if side_by_side
-                    && let Some(ref f) = file
-                    && let Some(card) =
-                        rotated_file_sheet_card(&f.name, &f.lines, file_w, file_h, -4.0, pal.dark)
-                {
-                    let dx = -pose.px * 4.5 + pose.float_b * 2.5;
-                    let dy = -pose.py * 3.0 + pose.float_a * 3.8;
-                    let placed = place_rotated_card(card, file_x + dx, file_y + dy, 1.0);
-                    canvas = canvas.child(
-                        crate::motion::entrance(
-                            SharedString::from(format!("desk-sheet-{}", f.key)),
-                            placed,
-                        )
-                        .rise(8.0)
-                        .duration(Duration::from_millis(320)),
+                // Left: raw unboxed `.md`/code manuscript with per-line typographic focus.
+                if side_by_side && let Some(ref f) = file {
+                    let dx = -pose.px * 4.0 + pose.float_b * 2.2;
+                    let dy = -pose.py * 2.5 + pose.float_a * 3.0;
+                    let manuscript = render_file_manuscript(
+                        f,
+                        file_w,
+                        file_max_lines,
+                        true,
+                        pose,
+                        live_anim,
+                        pal,
+                        &fonts,
                     );
-                    if live_anim && !f.lines.is_empty() {
-                        canvas = canvas.child(render_angled_reading_beam(
-                            SharedString::from(format!("desk-beam-mat-{}", f.key)),
-                            file_x + dx,
-                            file_y + dy,
-                            file_w,
-                            file_h,
-                            -4.0,
-                            f.lines.len().clamp(1, 7),
-                            pal,
-                        ));
-                    }
+                    canvas = canvas.child(
+                        div()
+                            .absolute()
+                            .left(px(file_x + dx))
+                            .top(px(file_y + dy))
+                            .child(
+                                crate::motion::entrance(
+                                    SharedString::from(format!("desk-sheet-{}", f.key)),
+                                    manuscript,
+                                )
+                                .rise(6.0)
+                                .duration(Duration::from_millis(300)),
+                            ),
+                    );
                 }
 
-                // Right focal column (or centered when no file sheet): headline + floating tilted
-                // matte slips with smooth counter-phase buoyancy.
+                // Right: bare editorial headline, subtitle, and unboxed saved `take` lines.
                 let right_left = if side_by_side {
                     file_x + file_w + (w * 0.055).clamp(28.0, 56.0)
                 } else {
@@ -1247,27 +1437,24 @@ fn render_desk_material_table(
                 }
 
                 for (idx, (nid, ntext)) in notes.iter().enumerate() {
-                    let slip_w = right_w.clamp(220.0, 340.0);
-                    let slip_h = 84.0;
-                    let angle = if idx % 2 == 0 { 1.4 } else { -1.1 };
-                    if let Some(card) =
-                        rotated_note_slip_card(ntext, "", slip_w, slip_h, angle, pal.dark, false)
-                    {
-                        let slip_box = div()
-                            .w(px(card.width))
-                            .h(px(card.height))
-                            .mt(px(-card.pad_y * 0.55))
-                            .ml(px(-card.pad_x * 0.55))
-                            .child(img(card.image).size_full().object_fit(ObjectFit::Fill));
-                        focal_col = focal_col.child(
-                            crate::motion::entrance(
-                                SharedString::from(format!("desk-take-slip-{nid}")),
-                                slip_box,
-                            )
-                            .rise(6.0)
-                            .delay(Duration::from_millis(PLANE_STAGGER_MS * (idx as u64 + 1))),
-                        );
-                    }
+                    let note_el = div()
+                        .w_full()
+                        .pt(px(if idx == 0 { 6.0 } else { 2.0 }))
+                        .when(!side_by_side, |el| el.text_center())
+                        .font_family(fonts.ui_sans.clone())
+                        .text_size(px(14.0))
+                        .line_height(relative(1.45))
+                        .text_color(pal.ink.opacity(if idx == 0 { 0.78 } else { 0.56 }))
+                        .line_clamp(2)
+                        .child(ntext.clone());
+                    focal_col = focal_col.child(
+                        crate::motion::entrance(
+                            SharedString::from(format!("desk-take-line-{nid}")),
+                            note_el,
+                        )
+                        .rise(5.0)
+                        .delay(Duration::from_millis(PLANE_STAGGER_MS * (idx as u64 + 1))),
+                    );
                 }
 
                 let focal_x = if side_by_side {
@@ -1276,7 +1463,7 @@ fn render_desk_material_table(
                     ((w - right_w) * 0.5).max(16.0) + pose.px * 4.0
                 };
                 let focal_y = if side_by_side {
-                    (file_y + 10.0 + pose.py * 3.5 + pose.float_b * 3.2).max(20.0)
+                    (file_y + 6.0 + pose.py * 3.0 + pose.float_b * 2.8).max(20.0)
                 } else {
                     (usable_h * 0.28 + pose.py * 3.0 + pose.float_a * 2.8).max(24.0)
                 };
@@ -1415,85 +1602,6 @@ fn render_focal_canvas(
         ))
 }
 
-/// Paints a real angled (`angle_deg`, matching `-4 deg` on `DeskFileSheet`) luminous reading-band
-/// scanner sweeping down the code lines at 60fps via `window.paint_path`, visibly alive even with
-/// a stationary mouse.
-#[allow(clippy::too_many_arguments)]
-fn render_angled_reading_beam(
-    id: SharedString,
-    card_x: f32,
-    card_y: f32,
-    card_w: f32,
-    card_h: f32,
-    angle_deg: f32,
-    line_count: usize,
-    pal: TablePalette,
-) -> Div {
-    let beam_col = pal.scan_beam;
-    let edge_col = pal.scan_edge;
-    let rad = angle_deg.to_radians();
-    let cos_a = rad.cos();
-    let sin_a = rad.sin();
-    let cx = card_w * 0.5;
-    let cy = card_h * 0.5;
-    let lines = line_count.clamp(1, 7) as f32;
-
-    div()
-        .absolute()
-        .left(px(card_x))
-        .top(px(card_y))
-        .w(px(card_w))
-        .h(px(card_h))
-        .child(crate::motion::loop_canvas(
-            id,
-            true,
-            move |bounds, age, still, window| {
-                if still {
-                    return;
-                }
-                let Some(secs) = age else { return };
-                let phase = (secs * std::f32::consts::TAU / READING_PERIOD_SECS).sin() * 0.5 + 0.5;
-                let top_pad = 42.0;
-                let row_h = 20.0;
-                let usable = ((card_h - top_pad - 18.0).min(lines * 21.0)).max(row_h);
-                let travel = (usable - row_h).max(0.0);
-                let y0 = top_pad + travel * phase;
-                let y1 = y0 + row_h;
-                let x0 = 12.0;
-                let x1 = (card_w - 14.0).max(x0 + 24.0);
-
-                let rot_pt = |lx: f32, ly: f32| {
-                    let dx = lx - cx;
-                    let dy = ly - cy;
-                    point(
-                        bounds.origin.x + px(cx + dx * cos_a - dy * sin_a),
-                        bounds.origin.y + px(cy + dx * sin_a + dy * cos_a),
-                    )
-                };
-
-                let mut beam = PathBuilder::fill();
-                beam.move_to(rot_pt(x0, y0));
-                beam.line_to(rot_pt(x1, y0));
-                beam.line_to(rot_pt(x1, y1));
-                beam.line_to(rot_pt(x0, y1));
-                beam.close();
-                if let Ok(path) = beam.build() {
-                    window.paint_path(path, beam_col);
-                }
-
-                let mut edge = PathBuilder::fill();
-                edge.move_to(rot_pt(x0, y0 + 2.0));
-                edge.line_to(rot_pt(x0 + 3.0, y0 + 2.0));
-                edge.line_to(rot_pt(x0 + 3.0, y1 - 2.0));
-                edge.line_to(rot_pt(x0, y1 - 2.0));
-                edge.close();
-                if let Ok(path) = edge.build() {
-                    window.paint_path(path, edge_col);
-                }
-            },
-        ))
-}
-
 /// Cross-fading focal headline in bundled `Plus Jakarta Sans` (`fonts.display`).
 fn render_headline_fade(
     id: &'static str,
@@ -1509,9 +1617,9 @@ fn render_headline_fade(
         .font_family(fonts.display.clone())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(title_size))
-        .line_height(relative(1.25))
+        .line_height(relative(1.28))
         .text_color(pal.ink)
-        .line_clamp(3)
+        .line_clamp(4)
         .child(crate::motion::key_fade(
             id,
             headline,
@@ -1523,11 +1631,11 @@ fn render_headline_fade(
                             .absolute()
                             .inset_0()
                             .opacity(1.0 - t)
-                            .line_clamp(3)
+                            .line_clamp(4)
                             .child(old),
                     );
                 }
-                box_el.child(div().opacity(t).line_clamp(3).child(next))
+                box_el.child(div().opacity(t).line_clamp(4).child(next))
             },
         ))
 }
@@ -1734,41 +1842,53 @@ mod tests {
         assert_eq!(pose, SpatialPose::default());
         assert!(!running);
 
-        // Active working with stationary mouse (`inside: false`): pan + buoyancy visibly move.
+        // Active working with stationary mouse (`inside: false`): pan, buoyancy, and reading focus
+        // visibly move.
         *st.goal.borrow_mut() = PointerGoal::default();
         let (_, running1) = st.step(true, true, false, t0);
         assert!(running1);
-        let (pose2, running2) = st.step(true, true, false, t0 + Duration::from_millis(50));
+        let (pose2, running2) = st.step(true, true, false, t0 + Duration::from_millis(80));
         assert!(running2);
         assert!(pose2.pan_norm.abs() > 0.0);
         assert!(pose2.float_a.abs() > 0.0);
         assert!(pose2.float_b.abs() > 0.0);
+        assert!(pose2.read_norm > 0.0);
 
         // Reduce motion snaps straight to rest and requests zero frames.
         let (reduced_pose, reduced_running) =
-            st.step(true, true, true, t0 + Duration::from_millis(100));
+            st.step(true, true, true, t0 + Duration::from_millis(160));
         assert_eq!(reduced_pose, SpatialPose::default());
         assert!(!reduced_running);
     }
 
     #[test]
-    fn visual_table_layout_matches_pen_full_bleed_proportions() {
-        for (w, h) in [
-            (1000.0, 652.0),
-            (850.0, 480.0),
-            (620.0, 380.0),
-            (520.0, 320.0),
+    fn visual_table_layout_keeps_natural_aspect_hero_and_non_overlapping_editorial_columns() {
+        for (w, h, aspect) in [
+            (1000.0, 652.0, 16.0 / 9.0),
+            (900.0, 520.0, 1.0),
+            (680.0, 400.0, 1.0),
+            (520.0, 320.0, 16.0 / 9.0),
         ] {
-            let layout = VisualTableLayout::compute(w, h, true, true, true, true, true, false);
+            let layout =
+                VisualTableLayout::compute(w, h, aspect, true, true, true, true, true, false);
+            let (fx, _, fw, _) = layout.file_rect;
             let (hx, hy, hw, hh) = layout.hero_rect;
+            let (nx, _, nw, _) = layout.note_rect;
             let (sx, sy, sw, sh) = layout.main_strip_rect;
             assert!(hw > 0.0 && hh > 0.0);
+            assert!(((hw / hh) - aspect).abs() < 0.05);
             assert!(hx >= 0.0 && hx + hw <= w + 1.0);
             assert!(hy >= 0.0 && hy + hh <= h + 1.0);
-            // Foreground panoramic strip bleeds edge-to-edge past both sides just like Pen g0x28F.
+            if layout.show_file {
+                assert!(fx + fw <= hx + 1.0);
+            }
+            if layout.show_note {
+                assert!(hx + hw <= nx + 1.0);
+                assert!(nx + nw <= w + 1.0);
+            }
+            // Foreground panoramic strip bleeds edge-to-edge past both sides.
             assert!(sx < 0.0 && sx + sw > w);
             assert!(sy >= 0.0 && sy + sh <= h + 1.0);
-            assert!(layout.show_note);
         }
     }
 }

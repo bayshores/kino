@@ -1,15 +1,14 @@
-//! Cached 2x Retina rotated card and contact-strip rasterizer for the Spatial Light Table.
+//! Cached 2x Retina borderless artwork and contact-strip rasterizer for the Spatial Light Table.
 //!
-//! GPUI's standard `div` / `img` elements are strictly axis-aligned, so this module renders real
-//! rotated physical studio artifacts (`-4 deg` file sheets, `+5 deg` wing stills, `-1.6 deg`
-//! recessed strips, `+1.5 deg` matte note slips, smart-framed square/portrait pictures, and
-//! razor-sharp single 16:9 frames sliced from horizontal contact strips) using `tiny-skia`,
-//! `resvg`/`usvg`, and `image` into bounded cached `gpui::RenderImage` textures.
+//! Renders real media directly on the light table with zero React-style card wrappers or outline
+//! borders: natural-aspect borderless hero frames, alpha-preserving transparent icons/cutouts with
+//! silhouette shadows, tilted secondary frames (`+4.5 deg`), recessed panoramic strips (`-1.6 deg`),
+//! and sharp single 16:9 frames sliced from horizontal contact strips.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use gpui::RenderImage;
@@ -21,39 +20,34 @@ use tiny_skia::{
 
 /// Render scale factor for crisp Retina output on macOS displays.
 const CARD_SCALE: f32 = 2.0;
-/// Maximum number of pre-rotated card textures kept in the thread-local LRU cache.
+/// Maximum number of pre-rendered textures kept in the thread-local LRU cache.
 const MAX_CARD_CACHE: usize = 48;
 /// Maximum number of decoded source bitmaps kept in memory.
 const MAX_SRC_CACHE: usize = 16;
 
-const INTER_400_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
-const INTER_500_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
-const INTER_600_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
-const JETBRAINS_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
-
-/// A cached rotated texture together with its exact logical bounding box (including rotation and
-/// soft shadow margin) so callers can center it over the target layout rect cleanly.
+/// A cached rotated/shadowed media texture together with its logical bounding box (including
+/// rotation and soft shadow margin) so callers can place it cleanly over the target rect.
 #[derive(Clone)]
 pub(crate) struct RotatedCard {
     pub image: Arc<RenderImage>,
     pub width: f32,
     pub height: f32,
-    /// Horizontal offset from the unrotated card's top-left corner to the texture's top-left.
+    /// Horizontal offset from the unrotated artwork's top-left corner to the texture's top-left.
     pub pad_x: f32,
-    /// Vertical offset from the unrotated card's top-left corner to the texture's top-left.
+    /// Vertical offset from the unrotated artwork's top-left corner to the texture's top-left.
     pub pad_y: f32,
 }
 
-/// How a source image should be framed inside a card before rotation.
+/// How a source image should be cropped/fitted before rotation and shadow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ImageFraming {
-    /// Center-crop to fill the target box completely (ideal for landscape stills and strips).
+    /// Center-crop to fill the target box completely (for panoramic strips and tilted wings).
     Cover,
     /// Extract one crisp 16:9 frame tile from a horizontal contact strip.
     StripTile { tile_index: usize },
-    /// Landscape images (`aspect >= 1.25`) fill borderless `Cover`; square/portrait assets (like
-    /// app icons) sit sharply centered (`Contain`) inside a refined matte showcase card.
-    SmartHero,
+    /// Render the full image edge-to-edge at its natural aspect ratio with zero matte box and
+    /// zero outline border. Transparent cutouts (like app icons) preserve their alpha silhouette.
+    Natural,
 }
 
 struct CachedSource {
@@ -71,22 +65,6 @@ struct CachedCard {
 thread_local! {
     static SRC_CACHE: RefCell<VecDeque<CachedSource>> = const { RefCell::new(VecDeque::new()) };
     static CARD_CACHE: RefCell<VecDeque<CachedCard>> = const { RefCell::new(VecDeque::new()) };
-}
-
-fn bundled_fontdb() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    Arc::clone(FONTS.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        for bytes in [
-            INTER_400_TTF,
-            INTER_500_TTF,
-            INTER_600_TTF,
-            JETBRAINS_MONO_REGULAR_TTF,
-        ] {
-            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(bytes.to_vec())));
-        }
-        Arc::new(db)
-    }))
 }
 
 fn load_source_rgba(path: &str) -> Option<(Arc<RgbaImage>, u64, Option<SystemTime>)> {
@@ -140,6 +118,42 @@ fn cache_put(key: String, card: RotatedCard) {
             q.pop_front();
         }
     });
+}
+
+/// Returns the natural pixel dimensions `(width, height)` of an image using the bounded source
+/// cache so callers can size hero frames to the artwork's true aspect ratio (no wrapper boxes).
+pub(crate) fn image_natural_size(path: &str) -> Option<(u32, u32)> {
+    let (src, _, _) = load_source_rgba(path)?;
+    Some((src.width().max(1), src.height().max(1)))
+}
+
+/// Computes how many crisp 16:9-like frames exist inside a horizontal contact strip image.
+pub(crate) fn strip_tile_count(path: &str) -> usize {
+    let Some((src, _, _)) = load_source_rgba(path) else {
+        return 1;
+    };
+    let w = src.width().max(1) as f32;
+    let h = src.height().max(1) as f32;
+    let ideal = (h * (16.0 / 9.0)).max(1.0);
+    let est = (w / ideal).round() as usize;
+    est.clamp(1, 12)
+}
+
+/// Detects images with transparent corners (such as macOS app icons or alpha cutouts) so they
+/// float directly on the light table with a silhouette shadow instead of a rectangular card.
+fn has_transparent_corners(img: &RgbaImage) -> bool {
+    let w = img.width();
+    let h = img.height();
+    if w < 4 || h < 4 {
+        return false;
+    }
+    let corners = [
+        img.get_pixel(1, 1)[3],
+        img.get_pixel(w - 2, 1)[3],
+        img.get_pixel(1, h - 2)[3],
+        img.get_pixel(w - 2, h - 2)[3],
+    ];
+    corners.iter().filter(|&&a| a < 235).count() >= 2
 }
 
 /// Converts a premultiplied `tiny_skia::Pixmap` to a straight-alpha BGRA `gpui::RenderImage`.
@@ -196,6 +210,29 @@ fn rgba_to_premul_pixmap(img: &RgbaImage) -> Option<Pixmap> {
     Some(pix)
 }
 
+/// Builds a monochrome tinted silhouette pixmap from an image's alpha channel for soft cast
+/// shadows behind transparent cutouts and app icons.
+fn alpha_silhouette_pixmap(img: &RgbaImage, r: u8, g: u8, b: u8, opacity: f32) -> Option<Pixmap> {
+    let mut pix = Pixmap::new(img.width(), img.height())?;
+    let src = img.as_raw();
+    let dst = pix.data_mut();
+    let op = opacity.clamp(0.0, 1.0);
+    for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0)
+    {
+        let a = ((f32::from(s[3]) * op).round().clamp(0.0, 255.0)) as u8;
+        let a_u16 = u16::from(a);
+        d[0] = ((u16::from(r) * a_u16 + 127) / 255) as u8;
+        d[1] = ((u16::from(g) * a_u16 + 127) / 255) as u8;
+        d[2] = ((u16::from(b) * a_u16 + 127) / 255) as u8;
+        d[3] = a;
+    }
+    Some(pix)
+}
+
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
     let mut pb = PathBuilder::new();
@@ -218,18 +255,6 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia
     }
     pb.close();
     pb.finish()
-}
-
-/// Computes how many crisp 16:9-like frames exist inside a horizontal contact strip image.
-pub(crate) fn strip_tile_count(path: &str) -> usize {
-    let Some((src, _, _)) = load_source_rgba(path) else {
-        return 1;
-    };
-    let w = src.width().max(1) as f32;
-    let h = src.height().max(1) as f32;
-    let ideal = (h * (16.0 / 9.0)).max(1.0);
-    let est = (w / ideal).round() as usize;
-    est.clamp(1, 12)
 }
 
 fn crop_cover_rgba(src: &RgbaImage, out_w: u32, out_h: u32) -> RgbaImage {
@@ -274,119 +299,60 @@ fn crop_strip_tile_rgba(src: &RgbaImage, tile_index: usize, out_w: u32, out_h: u
     crop_cover_rgba(&tile, out_w, out_h)
 }
 
-/// Builds a sharp rounded card bitmap for an image (with smart matte framing for square/portrait
-/// assets such as app icons so they are never stretched blurry across 16:9).
-fn build_framed_card_pixmap(
+/// Builds a borderless artwork pixmap (`zero` React wrapper boxes, `zero` outline strokes).
+/// Returns `(pixmap, is_alpha_cutout, resized_rgba_for_silhouette_shadow)`.
+fn build_artwork_pixmap(
     src: &RgbaImage,
     w_px: u32,
     h_px: u32,
     radius_px: f32,
     framing: ImageFraming,
-    dark: bool,
-) -> Option<Pixmap> {
-    let mut card = Pixmap::new(w_px.max(1), h_px.max(1))?;
-    let sw = src.width().max(1) as f32;
-    let sh = src.height().max(1) as f32;
-    let aspect = sw / sh;
-
-    let smart_contain = matches!(framing, ImageFraming::SmartHero) && aspect < 1.25;
-    if smart_contain {
-        // Refined dark/light studio showcase matte for square/portrait assets (e.g. app icons).
-        let mut bg_paint = Paint::default();
-        if dark {
-            bg_paint.set_color_rgba8(17, 21, 30, 255);
-        } else {
-            bg_paint.set_color_rgba8(255, 255, 255, 255);
-        }
-        bg_paint.anti_alias = true;
-        if let Some(rr) = rounded_rect_path(0.0, 0.0, w_px as f32, h_px as f32, radius_px) {
-            card.fill_path(
-                &rr,
-                &bg_paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
-        let pad_y = (h_px as f32 * 0.14).round().max(16.0);
-        let pad_x = (w_px as f32 * 0.14).round().max(16.0);
-        let avail_w = (w_px as f32 - pad_x * 2.0).max(16.0);
-        let avail_h = (h_px as f32 - pad_y * 2.0).max(16.0);
-        let scale = (avail_w / sw).min(avail_h / sh);
-        let draw_w = (sw * scale).round().max(1.0) as u32;
-        let draw_h = (sh * scale).round().max(1.0) as u32;
-        let resized =
-            image::imageops::resize(src, draw_w, draw_h, image::imageops::FilterType::CatmullRom);
-        if let Some(icon_pix) = rgba_to_premul_pixmap(&resized) {
-            let ox = ((w_px as f32 - draw_w as f32) * 0.5).round();
-            let oy = ((h_px as f32 - draw_h as f32) * 0.5).round();
-            let paint = PixmapPaint {
-                quality: FilterQuality::Bilinear,
-                ..PixmapPaint::default()
-            };
-            // Subtle rounded clip on the inner asset so square screenshots look crisp too.
-            let mut inner_mask = Mask::new(w_px, h_px)?;
-            let inner_r = (draw_w.min(draw_h) as f32 * 0.14).min(28.0);
-            if let Some(ip) = rounded_rect_path(ox, oy, draw_w as f32, draw_h as f32, inner_r) {
-                inner_mask.fill_path(&ip, FillRule::Winding, true, Transform::identity());
-                card.draw_pixmap(
-                    ox as i32,
-                    oy as i32,
-                    icon_pix.as_ref(),
-                    &paint,
-                    Transform::identity(),
-                    Some(&inner_mask),
-                );
-            }
-        }
-    } else {
-        let fitted = match framing {
-            ImageFraming::Cover | ImageFraming::SmartHero => crop_cover_rgba(src, w_px, h_px),
-            ImageFraming::StripTile { tile_index } => {
-                crop_strip_tile_rgba(src, tile_index, w_px, h_px)
-            }
-        };
-        let fitted_pix = rgba_to_premul_pixmap(&fitted)?;
-        let mut mask = Mask::new(w_px, h_px)?;
-        if let Some(rr) = rounded_rect_path(0.0, 0.0, w_px as f32, h_px as f32, radius_px) {
-            mask.fill_path(&rr, FillRule::Winding, true, Transform::identity());
-        }
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
-        };
-        card.draw_pixmap(
-            0,
-            0,
-            fitted_pix.as_ref(),
-            &paint,
-            Transform::identity(),
-            Some(&mask),
+) -> Option<(Pixmap, bool, Option<RgbaImage>)> {
+    if matches!(framing, ImageFraming::Natural) && has_transparent_corners(src) {
+        let resized = image::imageops::resize(
+            src,
+            w_px.max(1),
+            h_px.max(1),
+            image::imageops::FilterType::CatmullRom,
         );
+        let pix = rgba_to_premul_pixmap(&resized)?;
+        return Some((pix, true, Some(resized)));
     }
 
-    // Subtle hairline specular edge so dark imagery separates cleanly against obsidian `#07090c`.
-    if let Some(rr) = rounded_rect_path(0.5, 0.5, w_px as f32 - 1.0, h_px as f32 - 1.0, radius_px) {
-        let mut stroke_paint = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
-        if dark {
-            stroke_paint.set_color_rgba8(255, 255, 255, 20);
-        } else {
-            stroke_paint.set_color_rgba8(18, 22, 31, 18);
-        }
-        let stroke = tiny_skia::Stroke {
-            width: 1.5,
-            ..tiny_skia::Stroke::default()
-        };
-        card.stroke_path(&rr, &stroke_paint, &stroke, Transform::identity(), None);
-    }
+    let fitted = match framing {
+        ImageFraming::Natural => image::imageops::resize(
+            src,
+            w_px.max(1),
+            h_px.max(1),
+            image::imageops::FilterType::CatmullRom,
+        ),
+        ImageFraming::Cover => crop_cover_rgba(src, w_px, h_px),
+        ImageFraming::StripTile { tile_index } => crop_strip_tile_rgba(src, tile_index, w_px, h_px),
+    };
+    let fitted_pix = rgba_to_premul_pixmap(&fitted)?;
 
-    Some(card)
+    let mut card = Pixmap::new(w_px.max(1), h_px.max(1))?;
+    let mut mask = Mask::new(w_px.max(1), h_px.max(1))?;
+    if let Some(rr) = rounded_rect_path(0.0, 0.0, w_px as f32, h_px as f32, radius_px) {
+        mask.fill_path(&rr, FillRule::Winding, true, Transform::identity());
+    }
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    card.draw_pixmap(
+        0,
+        0,
+        fitted_pix.as_ref(),
+        &paint,
+        Transform::identity(),
+        Some(&mask),
+    );
+    Some((card, false, None))
 }
 
-/// Renders a rotated, softly shadowed, rounded image card into a cached `RotatedCard`.
+/// Renders a borderless, softly shadowed, optionally rotated image into a cached `RotatedCard`.
+/// Never draws wrapper cards or gray outline strokes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rotated_image_card(
     path: &str,
@@ -406,7 +372,7 @@ pub(crate) fn rotated_image_card(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let cache_key = format!(
-        "img:{path}:{len}:{mtime_secs}:{}x{}:{}:{:?}:{}:{}",
+        "art:{path}:{len}:{mtime_secs}:{}x{}:{}:{:?}:{}:{}",
         lw as i32,
         lh as i32,
         (angle_deg * 100.0).round() as i32,
@@ -434,13 +400,12 @@ pub(crate) fn rotated_image_card(
     let out_w_px = (out_lw * CARD_SCALE).round().max(1.0) as u32;
     let out_h_px = (out_lh * CARD_SCALE).round().max(1.0) as u32;
 
-    let card_pix = build_framed_card_pixmap(
+    let (card_pix, is_cutout, cutout_rgba) = build_artwork_pixmap(
         &src,
         card_w_px,
         card_h_px,
         corner_radius * CARD_SCALE,
         framing,
-        dark,
     )?;
 
     let mut out = Pixmap::new(out_w_px, out_h_px)?;
@@ -449,44 +414,67 @@ pub(crate) fn rotated_image_card(
     let card_left = cx - card_w_px as f32 * 0.5;
     let card_top = cy - card_h_px as f32 * 0.5;
 
-    // Multi-pass soft cast shadow matching the Pen gallery elevation depth.
+    let draw_paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+
+    // Soft grounded shadow directly beneath the artwork (silhouette for transparent cutouts,
+    // rounded rect for opaque frames).
     if shadow_strength > 0.01 {
         let base_alpha = if dark {
-            0.34 * shadow_strength
+            0.38 * shadow_strength
         } else {
-            0.10 * shadow_strength
+            0.12 * shadow_strength
         };
         let (sr, sg, sb) = if dark {
             (0u8, 0u8, 0u8)
         } else {
             (18u8, 22u8, 31u8)
         };
-        for (spread, dy, weight) in [(18.0, 14.0, 0.28), (11.0, 10.0, 0.34), (5.0, 6.0, 0.38)] {
-            let sp = spread * CARD_SCALE;
-            let sy = dy * CARD_SCALE;
-            if let Some(p) = rounded_rect_path(
-                card_left - sp * 0.5,
-                card_top - sp * 0.35 + sy,
-                card_w_px as f32 + sp,
-                card_h_px as f32 + sp * 0.75,
-                (corner_radius + spread * 0.4) * CARD_SCALE,
-            ) {
-                let mut spaint = Paint {
-                    anti_alias: true,
-                    ..Paint::default()
-                };
-                let a = (base_alpha * weight * 255.0).round().clamp(1.0, 255.0) as u8;
-                spaint.set_color_rgba8(sr, sg, sb, a);
-                let xform = Transform::from_rotate_at(angle_deg, cx, cy);
-                out.fill_path(&p, &spaint, FillRule::Winding, xform, None);
+        if is_cutout {
+            if let Some(ref rgba) = cutout_rgba {
+                for (scale, dy, weight) in
+                    [(1.05f32, 14.0, 0.24), (1.025, 9.0, 0.32), (1.01, 4.0, 0.36)]
+                {
+                    if let Some(sil) =
+                        alpha_silhouette_pixmap(rgba, sr, sg, sb, base_alpha * weight)
+                    {
+                        let sw = card_w_px as f32 * scale;
+                        let sh = card_h_px as f32 * scale;
+                        let sx = cx - sw * 0.5;
+                        let sy = cy - sh * 0.5 + dy * CARD_SCALE;
+                        let xform = Transform::from_scale(scale, scale)
+                            .post_translate(sx, sy)
+                            .post_rotate_at(angle_deg, cx, cy);
+                        out.draw_pixmap(0, 0, sil.as_ref(), &draw_paint, xform, None);
+                    }
+                }
+            }
+        } else {
+            for (spread, dy, weight) in [(18.0, 14.0, 0.28), (11.0, 10.0, 0.34), (5.0, 6.0, 0.38)] {
+                let sp = spread * CARD_SCALE;
+                let sy = dy * CARD_SCALE;
+                if let Some(p) = rounded_rect_path(
+                    card_left - sp * 0.5,
+                    card_top - sp * 0.35 + sy,
+                    card_w_px as f32 + sp,
+                    card_h_px as f32 + sp * 0.75,
+                    (corner_radius + spread * 0.4) * CARD_SCALE,
+                ) {
+                    let mut spaint = Paint {
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    let a = (base_alpha * weight * 255.0).round().clamp(1.0, 255.0) as u8;
+                    spaint.set_color_rgba8(sr, sg, sb, a);
+                    let xform = Transform::from_rotate_at(angle_deg, cx, cy);
+                    out.fill_path(&p, &spaint, FillRule::Winding, xform, None);
+                }
             }
         }
     }
 
-    let draw_paint = PixmapPaint {
-        quality: FilterQuality::Bilinear,
-        ..PixmapPaint::default()
-    };
     let xform = Transform::from_translate(card_left, card_top).post_rotate_at(angle_deg, cx, cy);
     out.draw_pixmap(0, 0, card_pix.as_ref(), &draw_paint, xform, None);
 
@@ -502,334 +490,36 @@ pub(crate) fn rotated_image_card(
     Some(card)
 }
 
-fn svg_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c if c.is_control() => out.push(' '),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_string();
-    }
-    let keep = max_chars.saturating_sub(3);
-    let prefix: String = text.chars().take(keep).collect();
-    format!("{prefix}...")
-}
-
-fn wrap_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for word in text.split_whitespace() {
-        if cur.is_empty() {
-            cur.push_str(word);
-        } else if cur.chars().count() + 1 + word.chars().count() <= max_chars {
-            cur.push(' ');
-            cur.push_str(word);
-        } else {
-            lines.push(std::mem::take(&mut cur));
-            if lines.len() >= max_lines {
-                break;
-            }
-            cur.push_str(word);
-        }
-    }
-    if !cur.is_empty() && lines.len() < max_lines {
-        lines.push(cur);
-    }
-    if lines.len() == max_lines {
-        let total_words: usize = text.split_whitespace().count();
-        let kept_words: usize = lines.iter().map(|l| l.split_whitespace().count()).sum();
-        if kept_words < total_words
-            && let Some(last) = lines.last_mut()
-        {
-            *last = truncate_chars(last, max_chars.saturating_sub(2));
-            if !last.ends_with("...") {
-                last.push_str("...");
-            }
-        }
-    }
-    lines
-}
-
-fn render_svg_card(
-    svg: &str,
-    out_lw: f32,
-    out_lh: f32,
-    pad_x: f32,
-    pad_y: f32,
-) -> Option<RotatedCard> {
-    let opts = usvg::Options {
-        fontdb: bundled_fontdb(),
-        font_family: "Inter".to_string(),
-        ..usvg::Options::default()
-    };
-    let tree = usvg::Tree::from_str(svg, &opts).ok()?;
-    let px_w = (out_lw * CARD_SCALE).round().max(1.0) as u32;
-    let px_h = (out_lh * CARD_SCALE).round().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(px_w, px_h)?;
-    resvg::render(
-        &tree,
-        Transform::from_scale(CARD_SCALE, CARD_SCALE),
-        &mut pixmap.as_mut(),
-    );
-    let image = pixmap_to_render_image(&pixmap)?;
-    Some(RotatedCard {
-        image,
-        width: out_lw,
-        height: out_lh,
-        pad_x,
-        pad_y,
-    })
-}
-
-/// Renders the Pen-faithful `-4 deg` tilted `DeskFileSheet` card (`README.md`, `fly.py`, etc.)
-/// using bundled Inter + JetBrains Mono fonts and a soft cast gallery shadow.
-pub(crate) fn rotated_file_sheet_card(
-    name: &str,
-    lines: &[String],
-    logical_w: f32,
-    logical_h: f32,
-    angle_deg: f32,
-    dark: bool,
-) -> Option<RotatedCard> {
-    let lw = logical_w.round().max(180.0);
-    let lh = logical_h.round().max(120.0);
-    let cache_key = format!(
-        "file:{name}:{}:{}x{}:{}:{}",
-        lines.join("\n"),
-        lw as i32,
-        lh as i32,
-        (angle_deg * 100.0).round() as i32,
-        u8::from(dark),
-    );
-    if let Some(hit) = cache_get(&cache_key) {
-        return Some(hit);
-    }
-
-    let rad = angle_deg.to_radians();
-    let rot_w = lw * rad.cos().abs() + lh * rad.sin().abs();
-    let rot_h = lw * rad.sin().abs() + lh * rad.cos().abs();
-    let shadow_pad = 24.0;
-    let out_lw = (rot_w + shadow_pad * 2.0).ceil();
-    let out_lh = (rot_h + shadow_pad * 2.0).ceil();
-    let pad_x = (out_lw - lw) * 0.5;
-    let pad_y = (out_lh - lh) * 0.5;
-    let cx = out_lw * 0.5;
-    let cy = out_lh * 0.5;
-
-    let bg = if dark { "#151923" } else { "#ffffff" };
-    let rim = if dark {
-        "rgba(255,255,255,0.08)"
-    } else {
-        "rgba(18,22,31,0.08)"
-    };
-    let title_col = if dark { "#e8edf5" } else { "#12161f" };
-    let code_col = if dark { "#8593ab" } else { "#596271" };
-    let shadow_col = if dark { "#000000" } else { "#12161f" };
-    let shadow_op = if dark { "0.52" } else { "0.14" };
-
-    let max_code_chars = (((lw - 40.0) / 7.4).floor() as usize).clamp(18, 44);
-    let max_lines = (((lh - 58.0) / 21.0).floor() as usize).clamp(3, 8);
-    let mut lines_svg = String::new();
-    for (i, line) in lines.iter().take(max_lines).enumerate() {
-        let y = pad_y + 56.0 + (i as f32) * 21.0;
-        let clean = svg_escape(&truncate_chars(line, max_code_chars));
-        lines_svg.push_str(&format!(
-            r#"<text x="{:.1}" y="{:.1}" font-family="JetBrains Mono" font-size="12" fill="{code_col}">{clean}</text>"#,
-            pad_x + 20.0,
-            y,
-        ));
-    }
-    let clean_name = svg_escape(&truncate_chars(name, 28));
-
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{out_lw}" height="{out_lh}" viewBox="0 0 {out_lw} {out_lh}">
-  <defs>
-    <filter id="sh" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="{shadow_col}" flood-opacity="{shadow_op}"/>
-    </filter>
-    <clipPath id="cp">
-      <rect x="{pad_x:.1}" y="{pad_y:.1}" width="{lw:.1}" height="{lh:.1}" rx="12" ry="12"/>
-    </clipPath>
-  </defs>
-  <g transform="rotate({angle_deg:.2} {cx:.1} {cy:.1})" filter="url(#sh)">
-    <rect x="{pad_x:.1}" y="{pad_y:.1}" width="{lw:.1}" height="{lh:.1}" rx="12" ry="12" fill="{bg}" stroke="{rim}" stroke-width="1"/>
-    <g clip-path="url(#cp)">
-      <text x="{tx:.1}" y="{ty:.1}" font-family="Inter" font-weight="600" font-size="13.5" fill="{title_col}">{clean_name}</text>
-      {lines_svg}
-    </g>
-  </g>
-</svg>"##,
-        tx = pad_x + 20.0,
-        ty = pad_y + 30.0,
-    );
-
-    let card = render_svg_card(&svg, out_lw, out_lh, pad_x, pad_y)?;
-    cache_put(cache_key, card.clone());
-    Some(card)
-}
-
-/// Renders the Pen-faithful `+1.5 deg` floating matte note / action slip (`SavedTakeNote`)
-/// with soft gallery elevation shadow and crisp wrapped typography.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rotated_note_slip_card(
-    body: &str,
-    sublabel: &str,
-    logical_w: f32,
-    logical_h: f32,
-    angle_deg: f32,
-    dark: bool,
-    amber_sublabel: bool,
-) -> Option<RotatedCard> {
-    let lw = logical_w.round().max(180.0);
-    let lh = logical_h.round().max(84.0);
-    let cache_key = format!(
-        "note:{body}:{sublabel}:{}x{}:{}:{}:{}",
-        lw as i32,
-        lh as i32,
-        (angle_deg * 100.0).round() as i32,
-        u8::from(dark),
-        u8::from(amber_sublabel),
-    );
-    if let Some(hit) = cache_get(&cache_key) {
-        return Some(hit);
-    }
-
-    let rad = angle_deg.to_radians();
-    let rot_w = lw * rad.cos().abs() + lh * rad.sin().abs();
-    let rot_h = lw * rad.sin().abs() + lh * rad.cos().abs();
-    let shadow_pad = 24.0;
-    let out_lw = (rot_w + shadow_pad * 2.0).ceil();
-    let out_lh = (rot_h + shadow_pad * 2.0).ceil();
-    let pad_x = (out_lw - lw) * 0.5;
-    let pad_y = (out_lh - lh) * 0.5;
-    let cx = out_lw * 0.5;
-    let cy = out_lh * 0.5;
-
-    let bg = if dark { "#151923" } else { "#ffffff" };
-    let rim = if dark {
-        "rgba(255,255,255,0.09)"
-    } else {
-        "rgba(18,22,31,0.08)"
-    };
-    let ink = if dark { "#f3f4f6" } else { "#12161f" };
-    let sub_col = if amber_sublabel {
-        "#f59e0b"
-    } else if dark {
-        "#8c98ad"
-    } else {
-        "#5b6472"
-    };
-    let shadow_col = if dark { "#000000" } else { "#12161f" };
-    let shadow_op = if dark { "0.56" } else { "0.14" };
-
-    let has_sub = !sublabel.trim().is_empty();
-    let max_chars = (((lw - 40.0) / 7.6).floor() as usize).clamp(20, 42);
-    let max_body_lines = if has_sub { 3 } else { 4 };
-    let wrapped = wrap_lines(body.trim(), max_chars, max_body_lines);
-    let line_h = 21.0_f32;
-    let total_text_h = wrapped.len() as f32 * line_h + if has_sub { 22.0 } else { 0.0 };
-    let start_y = pad_y + ((lh - total_text_h) * 0.5).max(16.0) + 14.0;
-
-    let mut text_svg = String::new();
-    for (i, line) in wrapped.iter().enumerate() {
-        let y = start_y + (i as f32) * line_h;
-        let clean = svg_escape(line);
-        text_svg.push_str(&format!(
-            r#"<text x="{:.1}" y="{:.1}" font-family="Inter" font-weight="500" font-size="14" fill="{ink}">{clean}</text>"#,
-            pad_x + 20.0,
-            y,
-        ));
-    }
-    if has_sub {
-        let sy = start_y + (wrapped.len() as f32) * line_h + 6.0;
-        let clean_sub = svg_escape(&truncate_chars(sublabel.trim(), max_chars + 4));
-        text_svg.push_str(&format!(
-            r#"<text x="{:.1}" y="{:.1}" font-family="Inter" font-weight="400" font-size="12.5" fill="{sub_col}">{clean_sub}</text>"#,
-            pad_x + 20.0,
-            sy,
-        ));
-    }
-
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{out_lw}" height="{out_lh}" viewBox="0 0 {out_lw} {out_lh}">
-  <defs>
-    <filter id="sh" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="{shadow_col}" flood-opacity="{shadow_op}"/>
-    </filter>
-    <clipPath id="cp">
-      <rect x="{pad_x:.1}" y="{pad_y:.1}" width="{lw:.1}" height="{lh:.1}" rx="12" ry="12"/>
-    </clipPath>
-  </defs>
-  <g transform="rotate({angle_deg:.2} {cx:.1} {cy:.1})" filter="url(#sh)">
-    <rect x="{pad_x:.1}" y="{pad_y:.1}" width="{lw:.1}" height="{lh:.1}" rx="12" ry="12" fill="{bg}" stroke="{rim}" stroke-width="1"/>
-    <g clip-path="url(#cp)">
-      {text_svg}
-    </g>
-  </g>
-</svg>"##,
-    );
-
-    let card = render_svg_card(&svg, out_lw, out_lh, pad_x, pad_y)?;
-    cache_put(cache_key, card.clone());
-    Some(card)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rotated_file_and_note_cards_render_non_empty_textures() {
-        let file = rotated_file_sheet_card(
-            "README.md",
-            &[
-                "# godspeed".to_string(),
-                "Focused learning workspace".to_string(),
-            ],
-            296.0,
-            222.0,
-            -4.0,
-            true,
-        )
-        .expect("rotated dark file card renders");
-        assert!(file.width > 296.0);
-        assert!(file.height > 222.0);
+    fn has_transparent_corners_distinguishes_cutout_icons_from_opaque_frames() {
+        let mut icon = RgbaImage::from_pixel(32, 32, image::Rgba([0, 0, 0, 0]));
+        for y in 6..26 {
+            for x in 6..26 {
+                icon.put_pixel(x, y, image::Rgba([90, 160, 255, 255]));
+            }
+        }
+        assert!(has_transparent_corners(&icon));
 
-        let note = rotated_note_slip_card(
-            "Extreme close-up dark glass UI, slow push per shot.",
-            "",
-            274.0,
-            138.0,
-            1.5,
-            false,
-            false,
-        )
-        .expect("rotated light note card renders");
-        assert!(note.width > 274.0);
-        assert!(note.height > 138.0);
+        let frame = RgbaImage::from_pixel(32, 32, image::Rgba([20, 24, 32, 255]));
+        assert!(!has_transparent_corners(&frame));
     }
 
     #[test]
-    fn wrap_lines_bounds_line_count_and_adds_ellipsis_when_truncated() {
-        let wrapped = wrap_lines(
-            "Extreme close-up dark glass UI, slow push per shot, shallow focus edges, and crisp kinetic transitions across every scene.",
-            24,
-            3,
-        );
-        assert_eq!(wrapped.len(), 3);
-        assert!(wrapped[2].ends_with("..."));
+    fn natural_framing_renders_square_artwork_without_wrapper_matte() {
+        let mut icon = RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        for y in 12..52 {
+            for x in 12..52 {
+                icon.put_pixel(x, y, image::Rgba([90, 160, 255, 255]));
+            }
+        }
+        let (pix, is_cutout, _) = build_artwork_pixmap(&icon, 128, 128, 8.0, ImageFraming::Natural)
+            .expect("cutout renders");
+        assert!(is_cutout);
+        // Top-left corner pixel stays completely transparent (no opaque matte box).
+        assert_eq!(pix.data()[3], 0);
     }
 }
