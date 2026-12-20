@@ -2522,11 +2522,12 @@ pub(crate) fn synthesize_executable_sketches(
         .map(str::to_string)
         .or_else(|| doc.and_then(|d| project_title(&d.name)))
         .unwrap_or_else(|| "Ship with craft".to_string());
-    let end_text = input
+    let explicit_end_text = input
         .get("end")
         .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| "See it in motion".to_string());
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let source_hint = media_names
         .first()
         .map(String::as_str)
@@ -2549,6 +2550,15 @@ pub(crate) fn synthesize_executable_sketches(
         let music = build_project_music_plan(svc, &all_media, None, grammar.dna.sound.bpm);
         let sfx_targets =
             crate::place_sounds::resolve_dna_sfx_targets(svc, &grammar.dna.sound, &all_media);
+        let sketch_seed = base_seed.wrapping_add((idx as u64 + 1) * 97);
+        let sketch_end = explicit_end_text.clone().or_else(|| {
+            crate::treatments::derive_closing_copy(
+                Some(&grammar),
+                Some(&title_text),
+                &ask,
+                sketch_seed,
+            )
+        });
 
         let (ops, world_bg, pacing_cv) = if !clips.is_empty() {
             let compile_input = kino_blocks::DnaCompileInput {
@@ -2559,7 +2569,7 @@ pub(crate) fn synthesize_executable_sketches(
                 height,
                 fps,
                 duration_s: sketch_dur,
-                seed: base_seed.wrapping_add((idx as u64 + 1) * 97),
+                seed: sketch_seed,
                 dna: grammar.dna.clone(),
                 reference_cuts_s: Vec::new(),
                 clips: clips.clone(),
@@ -2570,7 +2580,7 @@ pub(crate) fn synthesize_executable_sketches(
                     body_family: body.family.clone(),
                     body_weight: body.weight,
                     title_text: Some(title_text.clone()),
-                    end_text: Some(end_text.clone()),
+                    end_text: sketch_end.clone(),
                     beat_headlines: Vec::new(),
                 },
                 sfx: sfx_targets,
@@ -2580,6 +2590,7 @@ pub(crate) fn synthesize_executable_sketches(
                 .map_err(|e| crate::types::AgentError::Internal(e.to_string()))?;
             (compiled.operations, compiled.world_bg, compiled.pacing_cv)
         } else {
+            let clip_free_end = sketch_end.as_deref().unwrap_or(title_text.as_str());
             let (ops, bg, _fg) = compile_clip_free_editorial_sketch(
                 &scene_id,
                 width,
@@ -2589,7 +2600,7 @@ pub(crate) fn synthesize_executable_sketches(
                 &display,
                 &body,
                 &title_text,
-                &end_text,
+                clip_free_end,
                 &music,
             );
             (ops, bg, 0.52)
@@ -3088,6 +3099,7 @@ async fn apply_dna(
         .and_then(Value::as_u64)
         .unwrap_or_else(|| u64::from(project_seed(&doc.id)));
     let optics = op.get("optics").and_then(Value::as_bool).unwrap_or(true);
+    let brief_ask = brief_ask_summary(&state, Some(doc));
     let title_text = op
         .get("title")
         .and_then(Value::as_str)
@@ -3097,8 +3109,17 @@ async fn apply_dna(
     let end_text = op
         .get("end")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| Some("Try it today".to_string()));
+        .or_else(|| {
+            crate::treatments::derive_closing_copy(
+                chosen_grammar.as_ref(),
+                title_text.as_deref(),
+                &brief_ask,
+                seed,
+            )
+        });
 
     let compile_input = kino_blocks::DnaCompileInput {
         scene_id: scene_id.clone(),
@@ -6472,8 +6493,7 @@ mod tests {
                         "footage": ["workspace.mp4", "dashboard.mp4", "founder.mp4", "detail.mp4"],
                         "music": "bed.wav",
                         "duration": 16.0,
-                        "title": name,
-                        "end": "Try it today"
+                        "title": name
                     }]
                 }),
                 &caller,

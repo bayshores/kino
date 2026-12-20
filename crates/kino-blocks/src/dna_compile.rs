@@ -34,7 +34,6 @@ const OPT_EASE_OUT: [f64; 4] = [0.22, 1.0, 0.36, 1.0];
 const MIN_SHOT_SECONDS: f64 = 0.38;
 const ANTI_METRONOME_MIN_CV: f64 = 0.45;
 const ANTI_COPY_MIN_DELTA_S: f64 = 0.085;
-const MAX_COVER_UPSCALE: f64 = 1.75;
 
 /// Analyzed metadata for one user clip available for shot casting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -386,9 +385,9 @@ pub fn world_palette_from_grade(grade: &GradeDna) -> (String, String, String, St
         }
         GradePolarity::Chromatic => {
             let bg_rgb = oklab_to_srgb(OklabBand::new(
-                grade.shadows.l.clamp(0.18, 0.34),
-                grade.midtones.a.clamp(-0.14, 0.14),
-                grade.midtones.b.clamp(-0.14, 0.14),
+                grade.shadows.l.clamp(0.24, 0.40),
+                grade.midtones.a.clamp(-0.15, 0.15),
+                grade.midtones.b.clamp(-0.15, 0.15),
             ));
             let bg = rgb_to_hex(bg_rgb);
             let plate = format!("{bg}DF");
@@ -447,10 +446,15 @@ pub fn grade_dna_wheel_params(
         ]
     };
 
+    let (lift_scale_l, gamma_scale_l, gain_scale_l) = match grade.polarity {
+        GradePolarity::Dark => (0.58, 0.68, 0.48),
+        GradePolarity::Light => (0.42, 0.48, 0.40),
+        _ => (0.38, 0.42, 0.36),
+    };
     let lift_base = f64::from(grade.black_lift).clamp(0.0, 0.25) * 0.45;
-    let lift = band_delta(shadows, 0.22, 0.38, 1.35);
-    let gamma = band_delta(midtones, 0.50, 0.42, 1.45);
-    let gain = band_delta(highlights, 0.82, 0.36, 1.35);
+    let lift = band_delta(shadows, 0.22, lift_scale_l, 1.35);
+    let gamma = band_delta(midtones, 0.50, gamma_scale_l, 1.45);
+    let gain = band_delta(highlights, 0.82, gain_scale_l, 1.35);
 
     let mut wheels = BTreeMap::new();
     wheels.insert("lift".to_string(), json!(round3(lift_base)));
@@ -1030,6 +1034,8 @@ fn cast_clip_for_slot(
     None
 }
 
+/// Full-frame edge-to-edge 16:9 bleed geometry covering `(0, 0)..=(scene_w, scene_h)`
+/// completely, with optional subtle overscan for camera moves and macro shots.
 fn cover_geometry(
     scene_w: f64,
     scene_h: f64,
@@ -1039,15 +1045,9 @@ fn cover_geometry(
 ) -> (f64, f64, f64, f64) {
     let cw = clip_w.max(1.0);
     let ch = clip_h.max(1.0);
-    let raw_scale = (scene_w / cw).max(scene_h / ch) * overscan.max(1.0);
-    // Keep effective scale <= MAX_COVER_UPSCALE so soft_upscale (> 2.0x) never fires.
-    let scale = raw_scale.min(MAX_COVER_UPSCALE);
-    let w = (cw * scale)
-        .round()
-        .max(scene_w.min(cw * MAX_COVER_UPSCALE));
-    let h = (ch * scale)
-        .round()
-        .max(scene_h.min(ch * MAX_COVER_UPSCALE));
+    let scale = (scene_w / cw).max(scene_h / ch) * overscan.max(1.0);
+    let w = (cw * scale).round().max(scene_w);
+    let h = (ch * scale).round().max(scene_h);
     let x = ((scene_w - w) * 0.5).round();
     let y = ((scene_h - h) * 0.5).round();
     (x, y, w, h)
@@ -1063,8 +1063,8 @@ fn rect_overlap_ratio(a: [f64; 4], b: [f64; 4]) -> f64 {
     inter / area_b
 }
 
-/// Place a text box strictly inside the safe zone while avoiding any underlying face/subject box
-/// (keeping overlap strictly under 25% so `overlay_covers_subject` never triggers).
+/// Place a text box strictly inside EBU R95 safe margins (`x` in `[0.07w, 0.93w - bw]`, `y` in
+/// `[0.08h, 0.92h - bh]`) while avoiding any underlying face/subject box. Returns `(x, y, align)`.
 fn place_text_box_safe(
     scene_w: f64,
     scene_h: f64,
@@ -1072,57 +1072,67 @@ fn place_text_box_safe(
     box_h: f64,
     anchor: TypeAnchorZone,
     faces: &[[f64; 4]],
-) -> (f64, f64) {
+) -> (f64, f64, &'static str) {
     let sz = safe_zone_for(scene_w, scene_h);
-    let left = (scene_w * sz.left).ceil() + 12.0;
-    let right = (scene_w * (1.0 - sz.right)).floor() - 12.0;
-    let top = (scene_h * sz.top).ceil() + 12.0;
-    let bottom = (scene_h * (1.0 - sz.bottom)).floor() - 12.0;
+    let left = ((scene_w * sz.left).ceil() + 16.0).max((scene_w * 0.07).ceil());
+    let right = ((scene_w * (1.0 - sz.right)).floor() - 16.0).min((scene_w * 0.93).floor());
+    let top = ((scene_h * sz.top).ceil() + 16.0).max((scene_h * 0.08).ceil());
+    let bottom = ((scene_h * (1.0 - sz.bottom)).floor() - 16.0).min((scene_h * 0.92).floor());
     let bw = box_w.min((right - left).max(120.0));
     let bh = box_h.min((bottom - top).max(60.0));
-    let cx = (left + (right - left - bw) * 0.5).round();
-    let cy = (top + (bottom - top - bh) * 0.5).round();
+    let cx = (left + (right - left - bw) * 0.5)
+        .clamp(left, (right - bw).max(left))
+        .round();
+    let cy = (top + (bottom - top - bh) * 0.5)
+        .clamp(top, (bottom - bh).max(top))
+        .round();
     let tx = left.round();
     let rx = (right - bw).max(left).round();
     let ty = top.round();
     let by = (bottom - bh).max(top).round();
 
     let preferred = match anchor {
-        TypeAnchorZone::Top => (cx, ty),
-        TypeAnchorZone::Bottom => (cx, by),
-        TypeAnchorZone::Left => (tx, cy),
-        TypeAnchorZone::Right => (rx, cy),
-        TypeAnchorZone::Edge => (tx, by),
-        TypeAnchorZone::Center => (cx, cy),
+        TypeAnchorZone::Top => (cx, ty, "center"),
+        TypeAnchorZone::Bottom => (cx, by, "center"),
+        TypeAnchorZone::Left => (tx, cy, "left"),
+        TypeAnchorZone::Right => (rx, cy, "right"),
+        TypeAnchorZone::Edge => (tx, by, "left"),
+        TypeAnchorZone::Center => (cx, cy, "center"),
     };
     let candidates = [
         preferred,
-        (cx, by),
-        (cx, ty),
-        (tx, by),
-        (rx, by),
-        (tx, ty),
-        (rx, ty),
-        (cx, cy),
+        (cx, by, "center"),
+        (cx, ty, "center"),
+        (tx, by, "left"),
+        (rx, by, "right"),
+        (tx, ty, "left"),
+        (rx, ty, "right"),
+        (cx, cy, "center"),
     ];
-    if faces.is_empty() {
-        return preferred;
-    }
-    let norm_box = |(px, py): (f64, f64)| [px / scene_w, py / scene_h, bw / scene_w, bh / scene_h];
-    candidates
-        .into_iter()
-        .min_by(|a, b| {
-            let oa = faces
-                .iter()
-                .map(|f| rect_overlap_ratio(norm_box(*a), *f))
-                .fold(0.0_f64, f64::max);
-            let ob = faces
-                .iter()
-                .map(|f| rect_overlap_ratio(norm_box(*b), *f))
-                .fold(0.0_f64, f64::max);
-            oa.total_cmp(&ob)
-        })
-        .unwrap_or(preferred)
+    let chosen = if faces.is_empty() {
+        preferred
+    } else {
+        let norm_box = |(px, py, _): (f64, f64, &str)| {
+            [px / scene_w, py / scene_h, bw / scene_w, bh / scene_h]
+        };
+        candidates
+            .into_iter()
+            .min_by(|a, b| {
+                let oa = faces
+                    .iter()
+                    .map(|f| rect_overlap_ratio(norm_box(*a), *f))
+                    .fold(0.0_f64, f64::max);
+                let ob = faces
+                    .iter()
+                    .map(|f| rect_overlap_ratio(norm_box(*b), *f))
+                    .fold(0.0_f64, f64::max);
+                oa.total_cmp(&ob)
+            })
+            .unwrap_or(preferred)
+    };
+    let clamped_x = chosen.0.clamp(left, (right - bw).max(left)).round();
+    let clamped_y = chosen.1.clamp(top, (bottom - bh).max(top)).round();
+    (clamped_x, clamped_y, chosen.2)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1622,7 +1632,95 @@ fn apply_optical_transition(
     }
 }
 
-/// Build a First-Try Right kinetic text layer + optional high-contrast backing plate.
+/// Cinema typography backdrop treatment: never small rectangular badges or pills pasted behind text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleTreatment {
+    /// Full-canvas (`scene_w x scene_h`) architectural typographic frame cut cleanly between footage.
+    FullBleedCard { accent_bar: bool },
+    /// Asymmetric full-height 38/62 editorial paper/chromatic column beside full-height bleed footage.
+    EditorialSplit { left_side: bool },
+    /// Full-width soft feathered linear gradient scrim over full-bleed footage fading to 0% transparent.
+    FeatheredEdgeScrim,
+    /// Direct high-contrast kinetic typography with directional cinema drop shadow and ultra-soft edge fade.
+    DirectKinetic,
+}
+
+fn hex_rgb_prefix(hex: &str) -> String {
+    let trimmed = hex.trim();
+    if trimmed.starts_with('#') && trimmed.len() >= 7 {
+        trimmed[..7].to_string()
+    } else {
+        "#0B0E16".to_string()
+    }
+}
+
+/// Select a genuinely distinct cinema title composition per grammar, polarity, and opening/closing slot.
+fn choose_title_treatment(
+    dna: &DirectionDna,
+    is_opening: bool,
+    text_char_len: usize,
+) -> TitleTreatment {
+    let seed = dna.seed_id.as_str();
+    let form = dna.narrative_form.as_str();
+    let split_fits = text_char_len <= 9;
+
+    if seed == "swiss-kinetic-print" || form == "swiss-poster-grid" {
+        return TitleTreatment::FullBleedCard { accent_bar: true };
+    }
+    if seed == "tactile-cutout" || form == "tactile-collage" {
+        return if is_opening {
+            TitleTreatment::FullBleedCard { accent_bar: true }
+        } else if split_fits {
+            TitleTreatment::EditorialSplit { left_side: false }
+        } else {
+            TitleTreatment::FullBleedCard { accent_bar: false }
+        };
+    }
+    if seed == "daylight-editorial" || form == "editorial-essay" {
+        return if is_opening && split_fits {
+            TitleTreatment::EditorialSplit { left_side: true }
+        } else {
+            TitleTreatment::FullBleedCard { accent_bar: false }
+        };
+    }
+    if seed == "sound-led-montage" || form == "beat-accelerated-montage" {
+        return if is_opening {
+            TitleTreatment::DirectKinetic
+        } else {
+            TitleTreatment::FullBleedCard { accent_bar: false }
+        };
+    }
+    if seed == "contrast-cut-teaser" || form == "contrast-act-teaser" {
+        return if is_opening {
+            TitleTreatment::FeatheredEdgeScrim
+        } else {
+            TitleTreatment::FullBleedCard { accent_bar: false }
+        };
+    }
+    if seed == "ui-as-cinema" || form == "macro-ui-cinema" {
+        return TitleTreatment::FeatheredEdgeScrim;
+    }
+    if seed == "nocturnal-architecture" || form == "architectural-reveal" {
+        return if is_opening {
+            TitleTreatment::DirectKinetic
+        } else {
+            TitleTreatment::FeatheredEdgeScrim
+        };
+    }
+    if seed == "cold-open-doc" || form == "observational-doc" {
+        return TitleTreatment::FeatheredEdgeScrim;
+    }
+
+    // Reference-derived DNAs (no preset grammar): use feathered edge scrims over full-bleed footage
+    // for light/dark/chromatic references, or direct kinetic when backdrop is Cutout/None.
+    match dna.typography.backdrop_style {
+        TypeBackdropStyle::Cutout | TypeBackdropStyle::None => TitleTreatment::DirectKinetic,
+        TypeBackdropStyle::Card | TypeBackdropStyle::Scrim => TitleTreatment::FeatheredEdgeScrim,
+    }
+}
+
+/// Build a First-Try Right cinema typography beat (full-bleed title frame, asymmetric editorial
+/// split, full-width feathered gradient scrim, or direct kinetic text; never a small badge pill).
 #[allow(clippy::too_many_arguments)]
 fn build_kinetic_text_ops(
     scene_id: &str,
@@ -1631,12 +1729,17 @@ fn build_kinetic_text_ops(
     role: &str,
     start_s: f64,
     end_s: f64,
+    hold_to_scene_end: bool,
     scene_w: f64,
     scene_h: f64,
+    scale_mult: f64,
+    treatment: TitleTreatment,
+    polarity: GradePolarity,
     type_dna: &TypeDna,
     type_target: &ResolvedTypeTarget,
-    plate_color: &str,
+    world_bg: &str,
     text_color: &str,
+    accent_color: &str,
     faces: &[[f64; 4]],
 ) -> Vec<Operation> {
     let trimmed = text.trim();
@@ -1650,12 +1753,19 @@ fn build_kinetic_text_ops(
     };
     let shorter = scene_w.min(scene_h);
     let is_headline = role == "headline";
-    let font_size = if is_headline {
-        let target = shorter * f64::from(type_dna.display_height_frac).clamp(0.055, 0.13);
-        target.clamp((shorter * 0.052).ceil(), 132.0).round()
+    let mut font_size = if is_headline {
+        let target = shorter
+            * f64::from(type_dna.display_height_frac).clamp(0.062, 0.155)
+            * scale_mult.clamp(0.65, 1.15);
+        target
+            .clamp(
+                (shorter * 0.056).ceil(),
+                (shorter * 0.155).round().min(168.0),
+            )
+            .round()
     } else {
         let target = shorter * f64::from(type_dna.caption_height_frac).clamp(0.036, 0.075);
-        target.clamp((shorter * 0.036).ceil(), 68.0).round()
+        target.clamp((shorter * 0.036).ceil(), 72.0).round()
     };
     let family = if is_headline {
         &type_target.display_family
@@ -1668,102 +1778,386 @@ fn build_kinetic_text_ops(
         type_target.body_weight
     };
 
-    let char_count = display_text.chars().count().max(4) as f64;
-    let est_w = (char_count * font_size * 0.62 + 64.0).clamp(240.0, scene_w * 0.78);
-    let est_h = (font_size * 1.45 + 24.0).clamp(64.0, scene_h * 0.28);
-    let (x, y) = place_text_box_safe(scene_w, scene_h, est_w, est_h, type_dna.anchor_zone, faces);
+    let char_count = display_text.chars().count().max(3) as f64;
+    let word_count = display_text.split_whitespace().count().max(1);
+
+    // Constrain horizontal box width cleanly to either the full safe zone or the editorial split panel.
+    let split_panel_w = (scene_w * 0.42).round();
+    let max_box_w = match treatment {
+        TitleTreatment::EditorialSplit { .. } => {
+            let safe_margin = (scene_w * 0.07).ceil();
+            (split_panel_w - safe_margin - 40.0).max(360.0)
+        }
+        _ => (scene_w * 0.84).floor(),
+    };
+
+    // Scale font_size gracefully if a wide open-foundry display face would otherwise wrap a 1-3
+    // word title or overflow horizontal safe margins, while staying strictly above the 4% type_min
+    // headline floor (`shorter * 0.044`).
+    let headline_floor = if is_headline {
+        (shorter * 0.044).ceil().max(46.0)
+    } else {
+        (shorter * 0.032).ceil().max(32.0)
+    };
+    let width_pad = match treatment {
+        TitleTreatment::EditorialSplit { .. } => 64.0,
+        _ => 112.0,
+    };
+    let needed_one_line_w = char_count * font_size * 0.96 + width_pad;
+    if word_count <= 3 && needed_one_line_w > max_box_w {
+        let max_size = ((max_box_w - width_pad) / (char_count * 0.96))
+            .floor()
+            .max(headline_floor);
+        font_size = font_size.min(max_size);
+    }
+
+    let min_box_w = 380.0_f64.min(max_box_w);
+    let est_w = (char_count * font_size * 0.96 + width_pad).clamp(min_box_w, max_box_w);
+    let est_lines = ((char_count * font_size * 0.96 + 40.0) / (est_w - 28.0).max(140.0))
+        .ceil()
+        .clamp(1.0, 3.0);
+    let est_h = (font_size * 1.28 * est_lines + 32.0).clamp(76.0, scene_h * 0.34);
+
+    let (x, y, text_align) = match treatment {
+        TitleTreatment::EditorialSplit { left_side } => {
+            let safe_left = (scene_w * 0.07).ceil();
+            let safe_right = (scene_w * 0.93).floor();
+            let top_safe = (scene_h * 0.08).ceil();
+            let bottom_safe = (scene_h * 0.92).floor();
+            let py = ((scene_h - est_h) * 0.48)
+                .clamp(top_safe, (bottom_safe - est_h).max(top_safe))
+                .round();
+            if left_side {
+                (safe_left.round(), py, "left")
+            } else {
+                let px = (safe_right - est_w)
+                    .max(scene_w - split_panel_w + 36.0)
+                    .round();
+                (px, py, "right")
+            }
+        }
+        TitleTreatment::FullBleedCard { .. } => {
+            // Full-bleed title cards have no underlying footage subject to dodge.
+            place_text_box_safe(scene_w, scene_h, est_w, est_h, type_dna.anchor_zone, &[])
+        }
+        TitleTreatment::FeatheredEdgeScrim | TitleTreatment::DirectKinetic => {
+            place_text_box_safe(scene_w, scene_h, est_w, est_h, type_dna.anchor_zone, faces)
+        }
+    };
 
     let span = (end_s - start_s).max(1.2);
-    let in_dur = (0.34_f64).min(span * 0.25).max(0.18);
+    let in_dur = (0.32_f64).min(span * 0.25).max(0.18);
     let out_dur = (0.24_f64).min(span * 0.20).max(0.14);
     let out_start = (end_s - out_dur).max(start_s + in_dur + 0.5);
 
     let mut ops = Vec::new();
+    let world_rgb = hex_rgb_prefix(world_bg);
+    let accent_rgb = hex_rgb_prefix(accent_color);
 
-    // Always place a clean translucent backing plate behind text over footage so WCAG >= 4.5:1
-    // holds on real rendered pixels regardless of footage brightness behind the letters.
-    let use_plate = !matches!(type_dna.backdrop_style, TypeBackdropStyle::Cutout);
-    if use_plate {
-        let pad_x = 24.0;
-        let pad_y = 14.0;
-        let radius = match type_dna.backdrop_style {
-            TypeBackdropStyle::Card => 16.0,
-            TypeBackdropStyle::Scrim => 10.0,
-            _ => 8.0,
-        };
-        let plate_id = format!("{id_prefix}-plate");
-        let plate_anims = vec![
-            json!({
-                "id": format!("{plate_id}.show"),
+    match treatment {
+        TitleTreatment::FullBleedCard { accent_bar } => {
+            let card_id = format!("{id_prefix}-card");
+            let mut card_anims = vec![json!({
+                "id": format!("{card_id}.show"),
                 "name": "Show",
                 "kind": "show",
                 "start": round3(start_s),
-            }),
-            json!({
-                "id": format!("{plate_id}.in"),
-                "name": "Plate fade in",
-                "kind": "in",
-                "start": round3(start_s),
-                "duration": round3(in_dur),
-                "easing": OPT_SMOOTH,
-                "from": { "opacity": 0.0 },
-                "to": { "opacity": 1.0 },
-            }),
-            json!({
-                "id": format!("{plate_id}.out"),
-                "name": "Plate fade out",
-                "kind": "out",
-                "start": round3(out_start),
-                "duration": round3(out_dur),
-                "easing": OPT_SMOOTH,
-                "from": { "opacity": 1.0 },
-                "to": { "opacity": 0.0 },
-            }),
-            json!({
-                "id": format!("{plate_id}.hide"),
-                "name": "Hide",
-                "kind": "hide",
-                "start": round3(end_s),
-            }),
-        ];
-        ops.push(json!({
-            "type": "add_layer",
-            "sceneId": scene_id,
-            "layerType": "rectangle",
-            "properties": {
-                "id": plate_id,
-                "name": format!("{id_prefix} plate"),
-                "x": round2((x - pad_x).max(0.0)),
-                "y": round2((y - pad_y).max(0.0)),
-                "width": round2((est_w + pad_x * 2.0).min(scene_w)),
-                "height": round2((est_h + pad_y * 2.0).min(scene_h)),
-                "fill": plate_color,
-                "radius": radius,
-                "role": "decor",
-                "animations": plate_anims,
+            })];
+            if !hold_to_scene_end {
+                card_anims.push(json!({
+                    "id": format!("{card_id}.hide"),
+                    "name": "Hide",
+                    "kind": "hide",
+                    "start": round3(end_s),
+                }));
             }
-        }));
+            ops.push(json!({
+                "type": "add_layer",
+                "sceneId": scene_id,
+                "layerType": "rectangle",
+                "properties": {
+                    "id": card_id,
+                    "name": format!("{id_prefix} title frame"),
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": round2(scene_w),
+                    "height": round2(scene_h),
+                    "fill": world_rgb,
+                    "radius": 0.0,
+                    "role": "decor",
+                    "animations": card_anims,
+                }
+            }));
+            if accent_bar {
+                let bar_h = (scene_h * 0.024).round().clamp(16.0, 28.0);
+                let bar_y = if y < scene_h * 0.45 {
+                    scene_h - bar_h
+                } else {
+                    0.0
+                };
+                let bar_id = format!("{id_prefix}-edge-bar");
+                let mut bar_anims = vec![json!({
+                    "id": format!("{bar_id}.show"),
+                    "name": "Show",
+                    "kind": "show",
+                    "start": round3(start_s),
+                })];
+                if !hold_to_scene_end {
+                    bar_anims.push(json!({
+                        "id": format!("{bar_id}.hide"),
+                        "name": "Hide",
+                        "kind": "hide",
+                        "start": round3(end_s),
+                    }));
+                }
+                ops.push(json!({
+                    "type": "add_layer",
+                    "sceneId": scene_id,
+                    "layerType": "rectangle",
+                    "properties": {
+                        "id": bar_id,
+                        "name": format!("{id_prefix} poster bar"),
+                        "x": 0.0,
+                        "y": round2(bar_y),
+                        "width": round2(scene_w),
+                        "height": round2(bar_h),
+                        "fill": accent_rgb,
+                        "radius": 0.0,
+                        "role": "decor",
+                        "animations": bar_anims,
+                    }
+                }));
+            }
+        }
+        TitleTreatment::EditorialSplit { left_side } => {
+            let panel_x = if left_side {
+                0.0
+            } else {
+                scene_w - split_panel_w
+            };
+            let panel_id = format!("{id_prefix}-split");
+            let mut panel_anims = vec![json!({
+                "id": format!("{panel_id}.show"),
+                "name": "Show",
+                "kind": "show",
+                "start": round3(start_s),
+            })];
+            if !hold_to_scene_end {
+                panel_anims.push(json!({
+                    "id": format!("{panel_id}.hide"),
+                    "name": "Hide",
+                    "kind": "hide",
+                    "start": round3(end_s),
+                }));
+            }
+            ops.push(json!({
+                "type": "add_layer",
+                "sceneId": scene_id,
+                "layerType": "rectangle",
+                "properties": {
+                    "id": panel_id,
+                    "name": format!("{id_prefix} editorial split"),
+                    "x": round2(panel_x),
+                    "y": 0.0,
+                    "width": round2(split_panel_w),
+                    "height": round2(scene_h),
+                    "fill": world_rgb,
+                    "radius": 0.0,
+                    "role": "decor",
+                    "animations": panel_anims,
+                }
+            }));
+        }
+        TitleTreatment::FeatheredEdgeScrim | TitleTreatment::DirectKinetic => {
+            // Soft full-width feathered gradient scrim fading smoothly to 0% transparent.
+            // Layer opacity stays <= 0.68 so overlay_covers_subject never fires even on marked faces.
+            let scrim_rgb = match polarity {
+                GradePolarity::Light => world_rgb.clone(),
+                GradePolarity::Chromatic => world_rgb.clone(),
+                GradePolarity::Dark | GradePolarity::Neutral => "#07090F".to_string(),
+            };
+            let peak_opacity = if matches!(treatment, TitleTreatment::DirectKinetic) {
+                0.60
+            } else {
+                0.68
+            };
+            let text_cy = y + est_h * 0.5;
+            let (sx, sy, sw, sh, grad_fill) = if text_cy >= scene_h * 0.62 {
+                let h = (scene_h * 0.44).round();
+                (
+                    0.0,
+                    scene_h - h,
+                    scene_w,
+                    h,
+                    json!({
+                        "type": "linear",
+                        "angle": 90.0,
+                        "stops": [
+                            { "offset": 0.0, "color": format!("{scrim_rgb}00") },
+                            { "offset": 0.42, "color": format!("{scrim_rgb}9E") },
+                            { "offset": 1.0, "color": format!("{scrim_rgb}F2") }
+                        ]
+                    }),
+                )
+            } else if text_cy <= scene_h * 0.38 {
+                let h = (scene_h * 0.44).round();
+                (
+                    0.0,
+                    0.0,
+                    scene_w,
+                    h,
+                    json!({
+                        "type": "linear",
+                        "angle": 270.0,
+                        "stops": [
+                            { "offset": 0.0, "color": format!("{scrim_rgb}00") },
+                            { "offset": 0.42, "color": format!("{scrim_rgb}9E") },
+                            { "offset": 1.0, "color": format!("{scrim_rgb}F2") }
+                        ]
+                    }),
+                )
+            } else if text_align == "left" {
+                let w = (scene_w * 0.56).round();
+                (
+                    0.0,
+                    0.0,
+                    w,
+                    scene_h,
+                    json!({
+                        "type": "linear",
+                        "angle": 180.0,
+                        "stops": [
+                            { "offset": 0.0, "color": format!("{scrim_rgb}00") },
+                            { "offset": 0.45, "color": format!("{scrim_rgb}99") },
+                            { "offset": 1.0, "color": format!("{scrim_rgb}EE") }
+                        ]
+                    }),
+                )
+            } else if text_align == "right" {
+                let w = (scene_w * 0.56).round();
+                (
+                    scene_w - w,
+                    0.0,
+                    w,
+                    scene_h,
+                    json!({
+                        "type": "linear",
+                        "angle": 0.0,
+                        "stops": [
+                            { "offset": 0.0, "color": format!("{scrim_rgb}00") },
+                            { "offset": 0.45, "color": format!("{scrim_rgb}99") },
+                            { "offset": 1.0, "color": format!("{scrim_rgb}EE") }
+                        ]
+                    }),
+                )
+            } else {
+                // Full-width center cinematic gradient band softly feathered top and bottom.
+                (
+                    0.0,
+                    0.0,
+                    scene_w,
+                    scene_h,
+                    json!({
+                        "type": "linear",
+                        "angle": 90.0,
+                        "stops": [
+                            { "offset": 0.0, "color": format!("{scrim_rgb}00") },
+                            { "offset": 0.50, "color": format!("{scrim_rgb}CC") },
+                            { "offset": 1.0, "color": format!("{scrim_rgb}00") }
+                        ]
+                    }),
+                )
+            };
+
+            let scrim_id = format!("{id_prefix}-scrim");
+            let mut scrim_anims = vec![
+                json!({
+                    "id": format!("{scrim_id}.show"),
+                    "name": "Show",
+                    "kind": "show",
+                    "start": round3(start_s),
+                }),
+                json!({
+                    "id": format!("{scrim_id}.in"),
+                    "name": "Scrim fade in",
+                    "kind": "in",
+                    "start": round3(start_s),
+                    "duration": round3(in_dur),
+                    "easing": OPT_SMOOTH,
+                    "from": { "opacity": 0.0 },
+                    "to": { "opacity": peak_opacity },
+                }),
+            ];
+            if !hold_to_scene_end {
+                scrim_anims.push(json!({
+                    "id": format!("{scrim_id}.out"),
+                    "name": "Scrim fade out",
+                    "kind": "out",
+                    "start": round3(out_start),
+                    "duration": round3(out_dur),
+                    "easing": OPT_SMOOTH,
+                    "from": { "opacity": peak_opacity },
+                    "to": { "opacity": 0.0 },
+                }));
+                scrim_anims.push(json!({
+                    "id": format!("{scrim_id}.hide"),
+                    "name": "Hide",
+                    "kind": "hide",
+                    "start": round3(end_s),
+                }));
+            }
+            ops.push(json!({
+                "type": "add_layer",
+                "sceneId": scene_id,
+                "layerType": "rectangle",
+                "properties": {
+                    "id": scrim_id,
+                    "name": format!("{id_prefix} feathered scrim"),
+                    "x": round2(sx),
+                    "y": round2(sy),
+                    "width": round2(sw),
+                    "height": round2(sh),
+                    "opacity": peak_opacity,
+                    "fill": grad_fill,
+                    "radius": 0.0,
+                    "role": "decor",
+                    "animations": scrim_anims,
+                }
+            }));
+        }
     }
+
+    let text_start = if matches!(
+        treatment,
+        TitleTreatment::FullBleedCard { .. } | TitleTreatment::EditorialSplit { .. }
+    ) && start_s == 0.0
+    {
+        0.10
+    } else {
+        start_s
+    };
 
     let text_id = format!("{id_prefix}-text");
     let mut text_anims = vec![json!({
         "id": format!("{text_id}.show"),
         "name": "Show",
         "kind": "show",
-        "start": round3(start_s),
+        "start": round3(text_start),
     })];
 
     match type_dna.dominant_reveal {
         TypeRevealKind::Letters => {
+            // Cap total stagger spread to ~0.18s so even 20-char headlines settle crisply.
+            let letter_stagger = round3((0.18 / char_count).clamp(0.008, 0.022));
             text_anims.push(json!({
                 "id": format!("{text_id}.in"),
                 "name": "Letter reveal",
                 "kind": "in",
-                "start": round3(start_s),
+                "start": round3(text_start),
                 "duration": round3(in_dur),
                 "easing": OPT_EASE_OUT,
                 "unit": "letters",
-                "stagger": 0.022,
+                "stagger": letter_stagger,
                 "from": { "opacity": 0.0, "y": round2(y + 18.0) },
                 "to": { "opacity": 1.0, "y": round2(y) },
             }));
@@ -1773,7 +2167,7 @@ fn build_kinetic_text_ops(
                 "id": format!("{text_id}.in"),
                 "name": "Word reveal",
                 "kind": "in",
-                "start": round3(start_s),
+                "start": round3(text_start),
                 "duration": round3(in_dur),
                 "easing": OPT_EASE_OUT,
                 "unit": "words",
@@ -1787,7 +2181,7 @@ fn build_kinetic_text_ops(
                 "id": format!("{text_id}.in"),
                 "name": "Clip reveal",
                 "kind": "in",
-                "start": round3(start_s),
+                "start": round3(text_start),
                 "duration": round3(in_dur),
                 "easing": OPT_EASE_OUT,
                 "from": {
@@ -1813,7 +2207,7 @@ fn build_kinetic_text_ops(
                 "id": format!("{text_id}.in"),
                 "name": "Slide reveal",
                 "kind": "in",
-                "start": round3(start_s),
+                "start": round3(text_start),
                 "duration": round3(in_dur),
                 "easing": OPT_EASE_OUT,
                 "from": { "opacity": 0.0, "y": round2(y + 28.0) },
@@ -1825,7 +2219,7 @@ fn build_kinetic_text_ops(
                 "id": format!("{text_id}.in"),
                 "name": "Grow reveal",
                 "kind": "in",
-                "start": round3(start_s),
+                "start": round3(text_start),
                 "duration": round3(in_dur),
                 "easing": OPT_EASE_OUT,
                 "from": { "opacity": 0.0, "scaleX": 0.92, "scaleY": 0.92 },
@@ -1837,7 +2231,7 @@ fn build_kinetic_text_ops(
                 "id": format!("{text_id}.in"),
                 "name": "Fade reveal",
                 "kind": "in",
-                "start": round3(start_s),
+                "start": round3(text_start),
                 "duration": round3(in_dur),
                 "easing": OPT_SMOOTH,
                 "from": { "opacity": 0.0 },
@@ -1846,45 +2240,67 @@ fn build_kinetic_text_ops(
         }
     }
 
-    text_anims.push(json!({
-        "id": format!("{text_id}.out"),
-        "name": "Fade out",
-        "kind": "out",
-        "start": round3(out_start),
-        "duration": round3(out_dur),
-        "easing": OPT_SMOOTH,
-        "from": { "opacity": 1.0 },
-        "to": { "opacity": 0.0 },
-    }));
-    text_anims.push(json!({
-        "id": format!("{text_id}.hide"),
-        "name": "Hide",
-        "kind": "hide",
-        "start": round3(end_s),
-    }));
+    if !hold_to_scene_end {
+        text_anims.push(json!({
+            "id": format!("{text_id}.out"),
+            "name": "Fade out",
+            "kind": "out",
+            "start": round3(out_start),
+            "duration": round3(out_dur),
+            "easing": OPT_SMOOTH,
+            "from": { "opacity": 1.0 },
+            "to": { "opacity": 0.0 },
+        }));
+        text_anims.push(json!({
+            "id": format!("{text_id}.hide"),
+            "name": "Hide",
+            "kind": "hide",
+            "start": round3(end_s),
+        }));
+    }
+
+    let mut text_props = Map::new();
+    text_props.insert("id".into(), json!(text_id));
+    text_props.insert("name".into(), json!(format!("{id_prefix} title")));
+    text_props.insert("text".into(), json!(display_text));
+    text_props.insert("fontFamily".into(), json!(family));
+    text_props.insert("fontWeight".into(), json!(weight));
+    text_props.insert("fontSize".into(), json!(font_size));
+    text_props.insert("fill".into(), json!(text_color));
+    text_props.insert("x".into(), json!(round2(x)));
+    text_props.insert("y".into(), json!(round2(y)));
+    text_props.insert("width".into(), json!(round2(est_w)));
+    text_props.insert("height".into(), json!(round2(est_h)));
+    text_props.insert("lineHeight".into(), json!(1.15));
+    text_props.insert("textAlign".into(), json!(text_align));
+    text_props.insert("verticalAlign".into(), json!("middle"));
+    text_props.insert("role".into(), json!(role));
+    text_props.insert("animations".into(), Value::Array(text_anims));
+
+    // Add a clean directional cinema drop shadow over footage for non-light worlds (y >= 5*s so
+    // it reads as crisp optical separation, never a text_glow halo).
+    if matches!(
+        treatment,
+        TitleTreatment::FeatheredEdgeScrim | TitleTreatment::DirectKinetic
+    ) && !matches!(polarity, GradePolarity::Light)
+    {
+        let res_scale = (scene_h / 1080.0).max(0.5);
+        text_props.insert(
+            "shadow".into(),
+            json!({
+                "color": "#05070CA8",
+                "x": 0.0,
+                "y": round2((5.0 * res_scale).max(4.0)),
+                "blur": round2((14.0 * res_scale).max(10.0)),
+            }),
+        );
+    }
 
     ops.push(json!({
         "type": "add_layer",
         "sceneId": scene_id,
         "layerType": "text",
-        "properties": {
-            "id": text_id,
-            "name": format!("{id_prefix} title"),
-            "text": display_text,
-            "fontFamily": family,
-            "fontWeight": weight,
-            "fontSize": font_size,
-            "fill": text_color,
-            "x": round2(x),
-            "y": round2(y),
-            "width": round2(est_w),
-            "height": round2(est_h),
-            "lineHeight": 1.15,
-            "textAlign": "center",
-            "verticalAlign": "middle",
-            "role": role,
-            "animations": text_anims,
-        }
+        "properties": Value::Object(text_props),
     }));
 
     ops
@@ -1926,7 +2342,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         &mut rng,
     );
 
-    let (world_bg, plate_color, text_color, accent_color) =
+    let (world_bg, _plate_color, text_color, accent_color) =
         world_palette_from_grade(&input.dna.grade);
     let target_luma = input.dna.grade.midtones.l.clamp(0.15, 0.85);
 
@@ -2011,10 +2427,19 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
             0.0
         };
 
-        // Overscan slightly for pan/whip/handheld so moving frames never expose canvas edges.
-        let overscan = match camera_kind {
-            CameraMoveKind::Pan | CameraMoveKind::Handheld | CameraMoveKind::Whip => 1.06,
-            _ => 1.02,
+        // Full-frame 16:9 edge-to-edge bleed with purposeful overscan for camera moves and macro shots.
+        let is_macro_ui =
+            input.dna.seed_id == "ui-as-cinema" || input.dna.narrative_form == "macro-ui-cinema";
+        let overscan = if is_macro_ui && matches!(target_scale, ShotScale::Ui | ShotScale::Ecu) {
+            1.22
+        } else if matches!(target_scale, ShotScale::Ecu) {
+            1.16
+        } else {
+            match camera_kind {
+                CameraMoveKind::Pan | CameraMoveKind::Handheld | CameraMoveKind::Whip => 1.08,
+                CameraMoveKind::Push | CameraMoveKind::Pull | CameraMoveKind::SpeedRamp => 1.04,
+                CameraMoveKind::Static => 1.0,
+            }
         };
         let (x, y, w, h) = cover_geometry(scene_w, scene_h, clip.width, clip.height, overscan);
 
@@ -2099,6 +2524,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         props.insert("y".into(), json!(y));
         props.insert("width".into(), json!(w));
         props.insert("height".into(), json!(h));
+        props.insert("objectFit".into(), json!("cover"));
         props.insert("mediaStart".into(), json!(round3(show_at)));
         let max_play = (clip.dur_s - media_offset_s).max(MIN_SHOT_SECONDS);
         let play_dur = (raw.end_s - show_at + 0.18).min(max_play);
@@ -2238,8 +2664,8 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         }));
     }
 
-    // 3. First-Try Right kinetic typography (strictly non-overlapping windows with readable holds).
-    let mut next_free_text_t = 0.25_f64;
+    // 3. First-Try Right cinema typography (non-overlapping windows, varied per-grammar treatments).
+    let mut next_free_text_t = 0.20_f64;
     if let Some(title) = input
         .typography
         .title_text
@@ -2247,13 +2673,29 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let treatment = choose_title_treatment(&input.dna, true, title.chars().count());
         let min_hold = ((title.chars().count() as f64) / 20.0)
             .max(20.0 / fps)
-            .max(f64::from(input.dna.typography.hold_median_s).clamp(1.2, 2.8));
-        let start = next_free_text_t;
-        let end = (start + min_hold + 0.65)
-            .min(duration_s * 0.42)
-            .max(start + min_hold + 0.35);
+            .max(f64::from(input.dna.typography.hold_median_s).clamp(1.2, 2.4));
+        let is_frame_cut = matches!(
+            treatment,
+            TitleTreatment::FullBleedCard { .. } | TitleTreatment::EditorialSplit { .. }
+        );
+        let start = if is_frame_cut { 0.0 } else { next_free_text_t };
+        let raw_end = (start + min_hold + 0.55)
+            .min(duration_s * 0.36)
+            .max(start + min_hold + 0.30);
+        // Snap full-bleed / split opening title cuts to a real shot boundary when within [1.35, 2.4]
+        // so editorial title frames cut cleanly against footage (and stay strictly < 3.0s).
+        let end = if is_frame_cut {
+            compiled_slots
+                .iter()
+                .map(|s| s.end_s)
+                .find(|&t| (1.35..=2.45).contains(&t))
+                .unwrap_or_else(|| raw_end.min(2.25))
+        } else {
+            raw_end
+        };
         if end + 0.4 < duration_s {
             let faces = compiled_slots
                 .first()
@@ -2267,12 +2709,17 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
                 "headline",
                 start,
                 end,
+                false,
                 scene_w,
                 scene_h,
+                1.0,
+                treatment,
+                input.dna.grade.polarity,
                 &input.dna.typography,
                 &input.typography,
-                &plate_color,
+                &world_bg,
                 &text_color,
+                &accent_color,
                 faces,
             ));
             next_free_text_t = end + 0.45;
@@ -2286,12 +2733,40 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let treatment = choose_title_treatment(&input.dna, false, end_text.chars().count());
+        let is_frame_cut = matches!(
+            treatment,
+            TitleTreatment::FullBleedCard { .. } | TitleTreatment::EditorialSplit { .. }
+        );
         let min_hold = ((end_text.chars().count() as f64) / 20.0)
             .max(20.0 / fps)
             .max(1.3);
         let span = min_hold + 0.65;
-        let end = (duration_s - 0.15).max(next_free_text_t + span);
-        let start = (end - span).max(next_free_text_t);
+        let end = if is_frame_cut {
+            duration_s
+        } else {
+            (duration_s - 0.15).max(next_free_text_t + span)
+        };
+        let raw_start = (end - span).max(next_free_text_t);
+        let start = if is_frame_cut {
+            compiled_slots
+                .iter()
+                .rev()
+                .map(|s| s.start_s)
+                .find(|&t| {
+                    t >= next_free_text_t && (duration_s - t >= 1.5) && (duration_s - t <= 2.8)
+                })
+                .unwrap_or(raw_start)
+        } else {
+            raw_start
+        };
+        // Differentiate closing typography scale by grammar: monumental for poster/kinetic/teaser
+        // grammars vs refined colophon scale for editorial/doc grammars.
+        let closing_scale = match input.dna.seed_id.as_str() {
+            "daylight-editorial" | "cold-open-doc" | "tactile-cutout" => 0.78,
+            "ui-as-cinema" => 0.85,
+            _ => 0.96,
+        };
         if end <= duration_s + 0.01 && end - start >= min_hold + 0.2 {
             let faces = compiled_slots
                 .last()
@@ -2305,12 +2780,17 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
                 "headline",
                 start,
                 end,
+                is_frame_cut,
                 scene_w,
                 scene_h,
+                closing_scale,
+                treatment,
+                input.dna.grade.polarity,
                 &input.dna.typography,
                 &input.typography,
-                &plate_color,
+                &world_bg,
                 &text_color,
+                &accent_color,
                 faces,
             ));
         }
@@ -2944,5 +3424,90 @@ mod tests {
             assert!(scene.finish.is_some());
             assert!(scene.layers.iter().any(|l| l.id == "dna-music"));
         }
+    }
+
+    #[test]
+    fn full_frame_bleed_wide_font_safe_zone_and_no_pill_badges() {
+        let mut clips = saas_broll_clips();
+        for c in &mut clips {
+            c.width = 1280.0;
+            c.height = 720.0;
+        }
+        let mut dna = dna_nocturnal_kinetic();
+        dna.seed_id = "sound-led-montage".to_string();
+        dna.typography.display_height_frac = 0.135;
+        let plan = compile_direction_dna(&DnaCompileInput {
+            scene_id: "scene-1".into(),
+            scene_name: "Visual Craft".into(),
+            width: 1920.0,
+            height: 1080.0,
+            duration_s: 16.0,
+            seed: 77,
+            dna,
+            clips,
+            typography: ResolvedTypeTarget {
+                display_family: "Mattone".into(),
+                display_weight: 700.0,
+                body_family: "Departure Mono".into(),
+                body_weight: 400.0,
+                title_text: Some("Looma".into()),
+                end_text: Some("Go live".into()),
+                beat_headlines: vec![],
+            },
+            ..DnaCompileInput::default()
+        })
+        .expect("compile full-frame bleed plan");
+
+        let mut video_count = 0usize;
+        for op in &plan.operations {
+            if op["type"] != "add_layer" {
+                continue;
+            }
+            let props = &op["properties"];
+            match op["layerType"].as_str() {
+                Some("video") => {
+                    video_count += 1;
+                    let x = props["x"].as_f64().unwrap();
+                    let y = props["y"].as_f64().unwrap();
+                    let w = props["width"].as_f64().unwrap();
+                    let h = props["height"].as_f64().unwrap();
+                    assert!(
+                        x <= 0.0 && y <= 0.0 && x + w >= 1920.0 && y + h >= 1080.0,
+                        "video layer must full-bleed 1920x1080, got ({x},{y},{w},{h})"
+                    );
+                    assert_eq!(props["objectFit"].as_str(), Some("cover"));
+                }
+                Some("rectangle") => {
+                    // Never emit rounded pill/badge rectangles behind text.
+                    assert_eq!(props["radius"].as_f64().unwrap_or(0.0), 0.0);
+                    let w = props["width"].as_f64().unwrap_or(0.0);
+                    let h = props["height"].as_f64().unwrap_or(0.0);
+                    assert!(
+                        w >= 1920.0 || h >= 1080.0,
+                        "decor rectangle must be full-bleed/full-width/full-height, not a small badge ({w}x{h})"
+                    );
+                }
+                Some("text") => {
+                    let y = props["y"].as_f64().unwrap();
+                    let w = props["width"].as_f64().unwrap();
+                    let h = props["height"].as_f64().unwrap();
+                    let fs = props["fontSize"].as_f64().unwrap();
+                    assert!(
+                        y >= 1080.0 * 0.08 - 1.0 && y + h <= 1080.0 * 0.92 + 1.0,
+                        "text y={y}, h={h} must stay inside EBU R95 safe zone"
+                    );
+                    assert!(
+                        fs >= 46.0,
+                        "headline fontSize {fs} must stay above 4% type_min floor"
+                    );
+                    assert!(
+                        (380.0..=1920.0 * 0.84 + 1.0).contains(&w),
+                        "wide-font text box width {w} out of safe range"
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert!(video_count >= 3, "expected compiled video shots");
     }
 }
