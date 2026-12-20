@@ -1941,8 +1941,10 @@ where
         .gap(px(10.0))
         .child(mark)
         .child(copy_col);
-    if !step.result.is_empty() {
-        let result_max_w = if strip_thumb.is_some() { 88.0 } else { 128.0 };
+    // When an inline reference strip thumbnail is shown on a non-failed step, let the strip serve
+    // as the visual proof on the right so title and subtitle keep full breathing room.
+    if !step.result.is_empty() && (strip_thumb.is_none() || step.failed) {
+        let result_max_w = if strip_thumb.is_some() { 72.0 } else { 128.0 };
         row = row.child(
             div()
                 .flex_shrink_0()
