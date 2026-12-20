@@ -16,9 +16,9 @@ use crate::decode::{
     probe_audio_source, resample_planar_stereo,
 };
 use crate::dsp::{
-    AudioMixer, BusCompressor, BusCompressorConfig, LevelLine, MixerConfig, MixerTrack,
-    SmoothedBiquad, TruePeakLimiter, VoiceCleanupChain, apply_true_peak_guard, db_to_linear,
-    linear_to_db, pan_gains,
+    AudioMixer, BusCompressor, BusCompressorConfig, ExternalStemBuffers, LevelLine, MixerConfig,
+    MixerTrack, SmoothedBiquad, TruePeakLimiter, VoiceCleanupChain, apply_true_peak_guard,
+    db_to_linear, drum_dropout_envelope, linear_to_db, pan_gains,
 };
 use crate::export::{
     ExportAudioCodec, FfmpegAudioExportOptions, WavSampleFormat, build_ffmpeg_pipe_args,
@@ -1447,5 +1447,158 @@ fn cinema_dsp_rack_eq_ping_pong_delay_saturation_transient_and_width() {
     assert!(
         max_diff < 1e-6,
         "width 0.0 must be exact mono, diff={max_diff}"
+    );
+}
+
+#[test]
+fn stem_mix_drum_dropout_mutes_drums_cleanly_while_bass_stays_full() {
+    let sr = OUTPUT_SAMPLE_RATE;
+    let duration_s = 3.0;
+    let vocals = synth_stereo_sine(sr, duration_s, 2000.0, 2000.0, 0.15);
+    let drums = synth_stereo_sine(sr, duration_s, 500.0, 500.0, 0.20);
+    let bass = synth_stereo_sine(sr, duration_s, 80.0, 80.0, 0.20);
+    let other = synth_stereo_sine(sr, duration_s, 900.0, 900.0, 0.15);
+    let dummy_mix = Arc::new(StereoAudio::silence((sr as f64 * duration_s) as usize, sr));
+
+    // Roundtrip the 4 stems through WAV files to prove the Layer-3 ExternalStemBuffers::from_paths path.
+    let tmp = std::env::temp_dir().join(format!("kino-audio-stem-dropout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("create temp stem dir");
+    let p_voc = tmp.join("vocals.wav");
+    let p_drm = tmp.join("drums.wav");
+    let p_bas = tmp.join("bass.wav");
+    let p_oth = tmp.join("other.wav");
+    write_wav_file(&p_voc, &vocals, WavSampleFormat::Pcm16).expect("write vocals wav");
+    write_wav_file(&p_drm, &drums, WavSampleFormat::Pcm16).expect("write drums wav");
+    write_wav_file(&p_bas, &bass, WavSampleFormat::Pcm16).expect("write bass wav");
+    write_wav_file(&p_oth, &other, WavSampleFormat::Pcm16).expect("write other wav");
+
+    let cache = DecodedClipCache::default();
+    let stems = ExternalStemBuffers::from_paths(&p_voc, &p_drm, &p_bas, &p_oth, &cache)
+        .expect("decode external stem buffers");
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // Plan a 2-beat pre-drop drum dropout ending at t = 2.0s at 120 BPM => [1.0, 2.0].
+    let dropout = kino_audio_plan::plan_drum_dropout_before_drop(2.0, 2.0, 120.0, 0.0)
+        .expect("plan dropout window");
+    assert!((dropout.0 - 1.0).abs() < 1e-6 && (dropout.1 - 2.0).abs() < 1e-6);
+
+    let spec = kino_schema::StemMixSpec {
+        drum_dropout_windows: vec![dropout],
+        ..Default::default()
+    };
+
+    let mut mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    mixer.add_track(
+        MixerTrack::new("music", dummy_mix)
+            .with_stems(stems)
+            .with_stem_mix(spec),
+    );
+
+    let rendered = mixer.render_all(duration_s);
+    let idx = |t: f64| (t * sr as f64) as usize;
+
+    let drums_before = tone_magnitude_at(&rendered.left[idx(0.2)..idx(0.8)], sr, 500.0);
+    let drums_during = tone_magnitude_at(&rendered.left[idx(1.1)..idx(1.9)], sr, 500.0);
+    let drums_after = tone_magnitude_at(&rendered.left[idx(2.2)..idx(2.8)], sr, 500.0);
+    let drum_attenuation_db = linear_to_db(drums_before / drums_during.max(1e-9));
+
+    let bass_before = tone_magnitude_at(&rendered.left[idx(0.2)..idx(0.8)], sr, 80.0);
+    let bass_during = tone_magnitude_at(&rendered.left[idx(1.1)..idx(1.9)], sr, 80.0);
+    let bass_delta_db = linear_to_db(bass_during / bass_before.max(1e-9)).abs();
+
+    assert!(
+        drum_attenuation_db >= 20.0,
+        "drum dropout window [1.0, 2.0] must attenuate drums by >= 20 dB: got {drum_attenuation_db:.2} dB (before={drums_before:.5}, during={drums_during:.6})"
+    );
+    assert!(
+        drums_after > drums_before * 0.9,
+        "drums must return cleanly after dropout window: before={drums_before:.5}, after={drums_after:.5}"
+    );
+    assert!(
+        bass_delta_db <= 0.5,
+        "bass stem must stay within 0.5 dB during drum dropout: delta={bass_delta_db:.3} dB"
+    );
+
+    // Verify smooth 15 ms micro-crossfade boundary (zero hard-cut sample step click).
+    let env_start = drum_dropout_envelope(1.0, &[dropout]);
+    let env_mid_fade = drum_dropout_envelope(1.0075, &[dropout]);
+    let env_inside = drum_dropout_envelope(1.02, &[dropout]);
+    assert!((env_start - 1.0).abs() < 1e-6);
+    assert!((env_mid_fade - 0.5).abs() < 1e-3);
+    assert!(env_inside.abs() < 1e-6);
+}
+
+#[test]
+fn stem_mix_vocal_only_ducking_attenuates_song_vocals_while_preserving_drums_and_bass() {
+    let sr = OUTPUT_SAMPLE_RATE;
+    let duration_s = 3.0;
+    let vocals = Arc::new(synth_stereo_sine(sr, duration_s, 2000.0, 2000.0, 0.20));
+    let drums = Arc::new(synth_stereo_sine(sr, duration_s, 500.0, 500.0, 0.20));
+    let bass = Arc::new(synth_stereo_sine(sr, duration_s, 80.0, 80.0, 0.20));
+    let other = Arc::new(synth_stereo_sine(sr, duration_s, 900.0, 900.0, 0.15));
+    let dummy_mix = Arc::new(StereoAudio::silence((sr as f64 * duration_s) as usize, sr));
+
+    let stems = ExternalStemBuffers::new(vocals, drums, bass, other);
+    let plan = kino_audio_plan::plan_stem_mix(&kino_audio_plan::StemMixPlanInput {
+        has_voiceover: true,
+        scene_duration_s: duration_s,
+        ..Default::default()
+    })
+    .expect("plan stem mix with voiceover");
+    assert!(plan.spec.duck_vocals_under_voice_db >= 10.0);
+
+    // Voiceover track active on [1.0, 2.0] at 300 Hz (disjoint from stem probe frequencies).
+    let vo_audio = Arc::new(synth_stereo_sine(sr, 1.0, 300.0, 300.0, 0.30));
+
+    let mut mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    mixer.add_track(
+        MixerTrack::new("voiceover", vo_audio)
+            .with_start(1.0)
+            .with_voice_trigger(true),
+    );
+    mixer.add_track(
+        MixerTrack::new("music", dummy_mix)
+            .with_stems(stems)
+            .with_stem_mix(plan.spec),
+    );
+
+    let rendered = mixer.render_all(duration_s);
+    let idx = |t: f64| (t * sr as f64) as usize;
+
+    let voc_before = tone_magnitude_at(&rendered.left[idx(0.2)..idx(0.8)], sr, 2000.0);
+    let voc_during = tone_magnitude_at(&rendered.left[idx(1.2)..idx(1.8)], sr, 2000.0);
+    let voc_after = tone_magnitude_at(&rendered.left[idx(2.4)..idx(2.9)], sr, 2000.0);
+    let voc_duck_db = linear_to_db(voc_before / voc_during.max(1e-9));
+
+    let drums_before = tone_magnitude_at(&rendered.left[idx(0.2)..idx(0.8)], sr, 500.0);
+    let drums_during = tone_magnitude_at(&rendered.left[idx(1.2)..idx(1.8)], sr, 500.0);
+    let drums_delta_db = linear_to_db(drums_during / drums_before.max(1e-9)).abs();
+
+    let bass_before = tone_magnitude_at(&rendered.left[idx(0.2)..idx(0.8)], sr, 80.0);
+    let bass_during = tone_magnitude_at(&rendered.left[idx(1.2)..idx(1.8)], sr, 80.0);
+    let bass_delta_db = linear_to_db(bass_during / bass_before.max(1e-9)).abs();
+
+    assert!(
+        voc_duck_db >= 6.0,
+        "vocal-only ducking must attenuate song vocals by >= 6 dB during voiceover: got {voc_duck_db:.2} dB (before={voc_before:.5}, during={voc_during:.5})"
+    );
+    assert!(
+        voc_after > voc_before * 0.85,
+        "song vocals must recover smoothly after voiceover ends: before={voc_before:.5}, after={voc_after:.5}"
+    );
+    assert!(
+        drums_delta_db <= 0.5,
+        "drums must remain within 0.5 dB during vocal-only ducking: delta={drums_delta_db:.3} dB"
+    );
+    assert!(
+        bass_delta_db <= 0.5,
+        "bass must remain within 0.5 dB during vocal-only ducking: delta={bass_delta_db:.3} dB"
     );
 }

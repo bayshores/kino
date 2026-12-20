@@ -18,6 +18,7 @@ pub mod sequence;
 pub mod sfx;
 pub mod song_shape;
 pub mod speech;
+pub mod stems;
 pub mod sync;
 
 #[cfg(test)]
@@ -99,6 +100,11 @@ pub use speech::{
     clip_sounds_text, cut_speech_indices, cut_words_of, file_words, names_other_language,
     plain_word, plan_cut_speech, read_clip_sound, shift_scene, shift_scene_ranges, sound_events,
     sound_moments, speech_flags, speech_pieces, speech_text, speech_words,
+};
+pub use stems::{
+    DEFAULT_DRUM_DROPOUT_BEATS, DEFAULT_STEM_PLAN_BPM, DEFAULT_VOCAL_DUCK_UNDER_VOICE_DB,
+    MIN_DRUM_DROPOUT_SECONDS, StemMixPlan, StemMixPlanInput, apply_stem_mix_plan,
+    merge_dropout_windows, plan_drum_dropout_before_drop, plan_stem_mix,
 };
 pub use sync::{
     EnvelopeMatch, FootageCuePlacement, MatchOptions, PlaceBrollOp, PlaceBrollReceipt, ShotSpan,

@@ -6,7 +6,7 @@
 //! stereo panning, gentle bus compression, and a 4x oversampled brickwall true-peak limiter.
 
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kino_anim::{
@@ -15,15 +15,19 @@ use kino_anim::{
     is_reversed, lowpass_at, media_sound_time, volume_at,
 };
 use kino_audio_plan::{audible_ranges, audio_playback_range};
-use kino_schema::{AudioFxRack, Layer, LayerType, MediaPitch, ParametricEq4, Scene};
+use kino_schema::{AudioFxRack, Layer, LayerType, MediaPitch, ParametricEq4, Scene, StemMixSpec};
 
 use crate::decode::{DecodedClipCache, StereoAudio};
 use crate::fx::{ParametricEq4Processor, TrackFxRack, WsolaTimeStretch};
-use crate::{OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
+use crate::{AudioError, OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
 /// Automatic equal-power micro-fade duration applied to raw audio cut boundaries
 /// when explicit fades are zero (eliminates clicks/pops at hard cuts).
 pub const CUT_MICRO_FADE_SECONDS: f64 = 0.015;
+
+/// Micro-crossfade duration (15 ms) applied at the edges of stem drum dropout windows
+/// so drum mutes and re-entries are click-free.
+pub const DRUM_DROPOUT_FADE_SECONDS: f64 = CUT_MICRO_FADE_SECONDS;
 
 /// Sub-block size (samples) between control-rate parameter evaluations.
 /// 32 samples at 48 kHz = 0.67 ms, with per-sample linear ramping inside each sub-block.
@@ -819,12 +823,158 @@ pub struct LevelLine {
     pub gain_db: f64,
 }
 
+/// Pre-separated 4-stem PCM buffers attached to a [`MixerTrack`].
+///
+/// Populated externally (by Layer 4 from `kino-ml` / disk cache) so `kino-audio` remains pure
+/// Layer-3 DSP with zero dependency on `kino-ml`.
+#[derive(Debug, Clone)]
+pub struct ExternalStemBuffers {
+    pub vocals: Arc<StereoAudio>,
+    pub drums: Arc<StereoAudio>,
+    pub bass: Arc<StereoAudio>,
+    pub other: Arc<StereoAudio>,
+}
+
+impl ExternalStemBuffers {
+    /// Creates stem buffers from four decoded stereo clips.
+    pub fn new(
+        vocals: Arc<StereoAudio>,
+        drums: Arc<StereoAudio>,
+        bass: Arc<StereoAudio>,
+        other: Arc<StereoAudio>,
+    ) -> Self {
+        Self {
+            vocals,
+            drums,
+            bass,
+            other,
+        }
+    }
+
+    /// Decodes four pre-separated WAV/audio stem files from disk via `cache`.
+    pub fn from_paths(
+        vocals: &Path,
+        drums: &Path,
+        bass: &Path,
+        other: &Path,
+        cache: &DecodedClipCache,
+    ) -> Result<Self, AudioError> {
+        Ok(Self {
+            vocals: cache.get_or_decode(vocals)?,
+            drums: cache.get_or_decode(drums)?,
+            bass: cache.get_or_decode(bass)?,
+            other: cache.get_or_decode(other)?,
+        })
+    }
+}
+
+/// Smooth 15 ms half-cosine micro-crossfaded drum dropout envelope in `[0.0, 1.0]`.
+///
+/// Returns `1.0` outside dropout windows, ramps smoothly down to `0.0` over the first 15 ms of
+/// each window, holds `0.0` across the interior, and ramps smoothly back up to `1.0` over the
+/// final 15 ms (zero clicks).
+#[inline]
+pub fn drum_dropout_envelope(scene_time: f64, windows: &[(f64, f64)]) -> f64 {
+    let mut gain = 1.0_f64;
+    for &(start, end) in windows {
+        if !start.is_finite() || !end.is_finite() || end <= start {
+            continue;
+        }
+        if scene_time < start || scene_time > end {
+            continue;
+        }
+        let fade = DRUM_DROPOUT_FADE_SECONDS.min(0.5 * (end - start));
+        if fade <= 1e-6 {
+            return 0.0;
+        }
+        let w_gain = if scene_time < start + fade {
+            let u = ((scene_time - start) / fade).clamp(0.0, 1.0);
+            0.5 * (1.0 + (PI * u).cos())
+        } else if scene_time > end - fade {
+            let u = ((scene_time - (end - fade)) / fade).clamp(0.0, 1.0);
+            0.5 * (1.0 - (PI * u).cos())
+        } else {
+            0.0
+        };
+        gain = gain.min(w_gain);
+    }
+    gain
+}
+
+/// Dynamic envelope follower that ducks only the song's `vocals` stem underneath a voiceover key
+/// track while leaving `drums`, `bass`, and `other` stems at full level.
+#[derive(Debug, Clone)]
+struct StemVocalDucker {
+    det_attack_coeff: f64,
+    det_release_coeff: f64,
+    gr_attack_coeff: f64,
+    gr_release_coeff: f64,
+    env_sq: f64,
+    current_gr_db: f64,
+}
+
+impl StemVocalDucker {
+    fn new(sample_rate: f64) -> Self {
+        let sr = sample_rate.max(1.0);
+        Self {
+            det_attack_coeff: (-1.0 / (0.004 * sr)).exp(),
+            det_release_coeff: (-1.0 / (0.020 * sr)).exp(),
+            gr_attack_coeff: (-1.0 / (0.008 * sr)).exp(),
+            gr_release_coeff: (-1.0 / (0.090 * sr)).exp(),
+            env_sq: 0.0,
+            current_gr_db: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.env_sq = 0.0;
+        self.current_gr_db = 0.0;
+    }
+
+    #[inline]
+    fn next_gain(&mut self, key_sample: f32, max_duck_db: f64) -> f32 {
+        let max_red = max_duck_db.abs();
+        if max_red <= 1e-4 {
+            return 1.0;
+        }
+        let energy = (key_sample as f64) * (key_sample as f64);
+        let env_c = if energy > self.env_sq {
+            self.det_attack_coeff
+        } else {
+            self.det_release_coeff
+        };
+        self.env_sq = env_c * self.env_sq + (1.0 - env_c) * energy;
+
+        const THRESH_DB: f64 = -38.0;
+        const SLOPE: f64 = 0.9; // 10:1 vocal ducking ratio above threshold
+        let key_db = linear_to_db(self.env_sq.sqrt());
+        let target_gr = if key_db > THRESH_DB {
+            (-((key_db - THRESH_DB) * SLOPE)).max(-max_red)
+        } else {
+            0.0
+        };
+
+        let gr_c = if target_gr < self.current_gr_db {
+            self.gr_attack_coeff
+        } else {
+            self.gr_release_coeff
+        };
+        self.current_gr_db = gr_c * self.current_gr_db + (1.0 - gr_c) * target_gr;
+        db_to_linear(self.current_gr_db) as f32
+    }
+}
+
 /// A single audio clip or scene layer scheduled onto the [`AudioMixer`] timeline.
 #[derive(Debug, Clone)]
 pub struct MixerTrack {
     pub id: String,
     pub name: String,
     pub audio: Arc<StereoAudio>,
+    /// Optional pre-separated 4-stem PCM buffers for stem-aware mixing, drum dropouts, and
+    /// vocal-only ducking.
+    pub stems: Option<ExternalStemBuffers>,
+    /// Optional stem-mixing recipe (per-stem gains, vocal-only ducking, drum dropout windows).
+    pub stem_mix: Option<StemMixSpec>,
     /// Scene start time in seconds.
     pub start_seconds: f64,
     /// Source file offset in seconds at `start_seconds`.
@@ -867,6 +1017,10 @@ pub struct MixerTrack {
     fx_rack: Option<TrackFxRack>,
     /// Streaming WSOLA pitch-preserving time-stretcher (lazily allocated when needed).
     wsola: Option<WsolaTimeStretch>,
+    /// Per-stem streaming WSOLA stretchers (lazily allocated when `stems` is active with speed != 1).
+    stem_wsola: Option<Box<[WsolaTimeStretch; 4]>>,
+    /// Dynamic vocal-only stem ducker keyed by the voiceover bus.
+    stem_vocal_ducker: StemVocalDucker,
     lowpass: SmoothedBiquad,
     highpass: SmoothedBiquad,
     prev_gain: f32,
@@ -884,6 +1038,8 @@ impl MixerTrack {
             id: name.clone(),
             name,
             audio,
+            stems: None,
+            stem_mix: None,
             start_seconds: 0.0,
             offset_seconds: 0.0,
             duration_seconds: duration,
@@ -904,6 +1060,8 @@ impl MixerTrack {
             voice_chain: None,
             fx_rack: None,
             wsola: None,
+            stem_wsola: None,
+            stem_vocal_ducker: StemVocalDucker::new(sr),
             lowpass: SmoothedBiquad::new_lowpass(sr),
             highpass: SmoothedBiquad::new_highpass(sr),
             prev_gain: 0.0,
@@ -982,11 +1140,14 @@ impl MixerTrack {
             .audio_fx
             .as_ref()
             .map(|fx| TrackFxRack::new(sr, fx, scene_bpm));
+        let stem_mix = layer.stem_mix.clone();
 
         Self {
             id: layer.id.clone(),
             name: layer.name.clone(),
             audio,
+            stems: None,
+            stem_mix,
             start_seconds: range.start,
             offset_seconds: range.offset,
             duration_seconds,
@@ -1007,6 +1168,8 @@ impl MixerTrack {
             voice_chain,
             fx_rack,
             wsola: None,
+            stem_wsola: None,
+            stem_vocal_ducker: StemVocalDucker::new(sr),
             lowpass: SmoothedBiquad::new_lowpass(sr),
             highpass: SmoothedBiquad::new_highpass(sr),
             prev_gain: 0.0,
@@ -1016,6 +1179,18 @@ impl MixerTrack {
 
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Attaches pre-separated 4-stem PCM buffers for stem-aware mixing on this track.
+    pub fn with_stems(mut self, stems: ExternalStemBuffers) -> Self {
+        self.stems = Some(stems);
+        self
+    }
+
+    /// Attaches a [`StemMixSpec`] (per-stem gains, vocal-only ducking, drum dropout windows).
+    pub fn with_stem_mix(mut self, spec: StemMixSpec) -> Self {
+        self.stem_mix = Some(spec);
         self
     }
 
@@ -1130,6 +1305,23 @@ impl MixerTrack {
             .is_some_and(TrackFxRack::has_sidechain)
     }
 
+    /// True when this track has external stem buffers and vocal-only ducking configured.
+    #[inline]
+    pub fn has_stem_vocal_ducking(&self) -> bool {
+        self.stems.is_some()
+            && self
+                .stem_mix
+                .as_ref()
+                .is_some_and(|spec| spec.duck_vocals_under_voice_db.abs() > 1e-4)
+    }
+
+    /// True when this track requires a sidechain key signal (track FX sidechain or vocal-only
+    /// stem ducking).
+    #[inline]
+    pub fn needs_sidechain_key(&self) -> bool {
+        self.has_sidechain() || self.has_stem_vocal_ducking()
+    }
+
     #[inline]
     pub fn sidechain_source_id(&self) -> Option<&str> {
         self.fx_rack
@@ -1163,6 +1355,12 @@ impl MixerTrack {
         if let Some(wsola) = &mut self.wsola {
             wsola.reset();
         }
+        if let Some(sw) = &mut self.stem_wsola {
+            for s in sw.iter_mut() {
+                s.reset();
+            }
+        }
+        self.stem_vocal_ducker.reset();
         self.prev_gain = 0.0;
         self.prev_active = false;
     }
@@ -1349,7 +1547,75 @@ impl MixerTrack {
             let t1 = self.source_time_at(sub_end_t);
             let dt = (t1 - t0) / chunk as f64;
 
-            if use_wsola {
+            if let Some(ref stems) = self.stems {
+                let default_spec = StemMixSpec::default();
+                let spec = self.stem_mix.as_ref().unwrap_or(&default_spec);
+                let g_voc = db_to_linear(spec.vocals_db) as f32;
+                let g_drm = db_to_linear(spec.drums_db) as f32;
+                let g_bas = db_to_linear(spec.bass_db) as f32;
+                let g_oth = db_to_linear(spec.other_db) as f32;
+                let duck_depth_db = spec.duck_vocals_under_voice_db.abs();
+
+                let voc_sr = stems.vocals.sample_rate.max(1) as f64;
+                let drm_sr = stems.drums.sample_rate.max(1) as f64;
+                let bas_sr = stems.bass.sample_rate.max(1) as f64;
+                let oth_sr = stems.other.sample_rate.max(1) as f64;
+
+                if use_wsola && self.stem_wsola.is_none() {
+                    self.stem_wsola = Some(Box::new([
+                        WsolaTimeStretch::new(),
+                        WsolaTimeStretch::new(),
+                        WsolaTimeStretch::new(),
+                        WsolaTimeStretch::new(),
+                    ]));
+                }
+
+                for i in 0..chunk {
+                    let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
+                    if sample_t < self.start_seconds || sample_t >= dry_end_t {
+                        scratch_l[i] = 0.0;
+                        scratch_r[i] = 0.0;
+                        continue;
+                    }
+                    let src_t = t0 + dt * i as f64;
+                    let ((vl, vr), (dl, dr), (bl, br), (ol, or)) = if use_wsola {
+                        let sw = self
+                            .stem_wsola
+                            .as_mut()
+                            .expect("stem_wsola initialized above");
+                        (
+                            sw[0].next_sample(&stems.vocals, src_t * voc_sr),
+                            sw[1].next_sample(&stems.drums, src_t * drm_sr),
+                            sw[2].next_sample(&stems.bass, src_t * bas_sr),
+                            sw[3].next_sample(&stems.other, src_t * oth_sr),
+                        )
+                    } else {
+                        (
+                            stems.vocals.sample_cubic(src_t * voc_sr),
+                            stems.drums.sample_cubic(src_t * drm_sr),
+                            stems.bass.sample_cubic(src_t * bas_sr),
+                            stems.other.sample_cubic(src_t * oth_sr),
+                        )
+                    };
+
+                    let drop_g = drum_dropout_envelope(sample_t, &spec.drum_dropout_windows) as f32;
+                    let voc_duck_g = if duck_depth_db > 1e-4 {
+                        if let Some(key) = sidechain_key {
+                            self.stem_vocal_ducker
+                                .next_gain(key[offset + i], duck_depth_db)
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        1.0
+                    };
+
+                    scratch_l[i] =
+                        vl * g_voc * voc_duck_g + dl * g_drm * drop_g + bl * g_bas + ol * g_oth;
+                    scratch_r[i] =
+                        vr * g_voc * voc_duck_g + dr * g_drm * drop_g + br * g_bas + or * g_oth;
+                }
+            } else if use_wsola {
                 let wsola = self.wsola.as_mut().expect("wsola initialized above");
                 for i in 0..chunk {
                     let sample_t = (start_sample + (offset + i) as u64) as f64 / sr;
@@ -1558,6 +1824,18 @@ impl AudioMixer {
         cache: &DecodedClipCache,
         config: MixerConfig,
     ) -> SceneMix {
+        Self::from_scene_with_stems(scene, find, |_| None, cache, config)
+    }
+
+    /// Same as [`Self::from_scene`], additionally attaching optional pre-separated external stem
+    /// buffers per layer (supplied by Layer 4 from `kino-ml` / disk cache).
+    pub fn from_scene_with_stems(
+        scene: &Scene,
+        find: impl Fn(&str) -> Option<PathBuf>,
+        find_stems: impl Fn(&Layer) -> Option<ExternalStemBuffers>,
+        cache: &DecodedClipCache,
+        config: MixerConfig,
+    ) -> SceneMix {
         let mut mixer = Self::new(config);
         let mut problems = Vec::new();
         let scene_duration = scene.duration.max(0.0);
@@ -1600,13 +1878,17 @@ impl AudioMixer {
             if audio.left.is_empty() {
                 continue;
             }
+            let stems = find_stems(layer);
             for range in ranges {
-                let track = MixerTrack::from_layer(
+                let mut track = MixerTrack::from_layer(
                     layer.clone(),
                     range,
                     Arc::clone(&audio),
                     config.sample_rate,
                 );
+                if let Some(ref s) = stems {
+                    track = track.with_stems(s.clone());
+                }
                 mixer.add_track(track);
             }
         }
@@ -1706,7 +1988,7 @@ impl AudioMixer {
         self.mix_r[..frames].fill(0.0);
 
         let sr = self.config.sample_rate;
-        let any_sidechain = self.tracks.iter().any(MixerTrack::has_sidechain);
+        let any_sidechain = self.tracks.iter().any(MixerTrack::needs_sidechain_key);
 
         if !any_sidechain {
             for track in &mut self.tracks {
@@ -1735,11 +2017,11 @@ impl AudioMixer {
             let any_voice_trigger = self
                 .tracks
                 .iter()
-                .any(|t| !t.has_sidechain() && t.is_voice_trigger);
+                .any(|t| !t.needs_sidechain_key() && t.is_voice_trigger);
 
             // Pass 1: render non-sidechain trigger/key tracks and capture their mono key buffers.
             for idx in 0..track_count {
-                if self.tracks[idx].has_sidechain() {
+                if self.tracks[idx].needs_sidechain_key() {
                     continue;
                 }
                 if self.sidechain_keys[idx].len() < frames {
@@ -1765,15 +2047,15 @@ impl AudioMixer {
                 }
             }
 
-            // Pass 2: render sidechain-ducked tracks keyed by their target source or auto voice bus.
+            // Pass 2: render sidechain-ducked & stem-vocal-ducked tracks keyed by target or voice bus.
             for idx in 0..track_count {
-                if !self.tracks[idx].has_sidechain() {
+                if !self.tracks[idx].needs_sidechain_key() {
                     continue;
                 }
                 let src_idx = self.tracks[idx].sidechain_source_id().and_then(|src_id| {
                     self.tracks
                         .iter()
-                        .position(|t| t.id == src_id && !t.has_sidechain())
+                        .position(|t| t.id == src_id && !t.needs_sidechain_key())
                 });
                 let key_slice: &[f32] = match src_idx {
                     Some(k_idx) => &self.sidechain_keys[k_idx][..frames],
