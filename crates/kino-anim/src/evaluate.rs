@@ -533,12 +533,23 @@ pub fn resize_anchor_shift(
 
 // ---- Reveal & Wipe (`engine/reveal.js`, `engine/wipe.js`) ----
 
+fn default_reveal_progress() -> f64 {
+    1.0
+}
+
+fn default_reveal_direction() -> String {
+    "up".to_string()
+}
+
 /// Normalized reveal/wipe parameters (`engine/reveal.js`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevealState {
+    #[serde(default = "default_reveal_progress")]
     pub progress: f64,
+    #[serde(default = "default_reveal_direction")]
     pub direction: String,
+    #[serde(default)]
     pub softness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
@@ -683,6 +694,44 @@ pub fn wipe_field(width: f64, height: f64, reveal: &RevealState) -> WipeField {
             length: k * w.max(h),
         };
     }
+    if s.shape == "diamond" {
+        let reach = corners
+            .iter()
+            .map(|[x, y]| (x - cx).abs() + (y - cy).abs())
+            .fold(1e-6_f64, f64::max);
+        return WipeField {
+            settings: s,
+            w,
+            h,
+            u: [1.0, 0.0],
+            m0: 0.0,
+            cx,
+            cy,
+            k: 1.0,
+            reach,
+            length: reach,
+        };
+    }
+    if s.shape == "barn" {
+        let radians = s.angle * PI / 180.0;
+        let u = [radians.cos(), radians.sin()];
+        let reach = corners
+            .iter()
+            .map(|[x, y]| ((x - cx) * u[0] + (y - cy) * u[1]).abs())
+            .fold(1e-6_f64, f64::max);
+        return WipeField {
+            settings: s,
+            w,
+            h,
+            u,
+            m0: 0.0,
+            cx,
+            cy,
+            k: 1.0,
+            reach,
+            length: reach,
+        };
+    }
     let reach = corners
         .iter()
         .map(|[x, y]| (x - cx).hypot(y - cy))
@@ -707,7 +756,9 @@ pub fn wipe_field_at(field: &WipeField, x: f64, y: f64) -> f64 {
     match field.settings.shape.as_str() {
         "linear" => (x * field.u[0] + y * field.u[1] - field.m0) / field.length,
         "radial" => ((x - field.cx) / field.w).hypot((y - field.cy) / field.h) / field.k,
-        "iris" => (x - field.cx).hypot(y - field.cy) / field.reach,
+        "iris" | "circle" => (x - field.cx).hypot(y - field.cy) / field.reach,
+        "diamond" => ((x - field.cx).abs() + (y - field.cy).abs()) / field.reach,
+        "barn" => ((x - field.cx) * field.u[0] + (y - field.cy) * field.u[1]).abs() / field.reach,
         _ => {
             let turn =
                 ((y - field.cy).atan2(x - field.cx) * 180.0 / PI - field.settings.angle) / 360.0;
@@ -1368,7 +1419,8 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                         }
                     }
                     "repeatCopies" | "repeatX" | "repeatY" | "repeatRotation" | "repeatScale"
-                    | "repeatOpacity" | "repeatAnchor" => {
+                    | "repeatOpacity" | "repeatAnchor" | "repeatAnchorX" | "repeatAnchorY"
+                    | "repeatStartOpacity" | "repeatEndOpacity" => {
                         if !matches!(
                             layer.layer_type,
                             LayerType::Rectangle

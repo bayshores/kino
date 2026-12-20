@@ -1023,3 +1023,279 @@ fn scene_drift_applies_only_to_large_media_and_respects_reduced_motion() {
     assert_eq!(reduced_tree.nodes[0].transform.scale_x, 1.0);
     assert_eq!(design_tree.nodes[0].transform.scale_x, 1.0);
 }
+
+#[test]
+fn per_unit_kinetic_text_stagger_scatter_clip_loop_and_change_text() {
+    use kino_schema::{CounterAnimation, ScatterSpec, TextChangeAnimation, TextEffect, TextLoop};
+    use kino_text::FontRegistry;
+
+    let fonts = FontRegistry::with_bundled();
+    let opts = RenderTreeOptions {
+        design: false,
+        include_finish: false,
+        fonts: Some(&fonts),
+        shape_text: true,
+    };
+
+    // 1. Per-letter stagger + scatter + textClip baseline polygons
+    let mut kinetic = create_layer_with_id(LayerType::Text, "kinetic");
+    kinetic.text = "KINO".into();
+    kinetic.font_family = "Inter".into();
+    kinetic.font_size = 64.0;
+    kinetic.x = 100.0;
+    kinetic.y = 120.0;
+    kinetic.width = 400.0;
+    kinetic.height = 100.0;
+    let mut anim = timed(
+        "letters-in",
+        0.0,
+        0.4,
+        "linear",
+        BTreeMap::from([("y".into(), json!(180.0)), ("opacity".into(), json!(0.0))]),
+        BTreeMap::from([("y".into(), json!(120.0)), ("opacity".into(), json!(1.0))]),
+    );
+    anim.unit = Some(TextUnit::Letters);
+    anim.stagger = Some(0.1);
+    anim.scatter = Some(ScatterSpec {
+        x: Some(15.0),
+        y: Some(10.0),
+        rotation: None,
+        scale: None,
+        seed: Some(7.0),
+    });
+    anim.text_clip = Some(true);
+    kinetic.animations.push(Animation::In(anim));
+
+    let mut scene = create_scene_with_id("s-kinetic");
+    scene.layers.push(kinetic);
+    let tree_early = build_render_tree_for_scene(&scene, 0.15, &opts).unwrap();
+    let tree_later = build_render_tree_for_scene(&scene, 0.35, &opts).unwrap();
+
+    let RenderNodeKind::Text(td_early) = &tree_early.nodes[0].kind else {
+        panic!("expected Text node");
+    };
+    let RenderNodeKind::Text(td_later) = &tree_later.nodes[0].kind else {
+        panic!("expected Text node");
+    };
+    assert_eq!(td_early.units.len(), 4);
+    assert!(
+        td_early.units[0].opacity > td_early.units[3].opacity + 0.1,
+        "first letter should lead last letter in stagger"
+    );
+    assert!(
+        !td_early.units[0].clip_polygons.is_empty(),
+        "textClip must emit baseline clip polygons"
+    );
+    assert!(
+        (td_early.units[1].opacity - td_later.units[1].opacity).abs() > 0.1,
+        "unit opacity must advance across time"
+    );
+
+    // 2. textLoop wave gives distinct vertical offsets per letter
+    let mut wave = create_layer_with_id(LayerType::Text, "wave");
+    wave.text = "WAVE".into();
+    wave.font_family = "Inter".into();
+    wave.font_size = 48.0;
+    wave.x = 50.0;
+    wave.y = 80.0;
+    wave.width = 300.0;
+    wave.height = 80.0;
+    wave.text_loop = Some(TextLoop {
+        style: "wave".into(),
+        amount: Some(20.0),
+        speed: Some(1.0),
+        unit: Some("letters".into()),
+        stagger: Some(0.2),
+        ramp: Some(0.0),
+        seed: None,
+        extra: BTreeMap::new(),
+    });
+    let mut wave_scene = create_scene_with_id("s-wave");
+    wave_scene.layers.push(wave);
+    let wave_tree = build_render_tree_for_scene(&wave_scene, 0.25, &opts).unwrap();
+    let RenderNodeKind::Text(td_wave) = &wave_tree.nodes[0].kind else {
+        panic!("expected Text node");
+    };
+    assert_eq!(td_wave.units.len(), 4);
+    let ys: Vec<f64> = td_wave.units.iter().map(|u| u.local_matrix.0[5]).collect();
+    assert!(
+        (ys[0] - ys[1]).abs() > 0.5 || (ys[1] - ys[2]).abs() > 0.5,
+        "textLoop wave should offset letters vertically by different amounts: {ys:?}"
+    );
+
+    // 3. ChangeText overlap + Counter + inline textStyleRanges
+    let mut change = create_layer_with_id(LayerType::Text, "change");
+    change.text = "OLD".into();
+    change.font_family = "Inter".into();
+    change.font_size = 48.0;
+    change.x = 50.0;
+    change.y = 50.0;
+    change.width = 300.0;
+    change.height = 80.0;
+    change
+        .animations
+        .push(Animation::ChangeText(TextChangeAnimation {
+            id: "ct1".into(),
+            name: "Swap".into(),
+            start: 0.5,
+            text: "NEW".into(),
+            overlap: true,
+            out: Some(TextEffect {
+                preset: "fade-out".into(),
+                duration: 0.4,
+                easing: EasingSpec::Named("linear".into()),
+                intensity: None,
+                unit: TextUnit::Layer,
+                stagger: 0.0,
+                order: TextUnitOrder::Forward,
+                order_seed: None,
+                smoothing: None,
+                smoothing_intensity: None,
+                range: None,
+                distance: None,
+                extra: BTreeMap::new(),
+            }),
+            in_effect: Some(TextEffect {
+                preset: "fade-in".into(),
+                duration: 0.4,
+                easing: EasingSpec::Named("linear".into()),
+                intensity: None,
+                unit: TextUnit::Layer,
+                stagger: 0.0,
+                order: TextUnitOrder::Forward,
+                order_seed: None,
+                smoothing: None,
+                smoothing_intensity: None,
+                range: None,
+                distance: None,
+                extra: BTreeMap::new(),
+            }),
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+    let mut counter = create_layer_with_id(LayerType::Text, "cnt");
+    counter.text = "$0".into();
+    counter.font_family = "Inter".into();
+    counter.font_size = 48.0;
+    counter.x = 50.0;
+    counter.y = 140.0;
+    counter.width = 300.0;
+    counter.height = 80.0;
+    counter
+        .animations
+        .push(Animation::Counter(CounterAnimation {
+            id: "cnt1".into(),
+            name: "Count".into(),
+            start: 0.0,
+            duration: 1.0,
+            easing: EasingSpec::Named("linear".into()),
+            intensity: None,
+            from: 0.0,
+            to: 100.0,
+            step: 1.0,
+            out: None,
+            in_effect: None,
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+    let mut styled = create_layer_with_id(LayerType::Text, "styled");
+    styled.text = "HI RED".into();
+    styled.font_family = "Inter".into();
+    styled.font_size = 48.0;
+    styled.fill = Paint::solid("#ffffff");
+    styled.text_style_ranges = Some(vec![TextStyleRange {
+        start: 3,
+        end: 6,
+        style: TextRangeStyle {
+            fill: Some(Paint::solid("#ff0000")),
+            font_weight: Some(700.0),
+            ..Default::default()
+        },
+    }]);
+
+    let mut mix_scene = create_scene_with_id("s-mix");
+    mix_scene.layers = vec![change, counter, styled];
+    let mix_tree = build_render_tree_for_scene(&mix_scene, 0.7, &opts).unwrap();
+
+    let RenderNodeKind::Text(td_change) = &mix_tree.nodes[0].kind else {
+        panic!("expected Text");
+    };
+    assert_eq!(
+        td_change.units.len(),
+        2,
+        "overlapping ChangeText should draw both outgoing OLD and incoming NEW"
+    );
+    assert_eq!(td_change.units[0].text, "OLD");
+    assert_eq!(td_change.units[1].text, "NEW");
+
+    let RenderNodeKind::Text(td_cnt) = &mix_tree.nodes[1].kind else {
+        panic!("expected Text");
+    };
+    assert_eq!(td_cnt.units.len(), 1);
+    assert_eq!(td_cnt.units[0].text, "$70");
+
+    let RenderNodeKind::Text(td_styled) = &mix_tree.nodes[2].kind else {
+        panic!("expected Text");
+    };
+    let li = td_styled
+        .layout_input
+        .as_ref()
+        .expect("layout_input present");
+    assert_eq!(li.text_style_ranges.len(), 1);
+    let shaped = td_styled.shaped.as_ref().expect("shaped present");
+    assert!(
+        shaped
+            .lines
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .any(|g| g.fill.as_deref() == Some("#ff0000")),
+        "inline textStyleRanges fill must propagate to shaped glyphs"
+    );
+}
+
+#[test]
+fn general_wipes_diamond_barn_and_repeater_bounds() {
+    let diamond = RevealState {
+        progress: 0.5,
+        shape: Some("diamond".into()),
+        center_x: Some(0.5),
+        center_y: Some(0.5),
+        edge_color: Some("#ff0000".into()),
+        edge_width: Some(12.0),
+        ..RevealState::default()
+    };
+    let df = wipe_field(200.0, 100.0, &diamond);
+    approx(wipe_field_at(&df, 100.0, 50.0), 0.0, 1e-9);
+    approx(wipe_field_at(&df, 0.0, 0.0), 1.0, 1e-9);
+
+    let barn = RevealState {
+        progress: 0.5,
+        shape: Some("barn".into()),
+        angle: Some(0.0),
+        center_x: Some(0.5),
+        center_y: Some(0.5),
+        ..RevealState::default()
+    };
+    let bf = wipe_field(200.0, 100.0, &barn);
+    approx(wipe_field_at(&bf, 100.0, 50.0), 0.0, 1e-9);
+    approx(wipe_field_at(&bf, 0.0, 50.0), 1.0, 1e-9);
+    approx(wipe_field_at(&bf, 200.0, 50.0), 1.0, 1e-9);
+
+    let mut rect = create_layer_with_id(LayerType::Rectangle, "rep");
+    rect.x = 10.0;
+    rect.y = 20.0;
+    rect.width = 30.0;
+    rect.height = 30.0;
+    rect.extra.insert("repeatCopies".into(), json!(4.0));
+    rect.extra.insert("repeatX".into(), json!(50.0));
+    let mut scene = create_scene_with_id("s-rep");
+    scene.layers.push(rect);
+    let tree =
+        build_render_tree_for_scene(&scene, 0.0, &RenderTreeOptions::render_default()).unwrap();
+    let wb = tree.nodes[0].world_bounds.expect("world bounds");
+    assert!(
+        wb.width >= 179.0,
+        "repeater world_bounds should cover all 4 copies (got width {})",
+        wb.width
+    );
+}

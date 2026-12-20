@@ -25,6 +25,8 @@ pub struct LayerUniforms {
     pub params1: [f32; 4],
     pub clip_rect: [f32; 4],
     pub clip_params: [f32; 4],
+    pub reveal_geom: [f32; 4],
+    pub reveal_edge_color: [f32; 4],
 }
 
 #[repr(C)]
@@ -171,6 +173,7 @@ pub struct GpuContext {
 
     pub accum_bgl: wgpu::BindGroupLayout,
     pub accum_pipeline: wgpu::RenderPipeline,
+    pub accum_resolve_pipeline: wgpu::RenderPipeline,
 
     pub dummy_2d: RenderTarget,
 }
@@ -443,8 +446,18 @@ impl GpuContext {
             &shader,
             "vs_fullscreen",
             "fs_accum",
-            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Rgba16Float,
             Some(accum_blend),
+        );
+        let accum_resolve_pipeline = create_pipe(
+            &device,
+            "accum-resolve-pipe",
+            &[&accum_bgl],
+            &shader,
+            "vs_fullscreen",
+            "fs_accum_resolve",
+            wgpu::TextureFormat::Rgba8Unorm,
+            None,
         );
 
         let dummy_2d = RenderTarget::new(&device, 1, 1, wgpu::TextureFormat::Rgba8Unorm, "dummy");
@@ -472,6 +485,7 @@ impl GpuContext {
             finish_pipeline,
             accum_bgl,
             accum_pipeline,
+            accum_resolve_pipeline,
             dummy_2d,
         })
     }

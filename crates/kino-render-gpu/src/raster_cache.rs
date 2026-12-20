@@ -664,6 +664,52 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
         pad_x = pad_x.max(reach);
         pad_y = pad_y.max(reach);
     }
+    // Per-unit kinetic text can move, blur, or stroke outside the resting box (for example when
+    // reveal keeps the resting layer box). Expand padding to cover every visible unit's overhang.
+    if let RenderNodeKind::Text(text_data) = &node.kind
+        && !text_data.units.is_empty()
+    {
+        let local_w = node.transform.width.max(1.0);
+        let local_h = node.transform.height.max(1.0);
+        for unit in &text_data.units {
+            if !unit.visible || unit.opacity <= 0.0005 {
+                continue;
+            }
+            let unit_margin = unit.blur * 2.5
+                + unit
+                    .strokes
+                    .iter()
+                    .map(|s| s.width)
+                    .fold(unit.stroke_width, f64::max)
+                + 2.0;
+            let [a, b, c, d, e, f] = unit.local_matrix.0;
+            for g in &unit.glyphs {
+                if g.hidden {
+                    continue;
+                }
+                let x0 = g.x + g.bounds.x - unit_margin;
+                let y0 = g.y + g.bounds.y - unit_margin;
+                let x1 = g.x + g.bounds.x + g.bounds.width.max(g.advance) + unit_margin;
+                let y1 = g.y + g.bounds.y + g.bounds.height + unit_margin;
+                for (gx, gy) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                    let px = a * gx + c * gy + e;
+                    let py = b * gx + d * gy + f;
+                    if px < 0.0 {
+                        pad_x = pad_x.max((-px) as f32);
+                    } else if px > local_w {
+                        pad_x = pad_x.max((px - local_w) as f32);
+                    }
+                    if py < 0.0 {
+                        pad_y = pad_y.max((-py) as f32);
+                    } else if py > local_h {
+                        pad_y = pad_y.max((py - local_h) as f32);
+                    }
+                }
+            }
+        }
+        pad_x = pad_x.min(1200.0);
+        pad_y = pad_y.min(1200.0);
+    }
     (pad_x, pad_y)
 }
 
@@ -829,7 +875,16 @@ fn rasterize_node(
             }
         }
         RenderNodeKind::Text(text_data) => {
-            draw_text_layer(&mut content, text_data, node, fonts, xf, local_w, local_h);
+            draw_text_layer(
+                &mut content,
+                text_data,
+                node,
+                fonts,
+                xf,
+                scale,
+                local_w,
+                local_h,
+            );
         }
         RenderNodeKind::Image {
             radius,
@@ -1282,33 +1337,414 @@ fn draw_aligned_stroke(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_glyph_slice(
+    pixmap: &mut Pixmap,
+    glyphs: &[kino_text::ShapedGlyph],
+    fill: &Paint,
+    fill_enabled: bool,
+    stroke: &Paint,
+    stroke_width: f64,
+    stroke_align: StrokeAlign,
+    strokes: &[kino_schema::StrokeSpec],
+    w: f32,
+    h: f32,
+    xf: Transform,
+) {
+    let base_fill = paint_to_skia(fill, w, h, 1.0);
+    let stroke_paint = (stroke_width > 0.0).then(|| paint_to_skia(stroke, w, h, 1.0));
+    let stroke_cfg = Stroke {
+        width: stroke_width as f32,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+
+    for glyph in glyphs {
+        if glyph.hidden {
+            continue;
+        }
+        // Handle OpenType color font payloads (bitmap PNG / SVG / COLR layers).
+        if let Some(color_data) = &glyph.color {
+            match color_data {
+                ColorGlyphData::Bitmap {
+                    png,
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..
+                } => {
+                    if let Ok(decoded) = decode_image_to_rgba(png)
+                        && let Some(sz) = tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
+                        && let Some(pm) = Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
+                    {
+                        let gx = (glyph.x + *x) as f32;
+                        let gy = (glyph.y + *y) as f32;
+                        let sx = (*width as f32) / decoded.width.max(1) as f32;
+                        let sy = (*height as f32) / decoded.height.max(1) as f32;
+                        let g_xf = Transform::from_scale(sx, sy)
+                            .post_translate(gx, gy)
+                            .post_concat(xf);
+                        pixmap.draw_pixmap(
+                            0,
+                            0,
+                            pm.as_ref(),
+                            &tiny_skia::PixmapPaint::default(),
+                            g_xf,
+                            None,
+                        );
+                    }
+                    continue;
+                }
+                ColorGlyphData::Svg {
+                    svg: svg_markup,
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..
+                } => {
+                    let rw = (*width as u32).clamp(16, 512);
+                    let rh = (*height as u32).clamp(16, 512);
+                    if let Ok(decoded) = rasterize_svg_markup(svg_markup, rw, rh)
+                        && let Some(sz) = tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
+                        && let Some(pm) = Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
+                    {
+                        let gx = (glyph.x + *x) as f32;
+                        let gy = (glyph.y + *y) as f32;
+                        let sx = (*width as f32) / decoded.width.max(1) as f32;
+                        let sy = (*height as f32) / decoded.height.max(1) as f32;
+                        let g_xf = Transform::from_scale(sx, sy)
+                            .post_translate(gx, gy)
+                            .post_concat(xf);
+                        pixmap.draw_pixmap(
+                            0,
+                            0,
+                            pm.as_ref(),
+                            &tiny_skia::PixmapPaint::default(),
+                            g_xf,
+                            None,
+                        );
+                    }
+                    continue;
+                }
+                ColorGlyphData::Layers { .. } | ColorGlyphData::Unsupported { .. } => {
+                    // Fall through to vector glyph outline below with fill override.
+                }
+            }
+        }
+
+        if glyph.outline.contours.is_empty() {
+            continue;
+        }
+        let placed = kino_text::outline::place_glyph_outline(glyph);
+        let mut pb = PathBuilder::new();
+        for c in &placed.contours {
+            pb.move_to(c.start[0] as f32, c.start[1] as f32);
+            for seg in &c.segments {
+                pb.cubic_to(
+                    seg.c1[0] as f32,
+                    seg.c1[1] as f32,
+                    seg.c2[0] as f32,
+                    seg.c2[1] as f32,
+                    seg.end[0] as f32,
+                    seg.end[1] as f32,
+                );
+            }
+            if c.closed {
+                pb.close();
+            }
+        }
+        let Some(path) = pb.finish() else {
+            continue;
+        };
+        let paint = if let Some(override_fill) = &glyph.fill {
+            paint_to_skia(&Paint::Solid(override_fill.clone()), w, h, 1.0)
+        } else {
+            base_fill.clone()
+        };
+        if fill_enabled {
+            pixmap.fill_path(&path, &paint, SkFillRule::Winding, xf, None);
+        }
+        if let Some(sp) = &stroke_paint {
+            if stroke_align == StrokeAlign::Center {
+                pixmap.stroke_path(&path, sp, &stroke_cfg, xf, None);
+            } else {
+                draw_aligned_stroke(
+                    pixmap,
+                    &path,
+                    sp,
+                    stroke_width as f32,
+                    stroke_align,
+                    LineCap::Butt,
+                    LineJoin::Round,
+                    None,
+                    SkFillRule::Winding,
+                    xf,
+                );
+            }
+        }
+        for spec in strokes {
+            if spec.width <= 0.0 {
+                continue;
+            }
+            let sp = paint_to_skia(
+                &Paint::Solid(spec.color.clone()),
+                w,
+                h,
+                spec.opacity.unwrap_or(1.0) as f32,
+            );
+            let cap = match spec.cap.unwrap_or(StrokeCap::Butt) {
+                StrokeCap::Butt => LineCap::Butt,
+                StrokeCap::Round => LineCap::Round,
+                StrokeCap::Square => LineCap::Square,
+            };
+            let join = match spec.join.unwrap_or(StrokeJoin::Round) {
+                StrokeJoin::Miter => LineJoin::Miter,
+                StrokeJoin::Round => LineJoin::Round,
+                StrokeJoin::Bevel => LineJoin::Bevel,
+            };
+            let dash = spec.dash.as_ref().and_then(|d| {
+                let vals: Vec<f32> = d.iter().map(|&x| x as f32).filter(|&x| x > 0.0).collect();
+                if vals.is_empty() {
+                    None
+                } else {
+                    StrokeDash::new(vals, 0.0)
+                }
+            });
+            draw_aligned_stroke(
+                pixmap,
+                &path,
+                &sp,
+                spec.width as f32,
+                spec.align.unwrap_or(StrokeAlign::Center),
+                cap,
+                join,
+                dash,
+                SkFillRule::Winding,
+                xf,
+            );
+        }
+    }
+}
+
+fn build_unit_clip_mask(
+    clip_polygons: &[[[f64; 2]; 4]],
+    xf: Transform,
+    ox: f32,
+    oy: f32,
+    w: u32,
+    h: u32,
+) -> Option<Mask> {
+    if clip_polygons.is_empty() || w == 0 || h == 0 {
+        return None;
+    }
+    let shifted = xf.post_translate(-ox, -oy);
+    let mut combined: Option<Mask> = None;
+    for poly in clip_polygons {
+        let mut pb = PathBuilder::new();
+        pb.move_to(poly[0][0] as f32, poly[0][1] as f32);
+        pb.line_to(poly[1][0] as f32, poly[1][1] as f32);
+        pb.line_to(poly[2][0] as f32, poly[2][1] as f32);
+        pb.line_to(poly[3][0] as f32, poly[3][1] as f32);
+        pb.close();
+        let Some(path) = pb.finish() else {
+            continue;
+        };
+        let mut m = Mask::new(w, h)?;
+        m.fill_path(&path, SkFillRule::Winding, true, shifted);
+        match &mut combined {
+            None => combined = Some(m),
+            Some(acc) => {
+                for (a, b) in acc.data_mut().iter_mut().zip(m.data().iter()) {
+                    *a = ((*a as u16 * *b as u16 + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+    combined
+}
+
+fn draw_text_units(
+    pixmap: &mut Pixmap,
+    units: &[kino_anim::RenderTextUnit],
+    xf: Transform,
+    scale: f32,
+) {
+    let pm_w = pixmap.width();
+    let pm_h = pixmap.height();
+
+    for unit in units {
+        if !unit.visible || unit.opacity <= 0.0005 || unit.glyphs.is_empty() {
+            continue;
+        }
+        let [a, b, c, d, e, f] = unit.local_matrix.0;
+        let unit_xf =
+            Transform::from_row(a as f32, b as f32, c as f32, d as f32, e as f32, f as f32)
+                .post_concat(xf);
+        let uw = unit.width.max(1.0) as f32;
+        let uh = unit.height.max(1.0) as f32;
+
+        let needs_iso = unit.blur > 0.05 || unit.opacity < 0.999 || !unit.clip_polygons.is_empty();
+        if !needs_iso {
+            draw_glyph_slice(
+                pixmap,
+                &unit.glyphs,
+                &unit.fill,
+                unit.fill_enabled,
+                &unit.stroke,
+                unit.stroke_width,
+                unit.stroke_align,
+                &unit.strokes,
+                uw,
+                uh,
+                unit_xf,
+            );
+            continue;
+        }
+
+        // Compute tight sub-pixmap bounds in destination pixel space so per-unit blur, opacity,
+        // and clip masks only allocate and blur the pixels this unit touches.
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for g in &unit.glyphs {
+            if g.hidden {
+                continue;
+            }
+            let x0 = (g.x + g.bounds.x) as f32;
+            let y0 = (g.y + g.bounds.y) as f32;
+            let x1 = (g.x + g.bounds.x + g.bounds.width.max(g.advance)) as f32;
+            let y1 = (g.y + g.bounds.y + g.bounds.height) as f32;
+            for (gx, gy) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+                let mut pt = SkPoint::from_xy(gx, gy);
+                unit_xf.map_point(&mut pt);
+                if pt.x.is_finite() && pt.y.is_finite() {
+                    min_x = min_x.min(pt.x);
+                    min_y = min_y.min(pt.y);
+                    max_x = max_x.max(pt.x);
+                    max_y = max_y.max(pt.y);
+                }
+            }
+        }
+        if !min_x.is_finite() || !min_y.is_finite() {
+            continue;
+        }
+        let max_sw = unit
+            .strokes
+            .iter()
+            .map(|s| s.width as f32)
+            .fold(unit.stroke_width as f32, f32::max);
+        let margin = (unit.blur as f32 * scale * 2.5).ceil() + (max_sw * scale).ceil() + 4.0;
+        let ox = (min_x - margin).floor().max(0.0) as u32;
+        let oy = (min_y - margin).floor().max(0.0) as u32;
+        let ex = (max_x + margin).ceil().min(pm_w as f32).max(0.0) as u32;
+        let ey = (max_y + margin).ceil().min(pm_h as f32).max(0.0) as u32;
+        if ex <= ox || ey <= oy {
+            continue;
+        }
+        let sw = ex - ox;
+        let sh = ey - oy;
+        let Some(mut unit_pm) = Pixmap::new(sw, sh) else {
+            continue;
+        };
+        let sub_xf = unit_xf.post_translate(-(ox as f32), -(oy as f32));
+        draw_glyph_slice(
+            &mut unit_pm,
+            &unit.glyphs,
+            &unit.fill,
+            unit.fill_enabled,
+            &unit.stroke,
+            unit.stroke_width,
+            unit.stroke_align,
+            &unit.strokes,
+            uw,
+            uh,
+            sub_xf,
+        );
+        if unit.blur > 0.05 {
+            let radius = (unit.blur as f32 * scale * 0.5).round().clamp(1.0, 48.0) as usize;
+            box_blur_pixmap_rgba(&mut unit_pm, radius);
+            box_blur_pixmap_rgba(&mut unit_pm, radius);
+        }
+        let clip_mask = build_unit_clip_mask(&unit.clip_polygons, xf, ox as f32, oy as f32, sw, sh);
+        if let Some(ref mask) = clip_mask {
+            let mdata = mask.data();
+            let udata = unit_pm.data_mut();
+            for (i, &ma) in mdata.iter().enumerate() {
+                if ma == 255 {
+                    continue;
+                }
+                let off = i * 4;
+                if ma == 0 {
+                    udata[off] = 0;
+                    udata[off + 1] = 0;
+                    udata[off + 2] = 0;
+                    udata[off + 3] = 0;
+                } else {
+                    let m = ma as u16;
+                    udata[off] = ((udata[off] as u16 * m + 127) / 255) as u8;
+                    udata[off + 1] = ((udata[off + 1] as u16 * m + 127) / 255) as u8;
+                    udata[off + 2] = ((udata[off + 2] as u16 * m + 127) / 255) as u8;
+                    udata[off + 3] = ((udata[off + 3] as u16 * m + 127) / 255) as u8;
+                }
+            }
+        }
+        let paint = tiny_skia::PixmapPaint {
+            opacity: unit.opacity.clamp(0.0, 1.0) as f32,
+            ..tiny_skia::PixmapPaint::default()
+        };
+        pixmap.draw_pixmap(
+            ox as i32,
+            oy as i32,
+            unit_pm.as_ref(),
+            &paint,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_text_layer(
     pixmap: &mut Pixmap,
     text_data: &kino_anim::RenderTextData,
     node: &RenderNode,
     fonts: Option<&FontRegistry>,
     xf: Transform,
+    scale: f32,
     w: f32,
     h: f32,
 ) {
+    if !text_data.units.is_empty() {
+        draw_text_units(pixmap, &text_data.units, xf, scale);
+        return;
+    }
+
     let owned_shaped;
     let shaped = if let Some(s) = &text_data.shaped {
         s
     } else if let Some(reg) = fonts {
-        let input = TextLayoutInput {
-            text: text_data.text.clone(),
-            font: FontSpec {
-                family: text_data.font_family.clone(),
-                source: (!text_data.font_source.is_empty()).then(|| text_data.font_source.clone()),
-                weight: text_data.font_weight,
+        let input = if let Some(full) = &text_data.layout_input {
+            full.clone()
+        } else {
+            TextLayoutInput {
+                text: text_data.text.clone(),
+                font: FontSpec {
+                    family: text_data.font_family.clone(),
+                    source: (!text_data.font_source.is_empty())
+                        .then(|| text_data.font_source.clone()),
+                    weight: text_data.font_weight,
+                    ..Default::default()
+                },
+                font_size: text_data.font_size,
+                width: node.transform.width,
+                height: node.transform.height,
+                letter_spacing: text_data.letter_spacing,
+                line_height: Some(text_data.line_height),
                 ..Default::default()
-            },
-            font_size: text_data.font_size,
-            width: node.transform.width,
-            height: node.transform.height,
-            letter_spacing: text_data.letter_spacing,
-            line_height: Some(text_data.line_height),
-            ..Default::default()
+            }
         };
         match layout_text(&input, reg) {
             Ok(s) => {
@@ -1321,131 +1757,21 @@ fn draw_text_layer(
         return;
     };
 
-    let base_fill = paint_to_skia(&node.fill, w, h, 1.0);
-    let stroke_paint = (node.stroke_width > 0.0).then(|| paint_to_skia(&node.stroke, w, h, 1.0));
-    let stroke_cfg = Stroke {
-        width: node.stroke_width as f32,
-        line_join: LineJoin::Round,
-        ..Stroke::default()
-    };
-
     for line in &shaped.lines {
         let line_xf = Transform::from_translate(line.x as f32, line.y as f32).post_concat(xf);
-        for glyph in &line.glyphs {
-            if glyph.hidden {
-                continue;
-            }
-            // Handle OpenType color font payloads (bitmap PNG / SVG / COLR layers).
-            if let Some(color_data) = &glyph.color {
-                match color_data {
-                    ColorGlyphData::Bitmap {
-                        png,
-                        x,
-                        y,
-                        width,
-                        height,
-                        ..
-                    } => {
-                        if let Ok(decoded) = decode_image_to_rgba(png)
-                            && let Some(sz) =
-                                tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
-                            && let Some(pm) =
-                                Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
-                        {
-                            let gx = (glyph.x + *x) as f32;
-                            let gy = (glyph.y + *y) as f32;
-                            let sx = (*width as f32) / decoded.width.max(1) as f32;
-                            let sy = (*height as f32) / decoded.height.max(1) as f32;
-                            let g_xf = Transform::from_scale(sx, sy)
-                                .post_translate(gx, gy)
-                                .post_concat(line_xf);
-                            pixmap.draw_pixmap(
-                                0,
-                                0,
-                                pm.as_ref(),
-                                &tiny_skia::PixmapPaint::default(),
-                                g_xf,
-                                None,
-                            );
-                        }
-                        continue;
-                    }
-                    ColorGlyphData::Svg {
-                        svg: svg_markup,
-                        x,
-                        y,
-                        width,
-                        height,
-                        ..
-                    } => {
-                        let rw = (*width as u32).clamp(16, 512);
-                        let rh = (*height as u32).clamp(16, 512);
-                        if let Ok(decoded) = rasterize_svg_markup(svg_markup, rw, rh)
-                            && let Some(sz) =
-                                tiny_skia::IntSize::from_wh(decoded.width, decoded.height)
-                            && let Some(pm) =
-                                Pixmap::from_vec(Arc::unwrap_or_clone(decoded.rgba), sz)
-                        {
-                            let gx = (glyph.x + *x) as f32;
-                            let gy = (glyph.y + *y) as f32;
-                            let sx = (*width as f32) / decoded.width.max(1) as f32;
-                            let sy = (*height as f32) / decoded.height.max(1) as f32;
-                            let g_xf = Transform::from_scale(sx, sy)
-                                .post_translate(gx, gy)
-                                .post_concat(line_xf);
-                            pixmap.draw_pixmap(
-                                0,
-                                0,
-                                pm.as_ref(),
-                                &tiny_skia::PixmapPaint::default(),
-                                g_xf,
-                                None,
-                            );
-                        }
-                        continue;
-                    }
-                    ColorGlyphData::Layers { .. } | ColorGlyphData::Unsupported { .. } => {
-                        // Fall through to vector glyph outline below with fill override.
-                    }
-                }
-            }
-
-            if glyph.outline.contours.is_empty() {
-                continue;
-            }
-            let placed = kino_text::outline::place_glyph_outline(glyph);
-            let mut pb = PathBuilder::new();
-            for c in &placed.contours {
-                pb.move_to(c.start[0] as f32, c.start[1] as f32);
-                for seg in &c.segments {
-                    pb.cubic_to(
-                        seg.c1[0] as f32,
-                        seg.c1[1] as f32,
-                        seg.c2[0] as f32,
-                        seg.c2[1] as f32,
-                        seg.end[0] as f32,
-                        seg.end[1] as f32,
-                    );
-                }
-                if c.closed {
-                    pb.close();
-                }
-            }
-            let Some(path) = pb.finish() else {
-                continue;
-            };
-            let paint = if let Some(override_fill) = &glyph.fill {
-                paint_to_skia(&Paint::Solid(override_fill.clone()), w, h, 1.0)
-            } else {
-                base_fill.clone()
-            };
-            if node.fill_enabled {
-                pixmap.fill_path(&path, &paint, SkFillRule::Winding, line_xf, None);
-            }
-            if let Some(sp) = &stroke_paint {
-                pixmap.stroke_path(&path, sp, &stroke_cfg, line_xf, None);
-            }
-        }
+        draw_glyph_slice(
+            pixmap,
+            &line.glyphs,
+            &node.fill,
+            node.fill_enabled,
+            &node.stroke,
+            node.stroke_width,
+            node.stroke_align,
+            &node.strokes,
+            w,
+            h,
+            line_xf,
+        );
     }
 }
 
@@ -1576,6 +1902,65 @@ fn box_blur_alpha(buf: &mut [f32], w: usize, h: usize, radius: usize) {
             let remove = (y as isize - radius as isize).clamp(0, (h - 1) as isize) as usize;
             let add = (y as isize + radius as isize + 1).clamp(0, (h - 1) as isize) as usize;
             acc += tmp[add * w + x] - tmp[remove * w + x];
+        }
+    }
+}
+
+fn box_blur_pixmap_rgba(pixmap: &mut Pixmap, radius: usize) {
+    let w = pixmap.width() as usize;
+    let h = pixmap.height() as usize;
+    if radius == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let data = pixmap.data_mut();
+    let mut tmp = vec![0.0_f32; w * h * 4];
+    let diam = (2 * radius + 1) as f32;
+    // Horizontal pass
+    for y in 0..h {
+        let mut acc = [0.0_f32; 4];
+        for dx in -(radius as isize)..=(radius as isize) {
+            let sx = dx.clamp(0, (w - 1) as isize) as usize;
+            let off = (y * w + sx) * 4;
+            for c in 0..4 {
+                acc[c] += data[off + c] as f32;
+            }
+        }
+        for x in 0..w {
+            let dst = (y * w + x) * 4;
+            for c in 0..4 {
+                tmp[dst + c] = acc[c] / diam;
+            }
+            let rem = (x as isize - radius as isize).clamp(0, (w - 1) as isize) as usize;
+            let add = (x as isize + radius as isize + 1).clamp(0, (w - 1) as isize) as usize;
+            let roff = (y * w + rem) * 4;
+            let aoff = (y * w + add) * 4;
+            for c in 0..4 {
+                acc[c] += data[aoff + c] as f32 - data[roff + c] as f32;
+            }
+        }
+    }
+    // Vertical pass
+    for x in 0..w {
+        let mut acc = [0.0_f32; 4];
+        for dy in -(radius as isize)..=(radius as isize) {
+            let sy = dy.clamp(0, (h - 1) as isize) as usize;
+            let off = (sy * w + x) * 4;
+            for c in 0..4 {
+                acc[c] += tmp[off + c];
+            }
+        }
+        for y in 0..h {
+            let dst = (y * w + x) * 4;
+            for c in 0..4 {
+                data[dst + c] = (acc[c] / diam).round().clamp(0.0, 255.0) as u8;
+            }
+            let rem = (y as isize - radius as isize).clamp(0, (h - 1) as isize) as usize;
+            let add = (y as isize + radius as isize + 1).clamp(0, (h - 1) as isize) as usize;
+            let roff = (rem * w + x) * 4;
+            let aoff = (add * w + x) * 4;
+            for c in 0..4 {
+                acc[c] += tmp[aoff + c] - tmp[roff + c];
+            }
         }
     }
 }
