@@ -41,6 +41,31 @@ pub fn clips_dir(data_dir: &Path, project_id: &str) -> PathBuf {
     data_dir.join("agent").join("try").join(project_id)
 }
 
+/// True when every op in `ops` is already a canonical Layer-1 `kino_ops` engine operation
+/// (such as operations emitted by `kino_blocks::compile_direction_dna`).
+pub(crate) fn is_canonical_engine_ops(ops: &[Value]) -> bool {
+    const ENGINE_TYPES: &[&str] = &[
+        "add_scene",
+        "update_scene",
+        "delete_scene",
+        "add_layer",
+        "update_layer",
+        "delete_layer",
+        "add_animation",
+        "update_animation",
+        "delete_animation",
+        "set_cues",
+    ];
+    !ops.is_empty()
+        && ops.iter().all(|op| {
+            op.get("op").is_none()
+                && op
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| ENGINE_TYPES.contains(&t))
+        })
+}
+
 /// The project with `ops` applied, as edit applies them, without saving. `Err`: the refusal's
 /// first line.
 pub(crate) async fn document_with(
@@ -53,9 +78,43 @@ pub(crate) async fn document_with(
     if ops.is_empty() {
         return Ok(doc.clone());
     }
+    if is_canonical_engine_ops(ops) {
+        let mut working = doc.clone();
+        if let Some(scene) = working.scenes.iter_mut().find(|s| s.id == scene_id) {
+            scene.layers.retain(|l| {
+                !l.id.starts_with("dna-")
+                    && !l.id.starts_with("sfx-dna-")
+                    && !l.id.starts_with("sound-audition-")
+            });
+        }
+        let applied =
+            kino_ops::apply_operations(&working, ops, &kino_ops::OperationContext::default())
+                .map_err(|e| first_line(&e.to_string()))?;
+        return Ok(applied.document);
+    }
     let codes = assign_codes(&state.codes, doc, &Default::default());
     let mut resolver = RefResolver::new(doc, &codes);
-    let translated = translate_operations(doc, &mut resolver, scene_id, ops)
+    let mut normalized = Vec::with_capacity(ops.len());
+    for raw in ops {
+        if let Some(mut obj) = raw.as_object().cloned()
+            && obj
+                .get("op")
+                .or_else(|| obj.get("type"))
+                .and_then(Value::as_str)
+                == Some("compose")
+            && obj
+                .get("from")
+                .and_then(Value::as_str)
+                .is_some_and(|f| f.eq_ignore_ascii_case("dna"))
+        {
+            crate::footage_compose::prepare_dna(&mut obj, doc, &mut resolver)
+                .map_err(|e| first_line(&e))?;
+            normalized.push(Value::Object(obj));
+        } else {
+            normalized.push(raw.clone());
+        }
+    }
+    let translated = translate_operations(doc, &mut resolver, scene_id, &normalized)
         .map_err(|e| first_line(&e.to_string()))?;
     let applied = Box::pin(apply_agent_ops(
         svc,
@@ -105,9 +164,16 @@ pub(crate) async fn prepare_round(
         .and_then(Value::as_array);
     let sketch = input.get("from").is_some() && input.get("to").is_some();
     let kind = input.get("kind").and_then(Value::as_str);
-    let has_ops = options.is_some_and(|o| o.iter().any(|o| o.get("ops").is_some()));
+    let has_ops = options.is_some_and(|o| {
+        o.iter().any(|o| {
+            o.get("ops")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty())
+                || (kind != Some("sound") && o.get("ops").is_some())
+        })
+    });
     let try_kind = match kind {
-        Some(kind) => kind == "try" || kind == "sketch",
+        Some(kind) => kind == "try" || kind == "sketch" || (kind == "sound" && has_ops),
         None => sketch || has_ops,
     };
     let Some(options) = options.filter(|_| try_kind) else {
@@ -121,41 +187,6 @@ pub(crate) async fn prepare_round(
     let doc = &entry.document;
     let state = svc.agent_state().read(project_id).await?;
     let scene = round_scene(doc, &state, input)?;
-    let (at, from, to) = if sketch {
-        let from = input["from"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .clamp(0.0, scene.duration);
-        let to = input["to"]
-            .as_f64()
-            .unwrap_or(scene.duration)
-            .clamp(from, scene.duration);
-        if to - from < 1.0 / DRAFT_FPS {
-            return Err(AgentError::InvalidInput(format!(
-                "from and to are a stretch of the scene in seconds, 0 to {} (the scene's length), to after from.",
-                sec(scene.duration)
-            )));
-        }
-        (from, from, to)
-    } else {
-        let at = input
-            .get("at")
-            .or_else(|| input.get("time"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        if !(0.0..=scene.duration).contains(&at) {
-            return Err(AgentError::InvalidInput(format!(
-                "at is the moment in seconds, 0 to {} (the scene's length).",
-                sec(scene.duration)
-            )));
-        }
-        // 2 s around the moment, moved inside the scene near its start or end.
-        let from = (at - TRY_AROUND)
-            .min(scene.duration - TRY_AROUND * 2.0)
-            .max(0.0);
-        let to = scene.duration.min(from + TRY_AROUND * 2.0);
-        (at, from, to)
-    };
     let mut documents = Vec::with_capacity(options.len());
     for (index, option) in options.iter().enumerate() {
         let ops = match option.get("ops") {
@@ -176,13 +207,53 @@ pub(crate) async fn prepare_round(
             })?;
         documents.push(Arc::new(made));
     }
+    let effective_duration = documents
+        .iter()
+        .filter_map(|d| d.scenes.iter().find(|s| s.id == scene.id))
+        .map(|s| s.duration)
+        .fold(scene.duration, f64::max);
+    let (at, from, to) = if sketch {
+        let from = input["from"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .clamp(0.0, effective_duration);
+        let to = input["to"]
+            .as_f64()
+            .unwrap_or(effective_duration)
+            .clamp(from, effective_duration);
+        if to - from < 1.0 / DRAFT_FPS {
+            return Err(AgentError::InvalidInput(format!(
+                "from and to are a stretch of the scene in seconds, 0 to {} (the scene's length), to after from.",
+                sec(effective_duration)
+            )));
+        }
+        (from, from, to)
+    } else {
+        let at = input
+            .get("at")
+            .or_else(|| input.get("time"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if !(0.0..=effective_duration).contains(&at) {
+            return Err(AgentError::InvalidInput(format!(
+                "at is the moment in seconds, 0 to {} (the scene's length).",
+                sec(effective_duration)
+            )));
+        }
+        // 2 s around the moment, moved inside the scene near its start or end.
+        let from = (at - TRY_AROUND)
+            .min(effective_duration - TRY_AROUND * 2.0)
+            .max(0.0);
+        let to = effective_duration.min(from + TRY_AROUND * 2.0);
+        (at, from, to)
+    };
     Ok(Some(PreparedRound {
         rev: entry.revision,
         scene_id: scene.id.clone(),
         at: sec(at),
         from: sec(from),
         to: sec(to),
-        sound: sketch,
+        sound: sketch || kind == Some("sound"),
         documents,
     }))
 }
@@ -234,6 +305,9 @@ pub(crate) fn spawn_render(
 ) -> tokio::task::JoinHandle<()> {
     let svc = svc.clone();
     tokio::spawn(async move {
+        if !svc.config().data_dir.is_dir() {
+            return;
+        }
         let folder = clips_dir(&svc.config().data_dir, &project_id);
         sweep(&svc, &project_id, &folder).await;
         // Sketches with sound play at the saved references' loudness when one is measured, as a
@@ -421,6 +495,9 @@ async fn update_round(
 
 /// Keeps only the clips of rounds still kept (12 at most), so the folder never grows past them.
 async fn sweep(svc: &AgentService, project_id: &str, folder: &Path) {
+    if !svc.config().data_dir.is_dir() {
+        return;
+    }
     let _ = std::fs::create_dir_all(folder);
     let Ok(state) = svc.agent_state().read(project_id).await else {
         return;
@@ -657,7 +734,9 @@ pub(crate) async fn look_try(
             .collect();
         let text = format!(
             "try {round_id} ({}, {} s{scene_span}): one row per ready option at 10/35/65/90%: {}. look {{mode:\"try\", option:\"{}\"}} shows 12 frames of one (or t, from/to, times, every).",
-            if round["sketch"] == true {
+            if round["kind"] == "sound" {
+                "sound auditions"
+            } else if round["sketch"] == true {
                 "sketches"
             } else {
                 "options"

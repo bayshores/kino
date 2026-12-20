@@ -6320,13 +6320,13 @@ done
         .await;
         assert!(fixed.ok, "{}", fixed.text);
         // A warning holds a final render only in a real edit (brief-direction.mjs realEdit: a
-        // brief and 30+ layers): this short sample with no brief is held by errors alone. The gate
-        // reads the full check (pixel rules on) that check kept for this revision.
+        // brief and 30+ layers): this short sample with no brief is held by objective errors
+        // alone. The gate reads the full check (pixel rules on) that check kept for this revision.
         let checked = svc
             .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
             .await
             .expect("check");
-        assert!(checked.text.contains("pure_frame"), "{}", checked.text);
+        assert!(checked.text.contains("default_font"), "{}", checked.text);
         let saved = svc
             .store()
             .get_project(&pid)
@@ -6346,6 +6346,52 @@ done
         .await
         .expect("gate");
         assert_eq!(gate, None);
+
+        // An objective pixel blocking defect (low text contrast on the white background) holds
+        // the final render until fixed.
+        let low_contrast = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "Line", "properties": { "color": "#f5f5f5" } }] }),
+        )
+        .await;
+        assert!(low_contrast.ok, "{}", low_contrast.text);
+        let checked_contrast = svc
+            .call(ToolVerb::Check, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("check contrast");
+        assert!(
+            checked_contrast.text.contains("contrast"),
+            "{}",
+            checked_contrast.text
+        );
+        let saved_bad = svc
+            .store()
+            .get_project(&pid)
+            .await
+            .expect("get")
+            .expect("p");
+        let bad_scene = saved_bad.document.scenes[0].clone();
+        let bad_gate = crate::check::final_render_blockers(
+            &svc,
+            &pid,
+            saved_bad.revision,
+            &saved_bad.document,
+            &bad_scene,
+            false,
+            None,
+        )
+        .await
+        .expect("contrast gate");
+        assert!(
+            bad_gate.as_deref().is_some_and(|m| m.contains("contrast")),
+            "expected contrast to block final render, got {bad_gate:?}"
+        );
+        let restored = edit_call(
+            &svc,
+            json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "Line", "properties": { "color": "#111111" } }] }),
+        )
+        .await;
+        assert!(restored.ok, "{}", restored.text);
         // The files themselves need FFmpeg, which the agent CI job does not install.
         if std::process::Command::new("ffmpeg")
             .arg("-version")
