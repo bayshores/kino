@@ -3,6 +3,7 @@
 
 pub mod animation;
 pub mod board;
+pub mod dna;
 pub mod document;
 pub mod fps;
 pub mod layer;
@@ -34,6 +35,13 @@ pub use board::{
     Board, BoardAlt, BoardCrop, BoardFollow, BoardInPoint, BoardLift, BoardMove, BoardMoveKind,
     BoardPacing, BoardShot, BoardSound, BoardSoundKeep, BoardSoundSpec, BoardSubject,
     BoardSubjectDetail, BoardText, BoardTextLine, BoardTextSpec, HoldUntil, normalize_board_value,
+};
+pub use dna::{
+    AccentDna, ActDna, ActRole, CameraCurveDna, CameraMoveKind, DNA_STYLE_DIM, DirectionDna,
+    DnaStyleVector, ExtractedMove, GradeActTint, GradeDna, GradePolarity, OklabBand,
+    REF_DNA_VERSION, RefDna, ShotDna, ShotScale, SoundDna, TransitionDna, TransitionKind,
+    TypeAnchorZone, TypeBackdropStyle, TypeDna, TypeRevealKind, camera_distribution,
+    transition_distribution,
 };
 pub use document::{
     Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink, ColorSpace,
