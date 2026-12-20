@@ -1390,6 +1390,297 @@ pub(crate) async fn fonts_like(
     Ok(ToolResponse::ok(data, text.join("\n")))
 }
 
+/// Ranked open-foundry face candidate matched against a [`kino_schema::TypeDna`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FoundryTypeMatch {
+    pub family: String,
+    pub weight: f64,
+    pub style: String,
+    pub distance: f64,
+    pub differs: String,
+    pub recent_house: bool,
+}
+
+/// Convert [`kino_schema::TypeDna`] ink geometry into `font_like::Measures`.
+pub(crate) fn measures_from_type_dna(type_dna: &kino_schema::TypeDna) -> Measures {
+    let valid_pos = |v: f32, fallback: f64| {
+        if v.is_finite() && v > 0.0 {
+            f64::from(v)
+        } else {
+            fallback
+        }
+    };
+    let valid_nonneg = |v: f32, fallback: f64| {
+        if v.is_finite() && v >= 0.0 {
+            f64::from(v)
+        } else {
+            fallback
+        }
+    };
+    Measures {
+        weight: valid_pos(type_dna.weight, 0.13),
+        width: valid_pos(type_dna.width, 0.72),
+        slant: if type_dna.slant.is_finite() {
+            f64::from(type_dna.slant)
+        } else {
+            0.0
+        },
+        corners: valid_nonneg(type_dna.corners, 0.55),
+        contrast: valid_nonneg(type_dna.contrast, 0.22),
+        rough: valid_nonneg(type_dna.rough, 0.04),
+        dots: valid_nonneg(type_dna.dots, 0.01),
+    }
+}
+
+/// Estimate ink-geometry [`Measures`] for any open-foundry catalog face from its foundry category,
+/// typographic classes, weight, and style when its outline file is not yet downloaded locally.
+pub(crate) fn synth_foundry_measures(
+    family: &crate::font_catalog::FoundryFamily,
+    face: &crate::font_catalog::FoundryFace,
+) -> Measures {
+    let has = |cls: &str| family.classes.iter().any(|c| c.eq_ignore_ascii_case(cls));
+    let cat = family.category.as_deref().unwrap_or("");
+    let is_serif = cat.eq_ignore_ascii_case("serif") || has("serif") || has("editorial-serif");
+    let is_mono = cat.eq_ignore_ascii_case("monospace") || has("mono");
+
+    let mut weight: f64 = match face.weight {
+        0..=350 => 0.085,
+        351..=549 => 0.115,
+        550..=799 => 0.185,
+        _ => 0.235,
+    };
+    if has("heavy") {
+        weight = (weight + 0.075).min(0.28);
+    }
+
+    let width = if has("condensed") {
+        0.46
+    } else if has("extended") {
+        0.98
+    } else if is_mono {
+        0.66
+    } else if has("display") && is_serif {
+        0.72
+    } else if has("grotesk") {
+        0.75
+    } else {
+        0.73
+    };
+
+    let slant = if face.style.eq_ignore_ascii_case("italic") {
+        14.0
+    } else {
+        0.0
+    };
+
+    let corners = if has("pixel") || has("techno") || has("slab") {
+        0.88
+    } else if has("grotesk") || has("heavy") || has("caps") {
+        0.78
+    } else if has("geometric") || is_mono {
+        0.68
+    } else if has("editorial-serif") || is_serif || has("decorative") {
+        0.30
+    } else {
+        0.55
+    };
+
+    let contrast = if has("editorial-serif") {
+        0.76
+    } else if is_serif && !has("slab") {
+        0.56
+    } else if has("decorative") || has("quirky") {
+        0.32
+    } else if has("grotesk") || has("sans") || is_mono || has("pixel") {
+        0.10
+    } else {
+        0.24
+    };
+
+    let rough = if has("decorative") || has("typewriter") || has("quirky") {
+        0.14
+    } else if has("pixel") {
+        0.18
+    } else {
+        0.04
+    };
+
+    let dots = if has("pixel") { 0.52 } else { 0.01 };
+
+    Measures {
+        weight,
+        width,
+        slant,
+        corners,
+        contrast,
+        rough,
+        dots,
+    }
+}
+
+/// Load all 41 open-foundry faces from `assets/foundry-fonts.json`, checking workspace root as
+/// fallback when running from tests.
+pub(crate) fn load_foundry_catalog(svc: &AgentService) -> Vec<crate::font_catalog::FoundryFamily> {
+    let mut list = crate::font_catalog::foundry(svc.config().repo_root.as_deref())
+        .as_ref()
+        .clone();
+    if list.is_empty() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent());
+        list = crate::font_catalog::foundry(workspace_root)
+            .as_ref()
+            .clone();
+    }
+    list
+}
+
+/// Rank all 41 open-foundry faces in `assets/foundry-fonts.json` against [`kino_schema::TypeDna`]
+/// ink geometry, using real rasterized `measure_face` measurements for kept/installed faces and
+/// class-calibrated ink profiles for unfetched foundry faces, while deprioritizing families used
+/// in recent `HouseMemory` projects.
+pub(crate) fn rank_foundry_for_type_dna(
+    type_dna: &kino_schema::TypeDna,
+    foundry: &[crate::font_catalog::FoundryFamily],
+    kept_fonts: Option<&kino_text::FontRegistry>,
+    recent_house: &std::collections::HashSet<String>,
+) -> Vec<FoundryTypeMatch> {
+    let target = measures_from_type_dna(type_dna);
+    let mut ranked: Vec<FoundryTypeMatch> = Vec::new();
+    for fam in foundry {
+        let recent = recent_house.contains(&fam.family.to_ascii_lowercase());
+        for face in &fam.faces {
+            let measured = kept_fonts.and_then(|reg| {
+                let want_style = if face.style.eq_ignore_ascii_case("italic") {
+                    kino_text::FontStyle::Italic
+                } else {
+                    kino_text::FontStyle::Normal
+                };
+                let found = reg.faces().iter().find(|f| {
+                    f.entry.family.eq_ignore_ascii_case(&fam.family)
+                        && (f.entry.weight - f64::from(face.weight)).abs() < 1.0
+                        && f.entry.style == want_style
+                })?;
+                let cache_key = format!(
+                    "{MEASURE_VERSION}|{}|{}|{SAMPLE_TEXT}",
+                    found.entry.source.as_deref().unwrap_or(&found.entry.id),
+                    face.weight
+                );
+                if let Ok(mut kept) = kept_measures().lock()
+                    && let Some(hit) = kept.get(&cache_key).copied()
+                {
+                    return hit;
+                }
+                let m = measure_face(found.bytes.as_slice(), SAMPLE_TEXT);
+                if let Ok(mut kept) = kept_measures().lock() {
+                    kept.put(cache_key, m);
+                }
+                m
+            });
+            let measures = measured.unwrap_or_else(|| synth_foundry_measures(fam, face));
+            let gap = distance(&target, &measures);
+            let differs = difference_words(&target, &measures);
+            ranked.push(FoundryTypeMatch {
+                family: fam.family.clone(),
+                weight: f64::from(face.weight),
+                style: face.style.clone(),
+                distance: gap,
+                differs,
+                recent_house: recent,
+            });
+        }
+    }
+    // Unused families come strictly ahead of recently used HouseMemory families; ties break by
+    // ink-geometry distance then family name for determinism.
+    ranked.sort_by(|a, b| {
+        a.recent_house
+            .cmp(&b.recent_house)
+            .then(a.distance.total_cmp(&b.distance))
+            .then(a.family.cmp(&b.family))
+            .then(a.weight.total_cmp(&b.weight))
+    });
+    ranked
+}
+
+/// Select a non-Inter open-foundry `(display, body)` pair matched to `type_dna`, excluding
+/// recently used `HouseMemory` families when fresh foundry faces exist.
+pub(crate) fn match_foundry_pair_for_type_dna(
+    type_dna: &kino_schema::TypeDna,
+    foundry: &[crate::font_catalog::FoundryFamily],
+    kept_fonts: Option<&kino_text::FontRegistry>,
+    recent_house: &std::collections::HashSet<String>,
+) -> (FoundryTypeMatch, FoundryTypeMatch) {
+    let ranked = rank_foundry_for_type_dna(type_dna, foundry, kept_fonts, recent_house);
+    let display = ranked.first().cloned().unwrap_or_else(|| FoundryTypeMatch {
+        family: "Apfel Grotezk".to_string(),
+        weight: 700.0,
+        style: "normal".to_string(),
+        distance: 0.0,
+        differs: "default foundry fallback".to_string(),
+        recent_house: false,
+    });
+
+    // Body face: clean readable grotesk/sans/mono face from the foundry catalog, distinct from
+    // display and not in recent HouseMemory when available.
+    let mut body_candidates: Vec<FoundryTypeMatch> = Vec::new();
+    for fam in foundry {
+        if fam.family.eq_ignore_ascii_case(&display.family) {
+            continue;
+        }
+        let readable = fam
+            .classes
+            .iter()
+            .any(|c| matches!(c.as_str(), "grotesk" | "sans" | "mono" | "geometric"));
+        if !readable {
+            continue;
+        }
+        let recent = recent_house.contains(&fam.family.to_ascii_lowercase());
+        if let Some(face) = fam
+            .faces
+            .iter()
+            .find(|f| f.weight == 400 && f.style == "normal")
+            .or_else(|| fam.faces.first())
+        {
+            let measures = synth_foundry_measures(fam, face);
+            let target = Measures {
+                weight: 0.115,
+                width: 0.74,
+                slant: 0.0,
+                corners: 0.68,
+                contrast: 0.10,
+                rough: 0.04,
+                dots: 0.01,
+            };
+            body_candidates.push(FoundryTypeMatch {
+                family: fam.family.clone(),
+                weight: f64::from(face.weight),
+                style: face.style.clone(),
+                distance: distance(&target, &measures),
+                differs: difference_words(&target, &measures),
+                recent_house: recent,
+            });
+        }
+    }
+    body_candidates.sort_by(|a, b| {
+        a.recent_house
+            .cmp(&b.recent_house)
+            .then(a.distance.total_cmp(&b.distance))
+            .then(a.family.cmp(&b.family))
+    });
+    let body = body_candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| FoundryTypeMatch {
+            family: "Absans".to_string(),
+            weight: 400.0,
+            style: "normal".to_string(),
+            distance: 0.0,
+            differs: "default body fallback".to_string(),
+            recent_house: false,
+        });
+    (display, body)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1498,5 +1789,56 @@ pub(crate) mod tests {
                 .contains("turned down")
         );
         assert!(face_note("Inte", &rejected).is_none());
+    }
+
+    #[test]
+    fn type_dna_matches_distinct_open_foundry_families_and_excludes_house_memory() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root");
+        let foundry = crate::font_catalog::foundry(Some(repo_root));
+        let total_faces: usize = foundry.iter().map(|f| f.faces.len()).sum();
+        assert_eq!(total_faces, 41, "expected all 41 open-foundry faces");
+
+        let editorial_serif = kino_schema::TypeDna {
+            weight: 0.115,
+            width: 0.72,
+            slant: 0.0,
+            corners: 0.30,
+            contrast: 0.76,
+            rough: 0.04,
+            dots: 0.01,
+            ..kino_schema::TypeDna::default()
+        };
+        let condensed_heavy = kino_schema::TypeDna {
+            weight: 0.21,
+            width: 0.46,
+            slant: 0.0,
+            corners: 0.80,
+            contrast: 0.10,
+            rough: 0.04,
+            dots: 0.01,
+            ..kino_schema::TypeDna::default()
+        };
+
+        let empty = std::collections::HashSet::new();
+        let (disp_a, body_a) =
+            match_foundry_pair_for_type_dna(&editorial_serif, &foundry, None, &empty);
+        let (disp_b, _body_b) =
+            match_foundry_pair_for_type_dna(&condensed_heavy, &foundry, None, &empty);
+
+        assert_ne!(disp_a.family, disp_b.family);
+        assert_ne!(disp_a.family, "Inter");
+        assert_ne!(disp_b.family, "Inter");
+        assert_ne!(disp_a.family, body_a.family);
+
+        // Excluding disp_a via HouseMemory moves it out of the top slot.
+        let mut recent = std::collections::HashSet::new();
+        recent.insert(disp_a.family.to_ascii_lowercase());
+        let (disp_a_next, _) =
+            match_foundry_pair_for_type_dna(&editorial_serif, &foundry, None, &recent);
+        assert_ne!(disp_a_next.family, disp_a.family);
+        assert!(!disp_a_next.recent_house);
     }
 }

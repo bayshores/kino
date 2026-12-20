@@ -62,6 +62,14 @@ pub async fn apply(
                 .read(&doc.id)
                 .await
                 .map_err(|e| e.to_string())?;
+            if op
+                .get("to")
+                .or_else(|| op.get("toId"))
+                .and_then(Value::as_str)
+                .is_some_and(crate::color_match::is_dna_target)
+            {
+                return crate::color_match::apply_with_state(svc, doc, op, Some(&state), None);
+            }
             let saved = crate::references::saved_refs(&state).saved;
             on_big_stack(|| match_references(svc, doc, op, fonts, &saved))
         }
@@ -2407,7 +2415,16 @@ fn match_references(
     let data_dir = &svc.config().data_dir;
     let looks: Vec<crate::references::RefLook> = saved
         .iter()
-        .filter_map(|id| crate::references::ref_look(data_dir, id))
+        .filter_map(|id| {
+            crate::references::ref_look(data_dir, id).or_else(|| {
+                let dna = crate::footage_compose::load_cached_ref_dna(svc, id)?;
+                Some(crate::references::RefLook {
+                    brightness: f64::from(dna.grade.midtones.l).clamp(0.05, 0.95),
+                    contrast: Some(f64::from(dna.grade.contrast_s).clamp(0.05, 1.0)),
+                    dark_share: None,
+                })
+            })
+        })
         .collect();
     let levels = reference_levels(&looks);
     let Some(range) = levels.brightness else {

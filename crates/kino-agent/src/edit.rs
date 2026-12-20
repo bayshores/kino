@@ -659,6 +659,7 @@ pub(crate) async fn apply_agent_ops_all(
     let mut all_reports: Vec<Value> = Vec::new();
     let mut borrowed_refs: Vec<String> = Vec::new();
     let mut footage = None;
+    let mut active_dna: Option<kino_schema::DirectionDna> = None;
     let op_ctx = OperationContext::default();
     // The fonts, and the media library's list, are only read when an op asks for them.
     let mut font_registry: Option<kino_text::FontRegistry> = None;
@@ -719,6 +720,105 @@ pub(crate) async fn apply_agent_ops_all(
                 media.register_fonts(&mut fonts, &working_doc);
                 media.register_families(&mut fonts, picked_families(&working_doc, style_spec));
                 font_registry = Some(fonts);
+            }
+            if op_type == "set_font"
+                && op
+                    .get("from")
+                    .and_then(Value::as_str)
+                    .is_some_and(|f| !f.trim().is_empty())
+            {
+                match crate::direction_lock::expand_set_font_from_dna(
+                    svc,
+                    &working_doc,
+                    op,
+                    state,
+                    active_dna.as_ref(),
+                    font_registry.as_ref(),
+                ) {
+                    Ok((concrete_ops, dna_note)) => {
+                        block_notes.push(dna_note);
+                        let mut had_err = false;
+                        for concrete in concrete_ops {
+                            let prepared = if let Some(fonts) = font_registry.as_mut() {
+                                match crate::font_catalog::prepare_set_font(
+                                    svc,
+                                    &working_doc,
+                                    &concrete,
+                                    fonts,
+                                    Some((number, resolver)),
+                                )
+                                .await
+                                {
+                                    Ok(Some(p)) => p,
+                                    Ok(None) => concrete,
+                                    Err(message) => {
+                                        // Allow offline open-foundry family assignment to proceed
+                                        // when font downloads are disabled or offline.
+                                        if message.contains("download")
+                                            || message.contains("offline")
+                                            || message.contains("network")
+                                            || message.contains("fetch")
+                                        {
+                                            concrete
+                                        } else {
+                                            record_refusal(
+                                                &mut refusals,
+                                                &mut failed_ids,
+                                                refuse("op_failed", number, op_type, message),
+                                                op,
+                                            );
+                                            had_err = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            } else {
+                                concrete
+                            };
+                            let applied =
+                                expand_doc_op(&working_doc, &prepared, font_registry.as_ref())
+                                    .and_then(|e| {
+                                        apply_operations(&working_doc, &e.operations, &op_ctx)
+                                            .map(|a| (e, a))
+                                            .map_err(|err| err.to_string())
+                                    });
+                            match applied {
+                                Ok((expanded, applied)) => {
+                                    block_notes.extend(expanded.notes);
+                                    working_doc = applied.document;
+                                    engine_ops_applied.extend(expanded.operations);
+                                    for r in applied.reports {
+                                        if let Ok(v) = serde_json::to_value(r) {
+                                            all_reports.push(v);
+                                        }
+                                    }
+                                }
+                                Err(message) => {
+                                    record_refusal(
+                                        &mut refusals,
+                                        &mut failed_ids,
+                                        refuse("op_failed", number, op_type, message),
+                                        op,
+                                    );
+                                    had_err = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if had_err {
+                            continue;
+                        }
+                    }
+                    Err(message) => {
+                        record_refusal(
+                            &mut refusals,
+                            &mut failed_ids,
+                            refuse("op_failed", number, op_type, message),
+                            op,
+                        );
+                    }
+                }
+                continue;
             }
             // variants {vary:"deck"} builds with the project's next decks, dealt here where the
             // agent state and the recent decks are at hand.
@@ -850,7 +950,36 @@ pub(crate) async fn apply_agent_ops_all(
                         obj.remove("_autoScene");
                     }
                     engine_ops_applied.push(clean_op);
+                    if work.direction_dna.is_some() {
+                        active_dna = work.direction_dna.clone();
+                    }
                     footage = Some(work);
+                }
+                Err(message) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, message),
+                    op,
+                ),
+            }
+        } else if op_type == "match_color"
+            && op
+                .get("toId")
+                .or_else(|| op.get("to"))
+                .and_then(Value::as_str)
+                .is_some_and(crate::color_match::is_dna_target)
+        {
+            match crate::color_match::apply_with_state(
+                svc,
+                &working_doc,
+                op,
+                Some(state),
+                active_dna.as_ref(),
+            ) {
+                Ok(reached) => {
+                    block_notes.extend(reached.notes);
+                    working_doc = reached.document;
+                    engine_ops_applied.push(op.clone());
                 }
                 Err(message) => record_refusal(
                     &mut refusals,
@@ -951,6 +1080,28 @@ pub(crate) async fn apply_agent_ops_all(
                     &mut refusals,
                     &mut failed_ids,
                     refuse("block_failed", number, op_type, msg),
+                    op,
+                ),
+            }
+        } else if op_type == "place_sounds" && crate::place_sounds::is_dna_op(op) {
+            match Box::pin(crate::place_sounds::apply_from_dna(
+                svc,
+                &working_doc,
+                op,
+                state,
+                active_dna.as_ref(),
+            ))
+            .await
+            {
+                Ok(reached) => {
+                    block_notes.extend(reached.notes);
+                    working_doc = reached.document;
+                    engine_ops_applied.push(op.clone());
+                }
+                Err(message) => record_refusal(
+                    &mut refusals,
+                    &mut failed_ids,
+                    refuse("op_failed", number, op_type, message),
                     op,
                 ),
             }
@@ -1216,6 +1367,41 @@ pub async fn handle_edit(
     let base_codes = assign_codes(&state.codes, &entry.document, &Default::default());
     let mut resolver = RefResolver::new(&entry.document, &base_codes);
 
+    // Route DNA transfer forms (`compose {from:"dna"}` and `color_match {to:"dna"|"yt:..."}`)
+    // onto existing op names before translation so zero new top-level op names are added.
+    let mut normalized_raw_ops: Vec<Value> = Vec::with_capacity(raw_ops.len());
+    for raw in &raw_ops {
+        let Some(mut obj) = raw.as_object().cloned() else {
+            normalized_raw_ops.push(raw.clone());
+            continue;
+        };
+        let op_name = obj
+            .get("op")
+            .or_else(|| obj.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if op_name == "compose"
+            && obj
+                .get("from")
+                .and_then(Value::as_str)
+                .is_some_and(|f| f.eq_ignore_ascii_case("dna"))
+        {
+            if let Err(message) =
+                crate::footage_compose::prepare_dna(&mut obj, &entry.document, &mut resolver)
+            {
+                let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+                return Ok(refusal(&retry_code, "bad_op", 0, "compose", &message));
+            }
+            normalized_raw_ops.push(Value::Object(obj));
+        } else if op_name == "color_match" {
+            obj.remove("op");
+            obj.insert("type".to_string(), json!("match_color"));
+            normalized_raw_ops.push(Value::Object(obj));
+        } else {
+            normalized_raw_ops.push(raw.clone());
+        }
+    }
+
     let default_scene_id = effective_input
         .get("scene")
         .or_else(|| effective_input.get("sceneId"))
@@ -1233,73 +1419,75 @@ pub async fn handle_edit(
         .unwrap_or_default();
 
     // 1. Translate ergonomic agent ops + collect ALL batch validation errors before refusing.
-    let translated =
-        match translate_operations_all(&entry.document, &mut resolver, &default_scene_id, &raw_ops)
-        {
-            Ok(t) => t,
-            Err(errors) => {
-                let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
-                let first = &errors[0];
-                let mut fix_map = serde_json::Map::new();
-                for err in &errors {
-                    if let Some(patch) = &err.suggested_fix
-                        && !patch.as_object().is_some_and(serde_json::Map::is_empty)
-                    {
-                        fix_map
-                            .entry(err.index.to_string())
-                            .or_insert_with(|| patch.clone());
-                    }
-                }
-                let next = if !fix_map.is_empty() {
-                    retry_next_with_fix(&retry_code, fix_map)
-                } else if let Some(op_name) = first
-                    .op_type
-                    .as_deref()
-                    .filter(|op| kino_ops::ENGINE_OPERATION_TYPES.contains(op))
+    let translated = match translate_operations_all(
+        &entry.document,
+        &mut resolver,
+        &default_scene_id,
+        &normalized_raw_ops,
+    ) {
+        Ok(t) => t,
+        Err(errors) => {
+            let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+            let first = &errors[0];
+            let mut fix_map = serde_json::Map::new();
+            for err in &errors {
+                if let Some(patch) = &err.suggested_fix
+                    && !patch.as_object().is_some_and(serde_json::Map::is_empty)
                 {
-                    format!("library {}", json!({ "topic": "op", "name": op_name }))
-                } else {
-                    "status {}".to_string()
-                };
-                let text = errors
-                    .iter()
-                    .map(|e| e.to_string())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                let mut resp =
-                    ToolResponse::error("bad_op", format!("{text} (retryId: {retry_code})"))
-                        .with_exit_code(2)
-                        .with_next(next);
-                if let Some(obj) = resp.data.as_object_mut() {
-                    obj.insert("opIndex".to_string(), json!(first.index));
-                    obj.insert("opType".to_string(), json!(first.op_type));
-                    obj.insert("fix".to_string(), json!(first.fix_hint));
-                    obj.insert("suggestions".to_string(), json!(first.suggestions));
-                    obj.insert("example".to_string(), json!(first.example));
-                    obj.insert("retryId".to_string(), json!(retry_code));
-                    obj.insert(
-                        "errors".to_string(),
-                        Value::Array(
-                            errors
-                                .iter()
-                                .map(|e| {
-                                    json!({
-                                        "opIndex": e.index,
-                                        "opType": e.op_type,
-                                        "message": e.message,
-                                        "fix": e.fix_hint,
-                                        "suggestions": e.suggestions,
-                                        "example": e.example,
-                                        "suggestedFix": e.suggested_fix,
-                                    })
-                                })
-                                .collect(),
-                        ),
-                    );
+                    fix_map
+                        .entry(err.index.to_string())
+                        .or_insert_with(|| patch.clone());
                 }
-                return Ok(resp);
             }
-        };
+            let next = if !fix_map.is_empty() {
+                retry_next_with_fix(&retry_code, fix_map)
+            } else if let Some(op_name) = first
+                .op_type
+                .as_deref()
+                .filter(|op| kino_ops::ENGINE_OPERATION_TYPES.contains(op))
+            {
+                format!("library {}", json!({ "topic": "op", "name": op_name }))
+            } else {
+                "status {}".to_string()
+            };
+            let text = errors
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ");
+            let mut resp = ToolResponse::error("bad_op", format!("{text} (retryId: {retry_code})"))
+                .with_exit_code(2)
+                .with_next(next);
+            if let Some(obj) = resp.data.as_object_mut() {
+                obj.insert("opIndex".to_string(), json!(first.index));
+                obj.insert("opType".to_string(), json!(first.op_type));
+                obj.insert("fix".to_string(), json!(first.fix_hint));
+                obj.insert("suggestions".to_string(), json!(first.suggestions));
+                obj.insert("example".to_string(), json!(first.example));
+                obj.insert("retryId".to_string(), json!(retry_code));
+                obj.insert(
+                    "errors".to_string(),
+                    Value::Array(
+                        errors
+                            .iter()
+                            .map(|e| {
+                                json!({
+                                    "opIndex": e.index,
+                                    "opType": e.op_type,
+                                    "message": e.message,
+                                    "fix": e.fix_hint,
+                                    "suggestions": e.suggestions,
+                                    "example": e.example,
+                                    "suggestedFix": e.suggested_fix,
+                                })
+                            })
+                            .collect(),
+                    ),
+                );
+            }
+            return Ok(resp);
+        }
+    };
 
     // A video layer that plays a screen recording kino made keeps its pointer, clicks and keys
     // (layer.recording, from <media id>.recording.json), so the screen-recording move can use them.
@@ -1408,7 +1596,7 @@ pub async fn handle_edit(
     let unbuilt = |after: &kino_schema::Document| {
         crate::order::refuse_unbuilt(&state, &settings, caller, &entry.document, after, &picture)
     };
-    if let Some(work) = footage.as_ref().filter(|_| !dry_run) {
+    if let Some(work) = footage.as_ref().filter(|w| !dry_run && !w.skip_finish) {
         if let Some(refused) = unbuilt(&working_doc) {
             return Ok(refused);
         }
@@ -1438,6 +1626,7 @@ pub async fn handle_edit(
         }
     }
     let created_scene_id = footage.as_ref().and_then(|w| w.created_scene_id.clone());
+    let saved_direction_dna = footage.as_ref().and_then(|w| w.direction_dna.clone());
     let plan = footage.map(|work| {
         let shown = if dry_run { work.plan.len() } else { 2 };
         work.plan.into_iter().take(shown).collect::<Vec<_>>()
@@ -1601,6 +1790,11 @@ pub async fn handle_edit(
             draft.codes = new_codes.clone();
             if let Some(focused) = &created_scene_id {
                 draft.extra.insert("focus".into(), json!(focused));
+            }
+            if let Some(dna) = &saved_direction_dna
+                && let Ok(val) = serde_json::to_value(dna)
+            {
+                draft.extra.insert("directionDna".into(), val);
             }
             let turn = current_turn(draft, now_ms);
             turn.edits.push(json!({

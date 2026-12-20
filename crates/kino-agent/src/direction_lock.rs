@@ -728,6 +728,125 @@ pub(crate) fn lock_needed_with_house(
     ))
 }
 
+/// Resolve a `(display, body)` open-foundry font pair matched to `type_dna`, excluding families
+/// used in recent `HouseMemory` projects for `doc`.
+pub(crate) fn resolve_dna_font_pair(
+    svc: &crate::AgentService,
+    doc: &Document,
+    type_dna: &kino_schema::TypeDna,
+    kept_fonts: Option<&kino_text::FontRegistry>,
+) -> (
+    crate::font_like::FoundryTypeMatch,
+    crate::font_like::FoundryTypeMatch,
+) {
+    let house = svc.house().others(&doc.id, Some(&doc.name));
+    let recent = recent_house_fonts(&house, RECENT_HOUSE_PROJECTS);
+    let foundry = crate::font_like::load_foundry_catalog(svc);
+    crate::font_like::match_foundry_pair_for_type_dna(type_dna, &foundry, kept_fonts, &recent)
+}
+
+/// Rewrite a `set_font {from:"dna", ref?, layers?, scene?}` op into concrete `set_font` ops
+/// targeting the scene's display and/or body text layers with ink-matched open-foundry faces.
+pub(crate) fn expand_set_font_from_dna(
+    svc: &crate::AgentService,
+    doc: &Document,
+    op: &Value,
+    state: &AgentState,
+    active_dna: Option<&kino_schema::DirectionDna>,
+    kept_fonts: Option<&kino_text::FontRegistry>,
+) -> Result<(Vec<Value>, String), String> {
+    let (dna, source_label) =
+        crate::footage_compose::resolve_direction_dna(svc, state, op, active_dna)?;
+    let (display, body) = resolve_dna_font_pair(svc, doc, &dna.typography, kept_fonts);
+
+    let scene_id = op
+        .get("sceneId")
+        .or_else(|| op.get("scene"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| doc.scenes.first().map(|s| s.id.clone()))
+        .ok_or_else(|| "set_font {from:\"dna\"}: project has no scene.".to_string())?;
+    let scene = doc
+        .scenes
+        .iter()
+        .find(|s| s.id == scene_id)
+        .ok_or_else(|| format!("set_font {{from:\"dna\"}}: no scene \"{scene_id}\"."))?;
+
+    // Explicit layers if provided; otherwise split all text layers in the scene into display vs body.
+    let explicit_layers: Vec<String> = op
+        .get("layerIds")
+        .or_else(|| op.get("layers"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            op.get("layerId")
+                .or_else(|| op.get("layer"))
+                .and_then(Value::as_str)
+                .map(|id| vec![id.to_string()])
+                .unwrap_or_default()
+        });
+
+    let mut out_ops = Vec::new();
+    if !explicit_layers.is_empty() {
+        out_ops.push(json!({
+            "type": "set_font",
+            "sceneId": scene.id,
+            "layerIds": explicit_layers,
+            "family": display.family,
+            "weight": display.weight,
+            "style": display.style,
+        }));
+    } else {
+        let mut display_ids = Vec::new();
+        let mut body_ids = Vec::new();
+        for layer in &scene.layers {
+            if layer.layer_type != kino_schema::LayerType::Text {
+                continue;
+            }
+            let is_body = matches!(
+                layer.role,
+                Some(kino_schema::LayerRole::Caption | kino_schema::LayerRole::Body)
+            ) || (layer.role.is_none() && layer.font_size < 44.0);
+            if is_body {
+                body_ids.push(layer.id.clone());
+            } else {
+                display_ids.push(layer.id.clone());
+            }
+        }
+        if !display_ids.is_empty() {
+            out_ops.push(json!({
+                "type": "set_font",
+                "sceneId": scene.id,
+                "layerIds": display_ids,
+                "family": display.family,
+                "weight": display.weight,
+                "style": display.style,
+            }));
+        }
+        if !body_ids.is_empty() {
+            out_ops.push(json!({
+                "type": "set_font",
+                "sceneId": scene.id,
+                "layerIds": body_ids,
+                "family": body.family,
+                "weight": body.weight,
+                "style": body.style,
+            }));
+        }
+    }
+
+    let note = format!(
+        "set_font from {source_label}: display {} {} (distance {}), body {} {}",
+        display.family, display.weight as i64, display.distance, body.family, body.weight as i64
+    );
+    Ok((out_ops, note))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
