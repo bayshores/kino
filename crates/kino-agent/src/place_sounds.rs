@@ -1818,6 +1818,35 @@ pub(crate) async fn apply_from_dna(
     let scene = &mut next.scenes[si];
     let scene_dur = scene.duration;
 
+    // Detect dense tracks (fast DnB/EDM/rock or wall-of-sound loudness) and switch to sparse,
+    // attenuated song-led accents so SFX never fight the drums/bass.
+    let music_maps = crate::music_maps::music_maps_for(svc, scene);
+    let music_lufs: Vec<f64> = scene
+        .layers
+        .iter()
+        .filter(|l| l.layer_type == LayerType::Audio && !l.id.starts_with("sfx-"))
+        .filter_map(|l| {
+            let file = crate::audio_measure::library_file(svc, l)?;
+            let raw = std::fs::read_to_string(format!("{}.lufs", file.display())).ok()?;
+            let val: Value = serde_json::from_str(&raw).ok()?;
+            if let Some(i) = val
+                .get("integrated")
+                .or_else(|| val.get("integratedLufs"))
+                .and_then(Value::as_f64)
+            {
+                return Some(i);
+            }
+            let curve = val.get("lufs")?.as_array()?;
+            let loud: Vec<f64> = curve
+                .iter()
+                .filter_map(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > -50.0)
+                .collect();
+            (!loud.is_empty()).then(|| loud.iter().sum::<f64>() / loud.len() as f64)
+        })
+        .collect();
+    let dense_track = detect_dense_track(&music_maps, &music_lufs);
+
     // Replace previous DNA SFX layers idempotently.
     scene.layers.retain(|l| !l.id.starts_with("sfx-dna-"));
 
@@ -1828,15 +1857,22 @@ pub(crate) async fn apply_from_dna(
             cuts.push(round2(scene_dur * 0.70));
         }
     }
+    let selected_cuts: Vec<f64> = if dense_track && cuts.len() > 4 {
+        (0..4).map(|i| cuts[(i * (cuts.len() - 1)) / 3]).collect()
+    } else {
+        cuts.iter().copied().take(MAX_ACTIONS).collect()
+    };
+    let dense_gain = if dense_track { 0.63 } else { 1.0 };
 
     let mut placed_names: Vec<String> = Vec::new();
     let mut total_layers = 0usize;
-    for (idx, &cut_at) in cuts.iter().take(MAX_ACTIONS).enumerate() {
+    for (idx, cut_at) in selected_cuts.into_iter().enumerate() {
         let target = &targets[idx % targets.len()];
         let land_at = (cut_at + f64::from(target.offset_from_cut_s))
             .clamp(0.05, (scene_dur - 0.12).max(0.06));
-        let base_vol = (0.85 * 10_f64.powf(f64::from(target.rel_db.clamp(-18.0, 3.0)) / 20.0))
-            .clamp(0.18, 0.95);
+        let base_vol =
+            (0.85 * 10_f64.powf(f64::from(target.rel_db.clamp(-18.0, 3.0)) / 20.0) * dense_gain)
+                .clamp(0.14, 0.95);
         let spec = SfxChoreographySpec {
             id_prefix: format!("sfx-dna-{}", idx + 1),
             land_at,
@@ -1875,14 +1911,25 @@ pub(crate) async fn apply_from_dna(
             .animations
             .iter()
             .any(|a| a.id().ends_with(".dropout"));
-        if !already {
-            let drop_at = cuts
-                .iter()
-                .copied()
-                .find(|&t| t >= scene_dur * 0.25)
-                .unwrap_or(scene_dur * 0.5);
-            let dip_len = f64::from(dna.sound.dropout_before_drop).clamp(0.2, 0.75);
-            let dip_start = (drop_at - dip_len).max(0.1);
+        let drop_at = cuts
+            .iter()
+            .copied()
+            .find(|&t| t >= scene_dur * 0.25)
+            .unwrap_or(scene_dur * 0.5);
+        let dip_len = f64::from(dna.sound.dropout_before_drop).clamp(0.2, 0.75);
+        let dip_start = (drop_at - dip_len).max(0.1);
+        let vocal_in_dropout = dense_track
+            && music_maps.get(&music_layer.src).is_some_and(|map| {
+                if !map.vocals_measured {
+                    return false;
+                }
+                let song_dip = music_layer.media_offset + (dip_start - music_layer.media_start);
+                let song_end = song_dip + dip_len;
+                map.voice
+                    .iter()
+                    .any(|&[from, to]| song_end > from + 0.2 && song_dip < to - 0.2)
+            });
+        if !already && !vocal_in_dropout {
             let base_vol = music_layer.volume;
             if let Ok(dip_anim) = serde_json::from_value::<kino_schema::Animation>(json!({
                 "id": format!("{}.dropout", music_layer.id),
@@ -1913,8 +1960,13 @@ pub(crate) async fn apply_from_dna(
     }
 
     let note = format!(
-        "place_sounds from {source_label}: placed {total_layers} Align::Land SFX layer(s) ({}){}",
+        "place_sounds from {source_label}: placed {total_layers} Align::Land SFX layer(s) ({}){}{}",
         placed_names.join(", "),
+        if dense_track {
+            "; song-led dense-track mix (sparse accents, -4 dB)"
+        } else {
+            ""
+        },
         if dropout_applied {
             "; applied pre-drop music dropout/swell"
         } else {
@@ -1924,6 +1976,24 @@ pub(crate) async fn apply_from_dna(
     Ok(crate::reach_ops::Reached {
         document: next,
         notes: vec![note],
+    })
+}
+
+/// True when the scene's music track is dense enough that heavy SFX layering fights the mix
+/// (fast BPM >= 145 such as DnB/hard EDM/fast rock, mean energy >= 72, or loudness >= -11.5 LUFS).
+pub(crate) fn detect_dense_track(
+    maps: &HashMap<String, std::sync::Arc<kino_audio_plan::MusicMap>>,
+    measured_lufs: &[f64],
+) -> bool {
+    if measured_lufs.iter().any(|&l| l.is_finite() && l >= -11.5) {
+        return true;
+    }
+    maps.values().any(|map| {
+        let fast = map.bpm.is_finite() && map.bpm >= 145.0;
+        let loud = !map.energy.is_empty()
+            && (map.energy.iter().map(|&e| e as f64).sum::<f64>() / map.energy.len() as f64)
+                >= 72.0;
+        fast || loud
     })
 }
 
@@ -2029,5 +2099,39 @@ mod tests {
         assert!(
             missing_sound_text("zzqx", &[], true).contains(" To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"} or library {topic:\"sounds\", name:\"openverse\", search:\"zzqx\"}, then ")
         );
+    }
+
+    #[test]
+    fn detect_dense_track_flags_fast_or_loud_tracks_and_skips_calm_ones() {
+        let calm_map = kino_audio_plan::MusicMap {
+            name: "calm".into(),
+            bpm: 96.0,
+            bar: 2.5,
+            lines: Vec::new(),
+            energy: vec![40, 48, 52],
+            key: None,
+            voice: Vec::new(),
+            vocals_measured: false,
+            phrase: kino_audio_plan::music::PhraseGrid { four: 0, eight: 0 },
+            sections: Vec::new(),
+            chroma: None,
+            seconds: 120.0,
+        };
+        let fast_map = kino_audio_plan::MusicMap {
+            bpm: 170.0,
+            ..calm_map.clone()
+        };
+        let loud_map = kino_audio_plan::MusicMap {
+            energy: vec![75, 80, 74],
+            ..calm_map.clone()
+        };
+        let mut maps = HashMap::new();
+        maps.insert("m".to_string(), std::sync::Arc::new(calm_map));
+        assert!(!detect_dense_track(&maps, &[-15.2]));
+        assert!(detect_dense_track(&maps, &[-10.9]));
+        maps.insert("m".to_string(), std::sync::Arc::new(fast_map));
+        assert!(detect_dense_track(&maps, &[-15.2]));
+        maps.insert("m".to_string(), std::sync::Arc::new(loud_map));
+        assert!(detect_dense_track(&maps, &[-15.2]));
     }
 }

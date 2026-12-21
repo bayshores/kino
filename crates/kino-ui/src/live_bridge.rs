@@ -3200,7 +3200,7 @@ async fn handle_ui_command(
                 .call(
                     ToolVerb::Render,
                     json!({
-                        "action": "queue",
+                        "action": "start",
                         "project": pid,
                         "format": fmt,
                         "quality": qual,

@@ -1254,7 +1254,7 @@ pub async fn handle_status(
     // their study, treatments), then the board stop and the build. Building before the order is
     // done is refused (order_needed).
     let settings = svc.dashboard_state().settings();
-    let stop = if crate::order::by_person(caller) || crate::order::is_minimal_brief(&state) {
+    let stop = if crate::order::by_person(caller) {
         None
     } else {
         crate::order::open_stops(&state, &settings, doc)

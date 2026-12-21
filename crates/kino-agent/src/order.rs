@@ -1306,7 +1306,7 @@ pub(crate) fn board_stop_applies(
     settings: &DashboardSettings,
     document: &Document,
 ) -> bool {
-    if !brief_saved(state) || is_minimal_brief(state) {
+    if !brief_saved(state) {
         return false;
     }
     let controls = state.brief.as_ref().map(|b| &b["controls"]);
@@ -2159,16 +2159,81 @@ mod tests {
         assert!(order_steps(&state, &doc, true).is_empty());
         state.extra.remove("references");
 
-        // `edit` and drafts stay completely unblocked for minimal briefs (no refusal gauntlet).
+        // `refuse_out_of_order` stays skipped for minimal briefs (no `seen` regex or 9-field
+        // treatment gauntlet), while `board_stop_applies`, `board_gate`, `refuse_before_board`,
+        // `plan_gate`, and `refuse_draft_before_board` still honor Settings -> Stops.
         let settings = DashboardSettings::default();
-        assert!(!board_stop_applies(&state, &settings, &doc));
+        assert!(board_stop_applies(&state, &settings, &doc));
         let caller = CallerContext {
             channel: "mcp".into(),
             ..CallerContext::default()
         };
         assert!(refuse_out_of_order(&state, &caller, &doc, &NoFiles).is_none());
-        assert!(board_gate(&state, &settings, &caller, &doc, false).is_none());
-        assert!(refuse_draft_before_board(&state, &settings, &caller, &doc).is_none());
+        assert!(board_gate(&state, &settings, &caller, &doc, false).is_some());
+        assert!(plan_gate(&state, &settings, &caller, &doc).is_some());
+        let mut first_build = doc.clone();
+        first_build.scenes[0]
+            .layers
+            .push(kino_schema::create_layer_with_id(LayerType::Text, "min_t1"));
+        assert!(
+            refuse_before_board(
+                &state,
+                &settings,
+                &caller,
+                &kino_schema::create_document(),
+                &first_build,
+            )
+            .is_some()
+        );
+        assert!(refuse_draft_before_board(&state, &settings, &caller, &doc).is_some());
+
+        // Setting checkpoint-board to Allow releases all storyboard gates for minimal briefs.
+        let mut allowed_settings = settings.clone();
+        allowed_settings
+            .approvals
+            .insert("checkpoint-board".into(), ApprovalPolicy::Allow);
+        assert!(!board_stop_applies(&state, &allowed_settings, &doc));
+        assert!(board_gate(&state, &allowed_settings, &caller, &doc, false).is_none());
+        assert!(plan_gate(&state, &allowed_settings, &caller, &doc).is_none());
+        assert!(
+            refuse_before_board(
+                &state,
+                &allowed_settings,
+                &caller,
+                &kino_schema::create_document(),
+                &first_build,
+            )
+            .is_none()
+        );
+        assert!(refuse_draft_before_board(&state, &allowed_settings, &caller, &doc).is_none());
+
+        // Approving a board stop also releases the storyboard gates under Ask.
+        let mut approved_state = state.clone();
+        approved_state.stops.push(json!({
+            "id": "C1",
+            "kind": "board",
+            "status": "approved",
+            "question": "Approve storyboard?",
+            "askedAt": "2026-12-20T00:00:00Z",
+            "rev": 1
+        }));
+        approved_state.boards.push(json!({
+            "stop": "C1",
+            "lapsed": null
+        }));
+        assert!(board_gate(&approved_state, &settings, &caller, &doc, true).is_none());
+        assert!(plan_gate(&approved_state, &settings, &caller, &doc).is_none());
+        assert!(
+            refuse_before_board(
+                &approved_state,
+                &settings,
+                &caller,
+                &kino_schema::create_document(),
+                &first_build,
+            )
+            .is_none()
+        );
+        assert!(refuse_draft_before_board(&approved_state, &settings, &caller, &doc).is_none());
 
         // Classic briefs without autoSeeded still follow the full order.
         state

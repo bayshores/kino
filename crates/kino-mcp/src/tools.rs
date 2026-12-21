@@ -773,7 +773,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "Export: start, wait, status, queue, cancel. draft (half/30fps) or preview:fast (640px/15fps); from/to excerpt; final gated. More: library rules render.",
+                    "Export: start (begin), queue (list jobs), status, wait, cancel. draft (half-size <=30fps preview) or preview:fast (640px/15fps); from/to excerpt; final gated. More: library rules render.",
                 ),
             ),
             (
@@ -2119,16 +2119,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after updating edit/notes descriptions for footage-first RefDna + sketches.
-        assert_eq!(tools_hash(&tools), "1ec0c9ec433537b0");
+        // Catalog hash after updating render description for start/queue/draft clarification.
+        assert_eq!(tools_hash(&tools), "a8e7b0424c982924");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_252);
-        assert_eq!(report.definition_tokens, 4_882);
+        assert_eq!(report.definition_chars, 10_287);
+        assert_eq!(report.definition_tokens, 4_899);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));

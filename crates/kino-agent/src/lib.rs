@@ -2,6 +2,8 @@
 //! `inspect`, `look`, `render`, `notes`, `library`, `project`, `history`) over `kino-store` and
 //! the engine/render crates.
 
+#![recursion_limit = "256"]
+
 pub mod approvals;
 mod audio_measure;
 pub mod audio_peaks;

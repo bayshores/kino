@@ -1876,15 +1876,68 @@ pub(crate) fn next_move(
     {
         return (step, Some(call));
     }
-    // Minimal-intent briefs steer constructively through reference study -> A/B/C sketches ->
-    // build without imposing playback or compliance refusal gauntlets (`edit` stays unblocked).
+    // Minimal-intent briefs avoid the 5-8 line playback gauntlet while still steering through
+    // reference study -> 3-way sound audition (when music is picked/imported) -> A/B/C sketches
+    // (wait for the person's pick) -> storyboard approval -> build and remaining Stops checkpoints.
     if crate::order::is_minimal_brief(state) {
         if video.layers() == 0 {
+            let has_music = state
+                .extra
+                .get("soundtrack")
+                .and_then(|s| s.get("candidates"))
+                .and_then(Value::as_array)
+                .is_some_and(|c| c.iter().any(|x| x["picked"] == true))
+                || video.doc.is_some_and(|d| {
+                    d.scenes.iter().any(|s| {
+                        s.layers.iter().any(|l| {
+                            l.layer_type == kino_schema::LayerType::Audio
+                                && !l.id.starts_with("sfx-")
+                        })
+                    })
+                });
+            let latest_sound = state
+                .extra
+                .get("tries")
+                .and_then(Value::as_array)
+                .and_then(|rounds| rounds.iter().rev().find(|r| r["kind"] == "sound"));
             let latest_sketch = state
                 .extra
                 .get("tries")
                 .and_then(Value::as_array)
                 .and_then(|rounds| rounds.iter().rev().find(|r| r["kind"] == "sketch"));
+            if has_music {
+                match latest_sound {
+                    None => {
+                        if let Some(doc) = video.doc
+                            && let Some(order) =
+                                crate::order::order_steps_with(state, doc, false, video.picture)
+                                    .into_iter()
+                                    .next()
+                        {
+                            let call = json!({ "tool": order.tool, "input": order.input });
+                            return (order.step, Some(call));
+                        }
+                        return (
+                            "run 3 sound auditions so the person can pick the audio direction by ear in kino".into(),
+                            Some(
+                                json!({ "tool": "notes", "input": { "action": "tries", "kind": "sound" } }),
+                            ),
+                        );
+                    }
+                    Some(round) if round["status"] == "waiting" => {
+                        let round_id = round["id"].as_str().unwrap_or("T1");
+                        return (
+                            format!(
+                                "wait for the person to pick a sound direction in kino ({round_id})"
+                            ),
+                            Some(
+                                json!({ "tool": "notes", "input": { "action": "wait", "id": round_id } }),
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
             match latest_sketch {
                 None => {
                     if let Some(doc) = video.doc
@@ -1897,22 +1950,66 @@ pub(crate) fn next_move(
                         return (order.step, Some(call));
                     }
                     return (
-                        "build 3 auto-generated A/B/C sketches to pick a direction".into(),
+                        "build 3 contrasting 6s sketches for the person to pick in kino".into(),
                         Some(
                             json!({ "tool": "notes", "input": { "action": "tries", "kind": "sketch", "auto": true } }),
                         ),
                     );
                 }
                 Some(round) if round["status"] == "waiting" => {
+                    let round_id = round["id"].as_str().unwrap_or("T1");
                     return (
-                        "inspect the A/B/C sketches and pick a direction".into(),
-                        Some(json!({ "tool": "look", "input": { "mode": "try" } })),
+                        format!("wait for the person to pick a sketch in kino ({round_id})"),
+                        Some(
+                            json!({ "tool": "notes", "input": { "action": "wait", "id": round_id } }),
+                        ),
                     );
                 }
                 Some(_) => {
+                    if stop == Some("board") {
+                        if video.doc.is_some_and(|d| d.board.is_some()) {
+                            return (
+                                "ask the person to approve the storyboard in kino".into(),
+                                Some(
+                                    json!({ "tool": "notes", "input": { "action": "checkpoint", "id": "board" } }),
+                                ),
+                            );
+                        }
+                        return (
+                            "save the storyboard and ask the person to approve it".into(),
+                            Some(json!({
+                                "tool": "edit",
+                                "input": { "ops": [{ "op": "board", "music": "<song layer or file>", "shots": [{ "<library {topic:\"op\", name:\"board\"}>": "" }] }] }
+                            })),
+                        );
+                    }
                     return ("build the video (edit compose)".into(), None);
                 }
             }
+        }
+        if let Some(waiting) = crate::stops::waiting_stop(state) {
+            return (
+                format!(
+                    "wait for the person's answer on {} ({})",
+                    waiting.id,
+                    waiting.kind.as_str()
+                ),
+                Some(json!({ "tool": "notes", "input": { "action": "wait", "id": waiting.id } })),
+            );
+        }
+        if stop == Some("board") {
+            return (
+                "ask the person to approve the storyboard in kino".into(),
+                Some(
+                    json!({ "tool": "notes", "input": { "action": "checkpoint", "id": "board" } }),
+                ),
+            );
+        }
+        if let Some(kind) = stop {
+            return (
+                format!("build on, then ask {kind}"),
+                Some(json!({ "tool": "notes", "input": { "action": "checkpoint", "id": kind } })),
+            );
         }
         return ("build on".into(), None);
     }
@@ -2818,16 +2915,16 @@ mod tests {
             },
             Some("board"),
         );
-        assert!(sketch_step.contains("A/B/C sketches"), "{sketch_step}");
+        assert!(sketch_step.contains("sketches"), "{sketch_step}");
         assert_eq!(sketch_call.unwrap()["input"]["auto"], true);
 
-        // Waiting sketch round steers to look try.
+        // Waiting sketch round steers to waiting for the person's pick in kino.
         let mut with_waiting_sketch = with_refs.clone();
         with_waiting_sketch.extra.insert(
             "tries".into(),
             json!([{ "id": "T1", "kind": "sketch", "status": "waiting" }]),
         );
-        let (look_step, look_call) = next_move(
+        let (wait_step, wait_call) = next_move(
             &with_waiting_sketch,
             &Video {
                 doc: Some(&empty_doc),
@@ -2835,22 +2932,37 @@ mod tests {
             },
             None,
         );
-        assert!(look_step.contains("sketches"), "{look_step}");
-        assert_eq!(look_call.unwrap()["tool"], "look");
+        assert!(wait_step.contains("sketch"), "{wait_step}");
+        let wait_call = wait_call.unwrap();
+        assert_eq!(wait_call["tool"], "notes");
+        assert_eq!(wait_call["input"]["action"], "wait");
+        assert_eq!(wait_call["input"]["id"], "T1");
 
-        // Once sketch is picked, returns None so status.rs emits empty_scene_next.
+        // Once sketch is picked and board stop is open, steers to save/approve storyboard.
         let mut with_picked_sketch = with_refs.clone();
         with_picked_sketch.extra.insert(
             "tries".into(),
             json!([{ "id": "T1", "kind": "sketch", "status": "picked", "pick": "A" }]),
         );
-        let (min_step, min_call) = next_move(
+        let (board_step, board_call) = next_move(
             &with_picked_sketch,
             &Video {
                 doc: Some(&empty_doc),
                 picture: &crate::order::NoFiles,
             },
             Some("board"),
+        );
+        assert!(board_step.contains("storyboard"), "{board_step}");
+        assert!(board_call.is_some());
+
+        // When no board stop blocks, proceeds to build the video.
+        let (min_step, min_call) = next_move(
+            &with_picked_sketch,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            None,
         );
         assert!(min_step.contains("compose"), "{min_step}");
         assert!(min_call.is_none());
@@ -2864,8 +2976,80 @@ mod tests {
             },
             None,
         );
-        assert!(step.contains("A/B/C sketches"), "{step}");
+        assert!(step.contains("sketches"), "{step}");
         assert_eq!(call.unwrap()["input"]["auto"], true);
+    }
+
+    #[test]
+    fn minimal_brief_with_picked_soundtrack_steers_to_sound_audition_first() {
+        let mut state = AgentState::default();
+        let input = json!({
+            "action": "brief",
+            "ask": "Cut a 40s trailer"
+        });
+        let mut changes =
+            brief_changes(&normalized(None), &input, &[], false, None).expect("minimal save");
+        apply_changes(&mut state, &mut changes, &input["fields"], Some("cli")).expect("apply");
+        state.extra.insert(
+            "references".into(),
+            json!({ "saved": ["yt:ref1", "yt:ref2"] }),
+        );
+        state.extra.insert(
+            "soundtrack".into(),
+            json!({ "candidates": [{ "id": "yt:song1", "picked": true }] }),
+        );
+        let mut empty_doc = kino_schema::create_document();
+        empty_doc.scenes[0].layers.clear();
+        empty_doc.scenes[0].duration = 40.0;
+
+        let (step, call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(step.contains("sound audition"), "{step}");
+        let call = call.unwrap();
+        assert_eq!(call["tool"], "notes");
+        assert_eq!(call["input"]["action"], "tries");
+        assert_eq!(call["input"]["kind"], "sound");
+
+        // Waiting sound round pauses for the person's pick in kino before sketches or building.
+        state.extra.insert(
+            "tries".into(),
+            json!([{ "id": "S1", "kind": "sound", "status": "waiting" }]),
+        );
+        let (wait_step, wait_call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(wait_step.contains("sound direction"), "{wait_step}");
+        let wait_call = wait_call.unwrap();
+        assert_eq!(wait_call["tool"], "notes");
+        assert_eq!(wait_call["input"]["action"], "wait");
+        assert_eq!(wait_call["input"]["id"], "S1");
+
+        // Once sound direction is picked, moves on to A/B/C visual sketches.
+        state.extra.insert(
+            "tries".into(),
+            json!([{ "id": "S1", "kind": "sound", "status": "picked", "pick": "A" }]),
+        );
+        let (sketch_step, sketch_call) = next_move(
+            &state,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert!(sketch_step.contains("sketches"), "{sketch_step}");
+        assert_eq!(sketch_call.unwrap()["input"]["kind"], "sketch");
     }
 
     #[test]

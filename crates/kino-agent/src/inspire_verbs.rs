@@ -499,7 +499,7 @@ async fn build_next(
     };
     let doc = &entry.document;
     let settings = svc.dashboard_state().settings();
-    let stop = if crate::order::by_person(caller) || crate::order::is_minimal_brief(state) {
+    let stop = if crate::order::by_person(caller) {
         None
     } else {
         crate::order::open_stops(state, &settings, doc)

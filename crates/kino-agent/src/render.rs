@@ -1081,7 +1081,7 @@ pub(crate) fn visual_sameness_cosine(
     Some(kino_ml::cosine_similarity(&da, &db))
 }
 
-/// Dispatch `render` verb actions (`queue`, `status`, `wait`, `cancel`, `list`).
+/// Dispatch `render` verb actions (`start`, `queue`, `list`, `status`, `wait`, `cancel`).
 pub async fn handle_render(
     svc: &AgentService,
     input: &Value,
@@ -1090,18 +1090,18 @@ pub async fn handle_render(
     let raw_action = input
         .get("action")
         .and_then(Value::as_str)
-        .unwrap_or("queue")
+        .unwrap_or("start")
         .trim()
         .to_ascii_lowercase();
 
     match raw_action.as_str() {
-        "list" => action_list(svc).await,
+        "list" | "queue" => action_list(svc).await,
         "status" => action_status(svc, input).await,
         "wait" => action_wait(svc, input).await,
         "cancel" | "stop" => action_cancel(svc, input).await,
-        "queue" | "start" | "render" => action_queue(svc, input, caller).await,
+        "start" | "render" => action_queue(svc, input, caller).await,
         other => Err(AgentError::InvalidInput(format!(
-            "Unknown render action \"{other}\". Valid actions: queue, status, wait, cancel, list."
+            "Unknown render action \"{other}\". Valid actions: start, queue, list, status, wait, cancel."
         ))),
     }
 }
@@ -1159,29 +1159,92 @@ async fn action_status(svc: &AgentService, input: &Value) -> Result<ToolResponse
     ))
 }
 
-async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
-    let job_id = input
-        .get("id")
-        .or_else(|| input.get("jobId"))
-        .or_else(|| input.get("job"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AgentError::InvalidInput("wait requires a job id.".to_string()))?;
+const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 90;
+const MAX_WAIT_TIMEOUT_SECS: u64 = 150;
 
-    let timeout_secs = input
+fn parse_wait_timeout_secs(input: &Value) -> u64 {
+    input
         .get("timeoutSeconds")
         .or_else(|| input.get("timeout"))
         .and_then(Value::as_u64)
-        .unwrap_or(120)
-        .clamp(1, 600);
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        .unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS)
+        .clamp(1, MAX_WAIT_TIMEOUT_SECS)
+}
+
+fn even_at_least_two(value: f64) -> u32 {
+    let rounded = value.round().max(2.0) as u32;
+    if rounded.is_multiple_of(2) {
+        rounded
+    } else {
+        rounded.saturating_sub(1).max(2)
+    }
+}
+
+fn fit_within_long_edge(w: f64, h: f64, max_long: f64) -> (u32, u32) {
+    let sw = w.max(2.0);
+    let sh = h.max(2.0);
+    let long = sw.max(sh);
+    let scale = if long > max_long {
+        max_long / long
+    } else {
+        1.0
+    };
+    (even_at_least_two(sw * scale), even_at_least_two(sh * scale))
+}
+
+fn resolve_draft_video_limits(
+    scene_w: f64,
+    scene_h: f64,
+    draft_width_setting: u32,
+    requested_w: Option<u32>,
+    requested_h: Option<u32>,
+    requested_fps: Option<f64>,
+    enforce_agent_cap: bool,
+) -> (Option<u32>, Option<u32>, Option<f64>) {
+    let sw = scene_w.max(2.0);
+    let sh = scene_h.max(2.0);
+    let draft_cap = draft_width_setting.max(320) as f64;
+    let max_long = (sw.max(sh) * 0.5).round().min(draft_cap).max(2.0);
+    let (half_w, half_h) = fit_within_long_edge(sw, sh, max_long);
+    let (out_w, out_h) = match (requested_w, requested_h) {
+        (None, None) => (Some(half_w), Some(half_h)),
+        (Some(w), Some(h)) if enforce_agent_cap => {
+            let (cw, ch) = fit_within_long_edge(w as f64, h as f64, max_long);
+            (Some(cw), Some(ch))
+        }
+        (Some(w), None) if enforce_agent_cap => {
+            let derived_h = (w as f64 * sh) / sw;
+            let (cw, ch) = fit_within_long_edge(w as f64, derived_h, max_long);
+            (Some(cw), Some(ch))
+        }
+        (None, Some(h)) if enforce_agent_cap => {
+            let derived_w = (h as f64 * sw) / sh;
+            let (cw, ch) = fit_within_long_edge(derived_w, h as f64, max_long);
+            (Some(cw), Some(ch))
+        }
+        other => other,
+    };
+    let out_fps = if enforce_agent_cap {
+        Some(requested_fps.unwrap_or(30.0).min(30.0))
+    } else {
+        requested_fps
+    };
+    (out_w, out_h, out_fps)
+}
+
+async fn wait_for_render_job(
+    svc: &AgentService,
+    job_id: &str,
+    timeout_secs: u64,
+) -> Result<Result<Value, (Value, String)>, AgentError> {
+    let deadline =
+        Instant::now() + Duration::from_secs(timeout_secs.clamp(1, MAX_WAIT_TIMEOUT_SECS));
 
     loop {
         if let Some(job) = svc.render_jobs().read().await.get(job_id).cloned() {
             let status = job.get("status").and_then(Value::as_str).unwrap_or("");
             if matches!(status, "completed" | "failed" | "cancelled") {
-                return Ok(ended_job_response(job_id, job));
+                return Ok(Ok(job));
             }
         } else {
             return Err(AgentError::NotFound(format!(
@@ -1196,11 +1259,19 @@ async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
 
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            let job = svc.render_jobs().read().await.get(job_id).cloned();
-            return Ok(ToolResponse::ok(
-                json!({ "job": job, "timedOut": true }),
-                format!("Timed out waiting for render job {job_id}."),
-            ));
+            let job = svc
+                .render_jobs()
+                .read()
+                .await
+                .get(job_id)
+                .cloned()
+                .unwrap_or(Value::Null);
+            let status = job
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("running")
+                .to_string();
+            return Ok(Err((job, status)));
         }
 
         if let Some(n) = notify {
@@ -1209,6 +1280,36 @@ async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
         } else {
             tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
         }
+    }
+}
+
+fn still_running_response(job_id: &str, job: Value, status: &str) -> ToolResponse {
+    ToolResponse::ok(
+        json!({ "job": job, "stillRunning": true, "timedOut": true }),
+        format!(
+            "Render job {job_id} is still running ({status}). Wait on this job instead of starting another render."
+        ),
+    )
+    .with_next(format!(
+        "render {}",
+        json!({ "action": "wait", "job": job_id })
+    ))
+}
+
+async fn action_wait(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+    let job_id = input
+        .get("id")
+        .or_else(|| input.get("jobId"))
+        .or_else(|| input.get("job"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AgentError::InvalidInput("wait requires a job id.".to_string()))?;
+
+    let timeout_secs = parse_wait_timeout_secs(input);
+    match wait_for_render_job(svc, job_id, timeout_secs).await? {
+        Ok(job) => Ok(ended_job_response(job_id, job)),
+        Err((job, status)) => Ok(still_running_response(job_id, job, &status)),
     }
 }
 
@@ -1515,6 +1616,38 @@ async fn action_queue(
         .get("fps")
         .and_then(Value::as_f64)
         .or_else(|| doc.fps.map(|r| r.as_f64()));
+    if quality_tier == RenderQualityTier::Draft && format.is_video() && !preview_fast {
+        let settings = svc.dashboard_state().settings();
+        let (draft_w, draft_h, draft_fps) = resolve_draft_video_limits(
+            scene.width,
+            scene.height,
+            settings.compute.draft_width,
+            options.width,
+            options.height,
+            options.fps,
+            !crate::order::by_person(caller),
+        );
+        options.width = draft_w;
+        options.height = draft_h;
+        options.fps = draft_fps;
+        let state = svc.agent_state().read(&project_id).await?;
+        let open = crate::order::open_stops(&state, &settings, &doc);
+        if !open.is_empty() {
+            let listed = open
+                .iter()
+                .map(|(kind, round)| crate::order::open_words(kind, *round))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let w = options.width.unwrap_or(scene.width.round().max(2.0) as u32);
+            let h = options
+                .height
+                .unwrap_or(scene.height.round().max(2.0) as u32);
+            let fps = options.fps.unwrap_or(30.0);
+            open_notes.push_str(&format!(
+                "\nDraft preview only ({w}x{h} @ {fps}fps). Open stops still block final export: {listed}. Ask them in order; do not deliver a draft as finished."
+            ));
+        }
+    }
     options.duration = input.get("duration").and_then(Value::as_f64);
     options.from_secs = input.get("from").and_then(Value::as_f64);
     options.to_secs = input.get("to").and_then(Value::as_f64);
@@ -1875,16 +2008,25 @@ async fn action_queue(
     });
 
     if wait_now {
-        let _ = handle.await;
-        let final_job = svc.render_jobs().read().await.get(&job_id).cloned();
-        let mut reply = ended_job_response(&job_id, final_job.unwrap_or_default());
-        // Said once: a finished job's answer already carries the publish line.
-        if !publish.is_empty() && !reply.text.contains(&publish) {
-            reply.text.push(' ');
-            reply.text.push_str(&publish);
-        }
-        reply.text.push_str(&open_notes);
-        return Ok(reply.with_events(vec![queued_event]));
+        let timeout_secs = parse_wait_timeout_secs(input);
+        drop(handle);
+        return match wait_for_render_job(svc, &job_id, timeout_secs).await? {
+            Ok(final_job) => {
+                let mut reply = ended_job_response(&job_id, final_job);
+                // Said once: a finished job's answer already carries the publish line.
+                if !publish.is_empty() && !reply.text.contains(&publish) {
+                    reply.text.push(' ');
+                    reply.text.push_str(&publish);
+                }
+                reply.text.push_str(&open_notes);
+                Ok(reply.with_events(vec![queued_event]))
+            }
+            Err((job, status)) => {
+                let mut reply = still_running_response(&job_id, job, &status);
+                reply.text.push_str(&open_notes);
+                Ok(reply.with_events(vec![queued_event]))
+            }
+        };
     }
 
     Ok(ToolResponse::ok(
@@ -2721,5 +2863,110 @@ mod tests {
             mixer_config_for_format(ExportOutputFormat::Mov).limiter_ceiling_db,
             -1.0
         );
+    }
+
+    #[tokio::test]
+    async fn render_action_queue_lists_jobs_without_starting_a_new_render() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-render-queue-{}", Uuid::new_v4()));
+        let svc =
+            AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
+        let caller = CallerContext::for_channel("test");
+        let created = svc
+            .call(
+                crate::types::ToolVerb::Project,
+                json!({ "action": "create", "name": "Queue Test" }),
+                caller.clone(),
+            )
+            .await
+            .expect("create");
+        let pid = created.data["project"].as_str().expect("pid").to_string();
+
+        let resp = handle_render(&svc, &json!({ "action": "queue", "project": pid }), &caller)
+            .await
+            .expect("queue lists");
+        assert_eq!(resp.data["count"], json!(0));
+        assert_eq!(resp.text, "0 render job(s).");
+        assert!(svc.render_jobs().read().await.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn draft_video_scales_to_half_size_and_caps_agent_resolution_and_fps() {
+        // Landscape 1920x1080 defaults to half size (960x540).
+        assert_eq!(
+            resolve_draft_video_limits(1920.0, 1080.0, 960, None, None, Some(30.0), true),
+            (Some(960), Some(540), Some(30.0))
+        );
+        // Vertical 1080x1920 keeps aspect ratio with long edge <= 960.
+        assert_eq!(
+            resolve_draft_video_limits(1080.0, 1920.0, 960, None, None, Some(60.0), true),
+            (Some(540), Some(960), Some(30.0))
+        );
+        // Agent request for 1920x1080 @ 60fps is clamped back to 960x540 @ 30fps.
+        assert_eq!(
+            resolve_draft_video_limits(
+                1920.0,
+                1080.0,
+                960,
+                Some(1920),
+                Some(1080),
+                Some(60.0),
+                true
+            ),
+            (Some(960), Some(540), Some(30.0))
+        );
+        // Agent single-edge width override still clamps aspect ratio and fps.
+        assert_eq!(
+            resolve_draft_video_limits(1920.0, 1080.0, 960, Some(1600), None, Some(48.0), true),
+            (Some(960), Some(540), Some(30.0))
+        );
+        // Person override stays unclamped when explicitly requested.
+        assert_eq!(
+            resolve_draft_video_limits(
+                1920.0,
+                1080.0,
+                960,
+                Some(1920),
+                Some(1080),
+                Some(60.0),
+                false
+            ),
+            (Some(1920), Some(1080), Some(60.0))
+        );
+    }
+
+    #[tokio::test]
+    async fn render_wait_times_out_cleanly_with_next_wait_call() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let root = std::env::temp_dir().join(format!("kino-render-wait-{}", Uuid::new_v4()));
+        let svc =
+            AgentService::open(crate::types::ServiceConfig::new(root.clone())).expect("service");
+        svc.render_jobs().write().await.insert(
+            "R-slow".to_string(),
+            json!({ "id": "R-slow", "status": "running" }),
+        );
+        let resp = handle_render(
+            &svc,
+            &json!({ "action": "wait", "job": "R-slow", "timeoutSeconds": 1 }),
+            &CallerContext::for_channel("test"),
+        )
+        .await
+        .expect("wait response");
+        assert_eq!(resp.data["stillRunning"], json!(true));
+        assert_eq!(resp.data["timedOut"], json!(true));
+        assert!(
+            resp.next.as_deref().is_some_and(
+                |n| n.contains("\"action\":\"wait\"") && n.contains("\"job\":\"R-slow\"")
+            ),
+            "unexpected next: {:?}",
+            resp.next
+        );
+        assert!(
+            resp.text.contains("instead of starting another render"),
+            "unexpected text: {}",
+            resp.text
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
