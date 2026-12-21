@@ -1602,3 +1602,86 @@ fn stem_mix_vocal_only_ducking_attenuates_song_vocals_while_preserving_drums_and
         "bass must remain within 0.5 dB during vocal-only ducking: delta={bass_delta_db:.3} dB"
     );
 }
+
+#[test]
+fn live_audio_seek_declicks_and_rapid_scrub_ducks_then_recovers() {
+    // Use a constant-amplitude DC-free square-ish high-energy tone (or 440 Hz sine at 0.8)
+    // and seek directly to an opposite-phase point so an unsmoothed cut jumps by > 1.0.
+    let tone = Arc::new(synth_stereo_sine(
+        OUTPUT_SAMPLE_RATE,
+        2.0,
+        440.0,
+        440.0,
+        0.8,
+    ));
+    let mut mixer = AudioMixer::new(MixerConfig {
+        limiter_enabled: false,
+        ..MixerConfig::default()
+    });
+    mixer.add_track(MixerTrack::new("tone", tone));
+
+    let mut engine = LiveAudioEngine::new_headless(mixer);
+    engine.play();
+
+    // 1. Single seek: play steady audio until we stop near a positive peak, then seek to
+    // a negative peak (~half cycle = 1/880 s offset from a peak).
+    let mut steady = vec![0.0_f32; 4800 * 2]; // 100ms
+    engine.pull_block(&mut steady);
+    let mut seek_to_opp = vec![0.0_f32; 27 * 2]; // small advance to move toward peak
+    let mut prev_l = steady[steady.len() - 2];
+    for _ in 0..8 {
+        if prev_l.abs() > 0.5 {
+            break;
+        }
+        engine.pull_block(&mut seek_to_opp);
+        prev_l = seek_to_opp[seek_to_opp.len() - 2];
+    }
+    assert!(
+        prev_l.abs() > 0.5,
+        "expected non-zero pre-seek sample, got {prev_l}"
+    );
+
+    // Shift by half a period at 440 Hz so the raw target waveform is opposite polarity.
+    let target_s = engine.current_time_seconds() + 0.5 / 440.0;
+    engine.seek(target_s);
+    let mut after_seek = vec![0.0_f32; 4800 * 2]; // 100ms
+    engine.pull_block(&mut after_seek);
+
+    // Boundary sample jump must be smoothly bounded (zero hard discontinuity).
+    let first_l = after_seek[0];
+    let boundary_jump = (first_l - prev_l).abs();
+    assert!(
+        boundary_jump < 0.05,
+        "expected smooth de-click at seek boundary: prev_l={prev_l:.4}, first_l={first_l:.4}, jump={boundary_jump:.4}"
+    );
+    // Steady audio after the 8ms de-click fade recovers well above 0.4 inside 0.1s.
+    assert!(
+        max_abs(&after_seek[480 * 2..]) > 0.4,
+        "single seek must reach full level (> 0.4) within 0.1s"
+    );
+
+    // 2. Rapid repeated seeks every 10ms (480 frames) duck smoothly toward silence.
+    let mut scrub_block = vec![0.0_f32; 480 * 2];
+    let mut last_scrub_peak = 1.0_f32;
+    for i in 0..10 {
+        let pos = 0.2 + (i as f64) * 0.07;
+        engine.seek(pos);
+        engine.pull_block(&mut scrub_block);
+        last_scrub_peak = max_abs(&scrub_block);
+    }
+    assert!(
+        last_scrub_peak < 0.01,
+        "rapid 10ms seeks should duck audio toward silence, got peak {last_scrub_peak:.5}"
+    );
+
+    // 3. Once seeking stops for > 80ms, output recovers cleanly back to full amplitude.
+    let mut recover_hold = vec![0.0_f32; 4320 * 2]; // 90ms (65ms hold + 12ms ramp + margin)
+    engine.pull_block(&mut recover_hold);
+    let mut full_again = vec![0.0_f32; 480 * 2]; // next 10ms at steady gain
+    engine.pull_block(&mut full_again);
+    let recovered_peak = max_abs(&full_again);
+    assert!(
+        recovered_peak > 0.7,
+        "audio must recover to full amplitude after seeks stop > 80ms, got {recovered_peak:.4}"
+    );
+}

@@ -112,11 +112,97 @@ pub struct TransportSnapshot {
     pub underruns: u64,
 }
 
+const DECLICK_FRAMES: usize = 384; // 8ms at 48 kHz
+const RAPID_SEEK_THRESHOLD_FRAMES: u64 = 3_360; // 70ms at 48 kHz
+const SCRUB_HOLD_FRAMES: usize = 3_120; // 65ms hold after last rapid seek
+const SCRUB_DUCK_STEP: f32 = 1.0 / 384.0; // smooth ramp down to 0.0 over 8ms
+const SCRUB_RECOVER_STEP: f32 = 1.0 / 576.0; // smooth ramp up to 1.0 over 12ms
+
+/// Per-sample de-click crossfade and rapid-scrub ducking state, kept separate from `mixer` so
+/// the real-time callback can hold the mixer lock while smoothing output samples.
+struct ScrubSmoother {
+    last_out_l: f32,
+    last_out_r: f32,
+    declick_from_l: f32,
+    declick_from_r: f32,
+    declick_remaining: usize,
+    declick_total: usize,
+    frames_since_seek: u64,
+    scrub_hold_remaining: usize,
+    scrub_gain: f32,
+}
+
+impl ScrubSmoother {
+    fn new() -> Self {
+        Self {
+            last_out_l: 0.0,
+            last_out_r: 0.0,
+            declick_from_l: 0.0,
+            declick_from_r: 0.0,
+            declick_remaining: 0,
+            declick_total: DECLICK_FRAMES,
+            frames_since_seek: 48_000,
+            scrub_hold_remaining: 0,
+            scrub_gain: 1.0,
+        }
+    }
+
+    #[inline]
+    fn clear_output(&mut self) {
+        self.last_out_l = 0.0;
+        self.last_out_r = 0.0;
+        self.declick_remaining = 0;
+    }
+
+    #[inline]
+    fn arm_declick(&mut self) {
+        self.declick_from_l = self.last_out_l;
+        self.declick_from_r = self.last_out_r;
+        self.declick_remaining = self.declick_total;
+    }
+
+    #[inline]
+    fn apply(&mut self, slice: &mut [f32], volume: f32) {
+        let frames = slice.len() / 2;
+        for i in 0..frames {
+            let mut l = slice[i * 2] * volume;
+            let mut r = slice[i * 2 + 1] * volume;
+
+            if self.scrub_hold_remaining > 0 {
+                self.scrub_hold_remaining -= 1;
+                self.scrub_gain = (self.scrub_gain - SCRUB_DUCK_STEP).max(0.0);
+            } else if self.scrub_gain < 1.0 {
+                self.scrub_gain = (self.scrub_gain + SCRUB_RECOVER_STEP).min(1.0);
+            }
+            if self.scrub_gain < 1.0 {
+                l *= self.scrub_gain;
+                r *= self.scrub_gain;
+            }
+
+            if self.declick_remaining > 0 {
+                let elapsed = self.declick_total.saturating_sub(self.declick_remaining);
+                let progress = elapsed as f32 / self.declick_total.max(1) as f32;
+                let fade_in = 0.5 * (1.0 - (std::f32::consts::PI * progress).cos());
+                let fade_out = 1.0 - fade_in;
+                l = self.declick_from_l * fade_out + l * fade_in;
+                r = self.declick_from_r * fade_out + r * fade_in;
+                self.declick_remaining -= 1;
+            }
+
+            slice[i * 2] = l;
+            slice[i * 2 + 1] = r;
+            self.last_out_l = l;
+            self.last_out_r = r;
+        }
+    }
+}
+
 /// Shared audio callback state invoked by either `cpal` or headless tests.
 struct AudioCallbackState {
     transport: Arc<TransportState>,
     mixer: Arc<Mutex<AudioMixer>>,
     last_seek_gen: u64,
+    smoother: ScrubSmoother,
     scratch: Vec<f32>,
 }
 
@@ -126,6 +212,7 @@ impl AudioCallbackState {
             transport,
             mixer,
             last_seek_gen: 0,
+            smoother: ScrubSmoother::new(),
             scratch: vec![0.0; 4096 * 2],
         }
     }
@@ -147,6 +234,7 @@ impl AudioCallbackState {
             .fetch_add(1, Ordering::Relaxed);
 
         if !self.transport.is_playing() {
+            self.smoother.clear_output();
             return;
         }
 
@@ -165,6 +253,7 @@ impl AudioCallbackState {
             Ok(g) => g,
             Err(_) => {
                 self.transport.underruns.fetch_add(1, Ordering::Relaxed);
+                self.smoother.clear_output();
                 return;
             }
         };
@@ -172,6 +261,15 @@ impl AudioCallbackState {
         if seek_gen != self.last_seek_gen {
             mixer_guard.reset();
             self.last_seek_gen = seek_gen;
+            if !muted && volume > 0.0 {
+                self.smoother.arm_declick();
+            } else {
+                self.smoother.declick_remaining = 0;
+            }
+            if self.smoother.frames_since_seek < RAPID_SEEK_THRESHOLD_FRAMES {
+                self.smoother.scrub_hold_remaining = SCRUB_HOLD_FRAMES;
+            }
+            self.smoother.frames_since_seek = 0;
         }
 
         while cursor < frames {
@@ -181,21 +279,28 @@ impl AudioCallbackState {
                 if pos >= loop_end || pos < loop_start {
                     pos = loop_start;
                     mixer_guard.reset();
+                    if !muted && volume > 0.0 {
+                        self.smoother.arm_declick();
+                    }
                 }
                 let until_wrap = (loop_end - pos) as usize;
                 let chunk = remaining.min(until_wrap).max(1);
                 if !muted && volume > 0.0 {
                     let slice = &mut out_lr[cursor * 2..(cursor + chunk) * 2];
                     mixer_guard.render_block(pos, chunk, slice);
-                    if (volume - 1.0).abs() > 1e-6 {
-                        for s in slice.iter_mut() {
-                            *s *= volume;
-                        }
-                    }
+                    self.smoother.apply(slice, volume);
+                } else {
+                    self.smoother.clear_output();
                 }
+                self.smoother.frames_since_seek =
+                    self.smoother.frames_since_seek.saturating_add(chunk as u64);
                 pos += chunk as u64;
                 if pos >= loop_end {
                     pos = loop_start;
+                    mixer_guard.reset();
+                    if !muted && volume > 0.0 {
+                        self.smoother.arm_declick();
+                    }
                 }
                 cursor += chunk;
             } else {
@@ -212,12 +317,12 @@ impl AudioCallbackState {
                 if !muted && volume > 0.0 {
                     let slice = &mut out_lr[cursor * 2..(cursor + chunk) * 2];
                     mixer_guard.render_block(pos, chunk, slice);
-                    if (volume - 1.0).abs() > 1e-6 {
-                        for s in slice.iter_mut() {
-                            *s *= volume;
-                        }
-                    }
+                    self.smoother.apply(slice, volume);
+                } else {
+                    self.smoother.clear_output();
                 }
+                self.smoother.frames_since_seek =
+                    self.smoother.frames_since_seek.saturating_add(chunk as u64);
                 pos += chunk as u64;
                 cursor += chunk;
                 if duration > 0 && pos >= duration {
