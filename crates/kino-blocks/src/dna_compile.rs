@@ -1191,9 +1191,185 @@ fn push_tween_anim(
     }));
 }
 
-fn build_camera_anims(
+/// Studio shot-motion grammar applied to one compiled shot slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShotMotionStyle {
+    /// Clean static beat hold (zero camera drift).
+    StaticHold,
+    /// Subtle full-duration push zoom (strictly non-consecutive across slots).
+    SlowPush,
+    /// Subtle full-duration pull zoom (strictly non-consecutive across slots).
+    SlowPull,
+    /// Subtle full-duration speed-ramp zoom (strictly non-consecutive across slots).
+    SlowSpeedRamp,
+    /// Crisp 0.15s beat-locked snap punch-in (`1.0 -> 1.10`) followed by a clean hold.
+    SnapPunch { speed_ramp: bool },
+    /// 2.5D perspective hero tilt settle (`rotateY`, `rotateX`, `perspective: 1100.0`).
+    HeroTilt { dir: i8 },
+    /// Lateral pan (no scale).
+    Pan,
+    /// Optical whip-settle (`0.14..0.28s` `OPT_INERTIA`).
+    WhipSettle,
+    /// Gentle handheld drift (no scale).
+    Handheld,
+}
+
+fn is_slow_scale_drift(style: ShotMotionStyle) -> bool {
+    matches!(
+        style,
+        ShotMotionStyle::SlowPush | ShotMotionStyle::SlowPull | ShotMotionStyle::SlowSpeedRamp
+    )
+}
+
+fn style_camera_kind(style: ShotMotionStyle) -> CameraMoveKind {
+    match style {
+        ShotMotionStyle::StaticHold | ShotMotionStyle::HeroTilt { .. } => CameraMoveKind::Static,
+        ShotMotionStyle::SlowPush | ShotMotionStyle::SnapPunch { speed_ramp: false } => {
+            CameraMoveKind::Push
+        }
+        ShotMotionStyle::SlowPull => CameraMoveKind::Pull,
+        ShotMotionStyle::SlowSpeedRamp | ShotMotionStyle::SnapPunch { speed_ramp: true } => {
+            CameraMoveKind::SpeedRamp
+        }
+        ShotMotionStyle::Pan => CameraMoveKind::Pan,
+        ShotMotionStyle::WhipSettle => CameraMoveKind::Whip,
+        ShotMotionStyle::Handheld => CameraMoveKind::Handheld,
+    }
+}
+
+fn style_bucket(style: ShotMotionStyle) -> u8 {
+    match style {
+        ShotMotionStyle::StaticHold => 0,
+        ShotMotionStyle::SlowPush => 1,
+        ShotMotionStyle::SlowPull => 2,
+        ShotMotionStyle::SlowSpeedRamp => 3,
+        ShotMotionStyle::SnapPunch { .. } => 4,
+        ShotMotionStyle::HeroTilt { .. } => 5,
+        ShotMotionStyle::Pan => 6,
+        ShotMotionStyle::WhipSettle => 7,
+        ShotMotionStyle::Handheld => 8,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choose_shot_motion_style(
+    raw_kind: CameraMoveKind,
+    act_role: ActRole,
+    motion_energy: f32,
+    target_scale: ShotScale,
+    is_macro_ui: bool,
+    idx: usize,
+    consecutive_scale_drifts: usize,
+    last_style: Option<ShotMotionStyle>,
+    second_last_style: Option<ShotMotionStyle>,
+    last_camera_kind: Option<CameraMoveKind>,
+    second_last_camera_kind: Option<CameraMoveKind>,
+    tilt_dir: &mut i8,
+) -> ShotMotionStyle {
+    let is_ui_or_macro = target_scale == ShotScale::Ui || is_macro_ui;
+    let is_high_energy =
+        matches!(act_role, ActRole::Drop | ActRole::Climax) || motion_energy >= 0.70;
+
+    let mut style =
+        if is_ui_or_macro && !matches!(last_style, Some(ShotMotionStyle::HeroTilt { .. })) {
+            let dir = *tilt_dir;
+            *tilt_dir = -*tilt_dir;
+            ShotMotionStyle::HeroTilt { dir }
+        } else if matches!(act_role, ActRole::Drop | ActRole::Climax)
+            && matches!(raw_kind, CameraMoveKind::Push | CameraMoveKind::SpeedRamp)
+        {
+            ShotMotionStyle::SnapPunch {
+                speed_ramp: raw_kind == CameraMoveKind::SpeedRamp,
+            }
+        } else if matches!(
+            raw_kind,
+            CameraMoveKind::Push | CameraMoveKind::Pull | CameraMoveKind::SpeedRamp
+        ) {
+            if consecutive_scale_drifts >= 1 {
+                if is_high_energy {
+                    ShotMotionStyle::SnapPunch {
+                        speed_ramp: raw_kind == CameraMoveKind::SpeedRamp,
+                    }
+                } else if last_camera_kind == Some(CameraMoveKind::Static) {
+                    ShotMotionStyle::Pan
+                } else {
+                    ShotMotionStyle::StaticHold
+                }
+            } else if idx % 2 == 1 && raw_kind != CameraMoveKind::Pull {
+                ShotMotionStyle::SnapPunch {
+                    speed_ramp: raw_kind == CameraMoveKind::SpeedRamp,
+                }
+            } else {
+                match raw_kind {
+                    CameraMoveKind::Push => ShotMotionStyle::SlowPush,
+                    CameraMoveKind::Pull => ShotMotionStyle::SlowPull,
+                    CameraMoveKind::SpeedRamp => ShotMotionStyle::SlowSpeedRamp,
+                    _ => ShotMotionStyle::StaticHold,
+                }
+            }
+        } else {
+            match raw_kind {
+                CameraMoveKind::Static => ShotMotionStyle::StaticHold,
+                CameraMoveKind::Pan => ShotMotionStyle::Pan,
+                CameraMoveKind::Whip => ShotMotionStyle::WhipSettle,
+                CameraMoveKind::Handheld => ShotMotionStyle::Handheld,
+                _ => ShotMotionStyle::StaticHold,
+            }
+        };
+
+    let repeats_style_three = matches!(
+        (last_style, second_last_style),
+        (Some(a), Some(b))
+            if style_bucket(a) == style_bucket(style) && style_bucket(b) == style_bucket(style)
+    );
+    let cand_kind = style_camera_kind(style);
+    let repeats_kind_three = matches!(
+        (last_camera_kind, second_last_camera_kind),
+        (Some(a), Some(b)) if a == cand_kind && b == cand_kind
+    );
+
+    if (consecutive_scale_drifts >= 1 && is_slow_scale_drift(style))
+        || repeats_style_three
+        || repeats_kind_three
+    {
+        let dir = *tilt_dir;
+        let fallbacks = [
+            ShotMotionStyle::SnapPunch { speed_ramp: false },
+            ShotMotionStyle::HeroTilt { dir },
+            ShotMotionStyle::WhipSettle,
+            ShotMotionStyle::StaticHold,
+            ShotMotionStyle::Pan,
+        ];
+        let picked = fallbacks
+            .into_iter()
+            .find(|&cand| {
+                let b = style_bucket(cand);
+                let k = style_camera_kind(cand);
+                let same_style = last_style.is_some_and(|p| style_bucket(p) == b);
+                let same_kind = last_camera_kind == Some(k);
+                !(consecutive_scale_drifts >= 1 && is_slow_scale_drift(cand))
+                    && !same_style
+                    && !same_kind
+            })
+            .or_else(|| {
+                fallbacks
+                    .into_iter()
+                    .find(|&cand| last_style.is_none_or(|p| style_bucket(p) != style_bucket(cand)))
+            });
+        if let Some(alt) = picked {
+            if matches!(alt, ShotMotionStyle::HeroTilt { .. }) {
+                *tilt_dir = -*tilt_dir;
+            }
+            style = alt;
+        }
+    }
+
+    style
+}
+
+fn build_shot_motion_anims(
     layer_id: &str,
-    kind: CameraMoveKind,
+    style: ShotMotionStyle,
     start_s: f64,
     dur_s: f64,
     base_x: f64,
@@ -1202,9 +1378,9 @@ fn build_camera_anims(
 ) -> (Vec<Value>, Option<f64>) {
     let mut anims = Vec::new();
     let move_dur = dur_s.max(0.25);
-    match kind {
-        CameraMoveKind::Static => (anims, None),
-        CameraMoveKind::Push => {
+    match style {
+        ShotMotionStyle::StaticHold => (anims, None),
+        ShotMotionStyle::SlowPush => {
             push_tween_anim(
                 &mut anims,
                 &format!("{layer_id}.cam-push"),
@@ -1218,7 +1394,7 @@ fn build_camera_anims(
             );
             (anims, None)
         }
-        CameraMoveKind::Pull => {
+        ShotMotionStyle::SlowPull => {
             push_tween_anim(
                 &mut anims,
                 &format!("{layer_id}.cam-pull"),
@@ -1232,7 +1408,49 @@ fn build_camera_anims(
             );
             (anims, None)
         }
-        CameraMoveKind::Pan => {
+        ShotMotionStyle::SnapPunch { speed_ramp } => {
+            push_tween_anim(
+                &mut anims,
+                &format!("{layer_id}.cam-snap-punch"),
+                "DNA beat-locked snap punch",
+                "custom",
+                start_s,
+                0.15,
+                OPT_EASE_OUT,
+                json!({ "scaleX": 1.0, "scaleY": 1.0 }),
+                json!({ "scaleX": 1.10, "scaleY": 1.10 }),
+            );
+            (anims, speed_ramp.then_some(1.15))
+        }
+        ShotMotionStyle::HeroTilt { dir } => {
+            let ry = 7.0 * f64::from(dir);
+            let tilt_dur = (move_dur * 0.55).clamp(0.45, 1.25);
+            push_tween_anim(
+                &mut anims,
+                &format!("{layer_id}.cam-hero-tilt"),
+                "DNA 3D hero tilt",
+                "custom",
+                start_s,
+                tilt_dur,
+                OPT_INERTIA,
+                json!({
+                    "rotateY": ry,
+                    "rotateX": 2.5,
+                    "scaleX": 1.04,
+                    "scaleY": 1.04,
+                    "perspective": 1100.0,
+                }),
+                json!({
+                    "rotateY": 0.0,
+                    "rotateX": 0.0,
+                    "scaleX": 1.0,
+                    "scaleY": 1.0,
+                    "perspective": 1100.0,
+                }),
+            );
+            (anims, None)
+        }
+        ShotMotionStyle::Pan => {
             let drift = (scene_w * 0.022).round().min(36.0);
             push_tween_anim(
                 &mut anims,
@@ -1247,8 +1465,8 @@ fn build_camera_anims(
             );
             (anims, None)
         }
-        CameraMoveKind::Whip => {
-            let settle_dur = (move_dur * 0.45).clamp(0.14, 0.36);
+        ShotMotionStyle::WhipSettle => {
+            let settle_dur = (move_dur * 0.45).clamp(0.14, 0.28);
             push_tween_anim(
                 &mut anims,
                 &format!("{layer_id}.cam-whip"),
@@ -1262,7 +1480,7 @@ fn build_camera_anims(
             );
             (anims, None)
         }
-        CameraMoveKind::Handheld => {
+        ShotMotionStyle::Handheld => {
             let half = (move_dur * 0.5).max(0.15);
             push_tween_anim(
                 &mut anims,
@@ -1288,7 +1506,7 @@ fn build_camera_anims(
             );
             (anims, None)
         }
-        CameraMoveKind::SpeedRamp => {
+        ShotMotionStyle::SlowSpeedRamp => {
             push_tween_anim(
                 &mut anims,
                 &format!("{layer_id}.cam-ramp"),
@@ -2353,6 +2571,14 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
     let mut shot_props: Vec<Map<String, Value>> = Vec::with_capacity(raw_slots.len());
     let mut recent_flash_times: Vec<f64> = Vec::new();
     let mut used_clip_ids: HashSet<String> = HashSet::new();
+    let mut consecutive_scale_drifts: usize = 0;
+    let mut last_camera_kind: Option<CameraMoveKind> = None;
+    let mut second_last_camera_kind: Option<CameraMoveKind> = None;
+    let mut last_motion_style: Option<ShotMotionStyle> = None;
+    let mut second_last_motion_style: Option<ShotMotionStyle> = None;
+    let mut tilt_dir: i8 = 1;
+    let is_macro_ui =
+        input.dna.seed_id == "ui-as-cinema" || input.dna.narrative_form == "macro-ui-cinema";
 
     for (idx, raw) in raw_slots.iter().enumerate() {
         let dur_s = (raw.end_s - raw.start_s).max(MIN_SHOT_SECONDS);
@@ -2378,7 +2604,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         used_clip_ids.insert(clip.id.clone());
 
         let layer_id = format!("dna-shot-{}", idx + 1);
-        let camera_kind = pick_weighted(
+        let raw_camera_kind = pick_weighted(
             &input.dna.camera_weights,
             match raw.act_role {
                 ActRole::Drop | ActRole::Climax => CameraMoveKind::Push,
@@ -2387,6 +2613,30 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
             },
             rng.next_f64(),
         );
+        let motion_style = choose_shot_motion_style(
+            raw_camera_kind,
+            raw.act_role,
+            raw.motion_energy,
+            target_scale,
+            is_macro_ui,
+            idx,
+            consecutive_scale_drifts,
+            last_motion_style,
+            second_last_motion_style,
+            last_camera_kind,
+            second_last_camera_kind,
+            &mut tilt_dir,
+        );
+        let camera_kind = style_camera_kind(motion_style);
+        if is_slow_scale_drift(motion_style) {
+            consecutive_scale_drifts += 1;
+        } else {
+            consecutive_scale_drifts = 0;
+        }
+        second_last_camera_kind = last_camera_kind;
+        last_camera_kind = Some(camera_kind);
+        second_last_motion_style = last_motion_style;
+        last_motion_style = Some(motion_style);
 
         let mut transition_in = if idx == 0 {
             TransitionKind::HardCut
@@ -2428,17 +2678,21 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         };
 
         // Full-frame 16:9 edge-to-edge bleed with purposeful overscan for camera moves and macro shots.
-        let is_macro_ui =
-            input.dna.seed_id == "ui-as-cinema" || input.dna.narrative_form == "macro-ui-cinema";
         let overscan = if is_macro_ui && matches!(target_scale, ShotScale::Ui | ShotScale::Ecu) {
             1.22
         } else if matches!(target_scale, ShotScale::Ecu) {
             1.16
         } else {
-            match camera_kind {
-                CameraMoveKind::Pan | CameraMoveKind::Handheld | CameraMoveKind::Whip => 1.08,
-                CameraMoveKind::Push | CameraMoveKind::Pull | CameraMoveKind::SpeedRamp => 1.04,
-                CameraMoveKind::Static => 1.0,
+            match motion_style {
+                ShotMotionStyle::HeroTilt { .. } => 1.10,
+                ShotMotionStyle::Pan | ShotMotionStyle::Handheld | ShotMotionStyle::WhipSettle => {
+                    1.08
+                }
+                ShotMotionStyle::SlowPush
+                | ShotMotionStyle::SlowPull
+                | ShotMotionStyle::SlowSpeedRamp
+                | ShotMotionStyle::SnapPunch { .. } => 1.04,
+                ShotMotionStyle::StaticHold => 1.0,
             }
         };
         let (x, y, w, h) = cover_geometry(scene_w, scene_h, clip.width, clip.height, overscan);
@@ -2512,7 +2766,7 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         }
 
         let (cam_anims, maybe_speed) =
-            build_camera_anims(&layer_id, camera_kind, raw.start_s, dur_s, x, y, scene_w);
+            build_shot_motion_anims(&layer_id, motion_style, raw.start_s, dur_s, x, y, scene_w);
         anims.extend(cam_anims);
 
         let effective_speed = maybe_speed.filter(|&spd| media_offset_s + dur_s * spd <= clip.dur_s);
@@ -2726,74 +2980,183 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         }
     }
 
-    if let Some(end_text) = input
+    let closing_spec = input
         .typography
         .end_text
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        let treatment = choose_title_treatment(&input.dna, false, end_text.chars().count());
-        let is_frame_cut = matches!(
-            treatment,
-            TitleTreatment::FullBleedCard { .. } | TitleTreatment::EditorialSplit { .. }
-        );
-        let min_hold = ((end_text.chars().count() as f64) / 20.0)
-            .max(20.0 / fps)
-            .max(1.3);
-        let span = min_hold + 0.65;
-        let end = if is_frame_cut {
-            duration_s
-        } else {
-            (duration_s - 0.15).max(next_free_text_t + span)
-        };
-        let raw_start = (end - span).max(next_free_text_t);
-        let start = if is_frame_cut {
-            compiled_slots
+        .map(|end_text| {
+            let treatment = choose_title_treatment(&input.dna, false, end_text.chars().count());
+            let is_frame_cut = matches!(
+                treatment,
+                TitleTreatment::FullBleedCard { .. } | TitleTreatment::EditorialSplit { .. }
+            );
+            let min_hold = ((end_text.chars().count() as f64) / 20.0)
+                .max(20.0 / fps)
+                .max(1.3);
+            let span = min_hold + 0.65;
+            let end = if is_frame_cut {
+                duration_s
+            } else {
+                (duration_s - 0.15).max(next_free_text_t + span)
+            };
+            let raw_start = (end - span).max(next_free_text_t);
+            let start = if is_frame_cut {
+                compiled_slots
+                    .iter()
+                    .rev()
+                    .map(|s| s.start_s)
+                    .find(|&t| {
+                        t >= next_free_text_t && (duration_s - t >= 1.5) && (duration_s - t <= 2.8)
+                    })
+                    .unwrap_or(raw_start)
+            } else {
+                raw_start
+            };
+            let closing_scale = match input.dna.seed_id.as_str() {
+                "daylight-editorial" | "cold-open-doc" | "tactile-cutout" => 0.78,
+                "ui-as-cinema" => 0.85,
+                _ => 0.96,
+            };
+            (
+                end_text,
+                treatment,
+                is_frame_cut,
+                min_hold,
+                start,
+                end,
+                closing_scale,
+            )
+        });
+
+    let end_start = closing_spec
+        .as_ref()
+        .map(|(_, _, _, _, start, _, _)| *start)
+        .unwrap_or(duration_s);
+
+    // Chapter beat headlines spread across the middle acts on real shot cut boundaries.
+    let beat_titles: Vec<&str> = input
+        .typography
+        .beat_headlines
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .take(6)
+        .collect();
+    let beat_window_end = end_start - 0.5;
+    if !beat_titles.is_empty() && beat_window_end > next_free_text_t + 1.35 {
+        let cut_starts: Vec<f64> = compiled_slots
+            .iter()
+            .map(|s| s.start_s)
+            .filter(|&t| t >= next_free_text_t && t <= beat_window_end - 1.35)
+            .collect();
+        let cut_ends: Vec<f64> = compiled_slots.iter().map(|s| s.end_s).collect();
+        let count = beat_titles.len();
+        let slot_span = (beat_window_end - next_free_text_t) / (count as f64);
+        let mut cursor = next_free_text_t;
+        for (i, beat_text) in beat_titles.iter().enumerate() {
+            if cursor + 1.35 > beat_window_end {
+                break;
+            }
+            let desired_start = (next_free_text_t + slot_span * (i as f64)).max(cursor);
+            let max_start = beat_window_end - 1.35;
+            let start = cut_starts
                 .iter()
-                .rev()
-                .map(|s| s.start_s)
-                .find(|&t| {
-                    t >= next_free_text_t && (duration_s - t >= 1.5) && (duration_s - t <= 2.8)
+                .copied()
+                .filter(|&t| {
+                    t >= cursor
+                        && t <= max_start
+                        && (t - desired_start).abs() <= (slot_span * 0.65).max(1.2)
                 })
-                .unwrap_or(raw_start)
-        } else {
-            raw_start
-        };
-        // Differentiate closing typography scale by grammar: monumental for poster/kinetic/teaser
-        // grammars vs refined colophon scale for editorial/doc grammars.
-        let closing_scale = match input.dna.seed_id.as_str() {
-            "daylight-editorial" | "cold-open-doc" | "tactile-cutout" => 0.78,
-            "ui-as-cinema" => 0.85,
-            _ => 0.96,
-        };
-        if end <= duration_s + 0.01 && end - start >= min_hold + 0.2 {
-            let faces = compiled_slots
-                .last()
-                .and_then(|s| input.clips.iter().find(|c| c.id == s.clip_id))
-                .map(|c| c.faces.as_slice())
-                .unwrap_or(&[]);
+                .min_by(|a, b| {
+                    (a - desired_start)
+                        .abs()
+                        .total_cmp(&(b - desired_start).abs())
+                })
+                .unwrap_or_else(|| desired_start.clamp(cursor, max_start));
+            let remaining = (count - i) as f64;
+            let budget = ((beat_window_end - start) / remaining).max(1.35);
+            let max_end = (start + budget - if i + 1 < count { 0.25 } else { 0.0 })
+                .clamp(start + 1.35, beat_window_end)
+                .min(start + 2.25);
+            let ideal_hold = ((beat_text.chars().count() as f64) / 18.0)
+                .max(1.45)
+                .clamp(1.35, 2.25);
+            let end = cut_ends
+                .iter()
+                .copied()
+                .find(|&t| t >= start + 1.35 && t <= max_end)
+                .unwrap_or_else(|| (start + ideal_hold).clamp(start + 1.35, max_end));
+            if end - start < 1.34 {
+                continue;
+            }
+            let treatment = match i % 4 {
+                0 => TitleTreatment::FullBleedCard { accent_bar: true },
+                1 => TitleTreatment::EditorialSplit { left_side: true },
+                2 => TitleTreatment::FullBleedCard { accent_bar: false },
+                _ => TitleTreatment::EditorialSplit { left_side: false },
+            };
+            let mut beat_type_dna = input.dna.typography.clone();
+            beat_type_dna.anchor_zone = match i % 4 {
+                0 => TypeAnchorZone::Center,
+                2 => TypeAnchorZone::Top,
+                _ => input.dna.typography.anchor_zone,
+            };
             operations.extend(build_kinetic_text_ops(
                 &input.scene_id,
-                "dna-end",
-                end_text,
+                &format!("dna-beat-{}", i + 1),
+                beat_text,
                 "headline",
                 start,
                 end,
-                is_frame_cut,
+                false,
                 scene_w,
                 scene_h,
-                closing_scale,
+                0.88,
                 treatment,
                 input.dna.grade.polarity,
-                &input.dna.typography,
+                &beat_type_dna,
                 &input.typography,
                 &world_bg,
                 &text_color,
                 &accent_color,
-                faces,
+                &[],
             ));
+            cursor = end + 0.30;
         }
+    }
+
+    if let Some((end_text, treatment, is_frame_cut, min_hold, start, end, closing_scale)) =
+        closing_spec
+        && end <= duration_s + 0.01
+        && end - start >= min_hold + 0.2
+    {
+        let faces = compiled_slots
+            .last()
+            .and_then(|s| input.clips.iter().find(|c| c.id == s.clip_id))
+            .map(|c| c.faces.as_slice())
+            .unwrap_or(&[]);
+        operations.extend(build_kinetic_text_ops(
+            &input.scene_id,
+            "dna-end",
+            end_text,
+            "headline",
+            start,
+            end,
+            is_frame_cut,
+            scene_w,
+            scene_h,
+            closing_scale,
+            treatment,
+            input.dna.grade.polarity,
+            &input.dna.typography,
+            &input.typography,
+            &world_bg,
+            &text_color,
+            &accent_color,
+            faces,
+        ));
     }
 
     // 4. Music bed with learned pre-drop dropout/swell + automatic smooth tail fade-out.
@@ -3509,5 +3872,205 @@ mod tests {
             }
         }
         assert!(video_count >= 3, "expected compiled video shots");
+    }
+
+    #[test]
+    fn studio_camera_grammar_avoids_slow_zoom_streaks_and_adds_snap_and_hero_tilt() {
+        let clips = saas_broll_clips();
+        let mut dna = dna_nocturnal_kinetic();
+        dna.camera_weights.clear();
+        dna.camera_weights.insert(CameraMoveKind::Push, 0.55);
+        dna.camera_weights.insert(CameraMoveKind::SpeedRamp, 0.45);
+        dna.seed_id = "ui-as-cinema".to_string();
+
+        let plan = compile_direction_dna(&DnaCompileInput {
+            scene_id: "scene-1".into(),
+            scene_name: "Studio Grammar".into(),
+            duration_s: 16.0,
+            seed: 42,
+            dna,
+            clips,
+            typography: ResolvedTypeTarget {
+                display_family: "Mattone".into(),
+                display_weight: 700.0,
+                body_family: "Departure Mono".into(),
+                body_weight: 400.0,
+                title_text: Some("Studio".into()),
+                end_text: Some("Ship it".into()),
+                beat_headlines: vec![],
+            },
+            ..DnaCompileInput::default()
+        })
+        .expect("compile studio grammar");
+
+        let mut slow_zoom_streak = 0usize;
+        let mut max_slow_zoom_streak = 0usize;
+        let mut saw_snap_punch = false;
+        let mut saw_hero_tilt = false;
+        let mut saw_clean_hold = false;
+
+        for op in &plan.operations {
+            if op["type"] != "add_layer" || op["layerType"] != "video" {
+                continue;
+            }
+            let anims = op["properties"]["animations"].as_array().unwrap();
+            let mut is_slow_zoom = false;
+            for anim in anims {
+                let id = anim["id"].as_str().unwrap_or("");
+                let from = anim.get("from").and_then(Value::as_object);
+                let to = anim.get("to").and_then(Value::as_object);
+                let has_scale = from
+                    .is_some_and(|m| m.contains_key("scaleX") || m.contains_key("scaleY"))
+                    || to.is_some_and(|m| m.contains_key("scaleX") || m.contains_key("scaleY"));
+                let has_xy = from.is_some_and(|m| m.contains_key("x") || m.contains_key("y"))
+                    || to.is_some_and(|m| m.contains_key("x") || m.contains_key("y"));
+                if id.contains(".cam-") && has_scale {
+                    assert!(
+                        !has_xy,
+                        "camera zoom anim {id} must never animate x/y alongside scale"
+                    );
+                }
+                if id.ends_with(".cam-snap-punch") {
+                    saw_snap_punch = true;
+                    let dur = anim["duration"].as_f64().unwrap();
+                    assert!(dur <= 0.16, "snap punch must be crisp 0.15s, got {dur}");
+                    assert_eq!(anim["to"]["scaleX"].as_f64(), Some(1.1));
+                    assert_eq!(anim["to"]["scaleY"].as_f64(), Some(1.1));
+                }
+                if id.ends_with(".cam-hero-tilt") {
+                    saw_hero_tilt = true;
+                    assert_eq!(anim["from"]["perspective"].as_f64(), Some(1100.0));
+                    assert_eq!(anim["to"]["perspective"].as_f64(), Some(1100.0));
+                    assert!(anim["from"]["rotateY"].as_f64().unwrap().abs() >= 6.9);
+                    assert_eq!(anim["to"]["rotateY"].as_f64(), Some(0.0));
+                }
+                if id.ends_with(".cam-push")
+                    || id.ends_with(".cam-pull")
+                    || id.ends_with(".cam-ramp")
+                {
+                    is_slow_zoom = true;
+                }
+            }
+            if !anims
+                .iter()
+                .any(|a| a["id"].as_str().unwrap_or("").contains(".cam-"))
+            {
+                saw_clean_hold = true;
+            }
+            if is_slow_zoom {
+                slow_zoom_streak += 1;
+                max_slow_zoom_streak = max_slow_zoom_streak.max(slow_zoom_streak);
+            } else {
+                slow_zoom_streak = 0;
+            }
+        }
+
+        assert!(
+            max_slow_zoom_streak <= 1,
+            "never allow >1 consecutive slow Ken-Burns zoom drift, got streak {max_slow_zoom_streak}"
+        );
+        assert!(
+            saw_snap_punch,
+            "expected at least one beat-locked snap punch-in"
+        );
+        assert!(
+            saw_hero_tilt,
+            "expected at least one 3D perspective hero tilt"
+        );
+        assert!(
+            saw_clean_hold || plan.slots.len() >= 4,
+            "expected varied shot motion including holds or multi-slot alternation"
+        );
+    }
+
+    #[test]
+    fn beat_headlines_emit_alternating_non_overlapping_chapter_titles() {
+        let clips = saas_broll_clips();
+        let plan = compile_direction_dna(&DnaCompileInput {
+            scene_id: "scene-1".into(),
+            scene_name: "Chapters".into(),
+            duration_s: 18.0,
+            seed: 9,
+            dna: dna_swiss_editorial(),
+            clips,
+            typography: ResolvedTypeTarget {
+                display_family: "Mattone".into(),
+                display_weight: 700.0,
+                body_family: "Departure Mono".into(),
+                body_weight: 400.0,
+                title_text: Some("Open Hook".into()),
+                end_text: Some("Start Now".into()),
+                beat_headlines: vec![
+                    "Capture".into(),
+                    "Arrange".into(),
+                    "Polish".into(),
+                    "Export".into(),
+                ],
+            },
+            ..DnaCompileInput::default()
+        })
+        .expect("compile beat headlines");
+
+        let mut beat_texts: Vec<(String, f64, f64, f64, f64)> = Vec::new();
+        let mut has_full_bleed = 0usize;
+        let mut has_split = 0usize;
+        for op in &plan.operations {
+            if op["type"] != "add_layer" {
+                continue;
+            }
+            let id = op["properties"]["id"].as_str().unwrap_or("");
+            if !id.starts_with("dna-beat-") {
+                continue;
+            }
+            if id.ends_with("-card") {
+                has_full_bleed += 1;
+            } else if id.ends_with("-split") {
+                has_split += 1;
+            } else if id.ends_with("-text") {
+                let anims = op["properties"]["animations"].as_array().unwrap();
+                let show_t = anims
+                    .iter()
+                    .find(|a| a["kind"] == "show")
+                    .and_then(|a| a["start"].as_f64())
+                    .unwrap();
+                let hide_t = anims
+                    .iter()
+                    .find(|a| a["kind"] == "hide")
+                    .and_then(|a| a["start"].as_f64())
+                    .unwrap();
+                let x = op["properties"]["x"].as_f64().unwrap();
+                let y = op["properties"]["y"].as_f64().unwrap();
+                beat_texts.push((id.to_string(), show_t, hide_t, x, y));
+            }
+        }
+
+        assert!(
+            beat_texts.len() >= 3,
+            "expected chapter beats, got {}",
+            beat_texts.len()
+        );
+        assert!(
+            has_full_bleed >= 1 && has_split >= 1,
+            "expected alternating card/split treatments"
+        );
+        for pair in beat_texts.windows(2) {
+            assert!(
+                pair[0].2 <= pair[1].1 + 1e-3,
+                "beat headlines must not overlap: {:?} vs {:?}",
+                pair[0],
+                pair[1]
+            );
+            assert!(
+                (pair[0].3 - pair[1].3).abs() > 1.0 || (pair[0].4 - pair[1].4).abs() > 1.0,
+                "consecutive beat headlines must not share identical (x, y): {:?} vs {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // Apply through kino_ops to guarantee valid schema/animations.
+        let mut doc = create_document();
+        doc.scenes[0].id = "scene-1".to_string();
+        apply_operations(&doc, &plan.operations, &OperationContext::default())
+            .expect("beat headline ops apply cleanly");
     }
 }

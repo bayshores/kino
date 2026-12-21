@@ -2923,6 +2923,23 @@ pub(crate) fn synthesize_sound_auditions(
     Ok((options, any_ops, dur))
 }
 
+fn parse_beat_headlines(op: &Map<String, Value>) -> Vec<String> {
+    op.get("beats")
+        .or_else(|| op.get("chapters"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(6)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Execute `compose {from:"dna", ref?, grammar?, footage:[...]}`: resolves clip/audio/font/grade/SFX
 /// facts in `kino-agent` and compiles via pure Layer-1 [`kino_blocks::compile_direction_dna`].
 /// When no `ref` or cached `RefDna` is pinned, samples one of the 8 cinema-grade editorial grammars
@@ -3120,6 +3137,8 @@ async fn apply_dna(
             )
         });
 
+    let beat_headlines = parse_beat_headlines(op);
+
     let compile_input = kino_blocks::DnaCompileInput {
         scene_id: scene_id.clone(),
         scene_name,
@@ -3140,7 +3159,7 @@ async fn apply_dna(
             body_weight: body_font.weight,
             title_text,
             end_text,
-            beat_headlines: Vec::new(),
+            beat_headlines,
         },
         sfx: sfx_targets,
         optics,
@@ -6638,5 +6657,65 @@ mod tests {
                 built.id
             );
         }
+    }
+
+    #[test]
+    fn dna_compose_passes_beats_and_chapters_without_placeholders() {
+        let with_beats = json!({
+            "beats": ["  Capture  ", "", "   ", "Arrange", "Polish", "Export", "Share", "Scale", "Extra"]
+        });
+        let parsed_beats = parse_beat_headlines(with_beats.as_object().unwrap());
+        assert_eq!(
+            parsed_beats,
+            vec!["Capture", "Arrange", "Polish", "Export", "Share", "Scale"]
+        );
+
+        let with_chapters = json!({
+            "chapters": ["First", "  Second ", "Third"]
+        });
+        let parsed_chapters = parse_beat_headlines(with_chapters.as_object().unwrap());
+        assert_eq!(parsed_chapters, vec!["First", "Second", "Third"]);
+
+        let omitted = json!({});
+        assert!(parse_beat_headlines(omitted.as_object().unwrap()).is_empty());
+
+        let compiled = kino_blocks::compile_direction_dna(&kino_blocks::DnaCompileInput {
+            scene_id: "scene-1".into(),
+            scene_name: "Beats Pass".into(),
+            duration_s: 16.0,
+            seed: 5,
+            clips: vec![kino_blocks::DnaClipMeta {
+                id: "c1".into(),
+                src: "/api/media/c1".into(),
+                name: "Clip".into(),
+                dur_s: 16.0,
+                width: 1920.0,
+                height: 1080.0,
+                ..kino_blocks::DnaClipMeta::default()
+            }],
+            typography: kino_blocks::ResolvedTypeTarget {
+                display_family: "Mattone".into(),
+                display_weight: 700.0,
+                body_family: "Departure Mono".into(),
+                body_weight: 400.0,
+                title_text: Some("Open".into()),
+                end_text: Some("Close".into()),
+                beat_headlines: parsed_chapters,
+            },
+            ..kino_blocks::DnaCompileInput::default()
+        })
+        .expect("compile with parsed chapters");
+
+        let beat_layer_count = compiled
+            .operations
+            .iter()
+            .filter(|op| {
+                op["type"] == "add_layer"
+                    && op["properties"]["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("dna-beat-") && id.ends_with("-text"))
+            })
+            .count();
+        assert_eq!(beat_layer_count, 3);
     }
 }

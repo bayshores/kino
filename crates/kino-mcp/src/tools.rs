@@ -114,18 +114,23 @@ pub const ALWAYS_LOAD_TOOLS: &[&str] = &["status", "edit", "check", "look"];
 pub const AGENT_INSTRUCTIONS: &str = concat!(
     "kino makes motion videos: footage-led films, promos, social clips, explainers, kinetic typography and music cut to the beat, rendered to MP4, GIF, WebM, MOV, PNG or Lottie. Use kino's tools whenever the person wants a video or animation made, changed, checked or exported. The loop: mcp__kino__status (project + Pre-Action Cheat Sheet) -> mcp__kino__edit (all changes for a step in one call) -> mcp__kino__check (objective defects) -> mcp__kino__look (real rendered frames) -> mcp__kino__render (export).\n\n",
     "Load the other tools by searching for them when needed: mcp__kino__project (create, open, import media and fonts, share), mcp__kino__library (inspire RefDna, op fields, fonts, moves, blocks), mcp__kino__inspect (exact layer details), mcp__kino__history (undo a turn, restore a version) and mcp__kino__notes (brief, try sketches/sound auditions, plan, notes). Installed as a plugin, the names start with mcp__plugin_kino_kino__ instead.\n\n",
+    "Studio Directing Laws (Every Agent):\n",
+    "- Lead trailers with compose {from:\"dna\", ref, footage:[...], title, beats:[...], end} + color_match {to:\"dna\", optics:true} + set_font {from:\"dna\"} + place_sounds {from:\"dna\"} before hand-polishing.\n",
+    "- scale/rotation already pivot at layer center (width/2, height/2): never shift x/y to compensate for a zoom.\n",
+    "- Vary shot grammar every 1-2 cuts (beat-locked 0.15s ease-out snap punch-ins + holds, 3D rotateY/rotateX/perspective hero tilts, full-frame kinetic typography chapter cards, optical transitions, clean holds). Never repeat slow Ken-Burns zoom-drift (repetitive_motion) or stamp 4+ titles in one corner (monotone_caption_layout).\n",
+    "- Tell a clear 3-act story: Act 1 product hook + name -> Act 2 3 distinct feature chapters with full-frame kinetic title breaks + 1 focused screen each -> Act 3 beat-locked climax + clean end card.\n",
+    "- Never wildcard-waive (target:\"*\") off_beat or craft errors: fix the edit instead.\n\n",
     "5-Step Cinema Workflow (First-Try Right):\n",
     "- Start with status and answer inbox notes first. A person may be watching in the kino app and can leave notes, approve or undo.\n",
-    "- 1) Import all footage and audio (project import), then run status, notes brief {ask}, and look mode:\"source\" to read the Pre-Action Cheat Sheet (usable clip spans, safe zones, speech boundaries, contrast tokens).\n",
+    "- 1) Import footage and audio (project import), then run status, notes brief {ask}, and look mode:\"source\" (usable clip spans, safe zones, speech boundaries, contrast tokens).\n",
     "- 2) Study 2 vetted references into RefDna: library {topic:\"inspire\", search} -> skip doubt:/same frames slop -> save 2 high-richnessScore refs (name:\"save yt:...\").\n",
-    "- 3) Audition sound (notes {action:\"try\", kind:\"sound\"}) or render 3 contrasting 6s sketches (notes {action:\"try\", auto:true}) and inspect real frames with look {mode:\"try\"} before picking.\n",
-    "- 4) Build the full cut in 1-call DNA transfer ops: edit compose {from:\"dna\", ref, footage:[...]}, color_match {to:\"dna\", optics:true} (linear-hdr + Oklab), set_font {from:\"dna\"}, place_sounds {from:\"dna\"}, J/L-cuts (audioLead/audioTrail), audioFx, and optical transitions.\n",
-    "- 5) Inspect look mode:\"review\" and look mode:\"versus\" (structural DNA deltas), fix objective physical/legibility/sync defects with check fix:\"auto\" (taste findings are advisory), then render quality:\"final\".\n",
-    "- Every answer ends with next: the most likely next call. Read each edit's receipt instead of calling status again; refer to items by name or code (L1, s1, A1). A refused edit saves nothing: resend via retry and fix.\n",
+    "- 3) Audition sound (notes {action:\"try\", kind:\"sound\"}) or render 3 contrasting 6s sketches (notes {action:\"try\", auto:true}) and inspect with look {mode:\"try\"} before picking.\n",
+    "- 4) Build the cut via DNA ops above plus J/L-cuts (audioLead/audioTrail), audioFx, and optical transitions.\n",
+    "- 5) Inspect look mode:\"review\" and mode:\"versus\", fix objective defects with check fix:\"auto\", then render quality:\"final\".\n",
+    "- Every answer ends with next:. Read each edit's receipt instead of calling status again; refer to items by name or code (L1, s1, A1). A refused edit saves nothing: resend via retry and fix.\n",
     "- Ask stops when status next: names them (notes checkpoint). A waiting_for_you stop or 2-to-4-option choice (notes {action:\"ask\", question, options, recommend:\"A\"}) is answered in the kino app: tell them in one line, then notes wait (chat replies go in notes answer).\n",
-    "- Media belongs to the person: prefer their own files and CC/Commons sources, keep source credits, and never decode 4K or run FFmpeg grabs (use look mode:\"source\" and mark_subject).\n",
-    "- Unsure of an op's fields: library topic:\"op\". Without the kino skill: library topic:\"guide\". If kino is not running, ask the person to open the kino app.\n",
-    "- Every tool takes why (a few words) and next (what follows); project defaults to the open one and scene is a name or code (s1)."
+    "- Prefer the person's files and CC/Commons sources, keep credits, and never decode 4K or run FFmpeg grabs (use look mode:\"source\" and mark_subject). Unsure of op fields: library topic:\"op\". Without the kino skill: library topic:\"guide\". If kino is not running, ask them to open the kino app.\n",
+    "- Every tool takes why and next; project defaults to the open one and scene is a name or code (s1)."
 );
 
 /// Extra instruction paragraph included when `claude/channel` notifications are enabled.
