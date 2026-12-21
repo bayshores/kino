@@ -47,10 +47,44 @@ thread_local! {
     static CHAT_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
     /// What the feed held when last drawn, so a new message or step can follow it down.
     static CHAT_FEED_KEY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Whether the feed is pinned to the bottom (stays true unless the person scrolls up > 120px).
+    static CHAT_PINNED_BOTTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Remaining frames to re-apply `scroll_to_bottom()` after a feed change so post-layout
+    /// tall cards/thumbnails settle cleanly at the bottom without stopping halfway.
+    static CHAT_FOLLOW_FRAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Distance from the bottom (in pixels) within which the Notes feed stays pinned to follow new
+/// messages and steps.
+const CHAT_PIN_THRESHOLD_PX: f32 = 120.0;
+
+/// Pure state step for sticky auto-scroll in `follow_chat_feed`: returns
+/// `(next_pinned, should_scroll_to_bottom, next_follow_frames)`.
+fn step_chat_scroll_follow(
+    pinned: bool,
+    follow_frames: u8,
+    changed: bool,
+    max_offset: f32,
+    from_end: f32,
+) -> (bool, bool, u8) {
+    let next_pinned = if follow_frames == 0 {
+        max_offset <= 1.0 || from_end <= CHAT_PIN_THRESHOLD_PX
+    } else {
+        pinned
+    };
+    let mut frames = follow_frames;
+    if changed && next_pinned {
+        frames = 2;
+    }
+    if frames > 0 {
+        (next_pinned, true, frames - 1)
+    } else {
+        (next_pinned, false, 0)
+    }
 }
 
 /// Follows the Notes feed down when a message or step arrives, unless the person has scrolled
-/// up to read (more than a line from the end).
+/// up to read (more than `CHAT_PIN_THRESHOLD_PX` from the end).
 fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
     let scroll = CHAT_SCROLL.with(|handle| handle.clone());
     let last_live = state
@@ -64,23 +98,34 @@ fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
         .map(|p| format!("{}|{}|{}", p.done, p.total, p.awaiting_approval))
         .unwrap_or_default();
     let key = text_key(&format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
         state.chat_messages.len(),
         state
             .chat_messages
             .last()
             .map(|m| m.id.as_str())
             .unwrap_or(""),
+        state
+            .chat_messages
+            .last()
+            .map(|m| m.text.len())
+            .unwrap_or(0),
         state.live_steps.len(),
         state.live_steps.iter().filter(|s| s.done).count(),
         last_live,
         plan_sig,
     ));
-    if CHAT_FEED_KEY.with(|last| last.replace(key)) != key {
-        let from_end = f32::from(scroll.max_offset().y) + f32::from(scroll.offset().y);
-        if from_end.abs() < 48.0 {
-            scroll.scroll_to_bottom();
-        }
+    let changed = CHAT_FEED_KEY.with(|last| last.replace(key)) != key;
+    let max_offset = f32::from(scroll.max_offset().y);
+    let from_end = max_offset + f32::from(scroll.offset().y);
+    let pinned = CHAT_PINNED_BOTTOM.with(|p| p.get());
+    let follow_frames = CHAT_FOLLOW_FRAMES.with(|f| f.get());
+    let (next_pinned, should_scroll, next_follow) =
+        step_chat_scroll_follow(pinned, follow_frames, changed, max_offset, from_end);
+    CHAT_PINNED_BOTTOM.with(|p| p.set(next_pinned));
+    CHAT_FOLLOW_FRAMES.with(|f| f.set(next_follow));
+    if should_scroll {
+        scroll.scroll_to_bottom();
     }
     scroll
 }
@@ -1548,6 +1593,24 @@ fn step_group_label(summary: &str, count: usize) -> String {
     }
 }
 
+/// Active present-tense plural group label while at least one step in the group is running.
+fn step_group_running_label(summary: &str, count: usize) -> String {
+    match summary {
+        "Running a command" => format!("Running {count} commands"),
+        "Reading a file" => format!("Reading {count} files"),
+        "Writing a file" => format!("Updating {count} files"),
+        "Searching files" => format!("Searching files ({count})"),
+        "Searching the web" => format!("Searching the web ({count})"),
+        "Editing" => format!("Editing scene ({count})"),
+        "Checking the video" => format!("Checking video ({count})"),
+        "Looking at frames" => format!("Looking at frames ({count})"),
+        "Writing the plan" => format!("Updating plan ({count})"),
+        "Inspecting layers" => format!("Inspecting layers ({count})"),
+        "Searching library" => format!("Searching library ({count})"),
+        other => format!("{other} ({count})"),
+    }
+}
+
 /// Warm accent color for the vertical left state bar on an actively running step.
 fn running_bar_accent(theme: &KinoTheme) -> Hsla {
     if theme.mode == ThemeMode::Dark {
@@ -1555,6 +1618,36 @@ fn running_bar_accent(theme: &KinoTheme) -> Hsla {
     } else {
         hex(0xd94826)
     }
+}
+
+/// Calm breathing vertical left state bar for an actively running single step or group.
+fn step_running_bar(key: SharedString, bar_h: f32, active: bool, theme: &KinoTheme) -> Div {
+    let accent = running_bar_accent(theme);
+    div()
+        .w(px(3.0))
+        .h(px(bar_h))
+        .flex_shrink_0()
+        .child(crate::motion::loop_canvas(
+            key,
+            active,
+            move |bounds, age, still, window| {
+                let alpha = if still || age.is_none() {
+                    0.88
+                } else {
+                    let t = age.unwrap_or(0.0);
+                    let wave = 0.5 + 0.5 * (t * std::f32::consts::TAU / 5.2).sin();
+                    0.55 + 0.45 * wave
+                };
+                window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: Corners::all(px(1.5)),
+                    background: accent.opacity(alpha).into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+            },
+        ))
 }
 
 /// True when a target string looks like a noisy inline shell/script snippet rather than a
@@ -1757,12 +1850,13 @@ enum FeedEntry<'a> {
     },
 }
 
-/// Collapses consecutive finished, non-failed, non-guarded calls with the same summary into
-/// calm expandable groups so command bursts read smoothly instead of flickering raw rows.
+/// Collapses consecutive non-failed, non-guarded calls with the same summary into calm
+/// expandable groups, including a trailing in-flight step so starting the next call in a burst
+/// never bounces row counts or `+N earlier`.
 fn group_work_steps<'a>(steps: &'a [WorkStep]) -> Vec<FeedEntry<'a>> {
     let mut out: Vec<FeedEntry<'a>> = Vec::new();
     for (ix, step) in steps.iter().enumerate() {
-        let can_group = step.done && !step.failed && step.places.is_empty();
+        let can_group = !step.failed && step.places.is_empty();
         if can_group {
             match out.last_mut() {
                 Some(FeedEntry::Group { summary, items }) if *summary == step.summary => {
@@ -1770,8 +1864,7 @@ fn group_work_steps<'a>(steps: &'a [WorkStep]) -> Vec<FeedEntry<'a>> {
                     continue;
                 }
                 Some(FeedEntry::Single(prev_ix, prev_step))
-                    if prev_step.done
-                        && !prev_step.failed
+                    if !prev_step.failed
                         && prev_step.places.is_empty()
                         && prev_step.summary == step.summary =>
                 {
@@ -1824,33 +1917,12 @@ where
     };
     let dark = theme.mode == ThemeMode::Dark;
     let mark = if !step.done {
-        let accent = running_bar_accent(theme);
-        let active = animate_running;
-        div()
-            .w(px(3.0))
-            .h(px(bar_h))
-            .flex_shrink_0()
-            .child(crate::motion::loop_canvas(
-                SharedString::from(format!("step-live-bar-{step_key}")),
-                active,
-                move |bounds, age, still, window| {
-                    let alpha = if still || age.is_none() {
-                        0.88
-                    } else {
-                        let t = age.unwrap_or(0.0);
-                        let wave = 0.5 + 0.5 * (t * std::f32::consts::TAU / 5.2).sin();
-                        0.55 + 0.45 * wave
-                    };
-                    window.paint_quad(PaintQuad {
-                        bounds,
-                        corner_radii: Corners::all(px(1.5)),
-                        background: accent.opacity(alpha).into(),
-                        border_widths: Edges::all(px(0.0)),
-                        border_color: transparent_black(),
-                        border_style: BorderStyle::Solid,
-                    });
-                },
-            ))
+        let bar_key = if indented {
+            SharedString::from(format!("step-live-bar-child-{step_key}"))
+        } else {
+            SharedString::from(format!("step-live-bar-{step_key}"))
+        };
+        step_running_bar(bar_key, bar_h, animate_running, theme)
     } else if step.failed {
         div()
             .w(px(3.0))
@@ -2106,10 +2178,12 @@ where
     for entry in entries.into_iter().skip(hidden) {
         match entry {
             FeedEntry::Single(ix, step) => {
-                let key = step_keys[ix].clone();
+                let first_key = step_keys[ix].clone();
+                let entry_id = SharedString::from(format!("feed-entry-{first_key}"));
+                let entry_is_done = step.done;
                 let block = render_single_step_row(
                     step,
-                    key.clone(),
+                    first_key,
                     open_steps,
                     saved_refs,
                     animate_running,
@@ -2118,33 +2192,145 @@ where
                     fonts,
                     on_event.clone(),
                 );
-                rows = rows.child(
-                    crate::motion::entrance(SharedString::from(format!("step-{key}")), block)
-                        .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                        .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-                );
+                if !entry_is_done && animate_running {
+                    rows = rows.child(
+                        crate::motion::entrance(entry_id, block)
+                            .duration(std::time::Duration::from_millis(160))
+                            .rise(4.0),
+                    );
+                } else {
+                    rows = rows.child(block.id(entry_id));
+                }
             }
             FeedEntry::Group { summary, items } => {
                 let first_key = items
                     .first()
                     .map(|(ix, _)| step_keys[*ix].clone())
                     .unwrap_or_else(|| list_id.to_string());
+                let entry_id = SharedString::from(format!("feed-entry-{first_key}"));
                 let group_key = format!("grp-{first_key}");
                 let expanded = open_steps.contains(&group_key);
-                let label = step_group_label(&summary, items.len());
+                let any_running = items.iter().any(|(_, s)| !s.done);
+                let all_running = items.iter().all(|(_, s)| !s.done);
+                let label = if any_running {
+                    step_group_running_label(&summary, items.len())
+                } else {
+                    step_group_label(&summary, items.len())
+                };
+                let running_detail = if any_running {
+                    items
+                        .iter()
+                        .rev()
+                        .find(|(_, s)| !s.done)
+                        .and_then(|(_, s)| {
+                            let (title, sub) = step_row_copy(s);
+                            if !title.eq_ignore_ascii_case(&summary) {
+                                Some(title)
+                            } else {
+                                sub
+                            }
+                        })
+                } else {
+                    None
+                };
                 let group_thumb = items
                     .iter()
                     .rev()
                     .find_map(|(_, s)| matching_step_strip(s, saved_refs));
                 let toggle = on_event.clone();
                 let click_key = group_key.clone();
-                let hover_bg = theme.fg0.opacity(0.035);
+                let row_bg = if any_running {
+                    if dark { hex(0x1c212d) } else { hex(0xffffff) }
+                } else {
+                    transparent_black()
+                };
+                let row_shadows = if any_running && !dark {
+                    vec![gpui::BoxShadow {
+                        color: hexa(0x12161f12),
+                        offset: gpui::point(px(0.0), px(4.0)),
+                        blur_radius: px(12.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let hover_bg = if any_running {
+                    row_bg
+                } else {
+                    theme.fg0.opacity(0.035)
+                };
                 let bar_h = if group_thumb.is_some() { 32.0 } else { 18.0 };
+                let mark = if any_running {
+                    step_running_bar(
+                        SharedString::from(format!("step-live-bar-{first_key}")),
+                        bar_h,
+                        animate_running,
+                        theme,
+                    )
+                } else {
+                    div()
+                        .w(px(3.0))
+                        .h(px(bar_h))
+                        .flex_shrink_0()
+                        .rounded(px(999.0))
+                        .bg(theme.ok.opacity(if dark { 0.55 } else { 0.65 }))
+                };
+                let label_ink = if any_running { theme.fg0 } else { theme.fg_mid };
+                let label_el = if let Some(detail) = running_detail {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_baseline()
+                        .gap(px(8.0))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w(px(200.0))
+                                .font_family(fonts.display.clone())
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(label_ink)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .font_family(fonts.ui_sans.clone())
+                                .text_size(px(12.0))
+                                .text_color(quiet_ink(theme))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(detail),
+                        )
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .font_family(fonts.display.clone())
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(label_ink)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label)
+                };
                 let mut header = div()
                     .id(SharedString::from(format!("step-group-{group_key}")))
                     .w_full()
                     .min_h(px(34.0))
                     .rounded(px(10.0))
+                    .bg(row_bg)
+                    .shadow(row_shadows)
                     .px(px(10.0))
                     .py(px(7.0))
                     .flex()
@@ -2156,27 +2342,8 @@ where
                     .on_click(move |_, window, cx| {
                         toggle(DrawerEvent::ToggleWorkSteps(click_key.clone()), window, cx);
                     })
-                    .child(
-                        div()
-                            .w(px(3.0))
-                            .h(px(bar_h))
-                            .flex_shrink_0()
-                            .rounded(px(999.0))
-                            .bg(theme.ok.opacity(if dark { 0.55 } else { 0.65 })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .font_family(fonts.display.clone())
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_mid)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(label),
-                    )
+                    .child(mark)
+                    .child(label_el)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -2231,7 +2398,7 @@ where
                                     ck,
                                     &open_clone,
                                     &saved_clone,
-                                    false,
+                                    animate_running,
                                     true,
                                     &theme_clone,
                                     &fonts_clone,
@@ -2242,11 +2409,15 @@ where
                         },
                     ),
                 );
-                rows = rows.child(
-                    crate::motion::entrance(SharedString::from(format!("step-{group_key}")), block)
-                        .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                        .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-                );
+                if all_running && animate_running {
+                    rows = rows.child(
+                        crate::motion::entrance(entry_id, block)
+                            .duration(std::time::Duration::from_millis(160))
+                            .rise(4.0),
+                    );
+                } else {
+                    rows = rows.child(block.id(entry_id));
+                }
             }
         }
     }
@@ -4537,6 +4708,128 @@ mod status_and_edits_tests {
         assert!(matches!(&grouped[1], FeedEntry::Single(_, s) if s.summary == "Editing"));
         assert!(matches!(&grouped[2], FeedEntry::Single(_, s) if !s.done));
         assert_eq!(step_group_label("Running a command", 3), "Ran 3 commands");
+    }
+
+    #[test]
+    fn group_work_steps_keeps_trailing_running_step_in_same_group() {
+        let mk = |summary: &str, done: bool| WorkStep {
+            summary: summary.into(),
+            done,
+            ..Default::default()
+        };
+        let four_done = vec![
+            mk("Reading a file", true),
+            mk("Reading a file", true),
+            mk("Reading a file", true),
+            mk("Reading a file", true),
+        ];
+        let mut five_with_running = four_done.clone();
+        five_with_running.push(mk("Reading a file", false));
+        let mut five_done = four_done.clone();
+        five_done.push(mk("Reading a file", true));
+
+        let g4 = group_work_steps(&four_done);
+        let g5_running = group_work_steps(&five_with_running);
+        let g5_done = group_work_steps(&five_done);
+
+        // Starting and finishing file #5 keeps entries.len() constant so `+N earlier` never bounces.
+        assert_eq!(g4.len(), 1);
+        assert_eq!(g5_running.len(), 1);
+        assert_eq!(g5_done.len(), 1);
+        assert!(matches!(
+            &g5_running[0],
+            FeedEntry::Group { summary, items }
+                if summary == "Reading a file"
+                    && items.len() == 5
+                    && items.iter().any(|(_, s)| !s.done)
+        ));
+
+        // Failed and macOS-guarded steps still break out as prominent single rows.
+        let mut with_failed = four_done.clone();
+        with_failed.push(WorkStep {
+            summary: "Reading a file".into(),
+            done: true,
+            failed: true,
+            ..Default::default()
+        });
+        let g_failed = group_work_steps(&with_failed);
+        assert_eq!(g_failed.len(), 2);
+        assert!(matches!(&g_failed[1], FeedEntry::Single(_, s) if s.failed));
+
+        let mut with_places = four_done;
+        with_places.push(WorkStep {
+            summary: "Reading a file".into(),
+            done: false,
+            places: vec!["Desktop".into()],
+            ..Default::default()
+        });
+        let g_places = group_work_steps(&with_places);
+        assert_eq!(g_places.len(), 2);
+        assert!(matches!(&g_places[1], FeedEntry::Single(_, s) if !s.places.is_empty()));
+    }
+
+    #[test]
+    fn step_group_running_label_produces_present_tense_labels() {
+        assert_eq!(
+            step_group_running_label("Reading a file", 5),
+            "Reading 5 files"
+        );
+        assert_eq!(
+            step_group_running_label("Looking at frames", 2),
+            "Looking at frames (2)"
+        );
+        assert_eq!(
+            step_group_running_label("Searching library", 3),
+            "Searching library (3)"
+        );
+        assert_eq!(
+            step_group_running_label("Searching the web", 4),
+            "Searching the web (4)"
+        );
+        assert_eq!(
+            step_group_running_label("Running a command", 6),
+            "Running 6 commands"
+        );
+        assert_eq!(
+            step_group_running_label("Writing a file", 2),
+            "Updating 2 files"
+        );
+        assert_eq!(
+            step_group_running_label("Checking the video", 2),
+            "Checking video (2)"
+        );
+        assert_eq!(
+            step_group_running_label("Custom tool", 3),
+            "Custom tool (3)"
+        );
+    }
+
+    #[test]
+    fn chat_scroll_follow_stays_pinned_for_tall_cards_and_respects_scroll_up() {
+        // Frame 1: pinned at bottom, new tall card arrives -> scroll and arm post-layout frame.
+        let (pinned, scroll, frames) = step_chat_scroll_follow(true, 0, true, 500.0, 0.0);
+        assert!(pinned);
+        assert!(scroll);
+        assert_eq!(frames, 1);
+
+        // Frame 2: post-layout frame sees 180px new height before scroll settles -> stays pinned and
+        // scrolls to bottom a second time to catch the full card height.
+        let (pinned, scroll, frames) = step_chat_scroll_follow(pinned, frames, false, 680.0, 180.0);
+        assert!(pinned);
+        assert!(scroll);
+        assert_eq!(frames, 0);
+
+        // Frame 3: user scrolls up 200px to read history -> unpins and does not jump on updates.
+        let (pinned, scroll, frames) = step_chat_scroll_follow(pinned, frames, true, 680.0, 200.0);
+        assert!(!pinned);
+        assert!(!scroll);
+        assert_eq!(frames, 0);
+
+        // Frame 4: user scrolls back within 120px of bottom -> re-pins and follows next update.
+        let (pinned, scroll, frames) = step_chat_scroll_follow(pinned, frames, true, 680.0, 96.0);
+        assert!(pinned);
+        assert!(scroll);
+        assert_eq!(frames, 1);
     }
 
     #[test]
