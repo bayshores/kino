@@ -121,9 +121,6 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
   Studio, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/), "Sintel" (Copyright Blender
   Foundation, CC BY 3.0, https://creativecommons.org/licenses/by/3.0/) and a Rive animation
   (MIT). Details: [CREDITS.md](crates/kino-ui/assets/studio/CREDITS.md).
-- **README demo clips** (`docs/demos/ride.gif` and `docs/demos/reel.gif`): incorporate stock video
-  clips from Mixkit (https://mixkit.co) under the Mixkit Stock Video Free License. These two demo
-  GIFs are excluded from kino's AGPL-3.0 license and may not be redistributed as standalone stock.
 - **Test fixtures** (not shipped in the Mac app): Rive animation fixture (MIT,
   [assets/test-fixtures/rive/SOURCES.md](assets/test-fixtures/rive/SOURCES.md)) and Noto Sans Hebrew
   test font (SIL OFL-1.1,
