@@ -7,7 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-20
 
-- Live animated 2D SVG stage titles.
+- 20 animated custom 2D SVG stage titles per project.
 - Fixed audio glitch when scrubbing the timeline.
 - Active model indicator and safe mid-chat switcher.
 - Multi-provider Swarm panel inside the chat drawer.

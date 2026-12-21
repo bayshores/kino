@@ -107,6 +107,11 @@ fn main() {
         multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep.as_deref());
         return;
     }
+    if let Some(dir) = std::env::var_os("KINO_WORDMARK_QA_DIR") {
+        let out_dir = PathBuf::from(dir);
+        kino_ui::capture_wordmark_qa_pngs(&out_dir);
+        return;
+    }
     if std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA").is_some() {
         capture_model_swarm_recorder_qa_pngs();
         return;

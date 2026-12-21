@@ -5,11 +5,11 @@
 //!    agent touches launches smoothly from below the bottom edge across 5 non-overlapping lanes
 //!    and drifts gently upward until floating cleanly out of view at the top. Rapid bursts of
 //!    agent file reads enqueue cleanly instead of strobing or flashing the screen.
-//! 2. **Foreground animated 2D vector SVG centerpiece**: a bespoke 2D editorial SVG wordmark
-//!    (`kino is cooking`, `finding the rhythm`, `cutting the edit`, `locking to the beat`, etc.,
-//!    varied per project and phase) animated live at 60fps on macOS Metal with an unbroken hollow
-//!    outline fill-reveal wave, serene editorial ink sheen, rotating `i`-dot stars, and a quiet
-//!    phase line below it.
+//! 2. **Foreground animated 2D vector SVG centerpiece**: one of 20 bespoke 2D anime/graphic-design
+//!    SVG wordmarks (`kino is cooking`, `let kino cook`, `locked in`, `ON THE EDIT`, etc.), chosen
+//!    pseudorandomly per project with no manual cycle button, animated live on macOS Metal via
+//!    direct SVG path manipulation (katana splits, bezier brush draw-on, cel plate snaps,
+//!    slit-scan beat pulses, splice cascades, origami unfolding, cutout stamps, and blade glints).
 //!
 //! Zero glowy background orbs, zero 4-corner frame brackets, zero React card boxes, zero 1px grid
 //! hairlines, zero clipped side text, zero rapid strobe switches, and zero idle CPU when settled,
@@ -29,7 +29,7 @@ use gpui::{
 
 use crate::desk::DeskItem;
 use crate::desk_cards::{RotatedCard, flipbook_deck, picture_eligible_for_stage};
-use crate::desk_wordmark::{StageWordmark, WordmarkMood, project_seed, render_animated_wordmark};
+use crate::desk_wordmark::{StageWordmark, project_seed, render_animated_wordmark};
 use crate::motion::motion_reduced;
 use crate::state::AppState;
 use crate::theme::{BundledFonts, KinoTheme, ThemeMode, hex};
@@ -182,64 +182,6 @@ fn is_internal_doc_name(name: &str) -> bool {
             | "3d.md"
             | "plan.md"
     )
-}
-
-/// Classifies the current agent state into a curated `WordmarkMood`.
-///
-/// Inspects `state.voice.work_phase` and `active_step.summary` (never shell-command or file-search
-/// `detail` text) so a file search mentioning `"song"` or `"music"` never snaps the mood away from
-/// crafting/research.
-fn detect_wordmark_mood(state: &AppState) -> WordmarkMood {
-    let active_step = state
-        .live_steps
-        .iter()
-        .rev()
-        .find(|s| !s.done)
-        .or_else(|| state.live_steps.last());
-
-    let primary = format!(
-        "{} {}",
-        state.voice.work_phase,
-        active_step.map(|s| s.summary.as_str()).unwrap_or(""),
-    )
-    .to_ascii_lowercase();
-
-    let is_polishing = primary.contains("looking at frames")
-        || primary.contains("checking")
-        || primary.contains("polish")
-        || primary.contains("review");
-    if is_polishing {
-        return WordmarkMood::Polishing;
-    }
-
-    let is_editing = primary.contains("editing")
-        || primary.contains("building")
-        || primary.contains("render")
-        || primary.contains("timeline")
-        || primary.contains("scene")
-        || primary.contains("compose");
-    if is_editing {
-        return WordmarkMood::Editing;
-    }
-
-    let is_sound_phase = primary.contains("sound")
-        || primary.contains("audio")
-        || primary.contains("mix")
-        || primary.contains("beat")
-        || primary.contains("bpm")
-        || primary.contains("measur")
-        || primary.contains("stems")
-        || primary.contains("voice")
-        || primary.contains("music");
-    let sound_just_added = matches!(
-        state.desk.last().map(|e| &e.item),
-        Some(DeskItem::Sound { .. })
-    );
-    if is_sound_phase || sound_just_added {
-        return WordmarkMood::Sound;
-    }
-
-    WordmarkMood::Cooking
 }
 
 /// Extracts a calm, human-readable subtitle describing what the agent is currently working on.
@@ -479,11 +421,10 @@ fn resolve_stage_mode(state: &AppState, working: bool) -> StageModeKind {
         };
     }
 
-    // Priority 2: Active crafting stage with custom SVG display centerpiece + rising stream.
+    // Priority 2: Active crafting stage with bespoke pseudorandom SVG centerpiece + rising stream.
     if working {
         let seed = project_seed(&state.project.id, &state.project.title);
-        let mood = detect_wordmark_mood(state);
-        let wordmark = StageWordmark::pick(mood, seed);
+        let wordmark = StageWordmark::for_project(seed);
         let subtitle = live_activity_subtitle(state);
         let access_notice = active_access.map(|(places, _)| {
             format!(
@@ -1337,8 +1278,8 @@ fn render_crafting_stage(
 
                 let mut center_inner = div()
                     .relative()
-                    .left(px(pose.px * 3.5))
-                    .top(px(pose.py * 2.0 + pose.float_a * 2.4))
+                    .left(px(pose.px * 2.5))
+                    .top(px(pose.py * 1.5))
                     .px(px(20.0))
                     .py(px(12.0))
                     .flex()
@@ -1618,22 +1559,23 @@ mod tests {
                 ..
             }
         ));
-        // Mentioning "song" in a file-search detail must NOT flip mood to Sound.
-        assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Cooking);
-
-        // Actual audio/music summary or newly added Sound desk item flips cleanly to Sound.
+        // Same project always keeps the exact same pseudorandomly chosen wordmark across phases.
+        let StageModeKind::Crafting {
+            wordmark: first_wm, ..
+        } = resolve_stage_mode(&s, true)
+        else {
+            panic!("expected Crafting stage");
+        };
         s.live_steps.push(WorkStep {
             summary: "Measuring soundtrack beats".into(),
             done: false,
             ..Default::default()
         });
-        assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Sound);
+        assert!(matches!(
+            resolve_stage_mode(&s, true),
+            StageModeKind::Crafting { wordmark, .. } if wordmark == first_wm
+        ));
 
-        s.live_steps.push(WorkStep {
-            summary: "Searching files".into(),
-            done: false,
-            ..Default::default()
-        });
         s.desk.push(DeskEntry {
             key: "snd-1".into(),
             item: DeskItem::Sound {
@@ -1642,22 +1584,10 @@ mod tests {
                 peaks: vec![0.4, 0.8],
             },
         });
-        assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Sound);
-
-        s.live_steps.push(WorkStep {
-            summary: "Editing".into(),
-            detail: "Cut intro shots on beat".into(),
-            done: false,
-            ..Default::default()
-        });
-        assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Editing);
-
-        s.live_steps.push(WorkStep {
-            summary: "Looking at frames".into(),
-            done: false,
-            ..Default::default()
-        });
-        assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Polishing);
+        assert!(matches!(
+            resolve_stage_mode(&s, true),
+            StageModeKind::Crafting { wordmark, .. } if wordmark == first_wm
+        ));
 
         // Active macOS guarded-folder prompt while working stays in Crafting with an inline
         // amber notice instead of unmounting the rising stream.
@@ -1716,20 +1646,20 @@ mod tests {
     #[test]
     fn wordmark_dwell_hysteresis_holds_phrase_for_twelve_seconds() {
         let mut stream = RisingStreamState::default();
-        stream.tick(0.016, true, "Searching", Some(StageWordmark::StudyingCraft));
-        assert_eq!(stream.shown_wordmark, Some(StageWordmark::StudyingCraft));
+        stream.tick(0.016, true, "Searching", Some(StageWordmark::InTheLab));
+        assert_eq!(stream.shown_wordmark, Some(StageWordmark::InTheLab));
 
         // Requesting a new phrase before WORDMARK_HOLD_SECS keeps the current phrase steady.
         for _ in 0..100 {
-            stream.tick(0.1, true, "Mixing", Some(StageWordmark::LockingBeat));
+            stream.tick(0.1, true, "Mixing", Some(StageWordmark::OnTheEdit));
         }
-        assert_eq!(stream.shown_wordmark, Some(StageWordmark::StudyingCraft));
+        assert_eq!(stream.shown_wordmark, Some(StageWordmark::InTheLab));
 
         // Once >= WORDMARK_HOLD_SECS have elapsed, the phrase transitions cleanly.
         for _ in 0..30 {
-            stream.tick(0.1, true, "Mixing", Some(StageWordmark::LockingBeat));
+            stream.tick(0.1, true, "Mixing", Some(StageWordmark::OnTheEdit));
         }
-        assert_eq!(stream.shown_wordmark, Some(StageWordmark::LockingBeat));
+        assert_eq!(stream.shown_wordmark, Some(StageWordmark::OnTheEdit));
     }
 
     #[test]
@@ -1747,7 +1677,7 @@ mod tests {
             0.016,
             true,
             "Reading files",
-            Some(StageWordmark::KinoCooking),
+            Some(StageWordmark::KinoIsCooking),
         );
 
         // Pre-seeded with 4 staggered particles across distinct lanes.
@@ -1760,7 +1690,7 @@ mod tests {
                 0.05,
                 true,
                 "Reading files",
-                Some(StageWordmark::KinoCooking),
+                Some(StageWordmark::KinoIsCooking),
             );
             assert!(stream.particles.len() <= MAX_ACTIVE_PARTICLES);
         }
@@ -1789,7 +1719,7 @@ mod tests {
             false,
             &sample,
             "Searching library",
-            Some(StageWordmark::KinoCooking),
+            Some(StageWordmark::KinoIsCooking),
             t0,
         );
         assert!(running1);
@@ -1799,14 +1729,14 @@ mod tests {
             false,
             &sample,
             "Searching library",
-            Some(StageWordmark::KinoCooking),
+            Some(StageWordmark::KinoIsCooking),
             t0 + Duration::from_millis(80),
         );
         assert!(running2);
         assert!(pose2.float_a.abs() > 0.0);
         assert!(pose2.active_secs > 0.0);
         assert!(!pose2.particles.is_empty());
-        assert_eq!(pose2.wordmark, Some(StageWordmark::KinoCooking));
+        assert_eq!(pose2.wordmark, Some(StageWordmark::KinoIsCooking));
 
         let (reduced_pose, reduced_running) = st.step(
             true,
@@ -1814,7 +1744,7 @@ mod tests {
             true,
             &sample,
             "Searching library",
-            Some(StageWordmark::KinoCooking),
+            Some(StageWordmark::KinoIsCooking),
             t0 + Duration::from_millis(160),
         );
         assert_eq!(reduced_pose.float_a, 0.0);

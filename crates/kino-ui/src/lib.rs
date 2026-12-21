@@ -70,6 +70,7 @@ pub use components::{
     top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
+pub use desk_wordmark::capture_wordmark_qa_pngs;
 pub use drawer::{
     DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
 };
