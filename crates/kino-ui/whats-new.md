@@ -8,6 +8,10 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-20
 
 - Live animated 2D SVG stage titles.
+- Fixed audio glitch when scrubbing the timeline.
+- Active model indicator and safe mid-chat switcher.
+- Multi-provider Swarm panel inside the chat drawer.
+- Unified Screen Recorder topbar button and controls.
 - Recent videos appear first in the project switcher.
 - Live stage shows active steps while researching.
 - Queue next prompts or steer the agent mid-turn.

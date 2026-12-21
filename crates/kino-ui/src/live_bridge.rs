@@ -207,6 +207,49 @@ pub enum UiCommand {
     },
     /// The person's Stop on the top bar's recording button: the agent is told at its next step.
     StopRecording,
+    /// Probes macOS Screen Recording permission and open windows/displays.
+    ProbeRecorder,
+    /// Starts a screen recording from the topbar popover.
+    StartRecording {
+        target: Value,
+        audio: bool,
+        mic: bool,
+        name: Option<String>,
+    },
+    /// Pauses or resumes the active screen recording.
+    PauseResumeRecording {
+        pause: bool,
+    },
+    /// Drops a named cue mark into the active screen recording.
+    MarkRecording {
+        label: String,
+    },
+    /// Dismisses the last saved recording notice inside the popover.
+    DismissLastRecording,
+    /// Safely switches the active chat thread's provider, model, effort, or session.
+    SwitchChatModel {
+        provider: String,
+        model: Option<String>,
+        effort: Option<String>,
+        reset_session: bool,
+        stop_active: bool,
+    },
+    /// Launches a concurrent multi-provider Swarm session on the open project.
+    LaunchSwarm {
+        goal: String,
+        slots: Vec<crate::state::SwarmSlotDraft>,
+    },
+    /// Sends a steer coordination note to active swarm workers.
+    SteerSwarm {
+        worker_id: Option<String>,
+        note: String,
+    },
+    /// Cancels a single worker in the open project's active swarm.
+    StopSwarmWorker {
+        worker_id: String,
+    },
+    /// Cancels every active worker in the open project's swarm.
+    StopAllSwarm,
     CreateShare {
         role: String,
         label: String,
@@ -357,6 +400,16 @@ pub struct WorkspaceSyncPayload {
     pub held: bool,
     /// Seconds the screen recording has run, while one runs (`project {action:"record"}`).
     pub recording_secs: Option<u64>,
+    /// Live snapshot of the screen recorder (active/paused/clock/marks/last saved).
+    pub recording_snapshot: kino_agent::recorder::RecordingSnapshot,
+    /// Provider key that owns the active chat thread (`claude-code`, `codex`, `agy`).
+    pub active_chat_provider: Option<String>,
+    /// True when the active chat thread holds a CLI resume session id.
+    pub active_chat_has_session: bool,
+    /// Message count in the active chat thread.
+    pub active_chat_message_count: usize,
+    /// Active or most recent persisted swarm session for the open project.
+    pub swarm_session: Option<kino_agent::swarm::SwarmSession>,
     pub share_links: Vec<ShareLinkItem>,
     pub last_created_share_url: Option<String>,
     pub stage_theme_id: String,
@@ -397,8 +450,17 @@ impl WorkspaceSyncPayload {
         state.folders = self.folders.clone();
         state.held = self.held;
         state.agent_missing = self.agent_missing.clone();
-        state.recording = self.recording_secs.is_some();
-        state.recording_elapsed_secs = self.recording_secs.unwrap_or(0);
+        state.recording = self.recording_secs.is_some() || self.recording_snapshot.active;
+        state.recording_elapsed_secs = if self.recording_snapshot.active {
+            self.recording_snapshot.elapsed_secs
+        } else {
+            self.recording_secs.unwrap_or(0)
+        };
+        state.recorder_snapshot = self.recording_snapshot.clone();
+        state.active_chat_provider = self.active_chat_provider.clone();
+        state.active_chat_has_session = self.active_chat_has_session;
+        state.active_chat_message_count = self.active_chat_message_count;
+        state.swarm_session = self.swarm_session.clone();
 
         let prev_reduce_motion = state.settings.reduce_motion;
         let prev_reduce_transparency = state.settings.reduce_transparency;
@@ -640,6 +702,13 @@ pub enum LiveEvent {
         project_id: String,
         rev: u64,
         path: Option<PathBuf>,
+    },
+    /// Results of probing macOS Screen Recording permissions and capture targets.
+    RecorderProbe {
+        screen_permission: Option<bool>,
+        windows: Vec<crate::state::RecorderTargetOption>,
+        displays: Vec<crate::state::RecorderTargetOption>,
+        error: Option<String>,
     },
 }
 
@@ -1766,6 +1835,30 @@ pub fn build_clean_empty_state(
         permissions_active_step: None,
         permissions_active_folder: None,
         permissions_hint: None,
+        model_switch_open: false,
+        model_switch_provider: None,
+        model_switch_pending: None,
+        active_chat_provider: None,
+        active_chat_has_session: false,
+        active_chat_message_count: 0,
+        swarm_open: false,
+        swarm_goal_draft: String::new(),
+        swarm_slots: Vec::new(),
+        swarm_session: None,
+        swarm_steer_draft: String::new(),
+        recorder_popover_open: false,
+        recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+        recorder_permission_screen: None,
+        recorder_target_mode: crate::state::RecorderTargetMode::Window,
+        recorder_windows: Vec::new(),
+        recorder_displays: Vec::new(),
+        recorder_selected_target_id: None,
+        recorder_system_audio: true,
+        recorder_mic: false,
+        recorder_mark_draft: String::new(),
+        recorder_name_draft: String::new(),
+        recorder_loading: false,
+        recorder_error: None,
     }
 }
 
@@ -3326,6 +3419,570 @@ async fn handle_ui_command(
             push_event(queue, notify, flash);
         }
 
+        UiCommand::ProbeRecorder => {
+            let mut probe_err: Option<String> = None;
+            let screen_permission = match service
+                .recorder()
+                .step(service, &json!({ "step": "permissions" }), None, true)
+                .await
+            {
+                Ok((data, _)) => data.get("screen").and_then(Value::as_bool),
+                Err(err) => {
+                    probe_err = Some(err.to_string());
+                    None
+                }
+            };
+            let mut windows = Vec::new();
+            let mut displays = Vec::new();
+            if screen_permission != Some(false) && probe_err.is_none() {
+                if let Ok((data, _)) = service
+                    .recorder()
+                    .step(service, &json!({ "step": "windows" }), None, true)
+                    .await
+                    && let Some(items) = data.get("windows").and_then(Value::as_array)
+                {
+                    for item in items {
+                        let Some(id) = item.get("id").and_then(Value::as_u64).or_else(|| {
+                            item.get("id")
+                                .and_then(Value::as_f64)
+                                .map(|v| v.round() as u64)
+                        }) else {
+                            continue;
+                        };
+                        let app = item
+                            .get("app")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Window")
+                            .trim();
+                        let win_title = item
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let title = if win_title.is_empty() {
+                            app.to_string()
+                        } else {
+                            format!("{app} - {win_title}")
+                        };
+                        let w = item.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                        let h = item.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                        let subtitle = if w > 0.0 && h > 0.0 {
+                            format!("{}x{}", w.round() as u64, h.round() as u64)
+                        } else {
+                            String::new()
+                        };
+                        windows.push(crate::state::RecorderTargetOption {
+                            id,
+                            is_display: false,
+                            title,
+                            subtitle,
+                            main: false,
+                        });
+                    }
+                }
+                if let Ok((data, _)) = service
+                    .recorder()
+                    .step(service, &json!({ "step": "displays" }), None, true)
+                    .await
+                    && let Some(items) = data.get("displays").and_then(Value::as_array)
+                {
+                    for item in items {
+                        let Some(id) = item.get("id").and_then(Value::as_u64).or_else(|| {
+                            item.get("id")
+                                .and_then(Value::as_f64)
+                                .map(|v| v.round() as u64)
+                        }) else {
+                            continue;
+                        };
+                        let main = item.get("main").and_then(Value::as_bool) == Some(true);
+                        let w = item.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                        let h = item.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                        let title = if main {
+                            format!("Display {id} (Main)")
+                        } else {
+                            format!("Display {id}")
+                        };
+                        let subtitle = if w > 0.0 && h > 0.0 {
+                            format!("{}x{}", w.round() as u64, h.round() as u64)
+                        } else {
+                            String::new()
+                        };
+                        displays.push(crate::state::RecorderTargetOption {
+                            id,
+                            is_display: true,
+                            title,
+                            subtitle,
+                            main,
+                        });
+                    }
+                }
+            }
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RecorderProbe {
+                    screen_permission,
+                    windows,
+                    displays,
+                    error: probe_err,
+                },
+            );
+            emit_full_sync(service, bridge_state, queue, notify).await;
+        }
+
+        UiCommand::StartRecording {
+            target,
+            audio,
+            mic,
+            name,
+        } => {
+            let pid = service.current_project().read();
+            let mut opts = json!({
+                "step": "start",
+                "target": target,
+                "audio": audio,
+                "mic": mic,
+            });
+            if let Some(clean_name) = name.filter(|s| !s.trim().is_empty())
+                && let Some(obj) = opts.as_object_mut()
+            {
+                obj.insert("name".to_string(), json!(clean_name.trim()));
+            }
+            let flash = match service.recorder().step(service, &opts, pid, true).await {
+                Ok(_) => LiveEvent::StatusFlash("Recording started.".to_string()),
+                Err(err) => LiveEvent::ErrorFlash(format!("Could not start recording: {err}")),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::PauseResumeRecording { pause } => {
+            let step = if pause { "pause" } else { "resume" };
+            let flash = match service
+                .recorder()
+                .step(service, &json!({ "step": step }), None, true)
+                .await
+            {
+                Ok(_) => LiveEvent::StatusFlash(
+                    if pause {
+                        "Recording paused."
+                    } else {
+                        "Recording resumed."
+                    }
+                    .to_string(),
+                ),
+                Err(err) => LiveEvent::ErrorFlash(format!("Could not {step} recording: {err}")),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::MarkRecording { label } => {
+            let clean = label.trim();
+            if clean.is_empty() {
+                return;
+            }
+            let flash = match service
+                .recorder()
+                .step(
+                    service,
+                    &json!({ "step": "mark", "label": clean }),
+                    None,
+                    true,
+                )
+                .await
+            {
+                Ok(_) => LiveEvent::StatusFlash(format!("Marked \"{clean}\".")),
+                Err(err) => LiveEvent::ErrorFlash(format!("Could not add mark: {err}")),
+            };
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::DismissLastRecording => {
+            service.recorder().clear_last_saved();
+            emit_full_sync(service, bridge_state, queue, notify).await;
+        }
+
+        UiCommand::SwitchChatModel {
+            provider,
+            model,
+            effort,
+            reset_session,
+            stop_active,
+        } => {
+            let Some(new_provider) = ProviderKind::parse(&provider) else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Unknown agent app: {provider}.")),
+                );
+                return;
+            };
+            let app_key = new_provider.as_str().to_string();
+            let mut next = service.dashboard_state().settings();
+            next.agents.app = app_key.clone();
+            match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                Some(m) => {
+                    next.agents.models.insert(app_key.clone(), m.to_string());
+                }
+                None => {
+                    next.agents.models.remove(&app_key);
+                }
+            }
+            match effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                Some(e) => {
+                    next.agents.efforts.insert(app_key.clone(), e.to_string());
+                }
+                None => {
+                    next.agents.efforts.remove(&app_key);
+                }
+            }
+            if let Err(err) = service.dashboard_state().replace_settings(next).await {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash(format!("Could not save model settings: {err}")),
+                );
+                return;
+            }
+            if let Some(pid) = service.current_project().read()
+                && let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await
+            {
+                if stop_active {
+                    let _ = service.chat().cancel_run(service, &thread.id);
+                }
+                let model_word = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("Default");
+                let effort_word = effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(|e| format!(", {e}"))
+                    .unwrap_or_default();
+                let note = if reset_session || thread.app != new_provider {
+                    format!(
+                        "Switched to {} ({model_word}{effort_word}) in a fresh session.",
+                        new_provider.label()
+                    )
+                } else {
+                    format!(
+                        "Switched to {} ({model_word}{effort_word}).",
+                        new_provider.label()
+                    )
+                };
+                if let Err(err) = service.chat().switch_thread_provider_or_session(
+                    service,
+                    &thread.id,
+                    new_provider,
+                    reset_session,
+                    Some(&note),
+                ) {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not switch chat model: {err}")),
+                    );
+                    return;
+                }
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(
+                queue,
+                notify,
+                LiveEvent::StatusFlash(format!("Switched to {}.", new_provider.label())),
+            );
+        }
+
+        UiCommand::LaunchSwarm { goal, slots } => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("Open a project before launching a swarm.".to_string()),
+                );
+                return;
+            };
+            let clean_goal = goal.trim().to_string();
+            if clean_goal.is_empty() {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("Enter a goal for the swarm first.".to_string()),
+                );
+                return;
+            }
+            let specs: Vec<kino_agent::swarm::SwarmWorkerSpec> = slots
+                .into_iter()
+                .map(|slot| {
+                    let provider =
+                        ProviderKind::parse(&slot.provider).unwrap_or(ProviderKind::ClaudeCode);
+                    let focus = if slot.focus.trim().is_empty() {
+                        kino_agent::swarm::SwarmRolePreset::parse(&slot.role)
+                            .map(|p| p.ownership_hint().to_string())
+                            .unwrap_or_default()
+                    } else {
+                        slot.focus
+                    };
+                    kino_agent::swarm::SwarmWorkerSpec {
+                        id: slot.id,
+                        role: slot.role,
+                        provider,
+                        model: slot.model.filter(|m| !m.trim().is_empty()),
+                        effort: slot.effort.filter(|e| !e.trim().is_empty()),
+                        focus,
+                    }
+                })
+                .collect();
+            let (session, receivers) =
+                match service.swarm().create_session(&pid, &clean_goal, specs) {
+                    Ok(created) => created,
+                    Err(err) => {
+                        push_event(
+                            queue,
+                            notify,
+                            LiveEvent::ErrorFlash(format!("Could not start swarm: {err}")),
+                        );
+                        return;
+                    }
+                };
+            let all_specs: Vec<_> = session.workers.iter().map(|w| w.spec.clone()).collect();
+            let agent_env = service.ready_probe().effective_env().await;
+            let model_cache = ModelCache::load(&ModelCache::path_in(&service.config().data_dir));
+            let settings = service.dashboard_state().settings();
+            let kino_bin = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.to_str().map(ToString::to_string))
+                .unwrap_or_else(|| "kino".to_string());
+            let mut cancel_map: std::collections::HashMap<_, _> = receivers.into_iter().collect();
+
+            for worker in &session.workers {
+                let Some(cancel_rx) = cancel_map.remove(&worker.spec.id) else {
+                    continue;
+                };
+                let Some(program) = find_provider_binary(worker.spec.provider, &agent_env) else {
+                    service.swarm().update_worker_status(
+                        &pid,
+                        &worker.spec.id,
+                        kino_agent::swarm::SwarmWorkerStatus::Failed,
+                        Some("App not installed"),
+                        None,
+                        Some(&format!(
+                            "{} is not installed on this Mac.",
+                            worker.spec.provider.label()
+                        )),
+                    );
+                    continue;
+                };
+                let launch = model_cache.launch(
+                    worker.spec.provider,
+                    worker.spec.model.as_deref(),
+                    worker.spec.effort.as_deref(),
+                );
+                let watches_video = model_cache.watches_video(
+                    worker.spec.provider,
+                    launch.model.as_deref(),
+                    worker.spec.model.as_deref(),
+                );
+                let prompt =
+                    kino_agent::swarm::build_worker_prompt(&clean_goal, &worker.spec, &all_specs);
+                let worker_dir = service
+                    .config()
+                    .data_dir
+                    .join("agent")
+                    .join("swarms")
+                    .join(format!("{}-{}", session.id, worker.spec.id));
+                let _ = std::fs::create_dir_all(&worker_dir);
+                let mut env_overrides = std::collections::BTreeMap::new();
+                if let Some(p) = agent_env.get("PATH") {
+                    env_overrides.insert("PATH".to_string(), p.clone());
+                }
+                env_overrides.insert("KINO_AGENT_NAME".to_string(), worker.agent_name.clone());
+                env_overrides.insert(
+                    "KINO_AGENT_APP".to_string(),
+                    worker.spec.provider.label().to_string(),
+                );
+                env_overrides.insert("KINO_AGENT_ROLE".to_string(), worker.spec.role.clone());
+                if let Some(m) = launch.model.as_deref().or(worker.spec.model.as_deref()) {
+                    env_overrides.insert("KINO_AGENT_MODEL".to_string(), m.to_string());
+                }
+                let config = ProviderConfig {
+                    kind: worker.spec.provider,
+                    program,
+                    cwd: worker_dir.clone(),
+                    folder: worker_dir,
+                    mcp: McpServerSpec {
+                        command: kino_bin.clone(),
+                        args: agent_mcp_args(&service.config().data_dir, agent_env.get("HOME")),
+                        env: env_overrides.clone(),
+                    },
+                    session: None,
+                    model: launch.model,
+                    effort: launch.effort,
+                    tools: match settings.agents.tools {
+                        kino_schema::AgentTools::Read => ProviderToolsMode::Read,
+                        kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
+                    },
+                    stream: true,
+                    watches_video,
+                    env_overrides,
+                };
+                service.swarm().update_worker_status(
+                    &pid,
+                    &worker.spec.id,
+                    kino_agent::swarm::SwarmWorkerStatus::Running,
+                    Some("Starting"),
+                    None,
+                    None,
+                );
+                let svc_bg = service.clone();
+                let pid_bg = pid.clone();
+                let wid_bg = worker.spec.id.clone();
+                rt.spawn(async move {
+                    let outcome = run_provider_turn(
+                        &config,
+                        &prompt,
+                        |ev| {
+                            if let ChatStreamEvent::Tool { name, said, .. } = ev {
+                                let brief = said.unwrap_or(name);
+                                svc_bg.swarm().update_worker_status(
+                                    &pid_bg,
+                                    &wid_bg,
+                                    kino_agent::swarm::SwarmWorkerStatus::Running,
+                                    Some(&brief),
+                                    None,
+                                    None,
+                                );
+                            }
+                        },
+                        cancel_rx,
+                    )
+                    .await;
+                    match outcome {
+                        Ok(res) if res.cancelled => {
+                            svc_bg.swarm().update_worker_status(
+                                &pid_bg,
+                                &wid_bg,
+                                kino_agent::swarm::SwarmWorkerStatus::Stopped,
+                                Some("Stopped"),
+                                None,
+                                None,
+                            );
+                        }
+                        Ok(res) if res.ok => {
+                            let summary = if res.text.trim().is_empty() {
+                                "Finished"
+                            } else {
+                                res.text.lines().next().unwrap_or("Finished")
+                            };
+                            svc_bg.swarm().update_worker_status(
+                                &pid_bg,
+                                &wid_bg,
+                                kino_agent::swarm::SwarmWorkerStatus::Done,
+                                Some(summary),
+                                Some(&res.text),
+                                None,
+                            );
+                        }
+                        Ok(res) => {
+                            svc_bg.swarm().update_worker_status(
+                                &pid_bg,
+                                &wid_bg,
+                                kino_agent::swarm::SwarmWorkerStatus::Failed,
+                                Some("Failed"),
+                                Some(&res.text),
+                                Some("Worker exited with an error."),
+                            );
+                        }
+                        Err(err) => {
+                            svc_bg.swarm().update_worker_status(
+                                &pid_bg,
+                                &wid_bg,
+                                kino_agent::swarm::SwarmWorkerStatus::Failed,
+                                Some("Failed"),
+                                None,
+                                Some(&err.to_string()),
+                            );
+                        }
+                    }
+                    svc_bg.emit_event(json!({ "type": "swarm", "project": pid_bg }));
+                });
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(
+                queue,
+                notify,
+                LiveEvent::StatusFlash(format!(
+                    "Launched swarm with {} agents.",
+                    session.workers.len()
+                )),
+            );
+        }
+
+        UiCommand::SteerSwarm { worker_id, note } => {
+            let Some(pid) = service.current_project().read() else {
+                return;
+            };
+            let clean = note.trim();
+            if clean.is_empty() {
+                return;
+            }
+            let _ = service
+                .call(
+                    ToolVerb::Notes,
+                    json!({
+                        "action": "add",
+                        "project": pid,
+                        "text": format!("Swarm steer: {clean}"),
+                    }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await;
+            if let Some(wid) = worker_id {
+                service.swarm().update_worker_status(
+                    &pid,
+                    &wid,
+                    kino_agent::swarm::SwarmWorkerStatus::Running,
+                    Some(clean),
+                    None,
+                    None,
+                );
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            push_event(
+                queue,
+                notify,
+                LiveEvent::StatusFlash("Sent steer note to swarm.".to_string()),
+            );
+        }
+
+        UiCommand::StopSwarmWorker { worker_id } => {
+            if let Some(pid) = service.current_project().read() {
+                service.swarm().cancel_worker(&pid, &worker_id);
+                emit_full_sync(service, bridge_state, queue, notify).await;
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash("Stopped swarm worker.".to_string()),
+                );
+            }
+        }
+
+        UiCommand::StopAllSwarm => {
+            if let Some(pid) = service.current_project().read() {
+                let count = service.swarm().cancel_all(&pid);
+                emit_full_sync(service, bridge_state, queue, notify).await;
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash(format!("Stopped {count} swarm workers.")),
+                );
+            }
+        }
+
         UiCommand::CreateShare { role, label } => {
             let Some(pid) = service.current_project().read() else {
                 push_event(
@@ -4698,6 +5355,10 @@ async fn build_workspace_snapshot_inner(
         .and_then(|pid| bridge_state.agent_missing.get(pid).cloned());
 
     let mut active_doc: Option<Document> = None;
+    let mut active_chat_provider_sync: Option<String> = None;
+    let mut active_chat_has_session_sync = false;
+    let mut active_chat_message_count_sync = 0usize;
+    let mut swarm_session_sync: Option<kino_agent::swarm::SwarmSession> = None;
     let mut active_project: Option<ProjectMeta> = None;
     let mut layers = Vec::new();
     let mut spoken: Vec<SpokenLine> = Vec::new();
@@ -4776,6 +5437,12 @@ async fn build_workspace_snapshot_inner(
             .await
             .ok()
             .flatten();
+        if let Some(ref t) = thread {
+            active_chat_provider_sync = Some(t.app.as_str().to_string());
+            active_chat_has_session_sync = t.session.is_some();
+            active_chat_message_count_sync = t.messages.len();
+        }
+        swarm_session_sync = service.swarm().list_recent_summaries(&pid);
         if let Some(ref t) = thread
             && t.state.is_alive()
         {
@@ -4976,6 +5643,8 @@ async fn build_workspace_snapshot_inner(
                 .or_else(|| presence.focused_layer.clone())
                 .unwrap_or_default(),
             app: agent_app_label(&presence.kind).to_string(),
+            model: presence.model.clone().unwrap_or_default(),
+            role: presence.role.clone().unwrap_or_default(),
             recent: recent_call_chips(&crew_snap.calls, &presence.agent_id),
         });
     }
@@ -5123,6 +5792,11 @@ async fn build_workspace_snapshot_inner(
         voice,
         held: hold_state.on,
         recording_secs: service.recorder().active_seconds(),
+        recording_snapshot: service.recorder().snapshot(),
+        active_chat_provider: active_chat_provider_sync,
+        active_chat_has_session: active_chat_has_session_sync,
+        active_chat_message_count: active_chat_message_count_sync,
+        swarm_session: swarm_session_sync,
         share_links,
         last_created_share_url: bridge_state.last_created_share_url.clone(),
         stage_theme_id: active_stage_theme_id,
@@ -8868,6 +9542,11 @@ mod tests {
             agent_missing: None,
             held: false,
             recording_secs: Some(65),
+            recording_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+            active_chat_provider: None,
+            active_chat_has_session: false,
+            active_chat_message_count: 0,
+            swarm_session: None,
             share_links: Vec::new(),
             last_created_share_url: None,
             stage_theme_id: state.settings.stage_theme_id.clone(),

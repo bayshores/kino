@@ -107,6 +107,10 @@ fn main() {
         multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep.as_deref());
         return;
     }
+    if std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA").is_some() {
+        capture_model_swarm_recorder_qa_pngs();
+        return;
+    }
     let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
     if let Some(dir) = &keep_dir {
         fs::create_dir_all(dir).expect("create keep dir");
@@ -2086,5 +2090,257 @@ fn multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep_dir: Option<
             let path = dir.join(format!("stage-live-research-{suffix}.png"));
             capture_workspace_png(s, 1280, 800, &path).expect("capture live research stage");
         }
+    }
+}
+
+fn capture_model_swarm_recorder_qa_pngs() {
+    use kino_agent::providers::ProviderKind;
+    use kino_agent::recorder::RecordingSnapshot;
+    use kino_agent::swarm::{SwarmSession, SwarmWorkerSpec, SwarmWorkerState, SwarmWorkerStatus};
+    use kino_ui::state::{
+        AgentModelChoice, AgentModelList, PendingModelSwitch, RecorderTargetMode,
+        RecorderTargetOption, SwarmSlotDraft,
+    };
+
+    let out_dir = PathBuf::from(
+        "/Users/seane/.gemini/antigravity-cli/brain/a981e945-71a1-4532-9966-a6a4c8dcda03/scratch/ui-qa",
+    );
+    fs::create_dir_all(&out_dir).expect("create ui-qa dir");
+
+    let base_models = || {
+        let mut lists = std::collections::BTreeMap::new();
+        lists.insert(
+            "claude-code".to_string(),
+            AgentModelList {
+                models: vec![
+                    AgentModelChoice {
+                        id: "opus-4.6".into(),
+                        name: "Opus 4.6".into(),
+                        efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        watches_video: true,
+                    },
+                    AgentModelChoice {
+                        id: "sonnet-4.6".into(),
+                        name: "Sonnet 4.6".into(),
+                        efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        watches_video: false,
+                    },
+                ],
+                default_efforts: vec!["medium".into(), "high".into()],
+            },
+        );
+        lists.insert(
+            "codex".to_string(),
+            AgentModelList {
+                models: vec![AgentModelChoice {
+                    id: "gpt-5-codex".into(),
+                    name: "GPT-5 Codex".into(),
+                    efforts: vec!["medium".into(), "high".into(), "xhigh".into()],
+                    watches_video: false,
+                }],
+                default_efforts: vec!["medium".into(), "high".into()],
+            },
+        );
+        lists.insert(
+            "agy".to_string(),
+            AgentModelList {
+                models: vec![AgentModelChoice {
+                    id: "gemini-3-pro".into(),
+                    name: "Gemini 3 Pro".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                    watches_video: true,
+                }],
+                default_efforts: vec!["low".into(), "high".into()],
+            },
+        );
+        lists
+    };
+
+    for (mode, suffix) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let set_mode = |s: &mut AppState| {
+            s.settings.theme_mode = mode;
+            s.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
+            s.screen = AppScreen::YourVideo;
+            s.stage_mode = StageMode::Live;
+            s.drawer_open = true;
+            s.drawer_tab = DrawerTab::Chat;
+            s.agent_model_lists = base_models();
+            s.settings.selected_agent_app = "Claude Code".to_string();
+            s.settings
+                .agent_models
+                .insert("claude-code".to_string(), "opus-4.6".to_string());
+            s.settings
+                .agent_efforts
+                .insert("claude-code".to_string(), "medium".to_string());
+            s.active_chat_provider = Some("claude-code".to_string());
+            s.active_chat_has_session = true;
+            s.active_chat_message_count = 10;
+        };
+
+        // 1. Model Switcher popover with visible cache-reset & video-downgrade warning.
+        let mut s_model = AppState::demo_populated();
+        set_mode(&mut s_model);
+        s_model.model_switch_open = true;
+        s_model.model_switch_provider = Some("claude-code".to_string());
+        s_model.model_switch_pending = Some(PendingModelSwitch {
+            provider: "claude-code".to_string(),
+            model: Some("sonnet-4.6".to_string()),
+            effort: Some("high".to_string()),
+        });
+        capture_workspace_png(
+            s_model,
+            1440,
+            900,
+            &out_dir.join(format!("model-switch-{suffix}.png")),
+        )
+        .expect("model-switch png");
+
+        // 2. Multi-provider Swarm panel with mixed slots and live roster.
+        let mut s_swarm = AppState::demo_populated();
+        set_mode(&mut s_swarm);
+        s_swarm.swarm_open = true;
+        s_swarm.swarm_goal_draft =
+            "Cut a punchy 40s teaser with beat-synced titles and tight SFX hits.".to_string();
+        s_swarm.swarm_slots = vec![
+            SwarmSlotDraft {
+                id: "director".into(),
+                role: "director".into(),
+                provider: "claude-code".into(),
+                model: Some("opus-4.6".into()),
+                effort: Some("high".into()),
+                focus: "Pacing and scene flow".into(),
+            },
+            SwarmSlotDraft {
+                id: "motion".into(),
+                role: "motion".into(),
+                provider: "codex".into(),
+                model: Some("gpt-5-codex".into()),
+                effort: Some("high".into()),
+                focus: "Typography and transitions".into(),
+            },
+            SwarmSlotDraft {
+                id: "sound".into(),
+                role: "sound".into(),
+                provider: "agy".into(),
+                model: Some("gemini-3-pro".into()),
+                effort: Some("low".into()),
+                focus: "Beat sync and loudness".into(),
+            },
+        ];
+        s_swarm.swarm_session = Some(SwarmSession {
+            id: "sw-qa".into(),
+            project_id: s_swarm.project.id.clone(),
+            goal: s_swarm.swarm_goal_draft.clone(),
+            created_at: "2026-12-20T18:00:00Z".into(),
+            workers: vec![
+                SwarmWorkerState {
+                    spec: SwarmWorkerSpec {
+                        id: "director".into(),
+                        role: "director".into(),
+                        provider: ProviderKind::ClaudeCode,
+                        model: Some("opus-4.6".into()),
+                        effort: Some("high".into()),
+                        focus: "Pacing and scene flow".into(),
+                    },
+                    agent_name: "Agent 1".into(),
+                    status: SwarmWorkerStatus::Running,
+                    summary: Some("Locking storyboard beats".into()),
+                    output: None,
+                    error: None,
+                    started_at: Some("2026-12-20T18:00:01Z".into()),
+                    finished_at: None,
+                },
+                SwarmWorkerState {
+                    spec: SwarmWorkerSpec {
+                        id: "motion".into(),
+                        role: "motion".into(),
+                        provider: ProviderKind::Codex,
+                        model: Some("gpt-5-codex".into()),
+                        effort: Some("high".into()),
+                        focus: "Typography and transitions".into(),
+                    },
+                    agent_name: "Agent 2".into(),
+                    status: SwarmWorkerStatus::Paused,
+                    summary: Some("Waiting on title lock".into()),
+                    output: None,
+                    error: None,
+                    started_at: Some("2026-12-20T18:00:02Z".into()),
+                    finished_at: None,
+                },
+                SwarmWorkerState {
+                    spec: SwarmWorkerSpec {
+                        id: "sound".into(),
+                        role: "sound".into(),
+                        provider: ProviderKind::Agy,
+                        model: Some("gemini-3-pro".into()),
+                        effort: Some("low".into()),
+                        focus: "Beat sync and loudness".into(),
+                    },
+                    agent_name: "Agent 3".into(),
+                    status: SwarmWorkerStatus::Done,
+                    summary: Some("Beat grid mapped".into()),
+                    output: None,
+                    error: None,
+                    started_at: Some("2026-12-20T18:00:02Z".into()),
+                    finished_at: Some("2026-12-20T18:00:35Z".into()),
+                },
+            ],
+        });
+        capture_workspace_png(
+            s_swarm,
+            1440,
+            900,
+            &out_dir.join(format!("swarm-panel-{suffix}.png")),
+        )
+        .expect("swarm-panel png");
+
+        // 3. Unified Screen Recorder topbar pod + open setup popover with last-saved notice.
+        let mut s_rec = AppState::demo_populated();
+        set_mode(&mut s_rec);
+        s_rec.recorder_popover_open = true;
+        s_rec.recorder_permission_screen = Some(true);
+        s_rec.recorder_target_mode = RecorderTargetMode::Window;
+        s_rec.recorder_windows = vec![
+            RecorderTargetOption {
+                id: 101,
+                is_display: false,
+                title: "kino - Demo cut".into(),
+                subtitle: "1440x900".into(),
+                main: false,
+            },
+            RecorderTargetOption {
+                id: 102,
+                is_display: false,
+                title: "Safari - Docs".into(),
+                subtitle: "1280x820".into(),
+                main: false,
+            },
+            RecorderTargetOption {
+                id: 103,
+                is_display: false,
+                title: "Figma - Storyboard".into(),
+                subtitle: "1440x900".into(),
+                main: false,
+            },
+        ];
+        s_rec.recorder_selected_target_id = Some(101);
+        s_rec.recorder_system_audio = true;
+        s_rec.recorder_mic = true;
+        s_rec.recorder_snapshot = RecordingSnapshot {
+            last_saved_name: Some("walkthrough-take-1.mp4".into()),
+            last_saved_media_id: Some("media-rec-1".into()),
+            last_saved_src: Some("/api/media/media-rec-1".into()),
+            ..RecordingSnapshot::default()
+        };
+        capture_workspace_png(
+            s_rec,
+            1440,
+            900,
+            &out_dir.join(format!("recorder-popover-{suffix}.png")),
+        )
+        .expect("recorder-popover png");
     }
 }

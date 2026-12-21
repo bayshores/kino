@@ -1493,7 +1493,7 @@ pub(crate) fn agent_kind_key(app: &str) -> &'static str {
 }
 
 /// The model chosen for `app`, while the app still lists it; `None` is Default.
-fn chosen_model(state: &AppState, app: &str) -> Option<AgentModelChoice> {
+pub(crate) fn chosen_model(state: &AppState, app: &str) -> Option<AgentModelChoice> {
     let kind = agent_kind_key(app);
     let saved = state.settings.agent_models.get(kind)?;
     state
@@ -1527,7 +1527,7 @@ pub(crate) fn effort_levels(state: &AppState, app: &str) -> Option<Vec<String>> 
 }
 
 /// The level chosen for `app`, while its chosen model takes it; `None` is Default.
-fn chosen_effort(state: &AppState, app: &str) -> Option<String> {
+pub(crate) fn chosen_effort(state: &AppState, app: &str) -> Option<String> {
     let saved = state.settings.agent_efforts.get(agent_kind_key(app))?;
     effort_levels(state, app)?
         .into_iter()
@@ -1535,7 +1535,7 @@ fn chosen_effort(state: &AppState, app: &str) -> Option<String> {
 }
 
 /// A level as the menu shows it: `xhigh` is Extra high, others start with a capital.
-fn effort_label(level: &str) -> String {
+pub(crate) fn effort_label(level: &str) -> String {
     if level == "xhigh" {
         return "Extra high".to_string();
     }

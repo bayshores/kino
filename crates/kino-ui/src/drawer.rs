@@ -37,6 +37,10 @@ pub struct DrawerInputState<'a> {
     pub body_reveal: Option<(f32, f32)>,
     /// The caret is in the Activity log's filter (`/`).
     pub activity_filter_focused: bool,
+    /// The caret is in the Swarm brain-dump goal input.
+    pub swarm_goal_focused: bool,
+    /// The caret is in the active Swarm broadcast steer input.
+    pub swarm_steer_focused: bool,
 }
 
 /// One left and right edge for everything in the panel.
@@ -211,6 +215,10 @@ pub enum DrawerEvent {
         id: String,
         used: bool,
     },
+    /// Active-project composer model indicator pill and switcher popover events.
+    ModelSwitch(crate::model_switch::ModelSwitchEvent),
+    /// Swarm header chip and inline multi-provider panel events.
+    Swarm(crate::swarm_sheet::SwarmEvent),
 }
 
 /// Whether a turn matches the Activity log's filter: every word, in its summary or a call.
@@ -748,10 +756,17 @@ where
             on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
         })
         .child("Frame notes");
+    let on_swarm = on_event.clone();
+    let swarm_chip =
+        crate::swarm_sheet::render_swarm_chip(state, theme, fonts, move |ev, w, cx| {
+            on_swarm(DrawerEvent::Swarm(ev), w, cx);
+        });
+    let swarm_after = show_filter || show_edits_toggle || show_header_stop || no_agent;
     let mut header_right = div()
         .flex()
         .flex_row()
         .items_center()
+        .child(swarm_chip.when(swarm_after, |d| d.mr(px(6.0))))
         .child(crate::motion::presence_w(
             "chat-frame-notes",
             show_filter,
@@ -843,12 +858,7 @@ where
         },
     ));
 
-    let header_has_content = show_status
-        || show_filter
-        || show_edits_toggle
-        || any_working
-        || no_agent
-        || !state.locked_beats.is_empty();
+    let header_has_content = true;
     let header = div()
         .w_full()
         .flex_shrink_0()
@@ -1185,36 +1195,50 @@ where
         }
     }
 
-    div()
+    let on_swarm_panel = on_event.clone();
+    let swarm_slot = crate::swarm_sheet::render_swarm_panel(
+        state,
+        theme,
+        fonts,
+        input.swarm_goal_focused,
+        input.swarm_steer_focused,
+        move |ev, w, cx| {
+            on_swarm_panel(DrawerEvent::Swarm(ev), w, cx);
+        },
+    );
+
+    let mut root = div()
         .flex_1()
         .min_h(px(0.0))
         .w_full()
         .flex()
         .flex_col()
-        .child(header)
-        .child(crew_slot)
-        .child(filter_slot)
-        .child(list)
-        .child(
-            if let OverlayState::Rewind {
-                target_message_id,
-                selected,
-                direct,
-            } = &state.overlay
-            {
-                crate::rewind_inline::render(
-                    state,
-                    target_message_id.as_deref(),
-                    *selected,
-                    *direct,
-                    theme,
-                    fonts,
-                    on_event,
-                )
-            } else {
-                render_chat_composer(state, theme, fonts, width, input, on_event)
-            },
-        )
+        .child(header);
+    if let Some(panel) = swarm_slot {
+        root = root.child(panel.flex_1().min_h(px(0.0)));
+    } else {
+        root = root.child(crew_slot).child(filter_slot).child(list);
+    }
+    root.child(
+        if let OverlayState::Rewind {
+            target_message_id,
+            selected,
+            direct,
+        } = &state.overlay
+        {
+            crate::rewind_inline::render(
+                state,
+                target_message_id.as_deref(),
+                *selected,
+                *direct,
+                theme,
+                fonts,
+                on_event,
+            )
+        } else {
+            render_chat_composer(state, theme, fonts, width, input, on_event)
+        },
+    )
 }
 
 /// Interactive, animated Plan card in the live feed: shows smoothly-eased progress, the full
@@ -3064,6 +3088,17 @@ where
     let on_comment = on_event.clone();
     let on_send = on_event.clone();
 
+    let on_model_pop = on_event.clone();
+    let model_popover =
+        crate::model_switch::render_model_popover(state, theme, fonts, width, move |ev, w, cx| {
+            on_model_pop(DrawerEvent::ModelSwitch(ev), w, cx);
+        });
+    let on_model_pill = on_event.clone();
+    let model_pill =
+        crate::model_switch::render_model_pill(state, theme, fonts, move |ev, w, cx| {
+            on_model_pill(DrawerEvent::ModelSwitch(ev), w, cx);
+        });
+
     let browser = input
         .tools
         .cloned()
@@ -3077,6 +3112,17 @@ where
         .pb(px(16.0))
         .flex()
         .flex_col()
+        .gap(px(6.0))
+        .children(model_popover)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .child(model_pill),
+        )
         .child(render_tool_browser(
             browser,
             COMPOSER_INSET,
@@ -3695,7 +3741,19 @@ where
         } else {
             format_agent_label(member.index, total)
         };
-        let app_word = (total > 1 && !member.app.is_empty()).then(|| member.app.clone());
+        let mut meta_parts: Vec<String> = Vec::new();
+        if !member.role.trim().is_empty() {
+            meta_parts.push(member.role.trim().to_string());
+        }
+        if (total > 1 || !meta_parts.is_empty() || !member.model.trim().is_empty())
+            && !member.app.trim().is_empty()
+        {
+            meta_parts.push(member.app.trim().to_string());
+        }
+        if !member.model.trim().is_empty() {
+            meta_parts.push(member.model.trim().to_string());
+        }
+        let app_word = (!meta_parts.is_empty()).then(|| meta_parts.join(" \u{00b7} "));
         // What it does now: its own reason for the running call, else the tool.
         let doing = if member.working && !member.task_summary.is_empty() {
             member.task_summary.clone()

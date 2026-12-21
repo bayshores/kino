@@ -1621,6 +1621,45 @@ impl KinoWorkspaceView {
                 LiveEvent::AgentModels(lists) => {
                     self.state.agent_model_lists = lists;
                 }
+                LiveEvent::RecorderProbe {
+                    screen_permission,
+                    windows,
+                    displays,
+                    error,
+                } => {
+                    self.state.recorder_loading = false;
+                    self.state.recorder_permission_screen = screen_permission;
+                    self.state.recorder_error = error;
+                    self.state.recorder_windows = windows;
+                    self.state.recorder_displays = displays;
+                    let valid = match self.state.recorder_target_mode {
+                        crate::state::RecorderTargetMode::Window => self
+                            .state
+                            .recorder_windows
+                            .iter()
+                            .any(|t| Some(t.id) == self.state.recorder_selected_target_id),
+                        crate::state::RecorderTargetMode::Display => self
+                            .state
+                            .recorder_displays
+                            .iter()
+                            .any(|t| Some(t.id) == self.state.recorder_selected_target_id),
+                    };
+                    if !valid {
+                        self.state.recorder_selected_target_id =
+                            match self.state.recorder_target_mode {
+                                crate::state::RecorderTargetMode::Window => {
+                                    self.state.recorder_windows.first().map(|t| t.id)
+                                }
+                                crate::state::RecorderTargetMode::Display => self
+                                    .state
+                                    .recorder_displays
+                                    .iter()
+                                    .find(|d| d.main)
+                                    .or_else(|| self.state.recorder_displays.first())
+                                    .map(|t| t.id),
+                            };
+                    }
+                }
                 LiveEvent::QuitForUpdate => cx.quit(),
             }
         }
@@ -2608,6 +2647,24 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
+            ActiveTextField::SwarmGoal => apply_key_down(
+                field,
+                &mut self.state.swarm_goal_draft,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::SwarmSteer => apply_key_down(
+                field,
+                &mut self.state.swarm_steer_draft,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::RecorderMark => apply_key_down(
+                field,
+                &mut self.state.recorder_mark_draft,
+                event,
+                clipboard.as_deref(),
+            ),
         };
 
         match outcome {
@@ -2774,6 +2831,32 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder | ActiveTextField::SettingsFreesoundKey => {
                 self.active_field = ActiveTextField::None;
                 self.send_settings_sync();
+            }
+            ActiveTextField::SwarmGoal => {
+                let goal = self.state.swarm_goal_draft.trim().to_string();
+                if !goal.is_empty() {
+                    self.active_field = ActiveTextField::None;
+                    crate::swarm_sheet::ensure_default_slots(&mut self.state);
+                    let slots = self.state.swarm_slots.clone();
+                    self.send_bridge_cmd(UiCommand::LaunchSwarm { goal, slots });
+                }
+            }
+            ActiveTextField::SwarmSteer => {
+                let note = std::mem::take(&mut self.state.swarm_steer_draft);
+                self.active_field = ActiveTextField::None;
+                if !note.trim().is_empty() {
+                    self.send_bridge_cmd(UiCommand::SteerSwarm {
+                        worker_id: None,
+                        note,
+                    });
+                }
+            }
+            ActiveTextField::RecorderMark => {
+                let label = std::mem::take(&mut self.state.recorder_mark_draft);
+                self.active_field = ActiveTextField::None;
+                if !label.trim().is_empty() {
+                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
+                }
             }
         }
     }
@@ -3286,6 +3369,19 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.reveal_newest_render();
             }
+            TopbarEvent::ToggleRecorderPopover => {
+                self.state.recorder_popover_open = !self.state.recorder_popover_open;
+                if self.state.recorder_popover_open {
+                    self.state.model_switch_open = false;
+                    self.state.recorder_error = None;
+                    if !self.state.recorder_snapshot.active && !self.state.recording {
+                        self.state.recorder_loading = true;
+                        self.send_bridge_cmd(UiCommand::ProbeRecorder);
+                    }
+                } else if self.active_field == ActiveTextField::RecorderMark {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
             TopbarEvent::StopRecording => {
                 self.send_bridge_cmd(UiCommand::StopRecording);
             }
@@ -3632,6 +3728,361 @@ impl KinoWorkspaceView {
             }
             DrawerEvent::FocusActivityFilter => {
                 self.focus_text_field(ActiveTextField::ActivityFilter, window, cx);
+            }
+            DrawerEvent::ModelSwitch(ev) => {
+                self.handle_model_switch_event(ev, cx);
+            }
+            DrawerEvent::Swarm(ev) => {
+                self.handle_swarm_event(ev, window, cx);
+            }
+        }
+    }
+
+    fn handle_model_switch_event(
+        &mut self,
+        event: crate::model_switch::ModelSwitchEvent,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model_switch::ModelSwitchEvent;
+        match event {
+            ModelSwitchEvent::TogglePopover => {
+                let next = !self.state.model_switch_open;
+                self.state.model_switch_open = next;
+                if next {
+                    self.state.recorder_popover_open = false;
+                    self.state.model_switch_provider =
+                        Some(crate::model_switch::active_provider_key(&self.state).to_string());
+                    self.state.model_switch_pending = None;
+                    self.send_bridge_cmd(UiCommand::RefreshAgentModels);
+                } else {
+                    self.state.model_switch_pending = None;
+                }
+            }
+            ModelSwitchEvent::ClosePopover => {
+                self.state.model_switch_open = false;
+                self.state.model_switch_pending = None;
+            }
+            ModelSwitchEvent::BrowseProvider(key) => {
+                self.state.model_switch_provider = Some(key);
+                self.state.model_switch_pending = None;
+            }
+            ModelSwitchEvent::OpenAgentSettings => {
+                self.state.model_switch_open = false;
+                self.state.model_switch_pending = None;
+                self.state.screen = AppScreen::Settings(SettingsSection::Agents);
+                self.sync_ambient_player(cx);
+            }
+            ModelSwitchEvent::PickTarget {
+                provider,
+                model,
+                effort,
+            } => {
+                let pending = crate::state::PendingModelSwitch {
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    effort: effort.clone(),
+                };
+                let ctx = crate::model_switch::switch_context_for(&self.state, &pending);
+                let advisory = crate::model_switch::analyze_model_switch(&ctx);
+                if advisory.is_noop {
+                    self.state.model_switch_pending = None;
+                    return;
+                }
+                if !advisory.requires_confirm {
+                    self.state.model_switch_pending = None;
+                    self.state.model_switch_open = false;
+                    self.apply_local_model_choice(&provider, model.as_deref(), effort.as_deref());
+                    self.send_bridge_cmd(UiCommand::SwitchChatModel {
+                        provider,
+                        model,
+                        effort,
+                        reset_session: advisory.provider_changed,
+                        stop_active: false,
+                    });
+                } else {
+                    self.state.model_switch_pending = Some(pending);
+                }
+            }
+            ModelSwitchEvent::ConfirmSwitch {
+                reset_session,
+                stop_active,
+            } => {
+                if let Some(target) = self.state.model_switch_pending.take() {
+                    self.state.model_switch_open = false;
+                    self.apply_local_model_choice(
+                        &target.provider,
+                        target.model.as_deref(),
+                        target.effort.as_deref(),
+                    );
+                    self.send_bridge_cmd(UiCommand::SwitchChatModel {
+                        provider: target.provider,
+                        model: target.model,
+                        effort: target.effort,
+                        reset_session,
+                        stop_active,
+                    });
+                }
+            }
+            ModelSwitchEvent::CancelPending => {
+                self.state.model_switch_pending = None;
+            }
+        }
+    }
+
+    fn apply_local_model_choice(
+        &mut self,
+        provider_key: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) {
+        let key = crate::model_switch::normalize_provider_key(provider_key).to_string();
+        self.state.settings.selected_agent_app =
+            crate::model_switch::provider_label(&key).to_string();
+        self.state.active_chat_provider = Some(key.clone());
+        match model.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(m) => {
+                self.state
+                    .settings
+                    .agent_models
+                    .insert(key.clone(), m.to_string());
+            }
+            None => {
+                self.state.settings.agent_models.remove(&key);
+            }
+        }
+        match effort.map(str::trim).filter(|e| !e.is_empty()) {
+            Some(e) => {
+                self.state.settings.agent_efforts.insert(key, e.to_string());
+            }
+            None => {
+                self.state.settings.agent_efforts.remove(&key);
+            }
+        }
+    }
+
+    fn handle_swarm_event(
+        &mut self,
+        event: crate::swarm_sheet::SwarmEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::swarm_sheet::SwarmEvent;
+        match event {
+            SwarmEvent::TogglePanel => {
+                self.state.swarm_open = !self.state.swarm_open;
+                if self.state.swarm_open {
+                    crate::swarm_sheet::ensure_default_slots(&mut self.state);
+                    self.send_bridge_cmd(UiCommand::RefreshAgentModels);
+                } else if matches!(
+                    self.active_field,
+                    ActiveTextField::SwarmGoal | ActiveTextField::SwarmSteer
+                ) {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            SwarmEvent::FocusGoal => {
+                self.focus_text_field(ActiveTextField::SwarmGoal, window, cx);
+            }
+            SwarmEvent::FocusSteer => {
+                self.focus_text_field(ActiveTextField::SwarmSteer, window, cx);
+            }
+            SwarmEvent::CycleRole(slot_id) => {
+                if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
+                    crate::swarm_sheet::cycle_slot_role(slot);
+                }
+            }
+            SwarmEvent::CycleProvider(slot_id) => {
+                let installed: Vec<&str> = crate::model_switch::PROVIDER_KEYS
+                    .iter()
+                    .copied()
+                    .filter(|k| crate::model_switch::provider_installed(&self.state, k))
+                    .collect();
+                if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
+                    crate::swarm_sheet::cycle_slot_provider(slot, &installed);
+                }
+            }
+            SwarmEvent::CycleModel(slot_id) => {
+                if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
+                    let key = crate::model_switch::normalize_provider_key(&slot.provider);
+                    let ids: Vec<String> = self
+                        .state
+                        .agent_model_lists
+                        .get(key)
+                        .map(|list| list.models.iter().map(|m| m.id.clone()).collect())
+                        .unwrap_or_default();
+                    crate::swarm_sheet::cycle_slot_model(slot, &ids);
+                }
+            }
+            SwarmEvent::AddAgent => {
+                crate::swarm_sheet::add_swarm_slot(&mut self.state);
+            }
+            SwarmEvent::RemoveAgent(slot_id) => {
+                crate::swarm_sheet::remove_swarm_slot(&mut self.state, &slot_id);
+            }
+            SwarmEvent::LaunchSwarm => {
+                let goal = self.state.swarm_goal_draft.trim().to_string();
+                if goal.is_empty() {
+                    self.state.status_flash =
+                        Some("Enter a goal before launching the swarm.".to_string());
+                    self.focus_text_field(ActiveTextField::SwarmGoal, window, cx);
+                    return;
+                }
+                crate::swarm_sheet::ensure_default_slots(&mut self.state);
+                let slots = self.state.swarm_slots.clone();
+                self.send_bridge_cmd(UiCommand::LaunchSwarm { goal, slots });
+            }
+            SwarmEvent::SteerAll => {
+                let note = std::mem::take(&mut self.state.swarm_steer_draft);
+                if !note.trim().is_empty() {
+                    self.send_bridge_cmd(UiCommand::SteerSwarm {
+                        worker_id: None,
+                        note,
+                    });
+                }
+            }
+            SwarmEvent::PauseWorker(worker_id) => {
+                self.send_bridge_cmd(UiCommand::SteerSwarm {
+                    worker_id: Some(worker_id),
+                    note: "Pause after current step.".to_string(),
+                });
+            }
+            SwarmEvent::StopWorker(worker_id) => {
+                self.send_bridge_cmd(UiCommand::StopSwarmWorker { worker_id });
+            }
+            SwarmEvent::StopAll => {
+                self.send_bridge_cmd(UiCommand::StopAllSwarm);
+            }
+        }
+    }
+
+    fn handle_recorder_event(
+        &mut self,
+        event: crate::recorder_popover::RecorderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::recorder_popover::RecorderEvent;
+        match event {
+            RecorderEvent::TogglePopover => {
+                self.state.recorder_popover_open = !self.state.recorder_popover_open;
+                if self.state.recorder_popover_open {
+                    self.state.model_switch_open = false;
+                    self.state.recorder_error = None;
+                    if !self.state.recorder_snapshot.active && !self.state.recording {
+                        self.state.recorder_loading = true;
+                        self.send_bridge_cmd(UiCommand::ProbeRecorder);
+                    }
+                }
+            }
+            RecorderEvent::ClosePopover => {
+                self.state.recorder_popover_open = false;
+                if self.active_field == ActiveTextField::RecorderMark {
+                    self.active_field = ActiveTextField::None;
+                }
+            }
+            RecorderEvent::RecheckPermissions => {
+                self.state.recorder_loading = true;
+                self.state.recorder_error = None;
+                self.send_bridge_cmd(UiCommand::ProbeRecorder);
+            }
+            RecorderEvent::OpenScreenSettings => {
+                let _ = kino_platform::open_permission_settings(
+                    kino_platform::PermissionKind::ScreenRecording,
+                );
+            }
+            RecorderEvent::SetTargetMode(mode) => {
+                self.state.recorder_target_mode = mode;
+                self.state.recorder_selected_target_id = match mode {
+                    crate::state::RecorderTargetMode::Window => {
+                        self.state.recorder_windows.first().map(|t| t.id)
+                    }
+                    crate::state::RecorderTargetMode::Display => self
+                        .state
+                        .recorder_displays
+                        .iter()
+                        .find(|d| d.main)
+                        .or_else(|| self.state.recorder_displays.first())
+                        .map(|t| t.id),
+                };
+            }
+            RecorderEvent::SelectTarget(id) => {
+                self.state.recorder_selected_target_id = Some(id);
+            }
+            RecorderEvent::ToggleSystemAudio => {
+                self.state.recorder_system_audio = !self.state.recorder_system_audio;
+            }
+            RecorderEvent::ToggleMic => {
+                self.state.recorder_mic = !self.state.recorder_mic;
+            }
+            RecorderEvent::StartRecording => {
+                let mode = self.state.recorder_target_mode;
+                let selected_id = self
+                    .state
+                    .recorder_selected_target_id
+                    .or_else(|| match mode {
+                        crate::state::RecorderTargetMode::Window => {
+                            self.state.recorder_windows.first().map(|t| t.id)
+                        }
+                        crate::state::RecorderTargetMode::Display => self
+                            .state
+                            .recorder_displays
+                            .iter()
+                            .find(|d| d.main)
+                            .or_else(|| self.state.recorder_displays.first())
+                            .map(|t| t.id),
+                    });
+                let target = match (mode, selected_id) {
+                    (crate::state::RecorderTargetMode::Window, Some(id)) => {
+                        serde_json::json!({ "window": id })
+                    }
+                    (crate::state::RecorderTargetMode::Display, Some(id)) => {
+                        serde_json::json!({ "display": id })
+                    }
+                    _ => serde_json::json!({ "display": "main" }),
+                };
+                let name = (!self.state.recorder_name_draft.trim().is_empty())
+                    .then(|| self.state.recorder_name_draft.trim().to_string());
+                self.send_bridge_cmd(UiCommand::StartRecording {
+                    target,
+                    audio: self.state.recorder_system_audio,
+                    mic: self.state.recorder_mic,
+                    name,
+                });
+            }
+            RecorderEvent::FocusMarkInput => {
+                self.focus_text_field(ActiveTextField::RecorderMark, window, cx);
+            }
+            RecorderEvent::SendMark => {
+                let label = std::mem::take(&mut self.state.recorder_mark_draft);
+                if !label.trim().is_empty() {
+                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
+                }
+            }
+            RecorderEvent::PauseResume { pause } => {
+                self.send_bridge_cmd(UiCommand::PauseResumeRecording { pause });
+            }
+            RecorderEvent::StopRecording => {
+                self.send_bridge_cmd(UiCommand::StopRecording);
+            }
+            RecorderEvent::UseLastInChat => {
+                if let Some(name) = self.state.recorder_snapshot.last_saved_name.clone() {
+                    let mention = format!("Use the screen recording \"{name}\".");
+                    if self.chat_draft.trim().is_empty() {
+                        self.chat_draft = mention;
+                    } else {
+                        self.chat_draft.push_str(&format!(" {mention}"));
+                    }
+                    self.state.recorder_popover_open = false;
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                    self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+                }
+            }
+            RecorderEvent::DismissLastSaved => {
+                self.state.recorder_snapshot.last_saved_name = None;
+                self.state.recorder_snapshot.last_saved_media_id = None;
+                self.state.recorder_snapshot.last_saved_src = None;
+                self.send_bridge_cmd(UiCommand::DismissLastRecording);
             }
         }
     }
@@ -6149,6 +6600,9 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
             ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
             ActiveTextField::ActivityFilter => &mut self.state.activity_filter,
+            ActiveTextField::SwarmGoal => &mut self.state.swarm_goal_draft,
+            ActiveTextField::SwarmSteer => &mut self.state.swarm_steer_draft,
+            ActiveTextField::RecorderMark => &mut self.state.recorder_mark_draft,
         })
     }
 
@@ -6639,6 +7093,8 @@ impl KinoWorkspaceView {
                 comment_on_frame: self.comment_on_frame,
                 body_reveal: Some(body_reveal),
                 activity_filter_focused: self.active_field == ActiveTextField::ActivityFilter,
+                swarm_goal_focused: self.active_field == ActiveTextField::SwarmGoal,
+                swarm_steer_focused: self.active_field == ActiveTextField::SwarmSteer,
             },
             move |event, window, cx| {
                 entity.update(cx, |view, cx| {
@@ -9019,6 +9475,22 @@ impl Render for KinoWorkspaceView {
         }
         if let Some(overlay_el) = overlay {
             root = root.child(overlay_el);
+        }
+        let rec_entity = cx.entity().clone();
+        if let Some(rec_pop) = crate::recorder_popover::render_recorder_popover(
+            &self.state,
+            &theme,
+            &self.fonts,
+            viewport_w,
+            self.active_field == ActiveTextField::RecorderMark,
+            move |event, window, cx| {
+                rec_entity.update(cx, |view, cx| {
+                    view.handle_recorder_event(event, window, cx);
+                    cx.notify();
+                });
+            },
+        ) {
+            root = root.child(rec_pop);
         }
         let wipe = self.theme_wipe_overlay(window, cx);
         self.last_frame_had_theme_wipe = wipe.is_some();

@@ -25,6 +25,9 @@ pub enum ControlRole {
     NewVideoAction,
     ShortcutsAccess,
     AgentActivityStatus,
+    ModelSwitcher,
+    SwarmPanel,
+    ScreenRecorder,
 }
 
 impl ControlRole {
@@ -44,6 +47,9 @@ impl ControlRole {
             Self::NewVideoAction => "new video action",
             Self::ShortcutsAccess => "keyboard shortcuts button",
             Self::AgentActivityStatus => "live agent status meter",
+            Self::ModelSwitcher => "active model switcher",
+            Self::SwarmPanel => "swarm panel toggle",
+            Self::ScreenRecorder => "screen recorder control",
         }
     }
 }

@@ -979,6 +979,12 @@ pub struct CrewMember {
     /// The app the agent runs in ("Claude Code", "Codex"); empty when it did not say.
     #[serde(default)]
     pub app: String,
+    /// Optional model identifier reported by the agent (`KINO_AGENT_MODEL`).
+    #[serde(default)]
+    pub model: String,
+    /// Optional role label reported by the agent (`KINO_AGENT_ROLE`).
+    #[serde(default)]
+    pub role: String,
     /// Its recent finished calls, newest first (at most `CREW_RECENT_SHOWN`).
     #[serde(default)]
     pub recent: Vec<CrewCallChip>,
@@ -1337,6 +1343,43 @@ pub struct AgentModelChoice {
     pub watches_video: bool,
 }
 
+/// Pending target configuration in the mid-chat model switcher popover.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingModelSwitch {
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// Editable draft for one worker slot inside the Swarm panel.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmSlotDraft {
+    pub id: String,
+    pub role: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub focus: String,
+}
+
+/// Whether the Screen Recorder target list shows windows or displays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RecorderTargetMode {
+    #[default]
+    Window,
+    Display,
+}
+
+/// Selectable window or display returned by the `kino-recorder` helper.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecorderTargetOption {
+    pub id: u64,
+    pub is_display: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub main: bool,
+}
+
 /// An agent app's menu list: its models, and the levels it takes with its own default model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentModelList {
@@ -1553,6 +1596,78 @@ pub struct AppState {
     /// Short live instruction shown in the header while walking a step.
     #[serde(default)]
     pub permissions_hint: Option<String>,
+    /// Active-project composer model switcher popover state.
+    #[serde(default)]
+    pub model_switch_open: bool,
+    /// Provider key currently browsed inside the model switcher popover.
+    #[serde(default)]
+    pub model_switch_provider: Option<String>,
+    /// Pending target waiting for confirmation inside the model switcher popover.
+    #[serde(default)]
+    pub model_switch_pending: Option<PendingModelSwitch>,
+    /// Provider key that owns the active chat thread (synced from `ChatThread::app`).
+    #[serde(default)]
+    pub active_chat_provider: Option<String>,
+    /// True when the active chat thread has a CLI resume session id.
+    #[serde(default)]
+    pub active_chat_has_session: bool,
+    /// Total message count in the active chat thread.
+    #[serde(default)]
+    pub active_chat_message_count: usize,
+    /// Multi-agent Swarm panel open state inside the chat drawer.
+    #[serde(default)]
+    pub swarm_open: bool,
+    /// Brain-dump goal text draft in the Swarm panel.
+    #[serde(default)]
+    pub swarm_goal_draft: String,
+    /// Editable worker slots (2..=4) in the Swarm panel.
+    #[serde(default)]
+    pub swarm_slots: Vec<SwarmSlotDraft>,
+    /// Active or most recent persisted swarm session for the open project.
+    #[serde(default)]
+    pub swarm_session: Option<kino_agent::swarm::SwarmSession>,
+    /// Quick broadcast steer note draft in the active Swarm panel.
+    #[serde(default)]
+    pub swarm_steer_draft: String,
+    /// Screen Recorder popover open state (anchored below `topbar-record`).
+    #[serde(default)]
+    pub recorder_popover_open: bool,
+    /// Live recorder state snapshot from `Recorder::snapshot`.
+    #[serde(default)]
+    pub recorder_snapshot: kino_agent::recorder::RecordingSnapshot,
+    /// Screen Recording permission status (`None` until probed).
+    #[serde(default)]
+    pub recorder_permission_screen: Option<bool>,
+    /// Selected tab in the Screen Recorder setup popover.
+    #[serde(default)]
+    pub recorder_target_mode: RecorderTargetMode,
+    /// Probed windows available for recording.
+    #[serde(default)]
+    pub recorder_windows: Vec<RecorderTargetOption>,
+    /// Probed displays available for recording.
+    #[serde(default)]
+    pub recorder_displays: Vec<RecorderTargetOption>,
+    /// Selected window or display id.
+    #[serde(default)]
+    pub recorder_selected_target_id: Option<u64>,
+    /// Record system audio when starting from the popover.
+    #[serde(default)]
+    pub recorder_system_audio: bool,
+    /// Record microphone audio when starting from the popover.
+    #[serde(default)]
+    pub recorder_mic: bool,
+    /// Inline mark label draft while recording.
+    #[serde(default)]
+    pub recorder_mark_draft: String,
+    /// Optional recording name draft.
+    #[serde(default)]
+    pub recorder_name_draft: String,
+    /// True while probing targets/permissions.
+    #[serde(default)]
+    pub recorder_loading: bool,
+    /// Last recorder probe or action error message shown inline in the popover.
+    #[serde(default)]
+    pub recorder_error: Option<String>,
 }
 
 /// Alias used by headless snapshot harnesses and backend projections.
@@ -1788,6 +1903,30 @@ impl AppState {
             permissions_active_step: None,
             permissions_active_folder: None,
             permissions_hint: None,
+            model_switch_open: false,
+            model_switch_provider: None,
+            model_switch_pending: None,
+            active_chat_provider: None,
+            active_chat_has_session: false,
+            active_chat_message_count: 0,
+            swarm_open: false,
+            swarm_goal_draft: String::new(),
+            swarm_slots: Vec::new(),
+            swarm_session: None,
+            swarm_steer_draft: String::new(),
+            recorder_popover_open: false,
+            recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
+            recorder_permission_screen: None,
+            recorder_target_mode: RecorderTargetMode::Window,
+            recorder_windows: Vec::new(),
+            recorder_displays: Vec::new(),
+            recorder_selected_target_id: None,
+            recorder_system_audio: true,
+            recorder_mic: false,
+            recorder_mark_draft: String::new(),
+            recorder_name_draft: String::new(),
+            recorder_loading: false,
+            recorder_error: None,
         }
     }
 
@@ -2125,6 +2264,8 @@ impl AppState {
                 watched: true,
                 task_summary: "Timing typography to beat".to_string(),
                 app: "Claude Code".to_string(),
+                model: String::new(),
+                role: String::new(),
                 recent: ["edit", "look", "check"]
                     .iter()
                     .map(|verb| CrewCallChip {
@@ -2143,6 +2284,8 @@ impl AppState {
                 watched: false,
                 task_summary: "Adjusting rim light angle".to_string(),
                 app: "Codex".to_string(),
+                model: String::new(),
+                role: String::new(),
                 recent: vec![CrewCallChip {
                     verb: "inspect".to_string(),
                     ok: true,

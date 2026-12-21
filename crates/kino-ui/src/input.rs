@@ -51,6 +51,12 @@ pub enum ActiveTextField {
     SettingsFreesoundKey,
     /// The words the Activity log is narrowed to (`/`).
     ActivityFilter,
+    /// Brain-dump goal input inside the Swarm panel.
+    SwarmGoal,
+    /// Broadcast steer note input inside an active Swarm panel.
+    SwarmSteer,
+    /// Inline mark label input inside the Screen Recorder popover.
+    RecorderMark,
 }
 
 impl ActiveTextField {
@@ -71,6 +77,9 @@ impl ActiveTextField {
         Self::SettingsExportFolder,
         Self::SettingsFreesoundKey,
         Self::ActivityFilter,
+        Self::SwarmGoal,
+        Self::SwarmSteer,
+        Self::RecorderMark,
     ];
 
     /// Exhaustive helper so adding a new `ActiveTextField` variant requires adding it to `ALL`.
@@ -90,7 +99,10 @@ impl ActiveTextField {
             | Self::SettingsPackPath
             | Self::SettingsExportFolder
             | Self::SettingsFreesoundKey
-            | Self::ActivityFilter => Self::ALL.contains(&self),
+            | Self::ActivityFilter
+            | Self::SwarmGoal
+            | Self::SwarmSteer
+            | Self::RecorderMark => Self::ALL.contains(&self),
         }
     }
 
@@ -112,6 +124,8 @@ impl ActiveTextField {
                 | Self::SettingsExportFolder
                 | Self::SettingsFreesoundKey
                 | Self::ActivityFilter
+                | Self::SwarmSteer
+                | Self::RecorderMark
         )
     }
 }
