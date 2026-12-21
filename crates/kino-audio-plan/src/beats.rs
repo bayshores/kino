@@ -32,6 +32,9 @@ const NEARBY_SECONDS: f64 = 4.0;
 const FIT_SPAN: f64 = 60.0;
 const LATE_SECONDS: f64 = 0.04;
 const FASTER: f64 = 0.85;
+const THREE_TWO_RAW: f64 = 0.8;
+const THREE_TWO_SUPPORT: f64 = 0.75;
+const THREE_TWO_PULSE: f64 = 1.01;
 const HALVE: f64 = 0.7;
 const DOUBLE: f64 = 0.15;
 
@@ -670,7 +673,7 @@ fn tempo_bell(bpm: f64) -> f64 {
     (-0.5 * x * x).exp()
 }
 
-fn pulse(curve: &[f64], lag: f64, span: usize) -> (f64, f64) {
+fn pulse(curve: &[f64], lag: f64, span: usize) -> (f64, f64, usize) {
     let places = lag.round().max(1.0) as usize;
     let near = |x: f64| {
         lerp_at(curve, x - 1.0)
@@ -679,30 +682,36 @@ fn pulse(curve: &[f64], lag: f64, span: usize) -> (f64, f64) {
     };
     let mut on = 0.0;
     let mut between = 0.0;
+    let mut ticks = 0usize;
     let mut from = 0usize;
     while from + span <= curve.len() {
         let mut best_on = -1.0_f64;
         let mut best_between = 0.0_f64;
+        let mut best_ticks = 0usize;
         for phase in 0..places {
             let mut on_sum = 0.0;
             let mut between_sum = 0.0;
+            let mut count = 0usize;
             let mut t = (from + phase) as f64;
             let end = (from + span) as f64;
             while t + lag / 2.0 + 1.0 < end {
                 on_sum += near(t);
                 between_sum += near(t + lag / 2.0);
+                count += 1;
                 t += lag;
             }
             if on_sum > best_on {
                 best_on = on_sum;
                 best_between = between_sum;
+                best_ticks = count;
             }
         }
         on += best_on;
         between += best_between;
+        ticks += best_ticks;
         from += span;
     }
-    (on, between)
+    (on, between, ticks)
 }
 
 /// Step 3: 3-band tempo and octave estimation (`estimateTempo`).
@@ -722,10 +731,12 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
         };
     }
     let ac = autocorrelation(&all, (longest * 4.0).ceil() as usize + 2);
+    let raw_score = |lag: f64| -> f64 {
+        (lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag) + 0.5 * lerp_at(&ac, 4.0 * lag)).max(0.0)
+    };
     let score = |bpm: f64| -> f64 {
         let lag = (60.0 / bpm) / hop;
-        (lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag) + 0.5 * lerp_at(&ac, 4.0 * lag)).max(0.0)
-            * tempo_bell(bpm)
+        raw_score(lag) * tempo_bell(bpm)
     };
     let mut bpm = 0.0;
     let mut best = -1.0;
@@ -771,11 +782,38 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
     let mut lag = exact((60.0 / bpm) / hop);
     let span = ((8.0 / hop).round() as usize).min(drums.len());
 
+    // Guard against 3:2 dotted-quarter sub-harmonic lock (for example, 170 BPM DnB scored
+    // at 113.33 BPM because tempo_bell peaks at 120 BPM). Promote to the 1.5x tempo only when
+    // un-belled autocorrelation and per-beat drum-band alignment both favor the faster grid.
+    if 60.0 / ((lag * 2.0 / 3.0) * hop) <= max_bpm + 0.5 {
+        let lag_fast = exact(lag * 2.0 / 3.0);
+        if 60.0 / (lag_fast * hop) <= max_bpm + 0.5 {
+            let ac_fast = lerp_at(&ac, lag_fast);
+            let raw_slow = raw_score(lag);
+            let raw_fast = raw_score(lag_fast);
+            let support_slow = lerp_at(&ac, lag) + 0.5 * lerp_at(&ac, 2.0 * lag);
+            let support_fast = ac_fast + 0.5 * lerp_at(&ac, 2.0 * lag_fast);
+            if ac_fast > 0.0
+                && raw_slow > 0.0
+                && raw_fast >= raw_slow * THREE_TWO_RAW
+                && support_fast >= support_slow * THREE_TWO_SUPPORT
+            {
+                let (on_slow, _, ticks_slow) = pulse(&drums, lag, span);
+                let (on_fast, _, ticks_fast) = pulse(&drums, lag_fast, span);
+                let mean_slow = on_slow / ticks_slow.max(1) as f64;
+                let mean_fast = on_fast / ticks_fast.max(1) as f64;
+                if mean_slow > 0.0 && mean_fast >= mean_slow * THREE_TWO_PULSE {
+                    lag = lag_fast;
+                }
+            }
+        }
+    }
+
     for _ in 0..2 {
         if 60.0 / ((lag / 2.0) * hop) > max_bpm + 0.5 {
             break;
         }
-        let (on, between) = pulse(&drums, lag, span);
+        let (on, between, _) = pulse(&drums, lag, span);
         if on > 0.0 && between >= on * HALVE {
             lag /= 2.0;
         } else {
@@ -786,7 +824,7 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
         if 60.0 / ((lag * 2.0) * hop) < min_bpm - 0.5 {
             break;
         }
-        let (on, between) = pulse(&drums, lag * 2.0, span);
+        let (on, between, _) = pulse(&drums, lag * 2.0, span);
         if on > 0.0 && between < on * DOUBLE {
             lag *= 2.0;
         } else {

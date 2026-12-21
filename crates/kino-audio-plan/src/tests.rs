@@ -651,6 +651,133 @@ fn beats_analyze_synthetic_120_bpm_click_track_and_bar_grid() {
 }
 
 #[test]
+fn beats_three_two_harmonic_locks_fast_dnb_without_promoting_slow_grooves() {
+    let sr = 22_050.0;
+    let dur = 12.0;
+    let total = (sr * dur) as usize;
+
+    let synth_groove = |bpm: f64,
+                        subdivisions: usize,
+                        kicks: &[usize],
+                        snares: &[usize],
+                        hats: &[usize],
+                        seed: u64| {
+        let mut samples = vec![0.0_f32; total];
+        let step_s = (60.0 / bpm) / subdivisions as f64;
+        let bar_steps = 4 * subdivisions;
+        let mut state = seed;
+        let mut next_noise = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0
+        };
+        let mut t = 0.1;
+        let mut idx = 0usize;
+        while t < dur - 0.1 {
+            let step = idx % bar_steps;
+            let start = (t * sr) as usize;
+            if kicks.contains(&step) {
+                for i in 0..1800 {
+                    if start + i < total {
+                        let env = (-(i as f64) / 450.0).exp();
+                        let freq = 55.0 + 95.0 * (-(i as f64) / 250.0).exp();
+                        samples[start + i] +=
+                            (0.9 * env * (2.0 * PI * freq * i as f64 / sr).sin()) as f32;
+                    }
+                }
+            }
+            if snares.contains(&step) {
+                for i in 0..1500 {
+                    if start + i < total {
+                        let env = (-(i as f64) / 350.0).exp();
+                        let body = (2.0 * PI * 210.0 * i as f64 / sr).sin();
+                        samples[start + i] +=
+                            (0.85 * env * (0.6 * body + 0.4 * next_noise())) as f32;
+                    }
+                }
+            }
+            if hats.contains(&step) {
+                for i in 0..350 {
+                    if start + i < total {
+                        let env = (-(i as f64) / 85.0).exp();
+                        let n = next_noise();
+                        samples[start + i] += (0.24 * env * n) as f32;
+                    }
+                }
+            }
+            t += step_s;
+            idx += 1;
+        }
+        samples
+    };
+
+    // Classic 170 BPM DnB 2-step breakbeat (kick on 1 and 3.5, snare on 2 and 4, 8th hats):
+    // must lock onto ~170 BPM instead of the 113.33 BPM (2/3) dotted-quarter sub-harmonic.
+    let dnb_170 = synth_groove(
+        170.0,
+        2,
+        &[0, 5],
+        &[2, 6],
+        &[0, 1, 2, 3, 4, 5, 6, 7],
+        123_456_789,
+    );
+    let r170 = analyze_beats(&dnb_170, sr);
+    let bpm170 = r170.bpm.expect("expected BPM for 170 BPM DnB");
+    assert!(
+        (bpm170 - 170.0).abs() <= 1.5,
+        "expected ~170 BPM for DnB breakbeat, got {bpm170}"
+    );
+    assert!(r170.confidence >= 0.8);
+
+    // 174 BPM DnB breakbeat must lock onto ~174 BPM, not 116 BPM.
+    let dnb_174 = synth_groove(
+        174.0,
+        2,
+        &[0, 5],
+        &[2, 6],
+        &[0, 1, 2, 3, 4, 5, 6, 7],
+        223_456_789,
+    );
+    let r174 = analyze_beats(&dnb_174, sr);
+    let bpm174 = r174.bpm.expect("expected BPM for 174 BPM DnB");
+    assert!(
+        (bpm174 - 174.0).abs() <= 1.5,
+        "expected ~174 BPM for DnB breakbeat, got {bpm174}"
+    );
+
+    // Genuine 115 BPM 4/4 track must stay ~115 BPM (not falsely promoted to 172.5 BPM).
+    let groove_115 = synth_groove(
+        115.0,
+        2,
+        &[0, 4],
+        &[2, 6],
+        &[0, 1, 2, 3, 4, 5, 6, 7],
+        987_654_321,
+    );
+    let r115 = analyze_beats(&groove_115, sr);
+    let bpm115 = r115.bpm.expect("expected BPM for 115 BPM 4/4");
+    assert!(
+        (bpm115 - 115.0).abs() <= 1.5,
+        "expected ~115 BPM for 4/4 groove, got {bpm115}"
+    );
+
+    // Genuine 120 BPM 12/8 triplet shuffle must stay ~120 BPM (not promoted to 180 BPM).
+    let shuffle_120 = synth_groove(
+        120.0,
+        3,
+        &[0, 6, 8],
+        &[3, 9],
+        &[0, 2, 3, 5, 6, 8, 9, 11],
+        555_555_555,
+    );
+    let r120 = analyze_beats(&shuffle_120, sr);
+    let bpm120 = r120.bpm.expect("expected BPM for 120 BPM shuffle");
+    assert!(
+        (bpm120 - 120.0).abs() <= 1.5,
+        "expected ~120 BPM for triplet shuffle, got {bpm120}"
+    );
+}
+
+#[test]
 fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     // C major chroma profile (C, E, G strong) vs G major (G, B, D) vs A minor (A, C, E)
     let c_maj = [1.0, 0.0, 0.2, 0.0, 0.8, 0.3, 0.0, 0.9, 0.0, 0.2, 0.0, 0.2];
