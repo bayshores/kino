@@ -9116,6 +9116,8 @@ mod tests {
                 running: 1,
                 at: String::new(),
                 why: Some("see the cut".into()),
+                model: None,
+                role: None,
             }],
             activity: Vec::new(),
             calls: vec![
