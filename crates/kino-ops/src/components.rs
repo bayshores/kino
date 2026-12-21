@@ -25,6 +25,7 @@ use crate::OpsError;
 use crate::animations::{fresh_animation_ids, map_animation_tree};
 use crate::clipboard::{duplicate_layers, rebase_values};
 use crate::grouping::group_layers;
+use crate::programs::relink;
 use crate::transform::{move_layer_by_world_delta, selection_box, transform_targets};
 
 fn round3(value: f64) -> f64 {
@@ -623,10 +624,10 @@ pub fn duplicate_scene_in_document(
         inst.component_background_enabled = Some(false);
         scene.layers = vec![inst];
     } else {
-        let id_map: HashMap<&str, String> = source
+        let id_map: HashMap<String, String> = source
             .layers
             .iter()
-            .map(|l| (l.id.as_str(), Uuid::new_v4().to_string()))
+            .map(|l| (l.id.clone(), Uuid::new_v4().to_string()))
             .collect();
         scene.layers = source
             .layers
@@ -638,7 +639,10 @@ pub fn duplicate_scene_in_document(
                     .parent_id
                     .as_deref()
                     .and_then(|pid| id_map.get(pid).cloned());
-                copy.animations = layer.animations.iter().map(fresh_animation_ids).collect();
+                copy.animations = relink(
+                    layer.animations.iter().map(fresh_animation_ids).collect(),
+                    &id_map,
+                );
                 copy
             })
             .collect();

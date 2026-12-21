@@ -13,6 +13,7 @@ pub mod grouping;
 pub mod helpers;
 pub mod masking;
 pub mod merge;
+mod programs;
 pub mod svg_layers;
 pub mod transform;
 

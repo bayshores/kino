@@ -58,6 +58,10 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
                 obj.insert("effect".to_string(), json!(e.effect));
                 obj.insert("duration".to_string(), json!(e.duration));
                 obj.insert("to".to_string(), json!(e.to));
+                if let Some(code) = &e.code {
+                    obj.insert("code".to_string(), json!(code));
+                    obj.insert("inputs".to_string(), json!(e.inputs));
+                }
             }
             Animation::Counter(c) => {
                 obj.insert("duration".to_string(), json!(c.duration));

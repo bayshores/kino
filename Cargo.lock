@@ -3810,6 +3810,7 @@ dependencies = [
  "kino-anim",
  "kino-audio-plan",
  "kino-geom",
+ "kino-program",
  "kino-schema",
  "kino-text",
  "serde",

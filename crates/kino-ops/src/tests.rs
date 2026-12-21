@@ -3194,3 +3194,81 @@ fn waive_check_allows_specific_layer_targets_and_caps_wildcard_waivers() {
         "expected wildcard cap message, got: {msg}"
     );
 }
+
+#[test]
+fn a_program_is_added_changed_copied_and_checked() {
+    let mut doc = doc_with_scene("s1");
+    doc.scenes[0].layers = vec![
+        rect_layer("a", "Card", 0.0, 0.0, 200.0, 100.0),
+        rect_layer("b", "Clip", 300.0, 0.0, 200.0, 100.0),
+    ];
+    let ctx = OperationContext::default();
+    let run = |doc: &Document, op: Value| apply_operations(doc, &[op], &ctx);
+    let code = "//! param heat 0..4 = 2\n//! input clip\nfn paint(uv: vec2f) -> vec4f { return clip(uv) * heat; }";
+    let add = |code: &str, inputs: Value| {
+        json!({"type": "add_animation", "sceneId": "s1", "layerId": "a", "id": "p", "effect": "program",
+               "code": code, "inputs": inputs, "params": {"heat": 3}, "start": 1})
+    };
+    let effect = |doc: &Document, layer: usize| match &doc.scenes[0].layers[layer].animations[0] {
+        kino_schema::Animation::Effect(e) => e.clone(),
+        other => panic!("{other:?}"),
+    };
+
+    let made = run(&doc, add(code, json!({"clip": "Clip"})))
+        .expect("added")
+        .document;
+    let added = effect(&made, 0);
+    assert_eq!((added.start, added.duration), (1.0, 4.0));
+    assert_eq!(added.inputs["clip"], "b");
+    assert_eq!(added.to["heat"], 3.0);
+
+    let update = |properties: Value| json!({"type": "update_animation", "sceneId": "s1", "layerId": "a", "animationId": "p", "properties": properties});
+    let hotter = run(&made, update(json!({"params": {"heat": 4}})))
+        .expect("changed")
+        .document;
+    assert_eq!(effect(&hotter, 0).to["heat"], 4.0);
+    let swapped = code
+        .replace("* heat", "* heat * glow")
+        .replace("//! input", "//! param glow 0..1 = 0.5\n//! input");
+    let swapped = run(&hotter, update(json!({"code": swapped})))
+        .expect("new code")
+        .document;
+    assert_eq!(
+        effect(&swapped, 0).to["heat"],
+        4.0,
+        "a kept setting keeps its value"
+    );
+    assert_eq!(effect(&swapped, 0).to["glow"], 0.5);
+
+    let copied = run(&made, json!({"type": "duplicate_scene", "sceneId": "s1"}))
+        .expect("copied")
+        .document;
+    let scene = copied.scenes.last().expect("a copy");
+    let kino_schema::Animation::Effect(copy) = &scene.layers[0].animations[0] else {
+        panic!("an effect");
+    };
+    assert_eq!(
+        copy.inputs["clip"], scene.layers[1].id,
+        "the copy reads its own scene"
+    );
+
+    for (op, words) in [
+        (add(code, json!({})), "reads `clip`"),
+        (add(code, json!({"clip": "Nope"})), "no layer \"Nope\""),
+        (
+            add(
+                "fn paint(uv: vec2f) -> vec4f {\n return wrong;\n}",
+                json!({}),
+            ),
+            "line 2",
+        ),
+        (update(json!({"code": "fn paint("})), "line 1"),
+        (
+            json!({"type": "delete_layer", "sceneId": "s1", "layerId": "b"}),
+            "not in this scene",
+        ),
+    ] {
+        let error = run(&made, op).expect_err("refused").to_string();
+        assert!(error.contains(words), "{error}");
+    }
+}

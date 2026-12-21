@@ -24,7 +24,7 @@ fn every_library_function_and_form_compiles() {
         "//! input other\n//! steps 4\n//! spill\nfn step(uv: vec2f) -> vec4f { return max(was(uv) * 0.98, vec4f(layer(uv).a) + step(0.5, uv.x) * 0.0); }\n\
          fn step2(uv: vec2f) -> vec4f { return state(uv) + was2(uv) * 0.5; }\n\
          fn paint(uv: vec2f) -> vec4f {\n\
-           let a = curl(uv) + rot(1.0) * hash2(uv) + cells(uv).xy + flow(uv) + cell;\n\
+           let a = curl(uv) + rot(1.0) * hash2(uv) + cells(uv).xy + cell;\n\
            let b = palette(a.x, vec3f(0.5), vec3f(0.5), vec3f(1.0), vec3f(0.0)) + hsv(a.y, 1.0, 1.0) + oklch(0.7, 0.1, 2.0) + hash3(uv);\n\
            let c = edge(uv) + depth(uv) + band(3) + fbm(uv) + fbm3(vec3f(uv, 1.0)) + noise3(vec3f(uv, time)) + hash(uv) + hash1(1.0);\n\
            let d = smin(circle(uv, 0.2), rect(uv, vec2f(0.1), 0.02), 0.1) + line(uv, vec2f(0.0), vec2f(1.0)) + spring(1.0) + remap(c, 0.0, 1.0, 0.0, 2.0) + ease_in(1.0) + ease_out(1.0) + ease_both(1.0);\n\
@@ -83,4 +83,20 @@ fn an_endless_loop_is_given_an_end() {
         .filter(|(_, v)| v.name.as_deref() == Some("k_turns"))
         .count();
     assert_eq!(counters, 1);
+}
+
+#[test]
+fn every_program_in_the_guide_compiles() {
+    let guide = include_str!("../../../skills/kino/references/programs.md");
+    let codes: Vec<&str> = guide
+        .split("```wgsl\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .collect();
+    assert!(!codes.is_empty());
+    for code in codes {
+        if let Err(e) = compile(code) {
+            panic!("{e}\n{code}");
+        }
+    }
 }

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use kino_anim::effects::{effect_definition, effects};
-use kino_anim::{PRESETS, preset_definitions};
+use kino_anim::{PRESETS, PROGRAM_EFFECT, preset_definitions};
 use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_schema::{Document, EasingSpec};
 use serde_json::{Map, Value, json};
@@ -1027,12 +1027,12 @@ fn shape_animation_fields(
     let preset = obj.get("preset").and_then(Value::as_str).map(String::from);
 
     let kind = if let Some(effect) = effect {
-        if effect_definition(&effect).is_err() {
+        if effect != PROGRAM_EFFECT && effect_definition(&effect).is_err() {
             let keys: Vec<String> = effects().iter().map(|d| d.key.clone()).collect();
             let near = closest(&effect, &keys, 3);
             return Err((
                 format!(
-                    "Unknown effect \"{effect}\". Did you mean {}?",
+                    "Unknown effect \"{effect}\". Did you mean {}? For a look no effect has, write it: effect:\"program\" with code (library {{topic:\"effects\", name:\"program\"}}).",
                     near.join(", ")
                 ),
                 near,
@@ -2024,6 +2024,42 @@ fn translate_one_op(
                 inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
             }
             obj.insert(field.to_string(), Value::String(resolved));
+        }
+    }
+
+    // Resolve the layers a program reads: `inputs` on the op, or inside `properties`.
+    for path in ["/inputs", "/properties/inputs", "/animation/inputs"] {
+        if !op_type.ends_with("_animation") {
+            break;
+        }
+        let mut root = Value::Object(std::mem::take(&mut obj));
+        let mut problem = None;
+        if let Some(inputs) = root.pointer_mut(path).and_then(Value::as_object_mut) {
+            for (name, layer) in inputs {
+                let Some(raw) = layer.as_str().map(String::from) else {
+                    continue;
+                };
+                match resolver.resolve(&raw, RefKind::Layer) {
+                    Ok(id) => *layer = Value::String(id),
+                    Err(e) => {
+                        problem = Some(TranslationError {
+                            index: raw_idx,
+                            op_type: Some(op_type.clone()),
+                            message: format!("inputs.{name}: {}", e.message),
+                            fix_hint: None,
+                            suggestions: e.suggestions,
+                            example: None,
+                            suggested_fix: None,
+                        });
+                    }
+                }
+            }
+        }
+        if let Value::Object(map) = root {
+            obj = map;
+        }
+        if let Some(problem) = problem {
+            return Err(problem);
         }
     }
 

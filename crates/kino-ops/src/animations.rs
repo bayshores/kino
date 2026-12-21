@@ -5,11 +5,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::{
-    BACKGROUND_OWNER_ID, EffectKind, EvalContext, StaggerItem, StaggerOrder, StaggerPart,
-    animation_playback_length, animation_tree_entries, background_layer, create_effect_animation,
-    effect_definition, flatten_animations, normalize_preset, ordered_visibility_operations,
-    preset_animation_for_frame, preset_values, preset_values_for_frame, resizable_sides,
-    resolve_initial_animations, resolve_preset, stagger_plan,
+    BACKGROUND_OWNER_ID, EffectKind, EvalContext, PROGRAM_EFFECT, StaggerItem, StaggerOrder,
+    StaggerPart, animation_playback_length, animation_tree_entries, background_layer,
+    create_effect_animation, definition_of, effect_definition, flatten_animations,
+    normalize_preset, ordered_visibility_operations, preset_animation_for_frame, preset_values,
+    preset_values_for_frame, resizable_sides, resolve_initial_animations, resolve_preset,
+    stagger_plan,
 };
 use kino_geom::{TimingContext, TimingCue, TimingSpan, resolve_at_value};
 use kino_schema::{
@@ -1202,6 +1203,9 @@ fn apply_patch_to_animation(
 
     // Patch preset parameters if present.
     let mut patch_map = patch.clone();
+    if let Animation::Effect(effect) = &mut working {
+        crate::programs::patch(effect, owner, &mut patch_map)?;
+    }
     if let Some(params_val) = patch_map.remove("parameters")
         && let (Animation::In(t) | Animation::Out(t) | Animation::Custom(t), Some(params_obj)) =
             (&mut working, params_val.as_object())
@@ -1912,8 +1916,10 @@ fn with_animation_defaults(raw: &Value) -> Value {
             "effect" => obj
                 .get("effect")
                 .and_then(Value::as_str)
-                .and_then(|k| effect_definition(k).ok())
-                .map(|d| d.label.to_string())
+                .and_then(|key| match key {
+                    PROGRAM_EFFECT => Some("Program".to_string()),
+                    key => effect_definition(key).ok().map(|d| d.label.to_string()),
+                })
                 .unwrap_or_else(|| "Effect".to_string()),
             _ => "Animation".to_string(),
         };
@@ -2112,6 +2118,9 @@ pub fn add_layer_animation_with_context(
         let parsed: Animation = serde_json::from_value(defaulted)
             .map_err(|e| OpsError::Operation(format!("Invalid animation: {e}")))?;
         with_animation_id(&parsed, anim_id)
+    } else if op.get("effect").and_then(Value::as_str) == Some(PROGRAM_EFFECT) {
+        let start = resolved_op_start.unwrap_or(0.0);
+        Animation::Effect(crate::programs::create(scene, layer, op, start, anim_id)?)
     } else if let Some(effect_key) = op.get("effect").and_then(Value::as_str) {
         let start = resolved_op_start.unwrap_or(0.0);
         let params: BTreeMap<String, Value> = op
@@ -2369,9 +2378,7 @@ pub fn add_layer_animation_with_context(
 
     // Ranged effect windowing.
     if let Animation::Effect(ref mut eff) = added {
-        let is_ranged = effect_definition(&eff.effect)
-            .map(|d| d.kind == EffectKind::Ranged)
-            .unwrap_or(false);
+        let is_ranged = definition_of(eff).is_ok_and(|d| d.kind == EffectKind::Ranged);
         if is_ranged {
             let full = raw_anim_opt;
             if full.is_none()

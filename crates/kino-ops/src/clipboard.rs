@@ -24,6 +24,7 @@ use crate::grouping::{
     ancestors_of, check_masks, group_effect, group_masks, mask_targets, parent_matrix_of,
     reparent_layer,
 };
+use crate::programs::relink;
 use crate::transform::geometry_of;
 
 /// Clipboard envelope schema version.
@@ -888,7 +889,10 @@ pub fn paste_layers(
                     .as_ref()
                     .and_then(|pid| ids.get(pid).cloned())
                     .or_else(|| top_parent(layer));
-                next.animations = layer.animations.iter().map(fresh_animation_ids).collect();
+                next.animations = relink(
+                    layer.animations.iter().map(fresh_animation_ids).collect(),
+                    ids,
+                );
                 if next.layer_type == LayerType::Component
                     && let Some(ref cid) = layer.component_scene_id
                 {

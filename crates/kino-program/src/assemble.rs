@@ -186,6 +186,29 @@ fn rename_steps(code: &str) -> String {
     out
 }
 
+/// The line of a bracket that is never closed, or closes nothing.
+fn open_bracket(bare: &str) -> Option<u32> {
+    let mut open = Vec::new();
+    for (index, line) in bare.lines().enumerate() {
+        for c in line.chars() {
+            let wanted = match c {
+                '(' | '{' | '[' => {
+                    open.push((c, index));
+                    continue;
+                }
+                ')' => '(',
+                '}' => '{',
+                ']' => '[',
+                _ => continue,
+            };
+            if open.pop().is_none_or(|(kind, _)| kind != wanted) {
+                return Some(index as u32 + 1);
+            }
+        }
+    }
+    open.pop().map(|(_, line)| line as u32 + 1)
+}
+
 /// Reads, checks and assembles one program.
 pub fn compile(code: &str) -> Result<Program, ProgramError> {
     if code.len() > MAX_CODE {
@@ -196,6 +219,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     }
     let header = read_header(code)?;
     let bare = strip_comments(code);
+    if let Some(line) = open_bracket(&bare) {
+        return Err(ProgramError::at(line, "this bracket is never matched"));
+    }
     let (words, names) = words_and_names(&bare);
     if let Some(line) = bare.lines().position(|l| l.contains('@')) {
         return Err(ProgramError::at(

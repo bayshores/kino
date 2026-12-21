@@ -12,6 +12,9 @@ mod header;
 pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
 pub use header::{Header, Input, Param, ParamKind, read_header};
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
 /// The longest program text kept in a document.
 pub const MAX_CODE: usize = 24_000;
 /// How many settings one program declares.
@@ -46,6 +49,26 @@ impl ProgramError {
             message: format!("line {line}: {}", message.into()),
         }
     }
+}
+
+/// How many checked programs `check` remembers.
+const CHECKED: usize = 64;
+
+/// Compiles `code` and gives its declarations. The answer for the last 64 good programs is kept,
+/// so checking a whole document again costs nothing.
+pub fn check(code: &str) -> Result<Arc<Header>, ProgramError> {
+    static GOOD: Mutex<VecDeque<(String, Arc<Header>)>> = Mutex::new(VecDeque::new());
+    let good = || GOOD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, header)) = good().iter().find(|(known, _)| known == code) {
+        return Ok(header.clone());
+    }
+    let header = Arc::new(compile(code)?.header);
+    let mut kept = good();
+    if kept.len() >= CHECKED {
+        kept.pop_front();
+    }
+    kept.push_back((code.to_string(), header.clone()));
+    Ok(header)
 }
 
 #[cfg(test)]

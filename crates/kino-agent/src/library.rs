@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use kino_anim::{EASINGS, EFFECT_GROUPS, PRESETS, effect_presets, effects, preset_definitions};
+use kino_anim::{
+    EASINGS, EFFECT_GROUPS, PRESETS, PROGRAM_EFFECT, effect_presets, effects, preset_definitions,
+};
 use kino_blocks::scene::recipes::{RECIPES, describe, recipe_names, recipe_of};
 use kino_blocks::scene::transitions::{TRANSITIONS, transition_names};
 use kino_blocks::scene::video_formats::{VIDEO_FORMATS, video_formats_text};
@@ -59,6 +61,9 @@ const OP_FIELDS_MD: &str = include_str!("../../../skills/kino/references/fields.
 const GUIDE_DIRECTION_MD: &str = include_str!("../../../skills/kino/references/direction.md");
 const GUIDE_FRAMING_MD: &str = include_str!("../../../skills/kino/references/framing.md");
 const GUIDE_RECORDING_MD: &str = include_str!("../../../skills/kino/references/recording.md");
+
+/// How to write a GPU program (`library {topic:"effects", name:"program"}`).
+const PROGRAMS_MD: &str = include_str!("../../../skills/kino/references/programs.md");
 
 const GUIDE_MAX_CHARS: usize = 6_000;
 
@@ -596,6 +601,12 @@ fn topic_transitions(search: &str) -> Result<ToolResponse, AgentError> {
 
 fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     let all = effects();
+    if name.is_some_and(|n| n.eq_ignore_ascii_case(PROGRAM_EFFECT)) {
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "effects", "effect": PROGRAM_EFFECT }),
+            PROGRAMS_MD.to_string(),
+        ));
+    }
     if let Some(wanted) = name {
         if let Some(def) = all
             .iter()
