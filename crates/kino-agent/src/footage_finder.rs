@@ -1,5 +1,5 @@
-//! The footage finder on YouTube (`backend/footage-finder`: search.mjs, scan.mjs, score.mjs and
-//! actions.mjs): `library {topic:"footage", search, source:"youtube"}` lists candidate videos
+//! YouTube footage finder: `library {topic:"footage", search, source:"youtube"}` lists candidate
+//! videos
 //! (kept in the project's agent state as `footage.candidates`, each with its F code), and
 //! `library {topic:"footage", scan:"F1"}` downloads the stretches worth looking at in 360p,
 //! finds their shots, measures them and saves the ranked scan (`footage_scans::keep_scan`), which
@@ -10,7 +10,7 @@
 //! The scan runs in the background, one at a time (YouTube downloads share `ref_fetch::job_lock`;
 //! yt-dlp runs at low priority); the call waits up to 50 s for it and a repeated call joins it. A
 //! finished scan's answer stays 10 minutes, so the repeat collects it. Without kino's image model
-//! (native kino has none) shots rank on motion, faces and clean frames, as the original's do.
+//! shots rank on motion, faces, and clean frames.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -233,7 +233,7 @@ pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     .filter(|n: &f64| n.is_finite())
 }
 
-// ---- the search (search.mjs) --------------------------------------------------------------
+// ---- the search --------------------------------------------------------------
 
 /// The EDIT test: amv, mmv or gmv, or "edit", "edits", "edited" not right after "for " or "to ".
 fn is_edit_title(title: &str) -> bool {
@@ -736,7 +736,7 @@ pub(crate) fn is_scanned(candidate: &Value) -> bool {
     candidate.get("scan").is_some_and(Value::is_object)
 }
 
-// ---- the project's footage state (actions.mjs) --------------------------------------------
+// ---- the project's footage state --------------------------------------------
 
 fn empty_footage() -> Value {
     json!({ "want": "", "next": 1, "order": [], "candidates": [] })
@@ -1093,7 +1093,7 @@ pub(crate) fn handles(input: &Value) -> bool {
         || !(has("search") || has("query"))
 }
 
-/// `library {topic:"footage", ...}` for the footage finder (actions.mjs `handle`).
+/// `library {topic:"footage",...}` for the footage finder.
 pub(crate) async fn handle(
     svc: &AgentService,
     input: &Value,
@@ -1339,7 +1339,7 @@ fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_millis() as f64)
 }
 
-/// A kept search answer still fresh (`web-cache.mjs cached`), or `None`.
+/// A kept search answer still fresh, or `None`.
 fn read_search(file: &Path) -> Option<Found> {
     let saved: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
     if now_ms() - number(saved.get("at"))? >= SEARCH_KEEP.as_millis() as f64 {
@@ -1504,7 +1504,7 @@ async fn note(
     .with_next(next))
 }
 
-// ---- the scan (scan.mjs, score.mjs) -------------------------------------------------------
+// ---- the scan -------------------------------------------------------
 
 #[derive(Clone, Debug)]
 enum Failure {
@@ -2550,7 +2550,7 @@ fn number_shots(known: &[Value], shots: &[Value]) -> Vec<(u64, f64, f64)> {
         .collect()
 }
 
-// ---- the scan answer (actions.mjs) --------------------------------------------------------
+// ---- the scan answer --------------------------------------------------------
 
 /// `shotLine`: `F1.37 3:17.2-3:19.0 1.8s motion 82 light 140 face 40 (middle, 6% of frame)`.
 pub(crate) fn shot_line(code: &str, shot: &Value) -> String {

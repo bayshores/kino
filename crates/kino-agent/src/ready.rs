@@ -1,4 +1,4 @@
-//! Login-PATH and environment readiness probes matching `backend/agent/ready.mjs`:
+//! Login-PATH and environment readiness probes:
 //! detects `ffmpeg`, `ffprobe`, `gifski`, `whisper-cli`, `yt-dlp`, `claude`, `codex`, `agy`,
 //! bundled macOS Swift helpers (`kino_platform::helpers`), ONNX runtime & local ML models
 //! (`kino_ml`), and font availability (`kino_platform::fonts`), with bounded TTL caching and
@@ -25,7 +25,7 @@ use tokio::sync::RwLock;
 use crate::AgentService;
 use crate::providers::ProviderKind;
 
-/// Default cache TTL (60 s) matching `backend/agent/ready.mjs`.
+/// Default cache TTL (60 s).
 pub const DEFAULT_READY_TTL_MS: i64 = 60_000;
 
 /// Maximum cached readiness entries kept in memory.

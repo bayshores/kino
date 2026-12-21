@@ -1,6 +1,4 @@
 //! All 17 bespoke easing curves, cubic-bezier solver, bounce breakpoints, and bell curve.
-//!
-//! Ported 1:1 from `engine/easing.js`.
 
 use std::f64::consts::PI;
 
@@ -285,7 +283,7 @@ fn bounce_at(time: f64, intensity: u32) -> f64 {
 
 /// Exact interval boundaries where known curves change direction; `None` otherwise.
 ///
-/// Only `"bounce"` returns breakpoints, mirroring `engine/easing.js` `easingBreakpoints`.
+/// Only `"bounce"` returns breakpoints.
 pub fn easing_breakpoints(
     easing: &EasingSpec,
     intensity: u32,
@@ -442,7 +440,7 @@ fn swing_at(time: f64, intensity: u32) -> f64 {
 }
 
 // Spring and back-out, ported from ArtCraft FilmCraft (`spring`, `back_out`;
-// MIT OR Apache-2.0, (c) the ArtCraft authors), matching `engine/easing.js`.
+// MIT OR Apache-2.0, (c) the ArtCraft authors).
 fn spring_at(time: f64, intensity: u32) -> f64 {
     let bounce = interpolate_intensity_anchors(0.0, 0.4, 0.8, intensity);
     let wave = (2.0 + 4.0 * bounce) * PI;

@@ -1,5 +1,4 @@
-//! The footage finder's import (`backend/footage-finder/take.mjs` and service-footage.mjs
-//! `footageImport`): `project {action:"import", file:"F1", options:{shots}}` (or F1.37, a stretch
+//! Footage finder import (`project {action:"import", file:"F1", options:{shots}}`, F1.37, a stretch
 //! from/to, or clip:yt-<id>) makes chosen shots of a scanned found video clips in the media
 //! library, each with its credit and its F code.
 //!
@@ -52,7 +51,7 @@ const PROJECT_MOST_SECONDS: f64 = 15.0 * 60.0;
 const EXACT_SECONDS: f64 = 0.5;
 /// A frame whose scene score is at least this starts a new shot.
 const CUT_SCORE: f64 = 0.3;
-/// Shots the scan answer's import call names (actions.mjs `FOOTAGE_IMPORT_PICKS`).
+/// Shots the scan answer's import call names.
 pub(crate) const IMPORT_PICKS: usize = 6;
 /// How long an import call waits (queue time and its own run) before it answers.
 const IMPORT_WAIT: Duration = Duration::from_secs(60);
@@ -1231,7 +1230,7 @@ fn take_text(
     lines.join("\n")
 }
 
-// ---- the call (service-footage.mjs footageImport) -------------------------------------------
+// ---- the call -------------------------------------------
 
 struct TakeJob {
     project: String,

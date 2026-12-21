@@ -1,7 +1,5 @@
 //! Creative planning and measurement helpers: `style_spec`, `subject_room`, `move_picks`,
 //! `ask_words`, `board_measure`, `cut_facts`, `scene_shots`, `source_view`, and `type_kinds`.
-//! Ported from `engine/{styleSpec,subjectRoom,movePicks,askWords,boardMeasure,cutFacts,
-//! sceneShots,sourceView,typeKinds}.js`.
 
 use std::collections::BTreeSet;
 
@@ -12,7 +10,7 @@ use crate::formats::{RectBox, is_portrait_frame, safe_area};
 use crate::looks::round_n;
 
 // ---------------------------------------------------------------------------
-// 1. Style Spec (`engine/styleSpec.js`)
+// 1. Style Spec
 // ---------------------------------------------------------------------------
 
 /// Style family direction lock extracted from a user brief or style prompt.
@@ -185,7 +183,7 @@ pub fn style_line(lock: &DirectionLock) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Subject Room (`engine/subjectRoom.js`)
+// 2. Subject Room
 // ---------------------------------------------------------------------------
 
 /// Clear margin room around a subject box inside a frame (`top`, `bottom`, `left`, `right`).
@@ -274,7 +272,7 @@ pub fn plan_follow(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Move Picks (`engine/movePicks.js`)
+// 3. Move Picks
 // ---------------------------------------------------------------------------
 
 /// Classify shot kinds from tags or scene content (`talking`, `action`, `screen`, `broll`, `title`).
@@ -362,7 +360,7 @@ pub fn board_picks(shot_tag_lists: &[Vec<String>]) -> Vec<Vec<&'static str>> {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Ask Words (`engine/askWords.js`)
+// 4. Ask Words
 // ---------------------------------------------------------------------------
 
 const STOP_WORDS: [&str; 18] = [
@@ -412,7 +410,7 @@ pub fn ask_line(ask: &str, matched: &[String]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Board Measure (`engine/boardMeasure.js`)
+// 5. Board Measure
 // ---------------------------------------------------------------------------
 
 /// Input shot descriptor for storyboard measurements.
@@ -480,7 +478,7 @@ pub fn shot_measures(frame_w: f64, frame_h: f64, shots: &[ShotMeasureInput]) -> 
 }
 
 // ---------------------------------------------------------------------------
-// 6. Cut Facts (`engine/cutFacts.js`)
+// 6. Cut Facts
 // ---------------------------------------------------------------------------
 
 /// Pacing summary across a sequence of cut timestamps.
@@ -569,7 +567,7 @@ pub fn pace_facts(cut_times: &[f64]) -> PaceFacts {
     }
 }
 
-/// Alias matching JS `cutFacts(cuts)` returning pacing metrics.
+/// Computes pacing metrics for a sorted slice of cut times.
 pub fn cut_facts(cut_times: &[f64]) -> PaceFacts {
     pace_facts(cut_times)
 }
@@ -634,7 +632,7 @@ pub fn beat_line(facts: &BeatCutFacts) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Scene Shots (`engine/sceneShots.js`)
+// 7. Scene Shots
 // ---------------------------------------------------------------------------
 
 /// One extracted visual shot span from a `Scene`'s video/image layers.
@@ -689,7 +687,7 @@ pub fn shot_tiles(shots: &[SceneShot]) -> Vec<(String, f64)> {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Source View (`engine/sourceView.js`)
+// 8. Source View
 // ---------------------------------------------------------------------------
 
 /// Convert normalized subject box `[nx, ny, nw, nh]` (`0..=1`) into pixel space of `source_w x source_h`.
@@ -746,7 +744,7 @@ pub fn crop_on_source(layer_box: RectBox, frame_w: f64, frame_h: f64) -> [f64; 4
 }
 
 // ---------------------------------------------------------------------------
-// 9. Type Kinds (`engine/typeKinds.js`)
+// 9. Type Kinds
 // ---------------------------------------------------------------------------
 
 /// One face of a kind pair: its family and weight.

@@ -1,7 +1,4 @@
 //! Direction, narrative spine, brand consistency, house-memory, and reference rules (21 rules).
-//!
-//! Ported from `engine/quality/rules/spine.js`, `consistency.js`, `seenBefore.js`,
-//! `referenceKinds.js`, `reference.js` (`reference_closeness`), `shape.js`, `ask.js`, and `request.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -383,7 +380,7 @@ fn voice_of(view: &CheckView, item: &ViewItem) -> String {
     }
 }
 
-/// `role_font_drift`: one font family per text role (display may use brand pair) and consistent caption size within 15% (`rules/consistency.js:118-207`).
+/// `role_font_drift`: one font family per text role (display may use brand pair) and consistent caption size within 15%.
 pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut voiced: BTreeMap<&str, BTreeMap<String, Vec<&ViewItem>>> = BTreeMap::new();
     for item in view.reading_texts() {
@@ -570,7 +567,7 @@ pub fn check_role_font_drift(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
     out
 }
 
-/// The size half of `role_font_drift` (`rules/consistency.js:175-204`). Display type may step in
+/// The size half of `role_font_drift`. Display type may step in
 /// size (a title and its second line), and labels and stats too; captions, speech and body may
 /// not. A bible size the person's words do not name is the agent's guess: captions and speech
 /// then keep one size among themselves, and display or label text off it is information only.

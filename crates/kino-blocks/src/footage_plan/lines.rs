@@ -1,4 +1,4 @@
-//! Which spoken lines of the clips stay heard (`engine/footage/lines.js`): up to one per
+//! Which spoken lines of the clips stay heard: up to one per
 //! LINE_EVERY seconds by default, ranked so a short clear or repeated line can win.
 
 use super::cuts::js_space;

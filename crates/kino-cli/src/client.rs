@@ -25,7 +25,7 @@ pub struct LiveConnection {
     pub explicit: bool,
 }
 
-/// Default `runtime.json` location matching `backend/agent/client.mjs`.
+/// Default `runtime.json` location.
 pub fn default_runtime_file() -> PathBuf {
     if let Ok(explicit) = std::env::var("KINO_RUNTIME_FILE")
         && !explicit.is_empty()

@@ -1,5 +1,5 @@
-//! Sound effect feature extraction & classification (`sfxFeatures.js`)
-//! and sound-on-action planning & placement (`soundActions.js`).
+//! Sound effect feature extraction & classification
+//! and sound-on-action planning & placement.
 
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
@@ -19,7 +19,7 @@ use crate::common::{
 use crate::mix::{BedSpec, LoudnessCurve, bed_loudness, heard_loudness};
 use crate::music::{SongMoveActionHint, SongMoveOp, SongMoveResult, apply_song_move_operation};
 
-// ---------------------------------------------------------------- sfxFeatures.js
+// ---------------------------------------------------------------- SFX features
 
 const FRAME_SECONDS: f64 = 0.023;
 const ENVELOPE_SECONDS: f64 = 0.005;
@@ -29,7 +29,7 @@ const TONAL_FROM: f64 = 200.0;
 const CHOP_SECONDS: f64 = 0.02;
 const USE_OCTAVES: f64 = 0.5;
 
-/// Tonality threshold at or above which a sound is considered pitched (`sfxFeatures.js TONAL`).
+/// Tonality threshold at or above which a sound is considered pitched.
 pub const TONAL: f64 = 0.35;
 /// Semitone drop within `FALL_SECONDS` that identifies a laser sweep (`LASER_FALL`).
 pub const LASER_FALL: i32 = 12;
@@ -1296,7 +1296,7 @@ pub fn heard_text(heard: &HeardRecord) -> Option<String> {
     }
 }
 
-// ---------------------------------------------------------------- soundActions.js
+// ---------------------------------------------------------------- Sound actions
 
 const KIND_ORDER: &[&str] = &[
     "impact", "flash", "glitch", "whip", "whoosh", "text-hit", "click",

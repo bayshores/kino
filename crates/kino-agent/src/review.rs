@@ -1,5 +1,4 @@
-//! `look {mode:"review"}` and the review note on final renders, as the original does them
-//! (`backend/agent/review.mjs`, `service-look.mjs` reviewLook and refuseUnreviewed).
+//! `look {mode:"review"}` and the unreviewed-moments gate on final renders.
 //!
 //! A review shows the moments of a scene where something can go wrong: every cut, every effect,
 //! the start, middle and end of every big move (and of every set piece a `move` op built), every
@@ -59,7 +58,7 @@ const BIG_SCALE: f64 = 1.25;
 const BIG_TURN: f64 = 15.0;
 /// A shot shorter than this (seconds) is part of a fast montage.
 const QUICK_SHOT: f64 = 1.2;
-/// The shortest scene shot (`sceneShots.js` SHORTEST_SHOT).
+/// The shortest scene shot.
 const SHORTEST_SHOT: f64 = 0.2;
 /// Scenes shorter than this (seconds) are not gated: a sting or a test card is seen whole.
 const REVIEW_SKIP_UNDER: f64 = 5.0;
@@ -78,7 +77,7 @@ const FULL_COST: usize = 1200;
 const COMPACT_COST: usize = 300;
 /// A moment needs at least this risk to be shown at full size.
 const FULL_RISK: f64 = 2.0;
-/// Events within this of a plate cut share its seam (`look.mjs` SEAM_MERGE).
+/// Events within this of a plate cut share its seam.
 const SEAM_MERGE: f64 = 0.1;
 /// Rows on one page, by size.
 const FULL_ROWS: usize = 2;
@@ -201,7 +200,7 @@ fn big_move(layer: &Layer, layers: &[Layer], scene: &Scene, start: f64, end: f64
     travel >= BIG_TRAVEL || ratio >= BIG_SCALE || turn >= BIG_TURN
 }
 
-/// The scene's shots as [start, end] (`sceneShots.js`): a video layer's Play range ends and the
+/// Scene shots as `[start, end]`: a video layer's Play range ends and the
 /// cuts inside its file (`file_cuts`: the file shots' starts after the first, when known).
 pub(crate) fn scene_shots(
     scene: &Scene,
@@ -479,7 +478,7 @@ pub(crate) fn missing_fonts(scene: &Scene, fonts: &FontRegistry) -> String {
 /// What is on screen at `time`, as a short hash: the scene's background and the fonts it cannot
 /// draw (`missing`), then each visible layer as it is evaluated then, the animations running then
 /// and, for a text layer that changes its words, the words it shows then (its effects' stagger
-/// counted on the text laid out with `fonts`, as review.mjs shownTextAt).
+/// counted on the text laid out with `fonts`).
 pub(crate) fn frame_signature(
     scene: &Scene,
     time: f64,
@@ -1043,7 +1042,7 @@ pub(crate) struct ReviewLook<'a> {
     pub watch_only: bool,
 }
 
-/// Agents read the first lines of an answer (service-help.mjs FIRST_LINES).
+/// Agents read the first lines of an answer.
 const FIRST_LINES: usize = 8;
 
 /// `look {mode:"review", scene?, from?, to?}`: the next moments of the scene the agent has not
@@ -1669,8 +1668,8 @@ mod tests {
             frame_signature(&ciao, 10.0, "", None)
         );
         let fonts = FontRegistry::with_bundled();
-        // An Out effect staggered by lines waits for every line the fonts wrap the text into
-        // (counterSchedule.js textScheduleAt with textUnitCount): 2 lines here, so the new words
+        // An Out effect staggered by lines waits for every wrapped line:
+        // 2 lines here, so the new words
         // show at 9.5 s, not 8.5 s as one unwrapped line would.
         let mut wrapped = change("Bye");
         let title = &mut wrapped.layers[0];

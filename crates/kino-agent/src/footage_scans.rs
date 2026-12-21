@@ -1,9 +1,7 @@
-//! The footage finder's kept scans (`backend/footage-finder/score.mjs` readScan, scanFootage's
-//! save, pruneScans) and the media the cue and variety lines read from them
-//! (`service-soundtrack.mjs cueMediaFor`).
+//! Persisted footage scan cache (read, save, LRU prune) and cue/variety media lookup.
 //!
-//! A scan is the candidate shots found in one found video: `<data>/footage/scans/<id>.json` (the
-//! original's shape: `{version, id, title, want, scannedAt, windows, vision, model, drawn, marks,
+//! A scan stores candidate shots for one found video in `<data>/footage/scans/<id>.json`
+//! (`{version, id, title, want, scannedAt, windows, vision, model, drawn, marks,
 //! matchShown, matchBest, matchBar, skipped, sheet, shots: [{n, start, end, motion, face, match,
 //! score, base, flags, luma?, subject?, figure?, moving?, vector?}]}`) beside its sheet `<id>.jpg`.
 //! The folder holds at most 300 files and 200 MB: whole scans go, the least recently used first
@@ -24,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 
-/// The saved scan's shape version (`score.mjs SCAN_VERSION`); the footage finder's scans
+/// The saved scan's shape version; the footage finder's scans
 /// (`footage_finder`) are saved in it.
 pub(crate) const SCAN_VERSION: u64 = 5;
 /// Most files the scans folder keeps (`SCAN_FILES_MOST`).

@@ -2,7 +2,6 @@
 //! `compose`, `format`, `variants` and `apply_look`. Each reads the document as it is now and
 //! becomes plain engine ops (`update_scene`, `add_scene`, `set_cues`). What was asked is saved on
 //! the scene or on the recipe's main layer, so the same op again changes only what it names.
-//! Port of the recipe, compose, format and variants steps in `backend/agent/blocks.mjs`.
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};

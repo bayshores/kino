@@ -1,4 +1,4 @@
-//! How much one edit repeats itself, as facts for check's answer (`engine/quality/variety.js`):
+//! How much one edit repeats itself, as facts for check's answer:
 //! never a rule, a finding or a gate. Four measures, read from the saved layers (nothing is
 //! rendered):
 //!   source breadth   how many sources the footage comes from (a source is a file, or one found
@@ -24,7 +24,7 @@ use kino_schema::{Animation, Layer, LayerRole, LayerType, Scene};
 use serde_json::Value;
 
 const EPS: f64 = 1e-3;
-/// Starts within this many file seconds are one shot (`returns.js SAME_SHOT`).
+/// Starts within this many file seconds are one shot.
 const SAME_SHOT: f64 = 0.5;
 
 /// One file over this share of the footage time, one stack over this share of the shots (with at

@@ -1,5 +1,5 @@
-//! Reference edits saved to a project with their frames, as the original's inspire, strips and
-//! versus do: `library {topic:"inspire", name:"save <ref> [as <key>]", take}` and `unsave`,
+//! Reference edits saved to a project with contact-sheet strips:
+//! `library {topic:"inspire", name:"save <ref> [as <key>]", take}` and `unsave`,
 //! `look {mode:"reference"}`, `look {mode:"versus"}` and the final render's `reference_needed`
 //! gate.
 //!
@@ -57,7 +57,7 @@ const MAX_EDGE: u32 = 1920;
 /// How much of a reference is scanned for cuts, and how often.
 const SCAN_SECONDS: f64 = 600.0;
 const SCAN_FPS: f64 = 12.0;
-/// A frame with a mean luma under this is dark (`fingerprint.mjs` darkShare).
+/// A frame with a mean luma under this is dark.
 const DARK_LUMA: f64 = 0.15;
 const VERSUS_ROWS: usize = 6;
 const VERSUS_EDGE: u32 = 320;
@@ -173,8 +173,8 @@ pub(crate) fn saved_refs(state: &AgentState) -> SavedRefs {
         .unwrap_or_default()
 }
 
-/// The saved references' loudness in save order, as a render's "auto" reads it (`inspire.mjs`
-/// savedLoudness): the LUFS its sound measure kept (`heard.lufs`), `None` for one measured without
+/// Saved references' measured loudness in save order (used by render `"auto"` loudness):
+/// reads `heard.lufs`, `None` for one measured without
 /// it; one not measured yet (no record) is left out. Reads one small record file per reference.
 pub(crate) fn saved_loudness(
     data_dir: &Path,
@@ -307,7 +307,7 @@ pub(crate) struct RefRecord {
     pub dna_stamp: Option<(u64, i64)>,
 }
 
-/// A reference's look as the original's fingerprint keeps it (`fingerprint.mjs look`): the
+/// Reference visual look summary stored in its fingerprint: the
 /// median frame brightness (mean display luma) and contrast (2 x the spread of its 16 x 9 cell
 /// lumas), 0 to 1, 2 decimals. Read on the strip frames, so a saved reference costs no other
 /// decode. Its dark share (`darkShare`: the share of all its frames, 12 a second, with a mean
@@ -321,7 +321,7 @@ pub(crate) struct RefLook {
     pub dark_share: Option<f64>,
 }
 
-/// The middle value, the mean of the two middle ones for an even count (`fingerprint.mjs median`).
+/// The middle value, the mean of the two middle ones for an even count.
 fn middle_of(values: &mut [f64]) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     let half = values.len() / 2;
@@ -455,7 +455,7 @@ pub(crate) fn strips_ready(record: &RefRecord) -> bool {
             .all(|strip| Path::new(&strip.file).is_file())
 }
 
-/// A local reference's id, as the original's: `file:` and 16 hex of a hash of its size and its
+/// Local reference ID: `file:` plus 16 hex chars hashed from its size and its
 /// first and last MiB, so the same file has the same id wherever it is.
 pub(crate) fn file_ref_id(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
@@ -688,7 +688,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
     })
 }
 
-/// A frame whose mean luma is under 0.15 (`fingerprint.mjs` darkShare). The scan's gray frames
+/// A frame whose mean luma is under 0.15. The scan's gray frames
 /// are full-range luma, so their mean stands for the mean display luma the original reads.
 fn is_dark_frame(gray: &[u8]) -> bool {
     let sum: u64 = gray.iter().map(|&v| u64::from(v)).sum();
@@ -1879,7 +1879,7 @@ const SEEN_NEAR: f64 = 1.0;
 const SEEN_WORDS: usize = 40;
 
 /// What the reference shows on screen near `at`, from its saved labels: `type, overlay "WORDS"`,
-/// or `None` without a label within a second (the original's seenAt in versus.mjs).
+/// or `None` without a label within a second.
 fn seen_at(labels: &[SeenLabel], at: f64) -> Option<String> {
     if !at.is_finite() {
         return None;
@@ -1929,7 +1929,7 @@ fn seen_at(labels: &[SeenLabel], at: f64) -> Option<String> {
 }
 
 /// `look {mode:"versus"}`: rows of yours (left) beside a saved reference's moment (right) at the
-/// same place, as the original's versus.mjs pairs them: the opening, the loudest change and the
+/// same place: the opening, the loudest change and the
 /// ending beside theirs, the rest by position, the same kind of shot first, a board shot's pinned
 /// moment (`move.ref "key@3.13"`) on its own row. Same-kind and pinned rows say the hero-fill and
 /// contrast gaps; the softness and accent lines read every row. Records `versus {rev}`.
@@ -2440,7 +2440,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     Ok(ToolResponse::ok(payload, lines.join("\n")))
 }
 
-/// The craft rows of a reference_drift finding versus reads (`versus.mjs craftRow`).
+/// The craft rows of a reference_drift finding versus reads.
 const CRAFT_ROWS: [&str; 6] = [
     "big type on screen ",
     "text entrances word by word ",
@@ -2607,7 +2607,7 @@ struct VersusPlan {
 
 /// The loudest change of an edit cut without fit_music, in seconds: each heard music layer's saved
 /// song shape has its played section with the most weight (not the intro or outro), the earliest
-/// of those, in the video's time over its scenes one after another (versus.mjs shapeLoudest).
+/// of those, in the video's time over its scenes one after another.
 fn shape_loudest(svc: &AgentService, scenes: &[&Scene]) -> Option<f64> {
     let mut best: Option<f64> = None;
     let mut offset = 0.0;
@@ -2750,7 +2750,7 @@ fn saved_before_build(state: &AgentState, saved: &[String]) -> bool {
     early("saved") || early("studied")
 }
 
-/// The final gate's step when no saved reference counts (service-next.mjs): the waiver call.
+/// The final gate's step when no saved reference counts: the waiver call.
 pub(crate) fn built_before_references(state: &AgentState) -> Option<Value> {
     let saved = saved_refs(state).saved;
     (!saved.is_empty() && !saved_before_build(state, &saved)).then(|| {

@@ -1,5 +1,4 @@
-//! Complete pure-Rust Lottie (Bodymovin 5.12) JSON serializer matching kino's
-//! `backend/export-lottie.mjs` and `backend/lottie-*.mjs` modules:
+//! Pure-Rust Lottie (Bodymovin 5.12) JSON serializer supporting:
 //! - Shapes (rectangle, ellipse/arc/donut, star, SVG vector paths, trim paths, dashes)
 //! - Fills & strokes (solid + linear/radial gradients with multi-stop resampling & track switching)
 //! - Native Drop Shadow (`ty: 25`) & Gaussian Blur (`ty: 29`) effects + effect bounds
@@ -36,7 +35,7 @@ use serde_json::{Value, json};
 use crate::RenderError;
 use crate::ffmpeg_pipe::RgbaFrameBuffer;
 
-/// Lottie image asset DPI scaling mode (`export-lottie.mjs`).
+/// Lottie image asset DPI scaling mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LottieImageDpi {
@@ -131,7 +130,7 @@ fn round6(v: f64) -> f64 {
 }
 
 // ============================================================================
-// Keyframe Properties & Hold Keyframes (`lottie-visibility.mjs`)
+// Keyframe Properties & Hold Keyframes
 // ============================================================================
 
 /// Compress a per-frame 1D scalar series into a static or keyframed Lottie property.
@@ -220,7 +219,7 @@ pub fn hold_keyframes_at(mut prop: Value, frames: &HashSet<usize>) -> Value {
     prop
 }
 
-/// Indices after which layer visibility switches on or off (`lottie-visibility.mjs`).
+/// Indices after which layer visibility switches on or off.
 pub fn visibility_switch_frames(visible: &[bool]) -> HashSet<usize> {
     let mut switches = HashSet::new();
     for i in 0..visible.len().saturating_sub(1) {
@@ -232,7 +231,7 @@ pub fn visibility_switch_frames(visible: &[bool]) -> HashSet<usize> {
 }
 
 // ============================================================================
-// Transform Decomposition (`export-lottie.mjs`)
+// Transform Decomposition
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -336,7 +335,7 @@ fn sampled_transform(nodes: &[&RenderNode], label: &str) -> Result<Value, Render
 }
 
 // ============================================================================
-// Colors & Multi-Track Gradients (`lottie-paints.mjs`)
+// Colors & Multi-Track Gradients
 // ============================================================================
 
 fn parse_color_rgba01(color: &str) -> Result<[f64; 4], RenderError> {
@@ -871,7 +870,7 @@ fn stroke_items(
 // Native Effects: Drop Shadow (`ty: 25`) & Gaussian Blur (`ty: 29`)
 // ============================================================================
 
-/// Extra padding (px) needed around a node for its blur and drop shadow (`lottie-effects.mjs`).
+/// Extra padding (px) needed around a node for its blur and drop shadow.
 pub fn effect_padding(blur: f64, shadow: Option<&Shadow>) -> f64 {
     let b = finite(blur, 0.0).max(0.0);
     let s = match shadow {
@@ -883,7 +882,7 @@ pub fn effect_padding(blur: f64, shadow: Option<&Shadow>) -> f64 {
     b + s
 }
 
-/// Sampled Lottie Drop Shadow effect tracks (`lottie-shadow.mjs`).
+/// Sampled Lottie Drop Shadow effect tracks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LottieShadowTracks {
     pub color: Vec<Vec<f64>>,
@@ -893,7 +892,7 @@ pub struct LottieShadowTracks {
     pub softness: Vec<f64>,
 }
 
-/// Convert per-frame `Option<&Shadow>` samples into Lottie Drop Shadow tracks (`lottie-shadow.mjs`).
+/// Convert per-frame `Option<&Shadow>` samples into Lottie Drop Shadow tracks.
 pub fn lottie_shadow_tracks(
     shadows: &[Option<&Shadow>],
 ) -> Result<Option<LottieShadowTracks>, RenderError> {
@@ -989,7 +988,7 @@ fn lottie_native_effects(nodes: &[&RenderNode]) -> Result<Vec<Value>, RenderErro
     Ok(effects)
 }
 
-/// Invisible full-frame shape layer keeping SVG effect filter bounds intact (`lottie-effects.mjs`).
+/// Invisible full-frame shape layer keeping SVG effect filter bounds intact.
 pub fn transparent_effect_bounds_layer(
     width: f64,
     height: f64,
@@ -1021,7 +1020,7 @@ pub fn transparent_effect_bounds_layer(
 }
 
 // ============================================================================
-// Vector Contours & Shape Serialization (`lottie-shapes.mjs`)
+// Vector Contours & Shape Serialization
 // ============================================================================
 
 fn contour_to_lottie_bezier(contour: &Contour) -> Value {
@@ -1353,7 +1352,7 @@ fn node_local_bounds(node: &RenderNode) -> BoundingBox {
     }
 }
 
-/// Measure conservative local-space composition bounds across sampled `RenderTree` frames (`lottie-bounds.mjs`).
+/// Measure conservative local-space composition bounds across sampled `RenderTree` frames.
 pub fn composition_bounds(frames: &[Vec<RenderNode>]) -> CompositionBounds {
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);

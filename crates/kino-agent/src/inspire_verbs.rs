@@ -1,10 +1,10 @@
-//! The `library {topic:"inspire", name:"<verb> ..."}` verbs besides save and unsave, as the
-//! original's service-library.mjs answers them: `seen` (label what a reference's moment shows on
+//! `library {topic:"inspire", name:"<verb> ..."}` verbs beyond save/unsave: `seen` (label what a
+//! reference's moment shows on
 //! screen), `measure`, `copy` (another project's saved references), `cancel`, `forget`, `use`
 //! and `no`.
 //!
-//! `seen` labels are kept beside the project's saved list (references.rs `SavedRefs.seen`, the
-//! original's inspire project state `seen`), `{at, kinds, words}` per reference, and feed check's
+//! `seen` labels are stored beside the project's saved list (`references::SavedRefs::seen`),
+//! `{at, kinds, words}` per reference, and feed `check`'s
 //! type rules (check_facts.rs) and the order's label step (order.rs). What this app cannot do is
 //! refused with the reason: it measures a reference inside the call that saves or measures it (so
 //! nothing runs in the background to cancel). `forget <n>` takes a search off the project's

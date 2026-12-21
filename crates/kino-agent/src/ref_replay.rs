@@ -1,5 +1,4 @@
-//! A YouTube reference's public "most replayed" graph, as the original reads it
-//! (`measure/replay-graph.mjs` readReplay, replayHumps, replayLines; `inspire.mjs fillReplay`):
+//! Reads a YouTube reference's public "most replayed" heatmap graph:
 //! kept with the reference, read as humps, and lined up with what kino measured at those seconds.
 //! Facts only: nothing here feeds a check, a score, a default or a rule.
 //!

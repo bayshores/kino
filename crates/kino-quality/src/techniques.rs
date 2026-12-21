@@ -1,4 +1,4 @@
-//! Technique vocabulary and detector (`engine/techniques.js`, `engine/quality/techniques.js`).
+//! Technique vocabulary and detector.
 //!
 //! Detects transitions, camera moves, type entrances & kinetic type, textures, set pieces,
 //! rhythm pulses/kicks/holds, and recorded scene moves from a `CheckView` without pixel rendering.
@@ -13,7 +13,7 @@ use crate::check_view::{
 };
 use crate::types::ViewEffect;
 
-/// One technique definition in the shared vocabulary (`engine/techniques.js`).
+/// One technique definition in the shared vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TechniqueSpec {
     pub tag: &'static str,
@@ -55,7 +55,7 @@ const fn tech(
     }
 }
 
-/// Complete vocabulary of all 58 techniques from `engine/techniques.js`.
+/// Complete vocabulary of all 58 craft techniques.
 pub const TECHNIQUES: &[TechniqueSpec] = &[
     // Transitions (11)
     tech(
@@ -1842,7 +1842,7 @@ pub fn technique_counts(found: &BTreeMap<String, Vec<TechniqueUse>>) -> Vec<(Str
     entries
 }
 
-/// Formats technique counts into `"cut 12, type-pop 5, slow-push 2"` (`techniques.js`).
+/// Formats technique counts into `"cut 12, type-pop 5, slow-push 2"`.
 pub fn techniques_line(counts: &[(String, usize)], limit: usize) -> String {
     if counts.is_empty() {
         return "none found".to_string();

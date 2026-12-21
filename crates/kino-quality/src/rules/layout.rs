@@ -10,7 +10,7 @@ use crate::check_view::{
 use crate::techniques::covered_at;
 use crate::types::{CheckContext, FadeChange, Finding, FixSpec, Rect, SampleRun, Severity};
 
-/// Safe zone rectangle and source description (`rules/layout.js SAFE_ZONES`).
+/// Safe zone rectangle and source description.
 pub fn safe_rect(view: &CheckView) -> (Rect, &'static str) {
     if view.is_portrait() {
         let left = (120.0 / 1080.0) * view.width;
@@ -766,7 +766,7 @@ pub fn glow_blob_pill(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     ))]
 }
 
-/// `covered_layer`: a layer hidden for all its visible time by opaque layers above it (`rules/covered.js`).
+/// `covered_layer`: a layer hidden for all its visible time by opaque layers above it.
 pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const SOLID: f64 = 0.98;
     let can_cover = |item: &ViewItem| -> bool {
@@ -911,7 +911,7 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `type_covered`: type behind a cut-out subject covered >40% for >50% of its visible time (`rules/typeCovered.js`).
+/// `type_covered`: type behind a cut-out subject covered >40% for >50% of its visible time.
 pub fn type_covered(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let cutouts: Vec<&ViewItem> = view
         .items
@@ -999,7 +999,7 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     let lag = (0.25 * view.fps).round().max(1.0) as usize;
     let mut findings = Vec::new();
 
-    // Port of `importantPictures(model, 0.08)` from `rules/polishShared.js:69-99`.
+    // Collect visually prominent picture layers (>= 8% frame coverage).
     let mut media_map: HashMap<&str, Vec<&ViewItem>> = HashMap::new();
     for item in &view.items {
         if matches!(item.kind.as_str(), "video" | "image") && !item.is_mask {
@@ -1163,14 +1163,14 @@ pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 
 // How close to symmetric counts as meant: within 3% of the frame's width and a tenth of the
 // thing's own width. Pictures within 6% of one size are a set, and a set's tiles are at least 4%
-// of the frame's shorter side each way (engine/quality/rules/layout.js).
+// of the frame's shorter side each way.
 const NEAR: f64 = 0.03;
 const NEAR_OWN: f64 = 0.1;
 const SAME: f64 = 0.06;
 const TILE_MIN: f64 = 0.04;
 const LOPSIDED_MOST: usize = 6;
 
-/// `Math.round` as JavaScript does it (a half goes up), so both engines name the same pixels.
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
@@ -1478,7 +1478,7 @@ fn judge_row(
 
 /// `lopsided`: at a still moment, what is almost centered, level, the same size or evenly spaced
 /// is exactly so. Left and right only. Left-aligned text is not judged against a center line, and
-/// a text's allowance grows with its size (engine/quality/rules/layout.js has the reasons).
+/// a text's allowance grows with its size.
 pub fn lopsided(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let pieces: Vec<&ViewItem> = view
         .primary_items()

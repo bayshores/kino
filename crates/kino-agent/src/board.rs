@@ -1,5 +1,4 @@
-//! Storyboard freeze, diff, pagination, and pacing helpers matching `backend/agent/board.mjs`
-//! and `backend/agent/board-pace.mjs`.
+//! Storyboard freeze, diff, pagination, and pacing helpers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -18,8 +17,8 @@ const BOARDS_KEPT: usize = 20;
 const REVISIONS_KEPT: usize = 50;
 const ONE_FRAME: f64 = 1.0 / 30.0;
 
-/// One approval of the storyboard kept in `AgentState.boards`, in the original's shape
-/// (board.mjs freezeBoard): the board round it passed (`stop`), the board's own rev, the project
+/// One approval of the storyboard kept in `AgentState.boards`: the board round it passed
+/// (`stop`), the board's own rev, the project
 /// rev the round showed, who passed it ("chat", "settings" or "dashboard"), the reply's reading,
 /// the file its music layer played, a copy of the board, and what happened since.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,7 +43,7 @@ pub struct FrozenBoard {
     pub revisions: Vec<RevisionLine>,
 }
 
-/// Why and since when an approval lapsed (board.mjs settleBoard).
+/// Why and since when an approval lapsed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lapse {
     pub at: String,
@@ -501,7 +500,7 @@ fn round_passed(round: &Value) -> bool {
 }
 
 /// The index in `state.boards` of the approval the board stands on: the frozen entry of the
-/// latest board round when that round passed, else None (board.mjs activeApproval). A redo, a
+/// latest board round when that round passed, else None. A redo, a
 /// round still waiting or one that lapsed has none. The entry may itself have lapsed.
 pub fn active_approval(state: &AgentState) -> Option<usize> {
     let round = state
@@ -516,8 +515,8 @@ pub fn active_approval(state: &AgentState) -> Option<usize> {
     state.boards.iter().rposition(|entry| entry["stop"] == id)
 }
 
-/// How an open board stop stands for the final-render refusal (stops-steps.mjs roundPassed and
-/// openWords): None when its latest round passed and the board it froze still stands, else
+/// How an open board stop stands for the final-render refusal: None when its latest round
+/// passed and the board it froze still stands, else
 /// "board" (never asked) or "board (C1 waiting)", "(C1 redo)", "(C1 lapsed)" or "(C1 changed
 /// since approved)" when the board changed past kino's tolerances after the approval.
 pub fn board_open_words(state: &AgentState) -> Option<String> {
@@ -551,8 +550,8 @@ pub fn board_open_words(state: &AgentState) -> Option<String> {
     Some(format!("board ({id} {words})"))
 }
 
-/// A board round passed: keeps a copy of the board it showed and the file its music layer played
-/// (board.mjs freezeBoard; the last 20). An approval adds an entry and never changes one.
+/// Records a passed board round, keeping a copy of the board it showed and the file its music
+/// layer played (last 20 entries). An approval adds an entry and never changes one.
 /// `by`: "chat" (the agent recorded the person's reply), "settings" or "dashboard".
 pub fn freeze_board(
     state: &mut AgentState,
@@ -584,7 +583,7 @@ pub fn freeze_board(
     Some(frozen)
 }
 
-/// Records what a board answer means for the board (stops-board.mjs recordBoardAnswer): approve
+/// Records what a board answer means for the board: approve
 /// and approve with notes freeze the board shown; redo and approve with notes keep it as the
 /// board answered (`boardAnswered`), so the next round can name what changed since.
 pub fn record_board_answer(
@@ -612,7 +611,7 @@ pub fn record_board_answer(
     }
 }
 
-// ---- what the person named (board.mjs namedShots, stops-board.mjs namedWords) ----------------
+// ---- what the person named ----------------
 
 fn regex(pattern: &str) -> regex_lite::Regex {
     regex_lite::Regex::new(pattern).expect("named shots pattern")
@@ -694,7 +693,7 @@ fn word_id(id: &str) -> bool {
     !(digits > 0 && is_measure(&id[digits..]))
 }
 
-/// The shots the person's words name (board.mjs namedShots): the ids, in board order, no
+/// The shots the person's words name: the ids, in board order, no
 /// repeats. `ids` are the shot ids in the order the round showed them; numbers are 1-based places
 /// in that list. Reads "shot 3", "shots 3, 5 and 7", "shots 2-4" (or "2 to 4"), an id such as
 /// "S3", "first shot" and "last shot"; a number that is a length or a count is not a shot.
@@ -732,7 +731,7 @@ pub fn named_shots(words: &str, ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The named shots as the agent reads them (stops-board.mjs namedWords): "shot 3", "shots 2 and
+/// The named shots as the agent reads them: "shot 3", "shots 2 and
 /// 5", "shots 1, 2, 3, and 2 more".
 pub fn named_words(named: &[String], shown: &[String]) -> String {
     let places: Vec<String> = named
@@ -751,7 +750,7 @@ pub fn named_words(named: &[String], shown: &[String]) -> String {
     }
 }
 
-/// The shot ids a board round showed (stops-board.mjs shownIds): the round's own list, else the
+/// The shot ids a board round showed: the round's own list, else the
 /// board's shots.
 pub fn shown_ids(round: &Value, doc: Option<&Document>) -> Vec<String> {
     if let Some(shown) = round["shown"].as_array() {
@@ -770,8 +769,7 @@ fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-// What the board, its coverage and its music file are: a change to any is a board change
-// (board.mjs boardPrint).
+// Fingerprint of the board, its coverage, and its music file: a change to any counts as a board change.
 fn board_print(doc: &Document) -> Value {
     json!([
         doc.board,
@@ -782,8 +780,8 @@ fn board_print(doc: &Document) -> Value {
     ])
 }
 
-/// The rough, color or sound round answered after the approval's board round (board.mjs
-/// laterAnswer): (id, kind), or None. Rounds allowed without an answer do not count.
+/// The rough, color or sound round answered after the approval's board round:
+/// `(id, kind)`, or `None`. Rounds allowed without an answer do not count.
 fn later_answer(state: &AgentState, stop: &str) -> Option<(String, String)> {
     let from = state.stops.iter().position(|round| round["id"] == stop)?;
     state.stops[from + 1..]
@@ -861,7 +859,7 @@ fn log_revisions(frozen: &mut FrozenBoard, lines: Vec<String>, at: &str, rev: u6
     added
 }
 
-/// What settling the board against its approval found (board.mjs settleBoard).
+/// What settling the board against its approval found.
 struct Settled {
     lapsed: Option<Vec<String>>,
     earlier: bool,
@@ -957,8 +955,8 @@ fn settle_entry(state: &AgentState, frozen: &mut FrozenBoard, doc: &Document, re
 
 /// After a save that changed the board, its coverage or its music file (an edit, undo or
 /// restore from `before` to `doc`): compares the board with the active approval's copy, saves
-/// what that means and returns the answer's `board` field (service-stops.mjs settleBoardAfter
-/// and boardAnswer): `{rev, approval, lapsed, next}` when the approval lapsed, `{rev, approval,
+/// what that means and returns the answer's `board` field: `{rev, approval, lapsed, next}`
+/// when the approval lapsed, `{rev, approval,
 /// revisions, next}` when a gap's lapse just ended, else `{rev, approval, revisions}`. None
 /// when the board did not change or no approval stands. A lapse past the tolerances sticks: an
 /// undo back to the copy does not restore it, and asking again makes a new entry.
@@ -1013,8 +1011,7 @@ pub fn settle_board(
     Some(json!({ "rev": rev, "approval": approval, "revisions": few(&settled.revisions) }))
 }
 
-/// JavaScript's `Number(value.toFixed(1))`: the nearest tenth of the exact value, the larger one
-/// on an exact tie (x.25, x.75), where Rust's own formatting picks the even one.
+/// Rounds to the nearest tenth with ties rounded up (`x.25`, `x.75`), unlike half-to-even.
 pub(crate) fn to_fixed1(value: f64) -> f64 {
     if value < 0.0 {
         return -to_fixed1(-value);
@@ -1027,8 +1024,8 @@ pub(crate) fn to_fixed1(value: f64) -> f64 {
 }
 
 /// The widest window of `frame`'s shape on a file of `source` pixels, centered on `crop`'s center
-/// and kept inside the file: [x, y, w, h] in % of the file, one decimal (engine/board.js
-/// reframeCrop). kino uses it when it gives a scene with a board another shape.
+/// and kept inside the file: `[x, y, w, h]` in % of the file, one decimal.
+/// Used when giving a scene with a board a new aspect ratio.
 pub fn reframe_crop(crop: [f64; 4], source: (f64, f64), frame: (f64, f64)) -> [f64; 4] {
     let aspect = frame.0 / frame.1;
     let wide = source.0 / source.1 >= aspect;
@@ -1050,7 +1047,7 @@ pub fn reframe_crop(crop: [f64; 4], source: (f64, f64), frame: (f64, f64)) -> [f
 }
 
 /// The board with each crop given in [x, y, w, h] (shots and their options) re-framed to `frame`
-/// (reframe_crop), or None when no crop changed (engine/board.js reframeBoard). `size_of(src)` is
+/// (reframe_crop), or None when no crop changed. `size_of(src)` is
 /// the file's (width, height) or None (a crop on a file of unknown size is kept). Returns the
 /// board and the numbers of the shots whose crop changed.
 pub fn reframe_board(
@@ -1093,7 +1090,7 @@ pub fn reframe_board(
 
 /// kino gave the scene another shape after the board was approved and re-framed the board's
 /// crops: the approved copy takes the same new crops, so the approval stands and the change is
-/// logged as one revision line (board.mjs reframeApproved). Returns the line logged, or "" with
+/// logged as one revision line. Returns the line logged, or "" with
 /// no approval or nothing to re-frame.
 pub fn reframe_approved(
     state: &mut AgentState,

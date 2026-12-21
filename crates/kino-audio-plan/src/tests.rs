@@ -527,7 +527,7 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
         .collect();
     let rise = cue_rise(&windows, 2.0, "drop", &[], Some(song_after));
     assert!(rise.rise.unwrap() > 5.0);
-    // Two kept lines as loud as each other: the first one is named, as the original's reduce.
+    // Two kept lines as loud as each other: the first one is named on ties.
     let line = |name: &str| crate::mix::NamedLineSpan {
         name: name.to_string(),
         start: 1.0,

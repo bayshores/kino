@@ -1,5 +1,4 @@
-//! Workspace piece library (`<dataRoot>/pieces/`) and strict `.kinopiece` ZIP export/import,
-//! ported 1:1 from `backend/pieces.mjs`, `backend/piece-file.mjs`, and `engine/piece.js`.
+//! Workspace piece library (`<dataRoot>/pieces/`) and strict `.kinopiece` ZIP export/import.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -27,7 +26,7 @@ use crate::media::{MediaLibrary, MediaProjectRef, MediaRecord, is_valid_media_id
 pub type PieceMediaCheck<'a> =
     &'a (dyn Fn(&str, &str, &[u8]) -> Result<BTreeMap<String, Value>, String> + Send + Sync);
 
-/// Strict archive limits for `.kinopiece` imports (`backend/piece-file.mjs`).
+/// Strict archive limits for `.kinopiece` imports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieceFileLimits {
     pub max_entries: usize,
@@ -103,7 +102,7 @@ struct PieceFileManifestEntry {
     mime: String,
 }
 
-/// One-line summary of a piece matching `engine/piece.js pieceLine`.
+/// One-line summary of a piece.
 pub fn piece_line(piece: &Piece) -> String {
     let fonts = piece
         .media

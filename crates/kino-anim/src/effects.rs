@@ -1,8 +1,5 @@
 //! Effect catalog (all 68 effects), typed parameter schemas, effect animation evaluation,
 //! and the 7 effect presets.
-//!
-//! Ported 1:1 from `engine/effects/catalog.js`, `engine/effects/animation.js`, and
-//! `engine/effects/presetCatalog.js`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -47,7 +44,7 @@ pub enum EffectKind {
     Ranged,
 }
 
-/// Typed effect parameter kinds (`engine/effects/catalog.js`).
+/// Typed effect parameter kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EffectParamType {
@@ -107,7 +104,7 @@ pub struct EffectParamSchema {
     pub inputs: Vec<String>,
 }
 
-/// One of the 68 catalog effect definitions (`engine/effects/catalog.js`).
+/// One of the 68 catalog effect definitions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectDefinition {
@@ -641,7 +638,7 @@ fn effect_is_released(operation: &EffectAnimation, clock: f64) -> bool {
     hold_false && clock >= operation.start + operation.duration - RELEASE_TOLERANCE
 }
 
-/// Evaluates the active effect stack of `layer` at scene `time` (`engine/effects/animation.js effectsAt`).
+/// Evaluates the active effect stack of `layer` at scene `time`.
 pub fn effects_at(layer: &Layer, time: f64) -> Result<Vec<EvaluatedEffect>, AnimError> {
     if !time.is_finite() {
         return Err(AnimError::InvalidParameter(
@@ -734,7 +731,7 @@ pub fn effects_at(layer: &Layer, time: f64) -> Result<Vec<EvaluatedEffect>, Anim
     Ok(active.into_iter().flatten().collect())
 }
 
-/// Creates a new `EffectAnimation` with catalog defaults (`engine/effects/animation.js`).
+/// Creates a new `EffectAnimation` with catalog defaults.
 pub fn create_effect_animation(
     key: &str,
     layer: &Layer,
@@ -802,7 +799,7 @@ pub fn create_effect_animation(
     })
 }
 
-// ---- 7 Effect Presets (`engine/effects/presetCatalog.js`) ----
+// ---- 7 Effect Presets ----
 
 /// Field schema for one parameter of an effect preset (`dissolve`, `pixel`, etc.).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -820,7 +817,7 @@ pub struct EffectPresetField {
     pub options: Vec<(String, String)>,
 }
 
-/// One of the 7 built-in effect presets (`engine/effects/presetCatalog.js`).
+/// One of the 7 built-in effect presets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectPresetDefinition {
@@ -917,7 +914,7 @@ fn make_effect_preset(
 
 static EFFECT_PRESETS: OnceLock<Vec<EffectPresetDefinition>> = OnceLock::new();
 
-/// Returns all 7 effect preset definitions (`engine/effects/presetCatalog.js`).
+/// Returns all 7 effect preset definitions.
 pub fn effect_presets() -> &'static [EffectPresetDefinition] {
     EFFECT_PRESETS.get_or_init(|| {
         let directions = &[

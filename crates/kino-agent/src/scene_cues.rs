@@ -1,8 +1,7 @@
-//! check's cue lines for a built scene (`service-soundtrack.mjs sceneCueLinesFor`): what plays on
+//! check's cue lines for a built scene: what plays on
 //! the song's drop and section starts and on the story's cues (the board's payoff and longest shot
 //! as the scene built them, else the spine's payoff beat), the Move Bank's one line for the drop,
-//! and one line when the saved board and the built scene say different things about a cue
-//! (`board-pace.mjs sceneCueShows`, `builtBoard`, `shownParts`). Facts only: no finding.
+//! and one line when the saved board and the built scene differ on a cue. Facts only: no finding.
 //!
 //! The song's sections come from its kept song shape (`timeline_ops::saved_song_shape`, kept by the
 //! file's size and modified time), read through every piece of the file the scene plays

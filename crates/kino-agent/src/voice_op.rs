@@ -1,5 +1,4 @@
-//! isolate_voice {sceneId, layerId, keep?, engine?, amount?} (`backend/agent/voice-operation.mjs`,
-//! `backend/voice/media.mjs`, `isolate.mjs`, `stem-levels.mjs`): splits the sound of an audio or
+//! `isolate_voice {sceneId, layerId, keep?, engine?, amount?}`: splits the sound of an audio or
 //! video layer into voice and background on this computer, adds the result to the media library
 //! and points the layer at it.
 //!
@@ -36,7 +35,7 @@ use crate::reach_ops::Reached;
 
 pub const HELP: &str = "isolate_voice {layer, keep?:\"voice\"|\"background\"|\"both\", engine?:\"auto\"|\"dpdfnet\"|\"apple\"|\"rnnoise\", amount?:1}: splits the sound of an audio or video layer into voice and background on this computer and points the layer at the kept part (a video keeps its picture). keep \"both\" keeps the voice on the layer and adds an audio layer <layer>-background right above it with the same Play settings and volume. amount 0 to 1: how much of the other sound the voice loses (1 keeps only the voice). engine \"auto\" uses DPDFNet when its model is on this computer, else Apple's sound isolation, else RNNoise (works everywhere). The receipt's voice gives the engine, seconds and the levels measured before and after.";
 
-/// The sample rate the receipt's levels are measured at (`voice-operation.mjs LEVEL_RATE`).
+/// The sample rate the receipt's levels are measured at.
 const LEVEL_RATE: u32 = 16_000;
 const KEEPS: [&str; 3] = ["voice", "background", "both"];
 const ENGINES: [&str; 4] = ["auto", "dpdfnet", "apple", "rnnoise"];
@@ -44,7 +43,7 @@ const WINDOW_S: f64 = 0.1;
 const WORD_DB: f64 = 10.0;
 const GAP_DB: f64 = 25.0;
 
-/// JavaScript's Math.round to one decimal (halves round up).
+/// Rounds to one decimal place with halves rounded toward +infinity.
 fn round1(value: f64) -> f64 {
     let rounded = (value * 10.0 + 0.5).floor() / 10.0;
     if rounded == 0.0 { 0.0 } else { rounded }
@@ -70,7 +69,7 @@ fn ml_message(error: &MlError) -> String {
     }
 }
 
-// ---------------------------------------------------------------- levels (stem-levels.mjs)
+// ---------------------------------------------------------------- levels
 
 fn db(power: f64) -> f64 {
     if power > 0.0 {
@@ -176,7 +175,7 @@ fn strings(list: &[&str]) -> Vec<String> {
 }
 
 /// The source's sound channels (1 or 2) and how many seconds after the file's start its first
-/// sound track starts (`isolate.mjs probeSound`, `media.mjs soundLead`); None without sound.
+/// sound track starts; None without sound.
 fn probe_sound(tools: &FfmpegPipeConfig, file: &Path) -> Result<Option<(u32, f64)>, String> {
     let mut args = strings(&[
         "-v",
@@ -288,7 +287,7 @@ struct AppleHelper {
     tools: FfmpegPipeConfig,
     work: PathBuf,
     runtime: tokio::runtime::Handle,
-    /// The mode and macOS kino-voice reported on its last run (`isolate.mjs runApple` variant).
+    /// The mode and macOS version `kino-voice` reported on its last run.
     ran: std::sync::Mutex<Option<(String, String)>>,
 }
 
@@ -347,7 +346,7 @@ struct Stems {
     cached: bool,
 }
 
-/// What made an engine's stems, for the cache key (`isolate.mjs isolateWith` engineId). Apple's
+/// Cache-key engine identifier describing what produced a stem set. Apple's
 /// audio unit can change with macOS, so a new Darwin version makes new stems. The native RNNoise
 /// is nnnoiseless, not FFmpeg's arnndn with std.rnnn, so its stems are kept apart.
 fn engine_id(engine: VoiceIsolationEngine) -> String {
@@ -378,7 +377,7 @@ fn darwin_major() -> String {
     release.split('.').next().unwrap_or("0").to_string()
 }
 
-/// The stem.json written beside the stems (`isolate.mjs` stem).
+/// The stem.json written beside the stems.
 #[allow(clippy::too_many_arguments)]
 fn stem_record(
     engine: &str,
@@ -410,7 +409,7 @@ fn stem_record(
     })
 }
 
-/// What to say when `engine` cannot run here (`voice-operation.mjs nextStep`).
+/// What to say when `engine` cannot run here.
 fn refusal(engine: &str, said: String, code: &str, engines: &[EngineAvailability]) -> String {
     let auto = engines
         .iter()
@@ -438,7 +437,7 @@ fn refusal(engine: &str, said: String, code: &str, engines: &[EngineAvailability
 }
 
 /// Splits `file`'s sound with `engine` into voice.flac and background.flac in the stem cache
-/// `cache` (`isolate.mjs isolateVoice`): an engine's finished folder for this file and amount is
+/// `cache`: an engine's finished folder for this file and amount is
 /// used as it is; otherwise the stems are made in a `.work-` folder renamed into place last.
 #[allow(clippy::too_many_arguments)]
 fn make_stems(
@@ -683,7 +682,7 @@ fn run_engines(
     }))
 }
 
-/// One stem as a library file of kind `form` (m4a, mp4 or webm), in `work` (`media.mjs output`).
+/// One stem as a library file of kind `form` (m4a, mp4 or webm), in `work`.
 fn stem_file(
     tools: &FfmpegPipeConfig,
     file: &Path,
@@ -738,7 +737,7 @@ fn stem_file(
     Ok(target)
 }
 
-/// "Interview.mp4" to "Interview" (`media.mjs mediaBaseName`).
+/// "Interview.mp4" to "Interview".
 fn media_base_name(name: &str) -> String {
     let text = if name.trim().is_empty() {
         "sound"
@@ -751,8 +750,7 @@ fn media_base_name(name: &str) -> String {
     }
 }
 
-/// The background layer's name: the layer's name without a media file ending, plus -background
-/// (`translate-checks.mjs`).
+/// Derives the background layer's name: base layer name without media extension plus `-background`.
 pub fn background_name(layer_name: &str) -> String {
     let lower = layer_name.to_lowercase();
     let base = [
@@ -910,8 +908,7 @@ pub async fn apply(
                 crate::voice_cache::STEM_CACHE_BYTES,
             );
         }
-        // The library file made from a stem in this form before is used while it is still in
-        // the library (media.json, `media.mjs output`).
+        // Reuse an existing library file for this stem format while it remains in the library.
         let slots = crate::voice_cache::media_slots(&stems.folder);
         let mut outputs = Vec::new();
         for (stem, form) in &wanted {
@@ -1034,7 +1031,7 @@ struct Made {
     keep: &'static str,
     records: Vec<(&'static str, kino_store::MediaRecord)>,
     started: Instant,
-    /// The stems and every library file were already made (`media.mjs make` cached).
+    /// True when both the stems and library files were already cached.
     cached: bool,
 }
 

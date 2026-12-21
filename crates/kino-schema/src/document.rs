@@ -1,6 +1,5 @@
 //! Document, Scene, SceneTrack, SceneFinish, Rhythm, Cue, ClipLink, Brand, and SourceEntry models,
-//! plus `create_scene` and `create_document` defaults (`engine/schema.js`, `engine/model.js`,
-//! `engine/qualityFields.js`, `engine/blockFields.js`, `engine/sceneFinishFields.js`, `engine/sources.js`).
+//! plus `create_scene` and `create_document` defaults.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +14,7 @@ use crate::layer::Layer;
 use crate::limits::DOCUMENT_VERSION;
 use crate::paint::Paint;
 
-/// Video category for quality-checker pacing and duration rules (`engine/qualityFields.js`).
+/// Video category for quality-checker pacing and duration rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VideoType {
@@ -49,7 +48,7 @@ pub struct CheckWaiver {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Cue kind (`engine/qualityFields.js`).
+/// Cue kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CueKind {
@@ -110,7 +109,7 @@ pub struct ClipLink {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Brand kit color palette roles (`engine/blockFields.js`).
+/// Brand kit color palette roles.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrandColors {
@@ -177,7 +176,7 @@ pub struct Brand {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Source text entry (`document.sources` in `engine/sources.js`).
+/// Source text entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceEntry {
@@ -185,7 +184,7 @@ pub struct SourceEntry {
     pub text: String,
 }
 
-/// Object tracking record stored on `scene.tracks` (`engine/pin.js`).
+/// Object tracking record stored on `scene.tracks`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneTrack {
@@ -202,7 +201,7 @@ pub struct SceneTrack {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Frame finish overlay settings on a scene (`engine/sceneFinishFields.js`).
+/// Frame finish overlay settings on a scene.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneFinish {
@@ -246,7 +245,7 @@ pub enum ComponentPlayback {
     Scene,
 }
 
-/// Bulk variant metadata on a scene (`engine/model.js`).
+/// Bulk variant metadata on a scene.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkVariant {
@@ -255,7 +254,7 @@ pub struct BulkVariant {
     pub instance_id: String,
 }
 
-/// Scene-level quality assertion (`engine/qualityFields.js`).
+/// Scene-level quality assertion.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneAssertion {
@@ -300,7 +299,7 @@ pub struct SceneTemplate {
     pub fields: Vec<TemplateField>,
 }
 
-/// Applied move record inside `scene.moves` (`engine/blockFields.js`).
+/// Applied move record inside `scene.moves`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneMove {
@@ -448,7 +447,7 @@ pub struct Document {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Create a new default scene (`engine/model.js createScene`).
+/// Create a new default scene.
 pub fn create_scene() -> Scene {
     create_scene_with_id(Uuid::new_v4().to_string())
 }
@@ -488,7 +487,7 @@ pub fn create_scene_with_id(id: impl Into<String>) -> Scene {
     }
 }
 
-/// Create a new default version-6 document with one default scene (`engine/model.js createDocument`).
+/// Create a new default version-6 document with one default scene.
 pub fn create_document() -> Document {
     Document {
         version: DOCUMENT_VERSION,

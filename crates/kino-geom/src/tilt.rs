@@ -1,7 +1,5 @@
 //! 2.5D perspective tilt math: exact 4x4 projection matrix, quad projection, bounds,
 //! backface/visibility checks, and homography clipping.
-//!
-//! Ports `engine/tilt.js` and adds an exact 4x4 matrix for GPU renderers.
 
 use serde::{Deserialize, Serialize};
 
@@ -188,8 +186,7 @@ pub fn has_tilt(state: &TiltState) -> bool {
 }
 
 /// Builds the exact 4x4 perspective tilt matrix around the local origin `(0, 0)`:
-/// `Persp(p) * RotX(rx) * RotY(ry)`, matching CSS `perspective(p) rotateX(rx) rotateY(ry)`
-/// and `tilt.js` `tiltDepthProjector`.
+/// `Persp(p) * RotX(rx) * RotY(ry)`, matching CSS `perspective(p) rotateX(rx) rotateY(ry)`.
 pub fn tilt_matrix4_local(state: &TiltState) -> Mat4 {
     let (rx, ry, p) = clamped_params(state);
     let (sx, cx) = rx.sin_cos();
@@ -210,8 +207,7 @@ pub fn tilt_matrix4_around_pivot(state: &TiltState, pivot: Point) -> Mat4 {
         .multiply(Mat4::translate(-pivot.x, -pivot.y, 0.0))
 }
 
-/// Projects a point `(u, v)` relative to the pivot with depth and eye-clamp status,
-/// matching `tilt.js` `tiltDepthProjector`.
+/// Projects a point `(u, v)` relative to the pivot with depth and eye-clamp status.
 pub fn tilt_project_depth(state: &TiltState, u: f64, v: f64) -> ProjectedPoint {
     let (rx, ry, p) = clamped_params(state);
     let (sx, cx) = rx.sin_cos();
@@ -231,8 +227,7 @@ pub fn tilt_project_depth(state: &TiltState, u: f64, v: f64) -> ProjectedPoint {
     }
 }
 
-/// Projects a point `(u, v)` relative to the pivot to screen coordinates relative to the pivot,
-/// matching `tilt.js` `tiltProjector`.
+/// Projects a point `(u, v)` relative to the pivot to screen coordinates relative to the pivot.
 pub fn tilt_project(state: &TiltState, u: f64, v: f64) -> Point {
     let pt = tilt_project_depth(state, u, v);
     Point::new(pt.x, pt.y)
@@ -249,8 +244,7 @@ pub fn tilt_quad_corners(state: &TiltState, box_: BoundingBox) -> [ProjectedPoin
     ]
 }
 
-/// Computes the exact projected bounding box of `box_` (relative to the pivot),
-/// matching `tilt.js` `tiltedBounds`.
+/// Computes the exact projected bounding box of `box_` (relative to the pivot).
 pub fn tilted_bounds(state: &TiltState, box_: BoundingBox) -> BoundingBox {
     let corners = tilt_quad_corners(state, box_);
     let mut min_x = f64::INFINITY;
@@ -266,8 +260,7 @@ pub fn tilted_bounds(state: &TiltState, box_: BoundingBox) -> BoundingBox {
     BoundingBox::new(min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
-/// Computes the layer's default pivot in parent coordinates (middle of its box),
-/// matching `tilt.js` `tiltPivot`.
+/// Computes the layer's default pivot in parent coordinates (middle of its box).
 pub fn tilt_pivot(x: f64, y: f64, width: f64, height: f64) -> Point {
     Point::new(
         finite_or(x, 0.0) + finite_or(width, 0.0) / 2.0,
@@ -275,7 +268,7 @@ pub fn tilt_pivot(x: f64, y: f64, width: f64, height: f64) -> Point {
     )
 }
 
-/// Returns the row-major 3x3 plane-to-screen homography matching `tilt.js` `tiltHomography`.
+/// Returns the row-major 3x3 plane-to-screen homography.
 pub fn tilt_homography(state: &TiltState) -> [f64; 9] {
     let (rx, ry, p) = clamped_params(state);
     let (sx, cx) = rx.sin_cos();
@@ -335,7 +328,7 @@ fn clip_polygon(polygon: &[[f64; 2]], inside: impl Fn([f64; 2]) -> f64) -> Vec<[
 }
 
 /// Clips the tilted `box_` (relative to the pivot) to what lies in front of the eye and inside
-/// the convex `screen` polygon (relative to the pivot), matching `tilt.js` `tiltVisiblePart`.
+/// the convex `screen` polygon (relative to the pivot).
 pub fn tilt_visible_part(
     state: &TiltState,
     box_: BoundingBox,
@@ -400,7 +393,7 @@ pub fn tilt_is_visible(state: &TiltState, box_: BoundingBox, screen: &[Point]) -
     tilt_visible_part(state, box_, screen).is_some()
 }
 
-/// Computes the adaptive triangle grid dimensions for SVG fallback rendering, matching `tilt.js` `tiltGrid`.
+/// Computes the adaptive triangle grid dimensions for SVG fallback rendering.
 pub fn tilt_grid(state: &TiltState, box_: BoundingBox, tolerance: f64) -> (usize, usize, f64) {
     let grid_error = |cols: usize, rows: usize| -> f64 {
         let mut worst = 0.0_f64;
@@ -444,8 +437,7 @@ pub fn tilt_grid(state: &TiltState, box_: BoundingBox, tolerance: f64) -> (usize
     (cols, rows, error)
 }
 
-/// Computes the 2D affine matrix mapping source triangle `s` onto target triangle `t`,
-/// matching `tilt.js` `triangleMatrix`.
+/// Computes the 2D affine matrix mapping source triangle `s` onto target triangle `t`.
 pub fn triangle_matrix(s: [[f64; 2]; 3], t: [[f64; 2]; 3]) -> Option<Affine2D> {
     let [[x0, y0], [x1, y1], [x2, y2]] = s;
     let det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);

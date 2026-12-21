@@ -1,4 +1,4 @@
-//! Instrumented operation counters matching `tests/perf-budget.json` and `backend/perf-budget.test.mjs`.
+//! Instrumented operation counters checked against `tests/fixtures/perf-budget.json`.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};

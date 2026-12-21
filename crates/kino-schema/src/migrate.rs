@@ -1,4 +1,4 @@
-//! Sequential persisted document migrations v1 -> v6, ported 1:1 from `engine/documentMigration.js`.
+//! Sequential persisted document migrations v1 -> v6.
 
 use std::sync::OnceLock;
 
@@ -14,7 +14,7 @@ fn zero_alpha_hex_regex() -> &'static Regex {
     })
 }
 
-/// Convert version-1 pixel letter spacing to version-2 percentage of font size (`engine/letterSpacing.js`).
+/// Convert version-1 pixel letter spacing to version-2 percentage of font size.
 fn letter_spacing_percent(pixels: f64, font_size: f64) -> f64 {
     let effective = if !font_size.is_finite() || font_size == 0.0 {
         24.0
@@ -202,7 +202,7 @@ pub fn migrate_document_value(mut value: Value) -> Value {
     value
 }
 
-/// Helper used during v3 -> v4 component override normalization (`engine/boxStyles.js`).
+/// Helper used during v3 -> v4 component override normalization.
 pub(crate) fn is_legacy_style_override(layer_type: &str, key: &str) -> bool {
     match layer_type {
         "group" => matches!(

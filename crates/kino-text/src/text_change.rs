@@ -1,7 +1,4 @@
 //! Change Text & Counter schedule evaluation and active outgoing/incoming drawing states.
-//!
-//! Ported 1:1 from `engine/textChange.js`, `engine/textChangeDraw.js`, and
-//! `engine/counterSchedule.js` (`fittedEffect`, `textScheduleAt`).
 
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +29,7 @@ pub const MAX_TEXT_EFFECT_STAGGER: f64 = 60.0;
 /// Maximum slide travel distance in pixels.
 pub const MAX_SLIDE_DISTANCE: f64 = 1_000_000.0;
 
-/// Supported Change Text / Counter In and Out presets (`textChange.js`).
+/// Supported Change Text / Counter In and Out presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TextEffectPreset {
@@ -347,8 +344,7 @@ pub fn text_change_effect_seconds(op: &TextChangeOp) -> f64 {
     }
 }
 
-/// Shortens an effect's `duration` and `stagger` proportionally so it fits within `interval` seconds
-/// (`fittedEffect` in `counterSchedule.js`).
+/// Shortens an effect's `duration` and `stagger` proportionally so it fits within `interval` seconds.
 pub fn fitted_effect(effect: &TextEffect, interval: f64, count: usize) -> TextEffect {
     let len = text_effect_length(effect, count);
     if interval.partial_cmp(&len) != Some(std::cmp::Ordering::Less) || len <= 0.0 {
@@ -491,8 +487,7 @@ pub fn text_change_spans(
     spans
 }
 
-/// Builds the combined Change Text + Counter schedule around `clock` seconds
-/// (`textScheduleAt` in `engine/counterSchedule.js`).
+/// Builds the combined Change Text + Counter schedule around `clock` seconds.
 pub fn text_schedule_at(
     base_input: &TextLayoutInput,
     ops: &[TextTimelineOp],
@@ -684,8 +679,7 @@ pub fn text_schedule_at(
     strings
 }
 
-/// Applies one text effect at `amount` (`0.0` = none, `1.0` = fully applied) on top of `state`,
-/// mirroring `applyTextEffect` in `engine/textChange.js`.
+/// Applies one text effect at `amount` (`0.0` = none, `1.0` = fully applied) on top of `state`.
 pub fn apply_text_effect(
     state: TextUnitVisualState,
     effect: &TextEffect,
@@ -796,7 +790,7 @@ fn containing_unit_index(coarse: &[TextUnitBox], source_start: usize) -> usize {
 }
 
 /// Evaluates all active outgoing and incoming strings and their per-unit visual states
-/// at layer clock time `clock` (`textDrawingsAt` in `engine/textChangeDraw.js`).
+/// at layer clock time `clock`.
 pub fn text_drawings_at(
     base_input: &TextLayoutInput,
     ops: &[TextTimelineOp],

@@ -1,4 +1,4 @@
-//! The deck's cards that compose {footage} builds as made graphics (`engine/footage/cards.js`):
+//! The deck's cards that compose {footage} builds as made graphics:
 //! where each one may go (the drop, a section cut, a face, the strongest shots), at most one per
 //! `gap` seconds, and the ready ops for the ones left to build by hand.
 

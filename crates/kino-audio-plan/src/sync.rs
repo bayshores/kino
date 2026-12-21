@@ -1,5 +1,5 @@
-//! Multi-clip audio synchronization (`clipSync.js`), B-roll placement (`broll.js`),
-//! and footage-pinned cue resolution (`footageCues.js`).
+//! Multi-clip audio synchronization, B-roll placement,
+//! and footage-pinned cue resolution.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
@@ -20,7 +20,7 @@ use crate::speech::{
     speech_words,
 };
 
-// ---------------------------------------------------------------- clipSync.js
+// ---------------------------------------------------------------- Clip sync
 
 pub const SYNC_VERSION: u32 = 1;
 /// Envelope frames per second (10 ms frames).
@@ -229,7 +229,7 @@ impl Default for MatchOptions {
     }
 }
 
-/// Output of `match_envelopes` (`clipSync.js`).
+/// Output of `match_envelopes`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvelopeMatch {
@@ -674,7 +674,7 @@ pub fn link_lag(links: Option<&[ClipLink]>, x: &str, y: &str) -> Option<f64> {
     None
 }
 
-// ---------------------------------------------------------------- broll.js
+// ---------------------------------------------------------------- B-roll placement
 
 const BROLL_LEAD: f64 = 0.2;
 const BROLL_TAIL: f64 = 0.15;
@@ -693,7 +693,7 @@ fn fail_broll(message: impl Into<String>) -> AudioPlanError {
     AudioPlanError::Plan(format!("place_broll: {}", message.into()))
 }
 
-/// Simple stemmer for B-roll concept matching (`engine/broll.js stem`).
+/// Simple stemmer for B-roll concept matching.
 pub fn stem(text: &str) -> String {
     let mut word = plain_word(text);
     if let Some(stripped) = word.strip_suffix("'s") {
@@ -715,7 +715,7 @@ pub fn stem(text: &str) -> String {
     word
 }
 
-/// Unique stemmed concept words from an `about` phrase (`engine/broll.js conceptStems`).
+/// Unique stemmed concept words from an `about` phrase.
 pub fn concept_stems(about: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -861,7 +861,7 @@ pub struct PlaceBrollReceipt {
     pub unmatched: Vec<String>,
 }
 
-/// Apply `place_broll` to `document` in place (`engine/broll.js applyPlaceBroll`).
+/// Apply `place_broll` to `document` in place.
 pub fn apply_place_broll(
     document: &mut Document,
     op: &PlaceBrollOp,
@@ -1011,11 +1011,11 @@ pub fn apply_place_broll(
     })
 }
 
-// ---------------------------------------------------------------- footageCues.js
+// ---------------------------------------------------------------- Footage cues
 
 pub const FOOTAGE_CUE_TYPES: [LayerType; 2] = [LayerType::Video, LayerType::Audio];
 
-/// Resolved footage cue placement (`footageCues.js footageCueTime`).
+/// Resolved footage cue placement.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FootageCuePlacement {

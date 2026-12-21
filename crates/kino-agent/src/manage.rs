@@ -1,5 +1,5 @@
 //! `project {action:"manage", options:{resource, action, ...}}`: workspace actions that are not
-//! document edits (backend/agent/reach-workspace.mjs). Folders, the project list, Trash, comments,
+//! document edits. Folders, the project list, Trash, comments,
 //! saved easings and text effects, and media credits.
 
 use kino_render_gpu::ffmpeg_pipe::{RenderCredit, clean_render_credits};
@@ -363,7 +363,7 @@ pub async fn manage(
         }
         ("csv", _) => crate::manage_files::csv_action(svc, options, &action, project.clone()).await,
         ("exports", _) => {
-            // An export's action is start when none is given (reach-exports.mjs).
+            // An export's action is start when none is given.
             let action = text(options, "action").unwrap_or_else(|| "start".to_string());
             crate::manage_exports::exports_action(svc, options, &action, &need_project()?, caller)
                 .await
@@ -379,8 +379,7 @@ pub async fn manage(
     }
 }
 
-/// The fields a saved text effect keeps from its animation and from its text layer at rest
-/// (`engine/savedTextEffects.js`): no id, start, name, text or place in a project.
+/// Fields preserved on a saved text effect (excluding id, start, name, text, and placement).
 const EFFECT_ANIMATION_FIELDS: &[&str] = &[
     "duration",
     "easing",
@@ -608,7 +607,7 @@ async fn comments(
     answer(comment, words)
 }
 
-/// The credit line a file keeps (publish.mjs creditFromFields): later fields win, a missing line
+/// The credit line a file keeps: later fields win, a missing line
 /// is written from the title, creator, license and page.
 fn credit_from_fields(fields: &Map<String, Value>, was: Option<&Value>) -> Value {
     let clip = |value: &Value, size: usize| -> String {

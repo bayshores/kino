@@ -1,7 +1,5 @@
 //! Font registry, `(path, size, mtime)` file caching, variable font axis resolution,
 //! bounded LRU variation caches, and per-grapheme fallback chain.
-//!
-//! Ported 1:1 from `engine/fonts.js`, `engine/fontAxes.js`, and `engine/fontFallback.js`.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -22,7 +20,7 @@ use crate::outline::extract_glyph_outline_unscaled;
 use crate::utf16::nfc_normalize;
 use crate::{FontStyle, TextError};
 
-/// Standard variable font axes supported by kino's axis validation (`fontAxes.js`).
+/// Standard variable font axes supported by kino's axis validation.
 pub const STANDARD_AXIS_TAGS: [&str; 4] = ["wght", "wdth", "slnt", "opsz"];
 
 /// Limits `(min, max)` for each standard axis tag.
@@ -303,8 +301,8 @@ impl FontRegistry {
         self.faces.iter().map(|f| f.entry.clone()).collect()
     }
 
-    /// The registered faces with their bytes, in registration order (font-like.mjs reads
-    /// `fonts.faces` to draw and measure each one).
+    /// The registered faces with their bytes, in registration order (used by font similarity
+    /// matching to draw and measure each face).
     pub fn faces(&self) -> &[Arc<RegisteredFace>] {
         &self.faces
     }
@@ -892,7 +890,7 @@ pub fn is_ignorable_char(ch: char) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Variable font axis helpers (ported from engine/fontAxes.js)
+// Variable font axis helpers
 // ---------------------------------------------------------------------------
 
 /// Validates saved variable font axes (`wght`, `wdth`, `slnt`, `opsz`), or custom 4-ASCII-char axes
@@ -925,8 +923,7 @@ pub fn normalize_axes(axes: &FontAxes, allow_custom: bool) -> Result<FontAxes, T
     Ok(out)
 }
 
-/// Computes clamped (and optionally quantized) variation settings for a face,
-/// matching `variationSettings` in `engine/fontAxes.js`.
+/// Computes clamped (and optionally quantized) variation settings for a face.
 ///
 /// When `quantize` is true, `wght` rounds to multiples of 5 and every other axis rounds
 /// to 1% of its range, so animated sweeps reuse cached instances.

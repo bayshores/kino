@@ -129,7 +129,7 @@ pub struct ItemSource {
     pub component_background: bool,
 }
 
-/// Font resolution facts for a text item (`engine/quality/textFacts.js`).
+/// Font resolution facts for a text item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontFacts {
@@ -144,7 +144,7 @@ pub struct FontFacts {
     pub missing_axes: Vec<String>,
 }
 
-/// One wrapped line of text in a `lineSets` entry (`engine/quality/textFacts.js`).
+/// One wrapped line of text in a `lineSets` entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextLineInfo {
     pub text: String,
@@ -152,7 +152,7 @@ pub struct TextLineInfo {
     pub soft: bool,
 }
 
-/// Candidate box widths that remove unwanted text wraps (`engine/quality/textFacts.js`).
+/// Candidate box widths that remove unwanted text wraps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WrapWidths {
@@ -201,7 +201,7 @@ pub struct ItemStroke {
     pub width: f64,
 }
 
-/// Per-sample dense arrays for one view item (`checkView.js`).
+/// Per-sample dense arrays for one view item.
 #[derive(Debug, Clone, Default)]
 pub struct ItemSamples {
     pub x0: Vec<f32>,
@@ -240,7 +240,7 @@ pub struct TweenSource {
     pub scene_id: String,
 }
 
-/// Normalized animation tween extracted for quality rules (`checkView.js`).
+/// Normalized animation tween extracted for quality rules.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewTween {
@@ -272,7 +272,7 @@ pub struct ViewTween {
     pub source: TweenSource,
 }
 
-/// Effect span recorded on the CheckView (`checkView.js`).
+/// Effect span recorded on the CheckView.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewEffect {
@@ -850,7 +850,7 @@ pub struct StyleLogoSpec {
     pub max: Option<usize>,
 }
 
-/// Normalized style context (`engine/styleSpec.js styleContext`).
+/// Normalized style context.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StyleContext {
@@ -952,7 +952,7 @@ pub struct DeckSpec {
     pub cards: Vec<DeckCard>,
     #[serde(default)]
     pub set_piece: Option<DeckSetPiece>,
-    /// The made cards and moves the scene holds (engine/deck.js madeNamesIn), filled per scene.
+    /// The made cards and moves the scene holds, filled per scene.
     #[serde(default)]
     pub moves_used: Vec<String>,
 }
@@ -974,7 +974,7 @@ pub struct MediaHolds {
     pub repeated: f64,
 }
 
-/// Loudness peak curve for audio checks (`engine/quality/loudness.js`).
+/// Loudness peak curve for audio checks.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AudioLoudnessData {
     pub duration: f64,
@@ -985,7 +985,7 @@ pub struct AudioLoudnessData {
     pub available: bool,
 }
 
-/// LUFS loudness curve per step for mix rules (`backend/loudness-curve.mjs`).
+/// LUFS loudness curve per step for mix rules.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AudioLevelsData {
     pub duration: f64,
@@ -995,7 +995,7 @@ pub struct AudioLevelsData {
     pub integrated: Option<f64>,
 }
 
-/// The song's loudest change as the scene plays it (`entry.change`, `songPlay.js loudestPlayed`):
+/// The song's loudest change as the scene plays it (`entry.change`):
 /// the scene second and the section's kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SongChange {
@@ -1049,7 +1049,7 @@ pub struct PeopleData {
     pub samples: Vec<PeopleSample>,
 }
 
-/// What a file's import found wrong with its picture (`ctx.mediaDamage`, engine/clipDamage.js):
+/// What a file's import found wrong with its picture (`ctx.mediaDamage`):
 /// decoder errors with the file seconds around them, and where the picture stops when that is
 /// before the length the file states.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1083,7 +1083,7 @@ impl ClipDamage {
         spans
     }
 
-    /// What is wrong, in one sentence part (`damageText` in engine/clipDamage.js).
+    /// What is wrong, in one sentence part.
     pub fn text(&self) -> String {
         let seconds = |value: f64| ((value * 100.0).round() / 100.0).to_string();
         let places = self
@@ -1124,7 +1124,7 @@ pub struct SourceShotSpan {
     pub edge_flash: bool,
 }
 
-/// One readable line read on a clip frame (`engine/footage/burned.js wordLines`).
+/// One readable line read on a clip frame.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BurnedWordLine {
     pub across: f64,
@@ -1237,7 +1237,7 @@ pub struct SavedLineSpec {
     pub partial: bool,
 }
 
-/// Measured fingerprint of a saved reference (`backend/measure/fingerprint.mjs`).
+/// Measured fingerprint of a saved reference.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReferenceFingerprint {
@@ -1284,7 +1284,7 @@ pub struct ReferenceFingerprint {
     pub persistent_texts: Vec<PersistentRefText>,
 }
 
-/// Text entrances counted by how they appear (fingerprint.mjs `text.counts`): all of them, and
+/// Text entrances counted by how they appear (`text.counts`): all of them, and
 /// the ones that came in a word (or a few words) at a time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextEntrances {
@@ -1332,7 +1332,7 @@ pub struct HouseMoment {
     pub sig: crate::signatures::LayoutSignature,
 }
 
-/// Script layer issue reported by a renderer on a frame (`script.js`).
+/// Script layer issue reported by a renderer on a frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptIssue {
@@ -1343,7 +1343,7 @@ pub struct ScriptIssue {
     pub message: String,
 }
 
-/// Song frequency band hits for `music_follow` (`.bands` sidecar, `engine/audioLevels.js`).
+/// Song frequency band hits for `music_follow` (`.bands` sidecar).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SongBandHits {
@@ -1364,7 +1364,7 @@ pub struct SongBandHits {
     pub high: Vec<f64>,
 }
 
-/// Optional rich context passed to quality checks (`engine/quality/index.js context`).
+/// Optional rich context passed to quality checks.
 #[derive(Default)]
 pub struct CheckContext<'a> {
     pub output_fps: f64,
@@ -1479,7 +1479,7 @@ impl CheckOptions {
     }
 }
 
-/// Helper to quote and truncate text to 40 chars matching `engine/quality/index.js quote`.
+/// Helper to quote and truncate text to 40 chars.
 pub fn quote_text(text: &str) -> String {
     let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() > 40 {
@@ -1505,7 +1505,7 @@ pub struct SceneMeta {
     pub has_audio: bool,
 }
 
-/// Helper to convert `LayerRole` to lowercase string matching JS strings.
+/// Helper to convert `LayerRole` to its canonical lowercase wire string.
 pub fn role_str(role: Option<LayerRole>) -> Option<&'static str> {
     role.map(|r| match r {
         LayerRole::Headline => "headline",

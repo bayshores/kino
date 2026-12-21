@@ -1,5 +1,4 @@
-//! Dashboard settings schema, inclusive bounds, defaults, and forgiving loader,
-//! ported 1:1 from `engine/settings.js` including finalized `appearance` keys (`acb60632`).
+//! Dashboard settings schema, inclusive bounds, defaults, and forgiving loader.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
@@ -18,7 +17,7 @@ pub struct NumericBound {
     pub max: u64,
 }
 
-/// All numeric bounds from `engine/settings.js SETTING_BOUNDS`.
+/// Inclusive numeric bounds for dashboard settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingsBounds;
 
@@ -299,7 +298,7 @@ impl Default for AgentsSettings {
     }
 }
 
-/// Finalized first-open stage appearance settings (`engine/settings.js` commit `acb60632`).
+/// Stage appearance settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
@@ -393,7 +392,7 @@ impl Default for DashboardSettings {
     }
 }
 
-/// True if `path` is an absolute path on macOS, Linux, or Windows (`engine/settings.js isAbsolutePath`).
+/// True if `path` is an absolute path on macOS, Linux, or Windows.
 pub fn is_absolute_path(path: &str) -> bool {
     if path.starts_with('/') || path.starts_with("\\\\") {
         return true;
@@ -431,7 +430,7 @@ fn parse_stage_id_list(value: &Value, field: &str) -> Result<Vec<String>, String
     Ok(cleaned)
 }
 
-/// Forgiving loader matching `engine/settings.js loadSettings`: keeps valid fields and drops invalid
+/// Forgiving settings loader: keeps valid fields and drops invalid
 /// or unknown fields with descriptive messages.
 pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
     let mut settings = DashboardSettings::default();

@@ -376,8 +376,7 @@ pub(crate) fn has_footage(scene: &kino_schema::Scene) -> bool {
     })
 }
 
-/// Minimum saved transcript words on a non-music audio layer to count as speech
-/// (`service-viewer-critique.mjs hasFootageOrSpeech`).
+/// Minimum saved transcript words on a non-music audio layer to count as speech.
 const SPEECH_MIN_WORDS: usize = 3;
 
 /// A scene has a spoken voice track (without needing video footage): an enabled non-music audio
@@ -421,7 +420,7 @@ pub(crate) fn has_footage_or_speech(
     has_footage(scene) || has_speech(svc, doc, brief, scene)
 }
 
-/// The final render's needs gate, as the original's refuseWithoutNeeds: a need unanswered, a
+/// Final-render needs gate: an unanswered need, a
 /// "have" not sent or a picked option not made refuses `needs_open`; a brief-led video of 15 s
 /// or more with footage or speech whose material was never checked refuses `needs_unchecked`. The
 /// person's own calls, stills, cut-short renders and a `needs` waiver go ahead. `has_speech` is

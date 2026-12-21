@@ -1,6 +1,4 @@
 //! 2D points, affine transforms, anchor-aware layer matrices, and resize math.
-//!
-//! Ports `engine/geometry.js` and `engine/transformMath.js`.
 
 use std::collections::HashSet;
 
@@ -8,13 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::GeomError;
 
-/// Maximum supported box dimension in pixels (`transformMath.js` `MAX_SIZE`).
+/// Maximum supported box dimension in pixels.
 pub const MAX_SIZE: f64 = 65_536.0;
 
-/// Smallest width or height a drag resize produces (`transformMath.js` `MIN_DRAG_SIZE`).
+/// Smallest width or height a drag resize produces.
 pub const MIN_DRAG_SIZE: f64 = 1.0;
 
-/// Smallest width or height accepted by size fields (`transformMath.js` `MIN_FIELD_SIZE`).
+/// Smallest width or height accepted by size fields.
 pub const MIN_FIELD_SIZE: f64 = 0.001;
 
 /// A 2D point or vector.
@@ -137,7 +135,7 @@ impl Affine2D {
         Self([1.0, degrees.to_radians().tan(), 0.0, 1.0, 0.0, 0.0])
     }
 
-    /// Multiplies `self * other` matching `geometry.js` `multiply(a, b)`.
+    /// Multiplies `self * other` as 2D affine transforms.
     #[inline]
     pub fn multiply(self, other: Self) -> Self {
         let a = self.0;
@@ -243,7 +241,7 @@ pub struct DecomposedTransform {
     pub skew_x: f64,
 }
 
-/// Computes the pivot point in box pixels matching `geometry.js` `pivotOf`.
+/// Computes the pivot point in box pixels.
 #[inline]
 pub fn pivot_of(width: f64, height: f64, anchor: Option<[f64; 2]>) -> (f64, f64) {
     match anchor {
@@ -252,7 +250,7 @@ pub fn pivot_of(width: f64, height: f64, anchor: Option<[f64; 2]>) -> (f64, f64)
     }
 }
 
-/// Composes `rotate * scale * skewX * skewY` around the layer's pivot, matching `geometry.js` `layerMatrix`.
+/// Composes `rotate * scale * skewX * skewY` around the layer's pivot.
 pub fn layer_matrix(layer: &LayerTransform) -> Affine2D {
     let angle = layer.rotation * std::f64::consts::PI / 180.0;
     let c = angle.cos();
@@ -278,8 +276,7 @@ pub fn layer_matrix(layer: &LayerTransform) -> Affine2D {
     ])
 }
 
-/// Decomposes an affine matrix into `{ x, y, rotation, scale_x, scale_y, skew_x }`,
-/// matching `geometry.js` `transformProperties`.
+/// Decomposes an affine matrix into `{ x, y, rotation, scale_x, scale_y, skew_x }`.
 pub fn transform_properties(
     matrix: Affine2D,
     width: f64,
@@ -312,7 +309,7 @@ pub struct HierarchyNode<'a> {
     pub transform: LayerTransform,
 }
 
-/// Computes the combined ancestor matrix for `layer_id`, matching `geometry.js` `parentMatrix`.
+/// Computes the combined ancestor matrix for `layer_id`.
 pub fn parent_matrix(layer_id: &str, layers: &[HierarchyNode<'_>]) -> Affine2D {
     let Some(layer) = layers.iter().find(|item| item.id == layer_id) else {
         return Affine2D::IDENTITY;
@@ -337,7 +334,7 @@ pub fn parent_matrix(layer_id: &str, layers: &[HierarchyNode<'_>]) -> Affine2D {
         .fold(Affine2D::IDENTITY, |acc, t| acc.multiply(layer_matrix(&t)))
 }
 
-/// Computes the world matrix of `layer_id`, matching `geometry.js` `worldMatrix`.
+/// Computes the world matrix of `layer_id`.
 pub fn world_matrix(layer_id: &str, layers: &[HierarchyNode<'_>]) -> Affine2D {
     let Some(layer) = layers.iter().find(|item| item.id == layer_id) else {
         return Affine2D::IDENTITY;
@@ -345,8 +342,7 @@ pub fn world_matrix(layer_id: &str, layers: &[HierarchyNode<'_>]) -> Affine2D {
     parent_matrix(layer_id, layers).multiply(layer_matrix(&layer.transform))
 }
 
-/// Computes the new local `(x, y)` for a layer moved by world delta `(dx, dy)`,
-/// matching `geometry.js` `moveLayerByWorldDelta`.
+/// Computes the new local `(x, y)` for a layer moved by world delta `(dx, dy)`.
 pub fn move_layer_by_world_delta(
     layer_id: &str,
     layers: &[HierarchyNode<'_>],
@@ -364,7 +360,7 @@ pub fn move_layer_by_world_delta(
     Point::new(layer.transform.x + delta.x, layer.transform.y + delta.y)
 }
 
-// --- Resize math (transformMath.js) ---
+// --- Resize math ---
 
 /// Width and height of a box.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -452,8 +448,7 @@ fn require_positive_box(box_size: Size2D) -> Result<(), GeomError> {
     Ok(())
 }
 
-/// Computes the fixed point fraction `{ u, v }` for dragging handle `(h, v)`,
-/// matching `transformMath.js` `fixedPoint`.
+/// Computes the fixed point fraction `{ u, v }` for dragging handle `(h, v)`.
 pub fn fixed_point(
     h: i8,
     v: i8,
@@ -480,8 +475,7 @@ pub fn fixed_point(
     })
 }
 
-/// Computes the new `{ width, height }` after dragging a resize handle,
-/// matching `transformMath.js` `resizeBox`.
+/// Computes the new `{ width, height }` after dragging a resize handle.
 pub fn resize_box(start: Size2D, opts: ResizeOptions) -> Result<Size2D, GeomError> {
     require_positive_box(start)?;
     require_handle(opts.h, opts.v)?;
@@ -526,8 +520,7 @@ pub fn resize_box(start: Size2D, opts: ResizeOptions) -> Result<Size2D, GeomErro
     Ok(Size2D::new(start.width * ratio, start.height * ratio))
 }
 
-/// Computes the `(x, y)` that keeps `fixed` stationary during a resize,
-/// matching `transformMath.js` `placeResized`.
+/// Computes the `(x, y)` that keeps `fixed` stationary during a resize.
 pub fn place_resized(start: &LayerTransform, next: &LayerTransform, fixed: FixedPoint) -> Point {
     let before = layer_matrix(start).transform_point(fixed.u * start.width, fixed.v * start.height);
     let next_zero = LayerTransform {
@@ -540,8 +533,7 @@ pub fn place_resized(start: &LayerTransform, next: &LayerTransform, fixed: Fixed
     Point::new(before.x - offset.x, before.y - offset.y)
 }
 
-/// Computes the width/height patch when typing into a size field,
-/// matching `transformMath.js` `sizeFieldPatch`.
+/// Computes the width/height patch when typing into a size field.
 pub fn size_field_patch(
     width: f64,
     height: f64,

@@ -154,7 +154,7 @@ pub fn discover_asset(name: &str, workspace_root: Option<&Path>) -> Option<PathB
 /// 1. Explicit `KINO_<NAME>_HELPER` env override (`"none"` disables the helper)
 /// 2. Bundled `Contents/Resources/bin/<name>`
 /// 3. Local `.local/macos-tools/helpers/<name>` and `.local/macos-tools/dist/bin/<name>`
-///    (choosing the newer modification time when both local builds exist, matching `cutout.mjs`).
+///    (choosing the newer modification time when both local builds exist).
 #[derive(Clone, Debug, Default)]
 pub struct HelperDiscovery {
     pub bundle_resources_dir: Option<PathBuf>,
@@ -750,7 +750,7 @@ impl RecorderHelper {
     }
 
     /// Reads `recording.json`, `events.jsonl` (skipping a truncated trailing line), and resolves
-    /// the recorded `screen.mp4` path from a `.kinorec` folder (`backend/recorder/recorder.mjs`).
+    /// the recorded `screen.mp4` path from a `.kinorec` folder.
     pub fn read_recording_folder(folder: &Path) -> Result<RecordingFolderData, PlatformError> {
         let meta_text = std::fs::read_to_string(folder.join("recording.json"))?;
         let meta: Value = serde_json::from_str(&meta_text)?;

@@ -1,5 +1,4 @@
-//! Turns a picture (RGBA bytes) into flat-color vector shapes: the port of `engine/traceImage.js`
-//! (the trace_image op's engine part). Steps:
+//! Turns a picture (RGBA bytes) into flat-color vector shapes for `trace_image`. Steps:
 //!   1. quantize: k-means on a 5-bit color histogram (deterministic seeding: count x distance),
 //!   2. one 3x3 majority pass on the color labels (JPEG noise and anti-aliased fringes),
 //!   3. the background color (auto: the color on most of the region's border) is dropped,
@@ -8,8 +7,8 @@
 //!   6. loops become edge midpoints (no staircase), are simplified (Douglas-Peucker) and drawn as
 //!      smooth cubic curves (Catmull-Rom handles) with sharp corners kept.
 //!
-//! Output paths are in the caller's coordinates (the region's own pixels times `scale`). Numbers,
-//! order and rounding follow the JavaScript, so the same pixels give the same path strings.
+//! Output paths are in the caller's coordinates (the region's own pixels times `scale`), with
+//! deterministic ordering and rounding so identical pixels always yield identical path strings.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -44,7 +43,7 @@ pub enum TraceBackground {
     Color([u8; 3]),
 }
 
-/// Options for [`trace_regions`]; the defaults match the JavaScript.
+/// Options for [`trace_regions`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceOptions {
     /// Palette size, 2 to 12.
@@ -113,13 +112,13 @@ pub struct TraceResult {
 
 type Point = [f64; 2];
 
-/// JavaScript `Math.round`: halves round up (toward positive infinity).
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(v: f64) -> f64 {
     let f = v.floor();
     if v - f >= 0.5 { f + 1.0 } else { f }
 }
 
-/// A number as JavaScript prints it in a template string (shortest form, no "-0").
+/// Formats a finite float in shortest decimal form without "-0".
 fn num(v: f64) -> String {
     if v == 0.0 {
         "0".to_string()
@@ -128,7 +127,7 @@ fn num(v: f64) -> String {
     }
 }
 
-/// JavaScript `Math.hypot` for two values, computed the way V8 does (scaled, compensated sum).
+/// Computes `sqrt(a^2 + b^2)` with scaled, compensated summation to avoid overflow/underflow.
 fn hypot(a: f64, b: f64) -> f64 {
     let (a, b) = (a.abs(), b.abs());
     if a.is_infinite() || b.is_infinite() {
@@ -954,7 +953,7 @@ mod tests {
         data
     }
 
-    // Expected values: engine/traceImage.js run in Node on the same pixels.
+    // Canonical expected traced regions for deterministic pixel fixtures.
     #[test]
     fn trace_regions_matches_the_javascript() {
         let picture = shapes_picture();

@@ -1,16 +1,10 @@
-//! notes {action:"deck"}: read the project's hand, deal again (reroll) or swap a card. A port of
-//! `notesDeck` and `deckFor` (backend/agent/service-deck.mjs), the answers of
-//! backend/agent/deck.mjs (cardWhy, cardCall, cardText, deckText, deckData, deckRequest, dealDue,
-//! newDeal) and engine/deck.js deckLine, swapProblem, applySwap and materialWords.
+//! `notes {action:"deck"}`: inspect the project's creative hand, reroll, or swap a card.
 //!
-//! The deal is deck_variant.rs deal_deck. The stored deck (agent state `deck`) keeps the shape the
-//! original saves: {seed, reroll, cards:[{tag, group, why}], setPiece, swaps:[{out, in, why, at}],
-//! basis, material, awayFrom, dealtAt, used, media, story, facts?}, so check (deck_unused), the
-//! direction lock, the recent-decks index and variants {vary:"deck"} read it as they read the
-//! original's. The deal reads the labeled references ("seen" cards, deckEvidence refs), the files
-//! with a face, the lines saved transcripts hold and subjects the agent marked, and the moves the
-//! brief's stored ask names (deck.mjs askedMoves: the set piece, the deck answer and status list
-//! them).
+//! Deals via `deck_variant::deal_deck` and stores `{seed, reroll, cards:[{tag, group, why}],
+//! setPiece, swaps:[{out, in, why, at}], basis, material, awayFrom, dealtAt, used, media, story,
+//! facts?}` in `agent_state.deck` for `check` (`deck_unused`), direction lock, recent-decks, and
+//! `variants {vary:"deck"}`. Uses labeled references (`seen` cards), face-bearing clips, saved
+//! transcript lines, marked subjects, and moves named in the brief's stored ask.
 
 use std::collections::HashSet;
 
@@ -30,7 +24,7 @@ const SWAP_LIMIT: usize = 2;
 const DECK_GROUPS: [&str; 4] = ["transition", "camera", "type", "texture"];
 const DECK_KEYS: [&str; 6] = ["action", "project", "reroll", "swap", "why", "next"];
 
-/// What a made card is in a line, and the ready call it names (engine/deck.js MADE_CARDS).
+/// What a made card is in a line, and the ready call it names.
 struct MadeText {
     name: &'static str,
     kind: &'static str,
@@ -105,12 +99,12 @@ fn made_of(name: &str) -> Option<&'static MadeText> {
     MADE_TEXT.iter().find(|card| card.name == name)
 }
 
-/// A made card's line (engine/deck.js madeCardOf(name).line), or None for another card.
+/// A made card's line, or None for another card.
 pub(crate) fn made_line(name: &str) -> Option<&'static str> {
     made_of(name).map(|card| card.line)
 }
 
-/// The moves a deck may hold (deck.mjs loadMoves: deal !== false).
+/// Returns the Move Bank sheet for `name` if it is eligible to be dealt in a deck.
 pub(crate) fn dealt_move(name: &str) -> Option<&'static Sheet> {
     SHEETS.iter().find(|sheet| sheet.deal && sheet.name == name)
 }
@@ -133,7 +127,7 @@ fn cards_of(deck: &Value) -> Vec<&Value> {
 }
 
 /// The hand in one line: "deck (seed 4821): dissolve, drift, type-words, set piece: zoom-through;
-/// swaps left 2" (engine/deck.js deckLine).
+/// swaps left 2".
 pub(crate) fn deck_line(deck: &Value) -> String {
     let left = SWAP_LIMIT as i64 - swaps_of(deck) as i64;
     let cards: Vec<&str> = cards_of(deck)
@@ -165,7 +159,7 @@ fn number_text(value: Option<&Value>) -> String {
     value.map_or("undefined".to_string(), Value::to_string)
 }
 
-/// Why a card was dealt, in a few words (deck.mjs cardWhy).
+/// Why a card was dealt, in a few words.
 fn card_why(card: &Value, deck: &Value) -> String {
     let facts = deck.get("facts").cloned().unwrap_or(Value::Null);
     let why = str_of(card, "why");
@@ -203,7 +197,7 @@ fn card_why(card: &Value, deck: &Value) -> String {
 }
 
 /// The ready call for a card: a made card's own op, a move's library entry, else the technique
-/// search (deck.mjs cardCall). A made card's call names the project's own clip, line and song
+/// search. A made card's call names the project's own clip, line and song
 /// where the deal found them (`slots`, the deck's facts.slots).
 pub(crate) fn card_call(name: &str, slots: Option<&Value>) -> String {
     if let Some(made) = made_of(name) {
@@ -239,7 +233,7 @@ pub(crate) fn card_call(name: &str, slots: Option<&Value>) -> String {
     )
 }
 
-/// One card in a line (deck.mjs cardText). `card` is a hand card, or None for the set piece.
+/// One card in a line. `card` is a hand card, or None for the set piece.
 fn card_text(name: &str, card: Option<&Value>, deck: &Value) -> String {
     let why = card.map(|card| card_why(card, deck)).unwrap_or_default();
     let tail = if why.is_empty() {
@@ -272,8 +266,7 @@ fn card_text(name: &str, card: Option<&Value>, deck: &Value) -> String {
     format!("- {name} (set piece, move {{name:\"{name}\"}}): {fits}{word}")
 }
 
-/// The answer of notes {action:"deck"}: the hand, each card in a line, and how to change it
-/// (deck.mjs deckText).
+/// Formats the `notes {action:"deck"}` answer: the hand, each card on a line, and swap hints.
 pub(crate) fn deck_text(deck: &Value, said: &str) -> String {
     let left = SWAP_LIMIT.saturating_sub(swaps_of(deck));
     let cards = cards_of(deck);
@@ -352,7 +345,7 @@ pub(crate) fn deck_text(deck: &Value, said: &str) -> String {
         .join("\n")
 }
 
-/// The facts of a deck answer, for programs (deck.mjs deckData).
+/// The facts of a deck answer, for programs.
 pub(crate) fn deck_data(deck: &Value) -> Value {
     let mut rest = deck.clone();
     if let Some(map) = rest.as_object_mut() {
@@ -370,7 +363,7 @@ pub(crate) struct DeckRequest {
     pub swap: Option<Value>,
 }
 
-/// Checks notes {action:"deck"} input (deck.mjs deckRequest).
+/// Checks notes {action:"deck"} input.
 pub(crate) fn deck_request(input: &Value) -> Result<DeckRequest, String> {
     let empty = serde_json::Map::new();
     let map = input.as_object().unwrap_or(&empty);
@@ -404,7 +397,7 @@ fn shown(value: Option<&Value>) -> String {
     value.map_or("undefined".to_string(), Value::to_string)
 }
 
-/// The problem with a swap {out, in, why}, or None (engine/deck.js swapProblem).
+/// The problem with a swap {out, in, why}, or None.
 pub(crate) fn swap_problem(deck: &Value, swap: &Value, avoids: &[String]) -> Option<String> {
     let Some(map) = swap.as_object() else {
         return Some(
@@ -500,8 +493,7 @@ fn group_rank(card: &Value) -> i64 {
         .map_or(-1, |at| at as i64)
 }
 
-/// The deck after a checked swap: the card replaced in place, the swap logged (engine/deck.js
-/// applySwap).
+/// Returns the deck after applying a validated card swap in place and logging it.
 pub(crate) fn apply_swap(deck: &Value, swap: &Value, at: &str) -> Value {
     let out = str_of(swap, "out").to_string();
     let incoming = str_of(swap, "in").to_string();
@@ -552,7 +544,7 @@ pub(crate) fn apply_swap(deck: &Value, swap: &Value, at: &str) -> Value {
     next
 }
 
-/// The material in a few words: "video, text, sound" (engine/deck.js materialWords).
+/// The material in a few words: "video, text, sound".
 pub(crate) fn material_words(material: &Material) -> String {
     if !material.known {
         return "no material yet".to_string();
@@ -581,7 +573,7 @@ pub(crate) fn material_words(material: &Material) -> String {
 
 /// True when the saved deck should be dealt again by itself: the material or the spec changed,
 /// and no card was swapped or used yet. A deck the person picked or compose cut with (lockedBy)
-/// stays (deck.mjs dealDue and deckTouched). `holds` names the made cards the document holds.
+/// stays. `holds` names the made cards the document holds.
 pub(crate) fn deal_due(deck: Option<&Value>, basis: &str, holds: &[String]) -> bool {
     let Some(deck) = deck else {
         return true;
@@ -685,7 +677,7 @@ fn reading(document: &Value, state: &kino_store::AgentState, found: DeckEvidence
     }
 }
 
-/// A new deal, as it is saved (deck.mjs newDeal).
+/// A new deal, as it is saved.
 fn new_deal(
     project_id: &str,
     reroll: u32,
@@ -756,7 +748,7 @@ fn picked_deck(document: &kino_schema::Document) -> Option<Value> {
     })
 }
 
-/// Whether the saved deck stays or a new one is dealt (service-deck.mjs deckFor): the reading,
+/// Whether the saved deck stays or a new one is dealt: the reading,
 /// the picked deck variant's reroll, whether it is adopted, and whether the saved deck stays when
 /// no reroll is asked.
 struct DealPlan {
@@ -795,7 +787,7 @@ pub(crate) fn has_saved_face(svc: &AgentService, src: &str) -> bool {
 }
 
 /// The lines a video file says (clipLines), from its saved transcript only: none for a song, a
-/// file with no transcript yet or one with no line (service-look-clips.mjs savedLinesOf).
+/// file with no transcript yet or one with no line.
 pub(crate) fn saved_lines_of(
     svc: &AgentService,
     doc: &kino_schema::Document,
@@ -818,8 +810,7 @@ pub(crate) fn saved_lines_of(
         .unwrap_or_default()
 }
 
-/// The first whole line a layer plays at speed 1, in scene order, with the layer that plays it
-/// (service-look-clips.mjs sceneLines, the first one not slowed and not cut short with "…").
+/// The first whole line a layer plays at speed 1 in scene order (not slowed or truncated).
 fn first_played_line<'a>(
     scene: &'a kino_schema::Scene,
     lines_of: &mut dyn FnMut(&str) -> Vec<kino_audio_plan::speech::ClipLine>,
@@ -855,7 +846,7 @@ fn first_played_line<'a>(
     best.map(|(_, layer, text)| (layer, text))
 }
 
-/// What the deal reads beyond the document (service-deck.mjs deckEvidence).
+/// What the deal reads beyond the document.
 pub(crate) struct DeckEvidence {
     /// The footage facts kino saved: files with a face in `.people-v1`, lines in saved
     /// transcripts. Never a new decode or whisper.
@@ -870,8 +861,7 @@ pub(crate) struct DeckEvidence {
     pub slots: Option<Value>,
 }
 
-/// The footage facts, labeled references and call slots of a project (service-deck.mjs
-/// deckEvidence), from saved files and the agent state only.
+/// Collects footage facts, labeled references, and call slots from saved files and agent state.
 pub(crate) fn deck_evidence(
     svc: &AgentService,
     doc: &kino_schema::Document,
@@ -960,13 +950,13 @@ fn footage_evidence(
     if facts.lines > 0
         && let Some((layer, text)) = first_played_line(scene, &mut lines_of)
     {
-        // A sound layer that is no clip is named by its id, as the original's line names it.
+        // A sound layer without a clip entry is named by its layer id.
         let clip = clips.iter().find(|clip| clip.id == layer.id);
         let name = clip.map_or(&layer.id, |clip| &clip.name);
         slots.insert("lineClip".into(), json!(name));
         slots.insert("line".into(), json!(text));
     }
-    // A clip with a box the agent marked is a subject too (engine/deck.js materialOf).
+    // A clip with a box the agent marked is a subject too.
     if !slots.contains_key("clip") {
         let layers = doc_value["scenes"]
             .as_array()
@@ -1035,7 +1025,7 @@ fn deal_plan(
     }
 }
 
-/// The deck status shows, as service-deck.mjs deckFor reads it: the saved deck, or a new deal
+/// Resolves the deck shown in `status`: the saved deck, or a fresh deal
 /// when one is due (then `fresh`, for the caller's one bookkeeping write). None before the brief
 /// is settled with no deck yet, and while the treatment pick is open.
 /// A deck status dealt rides on the answer under this key; the service takes it out and saves it
@@ -1048,7 +1038,7 @@ pub(crate) struct DeckFor {
     pub fresh: bool,
 }
 
-/// The pick of a treatment is still open (brief-direction.mjs pickOpen).
+/// The pick of a treatment is still open.
 fn pick_open(state: &kino_store::AgentState, doc: &kino_schema::Document) -> bool {
     let seconds = doc
         .scenes
@@ -1122,7 +1112,7 @@ pub(crate) async fn deck_for(
     })
 }
 
-/// "for your words: "glow" -> accent-hit; ..." (engine/askWords.js askLine), or "".
+/// "for your words: "glow" -> accent-hit;...", or "".
 fn ask_line(asked: &[Value]) -> String {
     let found: Vec<String> = asked
         .iter()
@@ -1135,8 +1125,7 @@ fn ask_line(asked: &[Value]) -> String {
     }
 }
 
-/// The cards dealt on the person's labels or the footage's facts, each with its why
-/// (deck.mjs deckWhyLine), or "".
+/// Formats the cards dealt from user labels or footage facts with their reasons, or "".
 fn deck_why_line(deck: &Value) -> String {
     let told: Vec<String> = cards_of(deck)
         .into_iter()
@@ -1150,7 +1139,7 @@ fn deck_why_line(deck: &Value) -> String {
     }
 }
 
-/// The deck's lines in status (deck.mjs deckStatusLine): the hand, a note when the material or
+/// Formats the deck lines for `status`: the hand, a note when the material or
 /// the spec changed since the deal, why cards were dealt, and the moves the person's words asked.
 pub(crate) fn deck_status_line(deck: &Value, basis: &str) -> String {
     let changed = if deck.get("basis").and_then(Value::as_str) == Some(basis) {
@@ -1281,7 +1270,7 @@ pub(crate) async fn notes_deck(
 mod tests {
     use super::*;
 
-    // The hand engine/deck.js and deck.mjs answer for (seed 784, scratch run of the original).
+    // Canonical dealt hand fixture for seed 784.
     fn hand() -> Value {
         json!({
             "seed": 784, "reroll": 1,
@@ -1455,7 +1444,7 @@ mod tests {
         };
         let (layer, text) = first_played_line(&scene, &mut lines_of).expect("a played line");
         assert_eq!((layer.name.as_str(), text.as_str()), ("Wide", "later"));
-        // The facts and labels a deal read go into the saved deck (deck.mjs newDeal).
+        // The facts and labels a deal read go into the saved deck.
         let state = kino_store::AgentState::default();
         let found = DeckEvidence {
             facts: FootageFacts {

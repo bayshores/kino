@@ -1,5 +1,5 @@
-//! What a clip's own sound holds besides words: a laugh, steps, a door, a thud (`footage/sounds.mjs`,
-//! `clipSounds`). Measured on this computer with Apple's built-in sound classifier (the kino-measure
+//! Non-speech clip sound classification (laughs, footsteps, doors, thuds).
+//! Measured locally with Apple's built-in sound classifier (the kino-measure
 //! helper's `--sounds` mode; nothing is downloaded) and kept beside the file as `.sounds-v1`
 //! (`{version: 1, windows: [{t, d, top: [[label, confidence]], db}]}`), so a clip is measured
 //! once. An answer that says why nothing was measured is not kept.

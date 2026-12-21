@@ -1,4 +1,4 @@
-//! Treatments, as the original's treatments.mjs and sketch-step.mjs pickStep: before the build the
+//! Creative treatments and pick-step flow: before building, the
 //! agent writes 5 small stories, each with how typical it is (p). kino drops the most typical and
 //! shows the 3 least typical of the rest, one per who, type and move when it can; the person (or
 //! the agent, when it is left to it) picks one, and the pick becomes the idea line and the style
@@ -9,7 +9,7 @@
 //!
 //! The dropped treatment is a 4th pick (D) when it names the origin search's word (state.origin)
 //! or the person's message names only it (the ask words); the ask's pick lines start with the
-//! origin line. Not ported: the sketch round's app branches (the app is never "seen").
+//! origin line.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -261,7 +261,7 @@ pub(crate) fn treatments_problem(
 }
 
 /// The move a treatment's words name: one of kino's moves (or a sketch's own) by name, else by
-/// plain words, or None (sketch-moves.mjs readMove).
+/// plain words, or None.
 pub(crate) fn read_move(text: &str) -> Option<String> {
     static NAMED: LazyLock<Vec<(String, Regex)>> = LazyLock::new(|| {
         kino_blocks::scene::moves::fields::SHEETS
@@ -453,7 +453,7 @@ pub(crate) fn words_only(source: Option<&str>) -> bool {
 /// still pickable.
 pub(crate) const KNOWN_LABEL: &str = "D";
 
-/// The person's message texts, oldest first (brief.mjs asksOf).
+/// The person's message texts, oldest first.
 pub(crate) fn ask_texts(brief: &Value) -> Vec<String> {
     brief["fields"]["ask"]
         .as_array()
@@ -490,11 +490,11 @@ fn names_word(entry: &Value, word: &str) -> bool {
         })
 }
 
-/// The origin line's limit in characters (treatments.mjs ORIGIN_LINE_MAX).
+/// The origin line's limit in characters.
 const ORIGIN_LINE_MAX: usize = 200;
 
 /// Text from a search result as one plain line: no control characters or double quotes, spaces
-/// collapsed, cut at `limit` characters with "..." (treatments.mjs plainText).
+/// collapsed, cut at `limit` characters with "...".
 fn plain_text(text: &str, limit: usize) -> String {
     let cleaned: String = text
         .chars()
@@ -516,8 +516,8 @@ fn plain_text(text: &str, limit: usize) -> String {
 }
 
 /// The origin word kino found most often in the searched titles (state.origin, kept by the origin
-/// search): (word, count, of, query), or None (no origin, skipped, no word) (treatments.mjs
-/// originWord). The first of equal counts wins.
+/// search): `(word, count, of, query)`, or `None` (no origin, skipped, or no word).
+/// The first of equal counts wins.
 fn origin_word(origin: Option<&Value>) -> Option<(String, f64, f64, Option<String>)> {
     let mut best: Option<&Value> = None;
     for entry in origin?["words"].as_array()? {
@@ -544,7 +544,7 @@ fn origin_word(origin: Option<&Value>) -> Option<(String, f64, f64, Option<Strin
     ))
 }
 
-/// JavaScript's String(number) for the counts of an origin line.
+/// Formats a finite float cleanly for origin-line counts.
 fn number_text(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         format!("{}", value as i64)
@@ -554,8 +554,7 @@ fn number_text(value: f64) -> String {
 }
 
 /// `origin: "tower" in 11 of 15 titles about "keeper"; top: <title> 5.0M 188 s`, at most 200
-/// characters (the top title cut to fit), or "" when kino found no origin word
-/// (treatments.mjs originLine).
+/// characters (the top title truncated to fit), or "" when kino found no origin word.
 fn origin_line(origin: Option<&Value>) -> String {
     let Some((word, count, of, query)) = origin_word(origin) else {
         return String::new();
@@ -633,8 +632,8 @@ pub(crate) enum KnownFrom {
     Ask,
 }
 
-/// The word that makes the dropped (most typical) treatment a 4th pick (treatments.mjs
-/// knownDropped): the origin search's word (state.origin) when the dropped one names it, else
+/// Finds the word that promotes the dropped (most typical) treatment into a 4th pick:
+/// the origin search's word (`state.origin`) when the dropped one names it, else
 /// the first word of the person's message (`asks`) that it names and none of the 3 shown does;
 /// or None.
 pub(crate) fn known_dropped(
@@ -683,7 +682,7 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-// "A. idea · who: tension → turn · ends on ending · type: type" (treatments.mjs entryLine); a list
+// "A. idea · who: tension → turn · ends on ending · type: type"; a list
 // from before tension and turn: "A. idea · move (source) · rhythm".
 fn entry_line(entry: &Value, label: &str) -> String {
     let text = |key: &str| match &entry[key] {
@@ -731,7 +730,7 @@ fn entry_line(entry: &Value, label: &str) -> String {
     )
 }
 
-/// The lines a stop's ask adds while the person has not picked (treatments.mjs pickLines): the
+/// Lines added to a stop ask while no treatment has been picked: the
 /// origin line when kino's origin search found a word (`origin`, state.origin), the 3 shown
 /// treatments, and the dropped one when it names the origin word or only it names a word of
 /// their message. None when they said "just start" (the agent picks) or one is picked.
@@ -845,8 +844,8 @@ fn chat_reply(tries: Option<&Value>, brief: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// The step while no treatment is picked, as the original's pickStep for a video no one watches
-/// in the app: (step, notes input), or None when the pick is theirs to give. `own` is true under
+/// Computes the next step while no treatment is picked: `(step, notes input)`, or `None` when
+/// waiting on the user's pick. `own` is true under
 /// "just start" or a pick left to the agent; `other` is the write call for "none of these".
 pub(crate) fn pick_step(
     tries: Option<&Value>,

@@ -87,7 +87,7 @@ fn typed_before(view: &CheckView, item: &ViewItem, run: SampleRun) -> f64 {
     }
 }
 
-/// `reading_time`: each text readable for `max(characters / 20, 20 frames)` (`rules/text.js`).
+/// `reading_time`: each text readable for `max(characters / 20, 20 frames)`.
 pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for item in view.reading_texts() {
@@ -224,7 +224,7 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `type_min`: readable size >=3% of short side (body) and >=4% (role headline) (`rules/text.js`).
+/// `type_min`: readable size >=3% of short side (body) and >=4% (role headline).
 pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let (body_floor, headline_floor) = view.readable_floor();
@@ -304,7 +304,7 @@ pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `hold`: text held for its Clearcast recommended time (`rules/text.js`).
+/// `hold`: text held for its Clearcast recommended time.
 pub fn hold(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for item in view.reading_texts() {
@@ -351,7 +351,7 @@ pub fn hold(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `font_fallback`: text drawn in another family, weight, style, or missing variable axes (`rules/polish.js`).
+/// `font_fallback`: text drawn in another family, weight, style, or missing variable axes.
 pub fn font_fallback(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut by_face: BTreeMap<String, (crate::types::FontFacts, Vec<&ViewItem>, bool)> =
@@ -547,7 +547,7 @@ fn shares_box(a: Rect, b: Rect) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
-/// `text_collision`: readable texts (or text and another text's plate) touching on screen (`rules/polish.js`).
+/// `text_collision`: readable texts (or text and another text's plate) touching on screen.
 pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts: Vec<&ViewItem> = view
         .reading_texts()
@@ -719,7 +719,7 @@ pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     findings
 }
 
-/// `text_ghost`: two different texts crossfading in one place for >2 frames (`rules/polish.js`).
+/// `text_ghost`: two different texts crossfading in one place for >2 frames.
 pub fn text_ghost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts: Vec<&ViewItem> = view
         .reading_texts()
@@ -845,7 +845,7 @@ pub fn text_ghost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `off_brand_font`: text uses brand fonts, or with no brand at most 2 type families (`rules/polish.js`).
+/// `off_brand_font`: text uses brand fonts, or with no brand at most 2 type families.
 pub fn off_brand_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts = view.reading_texts();
     if texts.is_empty() {
@@ -943,7 +943,7 @@ pub fn off_brand_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     findings
 }
 
-/// The words of a negation (`NEGATED` in `engine/styleSpec.js`; `\b` is an ASCII word boundary).
+/// Negation words regex (`\b` is an ASCII word boundary).
 fn negated() -> &'static regex::Regex {
     static NEGATED: OnceLock<regex::Regex> = OnceLock::new();
     NEGATED.get_or_init(|| {
@@ -1007,7 +1007,7 @@ fn names_with(lower: &str, pattern: &regex::Regex) -> bool {
 }
 
 /// True when `text` names the font `family` somewhere not after a no, not, never or avoid in its
-/// clause (`namesFamily` in `engine/styleSpec.js`): "no Space Mono" and "heavy condensed, not Space
+/// clause: "no Space Mono" and "heavy condensed, not Space
 /// Mono" do not name it; "use Anton, not Mono" names Anton.
 pub fn names_family(text: &str, family: &str) -> bool {
     names_with(&text.to_lowercase(), &family_pattern(family))
@@ -1074,8 +1074,7 @@ fn type_label_words(refs: &[ReferenceSpec]) -> String {
     String::new()
 }
 
-/// `plainWords` of `referenceKinds.js`: letters, digits, spaces, apostrophes and hyphens, the
-/// first five words.
+/// Normalizes a label to its first five plain words (letters, digits, spaces, apostrophes, hyphens).
 fn label_words(words: &str) -> String {
     let kept: String = words
         .chars()
@@ -1138,7 +1137,7 @@ fn by_family<'v>(
 }
 
 /// `default_font`: a common default font that no reference, style spec or brand chose, or one of
-/// kino's own families that no saved reference's moment or the person's words chose (`rules/look.js`).
+/// kino's own families that no saved reference's moment or the person's words chose.
 pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     // The fonts search is filled with the words of the first type label the agent saved on a reference.
     let type_words = type_label_words(&ctx.seen_refs);
@@ -1223,7 +1222,7 @@ pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .collect()
 }
 
-/// `unchosen_font`: advice for display text set in a default sans nothing chose (`rules/look.js`).
+/// `unchosen_font`: advice for display text set in a default sans nothing chose.
 pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if typed_moment(ctx).is_some() {
         return Vec::new();
@@ -1292,8 +1291,7 @@ pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .collect()
 }
 
-// Which kinds of face fit the words a brief uses, and a few named faces of each kind to try
-// (engine/quality/typeClasses.js). Brief word -> the kinds of face that usually carry it, best first.
+// Maps brief tone keywords to suitable typeface classes (best fit first) and sample faces to try.
 const TONES: [(&str, [&str; 3]); 10] = [
     (
         r"(?i)\b(luxur\w*|elegan\w*|fashion\w*|editorial|magazine|refined|premium|upscale|couture|boutique|poetic|literary|wedding|gallery|museum|art(?:ist|isan)?)\b",
@@ -1515,7 +1513,7 @@ fn backdrops(view: &CheckView) -> Vec<(&Paint, Option<&ViewItem>)> {
     list
 }
 
-/// `gradient_text`: no gradient text (`rules/look.js`).
+/// `gradient_text`: no gradient text.
 pub fn gradient_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     view.reading_texts()
         .into_iter()
@@ -1547,7 +1545,7 @@ pub fn gradient_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         .collect()
 }
 
-/// `neon_on_dark`: no neon cyan or purple-blue on near-black (`rules/look.js`).
+/// `neon_on_dark`: no neon cyan or purple-blue on near-black.
 pub fn neon_on_dark(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let dark = backdrops(view).into_iter().any(|(paint, _)| {
         let cols: Vec<[u8; 4]> = paint_colors(Some(paint))
@@ -1617,7 +1615,7 @@ pub fn neon_on_dark(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     ]
 }
 
-/// `pure_frame`: no full frames of pure `#000000` or `#ffffff` (`rules/look.js`).
+/// `pure_frame`: no full frames of pure `#000000` or `#ffffff`.
 pub fn pure_frame(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (paint, item) in backdrops(view) {
@@ -1705,7 +1703,7 @@ pub fn pure_frame(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `gradient_banding`: dark full-frame gradient warning (info advice) (`rules/look.js`).
+/// `gradient_banding`: dark full-frame gradient warning (info advice).
 pub fn gradient_banding(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (paint, item) in backdrops(view) {
@@ -1750,7 +1748,7 @@ pub fn gradient_banding(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     findings
 }
 
-/// `text_load`: concurrent reading demand >24 chars/s for >=1s, or >2 separate text blocks over footage >=1.5s (`rules/load.js`).
+/// `text_load`: concurrent reading demand >24 chars/s for >=1s, or >2 separate text blocks over footage >=1.5s.
 pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let texts: Vec<&ViewItem> = view
         .reading_texts()
@@ -1889,7 +1887,7 @@ pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// The picture's rectangle inside a video layer's box (`rules/wordLoad.js pictureIn`).
+/// The picture's rectangle inside a video layer's box.
 fn picture_in(b: Rect, size: Option<&crate::types::MediaSize>) -> (f64, f64, f64, f64) {
     let w = b.width();
     let h = b.height();
@@ -1907,7 +1905,7 @@ fn picture_in(b: Rect, size: Option<&crate::types::MediaSize>) -> (f64, f64, f64
     }
 }
 
-/// The frame read nearest `second` within `step` (`rules/wordLoad.js frameNear`).
+/// The frame read nearest `second` within `step`.
 fn frame_near(
     frames: &[crate::types::BurnedWordFrame],
     second: f64,
@@ -1932,7 +1930,7 @@ fn frame_near(
     best.filter(|f| (f.t - second).abs() <= step)
 }
 
-/// Half-cell-shifted place keys on the 25x40 grid (`rules/wordLoad.js placeKeys`).
+/// Half-cell-shifted place keys on the 25x40 grid.
 fn place_keys(src: &str, across: f64, down: f64, tag: &str) -> [String; 4] {
     let one = |sx: f64, sy: f64| {
         format!(
@@ -1944,7 +1942,7 @@ fn place_keys(src: &str, across: f64, down: f64, tag: &str) -> [String; 4] {
     [one(0.0, 0.0), one(0.0, 0.5), one(0.5, 0.0), one(0.5, 0.5)]
 }
 
-/// `word_load`: new words/sec over 5s and simultaneous words in one frame (`rules/wordLoad.js`).
+/// `word_load`: new words/sec over 5s and simultaneous words in one frame.
 pub fn word_load(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const LINE_FLOOR: f64 = 0.025;
     let (floor, _) = view.readable_floor();

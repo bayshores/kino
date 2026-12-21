@@ -1,5 +1,5 @@
-//! How much of a scene kino made, as a fact beside check's returns line (engine/quality/madeShare.js
-//! madeTime, referenceMade and madeLine). Never a rule, a warning or a target: the agent sees its
+//! How much of a scene kino made, reported as a fact beside check's returns line.
+//! Never a rule, a warning or a target: the agent sees its
 //! own number, the deck's unused cards, and the saved references' labels where they have them.
 //!
 //! The share is read at every sampled frame, by screen time and by frame area. Made: lettering
@@ -18,7 +18,7 @@ use crate::types::{CheckContext, Rect, ReferenceSpec, ViewEffect};
 
 /// An item at this opacity or more is shown.
 const SHOWN: f32 = 0.5;
-/// The particle looks (engine/effects/particles.js PARTICLE_LOOKS) but light leaks.
+/// The particle looks but light leaks.
 const PARTICLES: [&str; 8] = [
     "embers", "sparks", "snow", "dust", "rain", "streaks", "bokeh", "fog",
 ];
@@ -147,7 +147,7 @@ fn subject_box_at(item: &ViewItem, index: usize) -> Option<Rect> {
     ))
 }
 
-/// A box turned by `turn` radians, as its own rectangle (engine/quality/pixels.js turnedBox):
+/// A box turned by `turn` radians, as its own rectangle:
 /// (cx, cy, w, h, cos, sin), or `None` when it is upright or too near 45 degrees to solve.
 fn turned_box(rect: Rect, turn: f64) -> Option<(f64, f64, f64, f64, f64, f64)> {
     if !turn.is_finite() || turn.sin().abs() < 0.02 {

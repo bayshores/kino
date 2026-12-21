@@ -1,5 +1,5 @@
-//! look {mode:"heroes"}: a project's hero moments, ranked before the story is written
-//! (`footage/heroes.mjs` and `heroesLook` in `service-look-clips.mjs`). Editors pick the best
+//! `look {mode:"heroes"}`: ranks a project's hero moments before the story is written.
+//! Editors pick the best
 //! moments first and put them on the song's pivots; this ranks them by measured signals only.
 //!
 //! 1. `file_moments`: from one clip's footage measure (`footage_measure`: 4 samples a second and
@@ -707,7 +707,7 @@ pub(crate) fn rank_heroes(files: &[HeroFile], most: usize, per_file: Option<usiz
     picked
 }
 
-/// Seconds with one decimal as JavaScript's toFixed(1) writes them (a tie rounds up).
+/// Formats seconds to one decimal place with halves rounded toward +infinity.
 fn fixed1(t: f64) -> String {
     let quarter = t * 4.0;
     if quarter.fract() == 0.0 && (quarter as i64) % 2 != 0 && t > 0.0 {

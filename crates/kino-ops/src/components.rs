@@ -1,9 +1,5 @@
 //! Component extraction/detachment, component override patching & remapping, scene duplication,
 //! layer duplication (single + repeated layouts), clip splitting, and media replacement.
-//!
-//! Ports `engine/sceneLayout.js`, `engine/createComponent.js`, `engine/linkedComponents.js`
-//! (`detachComponent`), `engine/sceneDuplication.js`, `engine/duplicate.js`, `engine/splitLayer.js`,
-//! `engine/mediaPlay.js`, and `engine/replaceMedia.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -57,7 +53,7 @@ fn parse_doc(doc: &Document) -> Result<Document, OpsError> {
 }
 
 // ---------------------------------------------------------------------------
-// Scene layout (`engine/sceneLayout.js`)
+// Scene layout
 // ---------------------------------------------------------------------------
 
 /// Presentation rectangle of one scene artboard.
@@ -70,7 +66,7 @@ pub struct SceneRect {
     pub height: f64,
 }
 
-/// Compute artboard rectangles for all scenes (`engine/sceneLayout.js sceneRectangles`).
+/// Compute artboard rectangles for all scenes.
 pub fn scene_rectangles(scenes: &[Scene]) -> Vec<SceneRect> {
     let mut right = 0.0;
     let center_y = scenes
@@ -108,7 +104,7 @@ pub fn next_scene_position(scenes: &[Scene]) -> (f64, f64) {
 }
 
 // ---------------------------------------------------------------------------
-// Component overrides patching & remapping (`engine/componentOverrides.js`)
+// Component overrides patching & remapping
 // ---------------------------------------------------------------------------
 
 /// Merge `patch` into `instance.component_overrides` (or replace when `replace == true`).
@@ -260,7 +256,7 @@ pub fn override_references(layers: &[Layer], scenes: &[Scene]) -> Vec<Layer> {
 }
 
 // ---------------------------------------------------------------------------
-// Component extraction & detachment (`createComponent.js`, `linkedComponents.js`)
+// Component extraction & detachment
 // ---------------------------------------------------------------------------
 
 fn contents_of(layers: &[Layer], group_id: &str) -> HashSet<String> {
@@ -298,8 +294,7 @@ pub struct CreateComponentResult {
     pub instance_id: String,
 }
 
-/// Extract selected layers into a new main component scene and replace them with a linked instance
-/// (`engine/createComponent.js`).
+/// Extract selected layers into a new main component scene and replace them with a linked instance.
 pub fn create_component_from_layers(
     document: &Document,
     scene_id: &str,
@@ -540,8 +535,7 @@ pub fn create_component_from_layers(
     })
 }
 
-/// Detach a linked component instance in `scene_id` into concrete editable layers with fresh IDs
-/// (`engine/linkedComponents.js detachComponent`).
+/// Detach a linked component instance in `scene_id` into concrete editable layers with fresh IDs.
 pub fn detach_component(
     document: &Document,
     scene_id: &str,
@@ -582,7 +576,7 @@ pub fn detach_component(
 }
 
 // ---------------------------------------------------------------------------
-// Scene duplication (`engine/sceneDuplication.js`)
+// Scene duplication
 // ---------------------------------------------------------------------------
 
 /// Result of `duplicate_scene_in_document`.
@@ -592,8 +586,7 @@ pub struct DuplicateSceneResult {
     pub scene_id: String,
 }
 
-/// Duplicate a scene with fresh layer/animation IDs (or linked instance for main components)
-/// (`engine/sceneDuplication.js`).
+/// Duplicate a scene with fresh layer/animation IDs (or linked instance for main components).
 pub fn duplicate_scene_in_document(
     document: &Document,
     scene_id: &str,
@@ -661,7 +654,7 @@ pub fn duplicate_scene_in_document(
 }
 
 // ---------------------------------------------------------------------------
-// Layer duplication (`engine/duplicate.js`)
+// Layer duplication
 // ---------------------------------------------------------------------------
 
 /// Default canvas offset (pixels right and down) for a duplicated layer.
@@ -685,7 +678,7 @@ pub struct DuplicateSelectionResult {
     pub original_of: HashMap<String, String>,
 }
 
-/// Duplicate selected layers in place + offset (`engine/duplicate.js duplicateSelection`).
+/// Duplicate selected layers in place + offset.
 #[allow(clippy::too_many_arguments)]
 pub fn duplicate_selection(
     document: &Document,
@@ -829,7 +822,7 @@ pub fn copy_offsets(
     }
 }
 
-/// Earliest time a selection shows (`engine/duplicate.js selectionStart`).
+/// Earliest time a selection shows.
 pub fn selection_start(layers: &[&Layer]) -> Option<f64> {
     let mut shown = Vec::new();
     for layer in layers {
@@ -977,7 +970,7 @@ fn animation_label(animation: &Animation) -> String {
     }
 }
 
-/// Shift every time field of `ids` in `scene_id` by `delay` seconds (`engine/duplicate.js delayLayers`).
+/// Shift every time field of `ids` in `scene_id` by `delay` seconds.
 pub fn delay_layers(
     document: &Document,
     scene_id: &str,
@@ -1113,7 +1106,7 @@ pub struct RepeatOptions {
     /// `{field: [first, last]}` or `{field: [one value per place]}`, with `at`.
     pub vary: Option<Map<String, Value>>,
     /// The id and name chosen for copy n (`copies[n-1]`), each keyed by the original's id, so
-    /// later ops of the same edit can name the copies (`duplicate.js` options.copies).
+    /// later ops of the same edit can name the copies.
     pub copies: Vec<ChosenCopy>,
 }
 
@@ -1140,7 +1133,7 @@ pub const WITH_MOVES_RULE: &str = "withMoves is true or false and goes with at: 
 const MAX_STAGGER: f64 = 10.0;
 
 /// Repeated duplication in line/grid/radial layout with optional stagger, or one copy per time
-/// with `at` and a value per place with `vary` (`engine/duplicate.js duplicateRepeated`). Copy n is
+/// with `at` and a value per place with `vary`. Copy n is
 /// named "<name> k" with the n-th number from 2 no layer in the scene has, when count or at is
 /// given; otherwise "<name> copy".
 pub fn duplicate_repeated(
@@ -1643,7 +1636,7 @@ fn vary_places(
     Ok(next)
 }
 
-// ---- copies hidden under full-frame footage (`backend/agent/silent-receipts.mjs`) ----------
+// ---- copies hidden under full-frame footage ----------
 
 /// GUESS: a clip over 90% of the frame hides what is under it.
 const FULL_SHARE: f64 = 0.9;
@@ -1846,7 +1839,7 @@ pub fn raise_hidden_copies(
 }
 
 // ---------------------------------------------------------------------------
-// Split layer (`engine/splitLayer.js`)
+// Split layer
 // ---------------------------------------------------------------------------
 
 fn is_plain_visibility(anim: &Animation) -> bool {
@@ -1989,7 +1982,7 @@ pub struct SplitLayerResult {
     pub copy_id: String,
 }
 
-/// Split a video/audio/GIF layer at scene time `at` (optionally skipping to `to`) (`engine/splitLayer.js`).
+/// Split a video/audio/GIF layer at scene time `at` (optionally skipping to `to`).
 pub fn split_layer(
     document: &Document,
     scene_id: &str,
@@ -2225,10 +2218,10 @@ pub fn split_layer(
 }
 
 // ---------------------------------------------------------------------------
-// Media play fields & replace_media (`engine/mediaPlay.js`, `engine/replaceMedia.js`)
+// Media play fields & replace_media
 // ---------------------------------------------------------------------------
 
-/// Clamp and apply one Play field edit (`engine/mediaPlay.js playFieldPatch`).
+/// Clamp and apply one Play field edit.
 pub fn play_field_patch(
     layer: &Layer,
     field: &str,
@@ -2305,7 +2298,7 @@ pub struct UploadedMediaRecord {
     pub log: Option<String>,
 }
 
-/// Extract a UUID+extension media ID from `/api/media/<id>` (`engine/replaceMedia.js`).
+/// Extract a UUID+extension media ID from `/api/media/<id>`.
 pub fn media_id_from_source(src: &str) -> Option<String> {
     let rest = src.strip_prefix("/api/media/")?;
     let id = rest.split(['?', '#']).next().unwrap_or(rest);
@@ -2379,7 +2372,7 @@ pub fn assert_replacement_keeps_overrides(
     Ok(())
 }
 
-/// Produce the replacement media layer from an uploaded record (`engine/replaceMedia.js`).
+/// Produce the replacement media layer from an uploaded record.
 pub fn layer_with_replacement_media(
     layer: &Layer,
     media: &UploadedMediaRecord,

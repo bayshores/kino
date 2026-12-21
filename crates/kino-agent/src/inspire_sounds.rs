@@ -1,6 +1,4 @@
-//! Sound effects found on YouTube, as the original's inspire does for `kind:"sounds"`
-//! (`inspire.mjs search` with sounds, `inspire-measure.mjs measureSound`, `sfx-rank.mjs junkSound`,
-//! `inspire-text.mjs` searchText, soundResultLine, rankedSoundsText and referenceText).
+//! YouTube sound-effect search, vetting, and measurement for `library {topic:"inspire", kind:"sounds"}`.
 //!
 //! A search asks yt-dlp for 20 results of "<words> sound effect" (nothing downloaded), keeps the
 //! 12 best of 60 s or less that are not junk, and measures each in the background, one at a time
@@ -26,8 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::AgentService;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-/// Results a sounds search keeps, the longest sound kept, and the bars of its shape
-/// (`inspire-vetting.mjs` SOUND_SEARCH_COUNT, MAX_SOUND_SECONDS, SOUND_PEAKS).
+/// Limits for sound search results: kept count, max duration in seconds, and peak bar count.
 pub(crate) const SOUND_SEARCH_COUNT: usize = 12;
 pub(crate) const MAX_SOUND_SECONDS: f64 = 60.0;
 const SOUND_PEAKS: usize = 64;
@@ -94,7 +91,7 @@ pub(crate) struct Shape {
     pub embedding: Option<kino_ml::embeddings::StoredEmbedding>,
 }
 
-/// JavaScript's `Math.round(value * 10 ** places) / 10 ** places`.
+/// Rounds `value` to `places` decimal places with halves rounded toward +infinity.
 fn round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (value * scale + 0.5).floor() / scale
@@ -104,7 +101,7 @@ fn num(value: f64) -> String {
     crate::board_look::num(value)
 }
 
-/// A length as the original's clock prints it: 0:05, 1:02:03.
+/// Formats a duration in seconds as `m:ss` or `h:mm:ss` (e.g. `0:05`, `1:02:03`).
 fn clock(seconds: f64) -> String {
     let whole = (seconds.max(0.0) + 0.5).floor() as u64;
     let (hours, minutes, rest) = (whole / 3600, (whole % 3600) / 60, whole % 60);

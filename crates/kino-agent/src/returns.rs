@@ -1,4 +1,4 @@
-//! What comes back in a scene (engine/quality/returns.js sceneReturnsLine): each made layer, word,
+//! What comes back in a scene: each made layer, word,
 //! move or shot shown at two or more places, what changes between its first and last place, and
 //! what the first second and the last frame share. A fact for check's answer, never a finding.
 //! A check with pixels adds how alike the first and last picture are (look's endsLikeness, drawn

@@ -1,5 +1,4 @@
-//! Animation, easing, behavior, motion path, text effect, and composed group types,
-//! ported 1:1 from `engine/schema.js`, `engine/easing.js`, `engine/behavior.js`, and `engine/modelAnimations.js`.
+//! Animation, easing, behavior, motion path, text effect, and composed group types.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +20,7 @@ impl Default for EasingSpec {
 }
 
 impl EasingSpec {
-    /// Canonicalize an easing name or cubic bezier curve, matching `engine/easing.js`.
+    /// Canonicalize an easing name or cubic bezier curve.
     pub fn normalize(&self) -> Result<Self, String> {
         match self {
             Self::CubicBezier(curve) => {
@@ -258,7 +257,7 @@ pub fn animated_variable_font_axes(values: &AnimatedValues) -> BTreeMap<&'static
     out
 }
 
-/// Map of animated property names to their JSON values (`Values` in `engine/schema.js`).
+/// Map of animated property names to their JSON values.
 pub type AnimatedValues = BTreeMap<String, Value>;
 
 /// One keyframe in a custom animation's `keys` array (`3..=64` entries).
@@ -303,7 +302,7 @@ pub struct MotionPath {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Anchor point for a Resize animation (`engine/resizeAnchor.js`).
+/// Anchor point for a Resize animation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResizeAnchor {
@@ -329,7 +328,7 @@ pub enum TextUnit {
     Lines,
 }
 
-/// Ordering of per-unit staggered text animations (`engine/textTiming.js`).
+/// Ordering of per-unit staggered text animations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TextUnitOrder {
@@ -357,7 +356,7 @@ pub struct ScatterSpec {
     pub seed: Option<f64>,
 }
 
-/// Shadow channel selector (`engine/shadowChannels.js`).
+/// Shadow channel selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShadowChannel {
@@ -398,7 +397,7 @@ pub struct PresetMetadata {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Scalar or per-property amount used by declarative behaviors (`engine/behavior.js`).
+/// Scalar or per-property amount used by declarative behaviors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AmountSpec {
@@ -559,7 +558,7 @@ pub struct LoopBehavior {
     pub mode: LoopMode,
 }
 
-/// Declarative motion behavior attached to a timed or effect animation (`engine/behavior.js`).
+/// Declarative motion behavior attached to a timed or effect animation.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BehaviorSpec {
@@ -778,7 +777,7 @@ pub struct ComposedAnimation {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Ranged effect hold mode (`engine/schema.js`).
+/// Ranged effect hold mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeepStill {

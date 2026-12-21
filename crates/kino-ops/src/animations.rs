@@ -1,11 +1,6 @@
 //! Animation tree editing, animation selection, compatibility & list validation, composed
 //! animation grouping/ungrouping/duplicating/converting, entrance Show helpers, move partners,
 //! and all animation operation handlers.
-//!
-//! Ports `engine/operationAnimations.js`, `engine/animationComposition.js`,
-//! `engine/animationSelection.js`, `engine/sceneAnimationEdit.js`, `engine/animationListCheck.js`,
-//! `engine/entranceHide.js`, `engine/animationPartners.js`, `engine/presetActions.js`,
-//! `engine/animationEnabled.js`, and `engine/sceneBackground.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -29,7 +24,7 @@ use crate::OpsError;
 use crate::grouping::unlocked_layer_ids;
 use crate::helpers::{HAND_DRAWN_EASING, draws_stroke};
 
-/// The four animation composition operation types (`engine/operationAnimations.js`).
+/// The four animation composition operation types.
 pub const ANIMATION_GROUP_OP_TYPES: &[&str] = &[
     "group_animations",
     "ungroup_animations",
@@ -235,7 +230,7 @@ pub fn scale_animation_times(animation: &Animation, factor: f64, scale_start: bo
 }
 
 // ---------------------------------------------------------------------------
-// Animation selection (`engine/animationSelection.js`)
+// Animation selection
 // ---------------------------------------------------------------------------
 
 /// All animation IDs across `layers` in timeline row order.
@@ -273,7 +268,7 @@ pub fn selected_animation_entries<'a>(
 }
 
 // ---------------------------------------------------------------------------
-// Validation checks (`animationEnabled.js`, `animationListCheck.js`, `sceneBackground.js`)
+// Validation checks
 // ---------------------------------------------------------------------------
 
 /// Check `enabled` value in `update_animation(s)` properties.
@@ -323,7 +318,7 @@ fn fill_layer_supports_color(layer_type: LayerType) -> bool {
     )
 }
 
-/// Check a single animation edit/addition against layer and scene rules (`animationListCheck.js`).
+/// Check a single animation edit/addition against layer and scene rules.
 pub fn animation_edit_problem(
     layer: &Layer,
     before: Option<&Animation>,
@@ -413,7 +408,7 @@ pub fn animation_edit_problem(
     None
 }
 
-/// Validate all flattened animations on `layer` against `previous` (`animationListCheck.js`).
+/// Validate all flattened animations on `layer` against `previous`.
 pub fn animation_list_problem(
     layer: &Layer,
     previous: &[Animation],
@@ -453,10 +448,10 @@ pub fn scene_animation_problem(scene: &Scene, previous_layers: &[Layer]) -> Opti
 }
 
 // ---------------------------------------------------------------------------
-// Entrance hide & move partners (`entranceHide.js`, `animationPartners.js`)
+// Entrance hide & move partners
 // ---------------------------------------------------------------------------
 
-/// Build a Show operation beside a preset entrance that does not hide itself (`entranceHide.js`).
+/// Build a Show operation beside a preset entrance that does not hide itself.
 pub fn show_before_entrance(layer: &Layer, added: &Animation) -> Option<Animation> {
     let Animation::In(t) = added else {
         return None;
@@ -534,7 +529,7 @@ pub fn follow_entrance(
     }
 }
 
-/// Return partner animations made by the same move on `layer` (`engine/animationPartners.js`).
+/// Return partner animations made by the same move on `layer`.
 pub fn animation_partners(
     layer: &Layer,
     animation: &Animation,
@@ -566,7 +561,7 @@ pub fn animation_partners(
 }
 
 // ---------------------------------------------------------------------------
-// Preset -> independent custom actions (`engine/presetActions.js`)
+// Preset -> independent custom actions
 // ---------------------------------------------------------------------------
 
 struct ActionFamily {
@@ -648,7 +643,7 @@ const ACTION_FAMILIES: &[ActionFamily] = &[
     },
 ];
 
-/// Split a stored non-text preset animation into independent action animations (`presetActions.js`).
+/// Split a stored non-text preset animation into independent action animations.
 pub fn preset_actions(layer: &Layer, animation: &Animation) -> Result<Vec<Animation>, OpsError> {
     if layer.layer_type == LayerType::Text {
         return Err(OpsError::Operation(
@@ -749,7 +744,7 @@ pub fn preset_actions(layer: &Layer, animation: &Animation) -> Result<Vec<Animat
 }
 
 // ---------------------------------------------------------------------------
-// Composed animation ops (`engine/animationComposition.js`)
+// Composed animation ops
 // ---------------------------------------------------------------------------
 
 struct OwnerEntry {
@@ -1165,7 +1160,7 @@ pub fn resize_composed_animation(
 }
 
 // ---------------------------------------------------------------------------
-// Scene animation editing (`engine/sceneAnimationEdit.js`)
+// Scene animation editing
 // ---------------------------------------------------------------------------
 
 /// One animation patch entry for `edit_scene_animations`.
@@ -1240,7 +1235,7 @@ fn apply_patch_to_animation(
     serde_json::from_value(val).map_err(|e| OpsError::Operation(e.to_string()))
 }
 
-/// Apply one or more animation patches inside `scene_id` atomically (`sceneAnimationEdit.js`).
+/// Apply one or more animation patches inside `scene_id` atomically.
 pub fn edit_scene_animations(
     document: &Document,
     scene_id: &str,
@@ -1306,7 +1301,7 @@ pub fn edit_scene_animations(
 }
 
 // ---------------------------------------------------------------------------
-// Operation handlers (`engine/operationAnimations.js`)
+// Operation handlers
 // ---------------------------------------------------------------------------
 
 const PIVOT_KEYS: &[&str] = &["rotation", "scaleX", "scaleY", "skewX", "skewY"];
@@ -2066,7 +2061,7 @@ fn resolve_start_value(raw: Option<&Value>, timing: &TimingContext<'_>) -> Resul
     resolve_at_value(val, timing).map_err(|e| OpsError::Operation(e.to_string()))
 }
 
-/// Execute `add_animation` (`engine/operationAnimations.js addLayerAnimation`) using scene-local timing.
+/// Execute `add_animation` using scene-local timing.
 pub fn add_layer_animation(
     scene: &Scene,
     layer: &mut Layer,
@@ -2420,7 +2415,7 @@ pub fn add_layer_animation_with_context(
     Ok(report)
 }
 
-/// Execute `update_animation` (`engine/operationAnimations.js updateLayerAnimation`).
+/// Execute `update_animation`.
 pub fn update_layer_animation(
     document: &mut Document,
     scene_id: &str,
@@ -2454,7 +2449,7 @@ pub fn update_layer_animation(
     Ok(())
 }
 
-/// Execute `delete_animation` (`engine/operationAnimations.js deleteLayerAnimation`).
+/// Execute `delete_animation`.
 pub fn delete_layer_animation(
     scene_moves: Option<&[SceneMove]>,
     layer: &mut Layer,

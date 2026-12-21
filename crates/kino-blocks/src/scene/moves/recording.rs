@@ -28,7 +28,7 @@ use kino_schema::{Animation, Layer, LayerRecording, LayerType};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
-// ---- the recording's own data (engine/recording.js) --------------------------------------
+// ---- the recording's own data --------------------------------------
 
 const STIFFNESS: f64 = 125.0;
 const DAMPING: f64 = 12.0;
@@ -253,8 +253,7 @@ struct Zoom {
     held: bool,
 }
 
-/// Zoom ranges made from the clicks (and from marks with no click within 1 s), as
-/// engine/recording.js autoZooms makes them, for the file seconds [from, to] a clip shows.
+/// Zoom ranges built from clicks (and marks with no click within 1 s) over file seconds `[from, to]`.
 fn auto_zooms(rec: &LayerRecording, level: f64, hold: f64, from: f64, to: f64) -> Vec<Zoom> {
     let (lead, merge_gap, edge, end_gap) = (0.3, 2.5, 1.0, 0.8);
     // Clicks outside a window or area recording are not in the picture: no zoom.

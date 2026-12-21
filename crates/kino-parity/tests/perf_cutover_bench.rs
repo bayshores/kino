@@ -338,7 +338,7 @@ fn register_bench_font(comp: &mut GpuCompositor) -> String {
     "sans-serif".to_string()
 }
 
-/// 1080p moving-bars + title scene matching `scripts/perf.mjs` (`exportScene4s`).
+/// 1080p moving-bars + title 4-second export benchmark scene.
 fn build_export_bars_doc(title: &str, family: &str) -> Document {
     let mut scene = create_scene_with_id("perf-export");
     scene.name = "perf export".to_string();

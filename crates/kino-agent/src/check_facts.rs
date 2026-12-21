@@ -409,8 +409,7 @@ fn gather_inner(
     facts
 }
 
-/// The saved references with labeled moments, in save order, as the original's
-/// `savedFingerprints({labeled})` lists an unmeasured one: its id and its `seen` labels.
+/// Saved references with labeled moments, in save order (including unmeasured ones with `seen` labels).
 fn seen_refs(saved: &crate::references::SavedRefs) -> Vec<ReferenceSpec> {
     saved
         .saved
@@ -489,7 +488,7 @@ fn range_ref(id: &str, record: crate::references::RefRecord) -> ReferenceSpec {
     }
 }
 
-/// The whole lines the scene's clips say, in scene seconds (service-look-clips.mjs sceneLines):
+/// The whole lines the scene's clips say, in scene seconds:
 /// each enabled video or audio layer's saved transcript lines it plays from start to end, at the
 /// times the scene plays them (a slowed or sped layer through its time map), earliest first.
 fn scene_lines(
@@ -733,7 +732,7 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
     }
 }
 
-/// True when a file name identifies a screen recording (`engine/movePicks.js SCREEN_NAME`).
+/// True when a file name identifies a screen recording.
 fn is_screen_name(name: Option<&str>) -> bool {
     let Some(name) = name else {
         return false;
@@ -751,8 +750,7 @@ fn is_screen_name(name: Option<&str>) -> bool {
         .any(|word| word == "rec")
 }
 
-/// True for a word that looks like real text rather than footage stroke texture
-/// (`engine/footage/burned.js wordShaped`).
+/// True for a word that looks like real text rather than footage stroke texture.
 fn word_shaped(word: &str) -> bool {
     let core = word.trim_matches(|c: char| !c.is_alphanumeric());
     if core.is_empty() {
@@ -830,7 +828,7 @@ fn word_shaped(word: &str) -> bool {
     thin * 2 <= core.chars().count()
 }
 
-/// True when a burned-in subtitle line reads as words (`engine/footage/burned.js readsAsWords`).
+/// True when a burned-in subtitle line reads as words.
 fn reads_as_words(text: &str) -> bool {
     text.split_whitespace().any(word_shaped)
 }
@@ -1182,7 +1180,7 @@ fn names_family(text: &str, family: &str) -> bool {
     false
 }
 
-/// The style spec in the brief, made into what the style rules read (`engine/styleSpec.js`).
+/// The style spec in the brief, made into what the style rules read.
 pub fn style_context(spec: &Value) -> Option<StyleContext> {
     let spec = spec.as_object()?;
     let strings = |key: &str| -> Vec<String> {

@@ -1,10 +1,10 @@
-//! Burned-in text of any clip (`engine/footage/burned.js`, the text part): the lines a reader found
+//! Burned-in text detection for clips: the lines a reader found
 //! on a clip's frames sorted into marks (the same words in one place near an edge), subtitles (low
 //! and centered lines, one stretch per line said) and the readable lines per frame; then where in
 //! the file a shot shows lettering and the least shift that clears it.
 //!
-//! Plain data in, plain data out, as the original: frames are `[{t, lines: [{box, s}]}]` and the
-//! answers the same JSON, key for key (`kino-parity/tests/footage_plan_parity.rs` runs both).
+//! Plain data in, plain data out: frames are `[{t, lines: [{box, s}]}]` and the
+//! returned JSON keeps stable key ordering.
 
 use std::sync::LazyLock;
 
@@ -58,7 +58,7 @@ fn text_of(value: Option<&Value>) -> String {
     }
 }
 
-/// `text.slice(0, n)`: the first `n` UTF-16 units, as JavaScript counts them.
+/// Returns the prefix of `text` up to `n` UTF-16 code units.
 fn js_slice(text: &str, n: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().take(n).collect();
     String::from_utf16_lossy(&units)

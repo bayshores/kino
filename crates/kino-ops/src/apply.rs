@@ -1,5 +1,4 @@
-//! Main transactional editing dispatcher for all 55 `ENGINE_OPERATION_TYPES`
-//! (`engine/operations.js`).
+//! Main transactional editing dispatcher for all 55 `ENGINE_OPERATION_TYPES`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -53,7 +52,7 @@ use crate::transform::{
     ALIGNMENT_IDS, align_layers, alignment_frame, edit_layers, move_preset_animations,
 };
 
-/// All 55 supported `ENGINE_OPERATION_TYPES` matching `engine/operations.js`.
+/// All 55 supported `ENGINE_OPERATION_TYPES`.
 pub const ENGINE_OPERATION_TYPES: &[&str] = &[
     // Document ops (7)
     "rename_project",
@@ -2305,7 +2304,7 @@ fn apply_single_operation(
     }
 }
 
-/// Apply a batch of up to 1000 transactional editing operations to `source` (`engine/operations.js`).
+/// Apply a batch of up to 1000 transactional editing operations to `source`.
 ///
 /// Auto-follows board and scene length, prunes stale check waivers, validates and normalizes via
 /// `kino_schema::parse_document_value`, and refreshes `follow`/`audio` behavior links.

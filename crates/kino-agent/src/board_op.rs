@@ -1,5 +1,5 @@
-//! `board` and `compose {from:"board"}` (`backend/agent/blocks-board.mjs`, `board-build.mjs` and
-//! `engine/board.js`): the storyboard. A board edit checks every shot against the library's files
+//! `board` and `compose {from:"board"}`: the storyboard. A board edit checks every shot against
+//! the library's files
 //! and the installed fonts and saves it on the document (its rev goes up only on a real change);
 //! compose from the board builds it in the main scene, one layer per shot.
 //!
@@ -113,7 +113,7 @@ fn is_hex(fill: &str) -> bool {
         && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// [x, y, w, h] in % of the source (`engine/sourceView.js subjectBox`), or None.
+/// [x, y, w, h] in % of the source, or None.
 fn subject_box(value: &Value) -> Option<[f64; 4]> {
     let items = value.as_array().filter(|a| a.len() == 4)?;
     let n: Vec<f64> = items.iter().map(Value::as_f64).collect::<Option<_>>()?;
@@ -695,8 +695,8 @@ fn main_scene(doc: &Document) -> Option<usize> {
     doc.scenes.iter().position(|s| !s.is_component)
 }
 
-/// The saved board's shot boundaries follow retime {snap:"song"} cuts (`blocks-board.mjs
-/// followBoardCuts`): `moved` is each cut's (from, to) in the main scene's seconds.
+/// Updates saved board shot boundaries to follow `retime {snap:"song"}` cuts:
+/// `moved` is each cut's `(from, to)` in the main scene's seconds.
 pub(crate) fn follow_board_cuts(doc: &mut Document, scene_id: &str, moved: &[(f64, f64)]) {
     if moved.is_empty() || main_scene(doc).map(|i| doc.scenes[i].id.as_str()) != Some(scene_id) {
         return;
@@ -730,7 +730,7 @@ pub(crate) fn follow_board_cuts(doc: &mut Document, scene_id: &str, moved: &[(f6
     }
 }
 
-/// What the shots must cover (`engine/board.js boardSpan`): the music layer's play range, else
+/// What the shots must cover: the music layer's play range, else
 /// the whole main scene.
 pub(crate) struct Span {
     pub start: f64,
@@ -775,7 +775,7 @@ pub(crate) fn board_span(doc: &Document, music: &str) -> Span {
     }
 }
 
-/// Whether the shots tile the span with no gap and no overlap (`engine/board.js boardCoverage`).
+/// Whether the shots tile the span with no gap and no overlap.
 fn board_coverage(shots: &[Value], span: &Span) -> Option<String> {
     let at = |shot: &Value| {
         (
@@ -847,8 +847,8 @@ fn board_coverage(shots: &[Value], span: &Span) -> Option<String> {
     })
 }
 
-/// The saved board's gap or overlap, if any, and the end to give it when only the last shot is
-/// short (`engine/board.js boardCoverage`'s message and end, for the storyboard stop).
+/// The saved board's gap or overlap, if any, and the suggested end when only the last shot
+/// is short (used by the storyboard stop).
 pub(crate) fn coverage_now(doc: &Document) -> Option<(String, Option<f64>)> {
     let board = doc.board.as_ref()?;
     let shots: Vec<Value> = board
@@ -2056,7 +2056,7 @@ fn good_ref(text: &str) -> bool {
         .is_ok_and(|re| re.is_match(text))
 }
 
-/// What is wrong with a shot's move, one message per bad field (`engine/board.js moveProblems`).
+/// What is wrong with a shot's move, one message per bad field.
 fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     let known = |name: &str| names.iter().any(|n| n == name);
     if let Some(given) = value.as_object()
@@ -3738,7 +3738,7 @@ fn kept_scene_span(shot: &Value) -> Option<(f64, f64)> {
     (to - from >= 0.1).then(|| (r3(from), r3(to)))
 }
 
-/// Building the board (`keepBoardSound`, `engine/boardSound.js`): each shot with sound {keep} keeps
+/// Keeps selected clip sound stretches when building the board: each shot with `sound {keep}` keeps
 /// that stretch of its clip's sound with keep_line {from, to, subtitle:false} on the layer this
 /// build placed for it (its dip as keep_line sets it), then one duck_audio covers every kept
 /// stretch when two or more layers keep sound (a later keep_line's dip replaces the earlier ones).

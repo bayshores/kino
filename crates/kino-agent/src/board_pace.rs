@@ -1,9 +1,7 @@
-//! The look board's pace, beat and cue lines (`backend/agent/board-pace.mjs boardPaceLines`) and
-//! the Move Bank's line for each song cue (`service-library.mjs bankCueLines`).
+//! The look board's pace, beat, and cue lines plus the Move Bank line for each song cue.
 //!
-//! Facts only: the board's pace beside the project's measured references (`engine/cutFacts.js
-//! paceFacts`, `paceLine`, `beatLine`), and what plays on the song's strong cues and the story's
-//! (`engine/footage/cueShows.js cueShows`, `cueShowLines`, `boardSpans`, `storyCues`). kino never
+//! Facts only: the board's pace beside the project's measured references, and what plays on the
+//! song's strong cues and the story's cues. kino never
 //! moves a cut unasked. A cue row's unused scanned shots come from the footage finder's kept scans
 //! (`footage_scans::cue_media_for`).
 
@@ -60,7 +58,7 @@ fn median_of(values: &[f64]) -> Option<f64> {
     }
 }
 
-// ---- pace facts (engine/cutFacts.js) ------------------------------------------------------------
+// ---- pace facts ------------------------------------------------------------
 
 /// One side's pace: the shots that start on it, their median length and the shots per 10 s.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,7 +216,7 @@ pub(crate) fn beat_line(
     ))
 }
 
-// ---- what plays on the cues (engine/footage/cueShows.js) ---------------------------------------
+// ---- what plays on the cues ---------------------------------------
 
 /// `cueShowLines`: one line per cue, then the takes.
 pub(crate) fn cue_show_lines(facts: &CueFacts) -> Vec<String> {
@@ -557,7 +555,7 @@ pub(crate) fn board_story_cues(board: &Board, spine: Option<&Value>, start: f64)
     story_cues(shots, payoff.map(|shot| shot.cue), start, kind)
 }
 
-// ---- the board's facts (board-pace.mjs boardPaceFacts) ------------------------------------------
+// ---- the board's facts ------------------------------------------
 
 /// What the board's pace lines read.
 pub(crate) struct PaceInput<'a> {
@@ -691,7 +689,7 @@ pub(crate) fn board_pace_lines(input: &PaceInput<'_>) -> (Vec<String>, Option<Cu
     (lines, shows)
 }
 
-// ---- the Move Bank's cue lines (engine/moveBank.js) ---------------------------------------------
+// ---- the Move Bank's cue lines ---------------------------------------------
 
 /// The shipped Move Bank (`assets/move-bank.json`), kept while the file's size and modified time
 /// stay the same (one entry).

@@ -1,11 +1,11 @@
-//! place_sounds' agent front end (`service-edit-sound.mjs` runPlaceSounds): `at` (action ids,
+//! place_sounds' agent front end: `at` (action ids,
 //! seconds, `{at, sound, what, kind, under}` or "all") becomes the engine's `sounds`, each with the
 //! file's peaks, its loudness curve (an effect of 3 s or less measured with 0.4 s of silence after
 //! it), its catalog level, the louder pool of its kind and what it was heard to be; with the scene's
 //! beds and their levels. at:"all" is the sound pass: every visible action without an effect near
 //! it, on the song's hit, each sound as bright as the song there, never twice in a row.
 //!
-//! The built-in library's offers (`sound-library.mjs` offerSounds, searchSounds, nearestKinds) are
+//! Built-in sound library offers are
 //! read from the catalog (`sound_library::load_catalog`), once per call. A chosen library sound is
 //! imported into the media library with its credit the first time (`sound_library`), then reused.
 
@@ -49,7 +49,7 @@ const SONG_BRIGHTNESS_LIMIT: usize = 8;
 const PASS_EXCLUDED: [&str; 2] = ["kenney-interface", "kenney-scifi"];
 /// Words of low sounds, offered for impacts only (`LOW_WORDS`).
 const LOW_WORDS: [&str; 3] = ["sub", "low", "rumble"];
-/// Words a held sound's name is not matched on (`sound-find.mjs` SKIP).
+/// Words a held sound's name is not matched on.
 const HELD_SKIP: [&str; 11] = [
     "the", "and", "for", "with", "from", "sound", "sounds", "effect", "effects", "sfx", "audio",
 ];
@@ -69,7 +69,7 @@ pub(crate) fn is_dna_op(op: &Value) -> bool {
 
 // ------------------------------------------------------------------------- the library
 
-/// Search words of each measured effect kind (`sound-library.mjs` KIND_WORDS).
+/// Search words of each measured effect kind.
 fn kind_terms(kind: &str) -> &'static str {
     match kind {
         "whoosh" => "whoosh swoosh swish transition",

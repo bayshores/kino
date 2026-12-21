@@ -1,8 +1,7 @@
-//! The measuring detect_beats and fit_music need before they run (`service-edit-ops.mjs`
-//! runDetectBeats, runFitMusic): the layer's sound is decoded once (mono, 22,050 Hz, the first
-//! 10 minutes), its beats found (`kino_audio_plan::beats`) and its shape measured
-//! (`kino_audio_plan::song_shape`), each kept beside the media file as the original keeps them:
-//! `<file>.beats` and `<file>.song`, the same JSON. A kept file counts while it is at least as new
+//! On-demand audio measurement for `detect_beats` and `fit_music`: the layer's sound is
+//! decoded once (mono, 22,050 Hz, first 10 minutes), its beats found (`kino_audio_plan::beats`)
+//! and its shape measured (`kino_audio_plan::song_shape`), then cached beside the media file as
+//! `<file>.beats` and `<file>.song`. A kept file counts while it is at least as new
 //! as the media file and of the current version, so each file is measured once. An imported sound
 //! is measured the same way in the background (`measure_later`), and the order's drafted spine
 //! reads the kept files as the song's facts (`song_facts`), never measuring.
@@ -21,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::AgentService;
 
 const SAMPLE_RATE: u32 = 22_050;
-/// Only the first 10 minutes are decoded (`audio-analysis.mjs` MAX_TIME).
+/// Only the first 10 minutes are decoded.
 const MAX_SECONDS: usize = 600;
 const NOT_IN_LIBRARY: &str = "the layer's sound is not in kino's media library; import the file with project {action:\"import\", file} and use its src.";
 
@@ -169,7 +168,7 @@ fn measure_with(
         })
         .and_then(|beats| serde_json::from_value::<BeatAnalysis>(beats).ok());
     let wanted = kept_beats.as_ref().map(&shape_for);
-    // A kept shape counts at this version, with bars measured (`song-shape.mjs` get with beats).
+    // A kept shape counts at this version once bars have been measured.
     let kept_shape = (wanted != Some(false))
         .then(|| kept(file, ".song"))
         .flatten()
@@ -209,10 +208,10 @@ fn measure_with(
     Ok((beats, song))
 }
 
-/// After a sound is imported (service-footage.mjs prepareImported): its beats, and with a tempo
+/// After a sound is imported: its beats, and with a tempo
 /// its song shape, measured once on a background thread at utility priority (one file at a time)
 /// and kept beside it, so detect_beats, fit_music and the drafted spine find them saved.
-/// `KINO_PREPARE_IMPORTS=0` turns it off, as the original's.
+/// `KINO_PREPARE_IMPORTS=0` disables background import measurement.
 pub(crate) fn measure_later(file: PathBuf) {
     if std::env::var("KINO_PREPARE_IMPORTS").is_ok_and(|value| value == "0") {
         return;
@@ -229,7 +228,7 @@ pub(crate) fn measure_later(file: PathBuf) {
         });
 }
 
-/// The measured song the drafted spine puts its payoff on (service-stops.mjs songFactsFor).
+/// The measured song the drafted spine puts its payoff on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SongFacts {
     pub sections: Vec<SongSection>,

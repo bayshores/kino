@@ -1282,7 +1282,7 @@ async fn e2e_live_runtime_json_http_routing() {
     assert!(reply.text.contains("Demo (demo) rev 1"));
     assert_eq!(reply.data["project"], "demo");
 
-    // Verify legacy JS response envelope parsing too.
+    // Verify legacy response envelope parsing too.
     let legacy = parse_http_tool_response(json!({
         "text": "refused",
         "isError": true,

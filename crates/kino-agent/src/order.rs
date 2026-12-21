@@ -1,6 +1,5 @@
-//! The order and board gates, as the original's (brief-direction.mjs orderSteps and
-//! service-versus-gates.mjs boardGate, refuseUnbuilt, refuseOutOfOrder, refuseBeforeBoard and
-//! refuseDraftBeforeBoard). A briefed video finds its idea before the template: its first build
+//! Direction-order and storyboard gates. A briefed video finds its idea before building:
+//! its first build
 //! waits for 2 saved references, each studied (`order_needed`). The storyboard comes before the
 //! cut: the first build or the first cut of a briefed video whose board stop is open waits for
 //! the board (`board_needed`), and so do its draft renders. The person's own calls pass.
@@ -9,8 +8,7 @@
 //! the pick drafts. The label part reads the moments and `seen` labels kept beside the saved list
 //! (references.rs). A words-only signature starts from the project's own picture
 //! (product_picture), and the drafted payoff sits on a measured song's drop (song_facts), each read
-//! only when that step is next. Not ported yet: the sketch round's app branches (this app has no
-//! sketch rounds).
+//! only when that step is next.
 //! Plain functions over the document and the agent state; only ProjectFiles reads files.
 
 use kino_schema::{Animation, ApprovalPolicy, DashboardSettings, Document, LayerType};
@@ -150,7 +148,7 @@ pub(crate) fn named_things(state: &AgentState) -> Vec<String> {
     names
 }
 
-/// The quoted runs of a line, as the original's pattern finds them: a quote at the start or after
+/// Extracts quoted runs from a line: a quote at the start or after
 /// a space or "(", closed by its pair within 2 to 40 characters; a straight single quote also
 /// needs the end, a space or punctuation after it (so "it's" is no quote).
 fn quoted(text: &str) -> Vec<String> {
@@ -649,7 +647,7 @@ fn plain_number(n: f64) -> Value {
     }
 }
 
-/// Where the drafted payoff goes on a measured song (brief-direction.mjs dropPayoff): the payoff
+/// Where the drafted payoff goes on a measured song: the payoff
 /// fit_music chooses for it over the same length (songPayoff), when that leaves the end its
 /// tenth; 0 without a song.
 fn drop_payoff(song: Option<&crate::audio_measure::SongFacts>, total: f64) -> f64 {
@@ -886,15 +884,14 @@ impl ProjectReads for NoFiles {
 }
 
 /// A signature's source names the picture in this many characters at most: the style spec's
-/// short limit (80) less ", <the moment>" and 30 for the agent's words (brief-direction.mjs
-/// SOURCE_ROOM).
+/// short limit (80) less ", <the moment>" and 30 for the agent's words.
 const SOURCE_ROOM: usize = 36;
 
 static LOGO_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)logo|icon|\b(word)?mark\b").unwrap());
 static FILE_EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.[a-z0-9]{1,5}$").unwrap());
 
-/// The project's own picture for a signature (service-stops.mjs productPicture): its largest
+/// The project's own picture for a signature: its largest
 /// image (not an SVG, a logo or an icon), else its longest clip, by the library's name.
 pub(crate) fn product_picture(svc: &crate::AgentService, project_id: &str) -> Option<String> {
     let media = svc.media().read_all_records().ok()?;
@@ -1325,7 +1322,7 @@ pub(crate) fn board_stop_applies(
     }
 }
 
-/// The stops a video meets, in order (stops-steps.mjs STOP_KINDS), and the ones "stop asking"
+/// The stops a video meets, in order, and the ones "stop asking"
 /// switches off.
 const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
 const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
@@ -1338,7 +1335,7 @@ fn stop_asking_on(state: &AgentState) -> bool {
         .is_some_and(|on| on.is_object() && on["undoneAt"].is_null())
 }
 
-/// A round passed (stops-steps.mjs roundPassed): the person's settings allowed it, or the person
+/// A round passed: the person's settings allowed it, or the person
 /// approved it. A storyboard round passes only while the board it froze stands; a round the
 /// brief's controls let through only while they still say "go"; one allowed in the chat only
 /// while "stop asking" is on; "stop asking" itself passes only rough, color and sound. This app
@@ -1386,7 +1383,7 @@ fn round_passed(state: &AgentState, round: &Value) -> bool {
     }
 }
 
-/// The stops a final render waits for (stops-steps.mjs stopPlan and openStops): each kind this
+/// Computes open checkpoint stops blocking a final render: each kind this
 /// video meets (as long as its skip length or longer) whose latest round did not pass, or that was
 /// never asked; a switchable kind never asked passes once the person gave REPLY_LIMIT replies.
 /// A kind the settings or the brief's controls allow, or a switchable one "stop asking" switched
@@ -1421,7 +1418,7 @@ pub(crate) fn open_stops<'a>(
         .collect()
 }
 
-/// How an open stop stands (stops-steps.mjs openWords): "rough (C3 waiting)", "board (C1
+/// How an open stop stands: "rough (C3 waiting)", "board (C1
 /// changed since approved)", or just "color" when it was never asked.
 pub(crate) fn open_words(kind: &str, round: Option<&Value>) -> String {
     let Some(round) = round else {
@@ -1442,8 +1439,8 @@ pub(crate) fn open_words(kind: &str, round: Option<&Value>) -> String {
     format!("{kind} ({} {words})", round["id"].as_str().unwrap_or(""))
 }
 
-/// A final render waits for this video's open stops (service-stops.mjs refuseFinalWhileStopsOpen
-/// and stops-steps.mjs finalRefusal): board, rough, color and sound, never asked, waiting, a redo,
+/// Refuses a final render while checkpoint stops remain open (`stops_open`): board, rough,
+/// color, and sound stops that were never asked, are waiting, are in redo,
 /// or an approval that lapsed (`stops_open`). Drafts never wait. The person's own render is told
 /// to answer them; an agent asks them in order, or ends its turn while one waits.
 pub(crate) fn refuse_final_while_stops_open(
@@ -1947,7 +1944,7 @@ mod tests {
             "<a screenshot or clip of the product, and the moment>"
         );
         // A measured song puts the payoff where fit_music puts its drop (songPayoff over the
-        // same 10 s: 4.5 s), and the beats before it scale to fit (brief-direction.mjs numbers).
+        // same 10 s: 4.5 s), and the beats before it scale to fit.
         struct Song;
         impl ProjectReads for Song {
             fn picture(&self) -> Option<String> {

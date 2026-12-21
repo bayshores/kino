@@ -1,4 +1,4 @@
-//! The matte clean-up a cut_out shares (`backend/cutout/matte.mjs`): holes filled, the edge
+//! The matte clean-up a cut_out shares: holes filled, the edge
 //! refined against the picture's luma (a guided filter), a temporal median over five frames, then
 //! the agent's grow, feather and open edges. A matte is one byte a pixel, 255 inside the subject.
 
@@ -560,7 +560,7 @@ pub fn matte_box(matte: &[u8], width: usize, height: usize) -> Option<[f64; 4]> 
 /// The long side (px) a matte is shrunk to before its shape is read (`matteBoxes`' side).
 pub const SHAPE_SIDE: f64 = 160.0;
 /// A straight run of outline pixels this long (share of the matte box's side, at least 6 pixels)
-/// is a line (`silhouette.js` RUN).
+/// is a line.
 const RUN: f64 = 0.25;
 
 /// The size a `width` x `height` matte is read at for its shape: at most 160 px on its long side,
@@ -571,7 +571,7 @@ pub fn shape_size(width: usize, height: usize) -> (usize, usize) {
     (side(width), side(height))
 }
 
-/// A matte's shape facts (`silhouette.js` matteShape), pixels at `level` or more being the subject:
+/// A matte's shape facts, pixels at `level` or more being the subject:
 /// [cover: share of the picture, straight: share of its outline on the picture's edge or on a
 /// straight horizontal or vertical run of at least a quarter of its box's side], each rounded to
 /// 0.001, or None when empty.
@@ -809,13 +809,13 @@ impl<T: Clone> Steadier<T> {
     }
 }
 
-/// A matte under this share of the last good one's area is a frame where Vision lost the subject
-/// (`LOST_SHARE` in output.mjs); before any good one, under LOST_FIRST of the picture.
+/// A matte under this share of the last good one's area is a frame where Vision lost the subject;
+/// before any good one, under `LOST_FIRST` of the picture.
 pub const LOST_SHARE: f64 = 0.35;
 const LOST_FIRST: f64 = 0.002;
 /// How many lost frames wait for the next good one (`HOLD`, each a full frame in memory). Past it
 /// the oldest goes out with the last good one's matte (or as found before any), so a gap of any
-/// length is held, as the original's.
+/// length is held cleanly.
 pub const HOLD: usize = 12;
 
 /// The matte's area in whole pixels (a soft pixel counts its share).
@@ -823,8 +823,8 @@ fn area(matte: &[u8]) -> f64 {
     matte.iter().map(|v| f64::from(*v)).sum::<f64>() / 255.0
 }
 
-/// Holds the last good shape over frames where Vision lost the subject (output.mjs, a stand-in
-/// gate without a plate): a lost frame waits for the next good one, then takes the matte of the
+/// Holds the last good shape over frames where Vision lost the subject: a lost frame waits
+/// for the next good one, then takes the matte of the
 /// nearer good neighbor (the earlier on a tie); past HOLD waiting, the oldest takes the last good
 /// one's. Frames come out in order; `held` counts the ones given a neighbor's matte.
 pub struct Holder<T> {
@@ -917,7 +917,7 @@ impl<T> Holder<T> {
 /// matte, Vision's own.
 pub type HeldFrame<T> = (Vec<u8>, T, Option<Vec<u8>>);
 
-// The edge clean-up of a video subject cut-out (`backend/cutout/edges.mjs`). Vision's matte is soft
+// The edge clean-up of a video subject cut-out. Vision's matte is soft
 // and a few pixels generous, and a fast move is motion-blurred, so a cut-out's edge pixels are
 // partly the wall it was filmed against: a bright halo over a darker background. For a shot whose
 // camera holds still, the plate (the empty background, a per-pixel median of sampled frames where
@@ -1538,7 +1538,7 @@ mod tests {
         // A held frame keeps Vision's own matte for the edge refiner; a found one has none.
         assert!(out[1].2.as_ref() == Some(&none) && out[0].2.is_none());
         assert_eq!(holder.held, 3);
-        // A gap longer than HOLD frames is held too, as the original's: the 3 that waited longest
+        // A gap longer than HOLD frames is also held: the 3 that waited longest
         // take the last found shape, the rest the nearer one; lost frames before any found one
         // past HOLD stay as found.
         let mut holder = Holder::new(w, h);

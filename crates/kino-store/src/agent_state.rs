@@ -1,9 +1,6 @@
 //! Agent project state (`agent/projects/<encoded-id>.json`), append-only auto-rotating event
 //! logs (`<encoded-id>.events.jsonl`), `agent/current.json`, `agent/recent-decks.json`,
 //! `house/<projectId>.json`, and `taste/choices.jsonl`.
-//!
-//! Ported 1:1 from `backend/agent/state.mjs`, `backend/agent/service.mjs`,
-//! `backend/house-memory.mjs`, and `backend/agent/taste-log.mjs`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -42,7 +39,7 @@ pub const TASTE_LOG_BYTES: u64 = 4 * 1024 * 1024;
 pub const TASTE_LOG_KEEP: f64 = 0.75;
 pub const TASTE_LOG_FILE: &str = "choices.jsonl";
 
-/// Short-code counters and ID map (`backend/agent/refs.mjs emptyCodes`).
+/// Short-code counters and ID map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCodes {
@@ -79,7 +76,7 @@ pub struct AgentPlan {
     pub approved_at: Option<String>,
 }
 
-/// Agent turn record grouped by activity gap (`backend/agent/state.mjs currentTurn`).
+/// Agent turn record grouped by activity gap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTurn {
@@ -240,7 +237,7 @@ pub fn turn_over(state: &AgentState, now_ms: i64) -> bool {
         || last.reverted == Some(true)
 }
 
-/// Return the open turn or create a new one (`backend/agent/state.mjs currentTurn`).
+/// Return the open turn or create a new one.
 pub fn current_turn(state: &mut AgentState, now_ms: i64) -> &mut AgentTurn {
     let iso = chrono::DateTime::from_timestamp_millis(now_ms)
         .unwrap_or_else(Utc::now)
@@ -448,7 +445,7 @@ impl AgentStateStore {
                 let mut draft = state.clone();
                 let result = change(&mut draft);
 
-                // Enforce bounded history arrays matching state.mjs.
+                // Enforce bounded history arrays.
                 if draft.turns.len() > MAX_TURNS {
                     let drop_n = draft.turns.len() - MAX_TURNS;
                     draft.turns.drain(0..drop_n);
@@ -851,7 +848,7 @@ impl CurrentProjectStore {
 
 // ---- house/<projectId>.json ----------------------------------------------------------------
 
-/// Normalize a project's name into its family key (`backend/house-memory.mjs familyOf`).
+/// Normalize a project's name into its family key.
 /// Strips `[copy]` and trailing version numbers like ` 2`, ` v3`, `-v4`, `_v2a`.
 pub fn family_of(name: &str) -> String {
     let lower = name.to_ascii_lowercase();

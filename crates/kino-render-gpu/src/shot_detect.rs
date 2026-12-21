@@ -1,4 +1,4 @@
-//! Streaming low-resolution grayscale frame shot detector matching `backend/shot-detection.mjs`
+//! Streaming low-resolution grayscale frame shot detector
 //! (version 5: `scdet`/MAD cut detection, dip-to-black detection, flash merging, seam flashes,
 //! too-short shot merging, shot edge detection, residual montage picture-change detection,
 //! and held-frame / camera-drift pattern analysis).
@@ -452,7 +452,7 @@ pub fn parse_scdet_stderr(stderr: &str) -> (Vec<f64>, Vec<f64>) {
 }
 
 // ============================================================================
-// Core Shot-Detection Algorithms (1:1 port of `backend/shot-detection.mjs`)
+// Core Shot-Detection Algorithms
 // ============================================================================
 
 #[inline]

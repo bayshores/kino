@@ -411,7 +411,7 @@ pub fn make_cue(name: impl Into<String>, time: f64, kind: CueKind) -> Cue {
     }
 }
 
-/// Lowercase ASCII slug from any text: `"Ship faster!" -> "ship-faster"` (`engine/cues.js cueSlug`).
+/// Lowercase ASCII slug from any text: `"Ship faster!" -> "ship-faster"`.
 pub fn cue_slug(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut prev_dash = true;
@@ -494,7 +494,7 @@ pub struct SetCueInput {
     pub media: Option<f64>,
 }
 
-/// Parameters for the `set_cues` operation (`engine/cues.js applySetCues`).
+/// Parameters for the `set_cues` operation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetCuesOp {
@@ -506,7 +506,7 @@ pub struct SetCuesOp {
     pub remove: Vec<String>,
 }
 
-/// Apply `set_cues` to `document` in place (`engine/cues.js applySetCues`).
+/// Apply `set_cues` to `document` in place.
 pub fn apply_set_cues(document: &mut Document, op: &SetCuesOp) -> Result<(), AudioPlanError> {
     let existing = document.cues.as_deref().unwrap_or(&[]);
     let missing: Vec<&str> = op
@@ -573,7 +573,7 @@ pub fn apply_set_cues(document: &mut Document, op: &SetCuesOp) -> Result<(), Aud
     Ok(())
 }
 
-// ---------------------------------------------------------------- videoSound.js
+// ---------------------------------------------------------------- Video sound
 
 /// Walk layer outward through parent groups (cycle-safe).
 fn layer_chain<'a>(layers: &'a [Layer], layer: &'a Layer) -> Vec<&'a Layer> {
@@ -638,7 +638,7 @@ fn switch_times(chain: &[&Layer]) -> Vec<f64> {
     times
 }
 
-/// Stretches `[start, end]` where `layer` (or an ancestor group) is hidden (`engine/videoSound.js`).
+/// Stretches `[start, end]` where `layer` (or an ancestor group) is hidden.
 pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Vec<(f64, f64)> {
     if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
         return Vec::new();
@@ -744,7 +744,7 @@ pub fn audio_playback_range(layer: &Layer, scene_duration: f64) -> Option<MediaP
     }
 }
 
-/// Parts of a video layer's playback range in which its sound is heard (`engine/videoSound.js`),
+/// Parts of a video layer's playback range in which its sound is heard,
 /// extended by first-class J-cut (`audio_lead_s`) and L-cut (`audio_trail_s`) handles.
 pub fn audible_ranges(
     layers: &[Layer],
@@ -889,7 +889,7 @@ fn without_ducks(samples: &[(f64, f64)], effects: &[MediaPlaybackRange]) -> Vec<
     out
 }
 
-/// Direction turns of `layer`'s volume over `[start, end]` (`engine/quality/rules/soundMix.js`).
+/// Direction turns of `layer`'s volume over `[start, end]`.
 pub fn volume_turns(
     layer: &Layer,
     start: f64,
@@ -937,7 +937,7 @@ pub fn volume_turns(
     turns
 }
 
-/// Returns the worst churn run (>= 3 turns within 10 s), or `None` (`soundMix.js churnRun`).
+/// Returns the worst churn run (>= 3 turns within 10 s), or `None`.
 pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
     let range = media_playback_range(layer, scene.duration)?;
     if range.end - range.start < BED_SECONDS {
@@ -991,7 +991,7 @@ pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
     worst
 }
 
-/// Whether `layer` is a music/bed layer in `scene` (`engine/quality/rules/sound.js isMusicLayer`).
+/// Whether `layer` is a music/bed layer in `scene`.
 pub fn is_music_layer(
     layer: &Layer,
     scene: &Scene,

@@ -1,6 +1,4 @@
 //! AI tells, template clichés, and hand-drawn quality rules (17 rules).
-//!
-//! Ported from `engine/quality/rules/tells.js`, `aiTells.js`, and `drawn.js`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -223,7 +221,7 @@ pub fn check_same_entrance(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     Vec::new()
 }
 
-/// `word_by_word`: not every text (3+) revealed word-by-word or letter-by-letter (`rules/tells.js:122-132`).
+/// `word_by_word`: not every text (3+) revealed word-by-word or letter-by-letter.
 pub fn check_word_by_word(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let text_ids: HashSet<&str> = view
         .reading_texts()
@@ -361,7 +359,7 @@ pub fn check_blurred_backdrop(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<
     Vec::new()
 }
 
-/// `text_glow`: reading text with a glow (a wide shadow with little offset) (`rules/tells.js:204-211`).
+/// `text_glow`: reading text with a glow (a wide shadow with little offset).
 pub fn check_text_glow(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let s = view.scale_of();
     let mut out = Vec::new();
@@ -477,7 +475,7 @@ pub fn check_stacked_label(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     out
 }
 
-/// `fade_only_entrances`: at most 60% of 5+ entrances only fade or blur in (`rules/aiTells.js:57-93`).
+/// `fade_only_entrances`: at most 60% of 5+ entrances only fade or blur in.
 pub fn check_fade_only_entrances(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     const MOVE_KEYS: &[&str] = &[
         "x", "y", "scaleX", "scaleY", "rotation", "width", "height", "reveal", "skewX", "skewY",

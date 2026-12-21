@@ -1719,7 +1719,7 @@ fn run_pen_parity_qa() {
             },
             SavedRefView {
                 id: "figma".into(),
-                title: "Figma launch".into(),
+                title: "Studio launch".into(),
                 take: "Macro pans over clean canvas surfaces.".into(),
                 strip_path: figma_strip
                     .is_file()

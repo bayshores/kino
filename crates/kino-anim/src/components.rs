@@ -1,7 +1,4 @@
 //! Linked components, deterministic ID expansion, nested component overrides, and animation shifts.
-//!
-//! Ported 1:1 from `engine/linkedComponents.js`, `engine/componentOverrides.js`, and
-//! `engine/animationShift.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -20,7 +17,7 @@ use crate::evaluate::{
 };
 use crate::playback::get_scene_playback_duration;
 
-/// Maximum nested component expansion depth (`engine/linkedComponents.js`).
+/// Maximum nested component expansion depth.
 pub const MAX_COMPONENT_DEPTH: usize = 16;
 /// Maximum expanded layers in a materialized scene.
 pub const MAX_EXPANDED_LAYERS: usize = 10_000;
@@ -401,8 +398,8 @@ pub fn resolve_component_path(
     })
 }
 
-/// Normalizes and cleans an instance's `componentOverrides`, handling `legacyStyleOverrides`
-/// migration flag identically to `engine/componentOverrides.js normalizeComponentOverrides`.
+/// Normalizes and cleans an instance's `componentOverrides`, including `legacyStyleOverrides`
+/// migration handling.
 pub fn normalize_component_overrides(
     instance: &mut Layer,
     scenes_by_id: &HashMap<&str, &Scene>,
@@ -1169,7 +1166,7 @@ fn materialize_instance(
 }
 
 /// Expands all component instances in `scene_id` into concrete groups and layers with
-/// deterministic IDs, playback windows, and merged overrides (`engine/linkedComponents.js`).
+/// deterministic IDs, playback windows, and merged overrides.
 pub fn expand_components(
     document: &Document,
     scene_id: &str,

@@ -1,4 +1,4 @@
-//! The footage finder's local ears (`backend/footage-finder/spoken.mjs`, index.mjs `spoken`): what
+//! The footage finder's local ears: what
 //! is SAID in the scanned stretches of a found video that has no captions. footage_words.rs reads
 //! YouTube's captions; when there are none and the agent asked for words (library footage
 //! said:"..."), this listens to the scanned stretches on this computer with kino's own whisper path

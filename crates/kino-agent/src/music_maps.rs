@@ -1,10 +1,10 @@
-//! The music map of each song a scene plays (`backend/music-map.mjs` and `musicMapsFor` in
-//! `service-soundtrack.mjs`): built from the song shape detect_beats and fit_music save beside the
+//! Builds music maps for songs played in a scene from saved `.song` sidecars (produced by
+//! `detect_beats` and `fit_music`), never decoding audio.
 //! file (`<file>.song`), never from a decode. A map is kept in memory by the `.song` file's size and
 //! modified time (the key), at most LIMIT maps, the oldest asked for going first; asking again
 //! costs one stat.
 //!
-//! `song_places` puts the maps' sections on the scene's clock (`songPlaces` in `footage/heroes.mjs`):
+//! `song_places` maps song sections onto the scene clock:
 //! the section under a scene second and where each section starts, for the board's heroes line.
 
 use std::collections::{HashMap, VecDeque};

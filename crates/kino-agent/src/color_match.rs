@@ -1,5 +1,5 @@
-//! match_color {sceneId, layerId | layerIds, toId, at?} (`backend/agent/color-operation.mjs`, with
-//! the math of `engine/effects/colorMatch.js`): grades footage so its color matches a reference
+//! `match_color {sceneId, layerId | layerIds, toId, at?}`: grades footage so its color matches a
+//! reference
 //! shot.
 //!
 //! Each layer (video or image) is sampled at 3 moments of its shown span, the reference at `at`
@@ -11,7 +11,7 @@
 //! files' own pixels, so another grade already on the layer or the reference is not counted.
 //!
 //! The math is ported from ArtCraft's FilmCraft (github.com/storytold, MIT OR Apache-2.0, (c) the
-//! ArtCraft authors), filmcraft/crates/render/src/color_match.rs, through colorMatch.js.
+//! ArtCraft authors), filmcraft/crates/render/src/color_match.rs.
 
 use std::collections::BTreeMap;
 
@@ -40,7 +40,7 @@ const LIMIT: f64 = 0.5;
 const REGULARIZE: f64 = 0.02;
 const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 
-/// JavaScript's Math.round (halves round up), to 2 and 3 decimals.
+/// Rounds to 2 and 3 decimals with halves rounded toward +infinity.
 fn round2(value: f64) -> f64 {
     (value * 100.0 + 0.5).floor() / 100.0
 }
@@ -50,7 +50,7 @@ fn round3(value: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
-// ---------------------------------------------------------------- the math (colorMatch.js)
+// ---------------------------------------------------------------- the math
 
 /// Linear sRGB-primaries RGB to Oklab [L, a, b] (Bjorn Ottosson, 2020). FilmCraft `oklab`.
 fn oklab(rgb: [f64; 3]) -> [f64; 3] {

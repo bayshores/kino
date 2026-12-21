@@ -1,5 +1,5 @@
-//! `look {mode:"sound"}` and `look {mode:"motion", ref:"sound"}` (`soundLook` in
-//! `service-look.mjs`, `backend/agent/sound-map.mjs`): the scene's sound as numbers and one graph,
+//! `look {mode:"sound"}` and `look {mode:"motion", ref:"sound"}`: summarizes the scene's
+//! sound as numbers and a graph,
 //! for an agent that cannot hear. Everything is measured, nothing is played: the scene's mix as
 //! export hears it (`scene_sound`, master limiter off) through EBU R128 meters every 0.1 s, three
 //! ways (all, the music alone, the rest alone) and each spoken line's own layer alone, one after
@@ -86,7 +86,7 @@ pub(crate) struct Dip {
     pub db: f64,
 }
 
-/// What the text and the graph read (`map` in sound-map.mjs).
+/// What the text and the graph read.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SoundMap {
     pub duration: f64,
@@ -102,7 +102,7 @@ pub(crate) struct SoundMap {
     pub edges: Vec<f64>,
 }
 
-/// JavaScript's `Math.round` (halves toward +infinity).
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
@@ -111,7 +111,7 @@ fn round1(value: f64) -> f64 {
     js_round(value * 10.0) / 10.0
 }
 
-/// A number as JavaScript prints it in a template (no "-0").
+/// Formats a finite float cleanly without "-0".
 fn num(value: f64) -> String {
     format!("{}", value + 0.0)
 }

@@ -1,5 +1,5 @@
 //! Dashboard persisted state (`agent/dashboard.json`) and desktop runtime connection file
-//! (`runtime.json`), ported 1:1 from `backend/agent/dashboard.mjs` and `backend/agent/client.mjs`.
+//! (`runtime.json`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -957,7 +957,7 @@ pub fn write_runtime_file(path: &Path, info: &RuntimeInfo) -> StoreResult<()> {
     Ok(())
 }
 
-/// Strictly read and validate `runtime.json` (`backend/agent/client.mjs desktopConnection`):
+/// Strictly read and validate `runtime.json`:
 /// - Must be a regular file (never a symlink)
 /// - Size `<= 4096` bytes
 /// - Mode `(mode & 0o077) == 0` (owner-only permissions)

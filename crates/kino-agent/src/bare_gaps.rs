@@ -1,14 +1,13 @@
-//! Where the scene's own background shows between two full-frame shots, and the full-frame
-//! pictures that leave a strip of the frame uncovered: a port of engine/quality/bareGaps.js
-//! (bareGaps, closeGap, bareStrips) and the check lines of backend/agent/service-sketches.mjs
-//! (bareGapLines, bareStripLines). Facts for check's answer, never a rule or a finding.
+//! Detects where the scene's own background shows between two full-frame shots and where
+//! full-frame pictures leave a strip of the frame uncovered.
+//! Emits facts for `check`'s answer, never a rule or a finding.
 //!
 //! Cover at a point of the frame is 1 - the product of (1 - opacity) over the layers drawn there
 //! (normal blend); the frame's cover is the mean over a 16 by 9 grid of points. Under half is
 //! "bare". A layer is placed by its world matrix (groups, pushes, slides and tilts count).
 //!
 //! A shot's brightness: a rectangle's fill, or a video's or image's mean color on one small frame
-//! of its file (shot-color.mjs boxColor, shot_brightness), read only for the lines written.
+//! of its file, read only for the lines written.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -997,7 +996,7 @@ fn lit(layer: &Layer, time: f64, measure: &dyn Fn(&Layer, f64) -> Option<i64>) -
     }
 }
 
-/// The width of the small frame a shot's brightness is read from (shot-color.mjs WIDTH).
+/// The width of the small frame a shot's brightness is read from.
 const SHOT_FRAME_WIDTH: u32 = 48;
 /// The longest side, in pixels, of a video a small frame is decoded from (DECODE_MOST): a larger
 /// file (4K) is never decoded here.

@@ -604,9 +604,8 @@ fn upload_raster_to_gpu(
 }
 
 /// Computes local padding (in layer coordinate units) required for outside strokes and drop shadows.
-/// The layer's shape modifiers (round corners, bloat, twist, zig zag, roughen, offset) from its
-/// properties, as shapeModifiers.js modifiersOf reads them. `None` when the layer type takes
-/// none or every amount is zero.
+/// The layer's shape modifiers (round corners, bloat, twist, zig zag, roughen, offset) read
+/// from its properties. `None` when the layer type takes none or every amount is zero.
 fn modifier_config(node: &RenderNode) -> Option<(ShapeModifierConfig, f64)> {
     if !matches!(
         node.kind,
@@ -696,7 +695,7 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
         pad_y = pad_y.max(reach_y);
     }
     let (mut pad_x, mut pad_y) = (pad_x.min(160.0), pad_y.min(160.0));
-    // A modified outline can reach past the layer's box (shapeModifiers.js modifierReach).
+    // A modified outline can reach past the layer's box.
     if let Some((config, _)) = modifier_config(node) {
         let reach = (modifier_reach(&config) as f32 + 2.0).min(2000.0);
         pad_x = pad_x.max(reach);

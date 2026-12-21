@@ -1,12 +1,11 @@
-//! Two lines a full check keeps for the stop asks (the original's cropCounts and cropLine in
-//! engine/quality/rules/footage.js, askLine and askShown in engine/quality/rules/ask.js): how
+//! Summary lines saved by a full check for checkpoint asks (crop counts and ask coverage): how
 //! many shots show a narrow window of their file and how each was marked, and what the person's
 //! ask points to and which shot shows it. The check saves them on the agent state's `checked`
 //! (`cropLine`, `askLine`) for the revision it checked; the board ask prints them after its
 //! headline while that revision stands.
 //!
-//! A look at a layer's source (look {mode:"source", layer}) is written down as the original's
-//! recordSourceLook: `sourceLooks[layerId] = {src, at: [file seconds]}`, so a mark made after a
+//! A look at a layer's source (`look {mode:"source", layer}`) records
+//! `sourceLooks[layerId] = {src, at: [file seconds]}` so marks made after inspecting the source
 //! look counts as seen.
 
 use kino_anim::{media_frame_state, media_playback_range, media_scene_time};
@@ -16,19 +15,19 @@ use serde_json::{Value, json};
 
 use crate::board_look::sec;
 
-/// A window under this share (%) of the file's width is narrow (footage.js NARROW_WINDOW).
+/// A window under this share (%) of the file's width is narrow.
 const NARROW_WINDOW: f64 = 40.0;
 /// A blur this strong is meant to be soft: not judged (SOFT_BLUR).
 const SOFT_BLUR: f64 = 16.0;
-/// The least of a subject a crop keeps in the frame (footage/layout.js SUBJECT_KEPT).
+/// Minimum fraction of a subject that a crop must keep inside the frame.
 const SUBJECT_KEPT: f64 = 0.85;
 /// A marked box counts for file times this close to it (BOX_REACH), and exactly at its moment
-/// within SAME_MOMENT (sourceView.js).
+/// within SAME_MOMENT.
 const BOX_REACH: f64 = 0.5;
 const SAME_MOMENT: f64 = 0.02;
 /// A source look reaches a file second this far (LOOK_REACH).
 const LOOK_REACH: f64 = 0.5;
-/// A people sample this close to a moment stands for it (people.js SAMPLE_REACH).
+/// A people sample this close to a moment stands for it.
 const SAMPLE_REACH: f64 = 0.6;
 /// A sample this close to a short shot's middle stands in when none falls in it (SALIENT_REACH).
 const SALIENT_REACH: f64 = 0.5;
@@ -41,7 +40,7 @@ const MAX_LOOK_LAYERS: usize = 200;
 /// The data key a source look carries to the call's bookkeeping write (service.rs).
 pub(crate) const SOURCE_LOOK_KEY: &str = "sourceLookSeen";
 
-// ---- crops (footage.js cropCounts, cropLine) ----------------------------------------------
+// ---- crops --------------------------------------------------------------------------------
 
 /// How a scene's footage is cropped: shots that fill the frame, the narrow ones among them, and
 /// how each narrow one was marked.
@@ -118,7 +117,7 @@ fn polygon_area(points: &[(f64, f64)]) -> f64 {
     (sum / 2.0).abs()
 }
 
-/// Which part of the file the scene shows at scene time `t` (sourceView.js cropOnSource): the box
+/// Which part of the file the scene shows at scene time `t`: the box
 /// around the scene's corners on the file in % clamped to the file ([x0, y0, x1, y1]), and the
 /// share of the scene the footage fills. The file is drawn inside the layer's box at its own
 /// shape ("contain"). None when the layer has no size.
@@ -435,7 +434,7 @@ pub(crate) fn crop_line(counts: &CropCounts) -> String {
     )
 }
 
-// ---- the ask (ask.js askLine) --------------------------------------------------------------
+// ---- the ask --------------------------------------------------------------
 
 /// Whether `title` holds `word` as a whole word, any case (hasWord).
 fn has_word(title: &str, word: &str) -> bool {
@@ -466,7 +465,7 @@ fn origin_words(origin: &Value) -> Vec<(String, f64, f64)> {
                 .collect()
         })
         .unwrap_or_default();
-    // A stable sort, as the original's.
+    // Stable descending sort by count.
     words.sort_by(|a, b| b.1.total_cmp(&a.1));
     words
 }
@@ -580,7 +579,7 @@ pub(crate) fn ask_line(
     )
 }
 
-// ---- source looks (service-look-clips.mjs recordSourceLook) --------------------------------
+// ---- source looks --------------------------------
 
 /// Writes down a look at `layer_id`'s source at file second `at` on the agent state's
 /// `sourceLooks`: the last 40 seconds per layer, at most 200 layers (the oldest dropped).

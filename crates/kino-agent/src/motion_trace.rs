@@ -1,5 +1,5 @@
-//! The motion trace (`backend/agent/motion-graph.mjs` motionTrace and traceText, and the text of
-//! `service-look.mjs` motionLook): how a scene moves, read from the quality model at its sample
+//! Motion trace builder for `look {mode:"motion"}` and critique packets: summarizes scene
+//! motion from the quality model at its sample
 //! rate (no rendering), as one line a 0.5 s step with quiet steps merged. The critic packet ends
 //! with it, so a critic that cannot watch video still sees a push, a dip or a sliver at the edge.
 //!
@@ -29,7 +29,7 @@ const EDGE_NOTE: f64 = 0.1;
 const CAMERA_RULES: &[&str] = &["lone_zoom", "edge_linger", "transition_dip", "cut_mid_move"];
 /// The text stops near this many characters and says how to see the rest.
 const TRACE_CHARS: usize = 7000;
-// The sliver measure of edge_linger (engine/quality/rules/camera.js).
+// The sliver measure of edge_linger.
 const SLIVER_SELF: f64 = 0.25;
 const SLIVER_FRAME: f64 = 0.15;
 const SLIVER_MIN: f64 = 0.004;

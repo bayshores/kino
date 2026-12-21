@@ -1,6 +1,4 @@
-//! Brief-driven soundtrack finder (`library {topic:"soundtrack"}`), ported from
-//! `backend/agent/service-soundtrack.mjs`, `backend/soundtrack.mjs`, `backend/songTaste.mjs`,
-//! and `backend/agent/song-step.mjs`.
+//! Brief-driven soundtrack finder (`library {topic:"soundtrack"}`).
 //!
 //! Sources, reached only when asked:
 //! - Openverse (CC0, CC BY, CC BY-SA, Public Domain Mark) and Internet Archive netlabels
@@ -439,7 +437,7 @@ fn percent_encode_component(input: &str) -> String {
 }
 
 fn percent_encode_path_segment(input: &str) -> String {
-    // Matches JavaScript encodeURIComponent (leaves ! ' ( ) * unencoded in download URLs).
+    // Percent-encode URI component (leaves ! ' ( ) * unencoded in download URLs).
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         let safe = byte.is_ascii_alphanumeric()
@@ -2127,7 +2125,7 @@ pub(crate) fn compare_text(candidate: &Value, c: &StoryComparison) -> String {
     lines.join("\n")
 }
 
-// ---- Song taste and ranking (songTaste.mjs) -----------------------------------------------
+// ---- Song taste and ranking -----------------------------------------------
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SongTaste {
@@ -2818,7 +2816,7 @@ pub(crate) fn rank_songs(
         .collect()
 }
 
-// ---- Song step helper (song-step.mjs) -----------------------------------------------------
+// ---- Song step helper -----------------------------------------------------
 
 struct ListMove {
     line: String,

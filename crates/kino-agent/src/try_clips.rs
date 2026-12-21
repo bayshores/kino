@@ -438,8 +438,7 @@ pub(crate) fn spawn_render(
     })
 }
 
-/// A sketch this many LU under the round's level is rendered again at it (`tries.mjs`
-/// SAME_LOUDNESS_LU).
+/// Loudness tolerance (LU) within which a sketch clip does not need re-leveling.
 const SAME_LOUDNESS_LU: f64 = 0.5;
 
 /// The level a round without a measured reference levels its sketches to: the loudest heard one,
@@ -455,7 +454,7 @@ pub(crate) fn loudest_level(heard: &[Option<f64>]) -> Option<f64> {
         .map(|loudest| loudest.clamp(low, high))
 }
 
-/// The loudness a sketch round asks its clips for, as the original's sketchLoudness: the saved
+/// Target loudness for a sketch round's clips: the saved
 /// references' lead (`{lufs, why}`, their median as a render's "auto"), none when none is measured.
 pub(crate) fn asked_loudness(refs: &[crate::loudness::RefLoudness]) -> Option<Value> {
     let lead = crate::loudness::reference_lead(refs)?;

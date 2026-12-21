@@ -1,14 +1,10 @@
-//! The plan of a whole edit from footage (compose {footage}), ported one to one from
-//! `engine/footage/plan.js` and the modules it reads: `cuts.js`, `moments.js`, `pace.js`,
-//! `lines.js`, `cards.js`, `treatments.js`, the shot layout and `frameShot` of `layout.js`,
-//! `burned.js` (crop, ways out, burned text, subtitle ranges), `faceParts.js`, `cueShows.js`
-//! and `refPace.js`;
-//! and the edit ops that build the plan (`ops.js`, [`footage_ops`]).
+//! Whole-edit footage planner (`compose {footage}`): cuts, moments, pacing, spoken lines,
+//! deck cards, treatments, shot layout, burned-in text/marks, face parts, cue shows, reference
+//! pacing, and the edit ops that build the plan ([`footage_ops`]).
 //!
-//! Plain data in, plain data out: [`plan_edit`] takes the same measured-clip JSON the original
-//! reads and answers the same plan, key for key and number for number (the parity test in
-//! `crates/kino-parity/tests/footage_plan_parity.rs` runs both). The older `footage.rs` is a
-//! loose port its current callers still use; this module does not replace it yet.
+//! Plain data in, plain data out: [`plan_edit`] takes measured-clip JSON and produces a
+//! deterministic plan JSON (`crates/kino-parity/tests/footage_plan_parity.rs` checks frozen
+//! fixtures). `footage.rs` retains the legacy typed entrypoints for existing callers.
 
 // `!(x > 0.0)` is the original's own test and is true for NaN, which `x <= 0.0` is not.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]

@@ -1,6 +1,6 @@
 //! CLAP (512-d audio/text) and SigLIP (768-d vision/text) embeddings and vector math.
 //!
-//! Matches `backend/music-embed.mjs` and `backend/look-embed.mjs`:
+//! Includes:
 //! - Exact IEEE-754 float16 base64 vector encoding/decoding (little-endian `u16` pairs) so
 //!   existing cached `.clap` / `.siglip` vectors and bundled JSON catalogs are 100% compatible.
 //! - L2 normalization, dot product, cosine similarity, centered cosine, and mean vector.
@@ -24,7 +24,7 @@ use crate::MlError;
 use crate::onnx::{OnnxRuntimeManager, OnnxSessionConfig};
 use crate::voice::fft_in_place;
 
-/// Canonical CLAP model identifier (matching `backend/music-embed.mjs`).
+/// Canonical CLAP model identifier.
 pub const CLAP_MODEL: &str = "Xenova/clap-htsat-unfused";
 /// CLAP embedding dimensionality.
 pub const CLAP_DIM: usize = 512;
@@ -41,13 +41,13 @@ pub const CLAP_FMAX_HZ: f64 = 14_000.0;
 pub const CLAP_MAX_SAMPLES: usize = CLAP_WINDOW_SECONDS * CLAP_SAMPLE_RATE as usize;
 pub const CLAP_MAX_FRAMES: usize = (CLAP_MAX_SAMPLES / CLAP_HOP_LENGTH) + 1; // 1001
 
-/// Canonical SigLIP model identifier (matching `backend/look-embed.mjs`).
+/// Canonical SigLIP model identifier.
 pub const SIGLIP_MODEL: &str = "Xenova/siglip-base-patch16-224";
 /// SigLIP embedding dimensionality.
 pub const SIGLIP_DIM: usize = 768;
 /// SigLIP input image resolution (width and height).
 pub const SIGLIP_IMAGE_SIZE: u32 = 224;
-/// SigLIP maximum text token length (matching `look-embed.mjs`).
+/// SigLIP maximum text token length.
 pub const SIGLIP_MAX_TOKENS: usize = 64;
 /// Maximum keyframes extracted per reference video.
 pub const LOOK_KEYFRAMES: usize = 12;
@@ -65,7 +65,7 @@ pub struct StoredEmbedding {
 
 // ---- Exact Float16 Base64 Vector Codec & Vector Math ----------------------------------------
 
-/// Convert `f32` to IEEE-754 half-precision (`u16` bits), matching `music-embed.mjs toHalf()`.
+/// Convert `f32` to IEEE-754 half-precision (`u16` bits).
 #[inline]
 pub fn f32_to_f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
@@ -81,7 +81,7 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
     sign | ((exponent as u16) << 10) | ((mantissa >> 13) as u16)
 }
 
-/// Convert IEEE-754 half-precision (`u16` bits) back to `f32`, matching `music-embed.mjs fromHalf()`.
+/// Convert IEEE-754 half-precision (`u16` bits) back to `f32`.
 #[inline]
 pub fn f16_bits_to_f32(half: u16) -> f32 {
     let sign = if (half & 0x8000) != 0 {
@@ -100,7 +100,7 @@ pub fn f16_bits_to_f32(half: u16) -> f32 {
     sign * (2.0_f32.powi(exponent - 15)) * (1.0 + mantissa / 1024.0)
 }
 
-/// Encode a float vector as base64 little-endian float16 (matching `music-embed.mjs encodeVector`).
+/// Encode a float vector as base64 little-endian float16.
 pub fn encode_vector(vector: &[f32]) -> String {
     let mut bytes = Vec::with_capacity(vector.len() * 2);
     for &value in vector {
@@ -109,7 +109,7 @@ pub fn encode_vector(vector: &[f32]) -> String {
     BASE64_STANDARD.encode(&bytes)
 }
 
-/// Decode base64 little-endian float16 back into `Vec<f32>` (matching `music-embed.mjs decodeVector`).
+/// Decode base64 little-endian float16 back into `Vec<f32>`.
 pub fn decode_vector(text: &str) -> Result<Vec<f32>, MlError> {
     if text.is_empty() {
         return Err(MlError::InvalidInput("vector string is empty".to_string()));
@@ -214,7 +214,7 @@ pub fn same_frames(vectors: &[&[f32]]) -> bool {
     (sum / pairs as f64) as f32 >= SAME_FRAMES_THRESHOLD
 }
 
-/// Pick up to `most` evenly spaced shot midpoints from cut times (matching `look-embed.mjs shotMiddles`).
+/// Pick up to `most` evenly spaced shot midpoints from cut times.
 pub fn shot_middles(cuts: &[f64], seconds: f64, most: usize) -> Vec<f64> {
     if seconds <= 0.0 || most == 0 {
         return Vec::new();
@@ -244,7 +244,7 @@ pub fn shot_middles(cuts: &[f64], seconds: f64, most: usize) -> Vec<f64> {
 
 // ---- Audio Windowing & CLAP Log-Mel Preprocessing -------------------------------------------
 
-/// Linear resampler from `from_rate` Hz to `to_rate` Hz (matching `music-embed.mjs resample`).
+/// Linear resampler from `from_rate` Hz to `to_rate` Hz.
 pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     if samples.is_empty() || from_rate == 0 || to_rate == 0 {
         return Vec::new();
@@ -266,7 +266,6 @@ pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32
 }
 
 /// Extract up to 3 windows of 10 seconds at 25%, 50%, 75% of the song, resampled to 48 kHz.
-/// Matches `music-embed.mjs songWindows()`.
 pub fn song_windows(samples: &[f32], sample_rate: u32) -> Vec<Vec<f32>> {
     if samples.is_empty() || sample_rate == 0 {
         return Vec::new();
@@ -717,7 +716,7 @@ pub struct SiglipModelPaths {
 
 impl SiglipModelPaths {
     /// Resolve standard `Xenova/siglip-base-patch16-224` file locations under `model_root`
-    /// (prefers quantized q8 matching `look-embed.mjs` `dtype: "q8"`, falling back to fp32).
+    /// (prefers quantized q8, falling back to fp32).
     pub fn from_dir(model_root: &Path) -> Self {
         let onnx_dir = model_root.join("onnx");
         let vision_model = first_existing(
@@ -870,7 +869,7 @@ impl SiglipEmbedder {
             }
             let mut tokenizer = Tokenizer::from_file(&self.paths.tokenizer)
                 .map_err(|err| MlError::Ml(format!("Failed to load SigLIP tokenizer: {err}")))?;
-            // SigLIP uses fixed max_length=64 padding (matching `look-embed.mjs`).
+            // SigLIP uses fixed max_length=64 padding.
             tokenizer.with_padding(Some(PaddingParams {
                 strategy: PaddingStrategy::Fixed(SIGLIP_MAX_TOKENS),
                 direction: PaddingDirection::Right,
@@ -894,7 +893,7 @@ impl SiglipEmbedder {
         ))
     }
 
-    /// Embed a batch of decoded images (4 at a time to bound peak memory, matching `look-embed.mjs`).
+    /// Embed a batch of decoded images (4 at a time to bound peak memory).
     pub fn embed_images(&mut self, images: &[DynamicImage]) -> Result<Vec<Vec<f32>>, MlError> {
         if images.is_empty() {
             return Ok(Vec::new());

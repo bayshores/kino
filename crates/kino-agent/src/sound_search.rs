@@ -1,6 +1,6 @@
 //! Sound effects from Openverse (https://api.openverse.org), commercially usable licenses only
 //! (`license_type=commercial`: CC0, CC BY and the like, never NC), and from Freesound when the
-//! person adds a free Freesound API key in kino Settings (`sound-search.mjs`). It stays off until
+//! person adds a free Freesound API key in kino Settings. It stays off until
 //! the person turns on "Web search for media" in Settings (`settings.sounds.search`).
 //!
 //! - `search(words)`: up to 10 sounds no longer than `max_seconds`, as `openverse:<id>` (and

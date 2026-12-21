@@ -1,5 +1,4 @@
-//! Screen recordings for agents (`project {action:"record"}`), on this Mac only
-//! (`backend/recorder/recorder.mjs`).
+//! Screen recordings for agents (`project {action:"record"}`), macOS only.
 //!
 //! What happens, in order:
 //! 1. start: kino runs the bundled `kino-recorder` helper in serve mode (kino-platform
@@ -768,7 +767,7 @@ fn one_sound_track(file: &Path) -> PathBuf {
     }
 }
 
-// ---- compacting (engine/recording.js compactRecording) ---------------------------------------
+// ---- compacting ---------------------------------------
 
 fn round_to(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);

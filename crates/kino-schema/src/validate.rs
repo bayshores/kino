@@ -1,5 +1,4 @@
-//! Pre-migration JSON tree validation and shared field validators,
-//! ported 1:1 from `engine/validate.js` and `engine/paintValidation.js`.
+//! Pre-migration JSON tree validation and shared field validators.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -60,7 +59,6 @@ pub fn is_valid_font_source(value: &str) -> bool {
 }
 
 /// Enforce tree node, depth, string size, finite/bounded number, and unsafe-key limits BEFORE migration.
-/// Mirrors `safeClone` in `engine/validate.js`.
 pub fn validate_json_tree(value: &Value) -> Result<(), SchemaError> {
     let mut nodes = 0usize;
     let mut string_units = 0usize;
@@ -282,7 +280,6 @@ pub fn require_font_source(value: Option<&Value>, path: &str) -> Result<String, 
 }
 
 /// Validate and normalize a paint (solid hex color or linear/radial/conic gradient).
-/// Mirrors `engine/paintValidation.js normalizeFill`.
 pub fn normalize_paint_value(value: &Value, path: &str) -> Result<Value, SchemaError> {
     if let Some(s) = value.as_str() {
         require_color(Some(value), path)?;

@@ -1,6 +1,5 @@
-//! The master loudness of a native render, ported from `backend/export-audio.mjs` (fitSound,
-//! autoLoudness) and `backend/audio-levels.mjs` (mixLead, loudnessGain): the whole mix gets one
-//! gain toward a target (LUFS), and the master limiter holds the true peak at -1 dBTP.
+//! Master loudness leveling for renders: applies a single gain toward the target LUFS while
+//! the master limiter holds true peak at -1 dBTP.
 
 use std::fs;
 use std::path::Path;
@@ -15,13 +14,13 @@ use kino_store::MediaLibrary;
 use kino_store::media::parse_media_source;
 use serde_json::{Value, json};
 
-/// A song at this volume or more leads the mix; under it, it is a bed (`mixLevels.js` BED_VOLUME).
+/// A song at this volume or more leads the mix; under it, it is a bed.
 const BED_VOLUME: f64 = 0.5;
 /// A song leads when it plays at least this share of the scene.
 const SONG_SHARE: f64 = 0.5;
 /// A voice leads when its words last at least this share of the song's played seconds.
 const VOICE_SHARE: f64 = 0.5;
-/// A beat this confident makes a sound a song (`audio-analysis.mjs` SONG_CONFIDENCE).
+/// A beat this confident makes a sound a song.
 pub(crate) const SONG_CONFIDENCE: f64 = 0.65;
 
 /// What the render asked for: `options.loudness` or a top-level `loudness`.
@@ -80,7 +79,7 @@ pub struct Song {
     pub lufs: Option<f64>,
 }
 
-/// The target "auto" picks and why (`audio-levels.mjs` mixLead).
+/// The target "auto" picks and why.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lead {
     pub target: String,
@@ -92,11 +91,10 @@ fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-/// A reference lead's target is kept inside this range of LUFS (`audio-levels.mjs`
-/// LOUDNESS_RANGE).
+/// Allowed LUFS target range for reference-derived loudness leads.
 pub(crate) const LOUDNESS_RANGE: (f64, f64) = (-30.0, -6.0);
 
-/// A saved reference's loudness as a render reads it (`inspire.mjs` savedLoudness): the LUFS its
+/// A saved reference's loudness as a render reads it: the LUFS its
 /// sound measure heard, `None` for one measured without it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefLoudness {
@@ -104,7 +102,7 @@ pub struct RefLoudness {
     pub lufs: Option<f64>,
 }
 
-/// "auto" follows the saved references' measured loudness (`audio-levels.mjs` referenceLead): the
+/// `"auto"` follows the saved references' measured loudness: the
 /// median of the measured ones, kept inside -30 to -6 LUFS, and why. `None` when none is measured.
 pub fn reference_lead(refs: &[RefLoudness]) -> Option<Lead> {
     let mut measured: Vec<(&str, f64)> = refs
@@ -160,8 +158,7 @@ pub fn reference_lead(refs: &[RefLoudness]) -> Option<Lead> {
     })
 }
 
-/// "auto"'s own lead when no saved reference has measured loudness, saying so
-/// (`export-audio.mjs` withoutReferences).
+/// Fallback `"auto"` loudness lead when no saved reference has measured loudness.
 fn without_references(lead: Lead, refs: &[RefLoudness]) -> Lead {
     let unmeasured: Vec<&str> = refs
         .iter()
@@ -507,8 +504,8 @@ pub(crate) fn trial_lufs(
 }
 
 /// Levels `mixer` for `choice`: measures the mix over `window` (`(start, end)` seconds of the
-/// scene: the whole scene for a render, a try sketch's own stretch as the original's levelClip
-/// and frameRange export) without the limiter, fits one master gain toward the target as a render
+/// scene: the whole scene for a render, or a sketch clip's frame range) without the limiter,
+/// fits one master gain toward the target as a render
 /// fits it (trials through the limiter; at most +20 dB, and at most 6 dB of limiting past -1
 /// dBTP), and leaves the limiter on at that gain. "auto" follows the saved references' measured
 /// loudness (`refs`) before its own lead. Returns the receipt's `loudness` facts, or `None` for off
@@ -587,7 +584,7 @@ mod tests {
         );
         assert_eq!(mix_lead(10.0, &[], 0.0).why, None);
 
-        // Saved references lead "auto" by their median, as the original's referenceLead.
+        // Saved references lead "auto" loudness by their median LUFS.
         let heard = |id: &str, lufs: Option<f64>| RefLoudness {
             id: id.into(),
             lufs,

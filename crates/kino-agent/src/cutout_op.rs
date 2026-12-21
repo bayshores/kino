@@ -1,4 +1,4 @@
-//! `cut_out {layer, output?, engine?, ...}` (`backend/agent/cutout-operation.mjs`): Apple Vision
+//! `cut_out {layer, output?, engine?,...}`: Apple Vision
 //! finds the subject of a picture or a clip through the kino-cutout helper, the matte is cleaned
 //! (holes, edge, a five-frame median), grown, feathered and faded at open edges, and the result
 //! goes into the library as "<name> (subject).webm" (".png" for a picture), "(silhouette)" or
@@ -393,7 +393,7 @@ pub(crate) fn is_hex(value: &str) -> bool {
     (digits.len() == 3 || digits.len() == 6) && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Checks the fields (`translate-checks.mjs checkCutOut`), resolves above and behind, and names
+/// Checks the fields, resolves above and behind, and names
 /// the new layer so later ops of the same edit can use it.
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Result<(), String> {
     let unknown: Vec<&String> = obj
@@ -816,7 +816,7 @@ async fn looks_drawn(source: &std::path::Path) -> bool {
 /// The FFmpeg that decodes the picture or clip to BGRA at the analysis size. Its constant-rate
 /// raw output starts at the file's start, so a clip whose picture starts later (sound first)
 /// gets copies of its first picture until then: frame k is file second k / fps, and the cut-out
-/// lines up with the clip as the original's `leadPad` makes it.
+/// lines up with the clip from frame 0.
 fn decoder(job: &Job) -> Result<Child, String> {
     let (w, h) = job.size;
     let mut decode_cmd = ffmpeg();

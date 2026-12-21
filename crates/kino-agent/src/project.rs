@@ -512,7 +512,7 @@ async fn action_record(svc: &AgentService, input: &Value) -> Result<ToolResponse
 }
 
 /// share {id, role}: a capability link (view, comment or edit) for the person to send. The person
-/// allows it first (approvals.rs); the app keeps the link (service-project.mjs projectShare).
+/// allows it first (approvals.rs); the app keeps the link.
 pub(crate) async fn action_share(
     svc: &AgentService,
     input: &Value,

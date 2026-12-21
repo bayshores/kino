@@ -1,7 +1,5 @@
 //! Unified scene Check View with `rayon` parallel sampling, `stillKey` caching,
 //! linked component expansion, text `inkBox` calculation, and query/analysis helpers.
-//!
-//! Ports `engine/quality/checkView.js`, `checkViewQueries.js`, `textFacts.js`, and `analysis.js`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,15 +29,15 @@ use crate::types::{
     ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, role_str,
 };
 
-/// Default sampling frame rate for CheckView (`checkView.js DEFAULT_FPS`).
+/// Default sampling frame rate for CheckView.
 pub const DEFAULT_FPS: f64 = 30.0;
-/// Above this many layer-samples (`layers * times`), auto-drop to 15 fps (`checkView.js`).
+/// Above this many layer-samples (`layers * times`), auto-drop to 15 fps.
 pub const MAX_EVALUATIONS: usize = 1_000_000;
 /// Margin around animation edges where `stillKey` forces fresh evaluation.
 const STILL_MARGIN: f64 = 0.002;
-/// Planned stills count for at most this many seconds per scene (`analysis.js REST_MOST`).
+/// Planned stills count for at most this many seconds per scene.
 pub const REST_MOST: f64 = 4.0;
-/// Footage behind a full-frame tint this dark or darker is wallpaper (`checkViewQueries.js`).
+/// Footage behind a full-frame tint this dark or darker is wallpaper.
 const DIMMED: f64 = 0.35;
 const FULL_FRAME: f64 = 0.9;
 
@@ -173,7 +171,7 @@ pub struct CheckView {
     tweens_by_item: HashMap<String, Vec<usize>>,
 }
 
-/// Aggregated motion starting at one time on one item (`analysis.js motions`).
+/// Aggregated motion starting at one time on one item.
 #[derive(Debug, Clone)]
 pub struct MotionGroup {
     pub item_id: String,
@@ -186,14 +184,14 @@ pub struct MotionGroup {
     pub tween_indices: Vec<usize>,
 }
 
-/// One section `{start, end}` in seconds (`analysis.js sections`).
+/// One section `{start, end}` in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneSection {
     pub start: f64,
     pub end: f64,
 }
 
-/// Easing curve characteristics (`checkView.js curveOf`).
+/// Easing curve characteristics.
 #[derive(Debug, Clone, Copy, Default)]
 struct CurveInfo {
     overshoots: bool,
@@ -839,10 +837,9 @@ fn format_counter_value(fmt: &CounterFmt, val: f64) -> String {
     }
 }
 
-/// How long a Change text's effect plays on `text` (textChange.js textEffectLength): its duration
-/// plus the delay before its last unit, the units counted on the layer's text laid out with the
-/// check's fonts (textUnitCount, as counterSchedule.js textScheduleAt counts them), only for an
-/// effect with a stagger.
+/// How long a Change text's effect plays on `text`: its duration
+/// plus the delay before its last unit, counting text units laid out with the check's fonts,
+/// only for an effect with a stagger.
 fn text_effect_total_len(
     layer: &Layer,
     effect: Option<&kino_schema::TextEffect>,
@@ -864,7 +861,7 @@ fn text_effect_total_len(
     } else {
         1
     };
-    // textTiming.js totalUnitDelay: none under a range, the effect's own delays, else the stagger.
+    // Total unit delay: none under a range, the effect's own delays, else the stagger.
     if ef
         .range
         .as_ref()
@@ -900,9 +897,8 @@ pub fn has_text_changes(layer: &Layer) -> bool {
         })
 }
 
-/// The words a text layer shows at scene `time`, after its Change texts and Counters
-/// (textChangeDraw.js shownTextAt). `fonts` counts the units that stagger an effect, as the
-/// original measures them.
+/// The words a text layer shows at scene `time`, after its Change texts and Counters.
+/// `fonts` counts the units that stagger an effect.
 pub fn shown_text_at(layer: &Layer, time: f64, fonts: Option<&FontRegistry>) -> String {
     if !has_text_changes(layer) {
         return layer.text.clone();
@@ -3167,7 +3163,7 @@ pub fn has_key_number(text: &str) -> bool {
     false
 }
 
-/// Clearcast recommended hold time for a text string, in seconds (`analysis.js`).
+/// Clearcast recommended hold time for a text string, in seconds.
 pub fn recommended_hold(text: &str) -> f64 {
     let words = words_of(text).len() as f64;
     0.2 * words

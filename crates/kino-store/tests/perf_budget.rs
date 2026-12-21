@@ -1,6 +1,5 @@
-//! Exact port of `backend/perf-budget.test.mjs`: proves that 1-project vs 20-project
-//! store and agent-state operations have identical O(1) cost and stay strictly within
-//! `tests/fixtures/perf-budget.json`.
+//! Proves that 1-project vs 20-project store and agent-state operations have identical O(1)
+//! cost and stay strictly within `tests/fixtures/perf-budget.json`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -78,7 +77,7 @@ async fn run_call_costs(project_count: usize) -> BTreeMap<String, PerfSnapshot> 
             .expect("create project");
     }
 
-    // Warmup calls: establish initial cached state and first agent state file, matching JS test.
+    // Warmup calls: establish initial cached state and first agent state file.
     let _ = store.get_project("p0").await.expect("warmup status");
     agent_state
         .update("p0", |st| {

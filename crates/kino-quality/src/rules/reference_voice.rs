@@ -1,4 +1,4 @@
-//! reference_range's voice row (`engine/quality/rules/reference.js`, the original): a voice before
+//! Voice row for `reference_range`: checks whether a voice appears before
 //! the loudest change of the music. Most saved references have one, and no clip's own speech plays
 //! there in the edit (the song's singer does not count: the edit's voice is its footage's). A
 //! reference's voice is whisper's, which hears singing and speech alike. Advice only: whisper agreed
@@ -14,12 +14,12 @@ const RANGE_REFS: usize = 2;
 /// More than this share of the measured references have a voice before their loudest change.
 const VOICE_MAJORITY: f64 = 2.0 / 3.0;
 
-/// `Math.round(value * 10) / 10` as JavaScript rounds (half up).
+/// Rounds `value` to one decimal place (halves toward +infinity).
 pub(crate) fn near(value: f64) -> f64 {
     (value * 10.0 + 0.5).floor() / 10.0 + 0.0
 }
 
-/// The references' voice numbers (`referenceRanges(...).voice`, `referenceCompare.js`).
+/// Reference voice-timing summary (`referenceRanges(...).voice`).
 struct VoiceRange<'r> {
     /// References that heard both a voice list and a loudest change.
     n: usize,
@@ -119,8 +119,8 @@ fn speech_before(view: &CheckView, ctx: &CheckContext<'_>, time: f64) -> Option<
     if unknown { None } else { Some(false) }
 }
 
-/// The note while saved references still wait for their voice measure, as the original's
-/// `ctx.note`: only where the row would be read (a loudest change to hold it to).
+/// Pending note while saved references still wait for their voice measure:
+/// emitted only where the row would be read (a loudest change to compare against).
 pub fn voice_pending_note(view: &CheckView, ctx: &CheckContext<'_>) -> Option<String> {
     let pending = voice_range(&ctx.range_refs).pending;
     if pending == 0 || loudest_change(view, ctx).is_none() {

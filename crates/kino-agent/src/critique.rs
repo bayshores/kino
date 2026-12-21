@@ -1,11 +1,11 @@
-//! The critic round, as the original agent does it (critique.mjs, service-viewer-critique.mjs).
+//! Critic review rounds (`look {mode:"critique"}` and `notes {action:"critique"}`).
 //! `look {mode:"critique"}` writes the packet a fresh critic subagent reads: packet.txt (the
 //! direction, the person's verdicts and open notes, the open findings, the pages and what to ask
 //! on each) and the pages (the bar beside this cut, seams across each cut, frames around each
 //! finding and beat boundary). `notes {action:"critique"}` records its lines: P0s are a fix list,
 //! lines that would cut a designed moment are questions for the person, UP lines raise the edit.
 //!
-//! The state keeps the original's shape: `critique` {sceneId: {packets, rounds}}.
+//! Persisted in agent state under `critique: {sceneId: {packets, rounds}}`.
 
 use std::fs;
 use std::sync::Arc;
@@ -167,7 +167,7 @@ fn in_signature(at: f64, ranges: &[(f64, f64)]) -> bool {
     ranges.iter().any(|(a, b)| at >= a - 0.25 && at <= b + 0.25)
 }
 
-/// notes critique {lines}: each line checked against the critic's forms (critique.mjs parseCritique).
+/// notes critique {lines}: each line checked against the critic's forms.
 fn parse_critique(
     lines: &Value,
     duration: f64,
@@ -393,7 +393,7 @@ fn purpose_words(purpose: &Value) -> Vec<String> {
     words
 }
 
-/// Whether two spines tell a different story (critique.mjs newStory).
+/// Whether two spines tell a different story.
 fn new_story(before: &Value, now: &Value) -> bool {
     let (Some(before), Some(now)) = (before.as_array(), now.as_array()) else {
         return false;
@@ -452,7 +452,7 @@ fn critique_of(state: &AgentState, scene_id: &str) -> Record {
     }
 }
 
-/// Why a line is about something that no longer exists, or None (critique.mjs staleReason).
+/// Why a line is about something that no longer exists, or None.
 fn stale_reason(line: &Value, scene: &Scene) -> Option<String> {
     if line["generic"] == true || line["bar"] == true {
         return None;
@@ -531,7 +531,7 @@ fn critique_standing(
 
 /// A scene this long or longer asks a critic round before its final render.
 const CRITIQUE_UNDER: f64 = 10.0;
-/// A real edit (brief-direction.mjs realEdit): a brief, and more layers than a rough pass, or a
+/// Thresholds for a real edit: a brief plus more layers than a rough pass, or a
 /// video this long with this many layers.
 const ROUGH_LAYERS: usize = 30;
 const REAL_EDIT_SECONDS: f64 = 15.0;
@@ -544,7 +544,7 @@ pub(crate) fn real_edit(state: &AgentState, doc: &Document) -> bool {
         && (layers > ROUGH_LAYERS || (seconds >= REAL_EDIT_SECONDS && layers >= REAL_EDIT_LAYERS))
 }
 
-/// The critic round a final render offers once (service-next.mjs finalGates' critique gate): a
+/// The critic round a final render offers once: a
 /// real edit's scene of 10 s or more with no critic round yet, not waived and no open lines.
 pub(crate) fn critique_offered(
     state: &AgentState,

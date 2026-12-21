@@ -61,7 +61,7 @@ impl ProviderKind {
         ProviderKind::Agy,
     ];
 
-    /// Canonical wire identifier matching `engine/agentApps.js`.
+    /// Canonical wire identifier.
     pub const fn as_str(self) -> &'static str {
         match self {
             ProviderKind::ClaudeCode => "claude-code",

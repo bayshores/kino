@@ -1,10 +1,9 @@
-//! The kino names a reference label's words stand for (backend/agent/seen-names.mjs
-//! seenNameList), read by the deck when it deals from labeled references.
+//! Maps reference-label words to canonical kino effect, move, op, and topic names for deck
+//! dealing.
 //!
-//! seen_names.json holds the original's tables, written once from the JavaScript: `all` (the
-//! effects, moves, ops and topics kino can name, in the original's order), `seenAs` (a phrase to
-//! its names, in the original's key order), `loose` and `generic` (words too vague to match alone)
-//! and `noMaker` (phrases kino has no maker for yet). Names kino cannot read are left out.
+//! `seen_names.json` holds the lookup tables: `all` (recognized effects, moves, ops, and topics),
+//! `seenAs` (phrase-to-name aliases), `loose` and `generic` (words too vague to match alone),
+//! and `noMaker` (phrases without an automated maker yet).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

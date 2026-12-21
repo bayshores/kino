@@ -1,5 +1,5 @@
 //! Waveform peaks kept beside a media file with sound (`<file>.peaks`), as the original server
-//! wrote them (`backend/audio-peaks.mjs`), so a file from either app reads the same:
+//! wrote them, so a file from either app reads the same:
 //!   1. FFmpeg decodes the first audio track only (no picture) to 32-bit float stereo WAV at the
 //!      file's own rate, one decode at a time, at low priority.
 //!   2. Each peak is the loudest sample of either channel over 1/100 s; at 120,000 peaks pairs

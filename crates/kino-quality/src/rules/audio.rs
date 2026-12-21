@@ -1,6 +1,4 @@
 //! Audio, speech, music, loudness, and SFX quality rules (18 rules).
-//!
-//! Ported from `engine/quality/rules/speech.js`, `sound.js`, and `musicFollow.js`.
 
 use std::collections::HashMap;
 
@@ -738,7 +736,7 @@ fn finite_or_zero(value: f64) -> f64 {
     if value.is_finite() { value } else { 0.0 }
 }
 
-/// Picture change per frame from the sampled model (`engine/quality/rules/musicFollow.js modelMotion`).
+/// Picture change per frame from the sampled model.
 fn model_motion(view: &CheckView) -> Vec<f64> {
     let frame_area = (view.width * view.height).max(1.0);
     let mut motion = vec![0.0_f64; view.times.len()];
@@ -819,7 +817,7 @@ fn z_scores(list: &[f64]) -> Vec<f64> {
     }
 }
 
-/// Best lag in `-lags..=lags` frames between motion and band onsets (`engine/musicDrive.js bestLag`).
+/// Best lag in `-lags..=lags` frames between motion and band onsets.
 fn best_lag(motion: &[f64], hits: &[f64], lags: i32) -> (i32, f64) {
     let mut best_corr = f64::NEG_INFINITY;
     let mut best = 0_i32;
@@ -935,7 +933,7 @@ pub fn check_music_follow(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         return Vec::new();
     }
 
-    // Per-band onset curve path (matches `engine/quality/rules/musicFollow.js` + `musicDrive.js`).
+    // Per-band onset curve path for music follow and drive scoring.
     let mut totals: HashMap<&str, f64> = HashMap::new();
     let mut best: Option<(&Layer, &SongBandHits, f64)> = None;
     for layer in &view.scene.layers {

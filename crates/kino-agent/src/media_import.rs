@@ -318,8 +318,8 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     })
 }
 
-/// A 3D model or Rive file for a script layer is checked before kino keeps it (the original's
-/// glb-model.mjs and rive-file.mjs): a .glb's facts for its record, a .gltf refused with the fix.
+/// Validates a 3D model (`.glb`) or Rive (`.riv`) file before import: extracts `.glb` facts
+/// for its media record and refuses unsupported `.gltf` files with a fix hint.
 /// A file over the upload limit is left to the general size refusal.
 fn script_file_facts(source: &Path, ending: &str, size: u64) -> Result<Option<Value>, AgentError> {
     use crate::model_files::{check_glb_model, check_rive_file, gltf_refusal};
@@ -341,8 +341,8 @@ fn script_file_facts(source: &Path, ending: &str, size: u64) -> Result<Option<Va
 }
 
 /// The credits a kino render lists beside it (`<name>.credits.json`), when they are for this
-/// very file (the same size): `{from: {project, rev, render}, sources}` (client.mjs
-/// readRenderCredits). A later render of a project that plays the file lists them.
+/// very file (the same size): `{from: {project, rev, render}, sources}`.
+/// A later render of a project that plays the file lists them.
 fn carried_credits(source: &Path, size: u64) -> Option<Value> {
     let sidecar = sidecar_path(source, ".credits.json");
     if fs::metadata(&sidecar).ok()?.len() > 256 * 1024 {

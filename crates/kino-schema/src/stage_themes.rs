@@ -1,5 +1,4 @@
-//! Stage Themes manifest v1 schema, validator, 5 Tahoe glass dock layouts, and 12 built-in packs,
-//! ported 1:1 from `engine/stageThemesCatalog.js` (`first-open-redesign`, commit `acb60632`).
+//! Stage Themes manifest v1 schema, validator, 5 Tahoe glass dock layouts, and 12 built-in packs.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -854,7 +853,7 @@ pub struct CuratedPackPalette {
     pub ink: &'static str,
 }
 
-/// Curated remote Stage Theme pack entry matching `engine/stageThemesCatalog.js`.
+/// Curated remote Stage Theme pack entry.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CuratedStagePack {

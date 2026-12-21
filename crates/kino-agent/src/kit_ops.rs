@@ -1,6 +1,6 @@
-//! Ops that keep the project's own kit (`backend/agent/blocks-ops.mjs`): brand kits
+//! Ops that keep the project's own kit: brand kits
 //! (`set_brand`, `remove_brand`), saved source material (`source`), and `split_image`, which cuts
-//! a picture layer into clipping groups of its real pixels (`engine/splitImage.js`).
+//! a picture layer into clipping groups of its real pixels.
 
 use std::path::Path;
 
@@ -26,7 +26,7 @@ pub const KIT_OP_TYPES: &[&str] = &[
     "isolate_voice",
 ];
 
-/// `engine/sources.js SOURCE_LIMITS`.
+/// Maximum source count and size limits for project brand kits.
 const SOURCE_COUNT: usize = 12;
 const SOURCE_NAME: usize = 60;
 const SOURCE_TEXT: usize = 8000;

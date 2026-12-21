@@ -1,6 +1,5 @@
-//! A line keep_line leveled (its voiceLevel), measured in the scene's mix as the render plays it,
-//! ported from `backend/line-peak.mjs` (capLinePeak, applyLinePeak) and service-edit-ops.mjs
-//! capKeptLinePeak. When the lifted line sends the mix over the master limiter's ceiling there
+//! Measures a line leveled by `keep_line` (`voiceLevel`) inside the rendered scene mix and caps
+//! its gain if it pushes the mix over the master limiter's ceiling.
 //! (render loudness "off"; the "auto" gain is printed beside it), the line comes down by its
 //! share of the peak, (ceiling - rest) / (mix - rest) on the measured peaks (the rule place_sounds
 //! uses), and the mix is measured again. The mix is the one check and look keep

@@ -1,5 +1,5 @@
 //! Stage Themes pack discovery, manifest validation, secure folder/zip installation,
-//! removal, and range-capable asset serving matching commit `acb60632` (`backend/stage-themes.mjs`)
+//! removal, and range-capable asset serving matching commit `acb60632`
 //! and `kino_schema::stage_themes`.
 
 use std::collections::{BTreeMap, HashSet};

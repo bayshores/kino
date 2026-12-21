@@ -131,8 +131,7 @@ fn parse_format(input: &Value) -> Result<(ExportOutputFormat, &'static str), Age
     }
 }
 
-/// The shutter and dither a render draws with (`render-quality.mjs` normalizeRenderQuality and
-/// `export-batches.mjs` sceneOptions): `motionBlur` (0 to 1 of a frame, beside quality or in
+/// Shutter motion blur and dither settings for a render: `motionBlur` (0 to 1 of a frame, beside quality or in
 /// options) or `options.shutterAngle` (degrees), `options.motionSamples` and `dither`. A final
 /// draws at motionBlur 0.5 with dither; a draft at 0 without; the scene's own shutter angle
 /// replaces either default; preview:"fast" never blurs.
@@ -1427,7 +1426,7 @@ async fn action_queue(
         let waived = crate::final_gates::waived_note_for(svc, &project_id, rev, &doc, &state);
         open_notes.insert_str(0, &waived);
     }
-    // The needs gate, before the reference gate as the original's: what the person was asked
+    // The needs gate runs before the reference gate: checks what the user was asked
     // for and not answered, sent or made yet.
     if quality_tier == RenderQualityTier::Final {
         let state = svc.agent_state().read(&project_id).await?;
@@ -1444,7 +1443,7 @@ async fn action_queue(
             return open_gates(svc, &project_id, rev, &doc, caller, still, refusal).await;
         }
     }
-    // The reference gate runs last, as the original's does: a refusal of its own, or the lines
+    // The reference gate runs last: emits a refusal or the lines
     // of the look versus it ran for this revision.
     if quality_tier == RenderQualityTier::Final {
         let gate = Box::pin(crate::references::reference_gate(
@@ -1484,7 +1483,7 @@ async fn action_queue(
         });
 
     let loudness_choice = crate::loudness::choice_of(input).map_err(AgentError::InvalidInput)?;
-    // "auto" follows the saved references' measured loudness, as the original's render.
+    // "auto" follows the saved references' measured loudness.
     let reference_loudness = if loudness_choice == crate::loudness::Choice::Auto {
         let state = svc.agent_state().read(&project_id).await?;
         crate::references::saved_loudness(&svc.config().data_dir, &state)
@@ -1527,7 +1526,7 @@ async fn action_queue(
         .get("transparent")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // Captions in the scene go into .srt and .vtt files beside a video (caption-export.mjs);
+    // Captions in the scene go into.srt and.vtt files beside a video;
     // `captions:false` leaves them out.
     options.write_captions = input
         .get("captions")
@@ -1535,7 +1534,7 @@ async fn action_queue(
         .unwrap_or(true);
     // Every render of one picture or video file lists the credits of what it plays in a
     // .credits.json beside it, so importing the file into another project brings them along;
-    // a final video also gets a .credits.txt to paste (publish.mjs).
+    // a final video also gets a.credits.txt to paste.
     // A final render of any format says the publish line, read from the same sources.
     let is_final = quality_tier == RenderQualityTier::Final;
     let facts = (is_final || credited(format)).then(|| credit_sources(svc, &doc, &scene, &options));
@@ -1570,8 +1569,7 @@ async fn action_queue(
     options.revision = Some(rev);
     options.segment_cache_dir = Some(seg_cache_dir);
     options.video_encoder = VideoEncoder::Auto;
-    // A final video is decoded again and compared with the frames it should hold
-    // (export.mjs auditFrames).
+    // A final video is decoded again and audited against its expected frames.
     options.audit_final_output = quality_tier == RenderQualityTier::Final;
     options.video_quality = if quality_tier == RenderQualityTier::Final {
         VideoQuality::High
@@ -1948,7 +1946,7 @@ pub(crate) async fn final_open_notes(
     let state = svc.agent_state().read(project_id).await?;
     let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
     let mut notes = Vec::new();
-    // The review folds in first, as the original's refuseUnreviewed does.
+    // Run the review gate first.
     let shape = (still, duration);
     if let Some(words) = crate::review::review_open(svc, &state, doc, scene, &codes, shape) {
         notes.push(format!("review: {}", first_sentence(&words)));
@@ -2298,7 +2296,7 @@ fn mixer_config_for_format(format: ExportOutputFormat) -> MixerConfig {
 /// Mixes the scene's sound into `wav_out`, leveled for `choice`. `None` when the scene is silent;
 /// otherwise the loudness facts (`None` inside for loudness off or a silent mix). "auto" follows
 /// `refs`, the saved references' loudness, when one is measured. The level is measured over
-/// `window` (`(from, to)` seconds: a try sketch's stretch, as the original's levelClip), else over
+/// `window` (`(from, to)` seconds for a sketch clip's range), else over
 /// the whole scene; the file always holds the whole scene's sound.
 fn mix_scene_audio(
     svc: &AgentService,

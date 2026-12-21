@@ -1,5 +1,5 @@
 //! Audio, caption, beat, sequence, speech, B-roll, ducking, music-fit, sound-action, and song-move
-//! operation dispatch (`engine/audioCaptionOperations.js` + `engine/songMoves.js songPieceOperations`).
+//! operation dispatch.
 
 use kino_audio_plan::{
     AddCaptionsOp, AddSequenceOp, AudioPlanError, CutSpeechOp, DefaultTextMeasurer, DetectBeatsOp,
@@ -52,7 +52,7 @@ const PIECE_PROPERTIES: &[&str] = &[
 ];
 
 /// Expand an operation targeting a split song layer to also reach its `fitMusic` pieces (and, on
-/// `delete_layer`, its `song_move` layers) (`engine/songMoves.js songPieceOperations`).
+/// `delete_layer`, its `song_move` layers).
 pub fn song_piece_operations(document: &Document, given: &Value) -> Vec<Value> {
     let Some(obj) = given.as_object() else {
         return vec![given.clone()];

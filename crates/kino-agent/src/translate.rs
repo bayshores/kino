@@ -1,5 +1,4 @@
-//! Agent-friendly operation translation and `common-mistakes` auto-repair matching
-//! `backend/agent/translate.mjs` and `backend/agent/common-mistakes.mjs`.
+//! Agent-friendly operation translation and common-mistakes auto-repair.
 //!
 //! Converts ergonomic agent JSON (`op`, short codes `s1`/`L1`/`A1`, `add_text`, `color:"white"`,
 //! `"48px"`, `"2s"`, opacity `50`, `easeOutBack`, inline `animations` on `add_layer`) into
@@ -1447,7 +1446,7 @@ fn obj_layer_names(obj: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
-/// The speech ops' short fields (`translate.mjs` applyAliases): place_broll {clips:{layer: words}}
+/// The speech ops' short fields: place_broll {clips:{layer: words}}
 /// becomes layerIds and about; add_captions and place_broll {speech} and add_captions {song}
 /// become speechId; keep_line {duck} becomes duckId ("none" or false: duckNone); sync_clips {to}
 /// becomes toId (duck_audio's `to` is a volume).

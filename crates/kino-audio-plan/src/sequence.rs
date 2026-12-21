@@ -1,4 +1,4 @@
-//! Multi-scene sequence assembly with transitions (`engine/sequence.js`).
+//! Multi-scene sequence assembly with transitions.
 
 use std::collections::{BTreeMap, HashSet};
 

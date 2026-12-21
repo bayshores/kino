@@ -1,7 +1,4 @@
 //! Counter number formatting, stepping arithmetic, and easing schedule solver.
-//!
-//! Ported 1:1 from `engine/counterFormat.js`, `engine/counter.js`, and
-//! `engine/counterSchedule.js`.
 
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +31,7 @@ const SHORTEST_DURATION: f64 = 1e-6;
 const TURN_SAMPLES: usize = 1024;
 const SEARCH_STEPS: usize = 60;
 
-/// Parsed format of a number inside a text layer (`counterFormat.js`).
+/// Parsed format of a number inside a text layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CounterFormat {
     /// Parsed numeric value (signed).
@@ -245,8 +242,6 @@ fn read_number(rest: &str) -> ReadNumber {
 }
 
 /// Parses the first number in `text` into a `CounterFormat`, or `None` if `text` has no digits.
-///
-/// Mirrors `parseCounterText` in `engine/counterFormat.js`.
 pub fn parse_counter_text(text: &str) -> Option<CounterFormat> {
     // Find first ASCII digit or '.' followed by an ASCII digit.
     let bytes = text.as_bytes();
@@ -348,8 +343,6 @@ pub fn parse_counter_text(text: &str) -> Option<CounterFormat> {
 }
 
 /// Counts decimal places of a number without floating-point tail noise (e.g. `0.1 + 0.2 -> 1`).
-///
-/// Mirrors `decimalPlaces` in `engine/counterFormat.js`.
 pub fn decimal_places(value: f64) -> usize {
     if !value.is_finite() || value == 0.0 {
         return 0;
@@ -453,8 +446,6 @@ fn to_fixed_half_up(abs_val: f64, places: usize) -> String {
 }
 
 /// Formats `value` using `format` and `decimals` (defaulting to `format.decimals`).
-///
-/// Mirrors `formatCounterValue` in `engine/counterFormat.js`.
 pub fn format_counter_value(format: &CounterFormat, value: f64, decimals: Option<usize>) -> String {
     let places = decimals
         .unwrap_or(format.decimals)
@@ -502,7 +493,7 @@ pub fn format_counter_value(format: &CounterFormat, value: f64, decimals: Option
 }
 
 // ---------------------------------------------------------------------------
-// Counter stepping & validation (engine/counter.js)
+// Counter stepping & validation
 // ---------------------------------------------------------------------------
 
 /// Core parameters of a Counter animation.
@@ -585,7 +576,7 @@ pub fn counter_text_problem(text: &str) -> Option<String> {
     }
 }
 
-/// Computes `CounterSteps` (`counterSteps` in `engine/counter.js`).
+/// Computes `CounterSteps`.
 pub fn counter_steps(from: f64, to: f64, step: f64) -> CounterSteps {
     let f = if from.is_finite() { from } else { 0.0 };
     let t = if to.is_finite() { to } else { 0.0 };
@@ -655,7 +646,7 @@ pub fn counter_text_at(format: &CounterFormat, index: u64, steps: CounterSteps) 
 }
 
 // ---------------------------------------------------------------------------
-// Counter easing pieces & timing solver (engine/counterSchedule.js)
+// Counter easing pieces & timing solver
 // ---------------------------------------------------------------------------
 
 fn clamped_easing(easing: &Easing, progress: f64, intensity: u8) -> f64 {
@@ -682,7 +673,7 @@ fn turning_point(easing: &Easing, low: f64, high: f64, highest: bool, intensity:
     (a + b) / 2.0
 }
 
-/// Splits `[0.0, 1.0]` into monotone pieces for `easing` (`easingPieces` in `counterSchedule.js`).
+/// Splits `[0.0, 1.0]` into monotone pieces for `easing`.
 ///
 /// Uses exact analytical breakpoints for `Bounce`, `[0.0, 1.0]` for rising easings, and
 /// 1024-sample + golden-section search for oscillating easings (`Elastic`, `Swing`, etc.).
@@ -732,7 +723,7 @@ fn piece_of(pieces: &[f64], progress: f64) -> usize {
     idx
 }
 
-/// Instantaneous Counter state at time `t` (`counterStateAt` in `counterSchedule.js`).
+/// Instantaneous Counter state at time `t`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CounterState {
     /// Current step index (`0..=steps.count`).

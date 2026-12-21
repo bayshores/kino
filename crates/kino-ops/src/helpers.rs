@@ -1,7 +1,6 @@
-//! Supporting operation helpers ported from `engine/`:
-//! `projectSettings.js`, `sceneLength.js`, `behaviorLinks.js`, `colorFilter.js`, `textFit.js`,
-//! `textStyleEdits.js`, `outlineText.js`, `shapeConversion.js`, `scriptLayer.js`,
-//! `cutoutTiming.js`, `moveLeftovers.js`, `poses.js`, `doodle.js`, and `footage/layout.js`.
+//! Supporting operation helpers for project settings, scene length, behavior links, color
+//! filters, text fit/style/outlining, shape conversion, script layers, cutout timing, move
+//! leftovers, poses, doodles, and footage layout.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -36,7 +35,7 @@ use crate::OpsError;
 use crate::animations::fresh_animation_ids;
 use crate::merge::same_json_value;
 
-/// Default cubic-bezier easing for a doodle's hand-drawn stroke (`engine/doodle.js`).
+/// Default cubic-bezier easing for a doodle's hand-drawn stroke.
 pub const HAND_DRAWN_EASING: [f64; 4] = [0.22, 0.08, 0.85, 0.92];
 
 fn round3(value: f64) -> f64 {
@@ -217,7 +216,7 @@ pub fn resize_text_layer_schema(layer: &Layer, fonts: Option<&FontRegistry>) -> 
 }
 
 /// Size a newly created text layer to fit its words on one line (wrapping at safe zone if needed)
-/// when neither `width` nor `textResize` was explicitly supplied (`engine/textFit.js`).
+/// when neither `width` nor `textResize` was explicitly supplied.
 pub fn fit_new_text(
     layer: Layer,
     properties: &Map<String, Value>,
@@ -270,7 +269,7 @@ const TEXT_STYLE_KEYS: &[&str] = &[
 ];
 
 /// Patch a text layer: replacing `text` resets `textStyleRanges` unless explicitly provided, and
-/// whole-layer style keys clear matching range overrides (`engine/textStyleEdits.js`).
+/// whole-layer style keys clear matching range overrides.
 pub fn patch_text_layer(layer: &Layer, patch: &Map<String, Value>) -> Result<Layer, OpsError> {
     if layer.layer_type != LayerType::Text {
         return apply_json_patch_to_layer(layer, patch);
@@ -445,7 +444,7 @@ pub fn apply_style_text_range(
     Ok(resize_text_layer_schema(&next, fonts))
 }
 
-/// Convert a rectangle, star, or non-donut ellipse into a vector path layer (`shapeConversion.js`).
+/// Convert a rectangle, star, or non-donut ellipse into a vector path layer.
 pub fn convert_layer_to_shape(layer: &Layer) -> Result<Layer, OpsError> {
     let shape = match layer.layer_type {
         LayerType::Rectangle => ParametricShape::Rectangle(RectangleSpec {
@@ -495,7 +494,7 @@ pub fn convert_layer_to_shape(layer: &Layer) -> Result<Layer, OpsError> {
     Ok(converted)
 }
 
-/// Result of `outline_text_layers` (`engine/outlineText.js`).
+/// Result of `outline_text_layers`.
 #[derive(Debug, Clone)]
 pub struct OutlineTextResult {
     pub hidden: Layer,
@@ -532,7 +531,7 @@ fn animation_property_keys(anim: &Animation) -> Vec<String> {
     out
 }
 
-/// Convert a text layer into per-letter vector path layers inside a group (`engine/outlineText.js`).
+/// Convert a text layer into per-letter vector path layers inside a group.
 pub fn outline_text_layers(
     layer: &Layer,
     fonts: Option<&FontRegistry>,
@@ -690,7 +689,7 @@ pub fn outline_text_layers(
 }
 
 // ---------------------------------------------------------------------------
-// Script layer patch (`engine/scriptLayer.js scriptPatch`)
+// Script layer patch
 // ---------------------------------------------------------------------------
 
 fn animated_script_inputs(layer: &Layer) -> HashMap<String, Vec<String>> {
@@ -734,7 +733,7 @@ fn animated_script_inputs(layer: &Layer) -> HashMap<String, Vec<String>> {
     found
 }
 
-/// Merge `values` and validate removed `inputs` on a script layer (`engine/scriptLayer.js`).
+/// Merge `values` and validate removed `inputs` on a script layer.
 pub fn script_patch(
     layer: &Layer,
     properties: &Map<String, Value>,
@@ -792,7 +791,7 @@ pub fn script_patch(
 }
 
 // ---------------------------------------------------------------------------
-// Project settings & waivers (`engine/projectSettings.js`)
+// Project settings & waivers
 // ---------------------------------------------------------------------------
 
 /// Validate `shutterAngle` (`0..=360`).
@@ -818,7 +817,7 @@ pub fn normalize_shutter_angle(value: Option<&Value>) -> Result<Option<f64>, Ops
     Ok(Some(angle))
 }
 
-/// Apply `update_project` properties to `document` (`engine/projectSettings.js`).
+/// Apply `update_project` properties to `document`.
 pub fn apply_project_update(
     document: &mut Document,
     properties: Option<&Map<String, Value>>,
@@ -929,7 +928,7 @@ fn extract_waiver_targets(op: &Map<String, Value>) -> Result<(String, Vec<String
     Ok((code, targets))
 }
 
-/// Add or replace quality check waivers (`engine/projectSettings.js withWaiver`).
+/// Add or replace quality check waivers.
 pub fn with_waiver(
     existing: Option<&[CheckWaiver]>,
     op: &Map<String, Value>,
@@ -989,7 +988,7 @@ pub fn with_waiver(
     Ok(next)
 }
 
-/// Remove quality check waivers (`engine/projectSettings.js withoutWaiver`).
+/// Remove quality check waivers.
 pub fn without_waiver(
     existing: Option<&[CheckWaiver]>,
     op: &Map<String, Value>,
@@ -1045,7 +1044,7 @@ pub fn kept_waivers(before: &Document, after: &Document) -> Vec<CheckWaiver> {
 }
 
 // ---------------------------------------------------------------------------
-// Scene finish & letterbox normalization (`engine/sceneFinishFields.js`)
+// Scene finish & letterbox normalization
 // ---------------------------------------------------------------------------
 
 /// Normalize `properties.finish` on `update_scene`.
@@ -1092,7 +1091,7 @@ pub fn normalize_letterbox_value(value: &Value) -> Result<Option<f64>, OpsError>
 }
 
 // ---------------------------------------------------------------------------
-// Scene length & board auto-follow (`engine/sceneLength.js`)
+// Scene length & board auto-follow
 // ---------------------------------------------------------------------------
 
 pub const BOARD_FOLLOW_SECONDS: f64 = 1.0;
@@ -1124,7 +1123,7 @@ fn spans_scene(anim: &Animation, length: f64, frame: f64) -> bool {
     }
 }
 
-/// Stretch whole-scene animations when a scene's duration changes (`sceneLength.js followSceneLength`).
+/// Stretch whole-scene animations when a scene's duration changes.
 pub fn follow_scene_length(scene: &mut Scene, was: f64, fps: f64) -> Vec<Value> {
     let now = scene.duration;
     let frame = 1.0 / if fps > 0.0 { fps } else { 30.0 };
@@ -1165,7 +1164,7 @@ pub fn follow_scene_length(scene: &mut Scene, was: f64, fps: f64) -> Vec<Value> 
     moved
 }
 
-/// Snapshot of board span before operations run (`sceneLength.js boardSpanBefore`).
+/// Snapshot of board span before operations run.
 #[derive(Debug, Clone)]
 pub struct BoardSpanSnapshot {
     pub scene_id: String,
@@ -1217,7 +1216,7 @@ pub fn board_span_before(document: &Document) -> Option<BoardSpanSnapshot> {
     })
 }
 
-/// Adjust the board's last shot after a small length change (`sceneLength.js followBoardLength`).
+/// Adjust the board's last shot after a small length change.
 pub fn follow_board_length(
     document: &mut Document,
     before: Option<&BoardSpanSnapshot>,
@@ -1264,7 +1263,7 @@ pub fn follow_board_length(
     }))
 }
 
-/// Follow full-frame layers whose Hide was at the old scene end (`sceneLength.js followLastLayers`).
+/// Follow full-frame layers whose Hide was at the old scene end.
 pub fn follow_last_layers(scene: &mut Scene, was: f64, fps: f64) -> Option<Value> {
     let now = scene.duration;
     let frame = 1.0 / if fps > 0.0 { fps } else { 30.0 };
@@ -1346,7 +1345,7 @@ pub fn follow_last_layers(scene: &mut Scene, was: f64, fps: f64) -> Option<Value
 }
 
 // ---------------------------------------------------------------------------
-// Behavior link baking (`engine/behaviorLinks.js`)
+// Behavior link baking
 // ---------------------------------------------------------------------------
 
 /// Per-band onset hit curves (`0.0..=1.0`) matching `AudioBands.hits` (`.bands` sidecar).
@@ -1408,7 +1407,7 @@ const LEVEL_RATE: f64 = 30.0;
 /// without an explicit `lead` override, so motion leans into each transient (-2..0 frames)
 /// instead of reacting behind the beat.
 pub const DRIVE_DEFAULT_HIT_LEAD: u32 = 2;
-/// Default envelope release length in project frames (`engine/musicDrive.js DRIVE_RELEASE`).
+/// Default envelope release length in project frames.
 pub const DRIVE_DEFAULT_RELEASE: u32 = 6;
 const MAX_DRIVE_FRAMES: u32 = 60;
 const BAND_STRONG_SHARE: f64 = 0.04;
@@ -1458,7 +1457,7 @@ fn band_hits_from_levels(levels: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Driven hit envelope in `0.0..=1.0` at `seconds` (`engine/musicDrive.js driveEnvelope`).
+/// Driven hit envelope in `0.0..=1.0` at `seconds`.
 ///
 /// Each impulse in `signal` (sampled at `rate` Hz) begins rising `lead_frames` before its
 /// timestamp, eases in quadratically over `attack_frames` (peaking at `t_hit - lead + attack`),
@@ -1544,7 +1543,7 @@ fn layer_numeric_prop(layer: &Layer, prop: &str) -> Option<f64> {
     }
 }
 
-/// Bake `behavior.follow` tracks and `behavior.audio` levels across `document` (`behaviorLinks.js`).
+/// Bake `behavior.follow` tracks and `behavior.audio` levels across `document`.
 pub fn refresh_behavior_links(
     document: &mut Document,
     sound_levels: Option<&HashMap<String, SoundLevelData>>,
@@ -1817,7 +1816,7 @@ pub fn refresh_behavior_links(
 }
 
 // ---------------------------------------------------------------------------
-// Color filter (`engine/colorFilter.js`)
+// Color filter
 // ---------------------------------------------------------------------------
 
 const FILTER_PREFIX: &str = "Filter ";
@@ -2029,7 +2028,7 @@ pub fn color_filter_steps(
 }
 
 // ---------------------------------------------------------------------------
-// Cutout timing & deleted moves (`cutoutTiming.js`, `moveLeftovers.js`)
+// Cutout timing & deleted moves
 // ---------------------------------------------------------------------------
 
 fn play_changed(before: &Layer, after: &Layer) -> bool {
@@ -2044,8 +2043,7 @@ fn play_changed(before: &Layer, after: &Layer) -> bool {
         || before.playback_windows != after.playback_windows
 }
 
-/// The playback window a cut-out's outline or line art needs to show only while its clip shows
-/// (`cutoutTiming.js` clipShowWindow).
+/// The playback window a cut-out's outline or line art needs to show only while its clip shows.
 pub fn clip_show_window(clip: &Layer, scene_duration: f64) -> Option<PlaybackWindow> {
     let media = clip.layer_type == LayerType::Video
         || (clip.layer_type == LayerType::Image && clip.media_duration > 0.0);
@@ -2073,7 +2071,7 @@ pub fn clip_show_window(clip: &Layer, scene_duration: f64) -> Option<PlaybackWin
     })
 }
 
-/// Keep cutout layers synchronized when their source clip is retimed (`engine/cutoutTiming.js`).
+/// Keep cutout layers synchronized when their source clip is retimed.
 pub fn follow_clip_timing(scene: &mut Scene, before: &Layer, after: &Layer) {
     if !matches!(after.layer_type, LayerType::Video | LayerType::Image)
         || !play_changed(before, after)
@@ -2205,7 +2203,7 @@ pub fn follow_clip_timing(scene: &mut Scene, before: &Layer, after: &Layer) {
     }
 }
 
-/// Remove leftover show/hide steps of deleted moves (`engine/moveLeftovers.js settleDeletedMoves`).
+/// Remove leftover show/hide steps of deleted moves.
 pub fn settle_deleted_moves(scene: &mut Scene, gone: &[Layer]) {
     let ids: HashSet<&str> = gone
         .iter()
@@ -2237,13 +2235,13 @@ pub fn settle_deleted_moves(scene: &mut Scene, gone: &[Layer]) {
 }
 
 // ---------------------------------------------------------------------------
-// Poses (`engine/poses.js`) & Doodles (`engine/doodle.js`)
+// Poses & Doodles
 // ---------------------------------------------------------------------------
 
 const POSE_RATE: f64 = 12.0;
 const MAX_POSES: usize = 24;
 
-/// Apply or remove `poses` on a path layer (`engine/poses.js applyPoses`).
+/// Apply or remove `poses` on a path layer.
 pub fn apply_poses(layer: &mut Layer, given: &Value) -> Result<(), OpsError> {
     let anim_id = format!("{}-poses", layer.id);
     if given.is_null() || given == &Value::Bool(false) {
@@ -2420,7 +2418,7 @@ pub fn apply_poses(layer: &mut Layer, given: &Value) -> Result<(), OpsError> {
     Ok(())
 }
 
-/// True when `animation` draws a stroke (trimEnd/trimStart) (`engine/doodle.js drawsStroke`).
+/// True when `animation` draws a stroke (trimEnd/trimStart).
 pub fn draws_stroke(anim: &Animation) -> bool {
     match anim {
         Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
@@ -2525,7 +2523,7 @@ fn build_doodle_path(kind: &str, width: f64, height: f64) -> String {
     serialize_path(&contours).unwrap_or_default()
 }
 
-/// Expand `doodle` shorthand in `add_layer` / `update_layer` properties (`engine/doodle.js`).
+/// Expand `doodle` shorthand in `add_layer` / `update_layer` properties.
 pub fn with_doodle(
     properties: &Map<String, Value>,
     scene: &Scene,
@@ -2624,7 +2622,7 @@ pub fn with_doodle(
 }
 
 // ---------------------------------------------------------------------------
-// Frame shot (`engine/footage/layout.js frameShot`)
+// Frame shot
 // ---------------------------------------------------------------------------
 
 /// Result of `frame_shot`.

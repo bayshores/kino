@@ -1,5 +1,5 @@
 //! Translates tool-neutral quality checker fixes (`FixSpec`) into concrete `kino_ops` JSON
-//! operation lists (`backend/agent/quality-fixes.mjs`) and guards `split_image` layouts (`index.js keepLayouts`).
+//! operation lists and guards `split_image` layouts.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -18,7 +18,7 @@ fn round3(v: f64) -> f64 {
 }
 
 /// True when `item` belongs to a `split_image` layout group (`<group>-px` child), so placement
-/// fixes should not auto-move it (`engine/quality/index.js laidOut`).
+/// fixes should not auto-move it.
 pub fn is_laid_out_piece(view: &CheckView, item: &ViewItem) -> bool {
     let is_piece = |entry: &ViewItem| {
         entry.kind == "group"
@@ -219,9 +219,8 @@ fn world_delta_to_local(layer: &Layer, scene: &Scene, dx: f64, dy: f64) -> (f64,
 
 type Values = BTreeMap<String, Value>;
 
-/// What a hold motion changes in the starting values of an animation after it
-/// (quality-fixes.mjs layerFix motion `change`): scale times `scale`, x and y plus `offset`,
-/// letter spacing plus `spacing`.
+/// What a hold motion changes in the starting values of an animation after it:
+/// scale times `scale`, x and y plus `offset`, letter spacing plus `spacing`.
 #[derive(Default)]
 struct HoldChange {
     scale: Option<f64>,
@@ -265,7 +264,7 @@ fn starting_values(
     }
 }
 
-/// Whether two value sets say the same (numbers by value, as the original's JSON compare).
+/// Whether two value sets are equal (comparing numbers by numeric value).
 fn same_values(a: &Values, b: &Values) -> bool {
     a.len() == b.len()
         && a.iter().all(|(key, value)| {
@@ -278,7 +277,7 @@ fn same_values(a: &Values, b: &Values) -> bool {
 }
 
 /// New starting values as update_animation properties: a keyed animation gets them on its first
-/// key, as its `from` is not what plays (overridden-values.mjs keyedProperties).
+/// key, as its `from` is not what plays.
 fn keyed_properties(keys: Option<&Vec<kino_schema::AnimationKey>>, from: Values) -> Value {
     let Some(keys) = keys.filter(|keys| !keys.is_empty()) else {
         return json!({ "from": from });

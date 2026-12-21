@@ -1,16 +1,15 @@
 //! `library {topic:"media", search?, page?}`: the workspace's imported files, found by part of
-//! their name or id, 30 a page, as the original's libraryMediaTopic (service-library.mjs) says
-//! them. One video found alone lists all its shots (shotsLine in shot-detection.mjs).
+//! their name or id, 30 per page. One video matched alone lists all its shots.
 
 use serde_json::{Value, json};
 
 use crate::{AgentError, AgentService, ToolResponse};
 use kino_store::MediaRecord;
 
-/// Files listed a page (pageOf in service-help.mjs).
+/// Files listed a page.
 const PAGE_SIZE: usize = 30;
 
-/// Seconds to the hundredth, printed the way JavaScript prints a number (`4.5`, `4`).
+/// Formats seconds to the hundredth without trailing zeroes (`4.5`, `4`).
 fn sec(value: f64) -> String {
     format!("{}", (value * 100.0).round() / 100.0 + 0.0)
 }
@@ -41,7 +40,7 @@ fn number(record: &MediaRecord, key: &str) -> Option<f64> {
         .filter(|n| *n != 0.0)
 }
 
-/// A JavaScript number as text: whole numbers without a decimal point.
+/// Formats a JSON number as text (whole numbers without a decimal point).
 fn js_number(value: &Value) -> String {
     match value {
         Value::Number(n) => n
@@ -147,7 +146,7 @@ fn holds_line(holds: Option<&Value>) -> String {
     )
 }
 
-/// What is wrong with a file's picture (damageText in engine/clipDamage.js).
+/// What is wrong with a file's picture.
 fn damage_text(damage: &Value) -> String {
     let where_ = damage
         .get("spans")
@@ -236,7 +235,7 @@ fn shots_line(record: &MediaRecord) -> String {
 /// One shot search at a time, so library media never runs two FFmpeg jobs at once (the
 /// original's createShotFinder shares one run per file).
 static SHOT_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-/// The start of the error a video too long to search gives (shot-detection.mjs TOO_LONG).
+/// The start of the error a video too long to search gives.
 const TOO_LONG: &str = "too long to look for shots in";
 
 /// What kino keeps of a failed search (firstErrorLine): the first line, 200 characters at most.
@@ -283,7 +282,7 @@ fn lower_thread_priority() {
     }
 }
 
-/// `fileShots` (shot-detection.mjs forSource) for a video of the library: the shots kept with its
+/// `fileShots` for a video of the library: the shots kept with its
 /// record, or, for a video imported before kino found shots (or by an older finder), the shots
 /// found now and kept in its record, so this runs once a file. A failure is kept too
 /// (`shotsError`), so later calls do not run FFmpeg on that file again. Err: why there are none.

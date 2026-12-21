@@ -25,7 +25,7 @@ use crate::AgentService;
 
 /// Words in a layer's name that make it music (the original's `MUSIC_NAME`).
 const MUSIC_WORDS: [&str; 5] = ["music", "song", "soundtrack", "bgm", "instrumental"];
-/// The short-term level is the root mean square of the peaks over this long (`loudness.js`).
+/// The short-term level is the root mean square of the peaks over this long.
 const SHORT_TERM: f64 = 0.05;
 
 /// The heard layers of each scene, by scene id.

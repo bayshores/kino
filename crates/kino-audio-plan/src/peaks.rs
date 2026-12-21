@@ -1,8 +1,5 @@
-//! Where a mix passes the master limiter, and the words that say so, ported from
-//! `backend/audio-levels.mjs` (limiterPlaces, placeText, describeMixPeaks, describeMixFix,
-//! restCallFor, dipCall, peakOver), `backend/export-audio.mjs` (shiftedLimiterSummary) and
-//! `backend/agent/service-edit-sound.mjs` (roomLine). The measuring itself (the mix's 0.1 s peaks)
-//! is the app's; everything here reads those peaks.
+//! Where a mix passes the master limiter and how to report or dip those peaks.
+//! The measuring itself (the mix's 0.1 s peaks) is produced upstream; everything here reads those peaks.
 
 use kino_anim::volume_at;
 use kino_schema::Layer;
@@ -115,14 +112,14 @@ impl MixPeaks {
     }
 }
 
-/// JavaScript's Math.round to `places` decimals (halves toward +infinity), without a -0.
+/// Round to `places` decimals with halves rounded toward +infinity, without `-0.0`.
 pub fn js_round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     let r = (value * scale + 0.5).floor() / scale;
     if r == 0.0 { 0.0 } else { r }
 }
 
-/// A number with its sign when over 0 (`signed` in audio-levels.mjs).
+/// A number with its sign when over 0.
 pub fn signed(value: f64) -> String {
     if value > 0.0 {
         format!("+{value}")

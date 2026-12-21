@@ -1,6 +1,4 @@
 //! Playback clocks, media time remapping, speed integrals, and scene playback duration.
-//!
-//! Ported 1:1 from `engine/playback.js`, `engine/mediaTime.js`, and `engine/mediaPlay.js`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -80,7 +78,7 @@ pub struct MediaPlaybackRange {
     pub remapped: bool,
 }
 
-/// Media element synchronization state for preview playback (`engine/mediaPlay.js`).
+/// Media element synchronization state for preview playback.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSyncState {
@@ -167,7 +165,7 @@ pub fn media_pitch_of(layer: &Layer) -> MediaPitch {
     layer.media_pitch.unwrap_or(MediaPitch::Keep)
 }
 
-/// Piecewise speed integral map built with 1 ms Simpson's rule steps matching `engine/mediaTime.js`.
+/// Piecewise speed integral map built with 1 ms Simpson's rule steps.
 enum SpeedPiece {
     Constant {
         from: f64,
@@ -515,7 +513,7 @@ fn media_source_offset(layer: &Layer, local: f64, duration: f64, picture: bool) 
     along.max(0.0).min((span - HOLD_BEFORE_END).max(0.0))
 }
 
-/// Maps a layer clock `time` to media source time and Play visibility (`engine/playback.js`).
+/// Maps a layer clock `time` to media source time and Play visibility.
 pub fn media_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
     if !has_media_play(layer) {
         return MediaFrameState {
@@ -624,7 +622,7 @@ pub fn gif_frame_index(durations: &[f64], source_time: f64) -> isize {
     durations.len() as isize - 1
 }
 
-/// Ordered outer-to-inner playback window resolution (`engine/playback.js resolvePlayback`).
+/// Ordered outer-to-inner playback window resolution.
 pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
     let mut clock = time;
     let mut visible = layer.visible;
@@ -992,7 +990,7 @@ fn effect_playback_length(
     fx.duration.max(0.0) + delay
 }
 
-/// How long an animation plays in seconds, including per-unit text stagger (`engine/playback.js`).
+/// How long an animation plays in seconds, including per-unit text stagger.
 pub fn animation_playback_length(
     layer: &Layer,
     animation: &Animation,
@@ -1036,7 +1034,7 @@ pub fn animation_playback_length(
 }
 
 /// Computes a scene's playback duration for component instances (memoized for plain scenes,
-/// 16-level nesting and cycle checked), matching `engine/playback.js getScenePlaybackDuration`.
+/// 16-level nesting and cycle checked).
 pub fn get_scene_playback_duration(
     document: &Document,
     scene_id: &str,
@@ -1215,7 +1213,7 @@ fn with_element_rate(
     }
 }
 
-/// Video preview synchronization state at scene time `time` (`engine/mediaPlay.js videoSyncState`).
+/// Video preview synchronization state at scene time `time`.
 pub fn video_sync_state(layer: &Layer, time: f64, design: bool, playing: bool) -> MediaSyncState {
     if design {
         return MediaSyncState {
@@ -1232,7 +1230,7 @@ pub fn video_sync_state(layer: &Layer, time: f64, design: bool, playing: bool) -
     with_element_rate(play, state.source_time, layer, clock.time, true)
 }
 
-/// Audio preview synchronization state at scene time `time` (`engine/mediaPlay.js audioSyncState`).
+/// Audio preview synchronization state at scene time `time`.
 pub fn audio_sync_state(
     layer: &Layer,
     time: f64,

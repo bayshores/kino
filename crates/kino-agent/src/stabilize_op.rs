@@ -1,5 +1,4 @@
-//! `stabilize {layer, smooth?, zoom?}` (`backend/agent/stabilize-operation.mjs`,
-//! `backend/cutout/stabilize.mjs`): steadies a shaky video layer on this computer. The bundled
+//! `stabilize {layer, smooth?, zoom?}`: steadies a shaky video layer locally. The bundled
 //! kino-cutout helper measures how the picture moved from each frame to the next (Apple Vision, with
 //! people left out), the plan below smooths the camera path and picks one zoom that hides the edges,
 //! and the helper renders the steadied copy (Core Image, sound copied). The copy goes into the media

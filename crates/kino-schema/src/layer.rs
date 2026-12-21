@@ -1,5 +1,4 @@
-//! Layer types, text style ranges, playback windows, pins, and `create_layer` defaults,
-//! ported 1:1 from `engine/schema.js`, `engine/modelLayers.js`, `engine/pin.js`, and `engine/textStyleRanges.js`.
+//! Layer types, text style ranges, playback windows, pins, and `create_layer` defaults.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +12,7 @@ use crate::paint::{BackgroundBlur, Glass, Paint, Shadow, StackedShadow, StrokeAl
 use crate::recording::LayerRecording;
 use crate::validate::{is_valid_color, is_valid_id};
 
-/// All 12 persisted layer types (`engine/modelLayers.js` plus 2.5D/3D `camera`).
+/// All 12 persisted layer types (including 2.5D/3D `camera`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LayerType {
@@ -99,7 +98,7 @@ impl LayerType {
         }
     }
 
-    /// Box styles dormant on v3 -> v4 migrated layers (`engine/boxStyles.js`).
+    /// Box styles dormant on v3 -> v4 migrated layers.
     pub fn legacy_box_styles(self) -> &'static [BoxStyleKind] {
         match self {
             Self::Group => &[
@@ -113,7 +112,7 @@ impl LayerType {
     }
 }
 
-/// Dormant box style flags introduced in schema v4 (`engine/boxStyles.js`).
+/// Dormant box style flags introduced in schema v4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BoxStyleKind {
@@ -189,7 +188,7 @@ pub enum TextCase {
     Lower,
 }
 
-/// Video/media edge frame freeze behavior (`engine/modelLayers.js`).
+/// Video/media edge frame freeze behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaFreeze {
@@ -200,7 +199,7 @@ pub enum MediaFreeze {
     Both,
 }
 
-/// Video frame interpolation mode (`engine/mediaTime.js`).
+/// Video frame interpolation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaInterpolation {
@@ -210,7 +209,7 @@ pub enum MediaInterpolation {
     Flow,
 }
 
-/// Audio pitch behavior when speed changes (`engine/mediaTime.js`).
+/// Audio pitch behavior when speed changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaPitch {
@@ -230,7 +229,7 @@ pub enum ComponentVisibility {
     Both,
 }
 
-/// Semantic quality-checker role of a layer (`engine/qualityFields.js`).
+/// Semantic quality-checker role of a layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LayerRole {
@@ -247,7 +246,7 @@ pub enum LayerRole {
     Ui,
 }
 
-/// Per-range text style overrides (`engine/textStyleRanges.js`).
+/// Per-range text style overrides.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextRangeStyle {
@@ -296,7 +295,7 @@ pub struct PlaybackWindow {
     pub hold: bool,
 }
 
-/// Tracked-object pin attached to a layer (`engine/pin.js`).
+/// Tracked-object pin attached to a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerPin {
@@ -325,7 +324,7 @@ pub struct PathBounds {
     pub height: f64,
 }
 
-/// Optional fixed per-letter jitter settings (`engine/letterJitter.js`).
+/// Optional fixed per-letter jitter settings.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LetterJitter {
@@ -339,7 +338,7 @@ pub struct LetterJitter {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Optional per-unit text loop between in and out animations (`engine/textLoop.js`).
+/// Optional per-unit text loop between in and out animations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextLoop {
@@ -360,7 +359,7 @@ pub struct TextLoop {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Recipe provenance metadata on a layer (`engine/blockFields.js`).
+/// Recipe provenance metadata on a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerRecipe {
@@ -372,7 +371,7 @@ pub struct LayerRecipe {
     pub settings: Option<BTreeMap<String, Value>>,
 }
 
-/// Move provenance metadata on a layer (`engine/blockFields.js`).
+/// Move provenance metadata on a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerMove {
@@ -1227,7 +1226,7 @@ impl StemMixSpec {
     }
 }
 
-/// Complete persisted layer model matching `engine/schema.js` and `engine/modelLayers.js`.
+/// Complete persisted layer model.
 /// Unknown fields are preserved losslessly in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1469,7 +1468,7 @@ impl Layer {
     }
 }
 
-/// Create a new layer with kino's exact default fields for `layer_type` (`modelLayers.js layerDefaults`).
+/// Create a new layer with kino's exact default fields for `layer_type`.
 pub fn create_layer(layer_type: LayerType) -> Layer {
     create_layer_with_id(layer_type, Uuid::new_v4().to_string())
 }

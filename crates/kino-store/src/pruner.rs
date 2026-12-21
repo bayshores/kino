@@ -8,9 +8,6 @@
 //! - `cache/stems`: 512 MiB (separated audio stems, 10 min grace period)
 //! - `cache/posters`: 16 MB (`.jpg`, 0 ms grace period)
 //! - `inspire/dna`: 64 files / 16 MB (`.json`, 0 ms grace period)
-//!
-//! Ported 1:1 from `backend/agent/render-prune.mjs`, `backend/media-remap.mjs`,
-//! `backend/check-proxy.mjs`, `backend/agent/look-plan.mjs`, and `backend/posters.mjs`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -64,7 +61,7 @@ fn mtime_ms(meta: &fs::Metadata) -> u64 {
 }
 
 /// Strip side-file suffixes (`.srt`, `.vtt`, `.credits.txt`, `.credits.json`) and media extension
-/// from a render filename (`backend/agent/render-prune.mjs renderStem`).
+/// from a render filename.
 pub fn render_stem(file: &Path) -> String {
     let base = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let lower = base.to_ascii_lowercase();

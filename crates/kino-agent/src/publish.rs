@@ -1,5 +1,4 @@
-//! What in a video is someone else's, read from the credit each imported file keeps: a port of
-//! `classify`, `sourcesOf`, `renderCreditsFile` and `creditsText` in backend/publish.mjs.
+//! Third-party media credit classification and `.credits.json`/`.credits.txt` generation.
 //! No network and no decoding. Every render of one picture or video file writes the sources it
 //! plays to a `.credits.json` beside it; a final video also gets a `.credits.txt` to paste.
 
@@ -367,13 +366,13 @@ pub fn credits_text(facts: &Sources) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-// ---- notes {action:"publish"}: engine/platforms.js, publishLine's words, publish-options.mjs ----
+// ---- notes {action:"publish"}: platform policies and swap options ----
 
 /// Seconds of official footage that count as a long stretch.
 const LONG_STRETCH: f64 = 20.0;
 
-/// What a platform usually does with someone else's music and footage (engine/platforms.js,
-/// checked 2026-11-22). `confirmed` and `reported` are (field, url) pairs in the table's order.
+/// Platform copyright and content policy notes (checked 2026-11-22).
+/// `confirmed` and `reported` are `(field, url)` pairs in table order.
 pub(crate) struct Platform {
     pub id: &'static str,
     pub name: &'static str,
@@ -825,7 +824,7 @@ pub(crate) struct Swap {
     pub more: Vec<String>,
 }
 
-/// The swap calls for what the video plays (publish-options.mjs swapCalls). `layer_of` names the
+/// Builds swap calls for third-party music and footage used by the video. `layer_of` names the
 /// first layer playing a source; `music` is the library's nearest tracks by `tempo`. A song is
 /// swapped for the nearest track (imported by its id, then set as the layer's src), and a long
 /// official clip is trimmed or replaced by a shot of another scanned video.
@@ -917,8 +916,8 @@ fn track_bpm(track: &kino_ml::catalogs::MusicTrackEntry) -> String {
     }
 }
 
-/// The library's tracks nearest a song's tempo (sound-library.mjs listMusic with bpm
-/// "tempo-12 tempo+12" and the project as seed, then sorted by the distance to the tempo): those
+/// Finds built-in library tracks nearest a song's tempo (within +/-12 BPM, seeded by project
+/// and sorted by tempo distance): those
 /// within the range, nearest first, ties in the project's own order.
 pub(crate) fn nearest_music<'a>(
     music: &'a [kino_ml::catalogs::MusicTrackEntry],
@@ -960,8 +959,7 @@ pub(crate) fn nearest_music<'a>(
     fits.into_iter().map(|(track, _)| track).collect()
 }
 
-/// A song layer's tempo from its saved beats (audio-analysis.mjs saved: the kept `.beats` at this
-/// analysis version), rounded; never a decode here.
+/// Reads a song layer's rounded tempo from its saved `.beats` sidecar without decoding.
 fn saved_tempo(file: &std::path::Path) -> Option<i64> {
     let kept: Value =
         serde_json::from_slice(&std::fs::read(crate::audio_measure::sidecar(file, ".beats")).ok()?)
@@ -1248,8 +1246,7 @@ mod tests {
         assert_eq!(ids, ["newer-wave", "upbeat"]);
         let swaps = swap_calls(&facts, layer_of, &music, Some(120));
         let (named, platforms) = platforms_for("youtube");
-        // The texts engine/platforms.js and publish-options.mjs answer (scratch run of the
-        // original).
+        // Canonical publish-note text formatting assertions.
         assert_eq!(
             publish_text(&facts, named, &platforms, &swaps),
             "Third-party in this video: 1 song (label's Topic channel), 1 clip from verified channels (25 s, a long stretch).
@@ -1271,7 +1268,7 @@ Swaps kino can make (none is applied until you send it; say so to the person fir
   edit {\"ops\":[{\"op\":\"update_layer\",\"layer\":\"Trailer clip\",\"properties\":{\"mediaDuration\":10}}]}
   library {\"topic\":\"footage\",\"scan\":\"all\"}"
         );
-        // The final render's publish line (publish.test.mjs): the brief's platform only, else the
+        // Final render publish line: uses the brief's platform only, else the
         // three most common; nothing found, nothing said.
         let line = publish_line(&facts, "for youtube a YouTube video", "x.credits.txt");
         assert!(

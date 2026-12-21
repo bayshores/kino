@@ -1,6 +1,5 @@
-//! Found sound effects ranked by how they sound, and the person's sound taste, as the original's
-//! `sfx-rank.mjs` (rankSounds), `inspire.mjs` (soundRanks) and `songTaste.mjs` (createSongTaste,
-//! kept for sounds in `<data>/sound-taste.json`).
+//! Ranks found sound effects by audio similarity and user sound taste (persisted in
+//! `<data>/sound-taste.json`).
 //!
 //! Each measured sound effect carries CLAP's vector of its sounding stretch (inspire_sounds.rs,
 //! when the model is installed). A search's words become a CLAP text prompt ("door knock" becomes
@@ -50,7 +49,7 @@ static RANKS: Mutex<VecDeque<(String, Value)>> = Mutex::new(VecDeque::new());
 /// One taste or word-cache write at a time.
 static WRITES: Mutex<()> = Mutex::new(());
 
-/// JavaScript's `Math.round`.
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
@@ -308,7 +307,7 @@ pub(crate) fn rank_sounds(
     kept.into_iter().map(|(row, _)| row).collect()
 }
 
-/// Ranked rows as the original's ranks: `{id: {id, match, taste, score, alike?, why?, order}}`.
+/// Serializes ranked rows as `{id: {id, match, taste, score, alike?, why?, order}}`.
 fn ranks_value(rows: &[Ranked]) -> Value {
     let mut out = Map::new();
     for (index, row) in rows.iter().enumerate() {

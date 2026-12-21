@@ -1,4 +1,4 @@
-//! Waiver matching and stale-waiver detection (`backend/agent/quality.mjs`).
+//! Waiver matching and stale-waiver detection.
 
 use std::collections::HashSet;
 
@@ -9,7 +9,7 @@ use crate::catalog::{RuleSpec, rule_of};
 use crate::check_view::CheckView;
 use crate::types::Finding;
 
-/// Maximum hold length (seconds) waived by a drawn-hold waiver (`footageTiming.js`).
+/// Maximum hold length (seconds) waived by a drawn-hold waiver.
 pub const DRAWN_HOLD_SECONDS: f64 = 1.5;
 
 /// Rules where a waiver on either layer in a pair waives the finding.

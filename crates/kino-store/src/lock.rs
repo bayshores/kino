@@ -51,7 +51,7 @@ impl KeyedMutexPool {
     }
 }
 
-/// Process-wide per-root store serialization pool matching `rootQueues` in `store.mjs`.
+/// Process-wide per-root store serialization pool.
 pub fn global_root_pool() -> &'static KeyedMutexPool {
     static POOL: OnceLock<KeyedMutexPool> = OnceLock::new();
     POOL.get_or_init(KeyedMutexPool::new)
@@ -94,7 +94,7 @@ impl Drop for AdvisoryFileLock {
 }
 
 /// Reentrant async lock combining an in-process Tokio mutex queue and an optional OS advisory
-/// sibling file lock. Matches `AsyncLocalStorage` reentrancy in `backend/project-writes.mjs`.
+/// sibling file lock.
 #[derive(Debug, Clone)]
 pub struct ReentrantLock {
     key: String,

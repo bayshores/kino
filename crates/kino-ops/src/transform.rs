@@ -1,8 +1,5 @@
 //! Alignment, multi-layer transforms, multi-layer editing, selection picking, animation shifts,
 //! and preset-carrying geometry moves.
-//!
-//! Ports `engine/animationShift.js`, `engine/arrange.js`, `engine/selection.js`,
-//! `engine/multiTransform.js`, `engine/multiEdit.js`, and `engine/presetMove.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -36,7 +33,7 @@ fn round6(value: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Animation shift & carry (`engine/animationShift.js`)
+// Animation shift & carry
 // ---------------------------------------------------------------------------
 
 /// Shift `x` and `y` in one animation value map (`from`/`to`/keyframe `value`).
@@ -101,7 +98,7 @@ pub fn shift_animation(animation: &Animation, dx: f64, dy: f64) -> Animation {
 }
 
 /// Carry a layer's animations through a change from `before` to `after` with parent-space linear
-/// transform `[a, b, c, d]` (`engine/animationShift.js carryAnimations`).
+/// transform `[a, b, c, d]`.
 pub fn carry_animations(
     animations: &[Animation],
     before: &Layer,
@@ -254,7 +251,7 @@ pub fn carry_animations(
 }
 
 // ---------------------------------------------------------------------------
-// Alignment (`engine/arrange.js`)
+// Alignment
 // ---------------------------------------------------------------------------
 
 /// Supported alignment action IDs.
@@ -308,7 +305,7 @@ pub fn geometry_of(layer: &Layer, scenes: &[Scene], fonts: Option<&FontRegistry>
     layer.clone()
 }
 
-/// A layer's axis-aligned bounding box in scene pixels (`engine/arrange.js layerWorldBox`).
+/// A layer's axis-aligned bounding box in scene pixels.
 pub fn layer_world_box(
     layer: &Layer,
     layers: &[Layer],
@@ -331,7 +328,7 @@ pub fn layer_world_box(
     })
 }
 
-/// What the selected layers line up with (`engine/arrange.js alignmentReference`).
+/// What the selected layers line up with.
 pub fn alignment_reference(layers: &[Layer], layer_ids: &[String]) -> Option<AlignmentReference> {
     let targets = alignment_targets(layers, layer_ids);
     if targets.is_empty() {
@@ -351,7 +348,7 @@ pub fn alignment_reference(layers: &[Layer], layer_ids: &[String]) -> Option<Ali
     }
 }
 
-/// Alignment reference frame (`engine/arrange.js alignmentFrame`).
+/// Alignment reference frame.
 pub fn alignment_frame(
     scene: &Scene,
     layer_ids: &[String],
@@ -383,7 +380,7 @@ pub fn alignment_frame(
     Some(AlignmentFrame { reference, edges })
 }
 
-/// Distance in scene pixels along the alignment axis (`engine/arrange.js alignmentDistance`).
+/// Distance in scene pixels along the alignment axis.
 pub fn alignment_distance(
     edges: RectEdges,
     frame: RectEdges,
@@ -409,7 +406,7 @@ pub fn alignment_distance(
     }
 }
 
-/// Move a layer and its position animations by `(dx, dy)` scene pixels (`engine/arrange.js`).
+/// Move a layer and its position animations by `(dx, dy)` scene pixels.
 pub fn move_layer_by_world_delta(
     layer: &Layer,
     layers: &[Layer],
@@ -450,7 +447,7 @@ pub fn move_layer_by_world_delta(
     Ok(Some(moved))
 }
 
-/// Align the selected layers of `scene` and return the updated layer copies (`engine/arrange.js`).
+/// Align the selected layers of `scene` and return the updated layer copies.
 pub fn align_layers(
     scene: &Scene,
     layer_ids: &[String],
@@ -479,10 +476,10 @@ pub fn align_layers(
 }
 
 // ---------------------------------------------------------------------------
-// Selection picking & layer quads (`engine/selection.js`)
+// Selection picking & layer quads
 // ---------------------------------------------------------------------------
 
-/// Ancestor group IDs around `id`, nearest first (`engine/selection.js ancestorIds`).
+/// Ancestor group IDs around `id`, nearest first.
 pub fn ancestor_ids(layers: &[Layer], id: &str) -> Vec<String> {
     let by_id: HashMap<&str, &Layer> = layers.iter().map(|l| (l.id.as_str(), l)).collect();
     let Some(layer) = by_id.get(id).copied() else {
@@ -509,7 +506,7 @@ fn selectable_on_canvas(by_id: &HashMap<&str, &Layer>, id: &str) -> bool {
         .all(|a| a.visible && !a.locked)
 }
 
-/// Group-first canvas picking (`engine/selection.js pickLayer`).
+/// Group-first canvas picking.
 pub fn pick_layer(
     layers: &[Layer],
     candidate_ids: &[String],
@@ -548,7 +545,7 @@ pub fn pick_layer(
     chain.into_iter().next()
 }
 
-/// Four corners of `layer` in scene pixels in outline order (`engine/selection.js layerQuad`).
+/// Four corners of `layer` in scene pixels in outline order.
 pub fn layer_quad(layer: &Layer, layers: &[Layer], scenes: &[Scene]) -> [Point; 4] {
     let geom = geometry_of(layer, scenes, None);
     let mat = world_matrix_of(&geom, layers);
@@ -560,7 +557,7 @@ pub fn layer_quad(layer: &Layer, layers: &[Layer], scenes: &[Scene]) -> [Point; 
     ]
 }
 
-/// Deduplicated `ids` sorted topmost (drawn last) first (`engine/selection.js topmostFirst`).
+/// Deduplicated `ids` sorted topmost (drawn last) first.
 pub fn topmost_first(layers: &[Layer], ids: &[String]) -> Vec<String> {
     let order = paint_order(layers);
     let mut seen = HashSet::new();
@@ -574,7 +571,7 @@ pub fn topmost_first(layers: &[Layer], ids: &[String]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Multi-transform (`engine/multiTransform.js`)
+// Multi-transform
 // ---------------------------------------------------------------------------
 
 /// Unlocked visual root layers selected for transformation.
@@ -585,7 +582,7 @@ pub fn transform_targets<'a>(layers: &'a [Layer], selected_ids: &[String]) -> Ve
         .collect()
 }
 
-/// Nudge selected roots by world delta `(dx, dy)` (`engine/multiTransform.js nudgeSelection`).
+/// Nudge selected roots by world delta `(dx, dy)`.
 pub fn nudge_selection(
     layers: &[Layer],
     selected_ids: &[String],
@@ -611,7 +608,7 @@ pub fn nudge_selection(
     Ok(out)
 }
 
-/// World-space bounding box around `targets` (`engine/multiTransform.js selectionBox`).
+/// World-space bounding box around `targets`.
 pub fn selection_box(
     targets: &[&Layer],
     layers: &[Layer],
@@ -642,7 +639,7 @@ pub fn selection_box(
     Some(sized_box(box_around(&corners)?))
 }
 
-/// Scale matrix mapping bounding box `from` to `to` (`engine/multiTransform.js boxScaleMatrix`).
+/// Scale matrix mapping bounding box `from` to `to`.
 pub fn box_scale_matrix(from: BoundingBox, to: BoundingBox) -> Result<Affine2D, OpsError> {
     if !(from.width > 0.0 && from.height > 0.0 && to.width > 0.0 && to.height > 0.0) {
         return Err(OpsError::Operation(
@@ -661,7 +658,7 @@ pub fn box_scale_matrix(from: BoundingBox, to: BoundingBox) -> Result<Affine2D, 
     ))
 }
 
-/// Rotation matrix around `center` by `degrees` (`engine/multiTransform.js rotationAbout`).
+/// Rotation matrix around `center` by `degrees`.
 pub fn rotation_about(center: Point, degrees: f64) -> Affine2D {
     let rad = degrees.to_radians();
     let (s, c) = rad.sin_cos();
@@ -675,14 +672,14 @@ pub fn rotation_about(center: Point, degrees: f64) -> Affine2D {
     )
 }
 
-/// Conjugate world transform `t` into `layer`'s parent space (`engine/multiTransform.js inParentSpace`).
+/// Conjugate world transform `t` into `layer`'s parent space.
 pub fn in_parent_space(layer: &Layer, layers: &[Layer], t: Affine2D) -> Option<Affine2D> {
     let p = parent_matrix_of(layer, layers);
     let to_parent = p.inverse()?;
     Some(to_parent.multiply(t).multiply(p))
 }
 
-/// Scale selected roots by world transform `t` (`engine/multiTransform.js scaleSelection`).
+/// Scale selected roots by world transform `t`.
 pub fn scale_selection(
     start: &[Layer],
     target_ids: &[String],
@@ -731,7 +728,7 @@ pub fn scale_selection(
     Ok(changes)
 }
 
-/// Rotate selected roots by world transform `t` (`engine/multiTransform.js rotateSelection`).
+/// Rotate selected roots by world transform `t`.
 pub fn rotate_selection(
     start: &[Layer],
     target_ids: &[String],
@@ -765,12 +762,12 @@ pub fn rotate_selection(
 }
 
 // ---------------------------------------------------------------------------
-// Multi-layer editing (`engine/multiEdit.js`)
+// Multi-layer editing
 // ---------------------------------------------------------------------------
 
 const PROTECTED_KEYS: &[&str] = &["id", "type", "parentId", "componentSceneId", "src"];
 
-/// True when a multi-layer property edit of `key` applies to `layer` (`engine/multiEdit.js`).
+/// True when a multi-layer property edit of `key` applies to `layer`.
 pub fn can_edit_property(layer: &Layer, key: &str) -> bool {
     if PROTECTED_KEYS.contains(&key) {
         return false;
@@ -836,7 +833,7 @@ pub fn can_edit_property(layer: &Layer, key: &str) -> bool {
     }
 }
 
-/// Shared vs Mixed state for multi-layer inspector fields (`engine/multiEdit.js sharedValue`).
+/// Shared vs Mixed state for multi-layer inspector fields.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SharedState<T> {
     Empty,
@@ -908,7 +905,7 @@ const PLAY_SETTINGS: &[&str] = &[
 ];
 const PLAY_NUMBERS: &[&str] = &["mediaOffset", "mediaDuration", "mediaStart", "volume"];
 
-/// Validate and apply an `update_layers` multi-edit across `layer_ids` (`engine/multiEdit.js`).
+/// Validate and apply an `update_layers` multi-edit across `layer_ids`.
 pub fn edit_layers(
     layers: &[Layer],
     layer_ids: &[String],
@@ -1052,11 +1049,10 @@ pub fn edit_layers(
 }
 
 // ---------------------------------------------------------------------------
-// Preset animation carrying (`engine/presetMove.js`)
+// Preset animation carrying
 // ---------------------------------------------------------------------------
 
-/// Shift preset animations on `after` when `x`, `y`, `width`, or `height` changed from `before`
-/// (`engine/presetMove.js movePresetAnimations`).
+/// Shift preset animations on `after` when `x`, `y`, `width`, or `height` changed from `before`.
 pub fn move_preset_animations(
     before: &Layer,
     after: &Layer,
@@ -1149,8 +1145,7 @@ pub fn move_preset_animations(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Resize math (`engine/transformMath.js`), drag (`selectionTransformDrag.js`),
-//    and numeric field transforms (`selectionTransformFields.js`)
+// 7. Resize math, drag, and numeric field transforms
 // ---------------------------------------------------------------------------
 
 pub const MAX_RESIZE_SIZE: f64 = 65_536.0;
@@ -1202,7 +1197,7 @@ fn require_handle(h: i8, v: i8) -> Result<(), OpsError> {
     Ok(())
 }
 
-/// Fixed point of a box that stays put while handle `(h, v)` is dragged (`transformMath.js`).
+/// Fixed point of a box that stays put while handle `(h, v)` is dragged.
 pub fn fixed_point(
     h: i8,
     v: i8,
@@ -1229,7 +1224,7 @@ pub fn fixed_point(
     })
 }
 
-/// New `(width, height)` after dragging handle `(h, v)` by `(dx, dy)` (`transformMath.js resizeBox`).
+/// New `(width, height)` after dragging handle `(h, v)` by `(dx, dy)`.
 pub fn resize_box(
     start_width: f64,
     start_height: f64,
@@ -1283,7 +1278,7 @@ pub fn resize_box(
     Ok((start_width * ratio, start_height * ratio))
 }
 
-/// Compute `(x, y)` that keeps `fixed` of `start` at the same world point (`transformMath.js placeResized`).
+/// Compute `(x, y)` that keeps `fixed` of `start` at the same world point.
 pub fn place_resized(start: &Layer, next: &Layer, fixed: FixedPoint) -> (f64, f64) {
     let before =
         layer_matrix_of(start).transform_point(fixed.u * start.width, fixed.v * start.height);
@@ -1295,7 +1290,7 @@ pub fn place_resized(start: &Layer, next: &Layer, fixed: FixedPoint) -> (f64, f6
     (before.x - offset.x, before.y - offset.y)
 }
 
-/// Compute Inspector patch when typing `value` into `"width"` or `"height"` (`transformMath.js sizeFieldPatch`).
+/// Compute Inspector patch when typing `value` into `"width"` or `"height"`.
 pub fn size_field_patch(
     layer: &Layer,
     key: &str,
@@ -1340,7 +1335,7 @@ pub fn size_field_patch(
     Ok(patch)
 }
 
-/// Supported numeric resize anchors (`selectionTransformFields.js SELECTION_RESIZE_ANCHORS`).
+/// Supported numeric resize anchors.
 pub const SELECTION_RESIZE_ANCHORS: &[(&str, &str, f64, f64)] = &[
     ("center", "Center", 0.5, 0.5),
     ("top-left", "Top left", 0.0, 0.0),
@@ -1372,8 +1367,7 @@ pub struct SelectionResizeResult {
     pub reason: Option<String>,
 }
 
-/// Calculate a whole selection resize drag, falling back to proportional scaling on uneven stretch
-/// (`selectionTransformDrag.js selectionResizeAt`).
+/// Calculate a whole selection resize drag, falling back to proportional scaling on uneven stretch.
 #[allow(clippy::too_many_arguments)]
 pub fn selection_resize_at(
     start: &[Layer],
@@ -1482,7 +1476,7 @@ pub struct SelectionTransformResult {
     pub reason: Option<String>,
 }
 
-/// Apply numeric scale or rotation fields to a multi-selection (`selectionTransformFields.js`).
+/// Apply numeric scale or rotation fields to a multi-selection.
 #[allow(clippy::too_many_arguments)]
 pub fn selection_transform_from_fields(
     layers: &[Layer],

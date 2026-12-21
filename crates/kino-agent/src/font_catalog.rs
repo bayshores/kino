@@ -1,9 +1,9 @@
-//! kino's font catalog of open-license foundry families (`backend/font-catalog.mjs`, foundry part):
+//! Open-license foundry font catalog:
 //! `assets/foundry-fonts.json` lists each family with its faces, each one file at a pinned GitHub
 //! commit with its SHA-256. A face is fetched the first time an edit names it (set_font, the caption
 //! face), checked against that SHA-256 and its style, and kept as `<data>/fonts/faces/<sha256>.ttf`
-//! with a face record `<data>/fonts/faces/<face key>.json` in the original's shape, so the original
-//! and this app share them. The faces folder stays under 400 MB: past it the oldest font files go
+//! with a face metadata record `<data>/fonts/faces/<face key>.json`. The faces folder stays
+//! under 400 MB: past it the oldest font files go
 //! first (the one just written stays), each with the record that names it.
 //!
 //! Downloads are off when kino runs with no outside connections (`no_outside`, KINO_NO_OUTSIDE=1)
@@ -215,7 +215,7 @@ fn repo_part(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
 }
 
-/// JavaScript's encodeURIComponent.
+/// Percent-encodes a URI component string.
 fn encode_component(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {

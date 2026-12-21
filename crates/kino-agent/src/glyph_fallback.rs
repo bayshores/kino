@@ -1,12 +1,10 @@
-//! Public fallback faces for characters a text's own face lacks, as the original
-//! (`engine/fontFallback.js` `fallbackCatalogIds`, `engine/fontGlyphReferences.js`
-//! `fallbackFontRequests`, `backend/font-selection.mjs` `ensureFallbackFonts`).
+//! Automatic fallback faces for characters missing from a text layer's primary font.
 //!
 //! An edit that sets a text layer's font or changes its text looks for graphemes no face here
 //! draws, and fetches the Noto family of kino's font catalog that draws their script: only the
 //! subsets those graphemes use, and the download asks only for those graphemes, never the
-//! surrounding text. A failure leaves the characters as boxes (check names them), as the
-//! original's agent calls do. Renders draw kept fallback faces through
+//! surrounding text. A failure leaves the characters as boxes (flagged by `check`).
+//! Renders draw kept fallback faces through
 //! `StageMedia::register_fonts` (`register_kept`).
 
 use std::collections::{BTreeSet, HashMap};

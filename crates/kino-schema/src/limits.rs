@@ -1,16 +1,16 @@
-//! Persisted document, media, animation, and store limits ported 1:1 from kino's JS engine.
+//! Persisted document, media, animation, and store limits.
 
-/// Current persisted motion document schema version (`engine/schema.js`).
+/// Current persisted motion document schema version.
 pub const DOCUMENT_VERSION: u32 = 6;
-/// Default font size used by version 1 text layers when migrating v1 -> v2 (`engine/documentMigration.js`).
+/// Default font size used by version 1 text layers when migrating v1 -> v2.
 pub const VERSION_1_FONT_SIZE: f64 = 48.0;
 
-/// Current persisted store file schema version (`backend/store-validation.mjs`).
+/// Current persisted store file schema version.
 pub const STORE_VERSION: u32 = 1;
-/// Current compact screen recording schema version (`engine/recording.js`).
+/// Current compact screen recording schema version.
 pub const RECORDING_VERSION: u32 = 1;
 
-/// Piece envelope format identifier and version (`engine/piece.js`).
+/// Piece envelope format identifier and version.
 pub const PIECE_FORMAT: &str = "kino.piece";
 pub const PIECE_VERSION: u32 = 1;
 pub const PIECE_NAME_MAX: usize = 80;
@@ -26,7 +26,7 @@ pub const MAX_TIME: f64 = 600.0;
 /// Longest media file duration or offset in seconds (24 hours).
 pub const MAX_MEDIA_SECONDS: f64 = 86_400.0;
 
-/// Structural cardinality and tree safety limits (`engine/validate.js`).
+/// Structural cardinality and tree safety limits.
 pub const MAX_SCENES: usize = 100;
 pub const MAX_LAYERS_PER_SCENE: usize = 5_000;
 pub const MAX_LAYERS_TOTAL: usize = 10_000;
@@ -46,14 +46,14 @@ pub const MAX_DIMENSION: f64 = 65_536.0;
 pub const MAX_NUMBER_ABS: f64 = 1e12;
 pub const SCENE_GAP: f64 = 120.0;
 
-/// Typography limits (`engine/letterSpacing.js`, `engine/lineHeight.js`, `engine/textStyleRanges.js`).
+/// Typography limits.
 pub const LETTER_SPACING_LIMIT: f64 = 10_000_000.0;
 pub const LINE_HEIGHT_MIN: f64 = 0.01;
 pub const LINE_HEIGHT_MAX: f64 = 100.0;
 pub const DEFAULT_LINE_HEIGHT: f64 = 1.2;
 pub const MAX_TEXT_STYLE_RANGES: usize = 2_048;
 
-/// Media timing, sound, and filter limits (`engine/mediaTime.js`, `engine/lowpass.js`, `engine/highpass.js`).
+/// Media timing, sound, and filter limits.
 pub const MIN_MEDIA_SPEED: f64 = 0.05;
 pub const MAX_MEDIA_SPEED: f64 = 16.0;
 pub const MAX_VOLUME: f64 = 4.0;
@@ -68,7 +68,7 @@ pub const HIGHPASS_OPEN: f64 = HIGHPASS_MIN;
 pub const MORPH_MIN: f64 = 0.05;
 pub const MORPH_MAX: f64 = 1.0;
 
-/// 2.5D tilt and perspective limits (`engine/tilt.js`).
+/// 2.5D tilt and perspective limits.
 pub const TILT_LIMIT: f64 = 89.0;
 pub const PERSPECTIVE_MIN: f64 = 100.0;
 pub const PERSPECTIVE_MAX: f64 = 100_000.0;
@@ -82,13 +82,13 @@ pub const MAX_STACKED_STROKES: usize = 16;
 pub const MAX_GRADIENT_STOPS: usize = 64;
 pub const MAX_PLAYBACK_WINDOWS: usize = 32;
 
-/// Component nesting and override limits (`engine/model.js`, `engine/componentOverrides.js`).
+/// Component nesting and override limits.
 pub const MAX_COMPONENT_DEPTH: usize = 16;
 pub const MAX_COMPONENT_PATH_SEGMENTS: usize = 17;
 pub const MAX_OVERRIDES_PER_INSTANCE: usize = 500;
 pub const MAX_OVERRIDES_PER_DOCUMENT: usize = 10_000;
 
-/// Tracking pins and screen recording limits (`engine/pin.js`, `engine/recording.js`).
+/// Tracking pins and screen recording limits.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const MAX_PIN_SAMPLES: usize = 3_600;
 pub const MAX_TRACKS: usize = 32;
@@ -112,7 +112,7 @@ pub const SOURCE_MAX_COUNT: usize = 12;
 pub const SOURCE_MAX_NAME: usize = 60;
 pub const SOURCE_MAX_TEXT: usize = 8_000;
 
-/// Storyboard limits (`engine/board.js`).
+/// Storyboard limits.
 pub const BOARD_MAX_SHOTS: usize = 60;
 pub const BOARD_MAX_WHAT: usize = 40;
 pub const BOARD_MAX_WHY: usize = 100;
@@ -127,7 +127,7 @@ pub const BOARD_MAX_TEXT: usize = 200;
 pub const BOARD_MAX_FAMILY: usize = 100;
 pub const BOARD_MAX_MORE: usize = 2;
 
-/// Store and comment limits (`backend/store-validation.mjs`, `backend/comments.mjs`).
+/// Store and comment limits.
 pub const MAX_PROJECT_NAME: usize = 120;
 pub const MAX_FOLDER_NAME: usize = 80;
 pub const MAX_EASING_NAME: usize = 120;
@@ -142,5 +142,5 @@ pub const MAX_COMMENT_COORDINATE: f64 = 1_000_000.0;
 pub const MAX_COMMENT_MENTIONS: usize = 20;
 pub const MAX_COMMENTS_PER_PROJECT: usize = 5_000;
 
-/// Prototype-polluting object keys rejected anywhere in untrusted JSON (`engine/validate.js`).
+/// Prototype-polluting object keys rejected anywhere in untrusted JSON.
 pub const UNSAFE_KEYS: [&str; 3] = ["__proto__", "prototype", "constructor"];

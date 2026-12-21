@@ -1,4 +1,4 @@
-//! `look {mode:"board", page?}` (`backend/agent/board-look.mjs`): the storyboard
+//! `look {mode:"board", page?}`: the storyboard
 //! (`document.board`) as pictures, 4 shots a page, so the person sees every shot before anything
 //! is built. A row per shot: the source frame at the shot's in-point with the crop, the subject
 //! boxes and the eye line, the cropped still with the real font and text (the phone app's covered
@@ -7,8 +7,7 @@
 //! the image gets every measured meaning; the shot's text and sound are quoted as far as the
 //! page's token budget allows.
 //!
-//! Also the ports of `engine/boardMeasure.js shotMeasures` and of `engine/board.js isPlainShot`,
-//! `isUnplannedShot`, `moveWords` and `shotTexts`.
+//! Also includes shot measurement and plain/unplanned shot classification helpers.
 
 use std::collections::HashMap;
 
@@ -43,7 +42,7 @@ const MUSIC_NAME: usize = 24;
 const TEXT_WIDTH: f64 = 0.86;
 /// Quoted texts in the look's text are cut to this many characters.
 const QUOTE: usize = 32;
-/// Prose is about 2.5 characters a token (`backend/meter.mjs estimateTextTokens`).
+/// Prose is about 2.5 characters a token.
 const PROSE_CHARS_PER_TOKEN: f64 = 2.5;
 
 /// Below this share of a box inside the crop, the subject is cut (flag).
@@ -68,7 +67,7 @@ fn js_round(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
 
-/// A number as JavaScript prints it in a template string.
+/// Formats a finite float cleanly (whole numbers without trailing `.0`).
 pub(crate) fn num(value: f64) -> String {
     if value == 0.0 {
         "0".to_string()
@@ -225,7 +224,7 @@ fn inside_share(area: [f64; 4], bounds: [f64; 4]) -> f64 {
     }
 }
 
-/// The numbers for one shot on a video of `width` x `height` (`engine/boardMeasure.js`). A shot
+/// The numbers for one shot on a video of `width` x `height`. A shot
 /// with no media has no numbers, only the text flag; a shot whose crop is not a box is measured
 /// against the whole source frame.
 pub(crate) fn shot_measures(shot: &BoardShot, width: f64, height: f64) -> Measures {
@@ -760,7 +759,7 @@ fn still_scene(shot: &BoardShot, record: Option<&FileFacts>, main: &Scene) -> Sc
 
 // ---- the style frame ---------------------------------------------------------------------------
 // At a storyboard ask, one still of the picked type direction over a real frame of the board's
-// first footage shot (board-look.mjs styleFrameFacts and styleFrameImage). kino has no default
+// first footage shot. kino has no default
 // type, so the person sees the look they pick before anything is built. It uses the board's own
 // type (the first text the board names), else the style spec's fonts with the brief's message, and
 // cases the words as the direction says. No footage, no type direction or no face: no frame.

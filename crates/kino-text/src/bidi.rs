@@ -1,8 +1,7 @@
 //! UAX #9 BiDi paragraph & line reordering, mirrored characters, script itemization,
 //! and unified style + font + BiDi run itemization.
 //!
-//! Ported 1:1 from `engine/textBidi.js` and `engine/textItemization.js` using
-//! `unicode-bidi` and `unicode-script`.
+//! Implemented with `unicode-bidi` and `unicode-script`.
 
 use serde::{Deserialize, Serialize};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
@@ -206,8 +205,6 @@ pub fn bidi_mirrored_char(ch: char) -> Option<char> {
 }
 
 /// Applies UAX #9 L1/L2/L4 + script itemization to a slice `[byte_start, byte_end)` of `context`.
-///
-/// Mirrors `bidiTextLine` in `engine/textBidi.js`.
 pub fn bidi_text_line(context: &BidiContext, byte_start: usize, byte_end: usize) -> BidiLine {
     let start = byte_start.min(context.text.len());
     let end = byte_end.min(context.text.len()).max(start);
@@ -482,7 +479,7 @@ pub struct ItemizedRun {
 }
 
 /// Splits `line_text` (starting at `line_utf16_start` / `line_byte_start` in `bidi`) into
-/// single-face, single-script, single-direction, single-style runs (`textItemization.js`).
+/// single-face, single-script, single-direction, single-style runs.
 pub fn itemize_text(
     line_text: &str,
     line_byte_start: usize,

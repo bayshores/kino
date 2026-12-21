@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::MlError;
 use crate::embeddings::{centered_cosine, cosine_similarity, decode_vector, l2_normalize};
 
-/// Canonical music lane ID-to-prompt pairs matching `backend/music-embed.mjs LANES`.
+/// Canonical music lane ID-to-prompt pairs.
 pub const MUSIC_LANES: &[(&str, &str)] = &[
     (
         "electronic pop",

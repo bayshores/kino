@@ -1,4 +1,4 @@
-//! The voice stem cache (`backend/voice/isolate.mjs`, `media.mjs`): isolate_voice keeps the
+//! Voice stem disk cache: `isolate_voice` stores
 //! stems it made in `<data>/voice/<key>/` (stem.json, voice.flac, background.flac), so the same
 //! file, engine and amount reuse them. The key is the first 32 hex of the sha256 of
 //! `{"format":1,"source":<file sha256>,"engine":..,"engineId":..,"amount":..}`. A folder is
@@ -7,10 +7,9 @@
 //! still in the library. engine-lags.json keeps the delay last measured for each engine, used
 //! when an engine's output is silent.
 //!
-//! The original keeps every folder. Here the cache keeps at most [`STEM_CACHE_ENTRIES`] folders
-//! and [`STEM_CACHE_BYTES`] in all; each time a folder is added the least recently used go
-//! first (a folder's stem.json is touched when it is reused). Work folders a stopped call left
-//! (`.work-`, `.media-`) go after an hour, as `leftover-work.mjs` does.
+//! Bounded LRU cache keeping at most [`STEM_CACHE_ENTRIES`] folders and [`STEM_CACHE_BYTES`]
+//! total (`stem.json` is touched on reuse). Abandoned work folders (`.work-`, `.media-`) are
+//! pruned after one hour.
 
 use std::fs;
 use std::io::Read;
@@ -20,13 +19,13 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-/// Bump when the stems a given input makes would change (`isolate.mjs STEM_FORMAT`).
+/// Bump when the stems a given input makes would change.
 pub const STEM_FORMAT: u32 = 1;
 /// The most stem folders kept; the least recently used go first.
 pub const STEM_CACHE_ENTRIES: usize = 100;
 /// The most bytes all stem folders keep (a 10 minute stereo clip's stems are about 150 MB).
 pub const STEM_CACHE_BYTES: u64 = 2 << 30;
-/// Work folders untouched this long are leftovers of a stopped call (`leftover-work.mjs`).
+/// Work folders untouched this long are leftovers of a stopped call.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// The stems found in one cache folder.
@@ -35,7 +34,7 @@ pub struct CachedStems {
     pub background: PathBuf,
 }
 
-/// JavaScript's number text: 1 for 1.0, 0.75 for 0.75.
+/// Formats a finite float cleanly (`1` for `1.0`, `0.75` for `0.75`).
 fn js_number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         format!("{}", value as i64)
@@ -44,7 +43,7 @@ fn js_number(value: f64) -> String {
     }
 }
 
-/// The cache key of one engine run (`isolate.mjs isolateWith`).
+/// The cache key of one engine run.
 pub fn stem_key(source_sha256: &str, engine: &str, engine_id: &str, amount: f64) -> String {
     let text = format!(
         "{{\"format\":{STEM_FORMAT},\"source\":{},\"engine\":{},\"engineId\":{},\"amount\":{}}}",
@@ -82,7 +81,7 @@ pub fn file_sha256(path: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// A finished folder's stems (`isolate.mjs cachedResult`), marked as used now.
+/// A finished folder's stems, marked as used now.
 pub fn cached(folder: &Path) -> Option<CachedStems> {
     let stem_json = folder.join("stem.json");
     let stem: Value = serde_json::from_slice(&fs::read(&stem_json).ok()?).ok()?;

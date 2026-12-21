@@ -1,5 +1,4 @@
-//! Checkpoint stop state machine (ask, hold, approve, reject, clear) matching
-//! `backend/agent/stops.mjs` and `stops-steps.mjs`.
+//! Checkpoint stop state machine (ask, hold, approve, reject, clear).
 //!
 //! While a project has a waiting stop (or the workspace has an active hold), non-read edits are
 //! blocked until the person answers or the caller explicitly passes `force_stop` / `allow_held`.
@@ -294,8 +293,8 @@ pub fn clear_stop(
     cleared
 }
 
-/// What the brief's controls, else the person's settings, say for one stop kind (stops-steps.mjs
-/// rulesOf with controls.mjs withControls): the skip-under length in seconds (None: never
+/// Resolves the effective rule for one stop kind from brief controls or user settings:
+/// skip-under length in seconds (`None`: never
 /// skipped), whether the stop is allowed without the person, and who said so.
 pub(crate) fn stop_rule(
     state: &AgentState,
@@ -324,7 +323,7 @@ pub(crate) fn stop_rule(
     }
 }
 
-/// What only the person can answer in a stop's ask (stops-steps.mjs forThePerson): the
+/// Returns true when a stop's ask contains items only the user can answer: the
 /// treatments to pick (until one is picked) and, on the storyboard, the bans the agent guessed.
 pub(crate) fn for_the_person(state: &AgentState, kind: &str) -> bool {
     let Some(brief) = state.brief.as_ref() else {
@@ -356,7 +355,7 @@ pub(crate) fn for_the_person(state: &AgentState, kind: &str) -> bool {
 }
 
 /// Closes the waiting round when it no longer stands for what the person would answer, and
-/// returns it (else None), as stops-steps.mjs settleWaiting: the project moved on from the work it
+/// returns it (else `None`): if the project moved on from the work it
 /// showed (`work` is the project's workPrint now, so Trash and back or a new name do not count),
 /// or the video has no such stop now (shorter than the skip-under length): lapsed; or the brief's
 /// controls or the person's settings now allow it and nothing in its ask is theirs alone to
@@ -430,7 +429,7 @@ pub(crate) fn settle_waiting(
     Some(state.stops[index].clone())
 }
 
-/// A stop as the dashboard names it: "rough cut", "color pass" (stops-steps.mjs labelOf).
+/// A stop as the dashboard names it: "rough cut", "color pass".
 fn label_of(kind: &str) -> &str {
     match kind {
         "board" => "storyboard",
@@ -510,9 +509,8 @@ pub struct AnsweredOn<'a> {
     pub work: Option<&'a str>,
 }
 
-/// The person answers the waiting stop `id` in the app (stops-steps.mjs dashboardAnswerStep): the
-/// waiting round settles first, as for the agent's answer (settle_waiting), and a round that no
-/// longer waits is refused in the original's words. Otherwise the answer is recorded, a board
+/// Records the user's dashboard answer to waiting stop `id`: settles the waiting round first
+/// (`settle_waiting`), refusing if it is no longer waiting. Otherwise records the answer, a board
 /// answer freezes or keeps the board (by "dashboard") and names the shots the note names, and the
 /// agent hears it in its inbox.
 pub fn dashboard_answer(

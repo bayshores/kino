@@ -1,5 +1,5 @@
-//! Timed lyrics of a found song from LRCLIB (lrclib.net: free, no key), as the original
-//! (`backend/lyrics-lookup.mjs`). Whisper on a mixed song mishears and loops the words, so a song
+//! Timed lyrics lookup for found songs via LRCLIB (lrclib.net: free, no key).
+//! Whisper on a mixed song mishears and loops the words, so a song
 //! kino took from a search (credit music:<id> or yt:<id>) gets its sung lines from there first.
 //! Only the public artist, title and length leave this computer. The answer is kept beside the
 //! file (`<file>.lyrics-lrclib`, at most 400 lines of 200 characters), so a song is looked up

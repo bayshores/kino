@@ -1,9 +1,6 @@
 //! Automated footage edit planner (`compose_footage`, `plan_edit`, `footage_ops`, `footage_cues`):
 //! seam-locked cuts, beat-range pacing, onset-dense burst passages, impact snapping, deck card
 //! insertion, burned-in subtitle/watermark cropping, and face/saliency framing.
-//! Ported from all 13 modules in `engine/footage/` (`plan.js`, `layout.js`, `burned.js`,
-//! `cards.js`, `cuts.js`, `pace.js`, `refPace.js`, `moments.js`, `ops.js`, `treatments.js`,
-//! `lines.js`, `cueShows.js`, `faceParts.js`).
 
 use std::collections::BTreeMap;
 
@@ -228,7 +225,7 @@ pub struct FootageEditResult {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Face / Saliency Framing (`engine/footage/layout.js`, `faceParts.js`, `cueShows.js`)
+// 1. Face / Saliency Framing
 // ---------------------------------------------------------------------------
 
 /// Compute a cover-fill rectangle (preserving source aspect, covering entire frame) centered on `(focus_x, focus_y)`.
@@ -337,12 +334,12 @@ pub fn shot_layout(
     (base, false)
 }
 
-/// Alias matching JS `frameShot`.
+/// Computes the framed crop box for a footage clip inside `(frame_w, frame_h)`.
 pub fn frame_shot(clip: &FootageClip, frame_w: f64, frame_h: f64) -> RectBox {
     shot_layout(clip, frame_w, frame_h, true).0
 }
 
-/// Map a visual tag/cue label to human-readable description (`engine/footage/cueShows.js`).
+/// Map a visual tag/cue label to human-readable description.
 pub fn cue_shows(tags: &[String]) -> String {
     if tags.is_empty() {
         return "footage beat".to_string();
@@ -351,7 +348,7 @@ pub fn cue_shows(tags: &[String]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Burned-in Subtitle / Mark Cropping (`engine/footage/burned.js`)
+// 2. Burned-in Subtitle / Mark Cropping
 // ---------------------------------------------------------------------------
 
 /// Summary facts about burned-in subtitles and marks on a clip.
@@ -458,7 +455,7 @@ pub fn clean_shift(frame_h: f64, bottom_band: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Beat-Range Pacing, Impact Snapping & Speech (`pace.js`, `refPace.js`, `cuts.js`, `moments.js`)
+// 3. Beat-Range Pacing, Impact Snapping & Speech
 // ---------------------------------------------------------------------------
 
 /// Beat-range pace bounds `(min_shot_s, target_shot_s, max_shot_s)`.
@@ -797,7 +794,7 @@ pub fn footage_brand(name: &str, accent: Option<&str>) -> Brand {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Full Footage Edit Planner (`plan.js`, `cards.js`, `ops.js`)
+// 4. Full Footage Edit Planner
 // ---------------------------------------------------------------------------
 
 /// Plan a complete seam-locked footage edit with beat-range pacing, impact snapping,
@@ -1051,7 +1048,7 @@ pub fn compose_footage(input: &FootagePlanInput) -> Result<FootageEditResult, Bl
     })
 }
 
-/// Alias matching JS `planEdit`.
+/// Plans a full footage edit from the supplied clips, cues, and pacing inputs.
 pub fn plan_edit(input: &FootagePlanInput) -> Result<FootageEditResult, BlocksError> {
     compose_footage(input)
 }

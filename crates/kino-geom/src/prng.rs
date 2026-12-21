@@ -1,9 +1,9 @@
-//! Deterministic PRNGs and bit-exact hashes matching kino's JS engine.
+//! Deterministic PRNGs and bit-exact 32-bit hashes.
 
 /// Default mulberry32 seed used by kino's script runtime (`"kino"` in ASCII).
 pub const KINO_DEFAULT_SEED: u32 = 0x6b69_6e6f;
 
-/// Chris Wellons' `lowbias32` 32-bit integer hash matching JS `Math.imul` bit-for-bit.
+/// Chris Wellons' `lowbias32` 32-bit integer hash using wrapping 32-bit multiplication.
 #[inline]
 pub fn lowbias32(mut h: u32) -> u32 {
     h ^= h >> 16;
@@ -14,7 +14,7 @@ pub fn lowbias32(mut h: u32) -> u32 {
     h
 }
 
-/// One mixing step of kino's `behavior.js` integer hash.
+/// One mixing step of kino's behavior integer hash.
 #[inline]
 pub fn behavior_hash_step(state: u32, value: u32) -> u32 {
     let mut s = (state ^ value).wrapping_mul(0x7feb_352d);
@@ -24,7 +24,7 @@ pub fn behavior_hash_step(state: u32, value: u32) -> u32 {
     s
 }
 
-/// 32-bit unsigned integer hash of a slice of signed 32-bit values matching `behavior.js`.
+/// 32-bit unsigned integer hash of a slice of signed 32-bit values.
 pub fn behavior_hash_u32(values: &[i32]) -> u32 {
     let mut state: u32 = 0x9e37_79b9;
     for &value in values {
@@ -33,12 +33,12 @@ pub fn behavior_hash_u32(values: &[i32]) -> u32 {
     state
 }
 
-/// Deterministic hash of integer values mapped to `[-1.0, 1.0]`, matching `behavior.js`.
+/// Deterministic hash of integer values mapped to `[-1.0, 1.0]`.
 pub fn behavior_hash(values: &[i32]) -> f64 {
     (behavior_hash_u32(values) as f64 / 0xffff_ffffu32 as f64) * 2.0 - 1.0
 }
 
-/// String key hash matching `behavior.js` `keyNumber` (UTF-16 code units, base 31, wrapping i32).
+/// String key hash over UTF-16 code units (base 31, wrapping i32).
 pub fn key_number(key: &str) -> i32 {
     let mut value: i32 = 0;
     for unit in key.encode_utf16() {
@@ -53,7 +53,7 @@ pub fn quintic_fade(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// Smooth 1D value noise in `[-1.0, 1.0]` matching `behavior.js` `noise1`.
+/// Smooth 1D value noise in `[-1.0, 1.0]`.
 pub fn noise1(seed: i32, channel: i32, x: f64) -> f64 {
     if !x.is_finite() {
         return 0.0;
@@ -65,7 +65,7 @@ pub fn noise1(seed: i32, channel: i32, x: f64) -> f64 {
     a + (b - a) * quintic_fade(x - index_f)
 }
 
-/// Mulberry32 deterministic PRNG matching `scriptRuntime.js` bit-for-bit.
+/// Mulberry32 deterministic 32-bit PRNG.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mulberry32 {
     state: u32,
@@ -102,7 +102,7 @@ impl Mulberry32 {
         (self.next_u32() as f64) / 4_294_967_296.0
     }
 
-    /// Fills `dest` with deterministic bytes using the same progression as `scriptRuntime.js`.
+    /// Fills `dest` with deterministic bytes from the PRNG sequence.
     pub fn fill_bytes(&mut self, dest: &mut [u8]) {
         for slot in dest.iter_mut() {
             *slot = (self.next_f64() * 256.0).floor() as u8;
@@ -115,7 +115,7 @@ pub const fn mulberry32(seed: u32) -> Mulberry32 {
     Mulberry32::new(seed)
 }
 
-/// 32-bit avalanche mixer matching `expression.js` `mix32`.
+/// 32-bit avalanche mixer.
 #[inline]
 pub fn mix32(mut h: u32) -> u32 {
     h ^= h >> 16;
@@ -136,7 +136,7 @@ pub fn expr_seed_state(seed: f64) -> u32 {
     mix32(s.wrapping_mul(0x9e37_79b1).wrapping_add(0x632b_e5ab))
 }
 
-/// Bit-level IEEE-754 `f64` hash matching `expression.js` `hashFloat`.
+/// Bit-level IEEE-754 `f64` hash.
 ///
 /// Normalizes `-0.0` to `+0.0` so both zero signs produce identical hashes.
 #[inline]
@@ -149,9 +149,9 @@ pub fn hash_f64(mut h: u32, x: f64) -> u32 {
     mix32(h.wrapping_add(hi).wrapping_add(0x27d4_eb2f))
 }
 
-/// Deterministic hash matching `linkedComponents.js` `stableHash(value, salt)` character-for-character.
+/// Deterministic 8-hex-character hash for linked component ID derivation.
 ///
-/// Mirrors JS `second ^= second >>> 13` producing a signed 32-bit integer before `toString(16).padStart(8, "0")`.
+/// Uses logical right shift (`second ^= second >> 13`) before formatting as zero-padded hex.
 pub fn stable_hash_with_salt(value: &str, salt: u32) -> String {
     let mut first = 0x811c_9dc5u32 ^ salt;
     let mut second_u = 0x9e37_79b9u32.wrapping_add(salt);
@@ -177,7 +177,7 @@ pub fn stable_hash_with_salt(value: &str, salt: u32) -> String {
     format!("{first:08x}{second_str}")
 }
 
-/// Deterministic 16-hex-character hash with `salt = 0`, matching `linkedComponents.js` `stableHash`.
+/// Deterministic 16-hex-character hash with `salt = 0`.
 pub fn stable_hash(value: &str) -> String {
     stable_hash_with_salt(value, 0)
 }
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn lowbias32_matches_js_imul() {
-        // Verified against Node.js Math.imul implementation.
+        // Canonical lowbias32 reference values.
         assert_eq!(lowbias32(0), 0);
         assert_eq!(lowbias32(1), 0x6889_90c0);
         assert_eq!(lowbias32(42), 0x1727_33c2);

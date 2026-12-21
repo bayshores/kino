@@ -1256,8 +1256,7 @@ async fn clip_sound_line(
 const HEARD_SHOWN: usize = 4;
 
 /// A found clip's shot code (`F1.3`, or `F1` without a shot number), from its record's `footage`
-/// and the project's found videos (`footage` in the agent state), as the original's foundClipTag
-/// label; `None` for a clip of the person's own.
+/// and the project's found videos (`footage` in agent state); `None` for user-owned clips.
 pub(crate) fn found_clip_label(
     record: &kino_store::MediaRecord,
     footage: Option<&Value>,

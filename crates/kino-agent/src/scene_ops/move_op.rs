@@ -1,7 +1,6 @@
 //! The `move` op: a set piece built from the scene's layers (the moves in
 //! `kino_blocks::scene::moves`). The same id again takes away what the move made before and makes
 //! it again from its saved settings plus the changes; `remove:true` takes it away.
-//! Port of the move steps in `backend/agent/blocks.mjs` and `backend/agent/blocks-translate.mjs`.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -607,8 +606,8 @@ impl SceneBuilder<'_> {
         Ok(DocExpansion { operations, notes })
     }
 
-    /// What was measured in the project's files, for the moves that read it (`blocks.mjs`
-    /// `applyMove`): file sizes, hold patterns, picture/cutout alpha grids (`pictureAlpha`),
+    /// Collects cached media measurements needed by moves: file sizes, hold patterns,
+    /// picture/cutout alpha grids (`pictureAlpha`),
     /// saved subject/people boxes (`subjectSamples`), shot colors + luma splits (`shotColor`),
     /// and saved clip events (`cueFactsOf`). Never decodes 4K; caches are bounded.
     fn move_facts(
@@ -1049,7 +1048,7 @@ fn cache_put<K: PartialEq, V>(cache: &Mutex<Vec<(K, V)>>, key: K, value: V) {
     guard.push((key, value));
 }
 
-/// Builds an `AlphaGrid` from RGBA bytes (`picture-alpha.mjs` `pictureAlpha`).
+/// Builds an `AlphaGrid` from RGBA bytes.
 pub(crate) fn alpha_grid_from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<AlphaGrid> {
     if width == 0 || height == 0 {
         return None;
@@ -1234,8 +1233,7 @@ fn video_alpha_grid(
     grid
 }
 
-/// `{h, s, l}` of the strongest hue in RGBA bytes, or `None` for a gray picture
-/// (`shot-color.mjs` `dominantHue`).
+/// `{h, s, l}` of the strongest hue in RGBA bytes, or `None` for a gray picture.
 pub(crate) fn dominant_hue(data: &[u8]) -> Option<(f64, f64, f64)> {
     let mut weight = [0.0f64; HUE_BINS];
     let mut sat = [0.0f64; HUE_BINS];
@@ -1280,8 +1278,8 @@ pub(crate) fn dominant_hue(data: &[u8]) -> Option<(f64, f64, f64)> {
     ))
 }
 
-/// Where the picture's Rec.709 luma splits into its darkest, middle and lightest thirds
-/// (`shot-color.mjs` `lumaSplit`): `{ at: [low, high], gaps: [g1, g2] }`.
+/// Where the picture's Rec.709 luma splits into its darkest, middle, and lightest thirds:
+/// `{ at: [low, high], gaps: [g1, g2] }`.
 pub(crate) fn luma_split(data: &[u8]) -> Option<Value> {
     let mut bins = [0u32; 256];
     let mut total = 0u64;
@@ -1334,7 +1332,7 @@ pub(crate) fn luma_split(data: &[u8]) -> Option<Value> {
     Some(json!({ "at": [at1, at2], "gaps": [g1, g2] }))
 }
 
-/// Dominant hue + luma thirds from RGBA bytes (`shot-color.mjs` `shotColor`).
+/// Dominant hue + luma thirds from RGBA bytes.
 pub(crate) fn shot_color_from_rgba(data: &[u8]) -> Value {
     let tones = luma_split(data).unwrap_or(Value::Null);
     match dominant_hue(data) {
@@ -1400,7 +1398,7 @@ fn measure_shot_color(
 }
 
 /// Reads saved `.footage-v2` impact and light events for up to 12 video layers in `scene` and
-/// maps them onto scene time (`blocks.mjs` `cueFactsOf`). Never runs a new heavy decode.
+/// maps them onto scene time. Never runs a new heavy decode.
 fn cue_events_of(library: &MediaLibrary, scene: &Scene) -> Vec<Value> {
     let mut events = Vec::new();
     for layer in scene

@@ -21,7 +21,7 @@ pub(crate) const RECENT_HOUSE_PROJECTS: usize = 15;
 const IDEA_SPINE: [&str; 6] = ["hook", "problem", "turn", "signature", "payoff", "end"];
 const APPROVING: &str = "<their words approving it>";
 
-/// The faces each kind of edit offers (engine/typeKinds.js KIND_FACES): what the kind is, and its
+/// The faces each kind of edit offers: what the kind is, and its
 /// curated pairs as (display, caption) families drawn from the open-foundry catalog
 /// (`assets/foundry-fonts.json`, `font_catalog.rs`) paired with clean readable body faces.
 struct KindFaces {
@@ -353,7 +353,7 @@ pub(crate) fn sketch_picked_fonts(state: &AgentState) -> Option<(String, Option<
     None
 }
 
-/// The kind of edit words describe (typeKinds.js editKind), tried in the original's order.
+/// The kind of edit words describe, tried in the original's order.
 fn edit_kind(text: &str) -> Option<&'static str> {
     static KIND_WORDS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         [
@@ -372,7 +372,7 @@ fn edit_kind(text: &str) -> Option<&'static str> {
         .map(|(kind, _)| *kind)
 }
 
-/// The brief's own words, joined (typeKinds.js briefWords).
+/// The brief's own words, joined.
 pub(crate) fn brief_words(brief: &Value) -> String {
     [
         "ask",
@@ -401,7 +401,7 @@ fn has_text(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !text.trim().is_empty())
 }
 
-/// The first value that is not missing (JavaScript's `a ?? b`).
+/// Returns the first non-null value in `values`.
 fn first_set<'a>(values: &[&'a Value]) -> &'a Value {
     values
         .iter()

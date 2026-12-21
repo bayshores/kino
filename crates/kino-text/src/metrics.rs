@@ -1,7 +1,4 @@
 //! Letter spacing, line height, and fixed per-letter jitter metrics.
-//!
-//! Ported 1:1 from `engine/letterSpacing.js`, `engine/lineHeight.js`,
-//! `engine/letterJitter.js`, and `engine/textLoop.js` (`noise`).
 
 use serde::{Deserialize, Serialize};
 
@@ -114,7 +111,7 @@ pub fn line_height_preset_to(current: Option<f64>) -> f64 {
     next.min(LINE_HEIGHT_MAX)
 }
 
-/// Deterministic integer hash noise in `[-1.0, 1.0]`, matching `textLoop.js` `noise()`.
+/// Deterministic integer hash noise in `[-1.0, 1.0]`.
 pub fn text_loop_noise(seed: u32, index: u32, step: u32, channel: u32) -> f64 {
     let mut hash: u32 = 0x9e37_79b9;
     for value in [seed, index, step, channel] {

@@ -1,7 +1,5 @@
 //! Versioned clipboard envelopes for layers, animations, and scenes, with component closure
 //! bundling, font/media relinking, animation value rebasing, and paste-and-replace.
-//!
-//! Ports `engine/layerClipboard.js`, `engine/sceneClipboard.js`, and `engine/layerPasteReplace.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -28,7 +26,7 @@ use crate::grouping::{
 };
 use crate::transform::geometry_of;
 
-/// Clipboard envelope schema version (`engine/layerClipboard.js CLIPBOARD_VERSION`).
+/// Clipboard envelope schema version.
 pub const CLIPBOARD_VERSION: u32 = 6;
 /// Clipboard envelope format identifier.
 pub const CLIPBOARD_FORMAT: &str = "kino.clipboard";
@@ -189,7 +187,7 @@ fn is_media_source(src: &str) -> bool {
         && ext.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Collect uploaded media & font file references from `layers` (`engine/layerClipboard.js`).
+/// Collect uploaded media & font file references from `layers`.
 pub fn media_references(layers: &[Layer]) -> Vec<ClipboardMediaRef> {
     let mut found: BTreeMap<String, ClipboardMediaRef> = BTreeMap::new();
     let mut add = |src: &str, media_type: &str, name: &str, dur: f64| {
@@ -612,7 +610,7 @@ pub struct PasteLayersResult {
     pub text_layers: Vec<Layer>,
 }
 
-/// Paste a layer clipboard envelope into `scene_id` (`engine/layerClipboard.js pasteLayers`).
+/// Paste a layer clipboard envelope into `scene_id`.
 pub fn paste_layers(
     document: &Document,
     scene_id: &str,
@@ -1031,7 +1029,7 @@ pub fn paste_layers(
     })
 }
 
-/// Duplicate layers in place via copy + paste (`engine/layerClipboard.js duplicateLayers`).
+/// Duplicate layers in place via copy + paste.
 pub fn duplicate_layers(
     document: &Document,
     scene_id: &str,
@@ -1043,7 +1041,7 @@ pub fn duplicate_layers(
 }
 
 // ---------------------------------------------------------------------------
-// Animation clipboard & value rebasing (`engine/layerClipboard.js`)
+// Animation clipboard & value rebasing
 // ---------------------------------------------------------------------------
 
 fn shifted_range(key: &str) -> Option<(f64, f64)> {
@@ -1193,7 +1191,7 @@ pub struct PasteAnimationsResult {
     pub skipped: Vec<SkippedLayerAnimation>,
 }
 
-/// Paste an animation clipboard envelope onto target layers (`engine/layerClipboard.js`).
+/// Paste an animation clipboard envelope onto target layers.
 pub fn paste_animations(
     document: &Document,
     scene_id: &str,
@@ -1397,7 +1395,7 @@ pub fn paste_animations(
 }
 
 // ---------------------------------------------------------------------------
-// Scene clipboard (`engine/sceneClipboard.js`)
+// Scene clipboard
 // ---------------------------------------------------------------------------
 
 /// Copy one scene and its layer contents into a `kino.clipboard` scene envelope.
@@ -1514,7 +1512,7 @@ pub fn paste_scene(
 }
 
 // ---------------------------------------------------------------------------
-// Paste and Replace (`engine/layerPasteReplace.js`)
+// Paste and Replace
 // ---------------------------------------------------------------------------
 
 /// Result of `paste_replace_layers`.
@@ -1527,7 +1525,7 @@ pub struct PasteReplaceResult {
 }
 
 /// Replace each target layer with a single-root layer clipboard subtree while preserving IDs,
-/// names, hierarchy slots, centers, and compatible animations (`engine/layerPasteReplace.js`).
+/// names, hierarchy slots, centers, and compatible animations.
 pub fn paste_replace_layers(
     document: &Document,
     scene_id: &str,

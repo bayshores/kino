@@ -1,7 +1,4 @@
 //! Footage, camera, screen, subject, and clip-sync quality rules (20 rules).
-//!
-//! Ported from `engine/quality/rules/footage.js`, `camera.js`, `screens.js`, `people.js`,
-//! `sourcePixels.js` (`low_fps_motion`), and `sync.js`.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -168,7 +165,7 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         .collect()
 }
 
-/// `frozen_footage`: video clip filling >=30% of the frame stopped/held for >=0.3s (`rules/footageTiming.js:227-277`).
+/// `frozen_footage`: video clip filling >=30% of the frame stopped/held for >=0.3s.
 pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const FREEZE_MIN: f64 = 0.3;
     const FREEZE_WINDOW: f64 = 0.25;
@@ -808,7 +805,7 @@ pub fn check_narrow_window(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
     out
 }
 
-/// `clip_reuse`: in >=15s video with 4+ full-frame files, same file moment fills frame 4+ times, repeats >35%, or one file >60% while another is unused (`rules/footageTiming.js:414-481`).
+/// `clip_reuse`: in >=15s video with 4+ full-frame files, same file moment fills frame 4+ times, repeats >35%, or one file >60% while another is unused.
 pub fn check_clip_reuse(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if view.duration < 15.0 {
         return Vec::new();
@@ -1397,7 +1394,7 @@ pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     out
 }
 
-/// `transition_dip`: dissolve fades both shots at once so <85% of the frame stays covered (`rules/camera.js:356-388`).
+/// `transition_dip`: dissolve fades both shots at once so <85% of the frame stays covered.
 pub fn check_transition_dip(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const LO: f64 = 0.05;
     const HI: f64 = 0.95;

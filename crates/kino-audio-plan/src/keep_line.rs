@@ -1,7 +1,5 @@
 //! Keep-line fuzzy matching, non-destructive line gating (`Line mute`/`Line up`/`Line down`),
 //! shared-bed LUFS music leveling, beat/downbeat/section-cue return timing, and peak-cap receipt updates.
-//!
-//! Ported 1:1 from `engine/keepLine.js` and `engine/keepLineMix.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -148,7 +146,7 @@ pub struct FoundLine {
     pub note: Option<String>,
 }
 
-/// Leniently match `line` inside `words` (`engine/keepLine.js findLine`).
+/// Leniently match `line` inside `words`.
 ///
 /// Order of attempts:
 /// 1. Exact key match.
@@ -1758,7 +1756,7 @@ fn song_under_factor(
 
 // ---------------------------------------------------------------- apply_keep_line
 
-/// Apply `keep_line` to `document` in place (`engine/keepLine.js applyKeepLine`).
+/// Apply `keep_line` to `document` in place.
 pub fn apply_keep_line(
     document: &mut Document,
     op: &KeepLineOp,
@@ -3954,8 +3952,8 @@ pub fn apply_keep_line(
     })
 }
 
-/// Update a `KeepLineReceipt` in place after the peak cap lowers the kept line by `delta_db` (< 0)
-/// (`engine/keepLineMix.js lowerKeptLine`). Returns `true` if any field was updated.
+/// Update a `KeepLineReceipt` in place after the peak cap lowers the kept line by `delta_db` (< 0).
+/// Returns `true` if any field was updated.
 pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
     if delta_db.is_nan() || delta_db >= 0.0 {
         return false;

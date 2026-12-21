@@ -1,8 +1,4 @@
 //! Captions, subtitles, looks, paging, placeholders, and lyrics.
-//!
-//! Ported 1:1 from `engine/subtitles.js`, `engine/captionPaging.js`,
-//! `engine/captionLooks.js`, `engine/captionLayers.js`,
-//! `engine/placeholderText.js`, and `engine/lyrics.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -168,12 +164,12 @@ impl TextMeasurer for DefaultTextMeasurer {
     }
 }
 
-// ---------------------------------------------------------------- subtitles.js
+// ---------------------------------------------------------------- Subtitles
 
 pub const MAX_SUBTITLE_EVENTS: usize = 2000;
 pub const MAX_SUBTITLE_CHARACTERS: usize = 1_000_000;
 
-/// One parsed or formatted subtitle event (`subtitles.js`).
+/// One parsed or formatted subtitle event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleEvent {
@@ -623,7 +619,7 @@ pub fn format_vtt(events: &[SubtitleEvent]) -> String {
     format!("WEBVTT\n\n{body}")
 }
 
-// ---------------------------------------------------------------- captionPaging.js
+// ---------------------------------------------------------------- Caption paging
 
 /// Timed-text subtitle limits (`SUBTITLE_LIMITS`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1195,7 +1191,7 @@ where
     })
 }
 
-// ---------------------------------------------------------------- captionLooks.js
+// ---------------------------------------------------------------- Caption looks
 
 pub const DEFAULT_ACCENT: &str = "#FFD84D";
 pub const DARK_FILL: &str = "#111111";
@@ -1736,7 +1732,7 @@ fn block_top(scene: &Scene, position: &str, height: f64) -> f64 {
     }
 }
 
-// ---------------------------------------------------------------- captionLayers.js
+// ---------------------------------------------------------------- Caption layers
 
 pub const CAPTION_POSITIONS: &[&str] = &["bottom", "middle", "top"];
 pub const CAPTION_APPEARS: &[&str] = &["cut", "fade"];
@@ -3267,7 +3263,7 @@ pub fn apply_add_captions(
     Ok(report)
 }
 
-// ---------------------------------------------------------------- placeholderText.js
+// ---------------------------------------------------------------- Placeholder text
 
 const STAND_IN_WORDS: &[&str] = &[
     "lyric", "lyrics", "caption", "title", "text", "headline", "heading", "subtitle", "subhead",
@@ -3475,7 +3471,7 @@ pub fn placeholders_in(texts: &[(String, String)]) -> Vec<PlaceholderMatch> {
     found
 }
 
-// ---------------------------------------------------------------- lyrics.js
+// ---------------------------------------------------------------- Lyrics
 
 const MAX_LINE_WORDS: usize = 8;
 const MAX_LINE_CHARACTERS: usize = 44;

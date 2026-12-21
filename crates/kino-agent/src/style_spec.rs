@@ -1,5 +1,5 @@
-//! The brief's style spec (notes {action:"brief", fields:{style}}), as the original's style.mjs
-//! checks, merges and stores it: styleProblem (every problem in one answer), mergeStyle (a
+//! Brief style-spec validation, partial merging, and normalization for
+//! `notes {action:"brief", fields:{style}}`: `style_problem` (collects all problems), `merge_style` (a
 //! partial update over the saved spec, with where each list came from and the waiver a changed
 //! direction drops) and cleanStyle (the spec as saved: trimmed, without empty lists).
 //! Plain functions over JSON; nothing is read or written here.

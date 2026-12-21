@@ -1,7 +1,5 @@
 //! Stem-free spectral-flux onset, tempo, beat, and bar-grid detection, plus `detect_beats`
 //! cue generation and retime cue tracking.
-//!
-//! Ported 1:1 from `engine/beatDetection.js`, `engine/songBars.js`, and `engine/beatCues.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
@@ -19,7 +17,7 @@ use crate::common::{
     with_cues,
 };
 
-// ---------------------------------------------------------------- beatDetection.js constants
+// ---------------------------------------------------------------- Beat detection constants
 
 pub const BEAT_ANALYSIS_VERSION: u32 = 8;
 pub const MIN_BPM: f64 = 60.0;
@@ -37,12 +35,12 @@ const FASTER: f64 = 0.85;
 const HALVE: f64 = 0.7;
 const DOUBLE: f64 = 0.15;
 
-// songBars.js constants
+// Song bar constants
 const BEATS_PER_BAR: usize = 4;
 const ONSET_REACH: f64 = 0.035;
 const ONSET_SHARE: f64 = 0.5;
 
-// beatCues.js constants
+// Beat cue constants
 const ACCENT_FLOOR: f64 = 0.3;
 const PHRASE_BARS: usize = 8;
 const BARS_PER_ACCENT: f64 = 4.0;
@@ -112,7 +110,7 @@ pub struct SongSection {
     pub bar: Option<usize>,
 }
 
-/// Measured bar lines of a song (`songBars.js barLines`).
+/// Measured bar lines of a song.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarLinesResult {
@@ -122,7 +120,7 @@ pub struct BarLinesResult {
     pub downbeat: f64,
 }
 
-/// Constant bar grid for `plan_fit_music` (`fitMusic.js barGrid`).
+/// Constant bar grid for `plan_fit_music`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarGrid {
@@ -148,7 +146,7 @@ pub struct PlacedOnset {
     pub rank: Option<u32>,
 }
 
-/// Parameters for `detect_beats` (`engine/beatCues.js applyDetectBeats`).
+/// Parameters for `detect_beats`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectBeatsOp {
@@ -1188,7 +1186,7 @@ pub fn analyze_beats_with_range(
     result
 }
 
-// ---------------------------------------------------------------- songBars.js & barGrid
+// ---------------------------------------------------------------- Song bars & bar grid
 
 fn nearest_index(times: &[f64], time: f64) -> usize {
     let mut best = 0usize;
@@ -1200,7 +1198,7 @@ fn nearest_index(times: &[f64], time: f64) -> usize {
     best
 }
 
-/// Vote which beat modulo 4 starts the bar (0..4) (`songBars.js downbeatPhase`).
+/// Vote which beat modulo 4 starts the bar (0..4).
 pub fn downbeat_phase(analysis: &BeatAnalysis, sections: &[SongSection]) -> usize {
     let beats = &analysis.beats;
     if beats.len() < BEATS_PER_BAR {
@@ -1258,7 +1256,7 @@ pub fn downbeat_phase(analysis: &BeatAnalysis, sections: &[SongSection]) -> usiz
     best_phase
 }
 
-/// Measured bar lines from a beat analysis (`songBars.js barLines`).
+/// Measured bar lines from a beat analysis.
 pub fn bar_lines(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<BarLinesResult> {
     let beats: Vec<f64> = analysis
         .beats
@@ -1314,7 +1312,7 @@ pub fn bar_lines(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<Ba
     })
 }
 
-/// Index of the bar line nearest `time` (`songBars.js barIndexAt`).
+/// Index of the bar line nearest `time`.
 pub fn bar_index_at(lines: &[f64], time: f64) -> usize {
     if lines.is_empty() {
         return 0;
@@ -1330,7 +1328,7 @@ pub fn bar_index_at(lines: &[f64], time: f64) -> usize {
     best
 }
 
-/// Index of the bar containing `time`: last line at or before `time` (`songBars.js barOf`).
+/// Index of the bar containing `time`: last line at or before `time`.
 pub fn bar_of(lines: &[f64], time: f64) -> usize {
     let mut index = 0usize;
     for (i, &line) in lines.iter().enumerate().skip(1) {
@@ -1343,7 +1341,7 @@ pub fn bar_of(lines: &[f64], time: f64) -> usize {
     index
 }
 
-/// Constant bar grid for `plan_fit_music` (`fitMusic.js barGrid`).
+/// Constant bar grid for `plan_fit_music`.
 pub fn bar_grid(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<BarGrid> {
     let beat = analysis
         .period
@@ -1378,7 +1376,7 @@ pub fn bar_grid(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<Bar
     })
 }
 
-// ---------------------------------------------------------------- beatCues.js
+// ---------------------------------------------------------------- Beat cues
 
 fn is_sound_type(lt: LayerType) -> bool {
     matches!(lt, LayerType::Audio | LayerType::Video)
@@ -1388,7 +1386,7 @@ fn is_beat_cue(cue: &Cue) -> bool {
     MUSIC_CUE_KINDS.contains(&cue.kind)
 }
 
-/// Map source file times onto the scene clock for `layer` (`beatCues.js sceneTimes`).
+/// Map source file times onto the scene clock for `layer`.
 pub fn scene_times(layer: &Layer, scene_duration: f64, times: &[f64]) -> Vec<f64> {
     let Some(range) = media_playback_range(layer, scene_duration) else {
         return Vec::new();
@@ -1441,7 +1439,7 @@ fn file_span(layer: &Layer, range: MediaPlaybackRange) -> (f64, f64) {
     }
 }
 
-/// Pick section-top accent onsets (`beatCues.js pickAccents`).
+/// Pick section-top accent onsets.
 pub fn pick_accents(
     onsets: &[PlacedOnset],
     beats: &[PlacedBeat],
@@ -1609,7 +1607,7 @@ fn animations_on_moved_cues(document: &Document, before: &[Cue]) -> Vec<MovedCue
     found
 }
 
-/// Apply `detect_beats` to `document` in place (`beatCues.js applyDetectBeats`).
+/// Apply `detect_beats` to `document` in place.
 pub fn apply_detect_beats(
     document: &mut Document,
     op: &DetectBeatsOp,
@@ -1831,7 +1829,7 @@ pub fn apply_detect_beats(
     })
 }
 
-/// Shift beat/onset/accent cues and `document.rhythm` after a scene retime (`beatCues.js moveBeatCues`).
+/// Shift beat/onset/accent cues and `document.rhythm` after a scene retime.
 pub fn move_beat_cues(
     document: &mut Document,
     scene_id: &str,

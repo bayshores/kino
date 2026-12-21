@@ -1,4 +1,4 @@
-//! The one-word treatments of compose {footage} (`engine/footage/treatments.js`): captions,
+//! The one-word treatments of compose {footage}: captions,
 //! camera, transitions and cutting density together, then varied by the project's deck and seed.
 
 use super::json::J;

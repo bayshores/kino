@@ -1,10 +1,10 @@
-//! Mix measures on disk (the original's createMixMeasureStore in mix-measure-cache.mjs), so a
+//! Disk cache for measured scene mixes, so a
 //! restarted kino reads a scene's measured mix instead of hearing it again: one `<key>.json` per
 //! measure in `<data>/agent/mix-measure`, holding `{key, mix}`. At most 128 files and 32 MiB in
 //! all; each write deletes the least recently used first (a read counts as a use: it sets the
 //! file's modified time to now). Written through a temp file and a rename, so a reader never sees
 //! half a file. JSON keeps no -Infinity or NaN (a silent stretch's peak): they are written as
-//! `{"$number": "-Infinity"}`, as the original writes them.
+//! `{"$number": "-Infinity"}`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

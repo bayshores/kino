@@ -142,7 +142,7 @@ pub async fn handle_notes(
     if raw_action == "unhold" {
         return action_hold(svc, input, false).await;
     }
-    // The original's blind picks (picks.mjs): pairs of videos the person picks between in its app.
+    // Blind comparison picks: pairs of videos the user picks between in the app.
     if raw_action == "judge" && (input.get("videos").is_some() || input.get("pair_id").is_some()) {
         return Ok(ToolResponse::error(
             "unavailable",
@@ -1305,7 +1305,7 @@ async fn action_needs(
 }
 
 /// `needs {id, status:"made", layers}` or `{id, status:"sent", media|layers}`: marks a need done
-/// with what does it, as the original's finishNeed. The receipt says how many are left.
+/// with its fulfillment items. The receipt says how many are left.
 async fn finish_need(
     svc: &AgentService,
     project_id: &str,
@@ -1735,7 +1735,7 @@ async fn action_brief(
     };
     if !saving {
         let mut state = svc.agent_state().read(project_id).await?;
-        // A settled brief reads back with its deck (service-stops.mjs notesBrief): one dealt now is
+        // A settled brief reads back with its deck: one dealt now is
         // saved in the call's one bookkeeping write (service.rs, DEALT_KEY).
         let dealt = match doc {
             Some(doc) => crate::deck_notes::deck_for(svc, project_id, doc, &state)

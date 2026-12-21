@@ -1,5 +1,5 @@
-//! The person approves some agent calls first (plan D3; backend/agent/service-live.mjs
-//! approvalFor): deleting a project or folder, a share link, and the like. The call answers
+//! Gated agent calls that require user approval first: deleting a project or folder, a share
+//! link, and the like. The call answers
 //! `awaiting_approval`; when the person allows it in the app, the stored call runs again with that
 //! approval (`run_approved`), so it goes through.
 

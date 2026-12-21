@@ -1,6 +1,6 @@
 //! `kino-audio-plan`: pure audio, speech, music, SFX, clip-sync, B-roll, sequence, and caption planning.
 //!
-//! Ported 1:1 from kino's pure-data JS engine modules so `kino-ops` and `kino-quality` can execute
+//! Pure-data planning modules so `kino-ops` and `kino-quality` can execute
 //! all 12 audio/caption operations (`set_cues`, `add_captions`, `detect_beats`, `add_sequence`,
 //! `cut_speech`, `sync_clips`, `duck_audio`, `fit_music`, `place_broll`, `keep_line`,
 //! `place_sounds`, `song_move`) cleanly without duplicating logic.

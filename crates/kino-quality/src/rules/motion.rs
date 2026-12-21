@@ -242,7 +242,7 @@ pub fn linear_motion(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `spring_on_fade`: no bounce or overshoot on opacity or color (`rules/motion.js`).
+/// `spring_on_fade`: no bounce or overshoot on opacity or color.
 pub fn spring_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for tw in &view.tweens {
@@ -300,7 +300,7 @@ pub fn spring_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
     findings
 }
 
-/// `same_motion`: 4+ animated layers do not all share one easing and duration (`rules/motion.js`).
+/// `same_motion`: 4+ animated layers do not all share one easing and duration.
 pub fn same_motion(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let list = judged_motions(view);
     let animated: HashSet<&str> = list.iter().map(|m| m.item_id.as_str()).collect();
@@ -405,7 +405,7 @@ pub fn easing_repeat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `bouncy_layers`: at most one bouncy or elastic layer (`rules/motion.js`).
+/// `bouncy_layers`: at most one bouncy or elastic layer.
 pub fn bouncy_layers(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut ids = Vec::new();
     for tw in &view.tweens {
@@ -490,7 +490,7 @@ fn band_of(view: &CheckView, item: &ViewItem, m: &MotionGroup) -> (&'static str,
     }
 }
 
-/// `duration_band`: animation durations within size-appropriate bands (`rules/motion.js`).
+/// `duration_band`: animation durations within size-appropriate bands.
 pub fn duration_band(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let cut_times = view.cuts();
@@ -600,7 +600,7 @@ pub fn duration_band(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `exit_ratio`: exits 55-75% of entrance duration (info advice) (`rules/motion.js`).
+/// `exit_ratio`: exits 55-75% of entrance duration (info advice).
 pub fn exit_ratio(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let list = judged_motions(view);
     let mut findings = Vec::new();
@@ -690,7 +690,7 @@ fn layer_staggers(view: &CheckView) -> Vec<Vec<MotionGroup>> {
     groups
 }
 
-/// `stagger_long`: per-unit or sibling stagger spread stays within 0.5 s (`rules/motion.js`).
+/// `stagger_long`: per-unit or sibling stagger spread stays within 0.5 s.
 pub fn stagger_long(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for tw in &view.tweens {
@@ -802,7 +802,7 @@ pub fn stagger_long(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `stagger_order`: entrances in role order (headline -> subhead -> body -> cta) (`rules/motion.js`).
+/// `stagger_order`: entrances in role order (headline -> subhead -> body -> cta).
 pub fn stagger_order(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let rank_of = |role: Option<&str>| -> Option<u8> {
         match role? {
@@ -859,7 +859,7 @@ pub fn stagger_order(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `first_entrance`: first entrance after a cut falls in 0.1-0.3s window (`rules/motion.js`).
+/// `first_entrance`: first entrance after a cut falls in 0.1-0.3s window.
 pub fn first_entrance(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let timed = view.speech_timed();
@@ -1036,7 +1036,7 @@ fn tween_travel(view: &CheckView, item: &ViewItem, tw: &ViewTween, radius: f64) 
     path
 }
 
-/// `speed_jump`: no speed jump over 5% where adjacent moves join (`rules/motion.js:598-653`).
+/// `speed_jump`: no speed jump over 5% where adjacent moves join.
 pub fn speed_jump(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const JOIN_GROUPS: [(&[&str], &[usize], usize); 3] = [
         (&["x", "y"], &[0, 1], 0),
@@ -1321,7 +1321,7 @@ fn moves_if_shown(view: &CheckView, item: &ViewItem, index: usize, creep: bool) 
     speed >= 0.01 || (creep && share >= 0.3 && speed >= 0.004)
 }
 
-/// `held_static`'s limits (`rules/polishStatic.js`).
+/// Static hold limits for `held_static`.
 const STILL_SECONDS: f64 = 1.5;
 const END_HOLD: f64 = 3.0;
 const END_FROZEN: f64 = 4.5;
@@ -2030,7 +2030,7 @@ fn held_finding(
     finding
 }
 
-/// `static_scene`: something changes within the recommended hold + 2 s (`rules/pacing.js`).
+/// `static_scene`: something changes within the recommended hold + 2 s.
 pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let count = view.times.len();
     if count < 2 {
@@ -2106,7 +2106,7 @@ pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `scene_lengths`: sections not all the same length (`rules/pacing.js`).
+/// `scene_lengths`: sections not all the same length.
 pub fn scene_lengths(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let list = view.sections();
     if list.len() < 3 {
@@ -2136,7 +2136,7 @@ pub fn scene_lengths(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> 
     ))]
 }
 
-/// `no_rhythm`: a rhythm is declared when there is sound (`rules/pacing.js`).
+/// `no_rhythm`: a rhythm is declared when there is sound.
 pub fn no_rhythm(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     if !view.audio || view.rhythm.is_some() {
         return Vec::new();
@@ -2157,7 +2157,7 @@ pub fn no_rhythm(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     ]
 }
 
-/// `transitions_dense`: at most 2 large transitions per 6 beats (`rules/pacing.js`).
+/// `transitions_dense`: at most 2 large transitions per 6 beats.
 pub fn transitions_dense(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let frame_a = view.frame_area();
     let beat = 60.0 / view.rhythm.as_ref().map_or(120.0, |r| r.bpm.max(1.0));
@@ -2237,7 +2237,7 @@ pub fn transitions_dense(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
     Vec::new()
 }
 
-/// `off_beat`: accents near a beat (1 frame to 70 ms off) land on it (`rules/pacing.js`).
+/// `off_beat`: accents near a beat (1 frame to 70 ms off) land on it.
 pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let Some(rhythm) = &view.rhythm else {
         return Vec::new();
@@ -2358,7 +2358,7 @@ pub fn off_beat(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `rhythm_arc`: with a rhythm, not 3 equally busy 2-bar phrases in a row (`rules/rhythmArc.js`).
+/// `rhythm_arc`: with a rhythm, not 3 equally busy 2-bar phrases in a row.
 pub fn rhythm_arc(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
     let Some(rhythm) = &view.rhythm else {
         return Vec::new();
@@ -2434,7 +2434,7 @@ fn ends_on_black(view: &CheckView) -> bool {
         && dark_paint(&paint_colors(view.background.as_ref()))
 }
 
-/// `promo_basics`: promo/ad requires logo and headline by 5s, >=30% hero, and CTA in last 20% (`rules/pacing.js`).
+/// `promo_basics`: promo/ad requires logo and headline by 5s, >=30% hero, and CTA in last 20%.
 pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if !matches!(view.video_type, Some(VideoType::Promo | VideoType::Ad)) {
         return Vec::new();
@@ -2622,7 +2622,7 @@ pub fn promo_basics(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `assertions`: verifies `scene.assertions` and `ctx.length` promises (`rules/pacing.js`).
+/// `assertions`: verifies `scene.assertions` and `ctx.length` promises.
 pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (pos, a) in view.assertions.iter().enumerate() {

@@ -1,5 +1,5 @@
 //! Edit ops that reach outside the open document: another project, a saved easing or text effect,
-//! or a piece saved in the workspace (`backend/agent/reach-operations.mjs`). Each builds the next
+//! or a piece saved in the workspace. Each builds the next
 //! document through the clipboard's own copy and paste, so ids are fresh and components, media and
 //! fonts come along. `edit` saves the result like any other op.
 
@@ -45,7 +45,7 @@ pub fn is_reach_op(op_type: &str) -> bool {
         || crate::track_op::FOOTAGE_OP_TYPES.contains(&op_type)
 }
 
-/// `library {topic:"op", name}` for these ops (`reach-operations.mjs REACH_HELP`).
+/// `library {topic:"op", name}` for these ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
         "copy_layers" => {
@@ -210,7 +210,7 @@ const REPEAT_FIELDS: &[&str] = &[
     "count", "layout", "spacing", "columns", "radius", "stagger", "at", "vary",
 ];
 
-/// How many copies duplicate_layers makes (`translate.mjs copyNames`): `count`, else one per `at`
+/// How many copies duplicate_layers makes: `count`, else one per `at`
 /// time; one when the number is out of range (the op then refuses it) or neither is given.
 fn copy_count(obj: &Map<String, Value>, op_type: &str) -> (bool, usize) {
     let counted =
@@ -228,7 +228,7 @@ fn copy_count(obj: &Map<String, Value>, op_type: &str) -> (bool, usize) {
 }
 
 /// Chooses each copy's id and name and declares them, so later ops of the same edit can name the
-/// copies (`translate.mjs copyNames`). One copy is "<name> copy"; a split piece, or a copy made
+/// copies. One copy is "<name> copy"; a split piece, or a copy made
 /// with count or at, is "<name> N" with the next number no layer has.
 fn name_copies(obj: &mut Map<String, Value>, op_type: &str, resolver: &mut RefResolver) {
     let originals = if op_type == "split_layer" {
@@ -278,7 +278,7 @@ fn name_copies(obj: &mut Map<String, Value>, op_type: &str, resolver: &mut RefRe
     obj.insert("copies".into(), json!(copies));
 }
 
-/// An item by id, or by a name only one item has (`reach-operations.mjs namedItem`).
+/// An item by id, or by a name only one item has.
 fn named<'a, T>(
     items: &'a [T],
     value: &str,
@@ -742,8 +742,7 @@ fn scene_layers<'a>(
     Ok((scene, ids))
 }
 
-/// The id and name translate chose for each original's copies, one entry per copy
-/// (`reach-geometry.mjs chosenCopies`).
+/// Extracts the chosen id and name for each duplicated copy.
 fn chosen(op: &Value) -> Vec<kino_ops::ChosenCopy> {
     let Some(copies) = op.get("copies").and_then(Value::as_array) else {
         return Vec::new();
@@ -777,7 +776,7 @@ fn round3(value: f64) -> f64 {
 }
 
 /// The copies' times in seconds: each `at` value (seconds, "f12", "cue:x", "after:x" ...)
-/// resolved in the scene (`blocks-ops.mjs applyDuplicateAt`). One time alone is one copy.
+/// resolved in the scene. One time alone is one copy.
 async fn copy_times(
     svc: &AgentService,
     doc: &Document,
@@ -1023,7 +1022,7 @@ fn split(doc: &Document, op: &Value) -> Result<Reached, String> {
 }
 
 /// multi_transform: moves, scales or turns the layers as one selection, carrying their
-/// animations along (`reach-geometry.mjs transform`).
+/// animations along.
 fn transform(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
     let (scene, ids) = scene_layers(doc, op)?;
     let start = &scene.layers;

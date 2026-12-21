@@ -465,7 +465,7 @@ impl ProtocolState {
                 Some(schema_node) => match validate_tool_input(name, schema_node, &raw_args) {
                     Ok(cleaned) => cleaned,
                     Err(err) => {
-                        // Before refusing, check if kino updated its tool list (tool-sync.mjs).
+                        // Before refusing, check if kino updated its tool list.
                         if let Some(reloaded) = self.try_reload_on_refusal(&mut notifications).await
                         {
                             if reloaded {

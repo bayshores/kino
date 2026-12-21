@@ -45,24 +45,24 @@ use crate::playback::{
 };
 use crate::presets::{discrete_progress, preset_values};
 
-/// Maximum nesting depth for `composed` animation groups (`engine/animationTree.js`).
+/// Maximum nesting depth for `composed` animation groups.
 pub const MAX_ANIMATION_GROUP_DEPTH: usize = 8;
-/// Tolerance for Hide/Show visibility boundaries (`engine/visibilityOps.js`).
+/// Tolerance for Hide/Show visibility boundaries.
 pub const VISIBILITY_TIME_TOLERANCE: f64 = 1e-3;
-/// Low-pass filter constants (`engine/lowpass.js`).
+/// Low-pass filter constants.
 pub const LOWPASS_MIN: f64 = 20.0;
 pub const LOWPASS_OPEN: f64 = 20_000.0;
-/// High-pass filter constants (`engine/highpass.js`).
+/// High-pass filter constants.
 pub const HIGHPASS_MIN: f64 = 20.0;
 pub const HIGHPASS_MAX: f64 = 20_000.0;
 pub const HIGHPASS_OPEN: f64 = HIGHPASS_MIN;
-/// Synthetic owner ID for scene background animations (`engine/sceneBackground.js`).
+/// Synthetic owner ID for scene background animations.
 pub const BACKGROUND_OWNER_ID: &str = "#scene-background";
-/// Pin tracking confidence threshold (`engine/pin.js`).
+/// Pin tracking confidence threshold.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const MAX_PIN_SAMPLES: usize = 3_600;
 pub const MAX_TRACKS: usize = 32;
-/// Default text loop ramp in seconds (`engine/textLoop.js`).
+/// Default text loop ramp in seconds.
 pub const TEXT_LOOP_RAMP: f64 = 0.3;
 
 const END_TIME: f64 = 1.0 / 60.0;
@@ -77,7 +77,7 @@ const ALL_SHADOW_CHANNELS: [ShadowChannel; 5] = [
 
 // ---- Animation tree flattening & enabled filtering ----
 
-/// One entry produced by `animation_tree_entries` (`engine/animationTree.js`).
+/// One entry produced by `animation_tree_entries`.
 #[derive(Debug, Clone)]
 pub struct AnimationTreeEntry {
     pub animation: Animation,
@@ -213,12 +213,12 @@ pub fn is_animation_enabled(animation: &Animation) -> bool {
     animation.is_enabled()
 }
 
-/// Flattened list of enabled animations in stored order (`engine/animationEnabled.js`).
+/// Flattened list of enabled animations in stored order.
 pub fn enabled_animations(animations: &[Animation]) -> Result<Vec<Animation>, AnimError> {
     flatten_animations(animations, true)
 }
 
-// ---- Visibility operations (`engine/visibilityOps.js`) ----
+// ---- Visibility operations ----
 
 /// One resolved Hide/Show event sorted by `(start, list_index)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -292,7 +292,7 @@ pub fn ordered_visibility_operations(animations: &[Animation]) -> Vec<OrderedVis
     ops
 }
 
-/// Returns whether Hide/Show operations leave a layer visible at `time` (`engine/visibilityOps.js`).
+/// Returns whether Hide/Show operations leave a layer visible at `time`.
 pub fn visible_by_operations(animations: &[Animation], time: f64) -> bool {
     let ops = ordered_visibility_operations(animations);
     if ops.is_empty() {
@@ -343,7 +343,7 @@ pub fn hidden_ranges(animations: &[Animation], duration: f64) -> Vec<(f64, f64)>
     ranges
 }
 
-// ---- Mask visibility & style (`engine/maskVisibility.js`) ----
+// ---- Mask visibility & style ----
 
 /// True when a mask layer masks nothing at `time` (eye button off or hidden by Hide/Show).
 pub fn mask_switched_off(layer: &Layer, time: f64, design: bool) -> bool {
@@ -369,14 +369,13 @@ pub fn mask_style(mask: &Layer, group: Option<&Layer>) -> (bool, MaskMode) {
     (invert, mode)
 }
 
-// ---- Box styles (`engine/boxStyles.js`) ----
+// ---- Box styles ----
 
 pub fn legacy_box_styles(layer_type: LayerType) -> Vec<BoxStyleKind> {
     layer_type.legacy_box_styles().to_vec()
 }
 
-/// Returns a drawing copy of `layer` with any dormant `inactiveBoxStyles` hidden
-/// (`engine/boxStyles.js effectiveBoxStyle`).
+/// Returns a drawing copy of `layer` with any dormant `inactiveBoxStyles` hidden.
 pub fn effective_box_style(layer: &Layer) -> Layer {
     if !matches!(
         layer.layer_type,
@@ -413,7 +412,7 @@ fn box_style_keys(kind: BoxStyleKind) -> &'static [&'static str] {
     }
 }
 
-/// Adds `inactiveBoxStyles` activation updates to an edit patch (`engine/boxStyles.js boxStylePatch`).
+/// Adds `inactiveBoxStyles` activation updates to an edit patch.
 pub fn box_style_patch(layer: &Layer, patch: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     if !matches!(
         layer.layer_type,
@@ -457,7 +456,7 @@ pub fn is_legacy_style_override(layer: &Layer, key: &str) -> bool {
         || (layer.layer_type == LayerType::Group && key == "clipContent")
 }
 
-// ---- Resize anchors (`engine/resizeAnchor.js`) ----
+// ---- Resize anchors ----
 
 /// Returns `(u, v)` fractions for a `ResizeAnchor`.
 pub fn resize_anchor_uv(anchor: ResizeAnchor) -> (f64, f64) {
@@ -492,8 +491,7 @@ pub fn resizable_sides(layer: &Layer) -> (bool, bool) {
     (true, true)
 }
 
-/// Computes `(dx, dy)` shift keeping `anchor` fixed under a `(dw, dh)` size change
-/// (`engine/resizeAnchor.js resizeAnchorShift`).
+/// Computes `(dx, dy)` shift keeping `anchor` fixed under a `(dw, dh)` size change.
 #[allow(clippy::too_many_arguments)]
 pub fn resize_anchor_shift(
     anchor: ResizeAnchor,
@@ -532,7 +530,7 @@ pub fn resize_anchor_shift(
     (-pu * dw - (a * px + c * py), -pv * dh - (b * px + d * py))
 }
 
-// ---- Reveal & Wipe (`engine/reveal.js`, `engine/wipe.js`) ----
+// ---- Reveal & Wipe ----
 
 fn default_reveal_progress() -> f64 {
     1.0
@@ -542,7 +540,7 @@ fn default_reveal_direction() -> String {
     "up".to_string()
 }
 
-/// Normalized reveal/wipe parameters (`engine/reveal.js`).
+/// Normalized reveal/wipe parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevealState {
@@ -597,7 +595,7 @@ impl RevealState {
     }
 }
 
-/// Fully filled wipe geometry settings (`engine/reveal.js wipeSettings`).
+/// Fully filled wipe geometry settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WipeSettings {
@@ -635,7 +633,7 @@ pub fn wipe_settings(reveal: &RevealState) -> WipeSettings {
     }
 }
 
-/// Evaluated wipe field over a `width x height` box (`engine/wipe.js wipeField`).
+/// Evaluated wipe field over a `width x height` box.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WipeField {
@@ -752,7 +750,7 @@ pub fn wipe_field(width: f64, height: f64, reveal: &RevealState) -> WipeField {
     }
 }
 
-/// Evaluates wipe field scalar `f` at `(x, y)` inside the box (`engine/wipe.js wipeFieldAt`).
+/// Evaluates wipe field scalar `f` at `(x, y)` inside the box.
 pub fn wipe_field_at(field: &WipeField, x: f64, y: f64) -> f64 {
     match field.settings.shape.as_str() {
         "linear" => (x * field.u[0] + y * field.u[1] - field.m0) / field.length,
@@ -846,9 +844,9 @@ pub fn interpolate_reveal(from: &RevealState, to: &RevealState, progress: f64) -
     out
 }
 
-// ---- Tracked pins (`engine/pin.js`) ----
+// ---- Tracked pins ----
 
-/// Replaces frames below `LOW_CONFIDENCE` with the last good position (`engine/pin.js holdLowFrames`).
+/// Replaces frames below `LOW_CONFIDENCE` with the last good position.
 pub fn hold_low_frames(samples: &[[f64; 6]]) -> Vec<[f64; 6]> {
     if samples.is_empty() {
         return Vec::new();
@@ -872,7 +870,7 @@ pub fn hold_low_frames(samples: &[[f64; 6]]) -> Vec<[f64; 6]> {
         .collect()
 }
 
-/// Samples `[cx, cy, w, h]` along a pin path at scene time `t` (`engine/pin.js pathAt`).
+/// Samples `[cx, cy, w, h]` along a pin path at scene time `t`.
 pub fn path_at(path: &[[f64; 6]], t: f64) -> Option<[f64; 4]> {
     if path.is_empty() {
         return None;
@@ -909,7 +907,7 @@ pub fn path_at(path: &[[f64; 6]], t: f64) -> Option<[f64; 4]> {
     ])
 }
 
-/// Applies a tracked pin's translation and optional scale to `evaluated` (`engine/pin.js applyPin`).
+/// Applies a tracked pin's translation and optional scale to `evaluated`.
 pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
     let Some(pin) = &saved_layer.pin else {
         return;
@@ -1009,7 +1007,7 @@ fn order_position(anim: &TimedAnimation, index: usize, units: usize) -> f64 {
     }
 }
 
-/// Delay before one text unit (`engine/textTiming.js unitDelay`).
+/// Delay before one text unit.
 pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
     if anim.range.is_some() {
         return 0.0;
@@ -1045,7 +1043,7 @@ pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
     eased.clamp(0.0, 1.0) * stagger * span as f64
 }
 
-/// Maximum delay before the last unit (`engine/textTiming.js totalUnitDelay`).
+/// Maximum delay before the last unit.
 pub fn total_unit_delay(anim: &TimedAnimation, count: usize) -> f64 {
     if anim.range.is_some() {
         return 0.0;
@@ -1079,7 +1077,7 @@ fn unit_noise(seed: i32, index: i32, channel: i32) -> f64 {
     (out as f64 / 4_294_967_295.0) * 2.0 - 1.0
 }
 
-/// Seeded per-unit scatter offsets (`engine/textTiming.js unitScatter`).
+/// Seeded per-unit scatter offsets.
 pub fn unit_scatter(scatter: &ScatterSpec, index: usize) -> (f64, f64, f64, f64) {
     let seed = scatter.seed.unwrap_or(1.0).floor() as i64 as i32;
     let idx = index as i32;
@@ -1239,7 +1237,7 @@ pub fn text_range_progress(range: &Value, progress: f64, index: usize, count: us
     text_crate_range_progress(&selectors, progress, index, count)
 }
 
-/// Text loop unit offset `{ x, y, rotation, scale }` (`engine/textLoop.js`).
+/// Text loop unit offset `{ x, y, rotation, scale }`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextLoopOffset {
     pub x: f64,
@@ -1674,7 +1672,7 @@ fn equal_power_progress(from: f64, progress: f64) -> f64 {
     }
 }
 
-// ---- Core animation evaluator (`engine/animation.js`) ----
+// ---- Core animation evaluator ----
 
 /// Per-unit group index/count used when an animation opts into per-op unit timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1683,7 +1681,7 @@ pub struct UnitGroupPosition {
     pub count: usize,
 }
 
-/// Evaluation context passed to `evaluate_layer` (`engine/animation.js evaluateLayer` options).
+/// Evaluation context passed to `evaluate_layer`.
 #[derive(Default)]
 pub struct EvalContext<'a> {
     pub unit_index: usize,
@@ -1743,7 +1741,7 @@ fn operation_unit_count(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> usize {
     ctx.unit_count.max(1)
 }
 
-/// Computes an animation's stagger offset for the unit being evaluated (`engine/animation.js operationStagger`).
+/// Computes an animation's stagger offset for the unit being evaluated.
 pub fn operation_stagger(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> f64 {
     let stagger = anim.stagger.unwrap_or(0.0);
     if has_per_op_unit_opt_in(anim)
@@ -2916,7 +2914,7 @@ fn compute_initial_state(
 }
 
 /// Resolves `fromCurrent: true` animations against earlier enabled operations at their staggered
-/// start times (`engine/animation.js resolveInitialAnimations`).
+/// start times.
 pub fn resolve_initial_animations(
     layer: &Layer,
     ctx: &EvalContext<'_>,
@@ -2993,7 +2991,7 @@ fn range_rest_fill(
         .collect()
 }
 
-/// Evaluates `layer` at scene `time` with context `ctx` (`engine/animation.js evaluateLayer`).
+/// Evaluates `layer` at scene `time` with context `ctx`.
 pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result<Layer, AnimError> {
     if !time.is_finite() {
         return Err(AnimError::InvalidParameter(
@@ -3279,7 +3277,7 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
         }
     }
 
-    // Per-unit text loop (`engine/textLoop.js`).
+    // Per-unit text loop.
     if styled.layer_type == LayerType::Text
         && let (Some(text_loop), Some(groups)) = (&styled.text_loop, &ctx.unit_groups)
     {
@@ -3590,7 +3588,7 @@ pub fn apply_scene_drift(
     layer.scale_y = new_sy;
 }
 
-/// Evaluates all layers of `scene` at `time` (`engine/animation.js evaluateScene`),
+/// Evaluates all layers of `scene` at `time`,
 /// applying subtle `scene.drift` hold motion to eligible media layers when enabled.
 pub fn evaluate_scene(scene: &Scene, time: f64) -> Result<Scene, AnimError> {
     evaluate_scene_with_reduced_motion(scene, time, false)
@@ -3627,7 +3625,7 @@ pub fn evaluate_scene_with_reduced_motion(
     Ok(evaluated)
 }
 
-// ---- Scene background & finish (`engine/sceneBackground.js`, `engine/sceneFinish.js`) ----
+// ---- Scene background & finish ----
 
 /// Builds the synthetic rectangle layer representing `scene`'s background paint.
 pub fn background_layer(scene: &Scene) -> Layer {
@@ -3664,7 +3662,7 @@ pub fn background_paint_at(
     Ok(Some(eval.fill))
 }
 
-/// Computes each letterbox bar's height in scene pixels (`engine/sceneFinishFields.js`).
+/// Computes each letterbox bar's height in scene pixels.
 pub fn letterbox_bar(width: f64, height: f64, ratio: Option<f64>) -> f64 {
     let Some(r) = ratio else {
         return 0.0;
@@ -3712,7 +3710,7 @@ fn finish_plate(part: &str, scene: &Scene) -> Layer {
     layer
 }
 
-/// Generates synthetic finish and letterbox overlay layers bottom-to-top (`engine/sceneFinish.js`).
+/// Generates synthetic finish and letterbox overlay layers bottom-to-top.
 pub fn scene_finish_layers(scene: &Scene) -> Vec<Layer> {
     let duration = if scene.duration.is_finite() && scene.duration > 0.0 {
         scene.duration
@@ -3884,7 +3882,7 @@ pub fn with_scene_finish(scene: &Scene) -> Scene {
     out
 }
 
-// ---- Sound & speed channel samplers (`engine/animation.js`) ----
+// ---- Sound & speed channel samplers ----
 
 fn animates_sound_key(layer: &Layer, key: &str) -> bool {
     if !matches!(layer.layer_type, LayerType::Video | LayerType::Audio) {
@@ -4141,7 +4139,7 @@ impl SpeedCurve {
     }
 }
 
-// ---- Stagger planning (`engine/stagger.js`) ----
+// ---- Stagger planning ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaggerOrder {
@@ -4186,7 +4184,7 @@ pub struct StaggerPlanResult {
     pub item_count: usize,
 }
 
-/// Assigns cascade slot indices to items (`engine/stagger.js staggerSlots`).
+/// Assigns cascade slot indices to items.
 pub fn stagger_slots(items: &[StaggerItem], order: StaggerOrder, seed: u32) -> Vec<(usize, usize)> {
     let mut by_timeline: Vec<usize> = (0..items.len()).collect();
     by_timeline.sort_by(|&a, &b| items[a].position.cmp(&items[b].position).then(a.cmp(&b)));
@@ -4231,7 +4229,7 @@ pub fn stagger_slots(items: &[StaggerItem], order: StaggerOrder, seed: u32) -> V
     }
 }
 
-/// Computes millisecond-rounded stagger start patches within `scene_duration` (`engine/stagger.js staggerPlan`).
+/// Computes millisecond-rounded stagger start patches within `scene_duration`.
 pub fn stagger_plan(
     items: &[StaggerItem],
     delay: f64,

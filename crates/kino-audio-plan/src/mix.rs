@@ -20,7 +20,7 @@ use crate::common::{
 };
 use crate::speech::{TimeSpan, Transcript, is_sound_tag, plain_word, speech_words};
 
-// ---------------------------------------------------------------- mixLevels.js constants
+// ---------------------------------------------------------------- Mix level constants
 
 pub const VOICE_TARGET_LUFS: f64 = -16.0;
 pub const MAX_LEVEL_DB: f64 = 12.0;
@@ -41,7 +41,7 @@ pub const LINE_SPREAD_DB: f64 = 6.0;
 const BED_STEP: f64 = 0.1;
 pub const LINE_PAUSE: f64 = 0.6;
 
-// ---------------------------------------------------------------- mixReadout.js constants
+// ---------------------------------------------------------------- Mix readout constants
 
 pub const CUE_SIDE: f64 = 1.0;
 pub const MOMENTARY_WINDOW: f64 = 0.4;
@@ -55,7 +55,7 @@ const MIX_SILENT: f64 = 0.02;
 const MIX_STEP: f64 = 0.01;
 const MIX_FINE: f64 = 0.001;
 
-// ---------------------------------------------------------------- audioDucking.js constants
+// ---------------------------------------------------------------- Audio ducking constants
 
 pub const DUCK_NAME_DOWN: &str = "Duck down";
 pub const DUCK_NAME_UP: &str = "Duck up";
@@ -223,7 +223,7 @@ pub struct BedSpec<'a> {
     pub range: MediaPlaybackRange,
 }
 
-/// One 0.1 s mix loudness/peak window (`mixReadout.js`).
+/// One 0.1 s mix loudness/peak window.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MixWindow {
     pub t: f64,
@@ -422,7 +422,7 @@ pub struct DuckStretch {
     pub only_earlier: bool,
 }
 
-/// Operation parameters for `duck_audio` (`engine/audioDucking.js applyDuckAudio`).
+/// Operation parameters for `duck_audio`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DuckAudioOp {
@@ -493,7 +493,7 @@ pub struct DuckAudioReceipt {
     pub joined: Option<String>,
 }
 
-// ---------------------------------------------------------------- mixLevels.js functions
+// ---------------------------------------------------------------- Mix level functions
 
 /// Whether the export levels `layer`'s spoken words (`leveledVoice`).
 pub fn leveled_voice(layer: &Layer) -> bool {
@@ -1277,7 +1277,7 @@ pub fn section_cues(cues: &[Cue]) -> Vec<&Cue> {
         .collect()
 }
 
-// ---------------------------------------------------------------- mixReadout.js functions
+// ---------------------------------------------------------------- Mix readout functions
 
 /// Energy mean (LUFS) of momentary readings whose 0.4 s window sits inside `[from, to]` (`momentaryOver`).
 pub fn momentary_over(windows: &[MixWindow], from: f64, to: f64) -> Option<f64> {
@@ -1398,7 +1398,7 @@ pub fn cue_rise(
         _ => None,
     };
 
-    // The loudest line and reading: the first of equals, as the original's reduce.
+    // The loudest line and reading, keeping the first on ties.
     let line = first_most(
         lines
             .iter()
@@ -1526,7 +1526,7 @@ pub fn volume_fall(layer: &Layer, end: f64, start: f64) -> Option<VolumeFall> {
     })
 }
 
-/// Measure how a song layer ends (`mixReadout.js songEnding`).
+/// Measure how a song layer ends.
 pub fn song_ending_readout(
     layer: &Layer,
     duration: f64,
@@ -1948,7 +1948,7 @@ pub fn quiet_text(name: &str, quiet: Option<&QuietShareResult>, call: Option<&st
     )
 }
 
-// ---------------------------------------------------------------- audioDucking.js functions
+// ---------------------------------------------------------------- Audio ducking functions
 
 pub fn is_duck_anim(anim: &Animation) -> bool {
     anim.name() == DUCK_NAME_DOWN || anim.name() == DUCK_NAME_UP

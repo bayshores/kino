@@ -1,4 +1,4 @@
-//! Storyboard data model and validation (`engine/board.js` and `engine/boardSound.js`).
+//! Storyboard data model and validation.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -128,7 +128,7 @@ pub enum BoardSoundKeep {
     Label(String),
 }
 
-/// Structured sound specification for a shot (`engine/boardSound.js`).
+/// Structured sound specification for a shot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSoundSpec {
@@ -578,7 +578,7 @@ fn normalize_media_fields(
     Ok(())
 }
 
-/// Normalize and validate `document.board` in place (`engine/board.js normalizeBoard`).
+/// Normalize and validate `document.board` in place.
 pub fn normalize_board_value(doc: &mut Map<String, Value>) -> Result<(), String> {
     match doc.get("board") {
         None | Some(Value::Null) => {

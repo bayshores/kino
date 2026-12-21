@@ -1,4 +1,4 @@
-//! A reference's skeleton and borrow_rhythm's lend (`backend/skeleton.mjs`): the measured stretch
+//! A reference's skeleton and borrow_rhythm's lend: the measured stretch
 //! shot by shot, read only from the saved reference record (its cut times and length), then lent
 //! onto a project's time as sections and length distributions. Timing and section shape only:
 //! never fonts, colors or shot content.
@@ -14,13 +14,13 @@ const FAST_RUN: usize = 4;
 const HOLD_TIMES_MEDIAN: f64 = 2.5;
 const HOLD_MIN: f64 = 1.0;
 const LEND_DRAWS: usize = 8;
-/// The shortest lent shot, in frames (`inspire-vetting.mjs LEND_MIN_FRAMES`).
+/// The shortest lent shot, in frames.
 const LEND_MIN_FRAMES: f64 = 6.0;
 /// A run of this many shot lengths in order is a copy (`reference_closeness` COPY_RUN).
 pub(crate) const COPY_RUN: usize = 6;
 const CHANCE: f64 = 0.01;
 
-/// `round` of `engine/numbers.js`: half up, as JavaScript's Math.round.
+/// Rounds `value` to `places` decimal places with halves rounded toward +infinity.
 pub(crate) fn round_to(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (value * scale + 0.5).floor() / scale
@@ -565,8 +565,8 @@ pub(crate) struct Run {
 }
 
 /// The longest run of at least `min` of the scene's shot lengths that follows the reference's in
-/// order at one scale (0.5 to 2), each within `tolerance` seconds, that chance cannot explain
-/// (`engine/quality/rules/reference.js copiedRun`). `at`: the scene time the run starts.
+/// order at one scale (0.5 to 2), each within `tolerance` seconds, that chance cannot explain.
+/// `at`: the scene time the run starts.
 pub(crate) fn copied_run(
     scene_cuts: &[f64],
     ref_cuts: &[f64],
@@ -802,7 +802,7 @@ mod tests {
         reference_skeleton(Some("made up"), 12.0, &CUTS, Some(24.0)).expect("skeleton")
     }
 
-    /// The numbers below are what `backend/skeleton.mjs` gives for the same made-up reference.
+    /// Canonical skeleton cut-rhythm values for a synthetic reference fixture.
     #[test]
     fn a_skeleton_has_the_originals_sections() {
         let skeleton = made_up();

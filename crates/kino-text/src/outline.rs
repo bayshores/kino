@@ -210,8 +210,7 @@ pub fn extract_glyph_outline_unscaled(
 }
 
 /// Places a font-unit (Y-up) glyph outline into canvas (Y-down) coordinates,
-/// applying scale, baseline shift, per-glyph stretch (`scale_x`/`scale_y`), and rotation,
-/// matching `textLayout.js` `glyphContours()`.
+/// applying scale, baseline shift, per-glyph stretch (`scale_x`/`scale_y`), and rotation.
 pub fn place_glyph_outline(glyph: &ShapedGlyph) -> GlyphOutline {
     if glyph.outline.contours.is_empty() {
         return GlyphOutline::empty();
@@ -397,8 +396,7 @@ pub struct OutlinedShape {
     pub ink_box: TextBox,
 }
 
-/// Converts a slice of placed `ShapedGlyph`s into a single origin-normalized `OutlinedShape`,
-/// mirroring `outlineText.js` `outlinePath()`.
+/// Converts a slice of placed `ShapedGlyph`s into a single origin-normalized `OutlinedShape`.
 pub fn outline_glyphs(glyphs: &[ShapedGlyph]) -> Option<OutlinedShape> {
     let mut placed_contours = Vec::new();
     let mut left = f64::INFINITY;
@@ -462,8 +460,7 @@ pub fn outline_glyphs(glyphs: &[ShapedGlyph]) -> Option<OutlinedShape> {
     })
 }
 
-/// Built-in replacement box outline in 1000-UPM design space for missing glyphs,
-/// matching `textLayout.js` `missingRun()`.
+/// Built-in replacement box outline in 1000-UPM design space for missing glyphs.
 pub fn missing_glyph_outline() -> GlyphOutline {
     let outer = OutlineContour {
         start: [100.0, 0.0],

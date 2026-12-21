@@ -1,5 +1,5 @@
-//! How a picture moves, from the measure helper's optical flow (Apple Vision), as the original's
-//! fingerprint.mjs reads it: each frame pair's whole-frame move (pan, zoom, rotation) fitted to a
+//! How a picture moves, from the measure helper's optical flow (Apple Vision): each frame pair's
+//! whole-frame move (pan, zoom, rotation) fitted to a
 //! 16 x 9 grid of arrows, then the share of still pairs, the longest still stretch, the share with
 //! the camera moving and how many cuts land in motion. Plain math on numbers: a saved reference's
 //! measure (kino-agent ref_text.rs) and reference_drift's render measure both use it, so the two
@@ -439,7 +439,7 @@ pub fn plain_frame(bytes: &[u8], width: usize, height: usize, bgra: bool) -> boo
             );
             let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
             let sc = sy * SHARP_W + (x * SHARP_W / width).min(SHARP_W - 1);
-            // Float32 cells added and divided in double, as the original's Float32Array.
+            // Float32 cells accumulated and divided in f64.
             gray[sc] = (f64::from(gray[sc]) + luma) as f32;
             count[sc] = count[sc].saturating_add(1);
         }

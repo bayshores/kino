@@ -1,5 +1,5 @@
 //! `manage pieces`: layers or a whole scene saved in the workspace to use again in any project
-//! (`edit use_piece`), and passed on as one `.kinopiece` file (`reach-workspace.mjs` pieces).
+//! (`edit use_piece`), and passed on as one `.kinopiece` file.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,8 +17,7 @@ fn bad(message: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(message.into())
 }
 
-/// The types a piece's media file may be, and the ending each is kept under (the original's
-/// http-utils.mjs MEDIA_TYPES).
+/// Allowed media MIME types for a piece and their canonical file extensions.
 const PIECE_TYPES: [(&str, &str); 22] = [
     ("image/png", "png"),
     ("image/jpeg", "jpg"),
@@ -124,7 +123,7 @@ fn answer(data: Value, text: String) -> Result<ToolResponse, AgentError> {
     Ok(ToolResponse::ok(data, text))
 }
 
-/// The uploaded files the layers use, fonts included (`engine/piece.js pieceMedia`).
+/// The uploaded files the layers use, fonts included.
 fn piece_media(layers: &[Layer], declared: &[kino_ops::ClipboardMediaRef]) -> Vec<PieceMedia> {
     let mut seen = std::collections::HashSet::new();
     media_references(layers)
@@ -142,7 +141,7 @@ fn piece_media(layers: &[Layer], declared: &[kino_ops::ClipboardMediaRef]) -> Ve
         .collect()
 }
 
-/// From the layers' first Show to their last animation's end (`engine/piece.js layersLength`).
+/// From the layers' first Show to their last animation's end.
 fn layers_length(layers: &[Layer]) -> f64 {
     let refs: Vec<&Layer> = layers.iter().collect();
     let start = selection_start(&refs).unwrap_or(0.0);

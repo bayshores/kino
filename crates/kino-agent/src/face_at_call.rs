@@ -1,4 +1,4 @@
-//! The face a text is really drawn in, said at the edit that names it (`face-at-call.mjs`). A family
+//! The face a text is really drawn in, said at the edit that names it. A family
 //! or weight that is not loaded draws in another face at the render (Inter, or the family's nearest
 //! weight). A face the project's imported fonts, kino's bundled fonts or kino's font cache already
 //! hold is set on the layer at once, a face kino's font catalog has at exactly the weight asked is
@@ -23,7 +23,7 @@ fn key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-/// `familyKey` (textFacts.js): the first family of a list, unquoted, case ignored.
+/// `familyKey`: the first family of a list, unquoted, case ignored.
 fn family_key(family: &str) -> String {
     let first = family.split(',').next().unwrap_or_default().trim();
     let first = first.strip_prefix(['"', '\'']).unwrap_or(first);
@@ -52,7 +52,7 @@ fn style_word(style: kino_text::FontStyle) -> &'static str {
     }
 }
 
-/// A number as JavaScript prints it (800, 450.5).
+/// Formats a finite float cleanly (whole numbers without `.0`, e.g. `800`, `450.5`).
 fn js_number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{}", n as i64)

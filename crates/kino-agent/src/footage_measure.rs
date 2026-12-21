@@ -1,4 +1,4 @@
-//! What kino needs to know about a clip before it ranks its moments (`footage/analyze.mjs`):
+//! Clip visual analysis for moment ranking:
 //! how bright each moment is, how much it changes and moves, where the faces and text are, and
 //! what happens on screen (impacts, light, motion), measured on this computer and kept beside the
 //! file as `.footage-v2`, so a clip is measured once. Its sound's loudness every half second is

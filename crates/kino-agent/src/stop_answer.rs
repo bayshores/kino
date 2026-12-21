@@ -1,12 +1,11 @@
-//! `notes {action:"answer", id, rev, words, read_as}`: the person's chat reply, as the agent records
-//! it (the original's notesStop answer path). An approval id (Q1) is answered as on the dashboard
-//! (answerApproval); "your call" leaves the treatment pick or the board's open items to the agent
-//! (stops-board.mjs yourCallAnswer); any other id answers a stop round (stops-steps.mjs answerStep).
+//! `notes {action:"answer", id, rev, words, read_as}`: records the user's chat reply to a
+//! checkpoint or approval. An approval id (Q1) answers the pending approval; "your call" leaves
+//! the treatment pick or board open items to the agent; any other id answers a stop round.
 //!
 //! A round this app asked (`stops::StopRecord`) keeps its own shape, so the write gate, the
 //! dashboard and the board gate read the answer: approve is `approved`, approve with notes
 //! `approved_with_notes`, redo `rejected` and stop asking `approved`, with `answer` holding the
-//! words and `readAs` the reading. Any other round (a critique stop) takes the original's shape:
+//! words and `readAs` the reading. Any other round (a critique stop) stores:
 //! `status:"answered"` and `answer:{via, words, read_as, at, client, afterSeconds}`.
 //!
 //! A waiting round that no longer stands closes before the answer (stops::settle_waiting), and a
@@ -16,10 +15,9 @@
 //! built video with no stop left open ends with the final gates line (final_gates.rs).
 //!
 //! A board round that put the footage's shape to the person saves their answer as the brief's
-//! plays_on line (save_shape, the original's saveShape); kino then gives the scene that shape
-//! itself, update_scene plus frame_shot as one edit, and re-frames a saved board's crops, an
-//! approved board keeping its approval (follow_shape and reframe_board_to, the original's
-//! followShape and reframeBoardTo).
+//! `plays_on` line (`save_shape`); kino then resizes the scene (`update_scene` plus `frame_shot`
+//! in one edit) and reframes a saved board's crops while keeping an approved board's approval
+//! (`follow_shape` and `reframe_board_to`).
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
@@ -454,8 +452,7 @@ fn closest_read(read: &str) -> Option<&'static str> {
 
 /// The person's chat reply to a stop round (answerStep). `rev` and `work` are the project's
 /// revision and workPrint now.
-/// The reply split as the original's sentence split: after ".", "!" or "?" and white space, or at
-/// line breaks (`/(?<=[.!?])\s+|\n+/`).
+/// Splits a reply into sentences after `.`, `!`, or `?` followed by whitespace, or at line breaks.
 fn sentences(words: &str) -> Vec<&str> {
     let chars: Vec<(usize, char)> = words.char_indices().collect();
     let mut parts = Vec::new();
@@ -566,8 +563,8 @@ fn save_shape(
 type Follow = Option<Option<&'static str>>;
 
 /// The scene takes `named` (a shape the person named) or, with None, the shape most of its
-/// footage has, plus frame_shot on every footage layer, as one edit (service-stops.mjs
-/// followShape). Returns the receipt line, or "" when the scene already has that shape; Err holds
+/// footage has, plus `frame_shot` on every footage layer, in one edit.
+/// Returns the receipt line, or "" when the scene already has that shape; `Err` holds
 /// why the edit failed.
 async fn follow_shape(
     svc: &AgentService,
@@ -680,8 +677,7 @@ async fn follow_shape(
 /// After kino gave the scene `size` (follow_shape): each board crop becomes the widest window of
 /// the new shape around its old center, kept inside its file (board::reframe_board), in one save.
 /// An approved board keeps its approval: its copy takes the same crops and the change is logged
-/// as one revision line (board::reframe_approved). Returns the answer's line, or ""
-/// (service-stops.mjs reframeBoardTo).
+/// as one revision line (`board::reframe_approved`). Returns the answer's line, or "".
 async fn reframe_board_to(
     svc: &AgentService,
     project_id: &str,
@@ -1154,7 +1150,7 @@ mod tests {
             )
         );
 
-        // The reshape's sizes and ops (shape.js sizeOfShape, sizeLikeFootage and followOps).
+        // Verify aspect-reshape sizing and follow-up ops.
         use crate::board_ask::{follow_ops, size_like_footage, size_of_shape};
         assert_eq!(size_of_shape((1280.0, 720.0), "portrait"), (720, 1280));
         assert_eq!(size_of_shape((1080.0, 1920.0), "square"), (1920, 1920));
@@ -1175,8 +1171,8 @@ mod tests {
         );
 
         // A board re-framed to 9:16: each boxed crop becomes the widest window around its old
-        // center inside its file (board.js reframeCrop); an approved copy takes the same crops,
-        // logged as one revision line (board.mjs reframeApproved).
+        // center inside its file; an approved copy takes the same crops,
+        // logged as one revision line.
         assert_eq!(
             crate::board::reframe_crop(
                 [0.0, 0.0, 100.0, 100.0],

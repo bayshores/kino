@@ -1,4 +1,4 @@
-//! Reusable `.kinopiece` v1 file schema (`engine/piece.js`).
+//! Reusable `.kinopiece` v1 file schema.
 
 use std::collections::BTreeMap;
 
@@ -61,7 +61,7 @@ pub struct Piece {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Validate a parsed JSON value as a `.kinopiece` v1 document (`engine/piece.js checkPiece`).
+/// Validate a parsed JSON value as a `.kinopiece` v1 document.
 pub fn parse_piece_value(value: &Value) -> Result<Piece, SchemaError> {
     let obj = value.as_object().ok_or_else(|| {
         SchemaError::validation(

@@ -1,5 +1,5 @@
 //! Short-code reference table (`s1` scenes, `L1` layers, `A1` animations/assets, `N1` notes,
-//! `T1` tracks) and multi-strategy resolver matching `backend/agent/refs.mjs`.
+//! `T1` tracks) and multi-strategy resolver.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

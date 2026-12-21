@@ -24,7 +24,7 @@ use crate::ffmpeg_pipe::{
 use crate::{FfmpegPipeConfig, RenderError};
 
 // ============================================================================
-// Look Plan Constants & Helpers (`backend/agent/look-plan.mjs`)
+// Look Plan Constants & Helpers
 // ============================================================================
 
 pub const SHEET_FRAMES: usize = 12;
@@ -744,7 +744,7 @@ pub struct BoardRowInput {
     pub lines: Vec<(String, String, usize)>,
 }
 
-/// The lines `text` wraps to in `max_chars` columns, at most `most` (`look-canvas.mjs wrapText`):
+/// The lines `text` wraps to in `max_chars` columns, at most `most`:
 /// past that, the last line takes the rest of the words, cut to fit with "…".
 fn wrap_board_line(text: &str, max_chars: usize, most: usize) -> Vec<String> {
     let width = |s: &str| s.chars().count();
@@ -1080,7 +1080,7 @@ fn wrap_plain_text(text: &str, max_chars: usize) -> Vec<String> {
 }
 
 // ============================================================================
-// 480px Check-Proxy Generator (`backend/check-proxy.mjs`)
+// 480px Check-Proxy Generator
 // ============================================================================
 
 pub const PROXY_WIDTH: u32 = 480;
@@ -1088,7 +1088,7 @@ pub const PROXY_KEY_INTERVAL: u32 = 6;
 pub const PROXY_CACHE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 const PROXY_VERSION: u32 = 1;
 
-/// Manages 480px intra-friendly H.264 proxies for fast check/look seeking (`check-proxy.mjs`).
+/// Manages 480px intra-friendly H.264 proxies for fast check/look seeking.
 #[derive(Debug, Clone)]
 pub struct CheckProxyManager {
     cache_dir: PathBuf,
@@ -1268,7 +1268,7 @@ impl CheckProxyManager {
 }
 
 // ============================================================================
-// 320px Posters Generator (`backend/posters.mjs`)
+// 320px Posters Generator
 // ============================================================================
 
 pub const POSTER_WIDTH: u32 = 320;
@@ -1395,7 +1395,7 @@ pub fn pick_representative_poster(
         .min_by(|a, b| dist(a).total_cmp(&dist(b)))
 }
 
-/// Manages 320px JPEG poster generation and bounded LRU disk caching (`posters.mjs`).
+/// Manages 320px JPEG poster generation and bounded LRU disk caching.
 #[derive(Debug, Clone)]
 pub struct PosterGenerator {
     cache_dir: PathBuf,

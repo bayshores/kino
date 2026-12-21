@@ -1,7 +1,5 @@
 //! Real GSUB/GPOS text shaping (`rustybuzz`), line wrapping, alignment,
 //! intrinsic resizing, and per-character / per-word / per-line unit boxes.
-//!
-//! Ported 1:1 from `engine/textLayout.js` and `engine/textUnitGeometry.js`.
 
 use std::num::NonZeroUsize;
 
@@ -605,7 +603,7 @@ fn wrap_paragraph(
     };
 
     while start < graphemes.len() {
-        // Exponential gallop + binary search matching `wrapParagraph` in `textLayout.js`.
+        // Exponential gallop + binary search.
         let mut fit = start;
         let mut high = start + 1;
         while high <= graphemes.len() && fits(start, high)? {
@@ -713,8 +711,6 @@ fn build_display_style_runs(
 
 /// Lays out a text block with full BiDi, script itemization, `rustybuzz` GSUB/GPOS shaping,
 /// wrapping, alignment, `letterSpacing`, `lineHeight`, `textResize`, and optional `jitter`.
-///
-/// Mirrors `layoutText` in `engine/textLayout.js`.
 pub fn layout_text(input: &TextLayoutInput, fonts: &FontRegistry) -> Result<ShapedText, TextError> {
     let font_size = layout_font_size(input.font_size);
     let base_style = EffectiveSpanStyle {
@@ -844,8 +840,7 @@ pub fn layout_text_with_path(
     Ok(shaped)
 }
 
-/// Computes the intrinsic resized `(x, y, width, height)` box preserving alignment anchors,
-/// mirroring `resizeTextLayer` in `engine/textLayout.js`.
+/// Computes the intrinsic resized `(x, y, width, height)` box preserving alignment anchors.
 pub fn resize_text_box(x: f64, y: f64, input: &TextLayoutInput, layout: &ShapedText) -> TextBox {
     if input.text_resize == TextResize::Fixed {
         return TextBox {
@@ -882,7 +877,7 @@ pub fn resize_text_box(x: f64, y: f64, input: &TextLayoutInput, layout: &ShapedT
 }
 
 // ---------------------------------------------------------------------------
-// Per-character, per-word, per-line, and layer unit geometry (textUnitGeometry.js)
+// Per-character, per-word, per-line, and layer unit geometry
 // ---------------------------------------------------------------------------
 
 fn word_ranges_utf16(line_text: &str) -> Vec<(String, usize, usize)> {
@@ -1001,8 +996,6 @@ impl ExtentBox {
 
 /// Computes `TextUnitBox` entries (bounds, baseline, pivot, glyph indices, placed glyphs)
 /// for `layout` in the requested `mode` (`Layer`, `Letters`, `Words`, `Lines`).
-///
-/// Mirrors `textUnits` (`textLayout.js`) + `textUnitBounds` (`textUnitGeometry.js`).
 pub fn text_units(layout: &ShapedText, mode: TextUnitMode) -> Vec<TextUnitBox> {
     if mode == TextUnitMode::Layer {
         let mut glyphs = Vec::new();
@@ -1133,7 +1126,7 @@ pub fn text_units(layout: &ShapedText, mode: TextUnitMode) -> Vec<TextUnitBox> {
 }
 
 /// Bounded LRU cache of `ShapedText` layouts keyed by font registry version and layout inputs
-/// (`MAX_CACHE_ENTRIES = 256`, mirroring `textLayout.js`).
+/// (`MAX_CACHE_ENTRIES = 256`).
 pub struct TextLayoutCache {
     entries: LruCache<String, ShapedText>,
     hits: u64,
@@ -1206,8 +1199,7 @@ impl TextLayoutCache {
     }
 }
 
-/// Returns placed glyphs in `layout` belonging to `unit`'s character range `[source_utf16_start, source_utf16_end)`,
-/// matching `unitGlyphs` in `engine/textLayout.js`.
+/// Returns placed glyphs in `layout` belonging to `unit`'s character range `[source_utf16_start, source_utf16_end)`.
 pub fn unit_glyphs(layout: &ShapedText, unit: &TextUnitBox) -> Vec<ShapedGlyph> {
     let from = unit.source_utf16_start;
     let to = unit.source_utf16_end;

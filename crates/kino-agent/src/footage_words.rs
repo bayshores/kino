@@ -1,4 +1,4 @@
-//! What is said in a found video (`backend/footage-finder/words.mjs`, and index.mjs `captions`),
+//! Caption lookup and spoken-line matching for found videos,
 //! so an agent can pick a shot or a line by its words and not only by its picture.
 //!
 //! 1. `captions`: one video's caption file through yt-dlp (subtitles only, no video), behind the
@@ -8,13 +8,13 @@
 //!    `<data>/footage/captions/<video id>.json` for 30 days (lines, or that the video has none); an
 //!    answer that says YouTube could not be asked now is remembered 15 minutes in memory instead,
 //!    so a rate limit is not pushed on. The folder keeps at most 500 files and 20 MB: the oldest go
-//!    first (the original keeps every file 30 days).
+//!    first.
 //! 2. `parse_captions`: a WebVTT file as lines in seconds; the rolling repeats of auto captions
 //!    are dropped.
 //! 3. The pure half the scan and import answers use: which lines a shot or a clip holds, whether
 //!    words are said, and the list of spoken lines with the shots each covers.
 //!
-//! Words are matched lowercased by letters and digits, accents folded as the original does (NFKD,
+//! Words are matched lowercased by letters and digits with accents folded via NFKD (combining
 //! then the combining marks U+0300 to U+036F dropped), so "cafe" finds "Café". Lines heard on this
 //! computer (footage_spoken.rs) in another language also match by their machine gloss.
 
@@ -104,7 +104,7 @@ fn round1(value: f64) -> f64 {
     round_to(value, 1)
 }
 
-/// `clockOf` (words.mjs): whole seconds, "0:41".
+/// `clockOf`: whole seconds, "0:41".
 fn clock(seconds: f64) -> String {
     let total = seconds.max(0.0).round() as u64;
     format!("{}:{:02}", total / 60, total % 60)

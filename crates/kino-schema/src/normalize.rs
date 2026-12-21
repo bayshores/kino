@@ -1,7 +1,4 @@
-//! Full document parsing, validation, and normalization pipeline (`parse_document`),
-//! ported 1:1 from `engine/model.js`, `engine/modelLayers.js`, `engine/modelAnimations.js`,
-//! `engine/qualityFields.js`, `engine/blockFields.js`, `engine/sceneFinishFields.js`,
-//! `engine/componentOverrides.js`, and `engine/sources.js`.
+//! Full document parsing, validation, and normalization pipeline (`parse_document`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -117,7 +114,7 @@ pub fn parse_document_value(raw: Value) -> Result<Document, SchemaError> {
         scenes.push(normalize_scene_value(raw_scene, index, &mut counters)?);
     }
 
-    // Materialize scene artboard positions (sceneLayout.js sceneRectangles).
+    // Materialize scene artboard positions.
     materialize_scene_positions(&mut scenes)?;
 
     // Validate components, nesting depth, cycle detection, and componentOverrides.
@@ -2999,8 +2996,7 @@ fn normalize_sources(doc: &mut Map<String, Value>) {
     }
 }
 
-/// Normalize a single `out` or `in` text effect on a `change-text` or `counter` operation
-/// (`engine/modelAnimations.js normalizeTextEffect`, `engine/textChange.js`).
+/// Normalize a single `out` or `in` text effect on a `change-text` or `counter` operation.
 fn normalize_text_effect(
     raw: Option<&Value>,
     path: &str,
@@ -3177,8 +3173,8 @@ struct EffectCatalogSpec {
     defaults: Map<String, Value>,
 }
 
-/// Complete catalog defaults mirrored 1:1 from `engine/effects/catalog.js` so omitted `easing`,
-/// `keepStill`, and `to` parameter defaults normalize identically to Node's `normalizeEffectAnimation`.
+/// Complete effect catalog defaults so omitted `easing`, `keepStill`, and `to` parameter
+/// values normalize consistently.
 fn effect_catalog() -> &'static HashMap<String, EffectCatalogSpec> {
     static CATALOG: OnceLock<HashMap<String, EffectCatalogSpec>> = OnceLock::new();
     CATALOG.get_or_init(|| {

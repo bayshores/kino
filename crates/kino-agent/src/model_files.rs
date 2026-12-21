@@ -1,5 +1,5 @@
-//! 3D models (.glb) and Rive files (.riv) for script layers, as the original's glb-model.mjs,
-//! rive-file.mjs and engine/rivePlayer.js: the checks an import makes before kino keeps one, and
+//! 3D model (`.glb`) and Rive (`.riv`) asset validation and player setup for script layers:
+//! checks run on import before keeping an asset, and
 //! the ready script layer that plays an imported .riv with kino's own Rive player.
 //!
 //! A script layer's model and rive inputs hand these bytes to the script host (script_frames.rs),
@@ -303,8 +303,8 @@ pub fn rive_edit(src: &str, frame: Option<(f64, f64)>) -> String {
     format!("edit {ops}")
 }
 
-/// A red unit cube as a .glb, made in memory for tests (the original's glb.test.support.mjs
-/// makeGlb without a texture). `extensions_required` and `external_uri` make one kino refuses.
+/// Builds a minimal red unit-cube `.glb` fixture in memory for tests.
+/// `extensions_required` and `external_uri` construct variants that import must refuse.
 #[cfg(test)]
 pub(crate) fn cube_glb(extensions_required: Option<&str>, external_uri: Option<&str>) -> Vec<u8> {
     // Each face: its normal and two directions across it; 4 corners a face.

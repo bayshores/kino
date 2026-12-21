@@ -1,5 +1,5 @@
-//! Which moves fit one storyboard shot, and the board stop's `move_needed` refusal, as the
-//! original's engine/movePicks.js and board.js movesNeeded: a screen recording gets a UI move, a
+//! Recommends moves for storyboard shots and enforces the board stop's `move_needed` gate:
+//! a screen recording gets a UI move, a
 //! typed prompt a typing move, a name a type move, and so on, each with the reference moment it
 //! copies. Most shots are a plain cut on the voice or the beat, so only the key beats (the hook,
 //! the reveal and the payoff) need a designed move; once the board uses a device, a shot of the
@@ -507,8 +507,8 @@ fn pick_words(entry: &Pick) -> String {
     format!("{} {}{note}{reference}", entry.kind, entry.name)
 }
 
-/// Why the board cannot be approved yet for want of a designed move, or None (board.js
-/// movesNeeded): the board is refused while none of its key beats (the hook, the reveal and the
+/// Checks whether the board lacks a designed move on its key beats (hook, reveal, payoff):
+/// returns `Some` refusal details if none of those key beats names a designed move.
 /// payoff) names a designed move. The message names each role once (a run of payoff shots as
 /// "shots 3-6") with moves that fit it. `names` maps a shot's media src to its file's name;
 /// `spine` is the style spec's beats. Returns the message and the shot numbers to fix.

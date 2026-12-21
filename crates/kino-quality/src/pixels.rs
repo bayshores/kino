@@ -1,7 +1,4 @@
 //! Pluggable `FrameProvider` trait and all 13 pixel-based quality rule analyzers.
-//!
-//! Ports `engine/quality/pixels.js`, `motionPixels.js`, `rules/polishPixels.js`,
-//! `rules/sourcePixels.js`, `rules/script.js`, and `rules/reference.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
@@ -30,7 +27,7 @@ pub struct RgbaFrame {
     /// Optional per-pixel coverage mask (`0..=255`) from layers in front of text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<Vec<u8>>,
-    /// Script layer issues reported while drawing this frame (`script.js`).
+    /// Script layer issues reported while drawing this frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub script_issues: Vec<ScriptIssue>,
 }
@@ -238,7 +235,7 @@ pub fn frame_diff(a: &RgbaFrame, b: &RgbaFrame, box_rect: Option<Rect>) -> f64 {
     sum / (3.0 * 255.0 * count.max(1) as f64)
 }
 
-/// Contrast (0..=1) of an RGBA frame: 2x stdev of its 16x9 cell mean lumas (`motionPixels.js`).
+/// Contrast (0..=1) of an RGBA frame: 2x stdev of its 16x9 cell mean lumas.
 pub fn frame_contrast(frame: &RgbaFrame) -> f64 {
     const COLS: u32 = 16;
     const ROWS: u32 = 9;
@@ -267,7 +264,7 @@ pub fn frame_contrast(frame: &RgbaFrame) -> f64 {
     (val * 100.0).round() / 100.0
 }
 
-/// Share (0..=1) of edge pixels inside `box_rect` (scene pixels) (`polishPixels.js edgeShare`).
+/// Share (0..=1) of edge pixels inside `box_rect` (scene pixels).
 pub fn edge_share(frame: &RgbaFrame, box_rect: Rect, model_width: f64) -> f64 {
     const EDGE_STEP: f64 = 0.08;
     let k = frame.width as f64 / model_width.max(1.0);
@@ -300,7 +297,7 @@ pub fn edge_share(frame: &RgbaFrame, box_rect: Rect, model_width: f64) -> f64 {
     }
 }
 
-/// Share (0..=1) of a rendered frame that is NOT its one dominant flat background color (`polishPixels.js`).
+/// Share (0..=1) of a rendered frame that is NOT its one dominant flat background color.
 pub fn content_share(frame: &RgbaFrame) -> f64 {
     let total = (frame.width * frame.height) as usize;
     if total == 0 {
@@ -340,7 +337,7 @@ pub fn content_share(frame: &RgbaFrame) -> f64 {
     1.0 - flat as f64 / total as f64
 }
 
-/// Share (0..=1) of a frame in loud, flat saturated RGB slabs (`polishPixels.js slabShare`).
+/// Share (0..=1) of a frame in loud, flat saturated RGB slabs.
 pub fn slab_share(frame: &RgbaFrame) -> f64 {
     let total = (frame.width * frame.height) as usize;
     if total == 0 {
@@ -363,7 +360,7 @@ pub fn slab_share(frame: &RgbaFrame) -> f64 {
 }
 
 // ============================================================================
-// 1. contrast (`engine/quality/pixels.js`)
+// 1. contrast
 // ============================================================================
 
 const CONTRAST_WIDTH: u32 = 384;
@@ -950,7 +947,7 @@ pub fn check_contrast(
 }
 
 // ============================================================================
-// 2. flashing (`engine/quality/pixels.js`)
+// 2. flashing
 // ============================================================================
 
 const FLASH_WIDTH: u32 = 96;
@@ -1181,7 +1178,7 @@ pub fn check_flashing(
 }
 
 // ============================================================================
-// 3. luma_jump (`engine/quality/motionPixels.js`)
+// 3. luma_jump
 // ============================================================================
 
 const MOTION_WIDTH: u32 = 64;
@@ -1385,7 +1382,7 @@ pub fn check_luma_jump(
 }
 
 // ============================================================================
-// 4. frozen_picture (`engine/quality/motionPixels.js`)
+// 4. frozen_picture
 // ============================================================================
 
 const FREEZE_MIN: f64 = 0.3;
@@ -1539,7 +1536,7 @@ fn alive_during(view: &CheckView, item: &ViewItem, from: f64, to: f64) -> bool {
 }
 
 // ============================================================================
-// 5 & 10. script_layer_error & script_layer_empty (`rules/script.js`)
+// 5 & 10. script_layer_error & script_layer_empty
 // ============================================================================
 
 const SCRIPT_WIDTH: u32 = 320;
@@ -1699,7 +1696,7 @@ pub fn check_script_layer_empty(
 }
 
 // ============================================================================
-// 6. source_jump (`rules/sourcePixels.js`, askOnly: true)
+// 6. source_jump (askOnly: true)
 // ============================================================================
 
 const MEDIA_WIDTH: u32 = 48;
@@ -1836,7 +1833,7 @@ pub fn check_source_jump(
 }
 
 // ============================================================================
-// 7. dark_under_title (`rules/sourcePixels.js`)
+// 7. dark_under_title
 // ============================================================================
 
 const DARK_LUMA: f64 = 28.0;
@@ -1993,7 +1990,7 @@ pub fn check_dark_under_title(
 }
 
 // ============================================================================
-// 8. text_on_busy (`rules/polishPixels.js`)
+// 8. text_on_busy
 // ============================================================================
 
 const BUSY_WIDTH: u32 = 384;
@@ -2128,7 +2125,7 @@ pub fn check_text_on_busy(
 }
 
 // ============================================================================
-// 9. small_on_empty (`rules/polishPixels.js`)
+// 9. small_on_empty
 // ============================================================================
 
 const EMPTY_WIDTH: u32 = 96;
@@ -2294,7 +2291,7 @@ pub fn check_small_on_empty(
 }
 
 // ============================================================================
-// 11. render_artifact (`rules/polishPixels.js`)
+// 11. render_artifact
 // ============================================================================
 
 const ARTIFACT_WIDTH: u32 = 96;
@@ -2392,7 +2389,7 @@ pub fn check_render_artifact(
 }
 
 // ============================================================================
-// 12 & 13. reference_drift & reference_range (`rules/reference.js`)
+// 12 & 13. reference_drift & reference_range
 // ============================================================================
 
 const RANGE_REFS: usize = 2;
@@ -2498,7 +2495,7 @@ pub fn check_reference_drift(
     ]
 }
 
-/// fingerprint.mjs BIG_TEXT: a line at least this share of the frame's height is designed type
+/// Minimum share of frame height for a line to count as designed display type
 /// (smaller is small print: interface text, credits).
 const BIG_TEXT: f64 = 0.035;
 
@@ -2552,8 +2549,8 @@ fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
     }
 }
 
-/// reference_drift's frame pairs (reference.js `PAIR_SPACING`, `MAX_PAIRS`, `MEASURE_WIDTH`, the
-/// pair gap 1/12 s) and fingerprint.mjs `READABLE_TEXT` (a line at least 2% of the height reads).
+/// Frame-pair sampling parameters for `reference_drift` (pair spacing, cap, measure width,
+/// 1/12 s pair gap) and minimum readable text height (2% of frame height).
 const PAIR_SPACING: f64 = 0.5;
 const MAX_PAIRS: f64 = 120.0;
 const MEASURE_WIDTH: u32 = 640;
@@ -2574,7 +2571,7 @@ fn pair_times(duration: f64) -> Vec<(f64, f64)> {
     pairs
 }
 
-/// The render's motion, as the original's measureRendered: pairs of frames 1/12 s apart every
+/// Measures rendered motion across pairs of frames 1/12 s apart every
 /// half second (at most 120, at most 640 px wide), flow within each pair from the measure helper
 /// (no cuts: a render check knows none), and text alone on a plain frame on each pair's first
 /// frame (a reading text shown there, the frame a plain background). Leaves `render` as it is
@@ -2652,7 +2649,7 @@ fn measure_render_motion(
     render.camera_moving = camera.map(|c| c.moving);
 }
 
-/// One row of the render against its references (referenceCompare.js compareFingerprints).
+/// One row of the render against its references.
 struct DriftRow {
     line: String,
     off: bool,

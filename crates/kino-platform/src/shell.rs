@@ -4,7 +4,7 @@
 //! - Dock badge clamping (`0..=999` via `NSApplication.dockTile`)
 //! - Finder reveal (`NSWorkspace.activateFileViewerSelectingURLs`)
 //! - Allowlisted external URL opener with `KINO_NO_OUTSIDE=1` kill-switch
-//! - Private `0o700` `.command` Terminal sign-in launcher (`agent-connect.mjs`)
+//! - Private `0o700` `.command` Terminal sign-in launcher
 //! - macOS 26 Tahoe Liquid Glass capability probe (`supports_liquid_glass`)
 
 use std::collections::HashMap;
@@ -72,7 +72,7 @@ const ALLOWED_AGENT_DEEPLINK_PREFIXES: &[&str] = &[
     "vscode:mcp/install?",
 ];
 
-/// Built-in agent apps supported for Terminal sign-in and install pages (`engine/agentApps.js`).
+/// Built-in agent apps supported for Terminal sign-in and install pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AgentAppKind {
     ClaudeCode,
@@ -219,7 +219,7 @@ impl Drop for InstanceLock {
     }
 }
 
-/// Parsed target of a `kino://open` capability deep link (`engine/shareUrls.js`).
+/// Parsed target of a `kino://open` capability deep link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectLink {
     pub project_id: String,
@@ -230,7 +230,7 @@ pub struct ProjectLink {
     pub component_path: Option<String>,
 }
 
-/// Parsed desktop link from `open-url` or CLI argv (`desktop/main.mjs`).
+/// Parsed desktop link from `open-url` or CLI argv.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopLink {
     /// Bare `kino://open` (or `kino://open/`): carries no file capability and only brings kino forward.
@@ -320,14 +320,14 @@ fn parse_unique_params(raw: &str) -> Option<HashMap<String, String>> {
         let key = percent_decode(k)?;
         let val = percent_decode(v)?;
         if map.insert(key, val).is_some() {
-            // Duplicate key rejected (matches shareUrls.js `getAll(key).length !== 1`).
+            // Duplicate key rejected (each query key must appear once).
             return None;
         }
     }
     Some(map)
 }
 
-/// Parses a `kino://open` desktop link (`desktop/main.mjs` & `engine/shareUrls.js`).
+/// Parses a `kino://open` desktop link.
 ///
 /// - Bare `kino://open` or `kino://open/` returns `Some(DesktopLink::BringToFront)`.
 /// - A project launch URL must carry its own valid `#share=<uuid>.<token>` capability and strict
@@ -435,7 +435,7 @@ fn percent_encode_param(value: &str) -> String {
 }
 
 /// Converts a parsed project `kino://open?...#share=...` link into an isolated loopback service
-/// URL on `origin` (`http://127.0.0.1:<port>`), matching `engine/shareUrls.js`.
+/// URL on `origin` (`http://127.0.0.1:<port>`).
 pub fn desktop_link_url(value: &str, origin: &str) -> Option<String> {
     let DesktopLink::OpenProject(target) = parse_desktop_link(value)? else {
         return None;
@@ -673,7 +673,7 @@ pub fn save_claude_desktop_bundle(folder: &Path) -> Result<PathBuf, PlatformErro
     Ok(path)
 }
 
-/// The server's fields in the order the install links carry them (`engine/agentLinks.js`).
+/// The server's fields in the order the install links carry them.
 #[derive(serde::Serialize)]
 struct McpServerFields<'a> {
     command: &'a str,
@@ -690,7 +690,7 @@ struct VsCodeServer<'a> {
 }
 
 /// The Cursor link that adds kino's MCP server (cursor.com/docs/context/mcp/install-links):
-/// `name=kino&config=<base64 of the server's JSON>`, the same link `engine/agentLinks.js` builds.
+/// `name=kino&config=<base64 of the server's JSON>`.
 pub fn cursor_install_link(program: &str) -> String {
     use base64::Engine as _;
     let fields = McpServerFields {
@@ -706,7 +706,7 @@ pub fn cursor_install_link(program: &str) -> String {
 }
 
 /// The VS Code link that adds kino's MCP server: `vscode:mcp/install?<URL-encoded JSON with name,
-/// type, command and args>`, the same link `engine/agentLinks.js` builds.
+/// type, command and args>`.
 pub fn vscode_install_link(program: &str) -> String {
     let server = VsCodeServer {
         name: "kino",
@@ -720,7 +720,7 @@ pub fn vscode_install_link(program: &str) -> String {
     format!("vscode:mcp/install?{}", encode_uri_component(&json))
 }
 
-/// JavaScript's `encodeURIComponent`: every UTF-8 byte but `A-Z a-z 0-9 - _ . ! ~ * ' ( )` as `%XX`.
+/// Percent-encodes a URI component: every UTF-8 byte except `A-Z a-z 0-9 - _ . ! ~ * ' ( )` as `%XX`.
 fn encode_uri_component(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 3);
     for byte in text.bytes() {
@@ -817,7 +817,7 @@ pub fn open_file(path: &Path) -> Result<(), PlatformError> {
 }
 
 /// Writes the private `0o700` `.command` script that runs the allowlisted sign-in command for
-/// `kind` in Terminal.app (`desktop/agent-connect.mjs`).
+/// `kind` in Terminal.app.
 pub fn write_agent_sign_in_script(
     script_dir: &Path,
     kind: AgentAppKind,
@@ -1214,7 +1214,7 @@ mod tests {
 
     #[test]
     fn cursor_and_vscode_links_match_the_dashboard_links() {
-        // The expected links are what engine/agentLinks.js builds for the same server.
+        // Verify the expected MCP install links for the given binary path.
         let program = "/Applications/kino.app/Contents/MacOS/kino";
         let cursor = cursor_install_link(program);
         assert_eq!(

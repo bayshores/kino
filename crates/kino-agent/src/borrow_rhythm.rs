@@ -1,5 +1,5 @@
-//! edit {ops:[{op:"borrow_rhythm", ref, fit?, at?, scene?, seed?, order?}]}
-//! (`service-soundtrack.mjs withBorrowedRhythm`): a saved reference's skeleton (`crate::skeleton`)
+//! `edit {ops:[{op:"borrow_rhythm", ref, fit?, at?, scene?, seed?, order?}]}`:
+//! applies a saved reference's skeleton (`crate::skeleton`)
 //! lent onto a scene as set_cues marks rhythm-1, rhythm-2, ... Only times come in: the footage
 //! never enters the project. `edit` saves the reference in the project with the same agent-state
 //! write that saves the edit (none on a dry run).
@@ -13,7 +13,7 @@ use crate::AgentService;
 use crate::references::{numbers_line, read_record, resolve_saved_id, saved_refs};
 use crate::skeleton::{LendOptions, lend_note, lend_skeleton, reference_skeleton, seed_of};
 
-/// `library {topic:"op", name:"borrow_rhythm"}` (`service-help.mjs BORROW_HELP`).
+/// `library {topic:"op", name:"borrow_rhythm"}`.
 pub(crate) const HELP: &str = "borrow_rhythm {ref, fit?, at?, scene?, seed?, order?}: a reference's skeleton (library {topic:\"inspire\"}, its skeleton: line): its sections (holds, fast runs, steady stretches) scaled to the scene and each section's shot lengths in a new order seeded by the project id (seed:<n> overrides; the receipt prints it), never its cut times, become cue marks rhythm-1, rhythm-2, ... (kind marker) that at:\"cue:rhythm-3\" points at and board {snap:\"rhythm\"} moves the board's cuts onto; cuts move to the project's beat cues (else its rhythm) and the song's song- seams when fit_music marked them. order:\"exact\" keeps the reference's own order (reference_closeness may warn). fit (default true) scales the measured stretch to the scene (from at); fit:<seconds> to that length; fit:false keeps its seconds; marks past the scene are left out. at: seconds into the scene (default 0). scene: id or name (default the first). Borrowing again replaces the rhythm-* marks. Only times come in: the footage never enters the project. The reference is saved in the project.";
 
 /// The lent marks: the next document, the receipt's line, the reference saved, the engine op.

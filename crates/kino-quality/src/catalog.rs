@@ -6,7 +6,7 @@
 //! - 1 `final_only` gate (`effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
 //! - 1 `unlisted` rule (`script_layer_error`)
-//! - 17 `TASTE_RULES` (including the 8 `TASTE_WARNINGS` from `consistency.js`)
+//! - 17 `TASTE_RULES` (including the 8 `TASTE_WARNINGS`)
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -101,7 +101,7 @@ const fn pixel_rule(
     }
 }
 
-/// The 8 taste warnings from `engine/quality/rules/consistency.js` (`TASTE_WARNINGS`).
+/// The 8 taste warning rule identifiers (`TASTE_WARNINGS`).
 pub const TASTE_WARNINGS: &[&str] = &[
     "role_font_drift",
     "vocabulary_budget",
@@ -113,7 +113,7 @@ pub const TASTE_WARNINGS: &[&str] = &[
     "text_only_open",
 ];
 
-/// All 17 taste rules from `engine/quality/index.js` (`TASTE_RULES`).
+/// All 17 taste rule identifiers (`TASTE_RULES`).
 pub const TASTE_RULES: &[&str] = &[
     "reference_kinds",
     "restraint",
@@ -167,7 +167,7 @@ pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("text_slides", &["hold"]),
 ];
 
-/// Exact 155-rule catalog in the exact order of `/Users/seane/Code/kino/engine/quality/index.js`.
+/// Canonical 155-rule quality catalog in evaluation order.
 pub static RULES: &[RuleSpec] = &[
     // 1..28: Error gates
     data_rule(
@@ -399,7 +399,7 @@ pub static RULES: &[RuleSpec] = &[
         false,
         false,
     ),
-    // 29..155: Warnings and Info rules in exact index.js order
+    // 29..155: Warning and Info rules in canonical evaluation order
     data_rule(
         "covered_layer",
         Severity::Warn,
@@ -1475,7 +1475,7 @@ pub fn blocks_final(finding: &Finding, real: bool) -> bool {
     false
 }
 
-/// Format open non-blocking taste notes for a final render receipt (`engine/quality/index.js tasteNotes`).
+/// Format open non-blocking taste notes for a final render receipt.
 pub fn taste_notes(findings: &[Finding]) -> String {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut order: Vec<&str> = Vec::new();

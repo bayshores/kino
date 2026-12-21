@@ -36,7 +36,7 @@ const WHY_LIMIT: usize = 80;
 /// Longest result line kept for a finished call, in letters.
 const RESULT_LIMIT: usize = 40;
 
-/// Kino's 10 non-purple palette colors (matching `backend/presence.mjs`).
+/// Kino's 10 non-purple palette colors.
 pub const CREW_PALETTE: [&str; 10] = [
     "#0E7490", "#1D4ED8", "#0F766E", "#15803D", "#B45309", "#C2410C", "#BE123C", "#4D7C0F",
     "#475569", "#854D0E",

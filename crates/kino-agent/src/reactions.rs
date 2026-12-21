@@ -418,7 +418,7 @@ fn num(entry: &Value, key: &str) -> f64 {
     entry.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-/// A saved number as JavaScript prints it ("null" when there is none).
+/// Formats an optional float cleanly ("null" when absent).
 fn js_number(value: &Value) -> String {
     value
         .as_f64()

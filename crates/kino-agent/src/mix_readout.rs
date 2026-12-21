@@ -1,4 +1,4 @@
-//! Measured facts beside check's mix line, ported from `service-soundtrack.mjs mixReadoutFor`:
+//! Measured facts beside check's mix line:
 //! the mix over the 1 s before and after each song cue in the scene (the drop first) with the
 //! loudest kept line before it, how the song ends (its saved beat grid for onsets and bar lines)
 //! with the hits near the end and the one edit that ends on the first, how long the song is out

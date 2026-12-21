@@ -167,7 +167,7 @@ impl<'de> Deserialize<'de> for StrokeTaper {
     }
 }
 
-/// Static stacked stroke entry (`layer.strokes` in `engine/stackedStrokes.js`).
+/// Static stacked stroke entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StrokeSpec {
@@ -193,7 +193,7 @@ pub struct StrokeSpec {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Optional backdrop blur style (`engine/backdropStyles.js`).
+/// Optional backdrop blur style.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundBlur {
@@ -223,7 +223,7 @@ impl Default for BackgroundBlur {
     }
 }
 
-/// Optional refractive glass backdrop style (`engine/backdropStyles.js`).
+/// Optional refractive glass backdrop style.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Glass {

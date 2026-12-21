@@ -1,5 +1,4 @@
-//! Every gate a final render still needs, as the original's finalGates, toFinalLine and
-//! withOpenGates (service-next.mjs), in the order that redoes the least work: a waiting stop, the
+//! Final-render readiness gates, ordered to redo the least work: a waiting stop, the
 //! direction lock, the needs, the stops the settings still ask, the critic round offered once, the
 //! check's open findings and the saved references. Each gate has the call that clears it. The
 //! gates show as one line in three places: after the last stop passes on a built video
@@ -7,8 +6,7 @@
 //! final"), and after a final render's refusal ("A final render still needs: 1) words: call ...").
 //!
 //! References saved after the first build (`firstBuild`, kept by the edit that built first) ask
-//! for the waiver. Not ported: the person's judge picking the references, as this app keeps no
-//! judge rounds. The check gate's call sends the first blocking error's own ops as an edit, else
+//! for the waiver. The check gate's call sends the first blocking error's own ops as an edit, else
 //! check {fix:"auto"}. The style bible's font gap (bibleFontGap) shows in the check's counts line
 //! and after the refusal, which ends with the waived count (waivedNote).
 //! Speech without footage does not count for needs_unchecked, as at the needs gate.
@@ -338,8 +336,8 @@ fn check_gate(
     Ok(())
 }
 
-/// "49 waived (narrow_window 24, crop_no_subject 17, held_static all)" (stops-steps.mjs
-/// waivedLine): the waivers counted by rule, the top 3, most first, then by name; a rule waived on
+/// Formats waived rules (e.g. "49 waived (narrow_window 24, crop_no_subject 17, held_static all)"):
+/// top 3 rules by count then name; a rule waived on
 /// "*" says "all". "" when none.
 pub(crate) fn waived_line<'a>(waivers: impl IntoIterator<Item = &'a CheckWaiver>) -> String {
     let mut by_rule: Vec<(&str, usize, bool)> = Vec::new();

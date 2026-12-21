@@ -1,14 +1,12 @@
-//! library {topic:"fonts", like, region?, text?, count?}: the faces whose letters look most like the
-//! lettering in a picture (the region given, else the largest lettering box kino finds), as
-//! font-like.mjs fontsLikeText ranks them. kino measures the lettering in the crop (stroke weight,
+//! `library {topic:"fonts", like, region?, text?, count?}`: ranks installed faces whose letters
+//! look most like the lettering in a picture (the given region, or the largest detected lettering
+//! box). Measures the lettering in the crop (stroke weight,
 //! letter width, slant, corners, stroke contrast, edge roughness, dots) and the same measures on
 //! sample letters it draws in each installed face, then ranks the faces by the distance between the
 //! two.
 //!
-//! Candidates: every installed face (bundled, uploaded, downloaded). Not ported: the catalog
-//! families of the measured class that the original downloads (its lookFamilies is the catalog
-//! search native kino does not have), saved reference frames (`yt:` ids; native kino keeps no frame
-//! strips) and house memory's "seen before" marks. A face's measures are kept in memory, keyed by
+//! Candidates: every installed face (bundled, uploaded, downloaded). A face's measures are
+//! cached in memory, keyed by
 //! the measure version, the face's source, its weight and the sample text, 2048 entries at most
 //! (least recently used first).
 
@@ -47,7 +45,7 @@ const SMALLEST_LETTERS: i64 = 24;
 const MEASURES_KEPT: usize = 2048;
 
 /// How far apart two faces are on one measure before it counts as one step of difference, and the
-/// words for each direction (font-like.mjs MEASURES, in its order).
+/// words for each direction.
 const MEASURES: [(&str, f64, &str, &str); 7] = [
     ("weight", 0.025, "heavier", "lighter"),
     ("width", 0.12, "wider", "more condensed"),
@@ -63,7 +61,7 @@ const MEASURES: [(&str, f64, &str, &str); 7] = [
     ("dots", 0.25, "more dotted", "solid strokes"),
 ];
 
-/// The measures of one lettering (font-like.mjs measureInk's answer).
+/// Measured ink metrics for one lettering sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Measures {
     pub weight: f64,
@@ -110,7 +108,7 @@ impl Measures {
     }
 }
 
-/// JavaScript's Math.round (halves round up).
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
@@ -120,7 +118,7 @@ fn round_to(value: f64, places: i32) -> f64 {
     js_round(value * scale) / scale
 }
 
-/// A number as JavaScript prints it (no "-0", no trailing ".0").
+/// Formats a finite float cleanly (no "-0", no trailing ".0").
 fn num(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
@@ -619,7 +617,7 @@ impl OutlinePen for PathPen {
     }
 }
 
-/// Draws `text` in a face (black on white, 160 px) and measures it (font-like.mjs measureFace).
+/// Draws `text` in a face (black on white, 160 px) and measures it.
 fn measure_face(bytes: &[u8], text: &str) -> Option<Measures> {
     let shaper = rustybuzz::Face::from_slice(bytes, 0)?;
     let font = skrifa::FontRef::new(bytes).ok()?;
@@ -740,7 +738,7 @@ fn difference_words(reference: &Measures, candidate: &Measures) -> String {
     }
 }
 
-/// The plain words for a lettering's class (font-like.mjs classWords).
+/// The plain words for a lettering's class.
 fn class_words(measures: &Measures) -> Vec<&'static str> {
     let mut words = Vec::new();
     if measures.dots >= DOTTED {
@@ -910,8 +908,7 @@ fn line_boxes(mask: &[u8], width: usize, height: usize) -> Vec<LineBox> {
     boxes
 }
 
-/// The picture's lettering boxes, largest first: [x, y, width, height] in the picture's pixels
-/// (font-like.mjs letteringBoxes, with its numbers).
+/// Detects lettering boxes in a picture, largest first: `[x, y, width, height]` in pixels.
 fn lettering_boxes(image: &RgbaImage) -> Vec<[f64; 4]> {
     let factor = (SEARCH_SIDE / f64::from(image.width().max(image.height()))).min(1.0);
     let width = js_round(f64::from(image.width()) * factor).max(1.0) as usize;
@@ -1053,7 +1050,7 @@ fn names(text: &str, family: &str) -> bool {
     })
 }
 
-/// The fact the project knows about a face (font-like.mjs faceNote): the person turned it down.
+/// The fact the project knows about a face: the person turned it down.
 fn face_note(family: &str, rejected: &[String]) -> Option<String> {
     rejected
         .iter()
@@ -1073,8 +1070,8 @@ fn bad(message: impl std::fmt::Display) -> AgentError {
     AgentError::InvalidInput(format!("fonts like: {message}"))
 }
 
-/// The picture to measure and the region in its pixels, from `like` and `region`
-/// (font-like.mjs letteringSource), with the boxes kino found when no region was given.
+/// Resolves the picture to measure and pixel region from `like` and `region`,
+/// along with detected boxes when no region was given.
 type Source = (RgbaImage, [f64; 4], Option<(usize, Vec<[f64; 4]>)>);
 
 fn lettering_source(input: &Value) -> Result<Source, AgentError> {
@@ -1127,7 +1124,7 @@ fn lettering_source(input: &Value) -> Result<Source, AgentError> {
     ))
 }
 
-/// The style's rejected texts of the call's project (font-like.mjs faceMarks' `rejected`).
+/// Collects the project's rejected font/style texts.
 async fn rejected_texts(svc: &AgentService, caller: &CallerContext) -> Vec<String> {
     let Some(id) = caller
         .project_id

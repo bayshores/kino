@@ -1,5 +1,4 @@
-//! Immutable per-project revision history (`project-history/<historyId>/<rev>.json`),
-//! ported 1:1 from `backend/project-history.mjs`.
+//! Immutable per-project revision history (`project-history/<historyId>/<rev>.json`).
 //!
 //! Uses `O_NOFOLLOW` on every directory and file open, refuses overwriting existing revisions,
 //! and safely prunes unreferenced snapshots without following symlinks.

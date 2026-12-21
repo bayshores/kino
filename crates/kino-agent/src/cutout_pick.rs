@@ -1,4 +1,4 @@
-//! cut_out points (`backend/cutout/pick.mjs`): keep only the objects an agent pointed at. The
+//! Point-selected object isolation for `cut_out`: keep only the objects an agent pointed at. The
 //! helper (kino-cutout --instances) gives each frame a label plane (0 = nothing, n = Vision's
 //! instance n). At the chosen frame the labels under `points` are kept and those under `exclude`
 //! dropped; every other frame keeps the instances that overlap most with what was kept in the

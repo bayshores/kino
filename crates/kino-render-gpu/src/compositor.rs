@@ -49,8 +49,7 @@ pub enum DitherMode {
     BlueNoise,
 }
 
-/// One shutter sample per this many output pixels the fastest move covers (previewBlur.js
-/// SAMPLE_SPACING).
+/// One shutter sample per this many output pixels covered by the fastest moving corner.
 const SHUTTER_SAMPLE_SPACING_PX: f64 = 8.0;
 
 /// The scene's render tree at one shutter moment. Preserves full text shaping and per-unit
@@ -531,9 +530,8 @@ impl GpuCompositor {
         };
         let samples = if opts.shutter_samples == 0 {
             if shutter_deg > 1.0 && !opts.design {
-                // Only a frame that moves is drawn more than once (render-quality.mjs,
-                // previewBlur.js shutterSampleCount): the reach of the fastest corner while the
-                // shutter is open, in output pixels, one draw per 8 px.
+                // Only a frame that moves is drawn more than once: the reach of the fastest corner
+                // while the shutter is open, in output pixels, one draw per 8 px.
                 let open = (time - window_s / 2.0).max(0.0);
                 let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
                 let reach = if close > open {

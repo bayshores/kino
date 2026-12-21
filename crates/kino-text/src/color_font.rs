@@ -1,7 +1,5 @@
 //! OpenType color font table reader and SVG color glyph sanitizer.
 //!
-//! Ported 1:1 from `engine/colorFontTables.js`, `engine/colorGlyphSvg.js`, and
-//! `engine/colorGlyphs.js`.
 //! Supports:
 //! - `COLR` v0 + `CPAL` layered color outlines (and detects `COLR` v1 as unsupported)
 //! - `CBDT`/`CBLC` embedded PNG bitmaps (image formats 17, 18, 19; index formats 1..=5)
@@ -1211,7 +1209,7 @@ fn sbix_glyph(
 }
 
 // ---------------------------------------------------------------------------
-// Gzip decompression + safe SVG color glyph sanitizer (colorGlyphSvg.js)
+// Gzip decompression + safe SVG color glyph sanitizer
 // ---------------------------------------------------------------------------
 
 /// Decompresses an `SVG ` table payload if it starts with the gzip magic header (`1f 8b`),

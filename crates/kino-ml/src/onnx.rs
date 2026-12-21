@@ -13,7 +13,7 @@ use ort::session::builder::GraphOptimizationLevel;
 
 use crate::MlError;
 
-/// Default intra-op thread count (matches `backend/music-embed.mjs onnxSessionOptions`).
+/// Default intra-op thread count.
 pub const DEFAULT_INTRA_THREADS: usize = 2;
 /// Minimum allowed intra-op thread count via `KINO_ONNX_THREADS`.
 pub const MIN_INTRA_THREADS: usize = 1;

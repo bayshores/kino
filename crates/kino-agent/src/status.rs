@@ -1294,7 +1294,7 @@ pub async fn handle_status(
         lines.push(crate::final_gates::to_final_line(gates));
     }
 
-    // The deck (service-deck.mjs deckFor): dealt here when due, saved by the service's one write.
+    // The deck: dealt here when due, saved by the service's one write.
     let deck = crate::deck_notes::deck_for(svc, &project_id, doc, &state).await;
     if let Some(deck) = &deck {
         lines.push(crate::deck_notes::deck_status_line(&deck.deck, &deck.basis));

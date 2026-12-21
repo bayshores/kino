@@ -27,9 +27,9 @@ fn round3(time: f64) -> f64 {
     (time * 1000.0).round() / 1000.0
 }
 
-/// Tiles shared out among a scene's shots by length (`engine/sceneShots.js` EVEN_TILES).
+/// Tiles shared out among a scene's shots by length.
 pub(crate) const SHOT_EVEN_TILES: usize = 12;
-/// Most tiles one cut-aware sheet shows (`engine/sceneShots.js` MOST_TILES).
+/// Most tiles one cut-aware sheet shows.
 pub(crate) const SHOT_MOST_TILES: usize = 24;
 
 /// One tile of a cut-aware `look sheet`: its 1-based shot number in the whole scene, its clipped
@@ -52,8 +52,8 @@ pub(crate) struct ShotPlan {
     pub shown: usize,
 }
 
-/// Distributes sheet tiles across `shots` overlapping `[from, to]` (`engine/sceneShots.js`
-/// `shotTiles`): every shot gets at least one tile, longer shots get proportional tiles as
+/// Distributes contact-sheet tiles across `shots` overlapping `[from, to]`: every shot gets
+/// at least one tile, longer shots get proportional tiles as
 /// `SHOT_EVEN_TILES` even frames would give them, capped at `limit` tiles total.
 pub(crate) fn shot_tiles(shots: &[(f64, f64)], from: f64, to: f64, limit: usize) -> ShotPlan {
     let mut parts: Vec<(usize, f64, f64)> = Vec::new();

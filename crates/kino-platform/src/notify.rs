@@ -1,4 +1,4 @@
-//! macOS system notifications (`frontend/dashboard/notify.js`): a request (an agent needs you),
+//! macOS system notifications: a request (an agent needs you),
 //! an error (a render failed) and quiet (an agent went quiet while kino was in the background).
 //! Only a request makes a sound. Nothing is posted until the person allowed notifications, when
 //! kino runs outside an app bundle (macOS refuses those) or when `KINO_NO_OUTSIDE=1`.

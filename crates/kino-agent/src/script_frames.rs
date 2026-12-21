@@ -3,7 +3,7 @@
 //! WKWebView in a process of its own).
 //!
 //! The flow for one frame: the compositor asks `StageMedia::script_frame` for a layer at a scene
-//! time -> `draw` builds what the script's `draw(frame)` receives (as the original's `frameFor`)
+//! time -> `draw` builds what the script's `draw(frame)` receives
 //! -> a frame drawn before comes from the cache -> else one job goes to the host thread, which
 //! mounts the script again only when its text, size or files changed, draws the frame and hands
 //! the RGBA pixels back.

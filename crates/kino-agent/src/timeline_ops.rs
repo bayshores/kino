@@ -1,6 +1,5 @@
 //! Timeline ops: named cues (`set_cue`, `remove_cue`), a scene's length (`retime`), a ripple
-//! insert (`shift`) and scene templates (`make_template`, `use_template`). Port of the same ops
-//! in `backend/agent/blocks-ops.mjs`, with their checks from `blocks-translate.mjs`.
+//! insert (`shift`) and scene templates (`make_template`, `use_template`).
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
@@ -40,10 +39,10 @@ pub const TIMELINE_OP_TYPES: &[&str] = &[
 
 use crate::loudness::SONG_CONFIDENCE;
 
-/// The newest song shape version (`song-shape.mjs` SONG_SHAPE_VERSION).
+/// The newest song shape version.
 const SONG_SHAPE_VERSION: f64 = 7.0;
 
-/// `library {topic:"op", name}` for these ops (`blocks-translate.mjs` OPERATIONS rules).
+/// Returns `library {topic:"op", name}` help text for timeline ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
         "set_cue" => {
@@ -82,7 +81,7 @@ fn good_name(name: &str, most: usize, more: &[char]) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || more.contains(&c))
 }
 
-/// The scene the op names, or the only scene (`blocks-translate.mjs onlyScene`).
+/// The scene the op names, or the only scene.
 fn scene_ref(
     obj: &Map<String, Value>,
     resolver: &RefResolver,
@@ -151,7 +150,7 @@ fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
     value.clone()
 }
 
-/// Checks the op and resolves its refs (`blocks-translate.mjs` TRANSLATE). Runs in translate, so
+/// Checks the op and resolves its refs. Runs in translate, so
 /// a scene use_template makes can be named by later ops of the same edit.
 pub fn prepare(
     obj: &mut Map<String, Value>,
@@ -430,7 +429,7 @@ pub async fn apply(
 
 /// retime {snap:"song", from, to, reach?}: each picture cut in the span moves onto the nearest
 /// strong song onset (else beat) of the scene's song, read from its saved beat grid; the saved
-/// board's cuts follow (`blocks-ops.mjs applyRetime`).
+/// board's cuts follow.
 fn snap_to_song(
     svc: &AgentService,
     doc: &mut Document,
@@ -462,7 +461,7 @@ pub(crate) fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
 }
 
 /// The file's saved song shape (`.song`): it counts from version 5 (the sections are the same
-/// since), as song-shape.mjs saved(). Kept by the sidecar's path, size and modified time (the
+/// since). Cached by the sidecar's path, size, and modified time (the
 /// newest `SHAPES_KEPT`, the least recently read out first), so a check, a look and an edit of one
 /// song parse its shape once.
 pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
@@ -497,7 +496,7 @@ const SHAPES_KEPT: usize = 32;
 type ShapeKey = (PathBuf, u64, Option<std::time::SystemTime>);
 static SHAPES: std::sync::Mutex<Vec<(ShapeKey, Option<Value>)>> = std::sync::Mutex::new(Vec::new());
 
-/// The file's saved `.beats` when the file is a song (`service-edit-ops.mjs isMusicFile`): not a
+/// Reads a file's saved `.beats` sidecar when the file is a song: not a
 /// sound effect, and a steady beat (a tempo kino is sure of) or a found song (a music or YouTube
 /// song search result measured as a song). The media record (`<file>.json`) is read once.
 pub(crate) fn music_beats(path: &Path) -> Option<Value> {
@@ -517,7 +516,7 @@ pub(crate) fn music_beats(path: &Path) -> Option<Value> {
 }
 
 /// The song's beats saved by detect_beats and fit_music, as the scene plays them
-/// (`service-soundtrack.mjs songGridFor`): the scene's song is its first audio layer with a saved
+/// for the scene's primary song (first audio layer with a saved
 /// song shape (the board's music layer first), else its first audio layer that is a song. Each
 /// sidecar is read once.
 fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<SongEventGrid> {
@@ -525,7 +524,7 @@ fn song_grid_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Option<So
     song_event_grid(scene, song.layer, song.beats.as_ref(), song.shape.as_ref())
 }
 
-/// The scene's song (`service-soundtrack.mjs songGridFor`'s first layer): its first audio layer
+/// The scene's primary song: its first audio layer
 /// with a saved song shape (the board's music layer first), with that shape and its file's saved
 /// `.beats`; else its first audio layer that is a song, with its beats and no shape.
 pub(crate) struct SceneSong<'a> {
@@ -727,8 +726,7 @@ fn remove_cue(
     Ok(())
 }
 
-/// The start and end of each beat of a composed scene, from its main layers' entrances
-/// (`blocks-helpers.mjs composedBeats`).
+/// Start and end times of each beat in a composed scene, derived from main-layer entrances.
 fn composed_beats(scene: &Scene) -> Vec<(f64, f64)> {
     let beats: Vec<&str> = scene
         .composition
@@ -926,7 +924,7 @@ fn given_field(scene: &Scene, field: &Value) -> Result<TemplateField, String> {
 
 /// Changes a scene's length. Times in the first `intro` seconds stay, times in the last `outro`
 /// seconds move with the end, and the middle stretches. Short animations (1 s or less) keep their
-/// length, and an exit stays tied to its end (`blocks-ops.mjs retimeScene`).
+/// length, and an exit stays tied to its end.
 fn retime_scene(
     doc: &mut Document,
     index: usize,
@@ -1127,7 +1125,7 @@ fn animation_ids(list: Option<&Value>, out: &mut Vec<String>) {
     }
 }
 
-/// The new ID of every copied layer and animation (`blocks-helpers.mjs copiedIds`): "title"
+/// The new ID of every copied layer and animation: "title"
 /// becomes "title<suffix>" and its "title.in" becomes "title<suffix>.in".
 fn copied_ids(layers: &[Value], suffix: &str) -> BTreeMap<String, String> {
     let id_of = |layer: &Value| layer["id"].as_str().unwrap_or_default().to_string();

@@ -1,5 +1,4 @@
-//! `track` and `pin` (`backend/agent/track-operation.mjs`, `backend/cutout/track.mjs`,
-//! `engine/pin.js`).
+//! `track` and `pin` object-tracking operations.
 //!
 //! track follows an object through a video layer's file with Apple Vision's VNTrackObjectRequest
 //! in the bundled kino-cutout helper: point or box is where it is at file second `at`, in % of the
@@ -31,7 +30,7 @@ use crate::reach_ops::Reached;
 /// The footage ops that run on the kino-cutout helper (and pin, which follows a track).
 pub const FOOTAGE_OP_TYPES: &[&str] = &["track", "pin", "stabilize", "cut_out"];
 
-/// Frames under this confidence hold the last good place (`engine/pin.js`).
+/// Frames under this confidence hold the last good place.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const MAX_PIN_SAMPLES: usize = 3600;
 pub const MAX_TRACKS: usize = 32;

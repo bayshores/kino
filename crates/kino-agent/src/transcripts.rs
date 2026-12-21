@@ -1,12 +1,11 @@
-//! A voice's word transcript, made on this computer with whisper.cpp the first time an op needs it
-//! and kept beside the media file as the original keeps it (`backend/speech/transcribe.mjs`
-//! createTranscriptCache, `name-hint.mjs`, the service's transcripts): `<file>.words-<model>`, or
+//! Local word-timed voice transcription via whisper.cpp, cached beside the media file as
+//! `<file>.words-<model>`, or
 //! `<file>.words-<model>-<8 hex>` when whisper was told the project's names (the hex is the start of
 //! the SHA-256 of the names joined by new lines). The same JSON: `{version, model, duration, words:
 //! [{text, start, end, p, cut?, unclear?}], tail, names?}`. A kept file counts while it is at least
 //! as new as the media file and of version 1 or 2, so each file is heard once. A credited sound
-//! effect has no words and is never heard. Without whisper-cli or a model the answer is the
-//! original's error with its install step; no words are ever made up.
+//! effect has no words and is never heard. Without whisper-cli or a model an actionable
+//! install error is returned; no words are ever invented.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::audio_measure::{keep, sidecar};
 
-/// The original's install step (`transcribe.mjs` INSTALL_HELP).
+/// Actionable install guidance when whisper-cli or a model is missing.
 pub(crate) const INSTALL_HELP: &str = "Install whisper.cpp (macOS: brew install whisper-cpp) and put a model file such as ggml-small.en.bin (from huggingface.co/ggerganov/whisper.cpp) in ~/.kino/models/, or set KINO_WHISPER_MODEL to its path. For other languages, also put ggml-small.bin in ~/.kino/models/ (kino fetches it once when a clip needs it). kino transcribes on this computer.";
 /// The model a kept transcript is looked up by when no model is set up here (the default one).
 const DEFAULT_MODEL: &str = "small.en";
@@ -252,7 +251,7 @@ pub(crate) fn saved(
     saved_in(file, &model_name(&config), &names, pinned, any)
 }
 
-// ---- other languages (`transcribe.mjs` heard) --------------------------------------------------
+// ---- other languages --------------------------------------------------
 
 /// Whisper decides the language from its first 30 s window (`DETECT_MOST`).
 const DETECT_MOST: f64 = 30.0;

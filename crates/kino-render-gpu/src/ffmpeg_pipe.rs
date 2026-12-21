@@ -1,7 +1,7 @@
 //! Streaming raw-RGBA `ffmpeg` pipe encoder & decoder, `ffprobe` metadata,
-//! post-export output audit (`render-output-audit.mjs`), 2s draft MP4 segment cache
-//! (`export-segments.mjs`), `render preview=fast` (640px/15fps), learned render ETA
-//! (`render-estimate.mjs`), and `.credits.json` / `.srt` / `.vtt` sidecar writers.
+//! post-export output audit, 2s draft MP4 segment cache,
+//! `render preview=fast` (640px/15fps), learned render ETA,
+//! and `.credits.json` / `.srt` / `.vtt` sidecar writers.
 //!
 //! All video encoding and decoding streams raw RGBA pixels over stdio pipes with zero
 //! intermediate PNG files on disk.
@@ -236,7 +236,7 @@ impl Mp4CodecChoice {
     }
 }
 
-/// Quality tier matching `mp4-encoders.mjs` (`QUALITY_SCALE`).
+/// Quality tier for MP4 encoding (`QUALITY_SCALE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PipeQuality {
@@ -267,7 +267,7 @@ impl PipeQuality {
     }
 }
 
-/// Bitrate (bits per second) for an MP4 at `width x height` and `quality`, matching `mp4-encoders.mjs`.
+/// Bitrate (bits per second) for an MP4 at `width x height` and `quality`.
 pub fn video_bitrate(width: u32, height: u32, quality: PipeQuality) -> u64 {
     let base = if width >= 720 && height >= 720 {
         24_000_000.0
@@ -880,7 +880,7 @@ impl FfmpegPipeEncoder {
     }
 }
 
-/// Extract the concise first diagnostic line from FFmpeg stderr (matching `mp4-encoders.mjs`).
+/// Extract the concise first diagnostic line from FFmpeg stderr.
 pub fn ffmpeg_reason(stderr: &str, encoder: Option<&str>) -> String {
     let mut telling = Vec::new();
     let mut all_lines = Vec::new();
@@ -1396,7 +1396,7 @@ fn parse_fraction(s: &str) -> Option<f64> {
 }
 
 // ============================================================================
-// Post-Export Output Audit (`render-output-audit.mjs`)
+// Post-Export Output Audit
 // ============================================================================
 
 pub const AUDIT_THUMB_WIDTH: usize = 32;
@@ -1406,7 +1406,7 @@ pub const AUDIT_THUMB_BYTES: usize = AUDIT_THUMB_WIDTH * AUDIT_THUMB_HEIGHT * 3;
 const AUDIT_COLOUR_FLAGS: &str = "neighbor+full_chroma_int";
 const AUDIT_LOSSLESS_COLOUR_FLAGS: &str = "neighbor+full_chroma_int+full_chroma_inp+accurate_rnd";
 
-/// Thresholds for rendered-output frame audit (matching `render-output-audit.mjs`).
+/// Thresholds for rendered-output frame audit.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditLimits {
@@ -2167,7 +2167,7 @@ fn parse_db_token(token: &str) -> Option<f64> {
     }
 }
 
-/// Run the full post-export FFmpeg decoded-frame + optional audio audit (`render-output-audit.mjs`).
+/// Run the full post-export FFmpeg decoded-frame + optional audio audit.
 pub fn inspect_rendered_output(
     config: &FfmpegPipeConfig,
     file_path: impl AsRef<Path>,
@@ -2369,7 +2369,7 @@ pub fn inspect_motion(
 }
 
 // ============================================================================
-// 2s Draft MP4 Segment Cache (`export-segments.mjs`)
+// 2s Draft MP4 Segment Cache
 // ============================================================================
 
 pub const EXPORT_SEGMENT_SECONDS: f64 = 2.0;
@@ -2382,7 +2382,7 @@ pub struct ExportSegmentPlanItem {
     pub count: usize,
 }
 
-/// Whether segmented 2s MP4 caching applies (matching `export-segments.mjs segmentsApply`).
+/// Whether segmented 2s MP4 caching applies.
 pub fn segments_apply(
     format: PipeVideoFormat,
     is_final: bool,
@@ -2629,7 +2629,7 @@ pub fn concat_segments(
 }
 
 // ============================================================================
-// Learned Render ETA (`render-estimate.mjs`)
+// Learned Render ETA
 // ============================================================================
 
 pub const DEFAULT_DRAFT_RATE: f64 = 1.2;
@@ -2833,7 +2833,7 @@ pub struct RenderCredit {
     pub audio: bool,
 }
 
-/// Full `.credits.json` sidecar schema (`publish.mjs renderCreditsFile`).
+/// Full `.credits.json` sidecar schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCreditsDocument {
@@ -2973,7 +2973,7 @@ fn clean_cue_text(text: &str) -> String {
         .join("\n")
 }
 
-/// Format events as SubRip (`.srt`), matching `engine/subtitles.js formatSrt`.
+/// Format events as SubRip (`.srt`).
 pub fn format_srt(events: &[SubtitleEvent]) -> String {
     events
         .iter()
@@ -2992,7 +2992,7 @@ pub fn format_srt(events: &[SubtitleEvent]) -> String {
         .join("\n")
 }
 
-/// Format events as WebVTT (`.vtt`), matching `engine/subtitles.js formatVtt`.
+/// Format events as WebVTT (`.vtt`).
 pub fn format_vtt(events: &[SubtitleEvent]) -> String {
     let mut out = String::from("WEBVTT\n");
     for ev in events {

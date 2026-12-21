@@ -1,6 +1,6 @@
 //! Where a scene's mix passes the master limiter, measured from the render's own mix (no file
-//! written), ported from `backend/export-audio.mjs` measureMixPeaks and `service-look.mjs`
-//! mixPeaksOf, plus place_sounds' room for a new effect (`service-edit-sound.mjs` roomForPlaced).
+//! written)
+//! mixPeaksOf, plus place_sounds' room for a new effect.
 //!
 //! The mix is heard as export hears it with the limiter off, every 0.1 s (`analyze_loudness`):
 //! each window's true peak and momentary loudness. Kept by what is heard (the sound layers, the

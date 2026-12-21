@@ -1,5 +1,4 @@
-//! The text part of a reference's fingerprint, as the original measures it (`measure.mjs
-//! measureVideo`, `fingerprint.mjs` text): Apple Vision reads the text on every 3rd frame of 12 a
+//! Reference fingerprint text measurement: Apple Vision reads text on every 3rd frame of 12 a
 //! second (4 a second) of the first 90 s, at most 640 px on the long side; kino follows each line
 //! across those samples (`trackText`), says how each appeared (`classifyReveals`) and keeps the
 //! shares, counts and limits on the reference's record (`fingerprint.text`), so reference_range's
@@ -186,7 +185,7 @@ impl Track {
     }
 }
 
-// ---- text math (fingerprint.mjs) ----------------------------------------------------------
+// ---- text math ----------------------------------------------------------
 
 /// Lowercase letters, digits and single spaces (`normalize`), as UTF-16 code units so lengths and
 /// slices match the original's.
@@ -1410,8 +1409,8 @@ mod tests {
         }
     }
 
-    /// The original's own cases (fingerprint.test.mjs): a title in place, a line typed on, a
-    /// caption that swaps words, counted and timed as the original counts them.
+    /// Text track and reveal counting cases: a title in place, a line typed on, and a
+    /// caption that swaps words.
     #[test]
     fn text_tracks_and_reveals_count_as_the_original() {
         assert!(same_line("Hello world", "hello worl"));
@@ -1434,8 +1433,8 @@ mod tests {
         }
         let text = text_of(&samples, 10.0, (640.0, 360.0));
         let counts = &text.counts;
-        // The same samples through the original (node, fingerprint.mjs): whole 1, words 4, the
-        // run's words first; lowercase 0.69; limits hold 1.5, height 0.05, edge 0.1, 2 lines.
+        // Expected counts for these samples: whole 1, words 4 (the run's words first);
+        // lowercase 0.69; limits hold 1.5, height 0.05, edge 0.1, 2 lines.
         assert_eq!(
             (counts.whole, counts.words, counts.letters),
             (1, 4, 0),
@@ -1468,7 +1467,7 @@ mod tests {
         assert!(plain_frame(&vec![40u8; 320 * 180 * 4]));
         let noisy: Vec<u8> = (0..320 * 180 * 4).map(|i| ((i * 37) % 251) as u8).collect();
         assert!(!plain_frame(&noisy));
-        // The motion part (fingerprint.mjs pairMotion, then motion, camera and handoff), from
+        // Motion classification (pair motion, camera movement, and cut handoff) from
         // flow grids at 12 a second: a still second, then a pan of 4 px a frame, a cut at 1.5 s.
         use kino_quality::flow::{FlowGrid, PairKind, flow_facts, pair_motion, spans_cut};
         let grid = |u: f64| FlowGrid {

@@ -1,4 +1,4 @@
-//! A song's shape from its sound (`backend/song-shape.mjs songShape`): sections where the sound
+//! A song's shape from its sound: sections where the sound
 //! changes or the low band (kick and bass) comes in or drops out, seams (dropouts, returns,
 //! switches), and with a beat analysis the song's bars and a chroma per bar. fit_music reads the
 //! result from the `.song` sidecar beside the media file.
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::beats::{BarLinesResult, BeatAnalysis, SongSection, bar_index_at, bar_lines, fft};
 
-/// Bump when the sections change (`song-shape.mjs` SONG_SHAPE_VERSION).
+/// Bump when the sections change.
 pub const SONG_SHAPE_VERSION: u32 = 7;
 /// Kept results from this version on have the same sections (`SAME_SECTIONS_SINCE`).
 pub const SAME_SECTIONS_SINCE: u32 = 5;
@@ -35,7 +35,7 @@ const FADE_DB: f64 = 12.0;
 const FADE_SECONDS: f64 = 4.0;
 const CHROMA_HZ: [f64; 2] = [130.0, 2000.0];
 
-/// JavaScript's `Math.round` to `places` (halves toward +infinity), with -0 as 0.
+/// Round to `places` decimals with halves rounded toward +infinity, normalizing `-0.0` to `0.0`.
 fn jround(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     ((value * scale + 0.5).floor() / scale) + 0.0
@@ -71,7 +71,7 @@ fn clamp100(value: f64) -> f64 {
     jround(value.clamp(0.0, 100.0), 0)
 }
 
-/// `list[from..to]` with JavaScript's slice bounds (clamped; empty when `from >= to`).
+/// Clamped slice `list[from..to]` (empty when `from >= to`).
 fn slice(list: &[f64], from: i64, to: i64) -> &[f64] {
     let n = list.len() as i64;
     let a = from.clamp(0, n) as usize;
@@ -1154,7 +1154,7 @@ mod tests {
         let shape = song_shape(&samples, rate, Some(&beats));
         assert_eq!(shape["version"], json!(SONG_SHAPE_VERSION));
         assert_eq!(shape["vocals"], json!("none"));
-        // The same seams, marks and last bar `song-shape.mjs` gives for this signal.
+        // Verify the expected seams, marks, and last bar for this signal.
         assert_eq!(
             shape["seams"],
             json!([

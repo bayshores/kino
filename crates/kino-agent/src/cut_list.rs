@@ -1,4 +1,4 @@
-//! `inspect {targets:["cuts"]}` (`backend/agent/cut-list.mjs`): every cut in the video, one line
+//! `inspect {targets:["cuts"]}`: every cut in the video, one line
 //! each, with what was said around it, so an agent (and the person) can see whether a cut lands
 //! between sentences or inside one:
 //!
@@ -37,10 +37,10 @@ const CUT_JOIN: f64 = 0.02;
 const WORDS: usize = 3;
 const SILENT: f64 = -60.0;
 const WORD_EDGE: f64 = 0.05;
-/// `engine/quality/rules/speech.js` SPEECH_TAIL and SPEECH_HEAD.
+/// Speech boundary head and tail padding in seconds.
 const SPEECH_TAIL: f64 = 0.6;
 const SPEECH_HEAD: f64 = 0.3;
-/// `engine/quality/loudness.js` EDGE_WINDOW and the short-term level's span.
+/// Loudness edge window and short-term level span in seconds.
 const EDGE_WINDOW: f64 = 0.12;
 const SHORT_TERM: f64 = 0.05;
 const TAG_WORDS: usize = 3;
@@ -64,12 +64,12 @@ pub(crate) fn cut_target_from(target: &str) -> Option<f64> {
     number.parse().ok()
 }
 
-/// JavaScript's `Math.round`: halves go up.
+/// Rounds to the nearest integer with halves rounded toward +infinity.
 fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
-/// `engine/numbers.js` round to 3 places, as JavaScript prints it.
+/// Rounds seconds to 3 decimal places without trailing zeroes.
 fn sec(value: f64) -> String {
     js_num(js_round(value * 1000.0) / 1000.0)
 }

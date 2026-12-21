@@ -1,9 +1,8 @@
 //! What a saved reference's sound holds (`heard`): where a voice sings or speaks, the loudest
 //! change of its music, the first lines it says and its loudness. Measured once, in the background,
-//! when a full check that listens asks (inspire.mjs measureHeardLater, inspire-ytdlp.mjs heard,
-//! song-shape.mjs songVoice), and kept on the reference's record, so it never runs again.
+//! when a full check asks, and cached on the reference's record so it never runs again.
 //!
-//! One job at a time: it waits for the reference job lock (the original's measuring queue) and
+//! One job at a time: it waits for the reference job lock and
 //! for the shared whisper lock, runs whisper and FFmpeg at low priority, off the async threads,
 //! and gives whisper two minutes. Until it is kept, reference_range counts the reference as
 //! `heardPending`. The same background job reads the text of a reference studied before text was

@@ -112,7 +112,7 @@ fn subdivide_wobble(
 }
 
 // ---------------------------------------------------------------------------
-// 1. Doodle (`engine/doodle.js`)
+// 1. Doodle
 // ---------------------------------------------------------------------------
 
 /// Supported procedural doodle shapes.
@@ -405,7 +405,7 @@ pub fn with_doodle(props: &Map<String, Value>) -> Map<String, Value> {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Pen (`engine/pen.js`)
+// 2. Pen
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -509,7 +509,7 @@ pub fn pen_path(samples: &[PenSample], opts: &PenOptions) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Hatch (`engine/hatch.js`)
+// 3. Hatch
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -615,7 +615,7 @@ pub fn hatch_path(polygon: &[DrawPoint], opts: &HatchOptions) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Line Art (`engine/lineArt.js`)
+// 4. Line Art
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -802,7 +802,7 @@ pub fn line_art_frame_at(t: f64, start: f64, duration: f64, count: usize) -> Vec
 }
 
 // ---------------------------------------------------------------------------
-// 5. Trace Image (`engine/traceImage.js`)
+// 5. Trace Image
 // ---------------------------------------------------------------------------
 
 /// Douglas-Peucker polyline simplification.
@@ -982,7 +982,7 @@ pub fn trace_svg(rgba: &[u8], width: usize, height: usize, colors: usize) -> Str
 }
 
 // ---------------------------------------------------------------------------
-// 6. Splatter (`engine/splatter.js`)
+// 6. Splatter
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

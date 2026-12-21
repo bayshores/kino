@@ -1,9 +1,8 @@
-//! `voice_under_bed`, as the original (`engine/quality/rules/soundMix.js` `voiceUnderBed`,
-//! `spokenLines`, `measuredBeds`): each spoken line, leveled as the export levels it and heard
+//! `voice_under_bed`: evaluates each spoken line, leveled as the export levels it and heard
 //! with its volumes, against the beds under it (music, street sound, any sound of 3 s or more)
 //! from their LUFS curves (`SpeechEntry::levels`), and the quietest two words in a row of it.
 //!
-//! The voices are read the way the original's `heardEdges` (`rules/speech.js`) reads them: the
+//! Voices are extracted over each layer's audible stretch: the
 //! stretch a layer is heard, its words without the ones cut on purpose, said over silence, sound
 //! tags or fillers, each with the pause to the next word said.
 
@@ -23,16 +22,16 @@ use kino_schema::{Layer, LayerType, Scene};
 use crate::check_view::CheckView;
 use crate::types::{AudioLevelsData, AudioLoudnessData, CheckContext, Finding, FixSpec, Severity};
 
-// speech.js
+// Audibility threshold for spoken layers.
 const HEARD: f64 = 0.05;
 const JOIN: f64 = 0.1;
 const WORD_EDGE: f64 = 0.05;
 const MAX_MOVE: f64 = 8.0;
 const SENTENCE_PAUSE: f64 = 0.3;
 const TAG_WORDS: usize = 3;
-// loudness.js: under this level all through, a word was not said.
+// Below this level throughout, a word is treated as unheard.
 const SILENT_UNDER: f64 = -40.0;
-// soundMix.js
+// Target voice margin above background beds.
 const OVER_BED: f64 = VOICE_OVER_BED;
 const WORDS_OVER_BED: f64 = 3.0;
 const BED_SECONDS: f64 = 3.0;

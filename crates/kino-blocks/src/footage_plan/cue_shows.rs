@@ -1,5 +1,5 @@
 //! What plays on the song's strong cues (its drop and section starts) and on the story's (the payoff
-//! and the longest shot): `engine/footage/cueShows.js cueShows`. For each cue, the shot on it and
+//! and the longest shot). For each cue, the shot on it and
 //! whether that stretch of its file was already shown earlier in the edit (same file, by file time,
 //! so speed and reverse count), and, when it was, the unused scanned shots whose tags (light,
 //! subject size, face) differ most from what was shown. Also each file that fills over half the
@@ -130,7 +130,7 @@ fn union_length(ranges: &[[f64; 2]]) -> f64 {
     total
 }
 
-/// JavaScript truthiness.
+/// Evaluates JSON value truthiness (false, null, 0, NaN, and empty string are falsy).
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,

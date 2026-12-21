@@ -786,7 +786,7 @@ fn pixel_script_layer_and_reference_range() {
     assert!(rep.findings.iter().any(|f| f.rule == "script_layer_error"));
     assert!(rep.findings.iter().any(|f| f.rule == "reference_range"));
 
-    // reference_drift's craft rows, as the original's compareFingerprints: a scene without text
+    // Craft rows for reference_drift: a scene without text
     // against a reference full of big type; the word-by-word row waits for 3 entrances a side.
     ctx.references = vec![ReferenceSpec {
         id: "ref1".to_string(),
@@ -972,7 +972,7 @@ fn pixel_script_layer_and_reference_range() {
     );
 }
 
-/// `voice_under_bed` as the original (`soundMix.js voiceUnderBed`): a whole line under the song,
+/// `voice_under_bed` as the original: a whole line under the song,
 /// and two words of a clear line buried. The expected text is the original's on the same scene.
 #[test]
 fn voice_under_bed_hears_lines_and_buried_words_as_the_original() {
@@ -1216,7 +1216,7 @@ fn data_rules_and_auto_fix_op_generation() {
     assert!(fake_finding[0].fix.as_ref().unwrap().is_auto());
 }
 
-/// `default_font` on one text in `family` (`rules/look.js`): the findings' messages and hints.
+/// `default_font` on one text in `family`: returns the findings' messages and hints.
 fn default_font_on(family: &str, ctx: &CheckContext<'_>) -> Vec<(String, String)> {
     let (mut doc, mut scene) = make_doc_and_scene(4.0);
     let mut title = make_text_layer("title", "Night drive", 200.0, 300.0, 96.0, 0.0, 4.0, 4.0);
@@ -1509,7 +1509,7 @@ fn default_font_fix_points_at_the_first_moment_labeled_type() {
 #[test]
 fn unchosen_font_offers_faces_for_the_briefs_words_and_deck_unused_names_its_cards() {
     use crate::rules::typography::{tone_classes, type_offers};
-    // typeClasses.js: "bold hype trailer" points to condensed, heavy, extended; no word, neutral.
+    // Tone classification: "bold hype trailer" points to condensed, heavy, extended; no word -> neutral.
     assert_eq!(
         tone_classes(&["a bold hype trailer"]),
         ["condensed", "heavy", "extended"]
@@ -1573,7 +1573,7 @@ fn unchosen_font_offers_faces_for_the_briefs_words_and_deck_unused_names_its_car
     );
 }
 
-/// The `madeShare` and `madeTime` tests in engine/qualityRules.test.js: made time and area,
+/// Tests `made_share` and `made_time`: made time and area,
 /// footage and a caption never made, a cut-out over its own clip not made, and the line's parts.
 #[test]
 fn made_line_counts_designed_time_and_area_but_not_footage_or_captions() {
@@ -1679,7 +1679,7 @@ fn made_line_counts_designed_time_and_area_but_not_footage_or_captions() {
     assert_eq!(made.deck.unwrap().unused.len(), 3);
 }
 
-/// The same clip and numbers as the `damaged_clip` test in engine/qualityRules.test.js.
+/// Verifies `damaged_clip` rule reporting on decoder error and truncation fixtures.
 #[test]
 fn damaged_clip_names_the_damaged_part_on_screen() {
     let run = |offset: f64| {
@@ -1734,7 +1734,7 @@ fn damaged_clip_names_the_damaged_part_on_screen() {
     assert!(run(1.0).is_empty());
 }
 
-/// The same layouts and numbers as the `lopsided` test in engine/qualityRules.test.js.
+/// Verifies `lopsided` alignment tolerance checks across layout fixtures.
 #[test]
 fn lopsided_names_what_is_almost_symmetric() {
     let tile = |id: &str, x: f64, y: f64| {
@@ -2246,7 +2246,7 @@ fn ask_only_source_jump_skipped_by_default_and_runs_when_requested() {
     let _ = rep_ask;
 }
 
-/// `held_static` offers the original's motions (`rules/polishStatic.js`): a slow push on the
+/// `held_static` offers appropriate motion fixes: a slow push on the
 /// picture held mid-video, a push on the whole end card, both auto; a silent dead end is cut.
 #[test]
 fn held_static_offers_hold_motions_and_the_end_card_push() {
@@ -2462,7 +2462,7 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
     );
 }
 
-// ---------------------------------------------------------------- variety (engine/quality/variety.test.js)
+// ---------------------------------------------------------------- variety
 
 /// A clip layer: edit time `at` for `dur` seconds, playing `src` from file second `from`.
 fn variety_clip(name: &str, src: &str, at: f64, dur: f64, from: f64, anims: &[Value]) -> Layer {

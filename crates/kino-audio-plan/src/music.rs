@@ -1,9 +1,6 @@
 //! Music fitting (`fit_music`), music section/key/join mapping (`musicMap`), song event
 //! snapping & ring endings (`songEvents`), song editing moves (`song_move`), and limiter
 //! peak trimming (`peakTrim`).
-//!
-//! Ported 1:1 from `engine/fitMusic.js`, `engine/musicMap.js`, `engine/songEvents.js`,
-//! `engine/songMoves.js`, and `engine/peakTrim.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
@@ -29,7 +26,7 @@ use crate::common::{
 };
 use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
 
-// ---------------------------------------------------------------- fitMusic.js constants
+// ---------------------------------------------------------------- Fit-music constants
 
 const EPS: f64 = 1e-6;
 const CUT_SLACK: f64 = 0.05;
@@ -53,7 +50,7 @@ pub const RING_MIN: f64 = 0.3;
 pub const RING_MAX: f64 = 1.2;
 pub const RING_EASE: &str = "quart-out";
 
-// musicMap.js constants
+// Music map constants
 const ENERGY_RANGE: f64 = 24.0;
 const MIN_SECTION_BARS: usize = 2;
 const ON_BAR: f64 = 0.06;
@@ -72,14 +69,14 @@ const MINOR_PROFILE: [f64; 12] = [
     6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
 ];
 
-// songEvents.js constants
+// Song event constants
 pub const STRONG_WEIGHT: f64 = 0.5;
 pub const HIT_SPAN: f64 = 2.0;
 const ON_LINE: f64 = 0.06;
 const MIN_SHOT: f64 = 0.067;
 const EDGE_TOL: f64 = 0.002;
 
-// songMoves.js constants
+// Song move constants
 pub const SONG_MOVE_NAMES: [&str; 6] = [
     "gap",
     "stutter",
@@ -104,7 +101,7 @@ const CALM_CUTS: usize = 1;
 const DROP_WEIGHT: f64 = 0.6;
 pub const MAX_PASS_MOVES: usize = 4;
 
-// peakTrim.js constants
+// Peak trim constants
 pub const PEAK_NAME_DOWN: &str = "Peak down";
 pub const PEAK_NAME_HOLD: &str = "Peak hold";
 pub const PEAK_NAME_UP: &str = "Peak up";
@@ -301,7 +298,7 @@ pub struct FitMusicPlanInput {
     pub fps: f64,
 }
 
-/// Operation parameters for `fit_music` (`engine/fitMusic.js applyFitMusic`).
+/// Operation parameters for `fit_music`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FitMusicOp {
@@ -345,7 +342,7 @@ pub struct FitMusicReceipt {
     pub notes: Option<Vec<String>>,
 }
 
-// ---------------------------------------------------------------- fitMusic.js implementation
+// ---------------------------------------------------------------- Fit-music implementation
 
 fn fit_fail(msg: impl AsRef<str>) -> AudioPlanError {
     AudioPlanError::Plan(format!("fit_music: {}", msg.as_ref()))
@@ -655,7 +652,7 @@ pub fn song_payoff(
     }
 }
 
-/// Determine whether a stretch snaps to a phrase end or rings from its last hit (`fitMusic.js songEnding`).
+/// Determine whether a stretch snaps to a phrase end or rings from its last hit.
 #[allow(clippy::too_many_arguments)]
 pub fn song_ending_plan(
     payoff: f64,
@@ -2271,7 +2268,7 @@ fn trim_scene_end(document: &mut Document, scene_idx: usize, song_ids: &HashSet<
     }
 }
 
-/// Apply `fit_music` to `document` in place (`engine/fitMusic.js applyFitMusic`).
+/// Apply `fit_music` to `document` in place.
 pub fn apply_fit_music(
     document: &mut Document,
     op: &FitMusicOp,
@@ -2763,7 +2760,7 @@ pub fn apply_fit_music(
     })
 }
 
-// ---------------------------------------------------------------- musicMap.js
+// ---------------------------------------------------------------- Music map
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyEstimate {
@@ -2945,7 +2942,7 @@ fn edge_of(grid: PhraseGrid, bar: usize) -> u8 {
     }
 }
 
-/// Build a bar-grid section/energy/key map from a song shape (`musicMap.js buildMusicMap`).
+/// Build a bar-grid section/energy/key map from a song shape.
 pub fn build_music_map(shape: &SongShape, name: &str) -> Option<MusicMap> {
     let bars = shape.bars.as_ref()?;
     let lines = &bars.lines;
@@ -3767,7 +3764,7 @@ pub fn joins_text(joins: &[SongJoin], limit: usize) -> String {
     format!("song joins (facts, not rules):\n{}", lines.join("\n"))
 }
 
-// ---------------------------------------------------------------- songEvents.js
+// ---------------------------------------------------------------- Song events
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SongEventOnset {
@@ -3824,7 +3821,7 @@ fn line_at_grid(grid: &SongEventGrid, at: f64) -> Option<String> {
         .map(|b| format!("{} line", b.kind))
 }
 
-/// Strong onsets within `HIT_SPAN` s of `end` (`songEvents.js hitsAround`).
+/// Strong onsets within `HIT_SPAN` s of `end`.
 pub fn hits_around(grid: &SongEventGrid, end: f64, plays_to: f64, count: usize) -> Vec<HitAround> {
     let near: Vec<&SongEventOnset> = grid
         .onsets
@@ -3942,7 +3939,7 @@ fn display_name(layer: &Layer) -> &str {
     }
 }
 
-/// The ending on `hit` (`songEvents.js endOnHitOps`): the song's hit rings to the end (fit_music's
+/// The ending on `hit`: the song's hit rings to the end (fit_music's
 /// ring), the end clamped to RING_MIN to RING_MAX after the hit; the pictures that end with the
 /// video play on to a later end, a video only up to its file's next shot change (`seams`: each
 /// video's saved shot starts, file seconds); the song's Volume moves past the hit go.
@@ -4131,7 +4128,7 @@ fn near_edge(list: &[f64], at: f64) -> bool {
     list.iter().any(|&t| (t - at).abs() <= EDGE_TOL)
 }
 
-/// Picture cut times inside `[from, to]` (`songEvents.js cutsIn`).
+/// Picture cut times inside `[from, to]`.
 pub fn cuts_in(scene: &Scene, from: f64, to: f64) -> Vec<f64> {
     let pictures: Vec<&Layer> = scene
         .layers
@@ -4451,9 +4448,9 @@ pub fn snap_text(res: &SnapCutsResult) -> String {
     )
 }
 
-// ---------------------------------------------------------------- songPlay.js
+// ---------------------------------------------------------------- Song play
 
-/// One stretch of a song file the scene plays (`songPlay.js songPlays`): scene seconds
+/// One stretch of a song file the scene plays: scene seconds
 /// `start..end` and file seconds `from..to`.
 #[derive(Debug, Clone)]
 pub struct SongPlay<'a> {
@@ -4541,8 +4538,7 @@ pub fn song_plays<'a>(scene: &'a Scene, src: &str) -> Vec<SongPlay<'a>> {
 }
 
 /// The scene seconds (earliest first) at which file second `time` is heard, once per piece that
-/// plays it, at the file's own second (`songPlay.js heardAt` with `fade: false`, for a beat or
-/// bar grid).
+/// plays it, at the file's own second (without fade gating, for a beat or bar grid).
 pub fn heard_at_file(plays: &[SongPlay], time: f64) -> Vec<f64> {
     let mut found: Vec<f64> = plays
         .iter()
@@ -4557,7 +4553,7 @@ pub fn heard_at_file(plays: &[SongPlay], time: f64) -> Vec<f64> {
 }
 
 /// The scene seconds (earliest first) at which file second `time` is heard at full volume: a
-/// change in a piece's fade in is heard where the fade ends (`songPlay.js heardAt`).
+/// change in a piece's fade in is heard where the fade ends.
 pub fn heard_at(plays: &[SongPlay], time: f64) -> Vec<f64> {
     let mut found: Vec<f64> = plays
         .iter()
@@ -4571,8 +4567,8 @@ pub fn heard_at(plays: &[SongPlay], time: f64) -> Vec<f64> {
     found
 }
 
-/// The loudest change of a song as the scene plays it, `(scene time, kind)`, or `None`
-/// (`songPlay.js loudestPlayed`): the section start with the most weight that is heard (not the
+/// The loudest change of a song as the scene plays it, `(scene time, kind)`, or `None`:
+/// the section start with the most weight that is heard (not the
 /// intro or outro, nor one the song starts in), through every piece of the file.
 pub fn loudest_played(scene: &Scene, src: &str, sections: &[SongSection]) -> Option<(f64, String)> {
     let plays = song_plays(scene, src);
@@ -4606,7 +4602,7 @@ pub fn loudest_played(scene: &Scene, src: &str, sections: &[SongSection]) -> Opt
         .map(|(at, _, kind)| (round3(at), kind.to_string()))
 }
 
-/// The scene's song events in scene seconds (`service-soundtrack.mjs songGridFor`): onsets with
+/// The scene's song events in scene seconds: onsets with
 /// their weights and beats from the song file's saved `.beats` (`beats`), bar and phrase lines
 /// (a phrase every 4 bars from the first drop) from its saved song shape (`shape`), each read
 /// through every piece of a song cut into pieces. `first` is the scene's song layer. `None` with
@@ -4721,7 +4717,7 @@ pub fn song_event_grid(
     grid
 }
 
-// ---------------------------------------------------------------- songMoves.js
+// ---------------------------------------------------------------- Song moves
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5233,7 +5229,7 @@ fn strip_part_suffix(id: &str) -> &str {
     id
 }
 
-/// Apply explicit `song_move` moves to `document` (`songMoves.js applySongMoves`).
+/// Apply explicit `song_move` moves to `document`.
 pub fn apply_song_moves(
     document: &mut Document,
     op: &SongMoveOp,
@@ -5966,7 +5962,7 @@ pub fn apply_song_move_operation(
     Ok(done)
 }
 
-// ---------------------------------------------------------------- peakTrim.js
+// ---------------------------------------------------------------- Peak trim
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -6208,7 +6204,7 @@ fn is_steady(layer: &Layer, start: f64, end: f64, level: f64) -> bool {
     true
 }
 
-/// Build a `PEAK_RAMP` dip on `layer` over `[from, to]` by `factor` (`peakTrim.js dipAt`).
+/// Build a `PEAK_RAMP` dip on `layer` over `[from, to]` by `factor`.
 pub fn dip_at(
     layer: &Layer,
     from: f64,
@@ -6316,7 +6312,7 @@ pub fn peak_causes(place: &PeakPlace) -> Option<BTreeMap<String, f64>> {
     None
 }
 
-/// Plan peak-limiting edits for `places` on `scene` (`peakTrim.js peakTrims`).
+/// Plan peak-limiting edits for `places` on `scene`.
 pub fn peak_trims(scene: &Scene, places: &[PeakPlace]) -> PeakTrimsResult {
     let mut ops = Vec::new();
     let mut fixed = Vec::new();

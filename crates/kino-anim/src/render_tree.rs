@@ -258,7 +258,7 @@ pub struct RenderNode {
     /// Preserves evaluated extension channels (trim paths, repeater, modifiers, component metadata).
     pub extra: Value,
     /// Traced line art (`trace_image lines:true`): the renderer draws, in place of `d`, the
-    /// drawing its clip shows now, read from the side file (`lineArt.js` lineArtPathAt).
+    /// drawing its clip shows now, read from the side file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_art: Option<RenderLineArt>,
     /// Optional stylized 3D/surface material (`extrude`, `chrome`, `glass`, `ink-bleed`).
@@ -377,7 +377,7 @@ fn build_layer_hierarchy(layers: &[Layer]) -> Result<(Vec<TreeItem<'_>>, Vec<usi
         }
     }
 
-    // Cycle check matching `render.js makeTree`.
+    // Cycle check.
     let mut visiting = HashSet::new();
     let mut checked = HashSet::new();
     fn visit(
@@ -1709,7 +1709,7 @@ fn build_node(
 
 /// A boiling rough edge (`roughenBoil`, steps a second) draws a new seed each step; the step
 /// goes into the node so the rasterizer, which has no clock, draws it and its cache tells the
-/// steps apart (shapeModifiers.js modifiersOf).
+/// steps apart.
 fn with_boil_step(mut extra: Value, time: f64) -> Value {
     let boil = extra
         .get("roughenBoil")
@@ -1726,7 +1726,7 @@ fn with_boil_step(mut extra: Value, time: f64) -> Value {
     extra
 }
 
-/// Resolves sibling paint order, mask groups, and adjacent sibling masks (`render.js renderSiblings`).
+/// Resolves sibling paint order, mask groups, and adjacent sibling masks.
 fn build_siblings(
     indices: &[usize],
     bctx: &TreeBuildCtx<'_>,

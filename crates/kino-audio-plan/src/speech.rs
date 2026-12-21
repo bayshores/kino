@@ -1,8 +1,6 @@
 //! Speech transcript indexing, filler/repeat/pause/foreign-language detection,
 //! non-destructive clip splitting (`cut_speech`), ripple scene shifting (`shift_scene`),
 //! clip sound readouts, and caption word preparation.
-//!
-//! Ported 1:1 from `engine/speech.js`, `engine/speechRead.js`, and `engine/speechCut.js`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -157,7 +155,7 @@ pub struct PauseFlag {
     pub seconds: f64,
 }
 
-/// Slip flags detected in played words (`engine/speechRead.js speechFlags`).
+/// Slip flags detected in played words.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechFlags {
@@ -300,7 +298,7 @@ pub struct CutSpan {
     pub to: f64,
 }
 
-/// Parameters for `cut_speech` (`engine/speechCut.js applyCutSpeech`).
+/// Parameters for `cut_speech`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutSpeechOp {
@@ -366,7 +364,7 @@ fn fail(op_type: &str, message: impl AsRef<str>) -> AudioPlanError {
     AudioPlanError::Plan(format!("{op_type}: {}", message.as_ref()))
 }
 
-/// Lowercase letters, numbers, and ASCII apostrophe only (`engine/speechRead.js plainWord`).
+/// Lowercase letters, numbers, and ASCII apostrophe only.
 pub fn plain_word(text: &str) -> String {
     text.chars()
         .flat_map(|c| c.to_lowercase())
@@ -754,7 +752,7 @@ pub struct SpeechTextOptions<'a> {
     pub file: bool,
 }
 
-/// Render the speech inspect readout (`engine/speechRead.js speechText`).
+/// Render the speech inspect readout.
 pub fn speech_text(opts: &SpeechTextOptions<'_>) -> String {
     let text_of: HashMap<usize, &str> = opts
         .words
@@ -1756,7 +1754,7 @@ pub fn caption_words_from_speech(
     })
 }
 
-// ---------------------------------------------------------------- speechCut.js
+// ---------------------------------------------------------------- Speech cutting
 
 fn merged_intervals(list: &[TimeSpan]) -> Vec<TimeSpan> {
     let mut sorted: Vec<TimeSpan> = list

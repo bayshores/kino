@@ -1,5 +1,5 @@
-//! What a person's own short sound sounds like, heard when place_sounds asks for it
-//! (`sound-heard.mjs` createHeardCache and measuredHeard). Library sounds carry a stored record;
+//! Local audio feature and CLAP classification cache for short user sound effects used by
+//! `place_sounds`. Library sounds carry a stored record;
 //! a file with none gets measured facts (`sound_features`, `classify_effect`), CLAP's three nearest
 //! labels when the local CLAP model is installed (only its audio half loads: the labels' text
 //! vectors ship in `sound-label-vectors.json`), and the family those make. Nothing leaves the Mac.

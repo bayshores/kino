@@ -1,5 +1,4 @@
-//! O(1) `store.json` persistence engine, ported 1:1 from `backend/store.mjs`,
-//! `backend/store-validation.mjs`, `backend/operation-request.mjs`, and `engine/projectFiles.js`.
+//! O(1) `store.json` persistence engine.
 //!
 //! Key guarantees:
 //! - In-memory frozen cache keyed by `FileStamp` (`ino:size:mtime_nsec`), avoiding re-parses.
@@ -112,7 +111,7 @@ pub struct DeleteFolderResult {
     pub trashed_project_ids: Vec<String>,
 }
 
-/// Stable, scope-bound idempotency identity for an operations request (`backend/operation-request.mjs`).
+/// Stable, scope-bound idempotency identity for an operations request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationRequest {
@@ -184,7 +183,7 @@ pub struct SaveTextEffectInput {
     pub rest: Value,
 }
 
-/// Input validation helpers matching `backend/store-validation.mjs`.
+/// Input validation helpers.
 pub fn validate_id(id: &str, label: &str) -> StoreResult<String> {
     let valid = (1..=128).contains(&id.len())
         && id
@@ -257,8 +256,7 @@ fn canonicalize_json(value: &Value) -> Value {
     }
 }
 
-/// Build the stable, authorization-scoped identity for one operations request
-/// (`backend/operation-request.mjs createOperationRequest`).
+/// Build the stable, authorization-scoped identity for one operations request.
 pub fn create_operation_request(
     request_id: Option<&str>,
     scope: &str,
@@ -299,7 +297,7 @@ pub fn create_operation_request(
     }))
 }
 
-/// Validate and normalize a document (`backend/store-validation.mjs validateDocument`).
+/// Validate and normalize a document.
 pub fn validate_document(document: &Document) -> StoreResult<Document> {
     let raw = serde_json::to_value(document)?;
     let migrated = migrate_document_value(raw);
@@ -309,7 +307,7 @@ pub fn validate_document(document: &Document) -> StoreResult<Document> {
     Ok(parsed)
 }
 
-/// Copy a project document for duplication (`engine/projectFiles.js copyProjectDocument`).
+/// Copy a project document for duplication.
 pub fn copy_project_document(
     document: &Document,
     new_id: &str,
@@ -1204,7 +1202,7 @@ impl ProjectStore {
     }
 
     /// Apply operations to a project with idempotent `operationReceipts` and automatic rebase
-    /// when `input.revision < current.revision` (`backend/project-writes.mjs applyProjectOperations`).
+    /// when `input.revision < current.revision`.
     pub async fn apply_project_operations<F>(
         &self,
         id: &str,

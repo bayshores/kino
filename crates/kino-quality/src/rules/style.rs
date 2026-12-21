@@ -1,7 +1,4 @@
 //! Style, craft, restraint, seams, signature, and effect-fit rules (17 rules).
-//!
-//! Ported from `engine/quality/rules/style.js`, `restraint.js`, `seams.js`,
-//! `effectFit.js`, and `signature.js`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -631,8 +628,8 @@ pub fn check_style_wanted(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
     out
 }
 
-/// The deck's cards and set piece as used and unused by the scene (engine/deck.js deckUse over
-/// deckInPlay): when the references, the spec's moments or the picked idea's signature already
+/// Classifies the deck's cards and set piece into used and unused by the scene:
+/// when the references, the spec's moments or the picked idea's signature already
 /// name the type, a type card that was only drawn is left out. A made card counts when the scene
 /// holds it; the set piece when one of its tags shows or the scene holds it. check's made line
 /// counts the same cards.
@@ -794,7 +791,7 @@ fn filter_look(name: &str) -> Option<&str> {
     Some(look)
 }
 
-/// `restraint`: stray transition, stacked color grades, reused footage moments, or letterboxed footage (`rules/restraint.js:175-283`).
+/// `restraint`: stray transition, stacked color grades, reused footage moments, or letterboxed footage.
 pub fn check_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     const GRADES: &[&str] = &[
         "curves",

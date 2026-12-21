@@ -384,7 +384,7 @@ impl AgentService {
         &self.pieces
     }
 
-    /// Deletes a trashed project forever, as the original's `deleteProjectForever` does: revokes
+    /// Permanently deletes a trashed project: revokes
     /// its share links, forgets its agent state, and deletes the media files and sidecars no other
     /// project or saved piece still uses. Returns the deleted id and the media ids removed.
     pub async fn delete_project_forever(
@@ -2306,7 +2306,7 @@ mod tests {
         assert_ne!(decks[0]["seed"], decks[1]["seed"]);
 
         // Picking a deck variant makes its deal the project's at the next check, locked by the
-        // pick (service-check.mjs deckFor).
+        // pick.
         let deck_pick = doc
             .document
             .scenes
@@ -2798,7 +2798,7 @@ mod tests {
                 "duration": 12.0, "look": { "brightness": look, "contrast": 0.3 } });
             if id == "r1" {
                 record["heard"] = heard.clone();
-                // The text Vision read on it, as the original's fingerprint keeps it.
+                // Vision OCR text recorded in the reference fingerprint.
                 record["fingerprint"] = json!({ "version": 1, "seconds": 12.0,
                     "vision": { "text": true }, "text": { "share": 0.4, "onPlain": 0.5,
                     "counts": { "whole": 2, "words": 4 } } });
@@ -6319,7 +6319,7 @@ done
         )
         .await;
         assert!(fixed.ok, "{}", fixed.text);
-        // A warning holds a final render only in a real edit (brief-direction.mjs realEdit: a
+        // A warning holds a final render only in a real edit (a
         // brief and 30+ layers): this short sample with no brief is held by objective errors
         // alone. The gate reads the full check (pixel rules on) that check kept for this revision.
         let checked = svc
@@ -6957,7 +6957,7 @@ done
         assert!(checked.data.get(crate::check::CHECKED_KEY).is_none());
         let state = svc.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.checked.as_ref().unwrap()["rev"], checked.data["rev"]);
-        // Pixel checks run by default, as the original's; the header says so only when they did not.
+        // Pixel checks run by default; the header notes it only when skipped.
         assert_eq!(checked.data["pixels"], true, "{}", checked.text);
         assert!(checked.text.starts_with("rev "), "{}", checked.text);
         assert!(!checked.text.contains("pixels off"), "{}", checked.text);
@@ -7267,7 +7267,7 @@ done
             .scenes[0];
         assert_eq!((scene.width, scene.height), (720.0, 1280.0));
         // The board's crop takes the new shape: the widest 9:16 window around its old center,
-        // inside its file (service-stops.mjs reframeBoardTo), in one more board revision.
+        // inside its file, in one more board revision.
         assert!(
             redo.text.contains("\nboard: 1 shot (1) re-framed to 9:16, each the widest window around its old crop's center (board r2, rev "),
             "{}",
@@ -9089,7 +9089,7 @@ done
         (one.duration, two.duration) = (2.0, 3.0);
         assert_eq!(references::scene_at(&[&one, &two], 3.5), (1, 1.5));
         assert_eq!(references::scene_at(&[&one, &two], 1.0), (0, 1.0));
-        // Rows paired by place and kind of shot (versus.mjs): the header counts them, each row
+        // Rows paired by place and kind of shot: the header counts them, each row
         // says why its moment; their flat red and blue frames have no edges to compare softness.
         assert!(
             versus
@@ -9626,7 +9626,7 @@ done
         let text = std::fs::read_to_string(critique.data["packet"].as_str().expect("packet.txt"));
         let text = text.expect("read");
         assert!(text.starts_with("Video s1, 5 s"));
-        // The motion trace from the model ends the packet, as the original's does.
+        // The motion trace from the quality model ends the critique packet.
         let trace = text
             .split_once("Motion trace (from the model, 0.5 s a line):\nmotion s1 0\u{2013}5s")
             .map(|(_, rest)| rest);
@@ -9883,7 +9883,7 @@ done
             json!([{ "at": 3.0, "kinds": ["type", "made"], "words": words }])
         );
         assert_eq!(state.extra["references"]["labelsRev"], 1);
-        // The check's line carries the fix with its ready calls, as the original's finding line.
+        // The check finding line carries the auto-fix with ready calls.
         let text = svc
             .call(
                 ToolVerb::Check,
@@ -10212,7 +10212,7 @@ done
             "Hold the line!",
             "hold the LINE"
         ));
-        // Accents fold as the original's NFKD: "cafe" finds "Café", and the other way round.
+        // NFKD accent folding: "cafe" matches "Café" and vice versa.
         assert!(crate::footage_words::said_matches(
             "Un café, señor",
             "cafe senor"
@@ -10411,7 +10411,7 @@ done
             "{}",
             unmeasured.text
         );
-        // The video's song: its saved beats and shape say how many shots it needs (needs.mjs).
+        // The video's song: its saved beats and shape say how many shots it needs.
         assert_eq!(crate::footage_needs::song_needs(&svc, &pid).await, None);
         let song_id = "60-0001.wav";
         let song_record: kino_store::MediaRecord = serde_json::from_value(json!({
@@ -10450,7 +10450,7 @@ done
             "The song (120 bpm) needs about 18 shots: 10 on the drop (a cut every 2 beats, high motion), 8 on builds and lyrics (every 4 to 8 beats, calm faces). Import 1.5x: about 27."
         );
 
-        // The scan needs a JavaScript runtime for yt-dlp, as the original's does.
+        // YouTube scans require a runtime (deno, node, or bun) for yt-dlp.
         let runtime = crate::ref_fetch::js_runtime(&crate::ref_fetch::tool_folders());
         if runtime.is_some() {
             let scanned = Box::pin(call(json!({ "topic": "footage", "scan": "F3" }))).await;
@@ -11513,7 +11513,7 @@ done
         let mut check_ms = Vec::with_capacity(iters);
         let mut edit_ms = Vec::with_capacity(iters);
 
-        // Sequential batches matching scripts/perf.mjs methodology (10 timed runs each after warmup).
+        // Sequential benchmark batches (10 timed runs each after warmup).
         for _ in 0..iters {
             let t0 = std::time::Instant::now();
             assert!(

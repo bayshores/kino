@@ -1,5 +1,4 @@
-//! Times given in words: "after:title", "with:title+0.1", "cue:drop", "f12" and "auto".
-//! Port of `engine/blocks/timing.js`.
+//! Symbolic timing parser: "after:title", "with:title+0.1", "cue:drop", "f12", and "auto".
 
 use std::collections::BTreeSet;
 

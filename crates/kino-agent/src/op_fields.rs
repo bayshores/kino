@@ -1,7 +1,5 @@
 //! The fields an edit may carry, so one kino does not know is refused by name instead of being
 //! dropped without a word (`properties:{startTime:3}` once did nothing and said nothing).
-//! Port of `LAYER_PROPERTY_NAMES` in `backend/agent/translate-checks.mjs` and of the op field
-//! sheets behind `backend/agent/unknown-fields.mjs`.
 
 use serde_json::{Map, Value};
 
@@ -211,10 +209,10 @@ const TIMING_WORDS: &[&str] = &[
     "duration",
 ];
 
-/// Shorthands the JavaScript engine drew that this app does not: named, so the refusal says so.
+/// Reserved shorthands that produce an explicit unsupported-shorthand refusal if passed.
 const NOT_HERE_YET: &[(&str, &str)] = &[];
 
-/// The outline-glow text look (`engine/outlineGlow.js`): hollow letters with a lit outline and a
+/// Expands the `outlineGlow` text shorthand: hollow letters with a lit outline and a
 /// glow that spreads from it. `{outlineGlow: true | {stroke?, fill?, glow?, width?}}` becomes plain
 /// fill, strokes and shadows, scaled for `font_size` (the props' own fontSize wins); fields given
 /// beside it win. Defaults are the reference study's measured colors at a 175 px font.

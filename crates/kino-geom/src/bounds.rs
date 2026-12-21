@@ -1,6 +1,4 @@
-//! Axis-aligned bounding boxes and edge-box utilities.
-//!
-//! Ports `engine/boxes.js` and bounding helpers from `engine/effectBounds.js`.
+//! Axis-aligned bounding boxes and effect-bound utilities.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +13,7 @@ pub struct BoundingBox {
     pub height: f64,
 }
 
-/// Edge-form axis-aligned box `{ left, top, right, bottom }` matching `boxes.js`.
+/// Edge-form axis-aligned box `{ left, top, right, bottom }`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RectEdges {
     pub left: f64,
@@ -129,7 +127,7 @@ impl BoundingBox {
     }
 }
 
-/// Tightest edge box around `points`, matching `boxes.js` `boxAround`.
+/// Tightest edge box around `points`.
 pub fn box_around(points: &[Point]) -> Option<RectEdges> {
     let first = points.first()?;
     let mut left = first.x;
@@ -158,7 +156,7 @@ pub fn box_around(points: &[Point]) -> Option<RectEdges> {
     })
 }
 
-/// Union of edge boxes, matching `boxes.js` `unionBox`.
+/// Union of edge boxes.
 pub fn union_box(boxes: &[RectEdges]) -> Option<RectEdges> {
     let first = boxes.first()?;
     let mut left = first.left;
@@ -179,7 +177,7 @@ pub fn union_box(boxes: &[RectEdges]) -> Option<RectEdges> {
     })
 }
 
-/// Converts an edge box into `{ x, y, width, height }`, matching `boxes.js` `sizedBox`.
+/// Converts an edge box into `{ x, y, width, height }`.
 #[inline]
 pub fn sized_box(edges: RectEdges) -> BoundingBox {
     BoundingBox::new(

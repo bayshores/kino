@@ -1,5 +1,4 @@
-//! YouTube references downloaded for study, as the original's inspire does
-//! (`inspire-ytdlp.mjs runYtDlp` and `downloadArgs`, `inspire-measure.mjs keepClip`): yt-dlp with
+//! YouTube reference clip downloads for study: runs yt-dlp with
 //! its own user agent, no config, cookies or cache, a copy of the first 90 s at 360p when it can
 //! (never over 1080p), kept as `<data_dir>/inspire/clips/<video id>.<ext>` (512 MiB in all, the
 //! oldest deleted first) and studied like a video on this Mac (`references::measure_file`).
@@ -18,7 +17,7 @@ use kino_render_gpu::FfmpegPipeConfig;
 
 use crate::references::{RefRecord, measure_file};
 
-/// The original's words when yt-dlp is not there (`inspire-ytdlp.mjs NO_YTDLP`).
+/// Error message returned when yt-dlp is not installed.
 pub(crate) const NO_YTDLP: &str = "yt-dlp is not installed, so kino cannot search YouTube. Install it (brew install yt-dlp) or set KINO_YTDLP to its path.";
 /// Added to a failed download when kino found no JavaScript runtime for yt-dlp.
 pub(crate) const NO_JS_RUNTIME: &str = "yt-dlp needs a JavaScript runtime (deno, node or bun) to download from YouTube, and kino found none. Install deno (brew install deno) or set KINO_YTDLP_JS to one.";
@@ -28,7 +27,7 @@ pub(crate) const BOT_CHECK: &str = "YouTube asked to sign in to prove this is no
 const MEASURE_SECONDS: u32 = 90;
 const WANTED_HEIGHT: u32 = 360;
 const MAX_HEIGHT: u32 = 1080;
-/// Downloaded copies kept on disk; the oldest are deleted first (`inspire.mjs CLIPS_KEPT_BYTES`).
+/// Downloaded copies kept on disk; the oldest are deleted first.
 pub(crate) const CLIPS_KEPT_BYTES: u64 = 512 * 1024 * 1024;
 const DOWNLOAD_SECONDS: u64 = 180;
 /// A page read (`--dump-json`) is stopped after 60 s, or past 4,000,000 bytes printed
@@ -46,8 +45,7 @@ const TOOL_FOLDERS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const HOME_TOOL_FOLDERS: [&str; 3] = [".deno/bin", ".bun/bin", ".local/bin"];
 const JS_RUNTIMES: [&str; 3] = ["deno", "node", "bun"];
 
-/// After YouTube's bot check, kino downloads nothing for this long unless asked to
-/// (`process-slots.mjs BOT_CHECK_PAUSE_MS`).
+/// Cooldown after YouTube's bot check during which automatic downloads pause.
 const BOT_CHECK_PAUSE: Duration = Duration::from_secs(15 * 60);
 
 /// The one reference job at a time: a download and its study, or a local file's study.
@@ -206,7 +204,7 @@ fn kept_clip(data_dir: &Path, video_id: &str) -> Option<PathBuf> {
         .find(|path| fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
-/// Why yt-dlp can never play a video from here, or None (`inspire-ytdlp.mjs cannotPlayReason`).
+/// Why yt-dlp can never play a video from here, or None.
 fn cannot_play(line: &str) -> Option<&'static str> {
     let lower = line.to_ascii_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| lower.contains(w));

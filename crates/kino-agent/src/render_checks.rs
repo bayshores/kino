@@ -1,8 +1,8 @@
-//! Checks on a finished render file, ported from `backend/render-validation.mjs`: the file is not
-//! empty, `ffprobe` reads it without an error, and its picture size, codec, frame count, frame
-//! rate, duration and sound match what was asked. A file with sound gets its loudness (LUFS) and
-//! true peak (dBTP) measured; a peak over -1 dBTP is a warning, as in the original, because the
-//! file is complete. Lottie and PNG-sequence files are not probed.
+//! Post-export validation on a finished render file: checks that the file is non-empty,
+//! `ffprobe` reads it cleanly, and its dimensions, codec, frame count, frame rate, duration, and
+//! audio match the request. Files with audio also get LUFS and true-peak (dBTP) measurement;
+//! peaks above -1 dBTP emit a warning without invalidating the finished file. Lottie and
+//! PNG-sequence outputs are not probed.
 
 use std::path::Path;
 

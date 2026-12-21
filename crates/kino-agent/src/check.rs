@@ -70,13 +70,13 @@ fn format_finding(entry: &Entry<'_>, codes: &kino_store::AgentCodes) -> Value {
     value
 }
 
-// ---------------------------------------------------------------- the answer (checks.mjs)
+// ---------------------------------------------------------------- the answer
 
-/// At most this many findings are listed (checks.mjs MAX_FINDINGS).
+/// At most this many findings are listed.
 const MAX_FINDINGS: usize = 10;
 /// At most this many findings of one rule are listed, so the list shows many rules.
 const PER_RULE: usize = 2;
-/// Agents read the first lines of an answer (service-help.mjs FIRST_LINES).
+/// Agents read the first lines of an answer.
 const FIRST_LINES: usize = 8;
 /// Warnings about what the person asked for, listed right after the gates (BRIEF_RULES).
 const BRIEF_RULES: [&str; 9] = [
@@ -90,7 +90,7 @@ const BRIEF_RULES: [&str; 9] = [
     "role_font_drift",
     "busy_edit",
 ];
-/// The rules line (checks.mjs CHECK_RULES), word for word.
+/// The rules line, word for word.
 pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
 /// Projects whose check has shown its rules line since kino started (most 256, oldest dropped).
 static RULES_SHOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
@@ -107,12 +107,12 @@ pub(crate) struct Entry<'a> {
     auto: bool,
 }
 
-/// Seconds to the hundredth, printed as the original's numbers are ("1.5", "2").
+/// Formats seconds to the hundredth without trailing zeroes ("1.5", "2").
 fn sec(value: f64) -> String {
     format!("{}", (value * 100.0).round() / 100.0)
 }
 
-/// How a finding's item is named (quality-fixes.mjs refOfItem): its layer's name or code, the
+/// Formats a finding's target reference: its layer's name or code, the
 /// scene's background as "<scene>.background", the scene itself when it names no layer.
 fn finding_ref(f: &Finding, scene_id: &str, codes: &kino_store::AgentCodes) -> String {
     match f.item_id.as_deref().or(f.layer_id.as_deref()) {
@@ -152,7 +152,7 @@ fn empty_container(value: &Value) -> bool {
     }
 }
 
-/// JSON in one line as service-help.mjs compact writes it: empty objects and lists left out,
+/// Compact one-line JSON formatter: empty objects and lists omitted,
 /// whole numbers without ".0", and an op's name first.
 fn compact(value: &Value) -> String {
     match value {
@@ -254,7 +254,7 @@ pub(crate) fn first_fixable_error(
         })
 }
 
-/// One finding's line (service-check.mjs findingLines): "E rule ref @at: message fix(auto): ...".
+/// One finding's line: "E rule ref @at: message fix(auto):...".
 fn finding_line(entry: &Entry<'_>) -> String {
     let f = entry.finding;
     let severity = match f.severity {
@@ -274,7 +274,7 @@ fn finding_line(entry: &Entry<'_>) -> String {
     )
 }
 
-/// The findings to list (checks.mjs triageFindings): gates first, then warnings tied to the
+/// Selects findings to list: gates first, then warnings tied to the
 /// brief, then the rest, at most PER_RULE of a rule, up to `limit`. Returns the listed ones in
 /// order, how many are left, and the rest by rule ("held_static 30, hold 20").
 fn triage<'a, 'b>(shown: &[&'b Entry<'a>], limit: usize) -> (Vec<&'b Entry<'a>>, usize, String) {
@@ -338,7 +338,7 @@ fn triage<'a, 'b>(shown: &[&'b Entry<'a>], limit: usize) -> (Vec<&'b Entry<'a>>,
 /// At most this many unused deck cards are named in the advice line (SHOWN_CARDS).
 const SHOWN_CARDS: usize = 6;
 
-/// Advice (info findings) in one line, "busy_edit x2, pacing_jump" (checks.mjs adviceLine); a
+/// Formats info-level advice findings on one line ("busy_edit x2, pacing_jump"); a
 /// missing reference kind names its place, a default sans the faces to try, deck_unused its cards.
 fn advice_line(entries: &[Entry<'_>]) -> String {
     let mut rows: Vec<(&str, Vec<&Finding>)> = Vec::new();
@@ -423,7 +423,7 @@ fn advice_line(entries: &[Entry<'_>]) -> String {
         .join(", ")
 }
 
-/// The warnings that would stop a final render right now (checks.mjs stopsNote), or "".
+/// The warnings that would stop a final render right now, or "".
 fn stops_note(entries: &[Entry<'_>], real: bool) -> String {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for entry in entries {
@@ -542,7 +542,7 @@ fn ends_likeness(provider: &GpuFrameProvider, scene: &Scene) -> Option<f64> {
 }
 
 /// The likeness drawn for a revision of a scene, so a check of one revision draws its two frames
-/// once (service-look.mjs returnsLineFor): `(project, revision, scene)`, the newest
+/// once: `(project, revision, scene)`, the newest
 /// `ENDS_KEPT_MOST`, the oldest out first.
 type EndsKey = (String, u64, String);
 static ENDS_KEPT: std::sync::Mutex<Vec<(EndsKey, f64)>> = std::sync::Mutex::new(Vec::new());
@@ -674,7 +674,7 @@ pub(crate) struct FixTrial {
     pub used_pixels: bool,
 }
 
-/// Why a tried fix was left out (service-check.mjs autoFix's dropped lines).
+/// Reason a candidate auto-fix was skipped.
 pub(crate) enum DropWhy {
     /// The edit refused its ops, with the refusal.
     Refused(String),
@@ -1020,10 +1020,9 @@ pub(crate) fn trial_fixes(
 }
 
 /// Execute the `check` verb.
-/// The final-render gate (service-render.mjs): no final render while a finding is open in the
-/// scene: an error not fixed or waived, and in a real edit a warning that is not taste. A still
-/// is held as a sketch is, by errors only. `fps` is the render's own rate when it is not the
-/// project's (the original's outputFps): judder is judged on the grid the file plays at. The words
+/// Final-render quality gate: blocks final render while an unfixed, unwaived error is open
+/// (and in a real edit, any non-taste warning). A still is gated by errors only. `fps` is the
+/// render's own rate when it differs from the project's: judder is judged on the output grid. The words
 /// of the refusal, or `None` when nothing holds.
 pub(crate) async fn final_render_blockers(
     svc: &AgentService,
@@ -1062,7 +1061,7 @@ pub(crate) async fn final_render_blockers(
             }
         }
     };
-    // A real edit (brief-direction.mjs realEdit): a brief, and more layers than a rough pass.
+    // A real edit: a brief, and more layers than a rough pass.
     let real = !still && crate::critique::real_edit(&state, doc);
     let mut blocking: Vec<&Finding> = report
         .findings
@@ -1099,7 +1098,7 @@ pub(crate) async fn final_render_blockers(
     Ok(Some(lines.join("\n")))
 }
 
-/// One scene's reference findings for look versus, as the original's findingsFor reads them.
+/// One scene's reference findings formatted for `look {mode:"versus"}`.
 pub(crate) struct VersusFindings {
     pub scene_id: String,
     /// reference_drift in the full check kept for this revision; `None` when none is kept.
@@ -1183,7 +1182,7 @@ pub(crate) fn versus_findings(
     Ok(out)
 }
 
-/// checks.mjs `explainMissingGlyphs`: each missing_glyphs warning (up to MAX_FINDINGS) names the
+/// Enriches `missing_glyphs` warnings (up to MAX_FINDINGS): each warning names the
 /// layer by its ref, then the fonts that have its characters (glyphs checked; a catalog subset may
 /// be fetched), and its fix becomes the update_layer op that draws just those characters in the
 /// first of them, which check {fix:"auto"} applies. A warning already explained is left as it is.
@@ -1372,10 +1371,8 @@ pub async fn handle_check(
     // Optional deep Tier-3 local perception pass (Vision OCR/saliency/faces + local SigLIP).
     // Never runs during routine draft checks so perf budgets stay fast.
     let deep = input.get("deep").and_then(Value::as_bool).unwrap_or(false);
-    // listen: the original's full check transcribes and measures sound and people a file has none
-    // of yet; listen:false reads only the saved ones. This check makes only the missing waveform
-    // peaks (a full check with pixels, as the original's loudnessOf); transcripts, loudness and
-    // people are read from the saved ones, and listen:true says so.
+    // `listen`: when true, generates missing waveform peaks for full pixel checks;
+    // transcripts, loudness, and people are read from saved sidecars (`listen:false` reads saved only).
     let listen = input.get("listen").and_then(Value::as_bool) != Some(false);
     let listen_note = match input.get("listen") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
@@ -1423,7 +1420,7 @@ pub async fn handle_check(
             .as_slice()
     };
     let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts)); // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
-    // picked deck variant's deck becomes the project's (service-check.mjs deckFor). A new deal is
+    // picked deck variant's deck becomes the project's. A new deal is
     // saved in the call's one bookkeeping write (service.rs).
     let dealt = crate::deck_notes::deck_for(svc, &project_id, &doc, &state)
         .await
@@ -1738,7 +1735,7 @@ pub async fn handle_check(
                 ));
             }
         }
-        // The answer's data.applied, as the original's: what was saved and what was left.
+        // Response `data.applied` payload: ops applied, fixed count, and dropped fixes.
         let mut data = json!({ "ops": fix_ops, "fixed": fixed, "dropped": dropped });
         if fix_ops > 0 {
             data["rev"] = json!(rev);
@@ -1820,7 +1817,7 @@ pub async fn handle_check(
     all.sort_by_key(|e| severity_rank(e.finding.severity));
     let all_findings: Vec<&Finding> = all.iter().map(|e| e.finding).collect();
 
-    // The answer, as service-check.mjs check writes it: the counts, the first errors, what decides
+    // Format the check response: counts, first errors, what decides
     // the next call, the other findings, then the long tail.
     let real = crate::critique::real_edit(&state, &doc);
     let stops = stops_note(&all, real);

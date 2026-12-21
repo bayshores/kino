@@ -1,7 +1,6 @@
-//! The brief save, as the original's notes brief (brief.mjs briefChanges, applyBrief and
-//! savedText). One call's lines, the person's message (ask), the length, style, treatments and
-//! controls, the replies (log) and no_playback are checked all or nothing, then stored where the
-//! original stores them: each line in brief.fields with its revision, client and time; their
+//! Brief save handler for `notes {action:"brief"}`. One call's lines, the person's message
+//! (`ask`), length, style, treatments, controls, replies (`log`), and `no_playback` are validated
+//! all-or-nothing, then stored: each line in `brief.fields` with its revision, client, and time; their
 //! messages in brief.fields.ask as typed ([{text, at}], or [{none:true, at}]); no_playback as
 //! {reason, rev, client, at}; the confirmed revision in confirmedRev. A line, style, treatments
 //! or length that changes raises the revision once; a line sent again as it is changes nothing.
@@ -9,8 +8,7 @@
 //! and the notes they typed (a log reply is the agent's note, so it never counts).
 //!
 //! The style spec is checked, merged and stored by style_spec.rs, the controls by controls.rs.
-//! Not ported yet: the direction-lock lapse line, the style line of the receipt and the person's
-//! origin search.
+//! Plain validation and state-update logic (direction-lock lapse and receipt formatting happen in callers).
 //! Plain functions over the agent state; no file is read or written here.
 
 use chrono::Utc;
@@ -49,7 +47,7 @@ const QUESTION_LIMIT: usize = 3;
 const SHORT_VIDEO_SECONDS: f64 = 8.0;
 const NOT_LINES: [&str; 5] = ["style", "treatments", "length", "controls", "ask"];
 
-/// A refused save, as the original's BriefError: its code, message and details.
+/// A refused brief save with its error code, message, and details.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: String,
@@ -308,7 +306,7 @@ fn sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut last = 0;
     for found in SPLIT.find_iter(text) {
-        // Keep the sentence's own end mark, as the original's look-behind split does.
+        // Keep each sentence's own terminal punctuation mark.
         let end = if found.as_str().starts_with('\n') {
             found.start()
         } else {

@@ -1,4 +1,4 @@
-//! `trace_image {layer, lines:true}` (`backend/line-art.mjs`): a clip's subject as drawn lines
+//! `trace_image {layer, lines:true}`: a clip's subject as drawn lines
 //! (`kino_blocks::line_trace` traces). The clip's frames are read small (LINE_SIDE on the long
 //! side), on twos (or at frameRate drawings a second), with the cut-out's alpha as the matte when
 //! the clip has a cut-out, so only the subject is traced. The drawings go in a side file in the

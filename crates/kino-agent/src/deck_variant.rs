@@ -1,8 +1,7 @@
 //! variants {vary:"deck"}: the project's next decks and a composition made again with each.
 //!
-//! The deal follows `engine/deck.js` dealDeck and `backend/agent/deck.mjs` newDeal: the same
-//! project, reroll, style spec, material and recent decks give the same hand. What each card
-//! changes in a composition follows `engine/blocks/deckVariant.js`:
+//! Deterministic deck dealing: the same project, reroll, style spec, material, and recent
+//! decks always yield the same hand. Each card family maps to composition changes:
 //!   transition  push-transition and mask-wipe become every beat's transition
 //!   type        type-words, type-letters, type-slide, type-pop, type-fade and type-mask-rise
 //!               become the beats' entrance (enter), on the beats whose recipe offers it
@@ -594,7 +593,7 @@ const MADE_CARDS: [MadeCard; 10] = [
     },
 ];
 
-/// What the project is made of (engine/deck.js materialOf). `known` is false while there is
+/// What the project is made of. `known` is false while there is
 /// nothing to read: then nothing is filtered.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Material {
@@ -617,7 +616,7 @@ pub(crate) struct Material {
 }
 
 /// What kino measured about the footage, from saved files only (never a new decode): the files
-/// with a face, the lines the clips say and the dark files (engine/deck.js materialOf facts).
+/// with a face, the lines the clips say, and the dark files.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct FootageFacts {
     pub face_clips: usize,
@@ -675,8 +674,7 @@ fn word<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// The material a document, the brief's made_from words and the footage facts show
-/// (engine/deck.js materialOf).
+/// Classifies the material present across a document, the brief's `made_from` words, and footage facts.
 pub(crate) fn material_of(document: &Value, made_from: &str, facts: &FootageFacts) -> Material {
     let none = Vec::new();
     let list = |value: &Value, key: &str| {
@@ -788,7 +786,7 @@ pub(crate) fn material_of(document: &Value, made_from: &str, facts: &FootageFact
     }
 }
 
-/// The footage a document shows (video and image sources), sorted (engine/deck.js mediaKeys).
+/// The footage a document shows (video and image sources), sorted.
 pub(crate) fn media_keys(document: &Value) -> Vec<String> {
     let all = |value: &Value, key: &str| {
         value
@@ -807,7 +805,7 @@ pub(crate) fn media_keys(document: &Value) -> Vec<String> {
     files.into_iter().collect()
 }
 
-/// The project's next `count` decks after its current one (service-deck.mjs nextDecks): rerolls
+/// The project's next `count` decks after its current one: rerolls
 /// current + 1 to current + count, dealt from the brief's style, the material, the footage facts,
 /// the labeled references, recent decks, and the last `RECENT_PROJECTS` house memory entries.
 pub(crate) fn next_decks_with_house(
@@ -942,7 +940,7 @@ fn group_of(tag: &str) -> &'static str {
     technique_of(tag).map_or("", |entry| entry.group)
 }
 
-// Mixes the bits of neighboring seeds (the MurmurHash3 finalizer), as engine/deck.js does.
+// Mixes the bits of neighboring seeds using the MurmurHash3 finalizer.
 fn scramble(seed: u32) -> u32 {
     let mut value = seed ^ 0x9e37_79b9;
     value = (value ^ (value >> 16)).wrapping_mul(0x85eb_ca6b);
@@ -984,8 +982,7 @@ pub(crate) struct Evidence {
     pub refs: Vec<String>,
 }
 
-/// What the project's labeled references show, as deck names, most references first
-/// (backend/agent/deck.mjs labelEvidence). `refs` is each saved reference's id and labels.
+/// Extracts deck-card evidence from the project's labeled references (most references first).
 pub(crate) fn label_evidence(
     refs: &[(String, Vec<crate::references::SeenLabel>)],
 ) -> Vec<Evidence> {
@@ -1058,7 +1055,7 @@ fn dealt_moves() -> Vec<&'static Sheet> {
         .collect()
 }
 
-// Words too plain to point at one move (engine/askWords.js PLAIN).
+// Words too plain to point at one move.
 const PLAIN_WORDS: &[&str] = &[
     "about",
     "after",
@@ -1170,7 +1167,7 @@ const PLAIN_WORDS: &[&str] = &[
     "app",
 ];
 
-// Lowercase words of 3 or more letters, plain words left out, each once (askWords.js askWords).
+// Lowercase words of 3 or more letters, plain words left out, each once.
 pub(crate) fn plain_ask_words(text: &str) -> Vec<String> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z][a-z']*[a-z]").unwrap());
     let lower = text.to_lowercase();
@@ -1185,7 +1182,7 @@ pub(crate) fn plain_ask_words(text: &str) -> Vec<String> {
     found
 }
 
-// A word and its plural or -ing form count as the same word (askWords.js forms).
+// A word and its plural or -ing form count as the same word.
 pub(crate) fn word_forms(word: &str) -> Vec<String> {
     let stem = word
         .strip_suffix("es")
@@ -1202,7 +1199,7 @@ pub(crate) fn word_forms(word: &str) -> Vec<String> {
 }
 
 /// The moves the brief's stored ask names: `[{word, name, named?}]`, one per move in the ask's
-/// word order (deck.mjs askedMoves with engine/askWords.js askMatches). named: the word is in the
+/// word order. `named`: the word is in the
 /// move's own name, the strong match. A word found in more than 3 moves points at none of them.
 pub(crate) fn asked_moves(asks: &[String]) -> Vec<Value> {
     let text = asks.join(" ");
@@ -1284,8 +1281,7 @@ impl<'a> Labels<'a> {
     }
 }
 
-/// One hand: `{seed, reroll, cards:[{tag, group, why, refs?}], setPiece:{kind, name, tags, why?}|null}`
-/// (engine/deck.js dealDeck).
+/// Deals one hand: `{seed, reroll, cards:[{tag, group, why, refs?}], setPiece:{kind, name, tags, why?}|null}`.
 pub(crate) fn deal_deck(project_id: &str, reroll: u32, inputs: &DealInputs) -> Value {
     deal_deck_with_weights(project_id, reroll, inputs, &HashMap::new())
 }
@@ -1641,7 +1637,7 @@ pub(crate) fn deal_deck_with_weights(
 }
 
 /// True when a recent project shares more than half of the smaller one's footage, or tells the
-/// same story (engine/deck.js sharesMaterial): the deal does not steer away from it.
+/// same story: the deal does not steer away from it.
 pub(crate) fn shares_material(recent: &RecentDeckEntry, media: &[String], story: &str) -> bool {
     let mine: HashSet<&str> = media.iter().map(String::as_str).collect();
     let theirs: HashSet<&str> = recent
@@ -1813,7 +1809,7 @@ pub(crate) fn recent_tags(
         .collect()
 }
 
-/// The brief's message, compared loosely: lowercase words only (backend/agent/deck.mjs storyOf).
+/// The brief's message, compared loosely: lowercase words only.
 pub(crate) fn story_of(message: &str) -> String {
     let lower = message.to_lowercase();
     let mut out = String::new();
@@ -2211,7 +2207,7 @@ mod tests {
                 .count()
                 <= 1
         );
-        // The same hands engine/deck.js dealDeck deals for words without pictures.
+        // Canonical dealt hands for words-only material.
         let words = Material {
             known: true,
             text: true,
@@ -2269,7 +2265,7 @@ mod tests {
                 json!("headline-write")
             )
         );
-        // The person's words name moves (deck.mjs askedMoves): a move named by the word is the set
+        // The person's words name moves: a move named by the word is the set
         // piece when it fits, a word only in a move's about weighs it 4x; the same as the original.
         let aura = asked_moves(&["Make an aura edit, glitchy and calm".to_string()]);
         assert_eq!(
@@ -2346,7 +2342,7 @@ mod tests {
                 ("whip-pan", 1)
             ]
         );
-        // The hands engine/deck.js dealDeck deals with them: at most 3 label cards, 2 per reference.
+        // Canonical dealt hands with reference labels: at most 3 label cards, 2 per reference.
         let material = Material {
             known: true,
             text: true,

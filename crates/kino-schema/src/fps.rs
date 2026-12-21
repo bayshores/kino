@@ -1,5 +1,5 @@
 //! Exact rational frame rates supporting integer rates (1..=120) and broadcast NTSC rationals
-//! (`24000/1001`, `30000/1001`, `60000/1001`), ported 1:1 from `engine/frameRate.js`.
+//! (`24000/1001`, `30000/1001`, `60000/1001`).
 
 use std::fmt;
 use std::str::FromStr;

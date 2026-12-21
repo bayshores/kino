@@ -1,7 +1,7 @@
 //! Custom CLI parser for the ten kino verbs (`status`, `edit`, `check`, `inspect`, `look`,
 //! `render`, `notes`, `library`, `project`, `history`).
 //!
-//! Mirrors `/Users/seane/Code/kino/bin/kino.mjs`:
+//! Supports:
 //! - Global options (`--json`, `--you`, `--project <id>`, `--data-dir <dir>`) before or after the verb
 //! - `key=value` fields, dot-nested keys (`options.fps=60`), JSON values, `@file` / `-` stdin JSON
 //! - Positional shorthand arguments for every verb
@@ -481,7 +481,7 @@ fn inspect_fields_only(word: &str) -> bool {
     any
 }
 
-/// Optimal string alignment distance (adjacent transposition counts as 1), matching `refs.mjs`.
+/// Optimal string alignment distance (adjacent transposition counts as 1).
 pub fn osa_distance(a: &str, b: &str) -> usize {
     strsim::osa_distance(a, b)
 }

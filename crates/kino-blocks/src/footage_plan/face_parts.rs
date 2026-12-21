@@ -1,4 +1,4 @@
-//! Where a part of a face sits in a footage frame (`engine/footage/faceParts.js`), for place
+//! Where a part of a face sits in a footage frame, for place
 //! {layers, on, of}: a box the agent marked for that part (exact), a head mark, or the largest face
 //! kino measured, and the point on it for a mouth, the eyes, between the eyes, the face or above the
 //! head. Boxes are `[x, y, w, h]` in % of the source frame; samples' boxes are fractions.

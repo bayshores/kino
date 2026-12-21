@@ -1,6 +1,4 @@
 //! SVG path parsing, canonical cubic serialization, bounds, morphing, stroke trim, and motion path math.
-//!
-//! Ports `engine/vectorPath.js`, `engine/strokeTrim.js`, and `engine/motionPath.js`.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -428,8 +426,6 @@ fn arg_count(upper: char) -> Option<usize> {
 }
 
 /// Parses SVG path `d` data and converts every drawable command to cubic Bezier contours.
-///
-/// Matches `engine/vectorPath.js` `parsePath`.
 pub fn parse_path(d: &str) -> Result<Vec<Contour>, GeomError> {
     let tokens = tokenize_path(d)?;
     if tokens.is_empty() {
@@ -943,7 +939,7 @@ pub fn path_bounds(d: &str) -> Result<BoundingBox, GeomError> {
     contour_bounds(&parse_path(d)?)
 }
 
-// --- Path resampling & morphing (vectorPath.js) ---
+// --- Path resampling & morphing ---
 
 #[inline]
 fn midpoint(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
@@ -1007,7 +1003,7 @@ impl PartialOrd for HeapEntry {
 
 impl Ord for HeapEntry {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Larger length first; on tie, smaller order first (matching vectorPath.js heapBefore).
+        // Larger length first; on tie, smaller order first.
         self.length
             .total_cmp(&other.length)
             .then_with(|| other.order.cmp(&self.order))
@@ -1198,7 +1194,7 @@ fn lerp_pt2(a: [f64; 2], b: [f64; 2], progress: f64) -> [f64; 2] {
     ]
 }
 
-/// Interpolates between two SVG path strings at `progress`, matching `vectorPath.js` `interpolatePath`.
+/// Interpolates between two SVG path strings at `progress`.
 pub fn interpolate_path(from: &str, to: &str, progress: f64) -> Result<String, GeomError> {
     if !progress.is_finite() {
         return Err(GeomError::InvalidPath(
@@ -1239,9 +1235,9 @@ pub fn interpolate_path(from: &str, to: &str, progress: f64) -> Result<String, G
     serialize_path(&mixed)
 }
 
-// --- Stroke Trim (strokeTrim.js) ---
+// --- Stroke Trim ---
 
-/// Trim and dash settings matching `strokeTrim.js` `trimOf`.
+/// Trim and dash settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrokeTrim {
     pub start: f64,
@@ -1345,7 +1341,7 @@ fn cubic_arc_length(p0: [f64; 2], c1: [f64; 2], c2: [f64; 2], p3: [f64; 2]) -> f
     length
 }
 
-/// Measures each contour of an SVG path string, matching `strokeTrim.js` `contourLengths`.
+/// Measures each contour of an SVG path string.
 pub fn contour_lengths(d: &str) -> Result<Vec<ContourLength>, GeomError> {
     let contours = parse_path(d)?;
     let mut measured = Vec::with_capacity(contours.len());
@@ -1377,7 +1373,7 @@ pub fn contour_lengths(d: &str) -> Result<Vec<ContourLength>, GeomError> {
     Ok(out)
 }
 
-/// Kept `[from, to]` intervals in pixels along a contour of `length`, matching `strokeTrim.js` `trimIntervals`.
+/// Kept `[from, to]` intervals in pixels along a contour of `length`.
 pub fn trim_intervals(length: f64, trim: &StrokeTrim) -> Vec<(f64, f64)> {
     let t = trim.normalized();
     let low = t.start.min(t.end);
@@ -1439,8 +1435,7 @@ fn dash_intervals(length: f64, dash: &[f64], dash_offset: f64) -> Vec<(f64, f64)
     intervals
 }
 
-/// Computes the SVG `stroke-dasharray` and `stroke-dashoffset` for a trimmed/dashed contour,
-/// matching `strokeTrim.js` `trimDash`.
+/// Computes the SVG `stroke-dasharray` and `stroke-dashoffset` for a trimmed/dashed contour.
 pub fn trim_dash(length: f64, trim: &StrokeTrim) -> Option<TrimDashResult> {
     let t = trim.normalized();
     let trimmed = (t.end - t.start).abs() < 1.0;
@@ -1628,7 +1623,7 @@ pub fn stroke_trim(contours: &[Contour], start: f64, end: f64, offset: f64) -> V
     out
 }
 
-// --- Motion Path (motionPath.js) ---
+// --- Motion Path ---
 
 /// An intermediate node along a motion path with incoming/outgoing handle offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1639,7 +1634,7 @@ pub struct MotionPathNode {
     pub handle_out: Point,
 }
 
-/// Stored motion path definition matching `motionPath.js`.
+/// Stored motion path definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MotionPath {
     pub points: Vec<MotionPathNode>,
@@ -1735,8 +1730,7 @@ pub fn validate_motion_path(path: &MotionPath) -> Result<(), GeomError> {
     Ok(())
 }
 
-/// Builds cubic segments from `start` through intermediate `path` nodes to `end`,
-/// matching `motionPath.js` `motionPathSegments`.
+/// Builds cubic segments from `start` through intermediate `path` nodes to `end`.
 pub fn motion_path_segments(
     start: Point,
     end: Point,
@@ -2097,8 +2091,6 @@ fn evaluate_measure(measure: &MotionMeasure, progress: f64) -> MotionSample {
 }
 
 /// Evaluates a motion path at `progress` by arc length, preserving easing overshoot.
-///
-/// Matches `motionPath.js` `motionPathAt`.
 pub fn motion_path_at(
     start: Point,
     end: Point,
@@ -2111,7 +2103,7 @@ pub fn motion_path_at(
     Ok(evaluate_measure(&measure, progress))
 }
 
-/// Maps stored motion path positions and handle vectors separately, matching `motionPath.js` `mapMotionPath`.
+/// Maps stored motion path positions and handle vectors separately.
 pub fn map_motion_path(
     path: &MotionPath,
     map_position: impl Fn(Point) -> Point,

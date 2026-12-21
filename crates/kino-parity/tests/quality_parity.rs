@@ -85,7 +85,7 @@ fn quality_rule_catalog_all_155_parity() {
         .expect("155-rule catalog parity against frozen fixture");
 }
 
-/// `default_font` (`rules/look.js`) over kino's own families and the common defaults, with and
+/// `default_font` over kino's own families and the common defaults, with and
 /// without saved references, reference lines, the person's fonts and words, and a type label.
 #[test]
 fn default_font_own_fonts_parity() {
@@ -343,7 +343,7 @@ fn quality_golden_scenes_findings_signatures_and_techniques_parity() {
     );
 }
 
-/// Ported from `engine/qualityRules.test.js` (`qualityRules.faceCuts.json`): a 9:16 crop of
+/// Checks face-cut rules (`qualityRules.faceCuts.json`): a 9:16 crop of
 /// 17 16:9 shots flags each whole face it cuts (`crop_no_subject`), spares eye strips and
 /// whole-kept faces, and warns on every narrow crop (`narrow_window`) without boxes.
 #[test]

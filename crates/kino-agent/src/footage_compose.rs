@@ -1,5 +1,4 @@
-//! compose {footage}: a whole edit from the person's clips (`blocks.mjs applyFootage`,
-//! `footage.mjs createFootageFacts`, `blocks-translate.mjs translateFootage`). The clips, music
+//! `compose {footage}`: builds a whole edit from the user's clips. The clips, music
 //! and voice are measured here (each measure kept beside its file), the plan comes from
 //! `kino_blocks::footage_plan`, and its ops run as one edit would run them, into a new scene or
 //! the scene compose {footage} built before. match_references runs on it afterward unless
@@ -970,7 +969,7 @@ fn run_ops<'a>(
 }
 
 /// The seconds a recipe said it needs to enter and be read ("<id> needs X s from ...").
-/// Each new layer's ID from its name, as the original's edit names them (`idFromName`: "shot-1",
+/// Derives each new layer's ID from its name ("shot-1",
 /// a taken one "shot-1-2"), so the made layers, the suffix check and check read the plan's names.
 fn ids_from_names(ops: &mut [Value], doc: &Document) {
     let mut taken: HashSet<String> = doc
@@ -3829,7 +3828,7 @@ const MAX_GROUP_ATTEMPTS: usize = 3;
 /// Upper bound on conflict-resolution attempts for a large batch in one round.
 const MAX_GROUP_ATTEMPTS_CAP: usize = 6;
 
-/// One grouped auto-fix candidate for a single finding (`service-check.mjs autoFixGroups`).
+/// One grouped auto-fix candidate for a single finding.
 #[derive(Debug, Clone)]
 pub(crate) struct AutoFixGroup {
     pub key: String,
@@ -3899,8 +3898,8 @@ fn finding_target_id(finding: &kino_quality::Finding) -> Option<String> {
     finding.item_id.clone().or_else(|| finding.layer_id.clone())
 }
 
-/// Groups non-conflicting safe auto-fixes from `findings` for one finishing round
-/// (`service-check.mjs autoFixGroups`). Conflicting fixes on the same property or layer position
+/// Groups non-conflicting safe auto-fixes from `findings` for one finishing round.
+/// Conflicting fixes on the same property or layer position
 /// are deferred to the next round.
 pub(crate) fn auto_fix_groups(
     findings: &[kino_quality::Finding],
@@ -4022,7 +4021,7 @@ fn count_blocking(findings: &[kino_quality::Finding], real: bool) -> usize {
 }
 
 /// Blocking findings present in `after` that were not present in `before` (by rule and target,
-/// counted), matching `service-check.mjs addedErrors`.
+/// counted).
 fn added_blocking<'a>(
     before: &[kino_quality::Finding],
     after: &'a [kino_quality::Finding],

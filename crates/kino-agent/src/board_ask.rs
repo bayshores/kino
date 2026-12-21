@@ -1,5 +1,4 @@
-//! The storyboard stop's ask, as the original's boardCheckpoint, boardWaiting and redoneSince
-//! (stops-board.mjs), boardAsk (board-text.mjs) and shotChanges (board.mjs): notes
+//! The storyboard checkpoint ask and shot-diff formatter: `notes`
 //! {action:"checkpoint", id:"board"} refuses a missing board, a gap and open items, says when an
 //! approval still stands, passes by the person's settings, or asks the person with the board's
 //! shots: one sentence a shot with kino's measured numbers, flagged and plain shots first, at
@@ -13,7 +12,7 @@
 //! payoff all lack a designed move is refused with move_needed (move_picks.rs).
 //!
 //! The crop and ask lines the full check kept for the round's revision (stop_lines.rs) follow
-//! the shape line. Not ported: the style frame (no style frame picture is drawn).
+//! the shape line.
 
 use std::collections::HashSet;
 
@@ -53,7 +52,7 @@ const CHANGE_WORDS: usize = 2;
 const REDONE_READS: [&str; 2] = ["redo", "approve with notes"];
 const HELD_LINE: &str = "Your settings pass this stop: it waits only for the question above.";
 
-// ---- what changed between two boards (board.mjs shotChanges) --------------------------------
+// ---- what changed between two boards --------------------------------
 
 /// One shot changed past kino's tolerances: its id, its place in the board now and what changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,7 +130,7 @@ fn shot_what(was: &BoardShot, shot: &BoardShot, frame: (f64, f64)) -> Vec<String
     what.into_iter().map(String::from).collect()
 }
 
-/// The shots that changed between two boards past kino's tolerances (board.mjs shotChanges):
+/// The shots that changed between two boards past kino's tolerances:
 /// what-words in this order: added, moved, footage, in-point, length, crop, follow, pacing, text,
 /// sound, move. When only the named shots moved, each says "moved" and the order is not new.
 pub(crate) fn shot_changes(
@@ -207,7 +206,7 @@ pub(crate) fn shot_changes(
     }
 }
 
-// ---- since the board the person answered (stops-board.mjs redoneSince) -----------------------
+// ---- since the board the person answered -----------------------
 
 /// What changed since the board the person answered with a redo or an approve with notes
 /// (round.redone): the shots they named, those changed as asked, those changed without being
@@ -322,8 +321,8 @@ pub(crate) fn redone_since(state: &AgentState, doc: &Document) -> Option<Redone>
     })
 }
 
-/// After an approval lapsed: why, the changed shots and the stop that approved the board
-/// (board.mjs lapsedChanges); else None.
+/// After an approval lapsed: why, the changed shots and the stop that approved the board;
+/// else None.
 pub(crate) fn lapsed_changes(state: &AgentState, doc: &Document) -> Option<Value> {
     let index = crate::board::active_approval(state)?;
     let frozen: crate::board::FrozenBoard =
@@ -338,7 +337,7 @@ pub(crate) fn lapsed_changes(state: &AgentState, doc: &Document) -> Option<Value
     Some(json!({ "why": why, "ids": changes.changed_shots, "approved": frozen.stop }))
 }
 
-// ---- the ask's text (board-text.mjs) --------------------------------------------------------
+// ---- the ask's text --------------------------------------------------------
 
 struct Entry<'a> {
     shot: &'a BoardShot,
@@ -908,7 +907,7 @@ fn audio_words(music: Option<&str>, audio: &[String]) -> String {
     format!("no music, audio: {list}")
 }
 
-/// What the ask reads from the video (board.mjs boardFacts): its frame, length, music layer's
+/// What the ask reads from the video: its frame, length, music layer's
 /// name and the other audio layers' names.
 pub(crate) struct Facts {
     frame: (f64, f64),
@@ -975,7 +974,7 @@ struct AskInput<'a> {
 }
 
 /// "Lines: your clips say N lines; none is heard (L3.2 "...", ...)." when the video's clips have
-/// spoken lines and every one is muted, else "" (board-text.mjs unheardLinesLine).
+/// spoken lines and every one is muted, else "".
 pub(crate) fn unheard_lines_line(lines: &[(String, String, f64, bool)]) -> String {
     if lines.is_empty() || lines.iter().any(|(_, _, _, heard)| *heard) {
         return String::new();
@@ -1017,7 +1016,7 @@ fn flagged_first(shots: &[Entry], list: &[usize]) -> Vec<usize> {
         .collect()
 }
 
-/// The ask for the board stop (board-text.mjs boardAsk).
+/// The ask for the board stop.
 fn board_ask(board: &Board, input: &AskInput) -> Asked {
     let facts = input.facts;
     let shots: Vec<Entry> = board
@@ -1252,7 +1251,7 @@ fn board_ask(board: &Board, input: &AskInput) -> Asked {
     }
 }
 
-// ---- the checkpoint (stops-steps.mjs checkpointStep, stops-board.mjs boardCheckpoint) --------
+// ---- the checkpoint --------
 
 /// What one board checkpoint answers: its text, data and next call.
 pub(crate) struct Stepped {
@@ -1280,8 +1279,8 @@ pub(crate) struct Given<'a> {
     pub style_frame: Option<&'a Value>,
 }
 
-/// The board stop's shape question for this state and board (stops-board.mjs boardVideo with
-/// shapeAsk): the frame is the board's, and shapeFollowed is kept on the state when kino gave the
+/// The board stop's shape question for this state and board:
+/// the frame is the board's, and `shapeFollowed` is kept on the state when kino gave the
 /// scene its footage's shape at the first import.
 fn board_shape(state: &AgentState, facts: &Facts, given: &Given) -> Option<(String, Value)> {
     let followed = state
@@ -1291,8 +1290,8 @@ fn board_shape(state: &AgentState, facts: &Facts, given: &Given) -> Option<(Stri
     shape_ask(state.brief.as_ref(), facts.frame, given.footage, followed)
 }
 
-/// The bans the agent guessed, as the board stop asks about them (brief-direction.mjs
-/// guessedBans): the brief's never line when it is not the person's, and the style spec's avoids
+/// The bans the agent guessed, as the board stop asks about them:
+/// the brief's `never` line when it is not the person's, and the style spec's avoids
 /// unless they are the person's quoted words. Empty when every ban is the person's.
 pub(crate) fn guessed_bans(brief: Option<&Value>) -> Vec<String> {
     let Some(brief) = brief else {
@@ -1315,7 +1314,7 @@ pub(crate) fn guessed_bans(brief: Option<&Value>) -> Vec<String> {
     bans
 }
 
-// ---- the shape the video guessed against its footage's (brief-direction.mjs shapeAsk) -------
+// ---- the shape the video guessed against its footage's -------
 
 const ASPECTS: [(&str, f64); 10] = [
     ("16:9", 16.0 / 9.0),
@@ -1335,8 +1334,7 @@ fn round_half_up(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
 
-/// The nearest common aspect ("16:9"), or the ratio itself ("2.10:1") when none is within 4%
-/// (brief-direction.mjs aspectLabel).
+/// The nearest common aspect ("16:9"), or the ratio itself ("2.10:1") when none is within 4%.
 pub(crate) fn aspect_label(width: f64, height: f64) -> String {
     let ratio = width / height;
     let off = |value: f64| (ratio / value).ln().abs();
@@ -1358,7 +1356,7 @@ pub(crate) fn aspect_label(width: f64, height: f64) -> String {
     }
 }
 
-/// The shape more than half of the footage files share (shape.js majorityShape): its name, how
+/// The shape more than half of the footage files share: its name, how
 /// many files have it, of how many, and a size of the most common aspect among them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Majority {
@@ -1410,7 +1408,7 @@ pub(crate) fn majority_shape(sizes: &[(f64, f64)]) -> Option<Majority> {
     })
 }
 
-/// The shape question the board stop asks (brief-direction.mjs shapeAsk): the line for the ask
+/// The shape question the board stop asks: the line for the ask
 /// and what the round keeps ({scene, footage, size}), or None. Asked when most footage files have
 /// another shape than the video and the person has not named one; when kino gave the scene the
 /// footage's shape at the first import (`followed`), the ask says so until the person answers.
@@ -1468,7 +1466,7 @@ pub(crate) fn shape_ask(
     ))
 }
 
-/// The footage example's shape at the scene's long edge (shape.js sizeLikeFootage): 1080x1920
+/// The footage example's shape at the scene's long edge: 1080x1920
 /// over 1920x1080 footage gives 1920x1080.
 pub(crate) fn size_like_footage(own: (f64, f64), example: (f64, f64)) -> (i64, i64) {
     let scale = own.0.max(own.1) / example.0.max(example.1);
@@ -1478,7 +1476,7 @@ pub(crate) fn size_like_footage(own: (f64, f64), example: (f64, f64)) -> (i64, i
     )
 }
 
-/// A frame of `shape` at the scene's long edge (shape.js sizeOfShape): portrait 9:16, landscape
+/// A frame of `shape` at the scene's long edge: portrait 9:16, landscape
 /// 16:9, square 1:1.
 pub(crate) fn size_of_shape(own: (f64, f64), shape: &str) -> (i64, i64) {
     let long = own.0.max(own.1);
@@ -1491,7 +1489,7 @@ pub(crate) fn size_of_shape(own: (f64, f64), shape: &str) -> (i64, i64) {
     }
 }
 
-/// The ops that give the scene `size` and re-frame each of its footage shots (shape.js followOps):
+/// The ops that give the scene `size` and re-frame each of its footage shots:
 /// [update_scene, frame_shot], or [update_scene] with no video layer. `scene_id` names the scene
 /// when the project has several; `ref_of` names a layer (the service's unique code, since two
 /// clips may share a name).
@@ -1522,7 +1520,7 @@ pub(crate) fn follow_ops(
 }
 
 /// The size of each distinct video file the video places, from its library record; with no video
-/// layer placed yet, the project's own video files (service-stops.mjs footageSizesOf). A screen
+/// layer placed yet, the project's own video files. A screen
 /// recording is shaped by the screen, so it is left out.
 pub(crate) fn footage_sizes(svc: &AgentService, doc: &Document) -> Vec<(f64, f64)> {
     let ids: HashSet<String> = doc
@@ -1555,7 +1553,7 @@ pub(crate) fn footage_sizes(svc: &AgentService, doc: &Document) -> Vec<(f64, f64
             } else {
                 ids.contains(&record.id)
             };
-            // JavaScript truthiness: a flag, a name or a nonzero number marks a recording.
+            // Truthy field check: a true flag, non-empty name, or nonzero number marks a recording.
             let recording = record
                 .extra
                 .get("recording")
@@ -1591,8 +1589,8 @@ fn ask_next(id: &str, rev: u64) -> String {
     )
 }
 
-/// A line the full check kept for revision `rev` (stops.mjs: the video's cropLine and askLine
-/// when `checked.rev` is the stop's), or "".
+/// A line the full check kept for revision `rev` (`cropLine` and `askLine` when
+/// `checked.rev` matches the stop's revision), or "".
 fn checked_line(state: &AgentState, rev: u64, key: &str) -> String {
     state
         .checked
@@ -2000,7 +1998,7 @@ fn board_checkpoint(
     Ok(board_waiting(state, index, board, facts, given))
 }
 
-/// Whether the person sent sound files for this video (service-look-clips.mjs soundFilesFor): an
+/// Whether the person sent sound files for this video: an
 /// audio file of the library allowed in this project that no layer plays.
 fn sound_files_for(svc: &AgentService, doc: &Document) -> bool {
     let playing: HashSet<&str> = doc
@@ -2027,7 +2025,7 @@ fn sound_files_for(svc: &AgentService, doc: &Document) -> bool {
     })
 }
 
-/// The storyboard ask's style frame (service-stops.mjs styleFrameFor): the facts and the picture
+/// The storyboard ask's style frame: the facts and the picture
 /// of the picked type direction (style.type, else the picked treatment's) over the first footage
 /// shot, saved in the look cache, or None: no board, no footage, no picked type, no face or words
 /// to show, or the still did not draw.
@@ -2179,7 +2177,7 @@ pub(crate) async fn notes_checkpoint(
         .await?;
     match stepped {
         Ok(mut stepped) => {
-            // A waiting storyboard with a style frame attaches the still (stops.mjs).
+            // A waiting storyboard with a style frame attaches the still.
             if stepped.data["status"] == "waiting_for_you"
                 && stepped.data["styleFrame"].is_object()
                 && let Some((_, path)) = &style

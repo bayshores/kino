@@ -1,4 +1,4 @@
-//! `frame` (`backend/agent/blocks-ops.mjs applyFrame`, `engine/camera.js frameTransform`): the 2D
+//! `frame`: the 2D
 //! camera. The layer's group (or a new "<layer> camera" group around it, which changes nothing on
 //! screen) moves so a region of the layer fills the frame or sits at a spot, as an instant step
 //! (cut) or an expo-out move.
@@ -103,8 +103,7 @@ fn cutout_span(scene: &Scene, layer: &Layer) -> Vec<String> {
         .collect()
 }
 
-/// The group values {x, y, scaleX, scaleY} that show `rect` (% of the layer's own box) at `to`
-/// (`engine/camera.js frameTransform`), in the group's parent's space.
+/// Computes group `{x, y, scaleX, scaleY}` to frame `rect` (% of layer box) at `to` in parent space.
 fn frame_transform(
     group: &Layer,
     geometry: &Layer,
@@ -194,7 +193,7 @@ fn custom(
 }
 
 /// A ui-plane's swing flat inside the framed group: the camera goes home over it, so the plane
-/// lands flat at 90% of the frame (`engine/blocks/moves/plane.js homeCamera`).
+/// lands flat at 90% of the frame.
 fn home_camera(
     group: &mut Layer,
     layers: &[Layer],

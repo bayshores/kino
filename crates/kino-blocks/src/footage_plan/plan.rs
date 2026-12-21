@@ -1,4 +1,4 @@
-//! The plan of a whole edit from footage (`engine/footage/plan.js`): which moments, in what
+//! The plan of a whole edit from footage: which moments, in what
 //! order, cut where, laid out how, moving how, with which transitions, captions, title, end card
 //! and music. The hook first, the title over the first body shot as the music drops, the body
 //! (speech in its order, pictures between, cut on beats), then the end card.
@@ -307,7 +307,7 @@ struct Title {
     enter: String,
 }
 
-/// The planner's state: what plan.js keeps in closures.
+/// Internal state accumulated across a footage plan pass.
 struct Planner {
     clips: Vec<Clip>,
     by_key: HashMap<String, usize>,
@@ -700,7 +700,7 @@ pub fn plan_edit(input: &Value) -> Result<Value, String> {
 }
 
 /// [`plan_edit`] and `cardLines(plan.cards)`, the receipt's lines for the deck's cards (printed
-/// from the plan's own key order, as the original's `JSON.stringify` prints them).
+/// in the plan's deterministic key order).
 pub fn plan_edit_with_card_lines(input: &Value) -> Result<(Value, Vec<String>), String> {
     let empty = Vec::new();
     let mut clips: Vec<Clip> = input

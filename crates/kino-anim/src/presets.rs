@@ -1,6 +1,4 @@
 //! All 35 animation presets and catalog preset metadata / endpoint generation.
-//!
-//! Ported 1:1 from `engine/animationPresets.js` and `engine/presetCatalog.js`.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -25,7 +23,7 @@ use crate::effects::{
 use crate::evaluate::{effective_box_style, resizable_sides};
 use crate::playback::MAX_MEDIA_SPEED;
 
-/// All 35 built-in animation presets `(id, name, kind)` from `engine/animationPresets.js`.
+/// All 35 built-in animation presets `(id, name, kind)`.
 pub const PRESETS: [(&str, &str, &str); 35] = [
     ("fade-in", "Fade In", "in"),
     ("fade-out", "Fade Out", "out"),
@@ -74,7 +72,7 @@ pub const WIPE_PARAMETERS: [&str; 6] = [
     "edgeWidth",
 ];
 
-/// Catalog preset metadata (`engine/presetCatalog.js PRESET_DEFINITIONS`).
+/// Catalog preset metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogPresetDefinition {
@@ -231,7 +229,7 @@ pub fn preset_definition(id: &str) -> Option<&'static CatalogPresetDefinition> {
     preset_definitions().iter().find(|p| p.id == id)
 }
 
-/// Evaluates discrete progress (`instant` or `blink`) matching `engine/presetCatalog.js discreteProgress`.
+/// Evaluates discrete progress (`instant` or `blink`).
 pub fn discrete_progress(discrete: Option<&DiscreteSpec>, progress: f64) -> f64 {
     let Some(spec) = discrete else {
         return progress;
@@ -257,7 +255,7 @@ pub fn shown_opacity(layer: &Layer) -> f64 {
     }
 }
 
-/// Validates and fills defaults for a `PresetMetadata` record (`engine/presetCatalog.js normalizePreset`).
+/// Validates and fills defaults for a `PresetMetadata` record.
 pub fn normalize_preset(preset: &PresetMetadata) -> Result<PresetMetadata, AnimError> {
     let def = preset_definition(&preset.id)
         .ok_or_else(|| AnimError::InvalidParameter(format!("Unknown preset id {}", preset.id)))?;
@@ -311,7 +309,7 @@ pub struct GeneratedPresetValues {
     pub discrete: Option<DiscreteSpec>,
 }
 
-/// Computes `from`/`to` endpoints for a catalog preset against `source` layer (`engine/presetCatalog.js`),
+/// Computes `from`/`to` endpoints for a catalog preset against `source` layer,
 /// scaling default `slide`/`blur-slide`/`whip` travel distances by `frame_scale(1920, 1080) = 1.0`.
 pub fn preset_values(
     preset: &PresetMetadata,
@@ -708,7 +706,7 @@ fn geom_paint_to_schema(paint: &GeomPaint) -> Paint {
     }
 }
 
-/// Builds a preset `Animation` for `preset_id` on `layer` at `start` (`engine/animationPresets.js`),
+/// Builds a preset `Animation` for `preset_id` on `layer` at `start`,
 /// using a 1920x1080 reference frame scale.
 pub fn preset_animation(
     preset_id: &str,

@@ -53,7 +53,7 @@ pub const NOTES_ACTIONS: &[&str] = &[
     "publish",
 ];
 
-/// The 20 `library` topics (matches `backend/agent/actions.mjs`).
+/// The 20 `library` topics.
 pub const LIBRARY_TOPICS: &[&str] = &[
     "topics",
     "op",
@@ -77,7 +77,7 @@ pub const LIBRARY_TOPICS: &[&str] = &[
     "formats",
 ];
 
-/// The 3 `library inspire` search kinds (matches `backend/agent/actions.mjs`).
+/// The 3 `library inspire` search kinds.
 pub const SEARCH_KINDS: &[&str] = &["videos", "shorts", "sounds"];
 
 /// The 19 `look` modes.
@@ -314,7 +314,7 @@ fn order_keys<'a>(
 }
 
 /// Remove redundant JSON Schema keywords and emit keys in `SCHEMA_KEY_ORDER` (preserving
-/// declared property order under `properties`). Matches `compactSchema` in `tools.mjs`.
+/// declared property order under `properties`).
 pub fn compact_schema(node: &JsonNode) -> JsonNode {
     let JsonNode::Object(entries) = node else {
         return node.clone();
@@ -368,7 +368,6 @@ pub fn compact_schema(node: &JsonNode) -> JsonNode {
 }
 
 /// Compact one MCP tool definition into `TOOL_KEY_ORDER` and `HINT_ORDER`.
-/// Matches `compactTool` in `tools.mjs`.
 pub fn compact_tool(tool: &JsonNode) -> JsonNode {
     let JsonNode::Object(entries) = tool else {
         return tool.clone();
@@ -1204,7 +1203,7 @@ pub fn tool_keeps_unknown_keys(tool_name: &str) -> bool {
     KEEP_UNKNOWN_KEYS_TOOLS.contains(&tool_name)
 }
 
-/// Compute the 16-character SHA-256 hash of a tool list (matches `toolsHash` in `tool-sync.mjs`).
+/// Compute the 16-character SHA-256 hash of a tool list.
 pub fn tools_hash(tools: &[JsonNode]) -> String {
     let serialized = JsonNode::Array(tools.to_vec()).to_json_string();
     let digest = Sha256::digest(serialized.as_bytes());
@@ -1247,7 +1246,7 @@ pub struct ToolSizeRow {
     pub definition_tokens: usize,
 }
 
-/// Token budget report for the entire MCP `tools/list` response (matches `scripts/mcp-budget.mjs`).
+/// Token budget report for the entire MCP `tools/list` response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolBudgetReport {
     pub tools: usize,
@@ -1745,7 +1744,6 @@ fn node_as_f64(node: &JsonNode) -> Option<f64> {
 }
 
 /// Format a schema validation failure in kino's refusal shape: `{error:"bad_input", reason, next?}`.
-/// Matches `schemaRefusal` in `backend/agent/tools.mjs`.
 pub fn schema_refusal(tool_name: &str, input: &Value, err: &SchemaValidationError) -> Value {
     let mut reply = Map::new();
     reply.insert("error".to_string(), json!("bad_input"));
@@ -1853,7 +1851,7 @@ fn closest_choice(value: &str, choices: &[String]) -> Option<String> {
     unique.first().map(|s| (*s).clone())
 }
 
-/// Optimal string alignment (Damerau-Levenshtein) distance matching `refs.mjs`.
+/// Optimal string alignment (Damerau-Levenshtein) distance.
 fn damerau_levenshtein(a: &str, b: &str) -> usize {
     let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();

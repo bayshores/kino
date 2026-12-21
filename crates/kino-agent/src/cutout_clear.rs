@@ -1,5 +1,4 @@
-//! `cut_out {layer, engine:"color", color?, keepInside?}` (`backend/cutout/clear-background.mjs`,
-//! `backend/agent/clear-background-operation.mjs`): clears the flat background of a picture cut
+//! `cut_out {layer, engine:"color", color?, keepInside?}`: clears the flat background of a picture cut
 //! from an app's screenshot (a tile, a logo, a settings row), so it no longer shows as a rectangle
 //! on another backdrop. The background color (the most common color of the picture's 2 px border,
 //! or one the agent gives) becomes transparency by color-to-alpha: each pixel gets the least

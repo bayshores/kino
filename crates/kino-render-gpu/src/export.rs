@@ -33,7 +33,7 @@ use crate::{FfmpegPipeConfig, RenderError};
 
 /// Active render progress snapshots are emitted at most 4x/sec (every 250ms).
 pub const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
-/// Default registry capacity matching `export-progress.mjs`.
+/// Default registry capacity.
 pub const EXPORT_PROGRESS_LIMIT: usize = 128;
 /// Default terminal progress retention TTL (5 minutes).
 pub const EXPORT_PROGRESS_TTL: Duration = Duration::from_secs(5 * 60);
@@ -311,7 +311,7 @@ impl ExportProgressTracker {
     }
 }
 
-/// Bounded registry of active and recently finished export progress trackers (`export-progress.mjs`).
+/// Bounded registry of active and recently finished export progress trackers.
 #[derive(Debug, Clone)]
 pub struct ExportProgressRegistry {
     limit: usize,
@@ -978,7 +978,7 @@ where
         sidecars.push(cpath);
     }
     // A reversed or ping-pong file does not follow the scene's clock, so it gets no captions. A
-    // from/to stretch gets the captions inside it, timed from its start (render-range.mjs).
+    // from/to stretch gets the captions inside it, timed from its start.
     if job.options.write_captions
         && job.options.format.is_video()
         && job.options.playback_direction == PlaybackDirection::Normal

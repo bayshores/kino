@@ -1,4 +1,4 @@
-//! The edit ops for a footage plan (`engine/footage/ops.js`): plain kino ops (add_layer,
+//! The edit ops for a footage plan: plain kino ops (add_layer,
 //! group_layers, add_animation, duck_audio) and building blocks (move, recipe), in the order they
 //! stack: shots, transitions, hits, title, captions, end card, sound. compose {footage} runs them
 //! as one edit, so every layer is a normal layer an agent can change afterwards.
@@ -11,7 +11,7 @@ use super::{jmax, jmin, round, whole};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// A number as the original's JSON carries it: whole numbers as integers, NaN and infinities as null.
+/// Formats a floating-point number for plan JSON: whole numbers as integers, non-finite values as null.
 pub fn num(value: f64) -> Value {
     if !value.is_finite() {
         return Value::Null;
@@ -823,7 +823,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
                 }
             }
             "flash" => {
-                // Sized by the leaving shot's brightness (plan.js flashPeak).
+                // Sized by the leaving shot's brightness.
                 let peak = present(into, "peak").cloned().unwrap_or(json!(0.9));
                 push(
                     &mut ops,
@@ -857,7 +857,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
                     }
                 };
                 let (from_x, to_x) = (box_of(previous), box_of(shot));
-                // The way the incoming footage moves, measured (plan.js), else one steady way.
+                // The way the incoming footage moves, measured, else one steady way.
                 let direction = present(into, "direction")
                     .and_then(Value::as_f64)
                     .unwrap_or(-1.0);
@@ -1283,7 +1283,7 @@ pub fn footage_ops(plan: &Value, clips: &Map<String, Value>, scene: Option<&str>
         op["at"] = num(round(at));
         push(&mut ops, op);
     }
-    // ---- the deck's made graphics (cards.js) ------------------------------------------------------
+    // ---- the deck's made graphics ------------------------------------------------------
     let cards = plan
         .get("cards")
         .and_then(|c| c.get("ops"))

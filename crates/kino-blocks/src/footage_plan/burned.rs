@@ -1,4 +1,4 @@
-//! Burned-in marks (`engine/footage/burned.js`, the crop part): a channel logo or a site name drawn
+//! Burned-in mark cropping: a channel logo or site name drawn
 //! into a found clip's own pixels, kept on its record as `footage.marks [{where, box}]` (fractions
 //! of the file). `crop_past` answers the layer box that draws the clip with every mark outside the
 //! frame; `mark_span` the words for where a mark sits.
