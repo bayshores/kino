@@ -1388,7 +1388,7 @@ pub(crate) async fn handle_save(
     }
 
     let youtube = local.is_none() && id.starts_with("yt:");
-    let record = match read_record(&data_dir, &id) {
+    let mut record = match read_record(&data_dir, &id) {
         // A record saved before cut times were kept is measured again.
         Some(record)
             if (local.is_some() || youtube) && strips_ready(&record) && record.cuts.is_some() =>
@@ -1428,6 +1428,26 @@ pub(crate) async fn handle_save(
             record
         }
     };
+
+    // Never silently omit RefDna when a cached record already has strips and cuts.
+    let mut cached_dna = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record);
+    if cached_dna.is_none() && strips_ready(&record) && record.cuts.is_some() {
+        let clip_available = local.is_some()
+            || record
+                .file
+                .as_deref()
+                .map(Path::new)
+                .is_some_and(Path::is_file);
+        if clip_available && let Ok(rebuilt) = study_reference(svc, &id, local.clone(), false).await
+        {
+            record = rebuilt;
+            let _ = write_record(&data_dir, &record);
+            cached_dna = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record);
+        }
+        if cached_dna.is_none() {
+            cached_dna = crate::ref_dna::rebuild_ref_dna_from_record(&data_dir, &record);
+        }
+    }
 
     if !saved.saved.contains(&id) {
         saved.saved.push(id.clone());
@@ -1471,8 +1491,9 @@ pub(crate) async fn handle_save(
         "key": key,
     });
     let mut text = format!("Saved {id}{as_key} in {project_id} ({count} saved).{takes}{frames}");
-    if let Some(dna) = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record) {
-        let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(&dna);
+    if let Some(dna) = cached_dna.as_ref() {
+        let (dna_text, dna_json) =
+            crate::ref_dna::format_compact_dna_summary_with_record(dna, Some(&record));
         text.push('\n');
         text.push_str(&dna_text);
         resp_data["dna"] = dna_json;
@@ -1788,7 +1809,8 @@ pub(crate) async fn look_reference(
         rows.join(" · ")
     );
     if let Some(dna) = crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, &record) {
-        let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(&dna);
+        let (dna_text, dna_json) =
+            crate::ref_dna::format_compact_dna_summary_with_record(&dna, Some(&record));
         text.push('\n');
         text.push_str(&dna_text);
         data["dna"] = dna_json;
@@ -3068,6 +3090,78 @@ mod tests {
         saved.seen.get_mut(&record.id).unwrap()[pos].words = "user override".to_string();
         assert!(!auto_label_reference(&record, &mut saved, &record.id, None));
         assert_eq!(saved.seen[&record.id][pos].words, "user override");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backfill_ref_dna_from_cached_record_writes_cache_and_enriches_summary() {
+        let dir = std::env::temp_dir().join(format!("kino-dna-backfill-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let strip_path = dir.join("01.jpg");
+        let mut img = image::RgbImage::new(STRIP_FRAMES * 64, 64);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = if (x + y) % 2 == 0 {
+                image::Rgb([220, 210, 195])
+            } else {
+                image::Rgb([35, 40, 52])
+            };
+        }
+        img.save(&strip_path).unwrap();
+
+        let record = RefRecord {
+            id: "yt:backfill001".to_string(),
+            title: "Launch Reel".to_string(),
+            channel: "Studio".to_string(),
+            file: None,
+            duration: 12.0,
+            shots: 4,
+            strips: vec![
+                Strip {
+                    at: 1.0,
+                    kinds: vec!["cut".into()],
+                    file: strip_path.to_string_lossy().into_owned(),
+                },
+                Strip {
+                    at: 5.0,
+                    kinds: vec!["cut".into()],
+                    file: strip_path.to_string_lossy().into_owned(),
+                },
+            ],
+            no_strips: None,
+            cuts: Some(vec![1.1, 2.4, 7.2]),
+            fps: Some(24.0),
+            look: None,
+            heard: Some(json!({ "bpm": 124.0, "beatLock": 0.78, "lufs": -14.0 })),
+            fingerprint: Some(crate::ref_text::RefFingerprint {
+                text_hits: vec![crate::ref_text::TextHit {
+                    t: 0.7,
+                    text: "Built to ship".to_string(),
+                    plain: true,
+                }],
+                ..Default::default()
+            }),
+            dna_stamp: None,
+        };
+
+        assert!(crate::ref_dna::load_cached_ref_dna_for_record(&dir, &record).is_none());
+        let rebuilt = crate::ref_dna::rebuild_ref_dna_from_record(&dir, &record)
+            .expect("backfill should succeed from strips and cuts");
+        assert_eq!(rebuilt.shots.len(), 4);
+        assert!(crate::ref_dna::load_cached_ref_dna_for_record(&dir, &record).is_some());
+
+        let (summary, data) =
+            crate::ref_dna::format_compact_dna_summary_with_record(&rebuilt, Some(&record));
+        assert!(summary.contains("hook(0-3.5s): 2 cuts"), "{summary}");
+        assert!(summary.contains("storyboard:"), "{summary}");
+        assert!(
+            summary.contains("text beats: @0.7s \"Built to ship\""),
+            "{summary}"
+        );
+        assert!(summary.contains("steal:"), "{summary}");
+        assert!(data.get("hook").is_some());
+        assert!(data.get("pacingCv").is_some());
+        assert!(data.get("storyboard").is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1629,16 +1629,269 @@ fn fmt_mix(items: &[(String, f32)]) -> String {
         .join(", ")
 }
 
-/// Format a compact human/agent DNA summary (~250-650 tokens). NEVER dumps raw shot arrays or
+fn anchor_zone_str(zone: TypeAnchorZone) -> &'static str {
+    match zone {
+        TypeAnchorZone::Top => "top",
+        TypeAnchorZone::Center => "center",
+        TypeAnchorZone::Bottom => "bottom",
+        TypeAnchorZone::Left => "left",
+        TypeAnchorZone::Right => "right",
+        TypeAnchorZone::Edge => "edge",
+    }
+}
+
+fn backdrop_style_str(style: TypeBackdropStyle) -> &'static str {
+    match style {
+        TypeBackdropStyle::None => "none",
+        TypeBackdropStyle::Scrim => "scrim",
+        TypeBackdropStyle::Cutout => "cutout",
+        TypeBackdropStyle::Card => "card",
+    }
+}
+
+fn shot_len_stats(durs: &[f64]) -> (f64, f64, f64, f64) {
+    if durs.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let mut sorted = durs.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let min = sorted[0];
+    let max = *sorted.last().unwrap_or(&min);
+    let p50 = median_f64(&mut sorted);
+    let mean = durs.iter().sum::<f64>() / durs.len() as f64;
+    let cv = if durs.len() >= 2 && mean > 1e-4 {
+        let var = durs.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / durs.len() as f64;
+        var.sqrt() / mean
+    } else {
+        0.0
+    };
+    (min, p50, max, cv)
+}
+
+fn classify_pacing_cv(cv: f64, shot_count: usize) -> &'static str {
+    if cv >= 0.45 {
+        "high-contrast bursts & holds"
+    } else if cv >= 0.25 {
+        "varied rhythm"
+    } else if cv < 0.22 && shot_count >= 4 {
+        "WARNING: monotonous pacing"
+    } else {
+        "steady pacing"
+    }
+}
+
+fn transition_at_shot(dna: &RefDna, start_s: f32) -> Option<TransitionKind> {
+    dna.transitions
+        .iter()
+        .find(|t| (t.at_s - start_s).abs() <= 0.18)
+        .map(|t| t.kind)
+}
+
+fn sample_storyboard_indices(len: usize, limit: usize) -> Vec<usize> {
+    if len == 0 || limit == 0 {
+        return Vec::new();
+    }
+    if len <= limit {
+        return (0..len).collect();
+    }
+    if limit == 1 {
+        return vec![0];
+    }
+    let mut indices = Vec::with_capacity(limit);
+    for i in 0..limit {
+        let raw = (i as f64 * (len - 1) as f64) / (limit - 1) as f64;
+        let idx = raw.round() as usize;
+        if indices.last().copied() != Some(idx) {
+            indices.push(idx);
+        }
+    }
+    indices
+}
+
+fn collect_text_beats(record: Option<&RefRecord>) -> Vec<(f64, String)> {
+    let Some(fp) = record.and_then(|r| r.fingerprint.as_ref()) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut beats = Vec::new();
+    for hit in &fp.text_hits {
+        let clean = hit.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() {
+            continue;
+        }
+        let key = clean.to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let clipped: String = if clean.chars().count() > 36 {
+            let head: String = clean.chars().take(33).collect();
+            format!("{head}...")
+        } else {
+            clean
+        };
+        beats.push((round2(hit.t) as f64, clipped));
+        if beats.len() >= 4 {
+            break;
+        }
+    }
+    beats
+}
+
+fn build_craft_diagnosis(
+    dna: &RefDna,
+    pacing_cv: f64,
+    unique_cams: usize,
+    text_card_share: f64,
+) -> (Vec<String>, Vec<String>) {
+    let mut steal = Vec::new();
+    let mut caution = Vec::new();
+    let s = &dna.sound;
+    let g = &dna.grade;
+
+    if s.beat_lock_ratio >= 0.65 {
+        steal.push(format!("beat-lock {:.0}%", s.beat_lock_ratio * 100.0));
+    }
+    if s.dropout_before_drop >= 0.15 {
+        steal.push(format!("pre-drop silence {:.2}s", s.dropout_before_drop));
+    }
+    let optical_count = dna
+        .transitions
+        .iter()
+        .filter(|t| t.kind.is_optical())
+        .count();
+    if optical_count > 0 {
+        steal.push(format!("optical transitions ({optical_count})"));
+    }
+    if text_card_share >= 0.15 {
+        steal.push(format!("intertitle rhythm {:.0}%", text_card_share * 100.0));
+    }
+    if pacing_cv >= 0.45 {
+        steal.push(format!("high pacing variance (cv={pacing_cv:.2})"));
+    }
+    if unique_cams >= 3 {
+        steal.push(format!("camera variety ({unique_cams} moves)"));
+    }
+    if s.jl_lead_ms >= 80.0 || s.jl_trail_ms >= 80.0 {
+        steal.push(format!(
+            "J/L overlaps (+{:.0}/-{:.0}ms)",
+            s.jl_lead_ms, s.jl_trail_ms
+        ));
+    }
+    if g.halation >= 0.20 || g.grain >= 0.18 || g.softness >= 0.28 {
+        steal.push("film optics".to_string());
+    }
+    if steal.is_empty() && !dna.shots.is_empty() {
+        steal.push("clean pacing baseline".to_string());
+    }
+
+    if pacing_cv < 0.22 && dna.shots.len() >= 4 {
+        caution.push(format!(
+            "flat pacing (cv={pacing_cv:.2}), vary bursts & holds"
+        ));
+    }
+    if dna.shots.len() >= 4 && unique_cams <= 1 {
+        caution.push("low camera variety (single move class)".to_string());
+    }
+    let non_hard = dna
+        .transitions
+        .iter()
+        .filter(|t| t.kind != TransitionKind::HardCut)
+        .count();
+    if dna.transitions.len() >= 4 && non_hard == 0 {
+        caution.push("hard-cuts only, add motion bridges".to_string());
+    }
+    if dna.richness_score < 0.35 && !dna.shots.is_empty() {
+        caution.push(format!(
+            "low richness ({:.2}), borrow selectively",
+            dna.richness_score
+        ));
+    }
+
+    (steal, caution)
+}
+
+/// Format a compact human/agent DNA summary (~250-850 tokens). NEVER dumps raw shot arrays or
 /// 512-d CLAP vectors into tool replies.
 pub fn format_compact_dna_summary(dna: &RefDna) -> (String, Value) {
-    let scales = top_distribution(&scale_distribution(&dna.shots), ShotScale::as_str, 4);
-    let cameras = top_distribution(&camera_distribution(&dna.shots), CameraMoveKind::as_str, 4);
+    format_compact_dna_summary_with_record(dna, None)
+}
+
+/// Format a compact DNA summary enriched with record-level OCR text beats when available.
+pub(crate) fn format_compact_dna_summary_with_record(
+    dna: &RefDna,
+    record: Option<&RefRecord>,
+) -> (String, Value) {
+    let scale_map = scale_distribution(&dna.shots);
+    let cam_map = camera_distribution(&dna.shots);
+    let scales = top_distribution(&scale_map, ShotScale::as_str, 4);
+    let cameras = top_distribution(&cam_map, CameraMoveKind::as_str, 4);
     let transitions = top_distribution(
         &transition_distribution(&dna.transitions),
         TransitionKind::as_str,
         4,
     );
+
+    // Hook anatomy (0..3.5s).
+    let hook_cuts = dna
+        .shots
+        .iter()
+        .filter(|sh| sh.start_s > 0.01 && sh.start_s <= 3.5)
+        .count();
+    let hook_steps: Vec<String> = dna
+        .shots
+        .iter()
+        .filter(|sh| sh.start_s < 3.5)
+        .take(4)
+        .map(|sh| {
+            let end = sh.start_s + sh.dur_s;
+            let trans = transition_at_shot(dna, sh.start_s)
+                .filter(|k| *k != TransitionKind::HardCut)
+                .map(|k| format!("({})", k.as_str()))
+                .unwrap_or_default();
+            format!(
+                "{:.1}-{:.1}s {}/{}{trans}",
+                sh.start_s,
+                end,
+                sh.scale.as_str(),
+                sh.camera.kind.as_str()
+            )
+        })
+        .collect();
+    let hook_summary = if hook_steps.is_empty() {
+        "none".to_string()
+    } else {
+        format!("{hook_cuts} cuts [{}]", hook_steps.join(" -> "))
+    };
+
+    // Pacing signature & rhythm contrast.
+    let shot_durs: Vec<f64> = dna.shots.iter().map(|sh| f64::from(sh.dur_s)).collect();
+    let (dur_min, dur_p50, dur_max, pacing_cv) = shot_len_stats(&shot_durs);
+    let pacing_label = classify_pacing_cv(pacing_cv, dna.shots.len());
+
+    // Chronological storyboard recipe (up to 6 structural shots across the video).
+    let storyboard_steps: Vec<String> = sample_storyboard_indices(dna.shots.len(), 6)
+        .into_iter()
+        .map(|idx| {
+            let sh = &dna.shots[idx];
+            let end = sh.start_s + sh.dur_s;
+            let trans = transition_at_shot(dna, sh.start_s)
+                .filter(|k| *k != TransitionKind::HardCut)
+                .map(|k| format!(" via {}", k.as_str()))
+                .unwrap_or_default();
+            format!(
+                "{:.1}-{:.1}s [{}/{}{trans}]",
+                sh.start_s,
+                end,
+                sh.scale.as_str(),
+                sh.camera.kind.as_str()
+            )
+        })
+        .collect();
+
+    let text_beats = collect_text_beats(record);
+    let text_card_share = f64::from(*scale_map.get(&ShotScale::TextCard).unwrap_or(&0.0));
+    let (craft_steal, craft_caution) =
+        build_craft_diagnosis(dna, pacing_cv, cam_map.len(), text_card_share);
 
     let arc_str = if dna.arc.is_empty() {
         "none".to_string()
@@ -1702,7 +1955,10 @@ pub fn format_compact_dna_summary(dna: &RefDna) -> (String, Value) {
             dna.transitions.len(),
             dna.richness_score
         ),
-        format!("  arc: {arc_str}"),
+        format!("  hook(0-3.5s): {hook_summary}"),
+        format!(
+            "  pacing: cv={pacing_cv:.2} ({pacing_label}) min={dur_min:.2}s p50={dur_p50:.2}s max={dur_max:.2}s | arc: {arc_str}"
+        ),
         format!(
             "  framing: {} | camera: {} | transitions: {}",
             fmt_mix(&scales),
@@ -1725,31 +1981,49 @@ pub fn format_compact_dna_summary(dna: &RefDna) -> (String, Value) {
             g.grain
         ),
         format!(
-            "  type: share={:.0}% display={:.2}h weight={:.2} width={:.2} contrast={:.2} reveal={:?} hold={:.2}s",
+            "  type: share={:.0}% display={:.2}h zone={} backdrop={} lower={:.0}% weight={:.2} width={:.2} contrast={:.2} reveal={:?} hold={:.2}s",
             t.text_share * 100.0,
             t.display_height_frac,
+            anchor_zone_str(t.anchor_zone),
+            backdrop_style_str(t.backdrop_style),
+            t.lowercase_share * 100.0,
             t.weight,
             t.width,
             t.contrast,
             t.dominant_reveal,
             t.hold_median_s
         ),
-        format!(
-            "  sound: {:.0}bpm lock={:.0}% phase={:+.0}ms jl=+{:.0}/-{:.0}ms drop-silence={:.2}s lufs={:.1} accents=[{}] ({clap_count} clap)",
-            s.bpm,
-            s.beat_lock_ratio * 100.0,
-            s.beat_phase_ms,
-            s.jl_lead_ms,
-            s.jl_trail_ms,
-            s.dropout_before_drop,
-            s.integrated_lufs,
-            if accent_labels.is_empty() {
-                "none".to_string()
-            } else {
-                accent_labels.join(", ")
-            }
-        ),
     ];
+    if !text_beats.is_empty() {
+        let formatted_beats: Vec<String> = text_beats
+            .iter()
+            .map(|(at, txt)| format!("@{at:.1}s \"{txt}\""))
+            .collect();
+        lines.push(format!("  text beats: {}", formatted_beats.join(" · ")));
+    }
+    if !storyboard_steps.is_empty() {
+        lines.push(format!("  storyboard: {}", storyboard_steps.join(" -> ")));
+    }
+    lines.push(format!(
+        "  sound: {:.0}bpm lock={:.0}% phase={:+.0}ms jl=+{:.0}/-{:.0}ms drop-silence={:.2}s lufs={:.1} accents=[{}] ({clap_count} clap)",
+        s.bpm,
+        s.beat_lock_ratio * 100.0,
+        s.beat_phase_ms,
+        s.jl_lead_ms,
+        s.jl_trail_ms,
+        s.dropout_before_drop,
+        s.integrated_lufs,
+        if accent_labels.is_empty() {
+            "none".to_string()
+        } else {
+            accent_labels.join(", ")
+        }
+    ));
+    let mut diag = format!("  steal: {}", craft_steal.join(", "));
+    if !craft_caution.is_empty() {
+        diag.push_str(&format!(" | caution: {}", craft_caution.join("; ")));
+    }
+    lines.push(diag);
     if !move_lines.is_empty() {
         lines.push(format!("  moves: {}", move_lines.join(" · ")));
     }
@@ -1758,49 +2032,282 @@ pub fn format_compact_dna_summary(dna: &RefDna) -> (String, Value) {
         dna.ref_id
     ));
 
+    let arc_json: Vec<Value> = dna
+        .arc
+        .iter()
+        .take(4)
+        .map(|a| {
+            json!({
+                "role": a.role.as_str(),
+                "cuts": round2(f64::from(a.cuts_per_10s)),
+                "p50": round2(f64::from(a.shot_len_p50)),
+            })
+        })
+        .collect();
+    let moves_json: Vec<String> = dna
+        .moves
+        .iter()
+        .take(4)
+        .map(|m| {
+            format!(
+                "{}:{}/{}/{}",
+                m.act_role.as_str(),
+                m.shot_scale.as_str(),
+                m.camera_kind.as_str(),
+                m.transition_kind.as_str()
+            )
+        })
+        .collect();
+    let text_beats_json: Vec<Value> = text_beats
+        .iter()
+        .map(|(at, txt)| json!({ "t": at, "text": txt }))
+        .collect();
     let compact_json = json!({
-        "version": dna.version,
+        "v": dna.version,
         "refId": dna.ref_id,
-        "durationS": dna.duration_s,
-        "richnessScore": dna.richness_score,
-        "shotCount": dna.shots.len(),
-        "transitionCount": dna.transitions.len(),
-        "arc": dna.arc,
-        "scaleMix": scales,
-        "cameraMix": cameras,
-        "transitionMix": transitions,
+        "durS": dna.duration_s,
+        "rich": dna.richness_score,
+        "nShots": dna.shots.len(),
+        "nTrans": dna.transitions.len(),
+        "hook": { "cuts": hook_cuts, "seq": hook_steps },
+        "pacingCv": round2(pacing_cv),
+        "storyboard": storyboard_steps,
+        "textBeats": text_beats_json,
+        "craftSteal": craft_steal,
+        "craftCaution": craft_caution,
+        "arc": arc_json,
+        "scales": scales,
+        "cams": cameras,
+        "trans": transitions,
         "grade": {
-            "polarity": g.polarity,
-            "shadows": g.shadows,
-            "midtones": g.midtones,
-            "highlights": g.highlights,
-            "chroma": g.chroma,
-            "contrastS": g.contrast_s,
-            "splitToneHueDeg": g.split_tone_hue_deg,
-            "softness": g.softness,
-            "halation": g.halation,
-            "grain": g.grain,
+            "pol": g.polarity.as_str(),
+            "l": [g.shadows.l, g.midtones.l, g.highlights.l],
+            "ab": [g.midtones.a, g.midtones.b],
+            "c": g.chroma,
+            "k": g.contrast_s,
+            "opt": [g.softness, g.halation, g.grain],
         },
-        "typography": t,
+        "type": {
+            "share": t.text_share,
+            "h": t.display_height_frac,
+            "zone": anchor_zone_str(t.anchor_zone),
+            "bg": backdrop_style_str(t.backdrop_style),
+            "lower": t.lowercase_share,
+            "rev": format!("{:?}", t.dominant_reveal),
+            "hold": t.hold_median_s,
+        },
         "sound": {
             "bpm": s.bpm,
-            "beatLockRatio": s.beat_lock_ratio,
-            "beatPhaseMs": s.beat_phase_ms,
-            "jlLeadMs": s.jl_lead_ms,
-            "jlTrailMs": s.jl_trail_ms,
-            "dropoutBeforeDrop": s.dropout_before_drop,
-            "integratedLufs": s.integrated_lufs,
-            "dynamicRangeLu": s.dynamic_range_lu,
-            "accentLabels": accent_labels,
-            "clapAccents": clap_count,
+            "lock": s.beat_lock_ratio,
+            "jl": [s.jl_lead_ms, s.jl_trail_ms],
+            "dropSil": s.dropout_before_drop,
+            "lufs": s.integrated_lufs,
+            "clap": clap_count,
         },
-        "moves": dna.moves.iter().take(6).collect::<Vec<_>>(),
+        "moves": moves_json,
     });
 
     (lines.join("\n"), compact_json)
 }
 
+/// Rebuild and cache a [`RefDna`] directly from an already-measured [`RefRecord`] (strips, cuts,
+/// fingerprint, heard sound) when the source clip file is no longer on disk.
+pub(crate) fn rebuild_ref_dna_from_record(data_dir: &Path, record: &RefRecord) -> Option<RefDna> {
+    let cuts = record.cuts.as_deref()?;
+    if record.duration <= 0.0 || record.strips.is_empty() {
+        return None;
+    }
+    let strip_frames = decode_strip_midframes(&record.strips);
+    if strip_frames.is_empty() {
+        return None;
+    }
+    let mut vision = VisionExtract {
+        fps: 12.0,
+        ..VisionExtract::default()
+    };
+    let ref_text = record.fingerprint.as_ref().and_then(|f| f.text.as_ref());
+    if let Some(fp) = record.fingerprint.as_ref() {
+        for hit in &fp.text_hits {
+            vision.text_samples.push(Sample {
+                t: hit.t,
+                lines: vec![crate::ref_text::Line {
+                    bx: [0.1, 0.4, 0.8, 0.1],
+                    s: hit.text.clone(),
+                }],
+                plain: hit.plain,
+            });
+        }
+    }
+    let sound = record
+        .heard
+        .as_ref()
+        .map(sound_dna_from_heard)
+        .unwrap_or_default();
+    let (source_size, source_mtime) = record.dna_stamp.unwrap_or((0, 0));
+    let mut dna = build_ref_dna(RefDnaBuildInput {
+        ref_id: &record.id,
+        source_size,
+        source_mtime,
+        duration_s: record.duration,
+        fps: record.fps.unwrap_or(24.0),
+        cuts,
+        vision: &vision,
+        ref_text,
+        strip_frames: &strip_frames,
+        sound,
+        music_sections: &[],
+    });
+    if crate::inspire::check_frames_static_loop(&strip_frames) {
+        dna.richness_score = dna.richness_score.min(0.15);
+    }
+    let _ = save_ref_dna_cached(data_dir, &dna);
+    Some(dna)
+}
+
+fn sound_dna_from_heard(heard: &Value) -> SoundDna {
+    SoundDna {
+        bpm: heard.get("bpm").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+        beat_lock_ratio: heard.get("beatLock").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+        integrated_lufs: heard.get("lufs").and_then(Value::as_f64).unwrap_or(-16.0) as f32,
+        ..SoundDna::default()
+    }
+}
+
 // --------------------------------------------------------------------------- look versus DNA deltas
+
+#[derive(Default)]
+struct EditCameraStats {
+    media_layers: usize,
+    slow_scale_drags: usize,
+    tilts_3d: usize,
+    fast_snaps: usize,
+    static_holds: usize,
+}
+
+fn inspect_animation_motion(
+    anim: &kino_schema::Animation,
+    stats: &mut EditCameraStats,
+    saw_any: &mut bool,
+) {
+    match anim {
+        kino_schema::Animation::In(t)
+        | kino_schema::Animation::Out(t)
+        | kino_schema::Animation::Custom(t) => {
+            let has_key = |keys: &[&str]| {
+                keys.iter().any(|k| {
+                    t.from.contains_key(*k)
+                        || t.to.contains_key(*k)
+                        || t.keys
+                            .as_ref()
+                            .is_some_and(|ks| ks.iter().any(|kv| kv.value.contains_key(*k)))
+                })
+            };
+            let has_scale = has_key(&["scale", "scaleX", "scaleY"]);
+            let has_move = has_key(&["x", "y", "rotation"]);
+            let has_3d = has_key(&["rotateX", "rotateY"]);
+            if !has_scale && !has_move && !has_3d {
+                return;
+            }
+            *saw_any = true;
+            if has_3d {
+                stats.tilts_3d += 1;
+            }
+            if t.duration > 0.0 && t.duration < 0.45 {
+                stats.fast_snaps += 1;
+            } else if has_scale && !has_move && !has_3d && t.duration >= 0.8 {
+                stats.slow_scale_drags += 1;
+            }
+        }
+        kino_schema::Animation::Composed(c) => {
+            for child in &c.animations {
+                inspect_animation_motion(child, stats, saw_any);
+            }
+        }
+        kino_schema::Animation::Effect(e) => {
+            let eff = e.effect.to_ascii_lowercase();
+            let is_zoom = eff.contains("zoom") || eff.contains("scale");
+            let is_tilt = eff.contains("tilt") || eff.contains("flip") || eff.contains("rotate");
+            let is_move = eff.contains("pan") || eff.contains("slide") || eff.contains("whip");
+            if !is_zoom && !is_tilt && !is_move {
+                return;
+            }
+            *saw_any = true;
+            if is_tilt {
+                stats.tilts_3d += 1;
+            }
+            if e.duration > 0.0 && e.duration < 0.45 {
+                stats.fast_snaps += 1;
+            } else if is_zoom && !is_tilt && !is_move && e.duration >= 0.8 {
+                stats.slow_scale_drags += 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn measure_edit_camera_stats(doc: &Document) -> EditCameraStats {
+    let mut stats = EditCameraStats::default();
+    for scene in doc.scenes.iter().filter(|s| !s.is_component) {
+        for layer in &scene.layers {
+            if !matches!(
+                layer.layer_type,
+                kino_schema::LayerType::Video
+                    | kino_schema::LayerType::Image
+                    | kino_schema::LayerType::Component
+            ) {
+                continue;
+            }
+            stats.media_layers += 1;
+            let mut saw_any = false;
+            if layer.rotate_x.is_some_and(|v| v.abs() > 0.5)
+                || layer.rotate_y.is_some_and(|v| v.abs() > 0.5)
+            {
+                stats.tilts_3d += 1;
+                saw_any = true;
+            }
+            for anim in &layer.animations {
+                inspect_animation_motion(anim, &mut stats, &mut saw_any);
+            }
+            if !saw_any {
+                stats.static_holds += 1;
+            }
+        }
+    }
+    stats
+}
+
+#[derive(Default)]
+struct EditTypographyStats {
+    text_layers: usize,
+    full_bleed_titles: usize,
+    corner_captions: usize,
+}
+
+fn measure_edit_typography_stats(doc: &Document) -> EditTypographyStats {
+    let mut stats = EditTypographyStats::default();
+    for scene in doc.scenes.iter().filter(|s| !s.is_component) {
+        let sw = scene.width.max(1.0);
+        let sh = scene.height.max(1.0);
+        for layer in &scene.layers {
+            if layer.layer_type != kino_schema::LayerType::Text {
+                continue;
+            }
+            stats.text_layers += 1;
+            let cx = (layer.x + layer.width * 0.5) / sw;
+            let cy = (layer.y + layer.height * 0.5) / sh;
+            let is_large = layer.font_size >= sh * 0.06
+                || (layer.width >= sw * 0.55 && layer.height >= sh * 0.12);
+            let is_centered = (0.25..=0.75).contains(&cx) && (0.20..=0.80).contains(&cy);
+            let is_corner = cx < 0.30 || cx > 0.70 || cy < 0.25 || cy > 0.78;
+            if is_large && is_centered {
+                stats.full_bleed_titles += 1;
+            } else if is_corner && layer.font_size < sh * 0.055 {
+                stats.corner_captions += 1;
+            }
+        }
+    }
+    stats
+}
 
 /// Structural DNA deltas between the current edit and a saved reference [`RefDna`], paired with
 /// ready 1-call transfer ops.
@@ -1826,15 +2333,16 @@ pub(crate) fn format_versus_dna_deltas(
     } else {
         0.0
     };
-    let mut edit_durs: Vec<f64> = edit_shots.iter().map(|s| s.len).collect();
-    let edit_p50 = median_f64(&mut edit_durs);
-    let edit_spread =
-        (percentile_f64(&mut edit_durs, 0.90) - percentile_f64(&mut edit_durs, 0.10)).max(0.0);
-    let edit_cv = if edit_p50 > 0.05 {
-        edit_spread / edit_p50
-    } else {
-        0.0
-    };
+    let edit_durs: Vec<f64> = edit_shots.iter().map(|s| s.len).collect();
+    let (_, edit_p50, _, edit_cv) = shot_len_stats(&edit_durs);
+    let mut cursor = 0.0_f64;
+    let mut edit_hook_cuts = 0usize;
+    for shot in &edit_shots {
+        if cursor > 0.01 && cursor <= 3.5 {
+            edit_hook_cuts += 1;
+        }
+        cursor += shot.len.max(0.0);
+    }
 
     // Current edit Oklab tonal palette from rendered versus tiles.
     let tile_pairs: Vec<(f64, RgbaFrame)> = edit_tiles
@@ -1867,6 +2375,25 @@ pub(crate) fn format_versus_dna_deltas(
     }
 
     let primary = &ref_dnas[0];
+    let ref_durs: Vec<f64> = primary.shots.iter().map(|s| f64::from(s.dur_s)).collect();
+    let (_, _, _, ref_cv) = shot_len_stats(&ref_durs);
+    let ref_hook_cuts = primary
+        .shots
+        .iter()
+        .filter(|s| s.start_s > 0.01 && s.start_s <= 3.5)
+        .count();
+    let ref_scale_map = scale_distribution(&primary.shots);
+    let ref_cam_map = camera_distribution(&primary.shots);
+    let ref_cams = top_distribution(&ref_cam_map, CameraMoveKind::as_str, 3);
+    let ref_text_card_share = f64::from(*ref_scale_map.get(&ShotScale::TextCard).unwrap_or(&0.0));
+    let edit_cam = measure_edit_camera_stats(doc);
+    let edit_type = measure_edit_typography_stats(doc);
+    let zoom_drift_warning = edit_cam.slow_scale_drags >= 2
+        && edit_cam.slow_scale_drags >= edit_cam.fast_snaps + edit_cam.tilts_3d;
+    let corner_caption_warning = edit_type.corner_captions > 0
+        && edit_type.full_bleed_titles == 0
+        && (ref_text_card_share >= 0.12
+            || matches!(primary.typography.anchor_zone, TypeAnchorZone::Center));
     let ref_cuts_per_10s = if primary.arc.is_empty() {
         if primary.duration_s > 0.0 {
             primary.shots.len().saturating_sub(1) as f64 / f64::from(primary.duration_s) * 10.0
@@ -1909,11 +2436,12 @@ pub(crate) fn format_versus_dna_deltas(
         primary.ref_id, primary.richness_score
     ));
     lines.push(format!(
-        "  pacing: yours {:.1} cuts/10s (p50={:.2}s, var={:.2}) vs theirs {:.1} cuts/10s (arc: {})",
+        "  pacing: yours {:.1} cuts/10s (p50={:.2}s, cv={:.2}) vs theirs {:.1} cuts/10s (cv={:.2}, arc: {})",
         edit_cuts_per_10s,
         edit_p50,
         edit_cv,
         ref_cuts_per_10s,
+        ref_cv,
         primary
             .arc
             .iter()
@@ -1922,6 +2450,35 @@ pub(crate) fn format_versus_dna_deltas(
             .collect::<Vec<_>>()
             .join("->")
     ));
+    lines.push(format!(
+        "  hook(0-3.5s): yours {edit_hook_cuts} cuts (cv={edit_cv:.2}) vs theirs {ref_hook_cuts} cuts (cv={ref_cv:.2})"
+    ));
+    let mut cam_line = format!(
+        "  camera variety: yours slow-zoom={} 3d-tilt={} fast-snap={} static={} (of {} media) vs theirs {}",
+        edit_cam.slow_scale_drags,
+        edit_cam.tilts_3d,
+        edit_cam.fast_snaps,
+        edit_cam.static_holds,
+        edit_cam.media_layers,
+        fmt_mix(&ref_cams)
+    );
+    if zoom_drift_warning {
+        cam_line.push_str(" | WARNING: repetitive slow zoom drift");
+    }
+    lines.push(cam_line);
+    let mut type_line = format!(
+        "  typography layout: yours full-bleed={} corner-caption={} (of {} text) vs theirs text-card {:.0}% zone={} backdrop={}",
+        edit_type.full_bleed_titles,
+        edit_type.corner_captions,
+        edit_type.text_layers,
+        ref_text_card_share * 100.0,
+        anchor_zone_str(primary.typography.anchor_zone),
+        backdrop_style_str(primary.typography.backdrop_style)
+    );
+    if corner_caption_warning {
+        type_line.push_str(" | WARNING: monotone corner captions vs reference title cards");
+    }
+    lines.push(type_line);
     if (edit_cuts_per_10s - ref_cuts_per_10s).abs() >= 2.0 || edit_shots.len() <= 2 {
         ops.push(format!(
             "compose {{from:\"dna\", ref:\"{}\"}}",
@@ -1995,6 +2552,31 @@ pub(crate) fn format_versus_dna_deltas(
             "theirsCutsPer10s": round2(ref_cuts_per_10s),
             "yoursP50": round2(edit_p50),
             "yoursVar": round2(edit_cv),
+            "theirsCv": round2(ref_cv),
+        },
+        "hookContrast": {
+            "yoursHookCuts": edit_hook_cuts,
+            "theirsHookCuts": ref_hook_cuts,
+            "yoursCv": round2(edit_cv),
+            "theirsCv": round2(ref_cv),
+        },
+        "cameraVariety": {
+            "mediaLayers": edit_cam.media_layers,
+            "slowScaleDrags": edit_cam.slow_scale_drags,
+            "tilts3d": edit_cam.tilts_3d,
+            "fastSnaps": edit_cam.fast_snaps,
+            "staticHolds": edit_cam.static_holds,
+            "theirsMix": ref_cams,
+            "zoomDriftWarning": zoom_drift_warning,
+        },
+        "typographyLayout": {
+            "textLayers": edit_type.text_layers,
+            "fullBleedTitles": edit_type.full_bleed_titles,
+            "cornerCaptions": edit_type.corner_captions,
+            "theirsTextCardShare": round2(ref_text_card_share),
+            "theirsAnchorZone": anchor_zone_str(primary.typography.anchor_zone),
+            "theirsBackdropStyle": backdrop_style_str(primary.typography.backdrop_style),
+            "cornerCaptionWarning": corner_caption_warning,
         },
         "graphicRatio": {
             "yours": round2(edit_graphic),
@@ -2321,5 +2903,318 @@ mod tests {
             bold_geom.weight,
             thin_geom.weight
         );
+    }
+
+    #[test]
+    fn compact_dna_summary_includes_hook_cv_storyboard_text_beats_and_diagnosis() {
+        let dna = RefDna {
+            version: REF_DNA_VERSION,
+            ref_id: "yt:craft000001".to_string(),
+            duration_s: 20.0,
+            fps: 24.0,
+            shots: vec![
+                ShotDna {
+                    start_s: 0.0,
+                    dur_s: 1.0,
+                    scale: ShotScale::TextCard,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Static,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 1.0,
+                    dur_s: 1.2,
+                    scale: ShotScale::Ui,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Push,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 2.2,
+                    dur_s: 0.9,
+                    scale: ShotScale::Cu,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Whip,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 3.1,
+                    dur_s: 4.9,
+                    scale: ShotScale::Ws,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Pan,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 8.0,
+                    dur_s: 1.0,
+                    scale: ShotScale::TextCard,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Static,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 9.0,
+                    dur_s: 11.0,
+                    scale: ShotScale::Ecu,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Pull,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
+            transitions: vec![
+                TransitionDna {
+                    at_s: 1.0,
+                    kind: TransitionKind::WhipPan,
+                    ..Default::default()
+                },
+                TransitionDna {
+                    at_s: 8.0,
+                    kind: TransitionKind::Flash,
+                    ..Default::default()
+                },
+            ],
+            typography: TypeDna {
+                text_share: 0.35,
+                display_height_frac: 0.14,
+                lowercase_share: 0.25,
+                anchor_zone: TypeAnchorZone::Center,
+                backdrop_style: TypeBackdropStyle::Card,
+                ..Default::default()
+            },
+            sound: SoundDna {
+                bpm: 128.0,
+                beat_lock_ratio: 0.82,
+                dropout_before_drop: 0.4,
+                ..Default::default()
+            },
+            richness_score: 0.86,
+            ..Default::default()
+        };
+        let record = RefRecord {
+            id: "yt:craft000001".to_string(),
+            title: "Launch Film".to_string(),
+            channel: "Studio".to_string(),
+            file: None,
+            duration: 20.0,
+            shots: 6,
+            strips: Vec::new(),
+            no_strips: None,
+            cuts: Some(vec![1.0, 2.2, 3.1, 8.0, 9.0]),
+            fps: Some(24.0),
+            look: None,
+            heard: None,
+            fingerprint: Some(crate::ref_text::RefFingerprint {
+                text_hits: vec![
+                    crate::ref_text::TextHit {
+                        t: 0.6,
+                        text: "Introducing Kino".to_string(),
+                        plain: true,
+                    },
+                    crate::ref_text::TextHit {
+                        t: 0.9,
+                        text: "introducing kino".to_string(),
+                        plain: true,
+                    },
+                    crate::ref_text::TextHit {
+                        t: 8.2,
+                        text: "Built for real motion designers everywhere right now".to_string(),
+                        plain: true,
+                    },
+                ],
+                ..Default::default()
+            }),
+            dna_stamp: None,
+        };
+
+        let (text, data) = format_compact_dna_summary_with_record(&dna, Some(&record));
+        assert!(text.contains("hook(0-3.5s): 3 cuts"), "{text}");
+        assert!(text.contains("high-contrast bursts & holds"), "{text}");
+        assert!(
+            text.contains("zone=center backdrop=card lower=25%"),
+            "{text}"
+        );
+        assert!(
+            text.contains("text beats: @0.6s \"Introducing Kino\""),
+            "{text}"
+        );
+        assert_eq!(data["textBeats"].as_array().unwrap().len(), 2);
+        assert!(text.contains("storyboard:"), "{text}");
+        assert!(text.contains("via whip-pan"), "{text}");
+        assert!(text.contains("steal:"), "{text}");
+        assert!(text.contains("beat-lock 82%"), "{text}");
+        assert!(text.contains("pre-drop silence 0.40s"), "{text}");
+        assert!(data["pacingCv"].as_f64().unwrap() >= 0.45);
+        assert!(!data["craftSteal"].as_array().unwrap().is_empty());
+
+        // Weak/monotonous reference triggers WARNING and caution.
+        let flat_dna = RefDna {
+            version: REF_DNA_VERSION,
+            ref_id: "yt:flat0000001".to_string(),
+            duration_s: 8.0,
+            shots: (0..4)
+                .map(|i| ShotDna {
+                    start_s: i as f32 * 2.0,
+                    dur_s: 2.0,
+                    scale: ShotScale::Ws,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Static,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+            richness_score: 0.2,
+            ..Default::default()
+        };
+        let (flat_text, flat_data) = format_compact_dna_summary(&flat_dna);
+        assert!(
+            flat_text.contains("WARNING: monotonous pacing"),
+            "{flat_text}"
+        );
+        assert!(flat_text.contains("caution:"), "{flat_text}");
+        assert!(!flat_data["craftCaution"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn versus_dna_deltas_flags_zoom_drift_and_corner_captions() {
+        let mut doc = kino_schema::create_document();
+        let scene = doc.scenes.first_mut().unwrap();
+        scene.width = 1920.0;
+        scene.height = 1080.0;
+        scene.duration = 10.0;
+
+        // Add two video layers with slow scale-only drags.
+        for i in 0..2 {
+            let mut layer = kino_schema::create_layer(kino_schema::LayerType::Video);
+            layer.id = format!("vid-{i}");
+            layer.animations.push(kino_schema::Animation::Custom(
+                kino_schema::TimedAnimation {
+                    id: format!("zoom-{i}"),
+                    name: "Slow zoom".to_string(),
+                    start: i as f64 * 4.0,
+                    duration: 3.0,
+                    easing: kino_schema::EasingSpec::Named("linear".to_string()),
+                    intensity: None,
+                    from: std::collections::BTreeMap::from([("scale".to_string(), json!(1.0))]),
+                    to: std::collections::BTreeMap::from([("scale".to_string(), json!(1.08))]),
+                    unit: None,
+                    stagger: None,
+                    delays: None,
+                    order: None,
+                    order_seed: None,
+                    scatter: None,
+                    range: None,
+                    smoothing: None,
+                    smoothing_intensity: None,
+                    text_anchor: None,
+                    text_clip: None,
+                    anchor: None,
+                    motion_path: None,
+                    enabled: None,
+                    shadow_channels: None,
+                    from_current: None,
+                    preset: None,
+                    discrete: None,
+                    keys: None,
+                    behavior: None,
+                    fill: None,
+                    extra: Default::default(),
+                },
+            ));
+            scene.layers.push(layer);
+        }
+
+        // Add one small bottom-left corner caption.
+        let mut cap = kino_schema::create_layer(kino_schema::LayerType::Text);
+        cap.id = "cap-1".to_string();
+        cap.x = 40.0;
+        cap.y = 960.0;
+        cap.width = 300.0;
+        cap.height = 48.0;
+        cap.font_size = 28.0;
+        scene.layers.push(cap);
+
+        let ref_dna = RefDna {
+            version: REF_DNA_VERSION,
+            ref_id: "yt:varied00001".to_string(),
+            duration_s: 12.0,
+            shots: vec![
+                ShotDna {
+                    start_s: 0.0,
+                    dur_s: 1.0,
+                    scale: ShotScale::TextCard,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Static,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 1.0,
+                    dur_s: 1.5,
+                    scale: ShotScale::Cu,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Whip,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 2.5,
+                    dur_s: 4.5,
+                    scale: ShotScale::Ws,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Push,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ShotDna {
+                    start_s: 7.0,
+                    dur_s: 5.0,
+                    scale: ShotScale::TextCard,
+                    camera: kino_schema::CameraCurveDna {
+                        kind: CameraMoveKind::Pan,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ],
+            typography: TypeDna {
+                anchor_zone: TypeAnchorZone::Center,
+                backdrop_style: TypeBackdropStyle::Card,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let frame = solid_frame(96, 54, [40, 40, 48]);
+        let (lines, data) = format_versus_dna_deltas(&doc, &[frame], &[ref_dna]);
+        let joined = lines.join("\n");
+        assert!(joined.contains("hook(0-3.5s):"), "{joined}");
+        assert!(
+            joined.contains("WARNING: repetitive slow zoom drift"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("WARNING: monotone corner captions vs reference title cards"),
+            "{joined}"
+        );
+        assert_eq!(data["cameraVariety"]["zoomDriftWarning"], true);
+        assert_eq!(data["typographyLayout"]["cornerCaptionWarning"], true);
+        assert_eq!(data["hookContrast"]["theirsHookCuts"], 2);
     }
 }

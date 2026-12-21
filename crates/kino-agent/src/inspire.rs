@@ -41,8 +41,8 @@ const REJECTED_MARKERS: [&str; 6] = [
     "editorial only",
 ];
 
-/// Generic low-effort / template / compilation title markers (no third-party editor names).
-const SLOP_TITLE_MARKERS: [&str; 22] = [
+/// Generic low-effort / template / compilation / talking-head title markers (no third-party editor names).
+const SLOP_TITLE_MARKERS: [&str; 34] = [
     "free template",
     "template download",
     "edit template",
@@ -65,6 +65,30 @@ const SLOP_TITLE_MARKERS: [&str; 22] = [
     "free overlay",
     "shorts compilation",
     "full livestream",
+    "reaction",
+    "reacts to",
+    "unboxing",
+    "first impressions",
+    "podcast",
+    "interview",
+    "walkthrough",
+    "screen recording",
+    "top 10",
+    "tier list",
+    "full keynote",
+    "explained",
+];
+
+/// Title signals for real launch films, trailers, reels, and motion-design craft edits.
+const CRAFT_TITLE_MARKERS: [&str; 8] = [
+    "trailer",
+    "teaser",
+    "launch film",
+    "title sequence",
+    "showreel",
+    "commercial",
+    "motion design",
+    "introducing",
 ];
 
 /// Generic low-effort maker / aggregator channel markers.
@@ -240,7 +264,9 @@ pub fn vet_search_candidate(
         _ => {
             let mut score = 0.55_f32;
             if let Some(dur) = duration {
-                if (15.0..=120.0).contains(&dur) {
+                if (20.0..=95.0).contains(&dur) {
+                    score += 0.24;
+                } else if (15.0..=120.0).contains(&dur) {
                     score += 0.20;
                 } else if (8.0..=240.0).contains(&dur) {
                     score += 0.08;
@@ -249,10 +275,13 @@ pub fn vet_search_candidate(
             if title.split_whitespace().count() >= 3 && !maker.eq_ignore_ascii_case("unknown") {
                 score += 0.08;
             }
-            score
+            if doubt.is_empty() && CRAFT_TITLE_MARKERS.iter().any(|m| t_lower.contains(m)) {
+                score += 0.08;
+            }
+            score.clamp(0.0, 0.96)
         }
     };
-    let penalty = (doubt.len() as f32) * 0.22;
+    let penalty = (doubt.len() as f32) * 0.25;
     let mut richness = (base_richness - penalty).clamp(0.0, 1.0);
     if static_loop {
         richness = richness.min(0.15);
@@ -1123,7 +1152,8 @@ pub async fn handle_inspire(
                 "ref": short,
             });
             if let Some(dna) = cached_dna.as_ref() {
-                let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(dna);
+                let (dna_text, dna_json) =
+                    crate::ref_dna::format_compact_dna_summary_with_record(dna, record.as_ref());
                 text.push('\n');
                 text.push_str(&dna_text);
                 resp_data["dna"] = dna_json;
@@ -1155,7 +1185,8 @@ pub async fn handle_inspire(
                 },
             });
             if let Some(dna) = cached_dna.as_ref() {
-                let (dna_text, dna_json) = crate::ref_dna::format_compact_dna_summary(dna);
+                let (dna_text, dna_json) =
+                    crate::ref_dna::format_compact_dna_summary_with_record(dna, Some(&record));
                 text.push('\n');
                 text.push_str(&dna_text);
                 resp_data["dna"] = dna_json;
@@ -1707,6 +1738,96 @@ mod tests {
         assert!(formatted.contains("fresh"), "{formatted}");
         assert!(formatted.contains("similar"), "{formatted}");
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn slop_vetting_flags_talking_head_and_commentary_and_boosts_real_edits() {
+        let clutter_titles = [
+            "Launch Film Reaction",
+            "Designer Reacts To New Phone",
+            "Camera Unboxing 2026",
+            "My First Impressions Of Studio App",
+            "Weekly Motion Podcast Episode 12",
+            "Founder Interview On Design",
+            "Full Product Walkthrough",
+            "Raw Screen Recording Demo",
+            "Top 10 UI Animations",
+            "Typography Tier List",
+            "Full Keynote Replay",
+            "Color Grading Explained",
+        ];
+        for title in clutter_titles {
+            let verdict = vet_search_candidate(title, "Creator Channel", Some(48.0), false, None);
+            assert!(
+                !verdict.doubt.is_empty(),
+                "expected doubt flag for clutter title: {title}"
+            );
+        }
+
+        let trailer = vet_search_candidate(
+            "Introducing Arc Launch Film Trailer",
+            "Design Studio",
+            Some(55.0),
+            false,
+            None,
+        );
+        let reaction = vet_search_candidate(
+            "Introducing Arc Launch Film Reaction",
+            "Design Studio",
+            Some(55.0),
+            false,
+            None,
+        );
+        let neutral = vet_search_candidate(
+            "Studio Product Reveal 2026",
+            "Design Studio",
+            Some(180.0),
+            false,
+            None,
+        );
+        assert!(trailer.doubt.is_empty(), "{trailer:?}");
+        assert!(trailer.richness_score >= 0.90, "{trailer:?}");
+        assert!(
+            reaction.richness_score < neutral.richness_score,
+            "doubt penalty must dominate craft bonus: reaction={reaction:?} neutral={neutral:?}"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("kino-inspire-rank-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut results = vec![
+            json!({
+                "id": "yt:clutter0001",
+                "title": "Product Launch Film Reaction & First Impressions",
+                "maker": "Commentary Hub",
+                "duration": 52.0,
+            }),
+            json!({
+                "id": "yt:clutter0002",
+                "title": "Complete App Walkthrough Explained",
+                "maker": "Demo Channel",
+                "duration": 48.0,
+            }),
+            json!({
+                "id": "yt:craft000001",
+                "title": "Introducing Nova Title Sequence Trailer",
+                "maker": "Motion Atelier",
+                "duration": 50.0,
+            }),
+        ];
+        vet_and_rank_search_results(&tmp, &mut results);
+        assert_eq!(results[0]["id"], "yt:craft000001");
+        assert!(results[0].get("doubt").is_none());
+        assert!(
+            results[1]["doubt"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
+        assert!(
+            results[2]["doubt"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }
