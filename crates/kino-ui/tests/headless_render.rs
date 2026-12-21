@@ -2103,8 +2103,8 @@ fn capture_model_swarm_recorder_qa_pngs() {
     use kino_agent::recorder::RecordingSnapshot;
     use kino_agent::swarm::{SwarmSession, SwarmWorkerSpec, SwarmWorkerState, SwarmWorkerStatus};
     use kino_ui::state::{
-        AgentModelChoice, AgentModelList, PendingModelSwitch, RecorderTargetMode,
-        RecorderTargetOption, SwarmSlotDraft,
+        AgentModelChoice, AgentModelList, NewVideoPopover, PendingModelSwitch, RecorderTargetMode,
+        RecorderTargetOption, SwarmPickerField, SwarmSlotDraft, SwarmSlotPicker,
     };
 
     let out_dir = match std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA") {
@@ -2204,15 +2204,10 @@ fn capture_model_swarm_recorder_qa_pngs() {
         )
         .expect("model-switch png");
 
-        // 2. Multi-provider Swarm panel with mixed slots and live roster.
-        let mut s_swarm = AppState::demo_populated();
-        set_mode(&mut s_swarm);
-        s_swarm.swarm_open = true;
-        s_swarm.swarm_goal_draft =
-            "Cut a punchy 40s teaser with beat-synced titles and tight SFX hits.".to_string();
-        s_swarm.swarm_slots = vec![
+        // 2a. Home screen with Agent popover open in Swarm mode (open Model dropdown list).
+        let sample_slots = vec![
             SwarmSlotDraft {
-                id: "director".into(),
+                id: "director-1".into(),
                 role: "director".into(),
                 provider: "claude-code".into(),
                 model: Some("opus-4.6".into()),
@@ -2220,7 +2215,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
                 focus: "Pacing and scene flow".into(),
             },
             SwarmSlotDraft {
-                id: "motion".into(),
+                id: "motion-2".into(),
                 role: "motion".into(),
                 provider: "codex".into(),
                 model: Some("gpt-5-codex".into()),
@@ -2228,7 +2223,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
                 focus: "Typography and transitions".into(),
             },
             SwarmSlotDraft {
-                id: "sound".into(),
+                id: "sound-3".into(),
                 role: "sound".into(),
                 provider: "agy".into(),
                 model: Some("gemini-3-pro".into()),
@@ -2236,15 +2231,59 @@ fn capture_model_swarm_recorder_qa_pngs() {
                 focus: "Beat sync and loudness".into(),
             },
         ];
-        s_swarm.swarm_session = Some(SwarmSession {
+        let mut s_home_swarm = AppState::demo_new_video(DockLayout::TahoeGlass);
+        set_mode(&mut s_home_swarm);
+        s_home_swarm.stage_mode = StageMode::NewVideo;
+        s_home_swarm.drawer_open = false;
+        s_home_swarm.timeline_open = false;
+        s_home_swarm.agent_model_lists = base_models();
+        s_home_swarm.new_video_popover = NewVideoPopover::Agent;
+        s_home_swarm.swarm_mode = true;
+        s_home_swarm.swarm_slots = sample_slots.clone();
+        s_home_swarm.swarm_picker = Some(SwarmSlotPicker {
+            slot_id: "director-1".into(),
+            field: SwarmPickerField::Model,
+        });
+        capture_workspace_png(
+            s_home_swarm,
+            1440,
+            900,
+            &out_dir.join(format!("swarm-home-{suffix}.png")),
+        )
+        .expect("swarm-home png");
+
+        // 2b. Project chat composer popover open in Swarm mode.
+        let mut s_chat_swarm = AppState::demo_populated();
+        set_mode(&mut s_chat_swarm);
+        s_chat_swarm.agent_model_lists = base_models();
+        s_chat_swarm.model_switch_open = true;
+        s_chat_swarm.swarm_mode = true;
+        s_chat_swarm.swarm_slots = sample_slots.clone();
+        capture_workspace_png(
+            s_chat_swarm,
+            1440,
+            900,
+            &out_dir.join(format!("swarm-chat-popover-{suffix}.png")),
+        )
+        .expect("swarm-chat-popover png");
+
+        // 2c. Project chat with compact live Swarm strip (one worker expanded + steer target).
+        let mut s_live = AppState::demo_populated();
+        set_mode(&mut s_live);
+        s_live.agent_model_lists = base_models();
+        s_live.swarm_mode = true;
+        s_live.swarm_slots = sample_slots;
+        s_live.swarm_expanded_worker = Some("director-1".into());
+        s_live.swarm_steer_target = Some("director-1".into());
+        s_live.swarm_session = Some(SwarmSession {
             id: "sw-qa".into(),
-            project_id: s_swarm.project.id.clone(),
-            goal: s_swarm.swarm_goal_draft.clone(),
+            project_id: s_live.project.id.clone(),
+            goal: "Cut a punchy 40s teaser with beat-synced titles and tight SFX hits.".into(),
             created_at: "2026-12-20T18:00:00Z".into(),
             workers: vec![
                 SwarmWorkerState {
                     spec: SwarmWorkerSpec {
-                        id: "director".into(),
+                        id: "director-1".into(),
                         role: "director".into(),
                         provider: ProviderKind::ClaudeCode,
                         model: Some("opus-4.6".into()),
@@ -2253,7 +2292,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
                     },
                     agent_name: "Agent 1".into(),
                     status: SwarmWorkerStatus::Running,
-                    summary: Some("Locking storyboard beats".into()),
+                    summary: Some("Locking storyboard beats around the 0:18 drop.".into()),
                     output: None,
                     error: None,
                     started_at: Some("2026-12-20T18:00:01Z".into()),
@@ -2261,7 +2300,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
                 },
                 SwarmWorkerState {
                     spec: SwarmWorkerSpec {
-                        id: "motion".into(),
+                        id: "motion-2".into(),
                         role: "motion".into(),
                         provider: ProviderKind::Codex,
                         model: Some("gpt-5-codex".into()),
@@ -2278,7 +2317,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
                 },
                 SwarmWorkerState {
                     spec: SwarmWorkerSpec {
-                        id: "sound".into(),
+                        id: "sound-3".into(),
                         role: "sound".into(),
                         provider: ProviderKind::Agy,
                         model: Some("gemini-3-pro".into()),
@@ -2296,12 +2335,12 @@ fn capture_model_swarm_recorder_qa_pngs() {
             ],
         });
         capture_workspace_png(
-            s_swarm,
+            s_live,
             1440,
             900,
-            &out_dir.join(format!("swarm-panel-{suffix}.png")),
+            &out_dir.join(format!("swarm-live-strip-{suffix}.png")),
         )
-        .expect("swarm-panel png");
+        .expect("swarm-live-strip png");
 
         // 3. Unified Screen Recorder topbar pod + open setup popover with last-saved notice.
         let mut s_rec = AppState::demo_populated();

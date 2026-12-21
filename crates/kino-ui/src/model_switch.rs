@@ -34,6 +34,8 @@ pub enum ModelSwitchEvent {
         stop_active: bool,
     },
     CancelPending,
+    /// Unified Swarm team editor events hosted inside the composer popover.
+    Swarm(crate::swarm_sheet::SwarmEvent),
 }
 
 /// Snapshot of the current model/provider state fed into `analyze_model_switch`.
@@ -354,10 +356,18 @@ where
     );
     let open = state.model_switch_open;
     let dark = theme.mode == ThemeMode::Dark;
-    let label = active_model_pill_label(state);
+    let active_swarm = crate::swarm_sheet::active_swarm_count(state);
+    let in_swarm = state.swarm_mode || active_swarm > 0;
+    let label = if in_swarm {
+        crate::swarm_sheet::swarm_pill_summary(state)
+    } else {
+        active_model_pill_label(state)
+    };
     let provider_key = active_provider_key(state);
     let (bg, fg) = if open {
         (theme.fg0.opacity(if dark { 0.14 } else { 0.10 }), theme.fg0)
+    } else if active_swarm > 0 {
+        (theme.ok.opacity(0.14), theme.ok)
     } else {
         (
             theme.fg0.opacity(if dark { 0.05 } else { 0.045 }),
@@ -369,10 +379,14 @@ where
     } else {
         999.0
     };
-    div()
+    let mut pill = div()
         .id("chat-model-pill")
         .role(gpui::Role::Button)
-        .aria_label(format!("Active model: {label}"))
+        .aria_label(if in_swarm {
+            label.clone()
+        } else {
+            format!("Active model: {label}")
+        })
         .aria_expanded(open)
         .relative()
         .h(px(Geometry::BTN_COMPACT_H))
@@ -392,16 +406,18 @@ where
         .overflow_hidden()
         .cursor_pointer()
         .child(control_wash(r, false, theme))
-        .on_click(move |_, window, cx| on_event(ModelSwitchEvent::TogglePopover, window, cx))
-        .child(agent_app_mark(provider_label(provider_key), fg))
-        .child(
-            div()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(label),
-        )
+        .on_click(move |_, window, cx| on_event(ModelSwitchEvent::TogglePopover, window, cx));
+    if !in_swarm {
+        pill = pill.child(agent_app_mark(provider_label(provider_key), fg));
+    }
+    pill.child(
+        div()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(label),
+    )
 }
 
 /// Anchored Model & Provider Switcher popover painted cleanly above the composer.
@@ -427,7 +443,7 @@ where
         .unwrap_or(cur_key);
     let installed = provider_installed(state, browse_key);
 
-    let pop_w = (width - 24.0).clamp(290.0, 396.0);
+    let pop_w = (width - 24.0).clamp(320.0, 420.0);
     let surface_bg = if dark { hex(0x181a1f) } else { hex(0xfafbfc) };
     let border_col = if dark {
         hexa(0xffffff1c)
@@ -918,12 +934,24 @@ where
         }
     }
 
+    let on_mode = on_event.clone();
+    let mode_tabs = crate::swarm_sheet::render_mode_tabs(
+        "ms-mode",
+        state.swarm_mode,
+        dark,
+        theme,
+        fonts,
+        move |ev, window, cx| {
+            on_mode(ModelSwitchEvent::Swarm(ev), window, cx);
+        },
+    );
+    let on_swarm = on_event.clone();
     let on_close = on_event;
     let sheet = div()
         .id("ms-popover")
         .absolute()
         .left(px(12.0))
-        .bottom(px(94.0))
+        .bottom(px(106.0))
         .w(px(pop_w))
         .p(px(12.0))
         .rounded(px(16.0))
@@ -955,11 +983,12 @@ where
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.fg0)
-                        .child("Model"),
+                        .child(if state.swarm_mode { "Swarm" } else { "Model" }),
                 )
                 .child(
                     div()
                         .id("ms-close")
+                        .relative()
                         .h(px(26.0))
                         .px(px(8.0))
                         .rounded(px(7.0))
@@ -975,8 +1004,23 @@ where
                         .child("Close"),
                 ),
         )
-        .child(provider_row)
-        .child(body);
+        .child(mode_tabs);
+
+    let sheet = if state.swarm_mode {
+        sheet.child(crate::swarm_sheet::render_swarm_team_editor(
+            "ms-swarm",
+            state,
+            dark,
+            theme,
+            fonts,
+            248.0,
+            move |ev, window, cx| {
+                on_swarm(ModelSwitchEvent::Swarm(ev), window, cx);
+            },
+        ))
+    } else {
+        sheet.child(provider_row).child(body)
+    };
 
     Some(deferred(sheet).with_priority(3).into_any_element())
 }

@@ -92,6 +92,8 @@ pub enum StageEvent {
         effort: Option<String>,
     },
     OpenMcpSettings,
+    /// Unified Swarm team editor events inside the Home agent popover.
+    Swarm(crate::swarm_sheet::SwarmEvent),
     DismissUnlockBanner,
     PickDecisionOption(usize),
     WatchDecisionOption(usize),

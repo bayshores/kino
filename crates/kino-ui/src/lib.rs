@@ -116,10 +116,11 @@ pub use state::{
     QualityCheck, QueuedChatItem, ReactionKind, ReactionMark, RedoTurn, ReferencePayload,
     RenderRecord, STAGE_THEMES, SceneSummary, SelectAll, SettingsSection, SettingsState,
     ShareLinkItem, ShowAllApps, StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta,
-    StartRender, StepBack, StepForward, StopCheckpoint, StoppedEdit, StoryboardShot, TimelineLayer,
-    ToggleDrawer, ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme,
-    ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep,
-    ZoomWindow, format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
+    StartRender, StepBack, StepForward, StopCheckpoint, StoppedEdit, StoryboardShot,
+    SwarmPickerField, SwarmPreset, SwarmSlotDraft, SwarmSlotPicker, TimelineLayer, ToggleDrawer,
+    ToggleFollowAgent, ToggleFullScreen, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    ToolCallItem, UiSnapshot, UndoTurn, ViewerComment, VoiceState, WorkStep, ZoomWindow,
+    format_agent_label, format_short_time, format_timecode, stage_theme_by_id,
 };
 pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};

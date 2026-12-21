@@ -9,6 +9,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 - Stricter song cuts, real SFX checks, sound auditions.
 - Enforced Stops checkpoints and half-size drafts.
+- Unified Swarm team picker in Home and chat composers.
 - 20 animated custom 2D SVG stage titles per project.
 - Fixed audio glitch when scrubbing the timeline.
 - Active model indicator and safe mid-chat switcher.

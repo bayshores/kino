@@ -1351,7 +1351,42 @@ pub struct PendingModelSwitch {
     pub effort: Option<String>,
 }
 
-/// Editable draft for one worker slot inside the Swarm panel.
+/// Which field picker is currently open inside one Swarm worker slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SwarmPickerField {
+    Role,
+    Provider,
+    Model,
+}
+
+/// Identifies which Swarm worker slot and field currently shows its inline picker list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmSlotPicker {
+    pub slot_id: String,
+    pub field: SwarmPickerField,
+}
+
+/// One-click starter team presets for Swarm mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SwarmPreset {
+    Auto,
+    Duo,
+    Full,
+}
+
+impl SwarmPreset {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Duo, Self::Full];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Duo => "Duo",
+            Self::Full => "Full",
+        }
+    }
+}
+
+/// Editable draft for one worker slot inside the Swarm team editor.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwarmSlotDraft {
     pub id: String,
@@ -1614,21 +1649,27 @@ pub struct AppState {
     /// Total message count in the active chat thread.
     #[serde(default)]
     pub active_chat_message_count: usize,
-    /// Multi-agent Swarm panel open state inside the chat drawer.
+    /// True when the unified prompt composer is in multi-agent Swarm mode.
     #[serde(default)]
-    pub swarm_open: bool,
-    /// Brain-dump goal text draft in the Swarm panel.
+    pub swarm_mode: bool,
+    /// Open inline picker (Role / Provider / Model) inside the Swarm team editor.
     #[serde(default)]
-    pub swarm_goal_draft: String,
-    /// Editable worker slots (2..=4) in the Swarm panel.
+    pub swarm_picker: Option<SwarmSlotPicker>,
+    /// Editable worker slots (2..=4) in the Swarm team editor.
     #[serde(default)]
     pub swarm_slots: Vec<SwarmSlotDraft>,
     /// Active or most recent persisted swarm session for the open project.
     #[serde(default)]
     pub swarm_session: Option<kino_agent::swarm::SwarmSession>,
-    /// Quick broadcast steer note draft in the active Swarm panel.
+    /// Worker id currently expanded inside the compact live Swarm strip above chat.
     #[serde(default)]
-    pub swarm_steer_draft: String,
+    pub swarm_expanded_worker: Option<String>,
+    /// Optional worker id targeted by the bottom chat composer (`None` steers all active agents).
+    #[serde(default)]
+    pub swarm_steer_target: Option<String>,
+    /// Session id dismissed from the live Swarm strip once all workers finish.
+    #[serde(default)]
+    pub swarm_strip_dismissed_id: Option<String>,
     /// Screen Recorder popover open state (anchored below `topbar-record`).
     #[serde(default)]
     pub recorder_popover_open: bool,
@@ -1909,11 +1950,13 @@ impl AppState {
             active_chat_provider: None,
             active_chat_has_session: false,
             active_chat_message_count: 0,
-            swarm_open: false,
-            swarm_goal_draft: String::new(),
+            swarm_mode: false,
+            swarm_picker: None,
             swarm_slots: Vec::new(),
             swarm_session: None,
-            swarm_steer_draft: String::new(),
+            swarm_expanded_worker: None,
+            swarm_steer_target: None,
+            swarm_strip_dismissed_id: None,
             recorder_popover_open: false,
             recorder_snapshot: kino_agent::recorder::RecordingSnapshot::default(),
             recorder_permission_screen: None,

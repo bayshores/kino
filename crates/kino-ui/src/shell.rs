@@ -2647,18 +2647,6 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
-            ActiveTextField::SwarmGoal => apply_key_down(
-                field,
-                &mut self.state.swarm_goal_draft,
-                event,
-                clipboard.as_deref(),
-            ),
-            ActiveTextField::SwarmSteer => apply_key_down(
-                field,
-                &mut self.state.swarm_steer_draft,
-                event,
-                clipboard.as_deref(),
-            ),
             ActiveTextField::RecorderMark => apply_key_down(
                 field,
                 &mut self.state.recorder_mark_draft,
@@ -2832,25 +2820,6 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 self.send_settings_sync();
             }
-            ActiveTextField::SwarmGoal => {
-                let goal = self.state.swarm_goal_draft.trim().to_string();
-                if !goal.is_empty() {
-                    self.active_field = ActiveTextField::None;
-                    crate::swarm_sheet::ensure_default_slots(&mut self.state);
-                    let slots = self.state.swarm_slots.clone();
-                    self.send_bridge_cmd(UiCommand::LaunchSwarm { goal, slots });
-                }
-            }
-            ActiveTextField::SwarmSteer => {
-                let note = std::mem::take(&mut self.state.swarm_steer_draft);
-                self.active_field = ActiveTextField::None;
-                if !note.trim().is_empty() {
-                    self.send_bridge_cmd(UiCommand::SteerSwarm {
-                        worker_id: None,
-                        note,
-                    });
-                }
-            }
             ActiveTextField::RecorderMark => {
                 let label = std::mem::take(&mut self.state.recorder_mark_draft);
                 self.active_field = ActiveTextField::None;
@@ -2922,8 +2891,16 @@ impl KinoWorkspaceView {
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let swarm_slots = if self.state.swarm_mode {
+            crate::swarm_sheet::ensure_default_slots(&mut self.state);
+            Some(self.state.swarm_slots.clone())
+        } else {
+            None
+        };
         let agent_label = self.state.settings.selected_agent_app.trim();
-        let start_phase = if agent_label.is_empty() {
+        let start_phase = if let Some(slots) = &swarm_slots {
+            format!("Starting {} swarm agents", slots.len())
+        } else if agent_label.is_empty() {
             "Starting agent".to_string()
         } else {
             format!("Starting {agent_label}")
@@ -2951,6 +2928,8 @@ impl KinoWorkspaceView {
                 project_rev: None,
             });
         }
+        self.state.swarm_strip_dismissed_id = None;
+        self.state.swarm_steer_target = None;
         self.sync_ambient_player(cx);
 
         self.send_bridge_cmd(UiCommand::CreateProject {
@@ -2959,6 +2938,7 @@ impl KinoWorkspaceView {
             fps,
             starter,
             attachments,
+            swarm_slots,
         });
     }
 
@@ -3007,6 +2987,69 @@ impl KinoWorkspaceView {
         let (w, h) = (self.state.project.width, self.state.project.height);
         let spot_px =
             spot.map(|(x, y)| ((x * w as f32).round() as i64, (y * h as f32).round() as i64));
+
+        // Unified Swarm submit: when a swarm is active, typing in the bottom composer steers
+        // all active agents (or the single selected agent); when Swarm mode is selected and idle,
+        // typing launches a fresh swarm with the configured roster.
+        let active_swarm = crate::swarm_sheet::active_swarm_count(&self.state);
+        if active_swarm > 0 {
+            let worker_id = self.state.swarm_steer_target.clone();
+            let target_note = crate::swarm_sheet::active_steer_target_label(&self.state);
+            let next_id = self.state.chat_messages.len() + 1;
+            self.state.chat_messages.push(ChatMessage {
+                id: format!("msg-local-{next_id}"),
+                sender: "You".to_string(),
+                is_user: true,
+                text,
+                timestamp_label: "Just now".to_string(),
+                frame_time_secs: frame_time,
+                is_frame_note: frame_time.is_some(),
+                work_steps: Vec::new(),
+                project_rev: Some(self.state.project.rev),
+            });
+            self.state.status_flash = Some(match target_note {
+                Some(role) => format!("Steered {role}."),
+                None => "Steered all active swarm agents.".to_string(),
+            });
+            self.send_bridge_cmd(UiCommand::SteerSwarm {
+                worker_id,
+                note: agent_text,
+            });
+            return;
+        }
+        if self.state.swarm_mode {
+            crate::swarm_sheet::ensure_default_slots(&mut self.state);
+            let slots = self.state.swarm_slots.clone();
+            let next_id = self.state.chat_messages.len() + 1;
+            self.state.chat_messages.push(ChatMessage {
+                id: format!("msg-local-{next_id}"),
+                sender: "You".to_string(),
+                is_user: true,
+                text,
+                timestamp_label: "Just now".to_string(),
+                frame_time_secs: frame_time,
+                is_frame_note: frame_time.is_some(),
+                work_steps: Vec::new(),
+                project_rev: Some(self.state.project.rev),
+            });
+            self.state.model_switch_open = false;
+            self.state.swarm_picker = None;
+            self.state.swarm_strip_dismissed_id = None;
+            self.state.swarm_steer_target = None;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_millis()).ok());
+            self.state.voice.working = true;
+            self.state.voice.work_started_at_ms = now_ms;
+            self.state.voice.work_phase = format!("Launching {} swarm agents", slots.len());
+            self.state.voice.headline = format!("Launching {} swarm agents...", slots.len());
+            self.send_bridge_cmd(UiCommand::LaunchSwarm {
+                goal: agent_text,
+                slots,
+            });
+            return;
+        }
 
         let working = self.any_agent_working();
         let effective = match (intent, working) {
@@ -3733,7 +3776,7 @@ impl KinoWorkspaceView {
                 self.handle_model_switch_event(ev, cx);
             }
             DrawerEvent::Swarm(ev) => {
-                self.handle_swarm_event(ev, window, cx);
+                self.handle_swarm_event(ev, cx);
             }
         }
     }
@@ -3826,6 +3869,9 @@ impl KinoWorkspaceView {
             ModelSwitchEvent::CancelPending => {
                 self.state.model_switch_pending = None;
             }
+            ModelSwitchEvent::Swarm(ev) => {
+                self.handle_swarm_event(ev, cx);
+            }
         }
     }
 
@@ -3863,82 +3909,65 @@ impl KinoWorkspaceView {
     fn handle_swarm_event(
         &mut self,
         event: crate::swarm_sheet::SwarmEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
         use crate::swarm_sheet::SwarmEvent;
         match event {
-            SwarmEvent::TogglePanel => {
-                self.state.swarm_open = !self.state.swarm_open;
-                if self.state.swarm_open {
+            SwarmEvent::SetSwarmMode(enabled) => {
+                self.state.swarm_mode = enabled;
+                self.state.swarm_picker = None;
+                if enabled {
+                    self.state.model_switch_pending = None;
                     crate::swarm_sheet::ensure_default_slots(&mut self.state);
                     self.send_bridge_cmd(UiCommand::RefreshAgentModels);
-                } else if matches!(
-                    self.active_field,
-                    ActiveTextField::SwarmGoal | ActiveTextField::SwarmSteer
-                ) {
-                    self.active_field = ActiveTextField::None;
                 }
             }
-            SwarmEvent::FocusGoal => {
-                self.focus_text_field(ActiveTextField::SwarmGoal, window, cx);
+            SwarmEvent::ApplyPreset(preset) => {
+                crate::swarm_sheet::apply_swarm_preset(&mut self.state, preset);
             }
-            SwarmEvent::FocusSteer => {
-                self.focus_text_field(ActiveTextField::SwarmSteer, window, cx);
+            SwarmEvent::TogglePicker { slot_id, field } => {
+                let closing = self
+                    .state
+                    .swarm_picker
+                    .as_ref()
+                    .is_some_and(|p| p.slot_id == slot_id && p.field == field);
+                self.state.swarm_picker = if closing {
+                    None
+                } else {
+                    Some(crate::state::SwarmSlotPicker { slot_id, field })
+                };
             }
-            SwarmEvent::CycleRole(slot_id) => {
+            SwarmEvent::SelectRole { slot_id, role } => {
                 if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
-                    crate::swarm_sheet::cycle_slot_role(slot);
+                    crate::swarm_sheet::select_slot_role(slot, &role);
                 }
+                self.state.swarm_picker = None;
             }
-            SwarmEvent::CycleProvider(slot_id) => {
-                let installed: Vec<&str> = crate::model_switch::PROVIDER_KEYS
-                    .iter()
-                    .copied()
-                    .filter(|k| crate::model_switch::provider_installed(&self.state, k))
-                    .collect();
+            SwarmEvent::SelectProvider { slot_id, provider } => {
                 if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
-                    crate::swarm_sheet::cycle_slot_provider(slot, &installed);
+                    crate::swarm_sheet::select_slot_provider(slot, &provider);
                 }
+                self.state.swarm_picker = None;
             }
-            SwarmEvent::CycleModel(slot_id) => {
+            SwarmEvent::SelectModel { slot_id, model } => {
                 if let Some(slot) = self.state.swarm_slots.iter_mut().find(|s| s.id == slot_id) {
-                    let key = crate::model_switch::normalize_provider_key(&slot.provider);
-                    let ids: Vec<String> = self
-                        .state
-                        .agent_model_lists
-                        .get(key)
-                        .map(|list| list.models.iter().map(|m| m.id.clone()).collect())
-                        .unwrap_or_default();
-                    crate::swarm_sheet::cycle_slot_model(slot, &ids);
+                    crate::swarm_sheet::select_slot_model(slot, model);
                 }
+                self.state.swarm_picker = None;
             }
             SwarmEvent::AddAgent => {
                 crate::swarm_sheet::add_swarm_slot(&mut self.state);
+                self.state.swarm_picker = None;
             }
             SwarmEvent::RemoveAgent(slot_id) => {
                 crate::swarm_sheet::remove_swarm_slot(&mut self.state, &slot_id);
             }
-            SwarmEvent::LaunchSwarm => {
-                let goal = self.state.swarm_goal_draft.trim().to_string();
-                if goal.is_empty() {
-                    self.state.status_flash =
-                        Some("Enter a goal before launching the swarm.".to_string());
-                    self.focus_text_field(ActiveTextField::SwarmGoal, window, cx);
-                    return;
-                }
-                crate::swarm_sheet::ensure_default_slots(&mut self.state);
-                let slots = self.state.swarm_slots.clone();
-                self.send_bridge_cmd(UiCommand::LaunchSwarm { goal, slots });
+            SwarmEvent::ToggleExpandWorker(worker_id) => {
+                let same = self.state.swarm_expanded_worker.as_deref() == Some(worker_id.as_str());
+                self.state.swarm_expanded_worker = if same { None } else { Some(worker_id) };
             }
-            SwarmEvent::SteerAll => {
-                let note = std::mem::take(&mut self.state.swarm_steer_draft);
-                if !note.trim().is_empty() {
-                    self.send_bridge_cmd(UiCommand::SteerSwarm {
-                        worker_id: None,
-                        note,
-                    });
-                }
+            SwarmEvent::SetSteerTarget(target) => {
+                self.state.swarm_steer_target = target;
             }
             SwarmEvent::PauseWorker(worker_id) => {
                 self.send_bridge_cmd(UiCommand::SteerSwarm {
@@ -3947,10 +3976,21 @@ impl KinoWorkspaceView {
                 });
             }
             SwarmEvent::StopWorker(worker_id) => {
+                if self.state.swarm_steer_target.as_deref() == Some(worker_id.as_str()) {
+                    self.state.swarm_steer_target = None;
+                }
                 self.send_bridge_cmd(UiCommand::StopSwarmWorker { worker_id });
             }
             SwarmEvent::StopAll => {
+                self.state.swarm_steer_target = None;
                 self.send_bridge_cmd(UiCommand::StopAllSwarm);
+            }
+            SwarmEvent::DismissFinished => {
+                if let Some(session) = &self.state.swarm_session {
+                    self.state.swarm_strip_dismissed_id = Some(session.id.clone());
+                }
+                self.state.swarm_expanded_worker = None;
+                self.state.swarm_steer_target = None;
             }
         }
     }
@@ -4994,6 +5034,10 @@ impl KinoWorkspaceView {
                 self.set_new_video_popover(NewVideoPopover::None);
                 self.state.screen = AppScreen::Settings(SettingsSection::Agents);
                 self.sync_ambient_player(cx);
+            }
+            StageEvent::Swarm(ev) => {
+                self.handle_swarm_event(ev, cx);
+                cx.notify();
             }
             StageEvent::DismissUnlockBanner => {
                 self.state.stage_unlock_banner = None;
@@ -6600,8 +6644,6 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
             ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
             ActiveTextField::ActivityFilter => &mut self.state.activity_filter,
-            ActiveTextField::SwarmGoal => &mut self.state.swarm_goal_draft,
-            ActiveTextField::SwarmSteer => &mut self.state.swarm_steer_draft,
             ActiveTextField::RecorderMark => &mut self.state.recorder_mark_draft,
         })
     }
@@ -7093,8 +7135,6 @@ impl KinoWorkspaceView {
                 comment_on_frame: self.comment_on_frame,
                 body_reveal: Some(body_reveal),
                 activity_filter_focused: self.active_field == ActiveTextField::ActivityFilter,
-                swarm_goal_focused: self.active_field == ActiveTextField::SwarmGoal,
-                swarm_steer_focused: self.active_field == ActiveTextField::SwarmSteer,
             },
             move |event, window, cx| {
                 entity.update(cx, |view, cx| {

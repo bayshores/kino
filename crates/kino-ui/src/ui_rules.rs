@@ -26,7 +26,6 @@ pub enum ControlRole {
     ShortcutsAccess,
     AgentActivityStatus,
     ModelSwitcher,
-    SwarmPanel,
     ScreenRecorder,
 }
 
@@ -48,7 +47,6 @@ impl ControlRole {
             Self::ShortcutsAccess => "keyboard shortcuts button",
             Self::AgentActivityStatus => "live agent status meter",
             Self::ModelSwitcher => "active model switcher",
-            Self::SwarmPanel => "swarm panel toggle",
             Self::ScreenRecorder => "screen recorder control",
         }
     }

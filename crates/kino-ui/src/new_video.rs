@@ -1433,7 +1433,9 @@ fn agent_pill(
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
     let active = state.new_video_popover == NewVideoPopover::Agent;
-    let agent_name = if state
+    let agent_name = if state.swarm_mode {
+        "Swarm".to_string()
+    } else if state
         .settings
         .selected_agent_app
         .eq_ignore_ascii_case("auto")
@@ -1444,12 +1446,20 @@ fn agent_pill(
     };
     let (quiet_fg, lit_fg) = (palette.ink_muted, theme.sapphire_ink.opacity(0.85));
     // The chosen model and level, muted after the app's name; nothing when the app uses its own.
-    let app = &state.settings.selected_agent_app;
-    let model = chosen_model(state, app).map(|m| m.name);
-    let effort = chosen_effort(state, app).map(|e| effort_label(&e));
-    let model = match (model, effort) {
-        (Some(name), Some(level)) => Some(format!("{name} {level}")),
-        (name, level) => name.or(level),
+    let model = if state.swarm_mode {
+        let count = state.swarm_slots.len().clamp(
+            crate::swarm_sheet::MIN_SWARM_SLOTS,
+            crate::swarm_sheet::MAX_SWARM_SLOTS,
+        );
+        Some(format!("{count} agents"))
+    } else {
+        let app = &state.settings.selected_agent_app;
+        let model = chosen_model(state, app).map(|m| m.name);
+        let effort = chosen_effort(state, app).map(|e| effort_label(&e));
+        match (model, effort) {
+            (Some(name), Some(level)) => Some(format!("{name} {level}")),
+            (name, level) => name.or(level),
+        }
     };
     // Always there (empty when the app uses its own), so a new pick cross-fades and the pill's
     // width glides. An en space stands in for the row's gap before the muted words.
@@ -1776,8 +1786,8 @@ pub(crate) const AGENT_HOVER_REST: std::time::Duration = std::time::Duration::fr
 const AGENT_MENU_W: f32 = 474.0;
 
 /// The agent menu's height, with room for a margin below it; it opens above the card when the
-/// window has less room than this under the card.
-const AGENT_MENU_H: f32 = 310.0;
+/// window has less room than this under the card. Steady across Single and Swarm modes.
+const AGENT_MENU_H: f32 = 352.0;
 
 /// The effort row's height, kept even for an app with no choice of effort.
 const AGENT_EFFORT_H: f32 = 54.0;
@@ -2876,16 +2886,58 @@ fn render_active_popover(
                             .child("Can view video and audio")
                     },
                 ));
-            Some(
-                menu_shell(theme, palette, 18.0)
-                    .w(px(AGENT_MENU_W))
-                    .p(px(10.0))
-                    .flex()
-                    .flex_col()
-                    .child(div().flex().flex_row().child(models).child(list))
-                    .child(efforts)
-                    .child(watch_note),
-            )
+            let cb_mode = on_event.cloned();
+            let mode_tabs = crate::swarm_sheet::render_mode_tabs(
+                "nv-mode",
+                state.swarm_mode,
+                palette.dark_surface,
+                theme,
+                fonts,
+                move |ev, _, _| {
+                    if let Some(h) = &cb_mode {
+                        h(StageEvent::Swarm(ev));
+                    }
+                },
+            );
+            let shell = menu_shell(theme, palette, 18.0)
+                .w(px(AGENT_MENU_W))
+                .h(px(AGENT_MENU_H))
+                .p(px(10.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(mode_tabs);
+            if state.swarm_mode {
+                let cb_swarm = on_event.cloned();
+                Some(shell.child(div().flex_1().min_h(px(0.0)).w_full().child(
+                    crate::swarm_sheet::render_swarm_team_editor(
+                        "nv-swarm",
+                        state,
+                        palette.dark_surface,
+                        theme,
+                        fonts,
+                        260.0,
+                        move |ev, _, _| {
+                            if let Some(h) = &cb_swarm {
+                                h(StageEvent::Swarm(ev));
+                            }
+                        },
+                    ),
+                )))
+            } else {
+                Some(
+                    shell.child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(div().flex().flex_row().child(models).child(list))
+                            .child(efforts)
+                            .child(watch_note),
+                    ),
+                )
+            }
         }
     }
 }

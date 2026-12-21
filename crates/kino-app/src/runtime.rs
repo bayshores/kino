@@ -219,6 +219,7 @@ mod tests {
                 fps: 30,
                 starter: None,
                 attachments: Vec::new(),
+                swarm_slots: None,
             });
             rt.live_bridge.send(kino_ui::UiCommand::SaveAppearance {
                 theme_mode: ThemeMode::Light,

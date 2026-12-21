@@ -37,10 +37,6 @@ pub struct DrawerInputState<'a> {
     pub body_reveal: Option<(f32, f32)>,
     /// The caret is in the Activity log's filter (`/`).
     pub activity_filter_focused: bool,
-    /// The caret is in the Swarm brain-dump goal input.
-    pub swarm_goal_focused: bool,
-    /// The caret is in the active Swarm broadcast steer input.
-    pub swarm_steer_focused: bool,
 }
 
 /// One left and right edge for everything in the panel.
@@ -756,17 +752,10 @@ where
             on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
         })
         .child("Frame notes");
-    let on_swarm = on_event.clone();
-    let swarm_chip =
-        crate::swarm_sheet::render_swarm_chip(state, theme, fonts, move |ev, w, cx| {
-            on_swarm(DrawerEvent::Swarm(ev), w, cx);
-        });
-    let swarm_after = show_filter || show_edits_toggle || show_header_stop || no_agent;
     let mut header_right = div()
         .flex()
         .flex_row()
         .items_center()
-        .child(swarm_chip.when(swarm_after, |d| d.mr(px(6.0))))
         .child(crate::motion::presence_w(
             "chat-frame-notes",
             show_filter,
@@ -1195,17 +1184,11 @@ where
         }
     }
 
-    let on_swarm_panel = on_event.clone();
-    let swarm_slot = crate::swarm_sheet::render_swarm_panel(
-        state,
-        theme,
-        fonts,
-        input.swarm_goal_focused,
-        input.swarm_steer_focused,
-        move |ev, w, cx| {
-            on_swarm_panel(DrawerEvent::Swarm(ev), w, cx);
-        },
-    );
+    let on_swarm_strip = on_event.clone();
+    let swarm_strip =
+        crate::swarm_sheet::render_swarm_live_strip(state, theme, fonts, move |ev, w, cx| {
+            on_swarm_strip(DrawerEvent::Swarm(ev), w, cx);
+        });
 
     let mut root = div()
         .flex_1()
@@ -1214,11 +1197,12 @@ where
         .flex()
         .flex_col()
         .child(header);
-    if let Some(panel) = swarm_slot {
-        root = root.child(panel.flex_1().min_h(px(0.0)));
+    if let Some(strip) = swarm_strip {
+        root = root.child(strip);
     } else {
-        root = root.child(crew_slot).child(filter_slot).child(list);
+        root = root.child(crew_slot);
     }
+    root = root.child(filter_slot).child(list);
     root.child(
         if let OverlayState::Rewind {
             target_message_id,
@@ -3099,6 +3083,48 @@ where
             on_model_pill(DrawerEvent::ModelSwitch(ev), w, cx);
         });
 
+    let active_swarm = crate::swarm_sheet::active_swarm_count(state);
+    let steer_target_label = (active_swarm > 0)
+        .then(|| crate::swarm_sheet::active_steer_target_label(state))
+        .flatten();
+    let on_clear_target = on_event.clone();
+    let target_chip = steer_target_label.as_ref().map(|role| {
+        let dark = theme.mode == ThemeMode::Dark;
+        let r = if crate::theme::matte_look() {
+            8.0
+        } else {
+            999.0
+        };
+        div()
+            .id("chat-swarm-target-chip")
+            .role(gpui::Role::Button)
+            .aria_label(format!("Clear steer target {role}"))
+            .relative()
+            .h(px(Geometry::BTN_COMPACT_H))
+            .px(px(9.0))
+            .rounded(px(r))
+            .bg(theme.fg0.opacity(if dark { 0.12 } else { 0.08 }))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg0)
+            .whitespace_nowrap()
+            .child(crate::components::control_wash(r, false, theme))
+            .on_click(move |_, window, cx| {
+                on_clear_target(
+                    DrawerEvent::Swarm(crate::swarm_sheet::SwarmEvent::SetSteerTarget(None)),
+                    window,
+                    cx,
+                );
+            })
+            .child(format!("To: {role}"))
+            .child(div().text_color(theme.fg2).child("x"))
+    });
+
     let browser = input
         .tools
         .cloned()
@@ -3119,9 +3145,12 @@ where
                 .w_full()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_start()
-                .child(model_pill),
+                .gap(px(6.0))
+                .child(model_pill)
+                .children(target_chip),
         )
         .child(render_tool_browser(
             browser,
@@ -3389,10 +3418,16 @@ where
         .gap(px(6.0))
         .child(plus_btn)
         .child(at_pill);
-    let placeholder = if any_working {
-        "Queue next or steer..."
+    let placeholder = if let Some(role) = &steer_target_label {
+        format!("Steer {role}...")
+    } else if active_swarm > 0 {
+        "Steer all agents...".to_string()
+    } else if state.swarm_mode {
+        "Swarm goal...".to_string()
+    } else if any_working {
+        "Queue next or steer...".to_string()
     } else {
-        "Ask kino..."
+        "Ask kino...".to_string()
     };
     let text_input = div()
         .id("chat-composer-input")
@@ -3406,7 +3441,7 @@ where
         .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
         .child(render_editable_multiline(
             input.composer_text,
-            placeholder,
+            &placeholder,
             input.composer_focused,
             theme.fg2,
             theme.fg0,
