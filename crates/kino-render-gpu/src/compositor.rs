@@ -34,11 +34,14 @@ use crate::gpu_context::{
     RenderTarget, StagingReadback,
 };
 use crate::lut::LutCache;
+use crate::program_gpu::ProgramStore;
 use crate::raster_cache::{
     DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalDepthFrame, ExternalLayerSource,
     RasterCache,
 };
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
+
+mod programs;
 
 /// Export dithering mode applied in the final finish pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -310,6 +313,8 @@ pub struct GpuCompositor {
     targets: Option<TargetPool>,
     staging: Option<StagingReadback>,
     depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
+    /// Compiled GPU programs and their kept states, made when a scene first runs one.
+    programs: Option<ProgramStore>,
 }
 
 impl GpuCompositor {
@@ -326,6 +331,7 @@ impl GpuCompositor {
             targets: None,
             staging: None,
             depth_frames: HashMap::new(),
+            programs: None,
         })
     }
 
@@ -874,6 +880,9 @@ impl GpuCompositor {
             design: opts.design,
             hidden: &hidden,
             solo_allow: solo_allow.as_ref(),
+            programs: &mut self.programs,
+            scene_hash: None,
+            program_depth: 0,
         };
 
         render_node_list(
@@ -1268,6 +1277,11 @@ struct NodePassCtx<'a> {
     design: bool,
     hidden: &'a HashSet<&'a str>,
     solo_allow: Option<&'a HashSet<&'a str>>,
+    programs: &'a mut Option<ProgramStore>,
+    /// Hash of the scene and what is hidden in it, worked out when a program first needs it.
+    scene_hash: Option<u64>,
+    /// How many programs deep this pass is: a program may read a layer that runs one too.
+    program_depth: u8,
 }
 
 fn dof_blur_for_node(p: &NodePassCtx<'_>, node: &RenderNode) -> f64 {
@@ -2281,6 +2295,11 @@ fn apply_post_stack(
         .clamp(1.0, p.out_h as f32) as u32;
 
     for fx in &all_fx {
+        if let Some(call) = &fx.program {
+            programs::run(p, enc, node, (fx, call), &cur, backdrop_dest, &nxt)?;
+            std::mem::swap(&mut cur, &mut nxt);
+            continue;
+        }
         let is_cpu_particle = matches!(fx.effect.as_str(), "snow" | "dust" | "rain" | "streaks");
         let mut compiled = if is_cpu_particle {
             compile_effect(fx, node_px_w, node_px_h)
@@ -4211,6 +4230,7 @@ fn preset_value_to_evaluated(val: &serde_json::Value, time: f64) -> Option<Evalu
             return None;
         }
         return Some(EvaluatedEffect {
+            program: None,
             operation_id: format!("preset-{name}"),
             effect: name.to_string(),
             kind: EffectKind::Ranged,
@@ -4238,6 +4258,7 @@ fn preset_value_to_evaluated(val: &serde_json::Value, time: f64) -> Option<Evalu
         }
     }
     Some(EvaluatedEffect {
+        program: None,
         operation_id: format!("preset-{effect}"),
         effect,
         kind: EffectKind::Ranged,

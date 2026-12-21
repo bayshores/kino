@@ -109,6 +109,8 @@ fn make_effect(id: &str, effect: &str, params: &[(&str, Value)]) -> Animation {
         intensity: None,
         from: Some(to.clone()),
         to,
+        code: None,
+        inputs: BTreeMap::new(),
         keep_still: None,
         behavior: None,
         peak: None,

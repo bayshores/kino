@@ -18,6 +18,7 @@ pub mod gpu_context;
 pub mod look;
 pub mod lottie;
 pub mod lut;
+mod program_gpu;
 pub mod quality_bridge;
 pub mod raster_cache;
 pub mod shot_detect;
@@ -26,6 +27,8 @@ pub mod zip_export;
 
 #[cfg(test)]
 mod tests_gpu;
+#[cfg(test)]
+mod tests_programs;
 
 pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};
 pub use lut::{CubeLut, LutCache};

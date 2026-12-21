@@ -1,0 +1,86 @@
+use crate::{ParamKind, compile};
+
+#[test]
+fn a_paint_program_compiles_with_its_settings() {
+    let program = compile(
+        "//! param amount 0..1 = 0.5\n//! param tint color = #ff5500\nfn paint(uv: vec2f) -> vec4f {\n  let p = uv + (noise(uv * 6.0 + time) - 0.5) * amount;\n  return vec4f(mix(layer(p).rgb, tint.rgb, hit), layer(p).a);\n}",
+    )
+    .unwrap();
+    assert_eq!(program.header.params.len(), 2);
+    assert_eq!(
+        program.header.params[0].kind,
+        ParamKind::Number {
+            min: 0.0,
+            max: 1.0,
+            default: 0.5
+        }
+    );
+    assert!(program.uses_sound && program.draw_reads & (1 << crate::binding::BEHIND) == 0);
+}
+
+#[test]
+fn every_library_function_and_form_compiles() {
+    compile(
+        "//! input other\n//! steps 4\n//! spill\nfn step(uv: vec2f) -> vec4f { return max(was(uv) * 0.98, vec4f(layer(uv).a) + step(0.5, uv.x) * 0.0); }\n\
+         fn step2(uv: vec2f) -> vec4f { return state(uv) + was2(uv) * 0.5; }\n\
+         fn paint(uv: vec2f) -> vec4f {\n\
+           let a = curl(uv) + rot(1.0) * hash2(uv) + cells(uv).xy + flow(uv) + cell;\n\
+           let b = palette(a.x, vec3f(0.5), vec3f(0.5), vec3f(1.0), vec3f(0.0)) + hsv(a.y, 1.0, 1.0) + oklch(0.7, 0.1, 2.0) + hash3(uv);\n\
+           let c = edge(uv) + depth(uv) + band(3) + fbm(uv) + fbm3(vec3f(uv, 1.0)) + noise3(vec3f(uv, time)) + hash(uv) + hash1(1.0);\n\
+           let d = smin(circle(uv, 0.2), rect(uv, vec2f(0.1), 0.02), 0.1) + line(uv, vec2f(0.0), vec2f(1.0)) + spring(1.0) + remap(c, 0.0, 1.0, 0.0, 2.0) + ease_in(1.0) + ease_out(1.0) + ease_both(1.0);\n\
+           let e = over(before(0.1, uv), behind(uv)) + soft(uv, 9.0) + soft_behind(uv, 9.0) + state2(uv) + layer_mirror(uv) + layer_wrap(uv) + layer_hold(uv) + other(uv) + other_fit(uv);\n\
+           return vec4f(lit(b, normal, vec3f(0.0, -1.0, 1.0)) * d + TAU * PI, lum(e.rgb));\n\
+         }",
+    )
+    .unwrap();
+    compile("//! input goal\n//! dots 90000 ink\n//! blend add\nfn scatter(dot: Dot) -> Dot { var d = dot; d.pos = mix(d.pos, flat_at(goal_spot(d.id)), progress); d.turn = turn(d.pick, d.pick) * TAU; return d; }").unwrap();
+    compile("//! copies 12\n//! grid 64\nfn bend(uv: vec2f) -> vec3f { let a = uv.x * TAU + time; return vec3f(cos(a) * 300.0, (uv.y - 0.5) * size.y + copy * 40.0, sin(a) * 300.0); }\nfn paint(uv: vec2f) -> vec4f { let c = layer(uv); return vec4f(lit(c.rgb, normal, vec3f(1.0)), select(c.a * 0.3, c.a, front)); }").unwrap();
+}
+
+#[test]
+fn a_program_may_bring_its_own_helpers() {
+    compile("const PI = 3.0;\nfn noise(p: vec2f) -> f32 { return fract(p.x); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(fbm(uv) * PI + noise(uv)); }").unwrap();
+}
+
+#[test]
+fn a_mistake_names_its_own_line() {
+    let line = |code: &str| compile(code).unwrap_err().line;
+    assert_eq!(
+        line("fn paint(uv: vec2f) -> vec4f {\n  let a = nothing(uv);\n  return vec4f(a);\n}"),
+        Some(2)
+    );
+    assert_eq!(
+        line("//! param amount 0..1 = 4\nfn paint(uv: vec2f) -> vec4f { return vec4f(amount); }"),
+        Some(1)
+    );
+    assert_eq!(
+        line(
+            "fn paint(uv: vec2f) -> vec4f { return vec4f(1.0); }\n@group(0) @binding(0) var a: sampler;"
+        ),
+        Some(2)
+    );
+    assert_eq!(
+        line("fn paint(uv: vec2f) -> vec4f {\n  return vec4f(1.0) + vec3f(1.0);\n}"),
+        Some(2)
+    );
+    let shape = compile("fn paint(uv: vec3f) -> vec4f { return vec4f(1.0); }").unwrap_err();
+    assert!(shape.message.contains("wrong shape"), "{shape}");
+    assert!(
+        compile("fn draw() {}")
+            .unwrap_err()
+            .message
+            .contains("needs fn paint")
+    );
+}
+
+#[test]
+fn an_endless_loop_is_given_an_end() {
+    let program = compile("fn paint(uv: vec2f) -> vec4f { var a = 0.0; loop { a += 1.0; if (a < 0.0) { break; } } while (true) { a += 1.0; } return vec4f(a); }").unwrap();
+    let counters = program
+        .module
+        .global_variables
+        .iter()
+        .filter(|(_, v)| v.name.as_deref() == Some("k_turns"))
+        .count();
+    assert_eq!(counters, 1);
+}

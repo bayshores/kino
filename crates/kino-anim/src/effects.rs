@@ -1,6 +1,7 @@
 //! Effect catalog (all 68 effects), typed parameter schemas, effect animation evaluation,
 //! and the 7 effect presets.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -167,10 +168,88 @@ pub fn effect_definition(key: &str) -> Result<&'static EffectDefinition, AnimErr
         })
 }
 
+/// The effect whose look an agent writes itself, as a GPU program.
+pub const PROGRAM_EFFECT: &str = "program";
+
+/// The definition of a `program` effect: its settings are the ones its own code declares.
+pub fn program_definition(code: &str) -> Result<EffectDefinition, AnimError> {
+    let header =
+        kino_program::read_header(code).map_err(|e| AnimError::InvalidParameter(e.to_string()))?;
+    let parameters = header
+        .params
+        .into_iter()
+        .map(|param| {
+            let (param_type, default, min, max) = match param.kind {
+                kino_program::ParamKind::Number { min, max, default } => (
+                    EffectParamType::Number,
+                    json!(default),
+                    Some(min),
+                    Some(max),
+                ),
+                kino_program::ParamKind::Color { default } => {
+                    let [r, g, b, _] = default.map(|v| (v * 255.0).round() as u8);
+                    (
+                        EffectParamType::Color,
+                        json!(format!("#{r:02X}{g:02X}{b:02X}")),
+                        None,
+                        None,
+                    )
+                }
+            };
+            EffectParamSchema {
+                label: param.name.clone(),
+                name: param.name,
+                param_type,
+                default,
+                min,
+                max,
+                step: None,
+                unit: String::new(),
+                neutral: None,
+                initial: None,
+                has_initial: false,
+                optional: false,
+                integer: false,
+                animatable: true,
+                created: false,
+                auto: false,
+                required: false,
+                empty: false,
+                options: Vec::new(),
+                inputs: Vec::new(),
+            }
+        })
+        .collect();
+    Ok(EffectDefinition {
+        key: PROGRAM_EFFECT.to_string(),
+        label: "Program".to_string(),
+        group: "Program".to_string(),
+        kind: EffectKind::Ranged,
+        duration: None,
+        easing: "linear".to_string(),
+        keep_still: Some(KeepStill::Both),
+        parameters,
+    })
+}
+
+/// The definition an effect animation plays by: the catalog's, or its own program's.
+pub fn definition_of(
+    operation: &EffectAnimation,
+) -> Result<Cow<'static, EffectDefinition>, AnimError> {
+    if operation.effect == PROGRAM_EFFECT {
+        program_definition(operation.code.as_deref().unwrap_or_default()).map(Cow::Owned)
+    } else {
+        effect_definition(&operation.effect).map(Cow::Borrowed)
+    }
+}
+
 /// Returns the default parameter values for `key` (non-optional fields only).
 /// When `neutral` is `true`, uses `field.neutral` if defined.
 pub fn effect_defaults(key: &str, neutral: bool) -> Result<BTreeMap<String, Value>, AnimError> {
-    let def = effect_definition(key)?;
+    Ok(defaults_of(effect_definition(key)?, neutral))
+}
+
+fn defaults_of(def: &EffectDefinition, neutral: bool) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     for field in &def.parameters {
         if field.optional {
@@ -187,12 +266,15 @@ pub fn effect_defaults(key: &str, neutral: bool) -> Result<BTreeMap<String, Valu
         };
         out.insert(field.name.clone(), val);
     }
-    Ok(out)
+    out
 }
 
 /// Returns the initial (`from`) values for effects whose fields declare an `initial` value.
 pub fn effect_initial_values(key: &str) -> Result<BTreeMap<String, Value>, AnimError> {
-    let def = effect_definition(key)?;
+    Ok(initial_values_of(effect_definition(key)?))
+}
+
+fn initial_values_of(def: &EffectDefinition) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     for field in &def.parameters {
         if field.has_initial
@@ -201,7 +283,7 @@ pub fn effect_initial_values(key: &str) -> Result<BTreeMap<String, Value>, AnimE
             out.insert(field.name.clone(), init.clone());
         }
     }
-    Ok(out)
+    out
 }
 
 /// True for multiplier parameters where `1` means unchanged (`0..=4`, default `1`).
@@ -339,7 +421,16 @@ pub fn normalize_effect_parameters(
     given: &BTreeMap<String, Value>,
     partial: bool,
 ) -> Result<BTreeMap<String, Value>, AnimError> {
-    let def = effect_definition(key)?;
+    normalize_parameters_of(effect_definition(key)?, given, partial)
+}
+
+/// Validates and normalizes parameter values against one effect definition.
+pub fn normalize_parameters_of(
+    def: &EffectDefinition,
+    given: &BTreeMap<String, Value>,
+    partial: bool,
+) -> Result<BTreeMap<String, Value>, AnimError> {
+    let key = def.key.as_str();
     let mut resolved = BTreeMap::new();
     for (name, value) in given {
         if let Some((target_name, num)) = relative_setting(key, name, value) {
@@ -350,6 +441,11 @@ pub fn normalize_effect_parameters(
     }
     for name in resolved.keys() {
         if def.param(name).is_none() {
+            if key == PROGRAM_EFFECT {
+                return Err(AnimError::InvalidParameter(format!(
+                    "the program declares no setting `{name}`; add a line `//! param {name} 0..1 = 0.5` to its code"
+                )));
+            }
             return Err(AnimError::InvalidParameter(format!(
                 "parameters.{name} is not a parameter of {key}"
             )));
@@ -358,7 +454,7 @@ pub fn normalize_effect_parameters(
     let mut output = if partial {
         BTreeMap::new()
     } else {
-        effect_defaults(key, false)?
+        defaults_of(def, false)
     };
 
     for (name, value) in resolved {
@@ -469,6 +565,20 @@ pub struct EvaluatedEffect {
     pub parameters: BTreeMap<String, Value>,
     pub time: f64,
     pub progress: f64,
+    /// The GPU program to run, for effect `program`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<Box<ProgramCall>>,
+}
+
+/// What a `program` effect runs: its code, the layers it reads and how long it plays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramCall {
+    pub code: String,
+    pub inputs: BTreeMap<String, String>,
+    /// Scene seconds it starts at, and how long it runs.
+    pub start: f64,
+    pub duration: f64,
 }
 
 fn pulse_share(peak: Option<f64>, share: f64) -> f64 {
@@ -630,6 +740,14 @@ fn sample_effect(
         parameters,
         time: seconds,
         progress,
+        program: operation.code.as_ref().map(|code| {
+            Box::new(ProgramCall {
+                code: code.clone(),
+                inputs: operation.inputs.clone(),
+                start: operation.start,
+                duration: operation.duration,
+            })
+        }),
     }
 }
 
@@ -670,7 +788,8 @@ pub fn effects_at(layer: &Layer, time: f64) -> Result<Vec<EvaluatedEffect>, Anim
     let mut active: Vec<Option<EvaluatedEffect>> = Vec::new();
 
     for (_, operation) in ordered {
-        let effect = effect_definition(&operation.effect)?;
+        let effect = definition_of(&operation)?;
+        let effect = effect.as_ref();
         if effect.kind == EffectKind::Value {
             if clock < operation.start - START_TOLERANCE {
                 continue;
@@ -756,13 +875,49 @@ pub fn create_effect_animation(
             "Effect start must be a finite nonnegative number".to_string(),
         ));
     }
-    let from = effect_initial_values(key)?;
+    create_effect_from(effect, start, scene_dur, id.into(), parameters)
+}
+
+/// Creates a `program` effect that covers the scene, with the settings its code declares.
+pub fn create_program_animation(
+    code: &str,
+    inputs: BTreeMap<String, String>,
+    layer: &Layer,
+    scene_duration: f64,
+    id: impl Into<String>,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<EffectAnimation, AnimError> {
+    if layer.layer_type == LayerType::Audio {
+        return Err(AnimError::InvalidParameter(
+            "Effects need a layer that is drawn".to_string(),
+        ));
+    }
+    let mut made = create_effect_from(
+        &program_definition(code)?,
+        0.0,
+        scene_duration.clamp(0.001, MAX_TIME),
+        id.into(),
+        parameters,
+    )?;
+    made.code = Some(code.to_string());
+    made.inputs = inputs;
+    Ok(made)
+}
+
+fn create_effect_from(
+    effect: &EffectDefinition,
+    start: f64,
+    scene_dur: f64,
+    id: String,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<EffectAnimation, AnimError> {
+    let from = initial_values_of(effect);
     let at = if effect.kind == EffectKind::Ranged {
         0.0
     } else {
         start.min((scene_dur - 0.001).max(0.0))
     };
-    let mut to = normalize_effect_parameters(key, parameters, false)?;
+    let mut to = normalize_parameters_of(effect, parameters, false)?;
     for field in &effect.parameters {
         if field.created && !to.contains_key(&field.name) {
             to.insert(field.name.clone(), field.default.clone());
@@ -777,15 +932,17 @@ pub fn create_effect_animation(
             .min((scene_dur - at).max(0.001))
     };
     Ok(EffectAnimation {
-        id: id.into(),
+        id,
         name: effect.label.clone(),
-        effect: key.to_string(),
+        effect: effect.key.clone(),
         start: at,
         duration,
         easing: kino_schema::EasingSpec::Named(effect.easing.clone()),
         intensity: None,
         from: if from.is_empty() { None } else { Some(from) },
         to,
+        code: None,
+        inputs: BTreeMap::new(),
         keep_still: if effect.kind == EffectKind::Ranged {
             Some(effect.keep_still.unwrap_or(KeepStill::Both))
         } else {

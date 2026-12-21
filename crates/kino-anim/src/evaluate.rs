@@ -3689,6 +3689,8 @@ fn finish_fx(id: &str, effect: &str, to: BTreeMap<String, Value>, duration: f64)
         intensity: None,
         from: None,
         to,
+        code: None,
+        inputs: BTreeMap::new(),
         keep_still: Some(KeepStill::Both),
         behavior: None,
         peak: None,

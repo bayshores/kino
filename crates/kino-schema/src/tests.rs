@@ -451,6 +451,8 @@ fn all_eleven_layer_types_and_all_animation_kinds_and_gradients() {
                             intensity: None,
                             from: None,
                             to: [("intensity".into(), json!(0.8))].into(),
+                            code: None,
+                            inputs: BTreeMap::new(),
                             keep_still: Some(KeepStill::End),
                             behavior: None,
                             peak: None,

@@ -1,0 +1,413 @@
+// Everything a kino program can call. `k_` names are kino's own; the plain names further down are
+// thin wrappers, and any of them the program defines itself is left out (see assemble.rs).
+
+struct KinoFrame {
+    // output width, height, 1/width, 1/height (pixels)
+    res: vec4f,
+    // the layer's top left corner on the canvas (0..1), and its width and height in scene units
+    corner: vec4f,
+    // its top edge and its left edge as canvas steps (0..1), so a turned layer keeps its own uv
+    axes: vec4f,
+    // the way back from a canvas step to uv
+    undo: vec4f,
+    // seconds since the program started, progress 0..1, its length in seconds, step number
+    clock: vec4f,
+    // seed, output pixels per scene unit, 1 in a linear HDR scene, copies or dots
+    misc: vec4f,
+    // dot columns, dot rows, camera distance in scene units, grid squares a side
+    shape: vec4f,
+    // 1/state width, 1/state height, history frames, seconds between them
+    field: vec4f,
+    // bass, mids, treble, loudness
+    sound: vec4f,
+    // hit envelope, beat phase, bar phase, beat number
+    pulse: vec4f,
+    // eight bands from sub to air
+    bands: array<vec4f, 2>,
+    // seconds since the newest kept frame, and which slot holds it
+    past: vec4f,
+    // each input's own corner and edges on the canvas
+    in_corner: array<vec4f, 4>,
+    in_axes: array<vec4f, 4>,
+    params: array<vec4f, 32>,
+}
+
+@group(0) @binding(0) var<uniform> k_u: KinoFrame;
+@group(0) @binding(1) var k_samp: sampler;
+@group(0) @binding(2) var k_layer: texture_2d<f32>;
+@group(0) @binding(3) var k_behind: texture_2d<f32>;
+@group(0) @binding(4) var k_was: texture_2d<f32>;
+@group(0) @binding(5) var k_was2: texture_2d<f32>;
+@group(0) @binding(6) var k_edge: texture_2d<f32>;
+@group(0) @binding(7) var k_depth: texture_2d<f32>;
+@group(0) @binding(8) var k_past: texture_2d_array<f32>;
+@group(0) @binding(9) var k_in0: texture_2d<f32>;
+@group(0) @binding(10) var k_in1: texture_2d<f32>;
+@group(0) @binding(11) var k_in2: texture_2d<f32>;
+@group(0) @binding(12) var k_in3: texture_2d<f32>;
+@group(0) @binding(13) var k_now: texture_2d<f32>;
+@group(0) @binding(14) var k_flow: texture_2d<f32>;
+
+var<private> time: f32;
+var<private> progress: f32;
+var<private> duration: f32;
+var<private> frame: f32;
+var<private> seed: f32;
+var<private> size: vec2f;
+var<private> aspect: f32;
+var<private> cell: vec2f;
+var<private> bass: f32;
+var<private> mids: f32;
+var<private> treble: f32;
+var<private> loud: f32;
+var<private> hit: f32;
+var<private> beat: f32;
+var<private> bar: f32;
+var<private> beats: f32;
+var<private> copy: f32;
+var<private> copies: f32;
+var<private> normal: vec3f;
+var<private> place: vec3f;
+var<private> front: bool;
+var<private> k_lod: f32;
+
+struct Dot {
+    // where in the layer it starts (0..1), its number, and four random numbers of its own
+    home: vec2f,
+    index: f32,
+    id: f32,
+    pick: vec3f,
+    // the layer's color there
+    color: vec4f,
+    // scene units from the layer's middle: x right, y down, z toward the viewer
+    pos: vec3f,
+    // width in scene units, extra stretch, turn in radians about x, y, z
+    size: f32,
+    stretch: vec2f,
+    turn: vec3f,
+    // 0 square, 1 round, 2 a soft glow; 1 shows its own piece of the picture, 0 its flat color
+    round: f32,
+    image: f32,
+    // how much of it shows, 0..1
+    fade: f32,
+}
+
+fn k_begin() {
+    time = k_u.clock.x;
+    progress = k_u.clock.y;
+    duration = k_u.clock.z;
+    frame = k_u.clock.w;
+    seed = k_u.misc.x;
+    size = k_u.corner.zw;
+    aspect = size.x / size.y;
+    cell = k_u.field.xy / max(vec2f(length(k_u.axes.xy), length(k_u.axes.zw)), vec2f(1e-6));
+    bass = k_u.sound.x;
+    mids = k_u.sound.y;
+    treble = k_u.sound.z;
+    loud = k_u.sound.w;
+    hit = k_u.pulse.x;
+    beat = k_u.pulse.y;
+    bar = k_u.pulse.z;
+    beats = k_u.pulse.w;
+    copies = k_u.misc.w;
+    normal = vec3f(0.0, 0.0, 1.0);
+    front = true;
+    k_params();
+}
+
+fn k_canvas(uv: vec2f) -> vec2f { return k_u.corner.xy + k_u.axes.xy * uv.x + k_u.axes.zw * uv.y; }
+fn k_local(c: vec2f) -> vec2f { let d = c - k_u.corner.xy; return k_u.undo.xy * d.x + k_u.undo.zw * d.y; }
+fn k_canvas_in(i: i32, uv: vec2f) -> vec2f { return k_u.in_corner[i].xy + k_u.in_axes[i].xy * uv.x + k_u.in_axes[i].zw * uv.y; }
+fn k_inside(c: vec2f) -> f32 { return select(0.0, 1.0, all(c >= vec2f(0.0)) && all(c <= vec2f(1.0))); }
+
+fn k_curve_out(c: vec3f) -> vec3f {
+    let a = abs(c);
+    return sign(c) * select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
+}
+fn k_curve_in(c: vec3f) -> vec3f {
+    let a = abs(c);
+    return sign(c) * select(pow((a + 0.055) / 1.055, vec3f(2.4)), a / 12.92, a <= vec3f(0.04045));
+}
+// A stored pixel (premultiplied) as a plain color, and back.
+fn k_read(p: vec4f) -> vec4f {
+    if (p.a <= 0.0001) { return vec4f(0.0); }
+    var rgb = p.rgb / p.a;
+    if (k_u.misc.z > 0.5) { rgb = k_curve_out(rgb); }
+    return vec4f(rgb, p.a);
+}
+fn k_write(c: vec4f) -> vec4f {
+    var rgb = c.rgb;
+    // A stray NaN or infinity would spread through every later blur, so it becomes black here.
+    if (!(dot(rgb, rgb) < 1e8)) { rgb = vec3f(0.0); }
+    let a = select(0.0, clamp(c.a, 0.0, 1.0), c.a > 0.0);
+    if (k_u.misc.z > 0.5) { rgb = k_curve_in(rgb); } else { rgb = clamp(rgb, vec3f(0.0), vec3f(1.0)); }
+    return vec4f(rgb * a, a);
+}
+fn k_keep(v: vec4f) -> vec4f {
+    if (!(dot(v, v) < 1e9)) { return vec4f(0.0); }
+    return v;
+}
+fn k_get(t: texture_2d<f32>, c: vec2f) -> vec4f {
+    return k_read(textureSampleLevel(t, k_samp, c, k_lod)) * k_inside(c);
+}
+fn k_soft(t: texture_2d<f32>, uv: vec2f, radius: f32) -> vec4f {
+    let reach = radius * k_u.misc.y * k_u.res.zw;
+    let c = k_canvas(uv);
+    var sum = textureSampleLevel(t, k_samp, c, 0.0);
+    var total = 1.0;
+    for (var i = 1; i < 24; i++) {
+        let r = sqrt(f32(i) / 24.0);
+        let a = f32(i) * 2.39996323;
+        let w = 1.0 - r * 0.6;
+        sum += textureSampleLevel(t, k_samp, clamp(c + vec2f(cos(a), sin(a)) * r * reach, vec2f(0.0), vec2f(1.0)), 0.0) * w;
+        total += w;
+    }
+    return k_read(sum / total);
+}
+
+fn k_hash1(n: f32) -> f32 { return fract(sin(n * 127.1 + 311.7) * 43758.5453); }
+fn k_hash(p: vec2f) -> f32 {
+    var q = fract(vec3f(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+fn k_hash2(p: vec2f) -> vec2f {
+    var q = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.xx + q.yz) * q.zy);
+}
+fn k_hash3(p: vec2f) -> vec3f {
+    var q = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yxz + 33.33);
+    return fract((q.xxy + q.yzz) * q.zyx);
+}
+fn k_hash33(p: vec3f) -> f32 {
+    var q = fract(p * 0.1031);
+    q += dot(q, q.zyx + 31.32);
+    return fract((q.x + q.y) * q.z);
+}
+fn k_noise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(mix(k_hash(i), k_hash(i + vec2f(1.0, 0.0)), u.x),
+               mix(k_hash(i + vec2f(0.0, 1.0)), k_hash(i + vec2f(1.0, 1.0)), u.x), u.y);
+}
+fn k_noise3(p: vec3f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let e = vec2f(0.0, 1.0);
+    return mix(
+        mix(mix(k_hash33(i), k_hash33(i + e.yxx), u.x), mix(k_hash33(i + e.xyx), k_hash33(i + e.yyx), u.x), u.y),
+        mix(mix(k_hash33(i + e.xxy), k_hash33(i + e.yxy), u.x), mix(k_hash33(i + e.xyy), k_hash33(i + e.yyy), u.x), u.y),
+        u.z);
+}
+fn k_fbm(p0: vec2f) -> f32 {
+    var p = p0;
+    var v = 0.0;
+    var a = 0.5;
+    let m = mat2x2f(0.8, 0.6, -0.6, 0.8);
+    for (var i = 0; i < 5; i++) {
+        v += a * k_noise(p);
+        p = m * p * 2.03 + vec2f(17.3, 9.1);
+        a *= 0.5;
+    }
+    return v / 0.96875;
+}
+fn k_fbm3(p0: vec3f) -> f32 {
+    var p = p0;
+    var v = 0.0;
+    var a = 0.5;
+    for (var i = 0; i < 4; i++) {
+        v += a * k_noise3(p);
+        p = p.yzx * 2.03 + vec3f(17.3, 9.1, 4.7);
+        a *= 0.5;
+    }
+    return v / 0.9375;
+}
+fn k_flat(uv: vec2f) -> vec3f { return vec3f((uv - 0.5) * size, 0.0); }
+// A place where a picture is solid: tries of a fixed random sequence, first hit wins.
+fn k_spot_uv(id: f32, i: i32) -> vec2f { return k_hash2(vec2f(id * 8191.0 + f32(i) * 1.618, seed + f32(i) * 7.31)); }
+fn k_spot(id: f32) -> vec2f {
+    var uv = vec2f(0.5);
+    for (var i = 0; i < 32; i++) {
+        uv = k_spot_uv(id, i);
+        if (textureSampleLevel(k_layer, k_samp, k_canvas(uv), 0.0).a > 0.5) { return uv; }
+    }
+    return uv;
+}
+fn k_spot_in(t: texture_2d<f32>, n: i32, id: f32) -> vec2f {
+    var c = vec2f(0.5);
+    for (var i = 0; i < 32; i++) {
+        c = k_canvas_in(n, k_spot_uv(id, i));
+        if (textureSampleLevel(t, k_samp, c, 0.0).a > 0.5) { return k_local(c); }
+    }
+    return k_local(c);
+}
+fn k_turn(v: vec3f, a: vec3f) -> vec3f {
+    var p = v;
+    let s = sin(a);
+    let c = cos(a);
+    p = vec3f(p.x, c.x * p.y - s.x * p.z, s.x * p.y + c.x * p.z);
+    p = vec3f(c.y * p.x + s.y * p.z, p.y, -s.y * p.x + c.y * p.z);
+    return vec3f(c.z * p.x - s.z * p.y, s.z * p.x + c.z * p.y, p.z);
+}
+// Scene units from the layer's middle to clip space, with real perspective.
+fn k_project(p: vec3f) -> vec4f {
+    let lens = k_u.shape.z;
+    let w = (lens - p.z) / lens;
+    let middle = k_canvas(vec2f(0.5)) * 2.0 - 1.0;
+    let off = (k_u.axes.xy * (p.x / size.x) + k_u.axes.zw * (p.y / size.y)) * 2.0;
+    return vec4f(middle.x * w + off.x, -(middle.y * w + off.y), (w - 0.02) * 1.0008, w);
+}
+fn k_past_at(ago: f32, uv: vec2f) -> vec4f {
+    let c = k_canvas(uv);
+    let count = max(k_u.field.z, 1.0);
+    // the newest kept frame is a little old itself: in between, the layer as it is now fills in
+    let since = max(ago, 0.0) - k_u.past.x;
+    if (since < 0.0) {
+        let newest = textureSampleLevel(k_past, k_samp, c, i32(k_u.past.y), 0.0);
+        let now = textureSampleLevel(k_layer, k_samp, c, 0.0);
+        return k_read(mix(now, newest, clamp(1.0 + since / max(k_u.past.x, 1e-5), 0.0, 1.0))) * k_inside(c);
+    }
+    let at = min(since / max(k_u.field.w, 1e-4), count - 1.0);
+    let lo = floor(at);
+    let hi = min(lo + 1.0, count - 1.0);
+    let a = textureSampleLevel(k_past, k_samp, c, i32((k_u.past.y - lo + count) % count), 0.0);
+    let b = textureSampleLevel(k_past, k_samp, c, i32((k_u.past.y - hi + count) % count), 0.0);
+    return k_read(mix(a, b, at - lo)) * k_inside(c);
+}
+
+//# PI
+const PI: f32 = 3.14159265;
+//# TAU
+const TAU: f32 = 6.28318531;
+//# layer
+fn layer(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(uv)); }
+//# layer_mirror
+fn layer_mirror(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(1.0 - abs(1.0 - (uv - 2.0 * floor(uv * 0.5))))); }
+//# layer_wrap
+fn layer_wrap(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(fract(uv))); }
+//# layer_hold
+fn layer_hold(uv: vec2f) -> vec4f { return k_get(k_layer, clamp(k_canvas(clamp(uv, vec2f(0.0), vec2f(1.0))), vec2f(0.0), vec2f(1.0))); }
+//# soft
+fn soft(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_layer, uv, radius); }
+//# behind
+fn behind(uv: vec2f) -> vec4f { return k_get(k_behind, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0))); }
+//# soft_behind
+fn soft_behind(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_behind, uv, radius); }
+//# before
+fn before(ago: f32, uv: vec2f) -> vec4f { return k_past_at(ago, uv); }
+//# edge
+fn edge(uv: vec2f) -> f32 { return textureSampleLevel(k_edge, k_samp, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0)), 0.0).x; }
+//# depth
+fn depth(uv: vec2f) -> f32 { return textureSampleLevel(k_depth, k_samp, uv, 0.0).x; }
+//# flow
+fn flow(uv: vec2f) -> vec2f { return textureSampleLevel(k_flow, k_samp, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0)), 0.0).xy; }
+//# was
+fn was(uv: vec2f) -> vec4f { return textureSampleLevel(k_was, k_samp, k_canvas(uv), 0.0); }
+//# was2
+fn was2(uv: vec2f) -> vec4f { return textureSampleLevel(k_was2, k_samp, k_canvas(uv), 0.0); }
+//# state
+fn state(uv: vec2f) -> vec4f { return textureSampleLevel(k_now, k_samp, k_canvas(uv), 0.0); }
+//# state2
+fn state2(uv: vec2f) -> vec4f { return textureSampleLevel(k_was2, k_samp, k_canvas(uv), 0.0); }
+//# band
+fn band(i: i32) -> f32 { let n = clamp(i, 0, 7); return k_u.bands[n / 4][n % 4]; }
+//# spot
+fn spot(id: f32) -> vec2f { return k_spot(id); }
+//# flat_at
+fn flat_at(uv: vec2f) -> vec3f { return k_flat(uv); }
+//# turn
+fn turn(v: vec3f, angles: vec3f) -> vec3f { return k_turn(v, angles); }
+//# rot
+fn rot(a: f32) -> mat2x2f { let s = sin(a); let c = cos(a); return mat2x2f(c, s, -s, c); }
+//# hash1
+fn hash1(n: f32) -> f32 { return k_hash1(n); }
+//# hash
+fn hash(p: vec2f) -> f32 { return k_hash(p); }
+//# hash2
+fn hash2(p: vec2f) -> vec2f { return k_hash2(p); }
+//# hash3
+fn hash3(p: vec2f) -> vec3f { return k_hash3(p); }
+//# noise
+fn noise(p: vec2f) -> f32 { return k_noise(p); }
+//# noise3
+fn noise3(p: vec3f) -> f32 { return k_noise3(p); }
+//# fbm
+fn fbm(p: vec2f) -> f32 { return k_fbm(p); }
+//# fbm3
+fn fbm3(p: vec3f) -> f32 { return k_fbm3(p); }
+//# curl
+fn curl(p: vec2f) -> vec2f {
+    let e = 0.05;
+    return vec2f(k_fbm(p + vec2f(0.0, e)) - k_fbm(p - vec2f(0.0, e)), k_fbm(p - vec2f(e, 0.0)) - k_fbm(p + vec2f(e, 0.0))) / (2.0 * e);
+}
+//# cells
+fn cells(p: vec2f) -> vec3f {
+    // distance to the nearest point, to the second nearest, and the nearest one's random number
+    let i = floor(p);
+    let f = fract(p);
+    var best = vec3f(8.0, 8.0, 0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let g = vec2f(f32(x), f32(y));
+            let d = length(g + k_hash2(i + g) - f);
+            if (d < best.x) { best = vec3f(d, best.x, k_hash(i + g + 91.7)); } else if (d < best.y) { best.y = d; }
+        }
+    }
+    return best;
+}
+//# palette
+fn palette(t: f32, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f { return a + b * cos(6.28318531 * (c * t + d)); }
+//# hsv
+fn hsv(h: f32, s: f32, v: f32) -> vec3f {
+    let k = abs(fract(vec3f(h) + vec3f(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0;
+    return v * mix(vec3f(1.0), clamp(k, vec3f(0.0), vec3f(1.0)), s);
+}
+//# oklch
+fn oklch(l: f32, c: f32, h: f32) -> vec3f {
+    let a = c * cos(h);
+    let b = c * sin(h);
+    let q = vec3f(l + 0.3963377774 * a + 0.2158037573 * b, l - 0.1055613458 * a - 0.0638541728 * b, l - 0.0894841775 * a - 1.291485548 * b);
+    let m = q * q * q;
+    return k_curve_out(vec3f(4.0767416621 * m.x - 3.3077115913 * m.y + 0.2309699292 * m.z,
+        -1.2684380046 * m.x + 2.6097574011 * m.y - 0.3413193965 * m.z,
+        -0.0041960863 * m.x - 0.7034186147 * m.y + 1.707614701 * m.z));
+}
+//# lum
+fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+//# over
+fn over(top: vec4f, bottom: vec4f) -> vec4f {
+    let a = top.a + bottom.a * (1.0 - top.a);
+    if (a <= 0.0001) { return vec4f(0.0); }
+    return vec4f((top.rgb * top.a + bottom.rgb * bottom.a * (1.0 - top.a)) / a, a);
+}
+//# remap
+fn remap(v: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return c + (d - c) * clamp((v - a) / (b - a), 0.0, 1.0); }
+//# ease_in
+fn ease_in(t: f32) -> f32 { let x = clamp(t, 0.0, 1.0); return x * x * x; }
+//# ease_out
+fn ease_out(t: f32) -> f32 { let x = 1.0 - clamp(t, 0.0, 1.0); return 1.0 - x * x * x; }
+//# ease_both
+fn ease_both(t: f32) -> f32 { let x = clamp(t, 0.0, 1.0); return x * x * x * (x * (x * 6.0 - 15.0) + 10.0); }
+//# spring
+fn spring(t: f32) -> f32 { let x = max(t, 0.0); return 1.0 - exp(-6.0 * x) * cos(12.0 * x); }
+//# circle
+fn circle(p: vec2f, r: f32) -> f32 { return length(p) - r; }
+//# rect
+fn rect(p: vec2f, reach: vec2f, r: f32) -> f32 { let q = abs(p) - reach + r; return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r; }
+//# line
+fn line(p: vec2f, a: vec2f, b: vec2f) -> f32 { let q = b - a; return length(p - a - q * clamp(dot(p - a, q) / max(dot(q, q), 1e-6), 0.0, 1.0)); }
+//# smin
+fn smin(a: f32, b: f32, k: f32) -> f32 { let h = max(k - abs(a - b), 0.0) / max(k, 1e-6); return min(a, b) - h * h * k * 0.25; }
+//# lit
+fn lit(color: vec3f, n: vec3f, from_dir: vec3f) -> vec3f {
+    // soft studio light: a wrapped key, a cool rim and a tight highlight
+    let l = normalize(from_dir);
+    let key = clamp(dot(n, l) * 0.6 + 0.4, 0.0, 1.0);
+    let shine = pow(clamp(dot(n, normalize(l + vec3f(0.0, 0.0, 1.0))), 0.0, 1.0), 48.0);
+    let rim = pow(1.0 - clamp(abs(n.z), 0.0, 1.0), 3.0);
+    return color * (0.25 + 0.85 * key) + vec3f(shine * 0.45 + rim * 0.12);
+}

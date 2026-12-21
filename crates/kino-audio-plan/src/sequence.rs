@@ -323,6 +323,8 @@ fn make_effect_anim(
         intensity: None,
         from,
         to,
+        code: None,
+        inputs: BTreeMap::new(),
         keep_still,
         behavior: None,
         peak: None,

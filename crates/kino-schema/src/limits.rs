@@ -38,6 +38,9 @@ pub const MAX_TREE_NODES: usize = 250_000;
 pub const MAX_TREE_DEPTH: usize = 64;
 pub const MAX_OBJECT_KEYS: usize = 10_000;
 pub const MAX_STRING_LENGTH: usize = 2_000_000;
+/// The longest GPU program one effect holds, and the most layers it reads.
+pub const MAX_PROGRAM_CODE: usize = 24_000;
+pub const MAX_PROGRAM_INPUTS: usize = 4;
 
 /// Coordinate, dimension, and numeric magnitude bounds.
 pub const MAX_COORDINATE: f64 = 1_000_000.0;

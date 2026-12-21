@@ -1,0 +1,388 @@
+//! Turns an agent's program into one checked shader module.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
+
+use crate::guard::limit_loops;
+use crate::header::{Header, ParamKind, read_header};
+use crate::{MAX_CODE, ProgramError};
+
+const PRELUDE: &str = include_str!("prelude.wgsl");
+const ENTRIES: &str = include_str!("entries.wgsl");
+
+/// Loop turns one pixel gets in total, over all loops of a program.
+pub const MAX_LOOP_TURNS: u32 = 6_000;
+
+/// Values kino sets before a program runs; a program reads them and never declares them.
+const GIVEN: [&str; 21] = [
+    "time", "progress", "duration", "frame", "seed", "size", "aspect", "cell", "bass", "mids",
+    "treble", "loud", "hit", "beat", "bar", "beats", "copy", "copies", "normal", "place", "front",
+];
+const SOUND: [&str; 9] = [
+    "bass", "mids", "treble", "loud", "hit", "beat", "bar", "beats", "band",
+];
+const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f, \
+                      fn scatter(d: Dot) -> Dot or fn bend(uv: vec2f) -> vec3f";
+
+/// A checked program, ready for the GPU.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub header: Header,
+    pub module: naga::Module,
+    pub info: ModuleInfo,
+    pub has_step: bool,
+    pub has_step2: bool,
+    pub has_scatter: bool,
+    pub has_bend: bool,
+    /// The pictures `step` and the drawing functions read, one bit per binding number.
+    pub step_reads: u32,
+    pub draw_reads: u32,
+    pub uses_sound: bool,
+}
+
+/// Binding numbers in prelude.wgsl.
+pub mod binding {
+    pub const LAYER: u32 = 2;
+    pub const BEHIND: u32 = 3;
+    pub const EDGE: u32 = 6;
+    pub const DEPTH: u32 = 7;
+    pub const PAST: u32 = 8;
+    pub const INPUTS: u32 = 9;
+    pub const FLOW: u32 = 14;
+}
+
+/// The textures the entry points whose names pass `wanted` reach, one bit per binding.
+fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool) -> u32 {
+    let mut bits = 0;
+    for (i, entry) in module.entry_points.iter().enumerate() {
+        if !wanted(&entry.name) {
+            continue;
+        }
+        let used = info.get_entry_point(i);
+        for (handle, global) in module.global_variables.iter() {
+            if let Some(bound) = &global.binding
+                && !used[handle].is_empty()
+            {
+                bits |= 1 << bound.binding;
+            }
+        }
+    }
+    bits
+}
+
+/// `code` with comments blanked (newlines kept, so lines still count the same).
+fn strip_comments(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut chars = code.chars().peekable();
+    let mut depth = 0_u32;
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('/', Some('*')) => {
+                chars.next();
+                depth += 1;
+            }
+            ('*', Some('/')) if depth > 0 => {
+                chars.next();
+                depth -= 1;
+                out.push(' ');
+            }
+            ('/', Some('/')) if depth == 0 => {
+                for skipped in chars.by_ref() {
+                    if skipped == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            ('\n', _) => out.push('\n'),
+            _ if depth > 0 => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Every word of `code`, and the names it declares outside any function body.
+fn words_and_names(code: &str) -> (BTreeSet<&str>, Vec<(u32, &str)>) {
+    let mut words = BTreeSet::new();
+    let mut names = Vec::new();
+    let mut depth = 0_i32;
+    let mut line = 1;
+    let mut declaring = false;
+    let mut angle = 0;
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &code[start..i];
+            words.insert(word);
+            if depth == 0 && angle == 0 {
+                if declaring {
+                    names.push((line, word));
+                    declaring = false;
+                } else {
+                    declaring = matches!(
+                        word,
+                        "fn" | "const" | "var" | "struct" | "alias" | "override"
+                    );
+                }
+            }
+            continue;
+        }
+        match c {
+            b'\n' => line += 1,
+            b'{' | b'(' => depth += 1,
+            b'}' | b')' => depth -= 1,
+            b'<' if declaring => angle += 1,
+            b'>' if declaring => angle -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (words, names)
+}
+
+/// The blocks of `text` that start with `mark`, by name.
+fn blocks<'a>(text: &'a str, mark: &str) -> Vec<(&'a str, &'a str)> {
+    text.split(mark)
+        .skip(1)
+        .filter_map(|block| block.split_once('\n'))
+        .map(|(name, body)| (name.trim(), body))
+        .collect()
+}
+
+/// `step` is also a WGSL built-in, so a program's own `fn step` gets another name on the way in.
+fn rename_steps(code: &str) -> String {
+    let mut out = String::with_capacity(code.len() + 32);
+    for (i, line) in code.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let opens = |name: &str| {
+            words.windows(2).any(|w| {
+                w[0] == "fn"
+                    && w[1]
+                        .strip_prefix(name)
+                        .is_some_and(|r| r.is_empty() || r.starts_with('('))
+            })
+        };
+        let line = if opens("step") {
+            line.replacen("step", "step_state", 1)
+        } else if opens("step2") {
+            line.replacen("step2", "step_state2", 1)
+        } else {
+            line.to_string()
+        };
+        out.push_str(&line);
+    }
+    out
+}
+
+/// Reads, checks and assembles one program.
+pub fn compile(code: &str) -> Result<Program, ProgramError> {
+    if code.len() > MAX_CODE {
+        return Err(ProgramError::new(format!(
+            "{} characters; a program holds at most {MAX_CODE}",
+            code.len()
+        )));
+    }
+    let header = read_header(code)?;
+    let bare = strip_comments(code);
+    let (words, names) = words_and_names(&bare);
+    if let Some(line) = bare.lines().position(|l| l.contains('@')) {
+        return Err(ProgramError::at(
+            line as u32 + 1,
+            format!("no `@` lines: kino supplies the entry points and textures. Write {SHAPES}"),
+        ));
+    }
+    for (line, name) in &names {
+        if GIVEN.contains(name) || name.starts_with("k_") {
+            return Err(ProgramError::at(
+                *line,
+                format!("`{name}` is kino's own name; pick another"),
+            ));
+        }
+    }
+    let has = |name: &str| names.iter().any(|(_, n)| *n == name);
+    for name in header
+        .params
+        .iter()
+        .map(|p| &p.name)
+        .chain(header.inputs.iter().map(|i| &i.name))
+    {
+        if GIVEN.contains(&name.as_str()) || has(name) {
+            return Err(ProgramError::new(format!(
+                "`{name}` is already a name in this program; call the setting something else"
+            )));
+        }
+    }
+    let (has_paint, has_step, has_step2) = (has("paint"), has("step"), has("step2"));
+    let (has_scatter, has_bend) = (has("scatter"), has("bend"));
+    if !(has_paint || has_step || has_scatter || has_bend) {
+        return Err(ProgramError::new(format!("a program needs {SHAPES}")));
+    }
+    if has_scatter && has_bend {
+        return Err(ProgramError::new(
+            "`scatter` and `bend` are two programs: add them as two effects",
+        ));
+    }
+    if has_scatter && has_paint {
+        return Err(ProgramError::new(
+            "dots color themselves: set `d.color` in `scatter` and drop `paint`, or add it as a second effect",
+        ));
+    }
+    if has_step2 && !has_step {
+        return Err(ProgramError::new(
+            "`step2` runs after `step`: write `step` too",
+        ));
+    }
+
+    let taken = |name: &str| {
+        has(name)
+            || header.params.iter().any(|p| p.name == name)
+            || header.inputs.iter().any(|i| i.name == name)
+    };
+    let fixed_end = PRELUDE.find("//# ").unwrap_or(PRELUDE.len());
+    let mut source = String::with_capacity(PRELUDE.len() + ENTRIES.len() + code.len() + 2_048);
+    source.push_str(&PRELUDE[..fixed_end]);
+    for (name, body) in blocks(PRELUDE, "//# ") {
+        if !taken(name) {
+            source.push_str(body);
+        }
+    }
+    source.push('\n');
+    for param in &header.params {
+        let ty = match param.kind {
+            ParamKind::Number { .. } => "f32",
+            ParamKind::Color { .. } => "vec4f",
+        };
+        let _ = writeln!(source, "var<private> {}: {ty};", param.name);
+    }
+    source.push_str("fn k_params() {\n    k_lod = 0.0;\n");
+    for (i, param) in header.params.iter().enumerate() {
+        let part = match param.kind {
+            ParamKind::Number { .. } => ".x",
+            ParamKind::Color { .. } => "",
+        };
+        let _ = writeln!(source, "    {} = k_u.params[{i}]{part};", param.name);
+    }
+    source.push_str("}\n");
+    for (i, input) in header.inputs.iter().enumerate() {
+        let name = &input.name;
+        let _ = writeln!(
+            source,
+            "fn {name}(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas(uv)); }}\n\
+             fn {name}_fit(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas_in({i}, uv)); }}\n\
+             fn {name}_spot(id: f32) -> vec2f {{ return k_spot_in(k_in{i}, {i}, id); }}"
+        );
+    }
+    let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
+    let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
+    source.push_str("fn k_cover(uv: vec2f) -> f32 { ");
+    source.push_str(if header.spill {
+        "return 1.0; }\n"
+    } else {
+        "let d = (0.5 - abs(uv - 0.5)) * vec2f(length(k_u.axes.xy * k_u.res.xy), length(k_u.axes.zw * k_u.res.xy)) + 0.5; return clamp(d.x, 0.0, 1.0) * clamp(d.y, 0.0, 1.0); }\n"
+    });
+    let before = source.matches('\n').count() as u32;
+    source.push_str(&rename_steps(code));
+    source.push('\n');
+    let own_lines = code.lines().count() as u32;
+    if !has_paint && !has_scatter && !has_bend {
+        source.push_str("fn paint(uv: vec2f) -> vec4f { return state(uv); }\n");
+    }
+    if has_bend {
+        source.push_str(if has_paint {
+            "fn surface(uv: vec2f) -> vec4f { return paint(uv); }\n"
+        } else {
+            "fn surface(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(uv)); }\n"
+        });
+    }
+    for (name, body) in blocks(ENTRIES, "//@ ") {
+        let wanted = match name {
+            "full" => true,
+            "paint" => !has_scatter && !has_bend,
+            "step" => has_step,
+            "step2" => has_step2,
+            "dots" => has_scatter,
+            _ => has_bend,
+        };
+        if wanted {
+            source.push_str(body);
+        }
+    }
+
+    let place = |line: Option<u32>, message: String| -> ProgramError {
+        match line {
+            Some(l) if l > before && l <= before + own_lines => {
+                ProgramError::at(l - before, message)
+            }
+            Some(l) if l > before + own_lines => ProgramError::new(format!(
+                "a function has the wrong shape; write {SHAPES} ({message})"
+            )),
+            _ => ProgramError::new(message),
+        }
+    };
+    let mut module = naga::front::wgsl::parse_str(&source).map_err(|e| {
+        let line = e.location(&source).map(|l| l.line_number);
+        let hint = if words.contains("gl_FragCoord") || words.contains("void") {
+            "; this is GLSL, a program is WGSL"
+        } else {
+            ""
+        };
+        place(line, format!("{}{hint}", e.message()))
+    })?;
+    limit_loops(&mut module, MAX_LOOP_TURNS);
+    let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+        .validate(&module)
+        .map_err(|e| {
+            // The first span is the whole function; the shortest one is the mistake itself.
+            let line = e
+                .spans()
+                .filter(|(span, _)| span.is_defined())
+                .min_by_key(|(span, _)| span.to_range().map_or(usize::MAX, |r| r.len()))
+                .map(|(span, _)| span.location(&source).line_number);
+            let mut text = e.as_inner().to_string();
+            let mut cause = std::error::Error::source(e.as_inner());
+            while let Some(inner) = cause {
+                let _ = write!(text, ": {inner}");
+                cause = inner.source();
+            }
+            place(line, text)
+        })?;
+    let uses = |list: &[&str]| list.iter().any(|w| words.contains(w) && !has(w));
+    let step_reads = reads(&module, &info, |name| name.starts_with("fs_step"));
+    let draw_reads = reads(&module, &info, |name| !name.starts_with("fs_step"));
+    for (bit, name) in [(binding::BEHIND, "behind"), (binding::PAST, "before")] {
+        if step_reads & (1 << bit) != 0 {
+            return Err(ProgramError::new(format!(
+                "`{name}` works in paint, scatter and bend; `step` remembers through `was`"
+            )));
+        }
+    }
+    if (step_reads | draw_reads) & (1 << binding::FLOW) != 0 {
+        return Err(ProgramError::new(
+            "`flow` is not measured yet; compare layer(uv) with was(uv) or before(0.04, uv)",
+        ));
+    }
+    Ok(Program {
+        has_step,
+        has_step2,
+        has_scatter,
+        has_bend,
+        step_reads,
+        draw_reads,
+        uses_sound: uses(&SOUND),
+        header,
+        module,
+        info,
+    })
+}

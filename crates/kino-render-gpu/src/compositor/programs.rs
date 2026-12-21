@@ -1,0 +1,544 @@
+//! Runs a layer's GPU program: gathers what it reads (the layer, other layers, earlier frames, its
+//! own state), moves its state on, and draws it.
+//!
+//! A state always counts its steps from the program's own start, never from the frame before, so
+//! any frame renders the same whether it is reached by playing or by jumping to it.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use kino_anim::ProgramCall;
+use kino_program::{Header, ParamKind, binding};
+
+use super::*;
+use crate::program_gpu::{
+    ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, draw_full, draw_solid,
+};
+
+/// How deep programs may read layers that run programs themselves.
+const MAX_NESTING: u8 = 3;
+/// State steps sent to the GPU at once during a long catch-up.
+const STEPS_PER_SUBMIT: i64 = 24;
+/// The state's longest side, in cells.
+const STATE_SIDES: (f32, f32) = (64.0, 2_048.0);
+
+type Tree = Rc<RenderTree>;
+
+fn problem(node: &RenderNode, what: impl std::fmt::Display) -> RenderError {
+    RenderError::Render(format!("the program on \"{}\": {what}", node.name))
+}
+
+fn no_ids() -> &'static HashSet<&'static str> {
+    static NONE: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    NONE.get_or_init(HashSet::new)
+}
+
+/// Where a layer's box sits on the canvas: its corner, its two edges and the way back.
+struct Placed {
+    corner: [f32; 2],
+    axes: [f32; 4],
+    undo: [f32; 4],
+}
+
+fn place(node: &RenderNode, p: &NodePassCtx<'_>) -> Placed {
+    let mvp = build_node_box_mvp(node, p.scene_w, p.scene_h, p.camera.as_ref());
+    let at = |u: f32, v: f32| {
+        let c = |row: usize| mvp[0][row] * u + mvp[1][row] * v + mvp[3][row];
+        let w = c(3).abs().max(1e-6);
+        [c(0) / w * 0.5 + 0.5, 0.5 - c(1) / w * 0.5]
+    };
+    let (o, r, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+    let axes = [r[0] - o[0], r[1] - o[1], d[0] - o[0], d[1] - o[1]];
+    let area = axes[0] * axes[3] - axes[1] * axes[2];
+    let undo = if area.abs() < 1e-9 {
+        [0.0; 4]
+    } else {
+        [
+            axes[3] / area,
+            -axes[1] / area,
+            -axes[2] / area,
+            axes[0] / area,
+        ]
+    };
+    Placed {
+        corner: o,
+        axes,
+        undo,
+    }
+}
+
+/// The store, made on first use.
+fn store<'s>(p: &'s mut NodePassCtx<'_>) -> &'s mut ProgramStore {
+    let device = &p.ctx.device;
+    p.programs.get_or_insert_with(|| ProgramStore::new(device))
+}
+
+/// Names everything that decides a kept state: an edit anywhere in the scene starts it over.
+fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, kind: u8) -> u64 {
+    let scene = match p.scene_hash {
+        Some(known) => known,
+        None => {
+            let mut hash = DefaultHasher::new();
+            if let Some((doc, scene_id)) = p.doc_ctx {
+                for scene in &doc.scenes {
+                    // Components live in scenes of their own, so all of them count.
+                    if doc.scenes.len() == 1 || scene.id == scene_id || !doc.extra.is_empty() {
+                        serde_json::to_string(scene)
+                            .unwrap_or_default()
+                            .hash(&mut hash);
+                    }
+                }
+                serde_json::to_string(&doc.extra)
+                    .unwrap_or_default()
+                    .hash(&mut hash);
+            }
+            p.opts.design.hash(&mut hash);
+            (p.out_w, p.out_h).hash(&mut hash);
+            let known = hash.finish();
+            p.scene_hash = Some(known);
+            known
+        }
+    };
+    let mut hash = DefaultHasher::new();
+    (scene, kind, &node.id, &fx.operation_id).hash(&mut hash);
+    hash.finish()
+}
+
+fn tree_at(p: &NodePassCtx<'_>, time: f64) -> Result<Option<Tree>, RenderError> {
+    let Some((doc, scene_id)) = p.doc_ctx else {
+        return Ok(None);
+    };
+    sample_tree(doc, scene_id, time, p.opts, p.fonts, true).map(|t| Some(Rc::new(t)))
+}
+
+/// Draws one layer of `tree` alone on a clear canvas. With `upto`, only the effects before that
+/// one are on it; without, it is the layer as people see it, shown even when it is hidden.
+fn draw_layer(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    tree: &RenderTree,
+    found: &RenderNode,
+    upto: Option<&str>,
+) -> Result<RenderTarget, RenderError> {
+    let target = RenderTarget::new(
+        &p.ctx.device,
+        p.out_w,
+        p.out_h,
+        p.pool.format,
+        "program-read",
+    );
+    clear_rt(enc, &target);
+    if p.program_depth >= MAX_NESTING {
+        return Ok(target);
+    }
+    let mut node = found.clone();
+    node.blend_mode = "normal".to_string();
+    if let Some(id) = upto {
+        if let Some(at) = node.effects.iter().position(|e| e.operation_id == id) {
+            node.effects.truncate(at);
+        }
+        node.effect_preset = None;
+        node.mask = None;
+        node.depth_cut = None;
+        if !node.visible {
+            return Ok(target);
+        }
+    }
+    node.visible = true;
+    node.opacity = 1.0;
+    let kept = (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth);
+    p.time = tree.time;
+    p.camera = tree.camera.as_ref().map(|c| c.state);
+    p.hidden = no_ids();
+    p.solo_allow = None;
+    p.program_depth += 1;
+    let drawn = render_node_into(p, enc, &node, &target, ClipRegion::default());
+    (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth) = kept;
+    drawn.map(|()| target)
+}
+
+/// The other layers a program reads, drawn at the tree's time, and where they sit.
+fn read_inputs(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    call: &ProgramCall,
+    header: &Header,
+    reads: u32,
+    tree: Option<&RenderTree>,
+    (views, frame): (&mut ProgramViews, &mut ProgramFrame),
+) -> Result<(), RenderError> {
+    for (i, input) in header.inputs.iter().enumerate() {
+        if reads & (1 << (binding::INPUTS + i as u32)) == 0 {
+            continue;
+        }
+        let id = call.inputs.get(&input.name).ok_or_else(|| {
+            problem(
+                node,
+                format!("no layer is given for its input `{}`", input.name),
+            )
+        })?;
+        let tree = tree.ok_or_else(|| problem(node, "its other layers need the whole document"))?;
+        let found = find_node_by_id(&tree.nodes, id).ok_or_else(|| {
+            problem(
+                node,
+                format!("the layer for its input `{}` is gone", input.name),
+            )
+        })?;
+        let kept = p.camera;
+        p.camera = tree.camera.as_ref().map(|c| c.state);
+        let at = place(found, p);
+        p.camera = kept;
+        frame.in_corner[i] = [at.corner[0], at.corner[1], 0.0, 0.0];
+        frame.in_axes[i] = at.axes;
+        views.inputs[i] = Some(draw_layer(p, enc, tree, found, None)?.view);
+    }
+    Ok(())
+}
+
+fn color(value: Option<&serde_json::Value>, default: [f32; 4]) -> [f32; 4] {
+    let Some(hex) = value.and_then(serde_json::Value::as_str) else {
+        return default;
+    };
+    let hex = hex.trim_start_matches('#');
+    match u32::from_str_radix(hex, 16) {
+        Ok(v) if hex.len() == 6 => {
+            [(v >> 16) & 255, (v >> 8) & 255, v & 255, 255].map(|c| c as f32 / 255.0)
+        }
+        _ => default,
+    }
+}
+
+/// The numbers a program sees, at `seconds` since its start.
+fn frame_of(
+    p: &NodePassCtx<'_>,
+    node: &RenderNode,
+    fx: &EvaluatedEffect,
+    call: &ProgramCall,
+    header: &Header,
+    (seconds, tick): (f64, i64),
+    state: (u32, u32),
+) -> ProgramFrame {
+    let at = place(node, p);
+    let (w, h) = (p.out_w as f32, p.out_h as f32);
+    let size = [
+        node.transform.width.max(1.0) as f32,
+        node.transform.height.max(1.0) as f32,
+    ];
+    let mut params = [[0.0; 4]; kino_program::MAX_PARAMS];
+    for (slot, param) in params.iter_mut().zip(&header.params) {
+        let given = fx.parameters.get(&param.name);
+        *slot = match param.kind {
+            ParamKind::Number { default, .. } => {
+                let value = given.and_then(serde_json::Value::as_f64);
+                [value.unwrap_or(default) as f32, 0.0, 0.0, 0.0]
+            }
+            ParamKind::Color { default } => color(given, default),
+        };
+    }
+    let columns = (header.dots as f32 * size[0] / size[1])
+        .sqrt()
+        .ceil()
+        .max(1.0);
+    let rows = (header.dots as f32 / columns).ceil().max(1.0);
+    let mut hash = DefaultHasher::new();
+    node.id.hash(&mut hash);
+    ProgramFrame {
+        res: [w, h, 1.0 / w, 1.0 / h],
+        corner: [at.corner[0], at.corner[1], size[0], size[1]],
+        axes: at.axes,
+        undo: at.undo,
+        clock: [
+            seconds as f32,
+            (seconds / call.duration.max(1e-6)).clamp(0.0, 1.0) as f32,
+            call.duration as f32,
+            tick as f32,
+        ],
+        misc: [
+            (hash.finish() % 997) as f32,
+            w / p.scene_w,
+            if p.color_space == ColorSpace::LinearHdr {
+                1.0
+            } else {
+                0.0
+            },
+            0.0,
+        ],
+        shape: [
+            columns,
+            rows,
+            if header.lens > 0.0 {
+                header.lens
+            } else {
+                1.4 * p.scene_h
+            },
+            header.grid as f32,
+        ],
+        field: [1.0 / state.0 as f32, 1.0 / state.1 as f32, 0.0, 0.0],
+        sound: [0.0; 4],
+        pulse: [0.0; 4],
+        bands: [[0.0; 4]; 2],
+        past: [0.0; 4],
+        in_corner: [[0.0, 0.0, 0.0, 0.0]; 4],
+        in_axes: [[1.0, 0.0, 0.0, 1.0]; 4],
+        params,
+    }
+}
+
+/// The layer's distance field and depth map, when the program reads them.
+fn read_shape(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    layer: &RenderTarget,
+    reads: u32,
+    views: &mut ProgramViews,
+) -> Result<(), RenderError> {
+    let (ctx, units) = (p.ctx, p.scene_w / p.out_w as f32);
+    if reads & (1 << binding::EDGE) != 0 {
+        views.edge = Some(store(p).edge_field(&ctx.device, &ctx.queue, enc, layer, units));
+    }
+    if reads & (1 << binding::DEPTH) != 0 {
+        let map = p
+            .external
+            .and_then(|e| e.depth_frame(Some(&node.id), p.time))
+            .or_else(|| p.depth_frames.get(&Some(node.id.clone())).cloned())
+            .or_else(|| p.depth_frames.get(&None).cloned())
+            .ok_or_else(|| problem(node, "depth() needs a depth map of this clip first"))?;
+        views.depth = Some(
+            upload_depth_tex(&ctx.device, &ctx.queue, &map)
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+        );
+    }
+    Ok(())
+}
+
+/// Moves the program's state on to `target`, one step of its own clock at a time.
+fn run_steps(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    (fx, call): (&EvaluatedEffect, &ProgramCall),
+    ready: &ReadyProgram,
+    state: (u32, u32),
+    target: i64,
+) -> Result<(wgpu::TextureView, Option<wgpu::TextureView>), RenderError> {
+    let Some(step) = &ready.step else {
+        return Err(problem(node, "it has no step"));
+    };
+    let header = &ready.program.header;
+    let rate = f64::from(header.rate);
+    let key = state_key(p, node, fx, 0);
+    let ctx = p.ctx;
+    let two = ready.step2.is_some();
+    let mut sim = store(p).take_sim(&ctx.device, enc, key, state, two, target);
+    let reads = ready.program.step_reads;
+    let first = sim.tick + 1;
+    for tick in first..=target {
+        let seconds = tick as f64 / rate;
+        let tree = tree_at(p, (call.start + seconds).max(0.0))?
+            .ok_or_else(|| problem(node, "`step` needs the whole document"))?;
+        let gone = || problem(node, "its layer is gone at an earlier time");
+        let then = find_node_by_id(&tree.nodes, &node.id).ok_or_else(gone)?;
+        let fx_then = then
+            .effects
+            .iter()
+            .find(|e| e.operation_id == fx.operation_id)
+            .unwrap_or(fx);
+        let kept = (p.time, p.camera);
+        p.time = tree.time;
+        p.camera = tree.camera.as_ref().map(|c| c.state);
+        let mut frame = frame_of(p, then, fx_then, call, header, (seconds, tick), state);
+        let mut views = ProgramViews::default();
+        let needs_layer = reads & ((1 << binding::LAYER) | (1 << binding::EDGE)) != 0;
+        if needs_layer || reads & (1 << binding::DEPTH) != 0 {
+            let layer = draw_layer(p, enc, &tree, then, Some(&fx.operation_id))?;
+            read_shape(p, enc, then, &layer, reads, &mut views)?;
+            views.layer = Some(layer.view);
+        }
+        let into = (&mut views, &mut frame);
+        read_inputs(p, enc, node, call, header, reads, Some(&tree), into)?;
+        (p.time, p.camera) = kept;
+        for _ in 0..header.steps.max(1) {
+            views.was = Some(sim.now.view.clone());
+            views.now = views.was.clone();
+            views.was2 = sim.now2.as_ref().map(|t| t.view.clone());
+            let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
+            draw_full(enc, step, &bind, &sim.spare.view);
+            std::mem::swap(&mut sim.now, &mut sim.spare);
+            if let (Some(pipe), Some(now2), Some(spare2)) =
+                (&ready.step2, &mut sim.now2, &mut sim.spare2)
+            {
+                views.was = Some(sim.now.view.clone());
+                views.now = views.was.clone();
+                let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
+                draw_full(enc, pipe, &bind, &spare2.view);
+                std::mem::swap(now2, spare2);
+            }
+        }
+        sim.tick = tick;
+        if tick % (rate.round() as i64).max(1) == 0 {
+            store(p).keep_copy(&ctx.device, enc, &mut sim);
+        }
+        if (tick - first + 1) % STEPS_PER_SUBMIT == 0 {
+            let next = ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("kino-program-steps"),
+                });
+            ctx.queue
+                .submit(Some(std::mem::replace(enc, next).finish()));
+        }
+    }
+    let views = (
+        sim.now.view.clone(),
+        sim.now2.as_ref().map(|t| t.view.clone()),
+    );
+    store(p).put_sim(key, sim);
+    Ok(views)
+}
+
+/// Fills the ring of earlier frames and returns it, with its newest frame's age and slot.
+fn read_past(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    fx: &EvaluatedEffect,
+    header: &Header,
+) -> Result<(wgpu::TextureView, [f32; 4]), RenderError> {
+    let every = f64::from(header.every);
+    let count = i64::from(header.history.max(1));
+    let newest = (p.time / every + 1e-6).floor() as i64;
+    let key = state_key(p, node, fx, 1);
+    let (ctx, format) = (p.ctx, p.pool.format);
+    let size = [p.out_w, p.out_h, count as u32];
+    let mut past = store(p).take_past(&ctx.device, key, size, format);
+    for tick in (newest - count + 1)..=newest {
+        let slot = tick.rem_euclid(count) as usize;
+        if past.ticks[slot] == tick {
+            continue;
+        }
+        // Before the scene there is nothing to see but its first frame.
+        let time = (tick as f64 * every).max(0.0);
+        let tree =
+            tree_at(p, time)?.ok_or_else(|| problem(node, "`before` needs the whole document"))?;
+        let frame = match find_node_by_id(&tree.nodes, &node.id) {
+            Some(then) => Some(draw_layer(p, enc, &tree, then, Some(&fx.operation_id))?),
+            None => None,
+        };
+        let (device, queue) = (&ctx.device, &ctx.queue);
+        store(p).keep_past(
+            device,
+            queue,
+            enc,
+            &mut past,
+            slot,
+            tick,
+            frame.as_ref(),
+            format,
+        );
+    }
+    let age = (p.time - newest as f64 * every).max(0.0) as f32;
+    let head = newest.rem_euclid(count) as f32;
+    Ok((store(p).put_past(key, past), [age, head, 0.0, 0.0]))
+}
+
+/// Runs one program effect: reads `cur` (the layer with the effects before this one) and writes
+/// the result into `out`.
+pub(super) fn run(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    (fx, call): (&EvaluatedEffect, &ProgramCall),
+    cur: &RenderTarget,
+    backdrop: &RenderTarget,
+    out: &RenderTarget,
+) -> Result<(), RenderError> {
+    let (ctx, format) = (p.ctx, p.pool.format);
+    let (device, queue) = (&ctx.device, &ctx.queue);
+    let ready = store(p)
+        .ready(device, &call.code, format)
+        .map_err(|e| problem(node, e))?;
+    let program = &ready.program;
+    let header = &program.header;
+    let reads = program.draw_reads;
+
+    // The state's size comes from the scene, so a preview and a final render hold the same one.
+    let long = p.scene_w.max(p.scene_h);
+    let side = (long * header.scale).clamp(STATE_SIDES.0, STATE_SIDES.1) / long;
+    let state = (
+        ((p.scene_w * side).round() as u32).max(1),
+        ((p.scene_h * side).round() as u32).max(1),
+    );
+    let tick = (fx.time * f64::from(header.rate) + 1e-6).floor() as i64;
+    let mut frame = frame_of(p, node, fx, call, header, (fx.time, tick), state);
+    let mut views = ProgramViews {
+        layer: Some(cur.view.clone()),
+        ..ProgramViews::default()
+    };
+    if program.has_step {
+        let (now, now2) = run_steps(p, enc, node, (fx, call), &ready, state, tick)?;
+        views.was = Some(now.clone());
+        views.now = Some(now);
+        views.was2 = now2;
+    }
+    if reads & (1 << binding::BEHIND) != 0 {
+        let copy = RenderTarget::new(device, p.out_w, p.out_h, format, "program-behind");
+        copy_rt(enc, backdrop, &copy);
+        views.behind = Some(copy.view);
+    }
+    if reads & (1 << binding::PAST) != 0 {
+        let (past, place) = read_past(p, enc, node, fx, header)?;
+        views.past = Some(past);
+        frame.past = place;
+        frame.field[2] = header.history.max(1) as f32;
+        frame.field[3] = header.every;
+    }
+    read_shape(p, enc, node, cur, reads, &mut views)?;
+    if !header.inputs.is_empty() {
+        let tree = tree_at(p, p.time)?;
+        let into = (&mut views, &mut frame);
+        read_inputs(p, enc, node, call, header, reads, tree.as_deref(), into)?;
+    }
+
+    if let Some(paint) = &ready.paint {
+        let bind = store(p).bind(device, queue, &frame, &views);
+        draw_full(enc, paint, &bind, &out.view);
+        return Ok(());
+    }
+    let draw = if program.has_scatter {
+        let grid = (frame.shape[0] * frame.shape[1]) as u32;
+        (6, if header.ink { header.dots } else { grid })
+    } else {
+        views.layer = Some(store(p).with_mips(device, queue, enc, cur, format));
+        (6 * header.grid * header.grid, header.copies)
+    };
+    frame.misc[3] = draw.1 as f32;
+    let bind = store(p).bind(device, queue, &frame, &views);
+    if !header.keep {
+        draw_solid(device, enc, &ready, &bind, out, format, draw);
+        return Ok(());
+    }
+    let top = RenderTarget::new(device, p.out_w, p.out_h, format, "program-top");
+    draw_solid(device, enc, &ready, &bind, &top, format, draw);
+    copy_rt(enc, cur, out);
+    composite_quad(
+        ctx,
+        enc,
+        &top.view,
+        out,
+        &p.pool.alt,
+        fullscreen_quad_mvp(),
+        1.0,
+        "normal",
+        None,
+        ClipRegion::default(),
+        true,
+        false,
+        p.color_space,
+        p.out_w,
+        p.out_h,
+    );
+    Ok(())
+}

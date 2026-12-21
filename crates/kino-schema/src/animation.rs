@@ -803,6 +803,12 @@ pub struct EffectAnimation {
     pub from: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     pub to: BTreeMap<String, Value>,
+    /// The GPU program an effect of kind `program` runs (WGSL, see `kino-program`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The layers that program reads: its input name to a layer id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_still: Option<KeepStill>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

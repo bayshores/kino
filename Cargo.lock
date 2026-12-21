@@ -3660,6 +3660,7 @@ name = "kino-anim"
 version = "0.2.2"
 dependencies = [
  "kino-geom",
+ "kino-program",
  "kino-schema",
  "kino-text",
  "serde",
@@ -3866,6 +3867,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kino-program"
+version = "0.2.2"
+dependencies = [
+ "naga",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kino-quality"
 version = "0.2.2"
 dependencies = [
@@ -3894,6 +3903,7 @@ dependencies = [
  "image",
  "kino-anim",
  "kino-geom",
+ "kino-program",
  "kino-quality",
  "kino-schema",
  "kino-text",

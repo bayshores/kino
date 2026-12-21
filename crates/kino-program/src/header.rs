@@ -1,0 +1,257 @@
+//! The `//!` lines at the top of a program: its settings, inputs and sizes.
+
+use crate::{MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_PARAMS, ProgramError};
+
+/// What one setting holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParamKind {
+    Number { min: f64, max: f64, default: f64 },
+    Color { default: [f32; 4] },
+}
+
+/// One setting (`//! param amount 0..1 = 0.5` or `//! param tint color = #ff5500`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub kind: ParamKind,
+}
+
+/// One other layer the program reads (`//! input other`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    pub name: String,
+}
+
+/// Everything the `//!` lines declare.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Header {
+    pub params: Vec<Param>,
+    pub inputs: Vec<Input>,
+    /// How many dots `scatter` moves.
+    pub dots: u32,
+    /// Dots start only where the layer is solid, not on an even grid.
+    pub ink: bool,
+    /// How many times `bend` draws the surface.
+    pub copies: u32,
+    /// Squares a side of the bent surface.
+    pub grid: u32,
+    /// How many times `step` runs for one tick, and how many ticks a second has.
+    pub steps: u32,
+    pub rate: f32,
+    /// The state's size as a share of the scene.
+    pub scale: f32,
+    /// Earlier frames kept for `before()`, and the seconds between them.
+    pub history: u32,
+    pub every: f32,
+    /// Camera distance in scene units; 0 means the default.
+    pub lens: f32,
+    /// Dots and surfaces add their light.
+    pub add: bool,
+    /// The layer stays visible under its dots or surface.
+    pub keep: bool,
+    /// `paint` may draw outside the layer's box.
+    pub spill: bool,
+}
+
+impl Default for Header {
+    fn default() -> Self {
+        Self {
+            params: Vec::new(),
+            inputs: Vec::new(),
+            dots: 40_000,
+            ink: false,
+            copies: 1,
+            grid: 96,
+            steps: 1,
+            rate: 60.0,
+            scale: 0.5,
+            history: 16,
+            every: 1.0 / 30.0,
+            lens: 0.0,
+            add: false,
+            keep: false,
+            spill: false,
+        }
+    }
+}
+
+const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
+                     input <name> · dots <n> [ink] · copies <n> · grid <n> · steps <n> · rate <per second> · \
+                     scale <0.1..1> · history <n> every <seconds> · lens <units> · blend add · \
+                     keep layer · spill";
+
+pub(crate) fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && text.len() <= 32
+        && !text.starts_with("k_")
+}
+
+/// Reads `#rgb`, `#rrggbb` or `#rrggbbaa`.
+pub(crate) fn read_color(text: &str) -> Option<[f32; 4]> {
+    let hex = text.strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
+    let full: String = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 | 8 => hex.to_string(),
+        _ => return None,
+    };
+    let mut out = [1.0; 4];
+    for (i, slot) in out.iter_mut().enumerate().take(full.len() / 2) {
+        *slot = f32::from(u8::from_str_radix(&full[i * 2..i * 2 + 2], 16).ok()?) / 255.0;
+    }
+    Some(out)
+}
+
+fn whole(
+    line: u32,
+    what: &str,
+    text: Option<&str>,
+    min: u32,
+    max: u32,
+) -> Result<u32, ProgramError> {
+    text.and_then(|t| t.parse::<u32>().ok())
+        .filter(|n| (min..=max).contains(n))
+        .ok_or_else(|| {
+            ProgramError::at(
+                line,
+                format!("`{what}` takes a whole number from {min} to {max}"),
+            )
+        })
+}
+
+fn decimal(
+    line: u32,
+    what: &str,
+    text: Option<&str>,
+    min: f32,
+    max: f32,
+) -> Result<f32, ProgramError> {
+    text.and_then(|t| t.parse::<f32>().ok())
+        .filter(|n| (min..=max).contains(n))
+        .ok_or_else(|| {
+            ProgramError::at(line, format!("`{what}` takes a number from {min} to {max}"))
+        })
+}
+
+fn read_param(line: u32, rest: &str) -> Result<Param, ProgramError> {
+    let bad = || {
+        ProgramError::at(
+            line,
+            "a setting reads `//! param amount 0..1 = 0.5` or `//! param tint color = #ff5500`",
+        )
+    };
+    let (left, default) = rest.split_once('=').ok_or_else(bad)?;
+    let default = default.split_whitespace().next().ok_or_else(bad)?;
+    let mut words = left.split_whitespace();
+    let name = words.next().filter(|n| is_name(n)).ok_or_else(bad)?;
+    let span: String = words.collect();
+    let kind = if span == "color" || (span.is_empty() && default.starts_with('#')) {
+        ParamKind::Color {
+            default: read_color(default).ok_or_else(bad)?,
+        }
+    } else {
+        let default: f64 = default.parse().map_err(|_| bad())?;
+        let (min, max) = if span.is_empty() {
+            (-1e6, 1e6)
+        } else {
+            let (a, b) = span.split_once("..").ok_or_else(bad)?;
+            (a.parse().map_err(|_| bad())?, b.parse().map_err(|_| bad())?)
+        };
+        let fits = |n: f64| n.is_finite() && n >= min && n <= max;
+        if !fits(default) || min >= max {
+            return Err(ProgramError::at(
+                line,
+                format!("`{name}` starts at {default}, outside its range {min}..{max}"),
+            ));
+        }
+        ParamKind::Number { min, max, default }
+    };
+    Ok(Param {
+        name: name.to_string(),
+        kind,
+    })
+}
+
+/// Reads every `//!` line of `code`.
+pub fn read_header(code: &str) -> Result<Header, ProgramError> {
+    let mut out = Header::default();
+    for (index, raw) in code.lines().enumerate() {
+        let line = index as u32 + 1;
+        let Some(text) = raw.trim_start().strip_prefix("//!") else {
+            continue;
+        };
+        let text = text.trim();
+        let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let word = word.trim_end_matches(':');
+        let mut words = rest.split_whitespace();
+        match word {
+            "" => {}
+            "param" => {
+                let param = read_param(line, rest)?;
+                if out.params.iter().any(|p| p.name == param.name) {
+                    return Err(ProgramError::at(
+                        line,
+                        format!("`{}` is declared twice", param.name),
+                    ));
+                }
+                out.params.push(param);
+            }
+            "input" => {
+                let name = words.next().filter(|n| is_name(n)).ok_or_else(|| {
+                    ProgramError::at(line, "an input reads `//! input other`: one short name")
+                })?;
+                if out.inputs.iter().any(|i| i.name == name) {
+                    return Err(ProgramError::at(
+                        line,
+                        format!("`{name}` is declared twice"),
+                    ));
+                }
+                out.inputs.push(Input {
+                    name: name.to_string(),
+                });
+            }
+            "dots" => {
+                out.dots = whole(line, "dots", words.next(), 1, MAX_DOTS)?;
+                out.ink = words.any(|w| w == "ink");
+            }
+            "copies" => out.copies = whole(line, "copies", words.next(), 1, 2_000)?,
+            "grid" => out.grid = whole(line, "grid", words.next(), 1, 512)?,
+            "steps" => out.steps = whole(line, "steps", words.next(), 1, 32)?,
+            "rate" => out.rate = decimal(line, "rate", words.next(), 1.0, 120.0)?,
+            "scale" => out.scale = decimal(line, "scale", words.next(), 0.1, 1.0)?,
+            "history" => {
+                out.history = whole(line, "history", words.next(), 1, MAX_HISTORY)?;
+                if words.next() == Some("every") {
+                    out.every = decimal(line, "every", words.next(), 0.005, 1.0)?;
+                }
+            }
+            "lens" => out.lens = decimal(line, "lens", words.next(), 100.0, 100_000.0)?,
+            "blend" => out.add = words.next() == Some("add"),
+            "keep" => out.keep = true,
+            "spill" => out.spill = true,
+            other => {
+                return Err(ProgramError::at(
+                    line,
+                    format!("unknown `//! {other}`; the lines are: {LINES}"),
+                ));
+            }
+        }
+    }
+    if out.params.len() > MAX_PARAMS {
+        return Err(ProgramError::new(format!(
+            "{} settings; a program takes at most {MAX_PARAMS}",
+            out.params.len()
+        )));
+    }
+    if out.inputs.len() > MAX_INPUTS {
+        return Err(ProgramError::new(format!(
+            "{} inputs; a program reads at most {MAX_INPUTS} other layers",
+            out.inputs.len()
+        )));
+    }
+    Ok(out)
+}

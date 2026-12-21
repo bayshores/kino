@@ -1652,6 +1652,63 @@ fn normalize_scene_tracks(scene: &mut Map<String, Value>, path: &str) -> Result<
     Ok(())
 }
 
+/// A `program` effect carries its GPU code and the layers it reads; no other effect does.
+fn normalize_program(
+    anim: &mut Map<String, Value>,
+    is_program: bool,
+    path: &str,
+) -> Result<(), SchemaError> {
+    if !is_program {
+        for field in ["code", "inputs"] {
+            if anim.get(field).is_some_and(|v| !v.is_null()) {
+                return Err(SchemaError::validation(
+                    format!("{path}.{field}"),
+                    "is only for effect \"program\"",
+                ));
+            }
+            anim.remove(field);
+        }
+        return Ok(());
+    }
+    let code = require_string(
+        anim.get("code"),
+        &format!("{path}.code"),
+        crate::limits::MAX_PROGRAM_CODE,
+    )?;
+    if code.trim().is_empty() {
+        return Err(SchemaError::validation(
+            format!("{path}.code"),
+            "must hold the program",
+        ));
+    }
+    match anim.get("inputs") {
+        None | Some(Value::Null) => {
+            anim.remove("inputs");
+        }
+        Some(Value::Object(inputs)) => {
+            if inputs.len() > crate::limits::MAX_PROGRAM_INPUTS {
+                return Err(SchemaError::validation(
+                    format!("{path}.inputs"),
+                    format!(
+                        "a program reads at most {} other layers",
+                        crate::limits::MAX_PROGRAM_INPUTS
+                    ),
+                ));
+            }
+            for (name, layer) in inputs {
+                require_string(Some(layer), &format!("{path}.inputs.{name}"), 128)?;
+            }
+        }
+        Some(_) => {
+            return Err(SchemaError::validation(
+                format!("{path}.inputs"),
+                "must be an object of input names and layers",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn normalize_animation_value(
     mut raw: Value,
     path: &str,
@@ -1950,6 +2007,7 @@ fn normalize_animation_value(
                     format!("start plus duration cannot exceed {MAX_TIME} seconds"),
                 ));
             }
+            normalize_program(anim, effect_key == "program", path)?;
             let spec = effect_catalog().get(effect_key.as_str());
             let default_easing = spec.map_or("linear", |s| s.easing.as_str());
             if !anim.contains_key("easing") || anim.get("easing").is_some_and(Value::is_null) {
