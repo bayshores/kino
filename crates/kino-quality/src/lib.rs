@@ -1,4 +1,4 @@
-//! `kino-quality`: 155-rule quality engine, parallel `CheckView`, pixel analyzers,
+//! `kino-quality`: 159-rule quality engine, parallel `CheckView`, pixel analyzers,
 //! house-memory signatures, technique detection, waivers, and auto-fix generators.
 
 pub mod auto_fix;

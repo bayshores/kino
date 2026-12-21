@@ -2,13 +2,14 @@
 //! `linear_motion`, `spring_on_fade`, `same_motion`, `easing_repeat`, `bouncy_layers`,
 //! `duration_band`, `exit_ratio`, `stagger_long`, `stagger_order`, `first_entrance`,
 //! `speed_jump`, `judder`, `held_static`, `static_scene`, `scene_lengths`, `no_rhythm`,
-//! `transitions_dense`, `off_beat`, `rhythm_arc`, `promo_basics`, `assertions`.
+//! `transitions_dense`, `off_beat`, `rhythm_arc`, `promo_basics`, `assertions`,
+//! `repetitive_motion`.
 
 use std::collections::{BTreeMap, HashSet};
 
-use kino_anim::{media_playback_range, volume_at};
-use kino_schema::VideoType;
-use serde_json::json;
+use kino_anim::{animation_tree_entries, media_playback_range, volume_at};
+use kino_schema::{Animation, EasingSpec, Layer, TimedAnimation, VideoType};
+use serde_json::{Value, json};
 
 use crate::check_view::{
     CheckView, FADE_KEYS, MotionGroup, ViewItem, area, at_full_opacity, box_at, fill_colors_at,
@@ -2764,4 +2765,464 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         );
     }
     findings
+}
+
+const REPETITIVE_MOTION_FIX: &str = "Repetitive slow zoom/drift across shots (kino already scales from layer center width/2, height/2 so do not shift x/y when zooming). Vary shot grammar every 1-2 beats: full-frame kinetic title cards, 3D tilt perspective hero shots, beat-locked snap punch-ins (0.15s ease-out then hold), framed split/inset layouts, and compose {from:\"dna\"}.";
+
+fn is_slow_drift_easing(easing: &EasingSpec) -> bool {
+    match easing {
+        EasingSpec::Named(raw) => {
+            let norm: String = raw
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            matches!(
+                norm.as_str(),
+                "smooth"
+                    | "linear"
+                    | "none"
+                    | "easein"
+                    | "easeout"
+                    | "accelerate"
+                    | "slowdown"
+                    | "inout"
+                    | "easeinout"
+            )
+        }
+        EasingSpec::CubicBezier(_) => false,
+    }
+}
+
+fn anim_has_oscillating_behavior(anim: &TimedAnimation) -> bool {
+    let Some(b) = anim.behavior.as_ref() else {
+        return false;
+    };
+    b.wiggle.is_some()
+        || b.oscillate.is_some()
+        || b.randomize.is_some()
+        || b.audio.is_some()
+        || b.loop_mode.is_some()
+}
+
+fn finite_num(map: &BTreeMap<String, Value>, key: &str) -> Option<f64> {
+    map.get(key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+}
+
+fn monotonic_values_delta(vals: &[f64]) -> Option<(f64, f64)> {
+    if vals.len() < 2 {
+        return None;
+    }
+    let first = vals[0];
+    let last = *vals.last()?;
+    let total = last - first;
+    if total.abs() <= 1e-6 {
+        return None;
+    }
+    let increasing = total > 0.0;
+    for w in vals.windows(2) {
+        let step = w[1] - w[0];
+        if increasing && step < -1e-6 {
+            return None;
+        }
+        if !increasing && step > 1e-6 {
+            return None;
+        }
+    }
+    Some((first, last))
+}
+
+fn timed_single_key_delta(anim: &TimedAnimation, key: &str, rest_val: f64) -> Option<f64> {
+    if anim_has_oscillating_behavior(anim) {
+        return None;
+    }
+    if let Some(kfs) = anim.keys.as_ref()
+        && kfs.len() >= 2
+    {
+        let vals: Vec<f64> = kfs
+            .iter()
+            .filter_map(|kf| finite_num(&kf.value, key))
+            .collect();
+        if vals.len() >= 2 {
+            let (first, last) = monotonic_values_delta(&vals)?;
+            return Some(last - first);
+        }
+    }
+    let from_v = finite_num(&anim.from, key);
+    let to_v = finite_num(&anim.to, key);
+    if from_v.is_none() && to_v.is_none() {
+        return None;
+    }
+    let start_v = from_v.unwrap_or(rest_val);
+    let end_v = to_v.unwrap_or(rest_val);
+    let delta = end_v - start_v;
+    if delta.abs() <= 1e-6 {
+        None
+    } else {
+        Some(delta)
+    }
+}
+
+fn timed_scale_delta(anim: &TimedAnimation, layer: &Layer) -> Option<f64> {
+    let rest_scale = if layer.scale_x.is_finite() && layer.scale_x > 0.0 {
+        layer.scale_x
+    } else {
+        1.0
+    };
+    if let Some(d) = timed_single_key_delta(anim, "scale", rest_scale) {
+        return Some(d);
+    }
+    let dx = timed_single_key_delta(anim, "scaleX", rest_scale);
+    let rest_y = if layer.scale_y.is_finite() && layer.scale_y > 0.0 {
+        layer.scale_y
+    } else {
+        1.0
+    };
+    let dy = timed_single_key_delta(anim, "scaleY", rest_y);
+    match (dx, dy) {
+        (Some(a), Some(b)) if a.signum() == b.signum() => Some((a + b) * 0.5),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        _ => None,
+    }
+}
+
+fn layer_has_3d_tilt(view: &CheckView, item: &ViewItem, layer: &Layer) -> bool {
+    const TILT_KEYS: &[&str] = &["tiltX", "tiltY", "rotateX", "rotateY"];
+
+    let check_layer = |l: &Layer| -> bool {
+        if l.rotate_x.unwrap_or(0.0).abs() > 0.5 || l.rotate_y.unwrap_or(0.0).abs() > 0.5 {
+            return true;
+        }
+        for key in ["tiltX", "tiltY"] {
+            if l.extra
+                .get(key)
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v.is_finite() && v.abs() > 0.5)
+            {
+                return true;
+            }
+        }
+        let flat = animation_tree_entries(&l.animations, true, false).unwrap_or_default();
+        for entry in flat {
+            match &entry.animation {
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+                    for key in TILT_KEYS {
+                        if finite_num(&t.from, key).is_some_and(|v| v.abs() > 0.5)
+                            || finite_num(&t.to, key).is_some_and(|v| v.abs() > 0.5)
+                        {
+                            return true;
+                        }
+                        if let Some(kfs) = t.keys.as_ref()
+                            && kfs
+                                .iter()
+                                .any(|kf| finite_num(&kf.value, key).is_some_and(|v| v.abs() > 0.5))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                Animation::Effect(e) if e.effect == "3d-orbit" => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+
+    if check_layer(layer) {
+        return true;
+    }
+    if view
+        .effects
+        .iter()
+        .any(|e| e.item_id == item.id && e.effect == "3d-orbit")
+    {
+        return true;
+    }
+    for ancestor in view.chain_of(item).into_iter().skip(1) {
+        if let Some(al) = view.layer_of(&ancestor.id)
+            && check_layer(al)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+struct MediaShotMotion<'a> {
+    item: &'a ViewItem,
+    start: f64,
+    end: f64,
+    is_slow_zoom_drift: bool,
+    zoom_x_drift_sign: Option<i8>,
+}
+
+fn spans_overlap_ratio(a_start: f64, a_end: f64, b_start: f64, b_end: f64) -> f64 {
+    let overlap = (a_end.min(b_end) - a_start.max(b_start)).max(0.0);
+    let shorter = (a_end - a_start).min(b_end - b_start).max(1e-6);
+    overlap / shorter
+}
+
+fn analyze_media_shot<'a>(
+    view: &'a CheckView,
+    item: &'a ViewItem,
+    start: f64,
+    end: f64,
+) -> MediaShotMotion<'a> {
+    let Some(layer) = view.layer_of(&item.id) else {
+        return MediaShotMotion {
+            item,
+            start,
+            end,
+            is_slow_zoom_drift: false,
+            zoom_x_drift_sign: None,
+        };
+    };
+
+    let has_tilt = layer_has_3d_tilt(view, item, layer);
+    let flat = animation_tree_entries(&layer.animations, true, false).unwrap_or_default();
+
+    let mut is_slow_zoom_drift = false;
+    let mut scale_up_spans: Vec<(f64, f64)> = Vec::new();
+    let mut x_drift_spans: Vec<(f64, f64, i8)> = Vec::new();
+
+    for entry in &flat {
+        let (Animation::Custom(t) | Animation::In(t) | Animation::Out(t)) = &entry.animation else {
+            continue;
+        };
+        if !t.duration.is_finite() || t.duration < 0.45 {
+            continue;
+        }
+        let anim_start = if t.start.is_finite() { t.start } else { 0.0 };
+        let anim_end = anim_start + t.duration;
+
+        if let Some(ds) = timed_scale_delta(t, layer) {
+            if t.duration >= 0.65
+                && !has_tilt
+                && (0.025..=0.35).contains(&ds.abs())
+                && is_slow_drift_easing(&t.easing)
+            {
+                is_slow_zoom_drift = true;
+            }
+            if ds >= 0.03 {
+                scale_up_spans.push((anim_start, anim_end));
+            }
+        }
+
+        if let Some(dx) = timed_single_key_delta(t, "x", layer.x)
+            && dx.abs() >= 18.0
+        {
+            let sign = if dx > 0.0 { 1 } else { -1 };
+            x_drift_spans.push((anim_start, anim_end, sign));
+        }
+    }
+
+    let mut zoom_x_drift_sign = None;
+    'outer: for &(ss, se) in &scale_up_spans {
+        for &(xs, xe, sign) in &x_drift_spans {
+            if spans_overlap_ratio(ss, se, xs, xe) >= 0.5 {
+                zoom_x_drift_sign = Some(sign);
+                break 'outer;
+            }
+        }
+    }
+
+    MediaShotMotion {
+        item,
+        start,
+        end,
+        is_slow_zoom_drift,
+        zoom_x_drift_sign,
+    }
+}
+
+/// `repetitive_motion`: blocks robotic Ken-Burns zoom-drift spam and the center-pivot
+/// diagonal x-drift bug across visual media shots.
+pub fn repetitive_motion(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let min_w = view.width * 0.40;
+    let min_h = view.height * 0.40;
+
+    let mut shots: Vec<MediaShotMotion<'_>> = Vec::new();
+    for item in &view.items {
+        if !matches!(item.kind.as_str(), "video" | "image")
+            || item.is_mask
+            || view.is_helper_layer(item)
+            || item.scene_background
+            || matches!(item.role.as_deref(), Some("background" | "decor"))
+            || item.blend_mode != "normal"
+        {
+            continue;
+        }
+        let mut first_vis: Option<usize> = None;
+        let mut last_vis: usize = 0;
+        let mut max_w = 0.0_f64;
+        let mut max_h = 0.0_f64;
+        for i in 0..view.times.len() {
+            if item.samples.opacity[i] > 0.4 {
+                if first_vis.is_none() {
+                    first_vis = Some(i);
+                }
+                last_vis = i;
+                let b = box_at(item, i);
+                max_w = max_w.max(b.width());
+                max_h = max_h.max(b.height());
+            }
+        }
+        let Some(first_idx) = first_vis else {
+            continue;
+        };
+        if max_w < min_w || max_h < min_h {
+            continue;
+        }
+        shots.push(analyze_media_shot(
+            view,
+            item,
+            view.times[first_idx],
+            view.times[last_vis],
+        ));
+    }
+
+    if shots.len() < 3 {
+        return Vec::new();
+    }
+    shots.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.item.z.cmp(&b.item.z)));
+
+    // Pattern A: Ken-Burns slow zoom-drift spam (>= 4 consecutive, or >= 5 total with >= 65% drift).
+    let mut best_run_start = 0usize;
+    let mut best_run_len = 0usize;
+    let mut cur_run_start = 0usize;
+    let mut cur_run_len = 0usize;
+    let mut total_drifts = 0usize;
+
+    for (idx, shot) in shots.iter().enumerate() {
+        if shot.is_slow_zoom_drift {
+            total_drifts += 1;
+            if cur_run_len == 0 {
+                cur_run_start = idx;
+            }
+            cur_run_len += 1;
+            if cur_run_len > best_run_len {
+                best_run_start = cur_run_start;
+                best_run_len = cur_run_len;
+            }
+        } else {
+            cur_run_len = 0;
+        }
+    }
+    let drift_share = total_drifts as f64 / shots.len() as f64;
+    let pattern_a = best_run_len >= 4 || (shots.len() >= 5 && drift_share >= 0.65);
+
+    // Pattern B: Center-pivot diagonal drift bug (>= 3 shots zooming upward while shifting x same sign).
+    let neg_x: Vec<&MediaShotMotion<'_>> = shots
+        .iter()
+        .filter(|s| s.zoom_x_drift_sign == Some(-1))
+        .collect();
+    let pos_x: Vec<&MediaShotMotion<'_>> = shots
+        .iter()
+        .filter(|s| s.zoom_x_drift_sign == Some(1))
+        .collect();
+    let (pattern_b_shots, drift_dir) = if neg_x.len() >= pos_x.len() {
+        (neg_x, "left")
+    } else {
+        (pos_x, "right")
+    };
+    let pattern_b = pattern_b_shots.len() >= 3;
+
+    if !pattern_a && !pattern_b {
+        return Vec::new();
+    }
+
+    let mut offenders: Vec<&MediaShotMotion<'_>> = Vec::new();
+    if pattern_a {
+        if best_run_len >= 4 {
+            for s in &shots[best_run_start..best_run_start + best_run_len] {
+                offenders.push(s);
+            }
+        } else {
+            for s in shots.iter().filter(|s| s.is_slow_zoom_drift) {
+                offenders.push(s);
+            }
+        }
+    }
+    if pattern_b {
+        for s in &pattern_b_shots {
+            if !offenders.iter().any(|o| o.item.id == s.item.id) {
+                offenders.push(s);
+            }
+        }
+    }
+
+    let item_ids: Vec<String> = offenders.iter().map(|s| s.item.id.clone()).collect();
+    let first_start = offenders
+        .iter()
+        .map(|s| s.start)
+        .fold(f64::INFINITY, f64::min);
+    let last_end = offenders.iter().map(|s| s.end).fold(0.0_f64, f64::max);
+
+    let (message, measured, required) = match (pattern_a, pattern_b) {
+        (true, true) => (
+            format!(
+                "Repetitive slow Ken-Burns zoom-drift ({} of {} shots, {} consecutive) with {} shots shifting x {} while scaling up in \"{}\".",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                pattern_b_shots.len(),
+                drift_dir,
+                view.scene_name
+            ),
+            format!(
+                "{}/{} slow zoom drifts ({} consecutive), {} same-sign x-drifts while zooming",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                pattern_b_shots.len()
+            ),
+            "< 4 consecutive slow zoom drifts, < 65% overall, and < 3 shots shifting x while zooming",
+        ),
+        (true, false) => (
+            format!(
+                "Repetitive slow Ken-Burns zoom-drift across {} of {} shots ({} consecutive, {:.0}%) in \"{}\".",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                drift_share * 100.0,
+                view.scene_name
+            ),
+            format!(
+                "{}/{} slow zoom drifts ({} consecutive, {:.0}%)",
+                total_drifts,
+                shots.len(),
+                best_run_len,
+                drift_share * 100.0
+            ),
+            "< 4 consecutive slow zoom drifts and < 65% of 5+ shots",
+        ),
+        (false, true) => (
+            format!(
+                "{} shots animate scale upward while shifting x {} in \"{}\" (kino already scales from layer center width/2, height/2).",
+                pattern_b_shots.len(),
+                drift_dir,
+                view.scene_name
+            ),
+            format!(
+                "{} shots shifting x {} while scaling up",
+                pattern_b_shots.len(),
+                drift_dir
+            ),
+            "< 3 shots shifting x in the same direction while scaling up",
+        ),
+        (false, false) => unreachable!(),
+    };
+
+    let mut finding = Finding::new("repetitive_motion", Severity::Error, message)
+        .with_items(item_ids.clone())
+        .with_span(sec(first_start), sec(last_end))
+        .with_measured(measured, required)
+        .with_fix(FixSpec::hint(REPETITIVE_MOTION_FIX));
+    if let Some(first_id) = item_ids.first() {
+        finding = finding.with_item(first_id.clone());
+    }
+    vec![finding]
 }

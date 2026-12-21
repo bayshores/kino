@@ -1,5 +1,6 @@
 //! Layout rules: `overlap`, `safe_zone`, `centered_run`, `card_grid`, `accent_stripe`,
-//! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`, `lopsided`.
+//! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`, `lopsided`,
+//! `monotone_caption_layout`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1650,4 +1651,215 @@ pub fn lopsided(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         idx += step;
     }
     found.findings
+}
+
+#[derive(Clone, Copy)]
+struct SequentialTextEntry<'a> {
+    item: &'a ViewItem,
+    start: f64,
+    end: f64,
+    x0: f64,
+    y0: f64,
+    cx: f64,
+    x1: f64,
+    align: &'a str,
+}
+
+fn same_stamp_position(a: &SequentialTextEntry<'_>, b: &SequentialTextEntry<'_>) -> bool {
+    const TOL: f64 = 70.0;
+    if (a.y0 - b.y0).abs() > TOL {
+        return false;
+    }
+    if a.align == "center" && b.align == "center" {
+        (a.cx - b.cx).abs() <= TOL
+    } else if a.align == "right" && b.align == "right" {
+        (a.x1 - b.x1).abs() <= TOL
+    } else {
+        (a.x0 - b.x0).abs() <= TOL
+    }
+}
+
+fn is_marked_subtitle(item: &ViewItem, speech_timed: &HashSet<String>) -> bool {
+    if speech_timed.contains(&item.id) {
+        return true;
+    }
+    if matches!(item.role.as_deref(), Some("caption" | "subtitles")) {
+        return true;
+    }
+    let lower = item.name.to_ascii_lowercase();
+    lower.contains("caption") || lower.contains("subtitle")
+}
+
+/// `monotone_caption_layout`: blocks 4+ consecutive sequential text titles/callouts
+/// stamped at the same static corner or band position (within 70px in X and Y).
+pub fn monotone_caption_layout(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let speech_timed = view.speech_timed();
+    let mut raw_entries: Vec<(SequentialTextEntry<'_>, bool, bool)> = Vec::new();
+
+    for item in &view.items {
+        if item.kind != "text" || item.is_mask || view.is_helper_layer(item) {
+            continue;
+        }
+        let Some(text) = item.text.as_deref() else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let mut first_vis: Option<usize> = None;
+        let mut last_vis = 0usize;
+        let mut peak_op = 0.0_f32;
+        let mut full_idxs: Vec<usize> = Vec::new();
+        for (i, &op) in item
+            .samples
+            .opacity
+            .iter()
+            .enumerate()
+            .take(view.times.len())
+        {
+            if op > 0.3 {
+                if first_vis.is_none() {
+                    first_vis = Some(i);
+                }
+                last_vis = i;
+                if op > peak_op {
+                    peak_op = op;
+                }
+                if op >= 0.8 {
+                    full_idxs.push(i);
+                }
+            }
+        }
+        let Some(first_idx) = first_vis else {
+            continue;
+        };
+        let visible_dur = (last_vis - first_idx + 1) as f64 / view.fps.max(1.0);
+        if visible_dur <= 0.0 {
+            continue;
+        }
+        let rep_idx = if !full_idxs.is_empty() {
+            full_idxs[full_idxs.len() / 2]
+        } else {
+            (first_idx..=last_vis)
+                .find(|&i| item.samples.opacity[i] >= peak_op - 1e-4)
+                .unwrap_or(first_idx)
+        };
+        let b = box_at(item, rep_idx);
+        let marked_sub = is_marked_subtitle(item, &speech_timed);
+        let word_count = text.split_whitespace().count();
+        let short_timed = visible_dur <= 6.0 && word_count <= 14;
+        raw_entries.push((
+            SequentialTextEntry {
+                item,
+                start: view.times[first_idx],
+                end: view.times[last_vis],
+                x0: b.x0,
+                y0: b.y0,
+                cx: (b.x0 + b.x1) * 0.5,
+                x1: b.x1,
+                align: item.text_align.as_deref().unwrap_or("left"),
+            },
+            marked_sub,
+            short_timed,
+        ));
+    }
+
+    let marked_short_count = raw_entries
+        .iter()
+        .filter(|(_, marked, short)| *marked && *short)
+        .count();
+    let ignore_marked_subtitles = marked_short_count >= 10 || speech_timed.len() >= 10;
+
+    let mut entries: Vec<SequentialTextEntry<'_>> = raw_entries
+        .into_iter()
+        .filter(|(_, marked, _)| !(ignore_marked_subtitles && *marked))
+        .map(|(entry, _, _)| entry)
+        .collect();
+
+    if entries.len() < 4 {
+        return Vec::new();
+    }
+    entries.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.item.z.cmp(&b.item.z)));
+
+    // Group texts appearing within 0.3s into one simultaneous beat so stacked lines
+    // on a single title card do not count as consecutive captions.
+    let mut beats: Vec<Vec<SequentialTextEntry<'_>>> = Vec::new();
+    for entry in entries {
+        if let Some(last_beat) = beats.last_mut()
+            && (entry.start - last_beat[0].start).abs() < 0.3
+        {
+            last_beat.push(entry);
+        } else {
+            beats.push(vec![entry]);
+        }
+    }
+
+    if beats.len() < 4 {
+        return Vec::new();
+    }
+
+    // Track consecutive beat runs where each step sits within 70px of both the previous
+    // entry and the run's anchor position.
+    let mut active_runs: Vec<Vec<SequentialTextEntry<'_>>> = Vec::new();
+    let mut best_run: Vec<SequentialTextEntry<'_>> = Vec::new();
+
+    for beat in beats {
+        let mut next_runs: Vec<Vec<SequentialTextEntry<'_>>> = Vec::new();
+        for entry in beat {
+            let mut best_prev: Option<&Vec<SequentialTextEntry<'_>>> = None;
+            for run in &active_runs {
+                let anchor = &run[0];
+                let prev = run.last().unwrap();
+                if (entry.start - prev.start) >= 0.3
+                    && same_stamp_position(prev, &entry)
+                    && same_stamp_position(anchor, &entry)
+                    && best_prev.is_none_or(|cur| run.len() > cur.len())
+                {
+                    best_prev = Some(run);
+                }
+            }
+            let mut extended = match best_prev {
+                Some(run) => run.clone(),
+                None => Vec::new(),
+            };
+            extended.push(entry);
+            if extended.len() > best_run.len() {
+                best_run = extended.clone();
+            }
+            next_runs.push(extended);
+        }
+        active_runs = next_runs;
+    }
+
+    if best_run.len() < 4 {
+        return Vec::new();
+    }
+
+    let n = best_run.len();
+    let avg_x = best_run.iter().map(|e| e.x0).sum::<f64>() / n as f64;
+    let avg_y = best_run.iter().map(|e| e.y0).sum::<f64>() / n as f64;
+    let item_ids: Vec<String> = best_run.iter().map(|e| e.item.id.clone()).collect();
+    let start = sec(best_run[0].start);
+    let end = sec(best_run.last().unwrap().end);
+
+    vec![
+        Finding::new(
+            "monotone_caption_layout",
+            Severity::Error,
+            format!(
+                "{n} consecutive text titles are stamped at the same position ({avg_x:.0}, {avg_y:.0}) in \"{}\".",
+                view.scene_name
+            ),
+        )
+        .with_item(item_ids[0].clone())
+        .with_items(item_ids)
+        .with_span(start, end)
+        .with_measured(
+            format!("{n} consecutive text titles at ({avg_x:.0}, {avg_y:.0})"),
+            "< 4 consecutive text titles at the same stamp position",
+        )
+        .with_fix(FixSpec::hint(format!(
+            "Repetitive caption treadmill: {n} consecutive text titles are stamped at the same position ({avg_x:.0}, {avg_y:.0}). Break up the edit with full-frame kinetic typography chapter cards, varied visual hierarchy, contextual callouts near the active UI element, and clean text-free visual beats."
+        ))),
+    ]
 }

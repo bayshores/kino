@@ -173,7 +173,7 @@ fn make_timed_anim(
 
 #[test]
 fn catalog_matches_exact_155_rule_counts_and_flags() {
-    assert_eq!(RULES.len(), 157, "must register all 157 quality rules");
+    assert_eq!(RULES.len(), 159, "must register all 159 quality rules");
 
     let mut seen = HashSet::new();
     let mut errors = 0usize;
@@ -214,7 +214,7 @@ fn catalog_matches_exact_155_rule_counts_and_flags() {
         }
     }
 
-    assert_eq!(errors, 27, "exact error gate count");
+    assert_eq!(errors, 29, "exact error gate count");
     assert_eq!(warns, 84, "exact warn rule count");
     assert_eq!(infos, 46, "exact info rule count");
     assert_eq!(pixels, 13, "exact pixel rule count");
@@ -420,6 +420,8 @@ fn taste_notes_and_blocks_final_behave_like_js() {
         "frozen_footage",
         "fake_ui_mockup",
         "void_text_monologue",
+        "repetitive_motion",
+        "monotone_caption_layout",
         "edge_linger",
         "out_of_sync",
         "speech_cut",
@@ -4193,5 +4195,361 @@ fn void_text_monologue_blocks_sequential_centered_void_slides_but_allows_real_me
         rep_with_media.findings.is_empty(),
         "real media covering the frame must clear void_text_monologue: {:?}",
         rep_with_media.findings
+    );
+}
+
+#[test]
+fn repetitive_motion_blocks_ken_burns_zoom_drift_and_center_pivot_x_drift() {
+    let (mut doc, mut scene) = make_doc_and_scene(10.0);
+    for idx in 0..5 {
+        let start = idx as f64 * 2.0;
+        let end = start + 2.0;
+        let mut shot = create_layer(LayerType::Video);
+        shot.id = format!("shot_{idx}");
+        shot.name = format!("shot_{idx}");
+        shot.x = -96.0;
+        shot.y = -120.0;
+        shot.width = 1920.0;
+        shot.height = 1080.0;
+        shot.src = format!("/api/media/clip_{idx}.mp4");
+        shot.animations
+            .extend(make_show_hide(&shot.id, start, end, 10.0));
+        let zoom_drift: Animation = serde_json::from_value(json!({
+            "id": format!("kb_{idx}"),
+            "name": "ken_burns",
+            "kind": "custom",
+            "start": start,
+            "duration": 2.0,
+            "easing": "smooth",
+            "from": { "scale": 1.0, "x": -96.0, "y": -120.0 },
+            "to": { "scale": 1.14, "x": -140.0, "y": -155.0 },
+            "enabled": true
+        }))
+        .expect("valid zoom-drift animation");
+        shot.animations.push(zoom_drift);
+        scene.layers.push(shot);
+    }
+    doc.scenes = vec![scene.clone()];
+
+    let rep = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec!["repetitive_motion".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    let finding = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "repetitive_motion" && f.severity == Severity::Error)
+        .expect("5 consecutive Ken-Burns zoom-drift shots must trigger repetitive_motion Error");
+    let fix_text = match finding.fix.as_ref() {
+        Some(FixSpec::Hint { text, .. }) => text.as_str(),
+        other => panic!("expected hint fix, got {other:?}"),
+    };
+    assert!(
+        fix_text.contains("layer center width/2, height/2"),
+        "fix hint must explain center scaling: {fix_text}"
+    );
+    assert!(
+        rep.final_render_blocked,
+        "repetitive_motion Error must block final render"
+    );
+
+    // Pattern B alone: 3 shots zooming upward while shifting x in the same sign direction.
+    let (mut doc_b, mut scene_b) = make_doc_and_scene(6.0);
+    for idx in 0..3 {
+        let start = idx as f64 * 2.0;
+        let end = start + 2.0;
+        let mut shot = create_layer(LayerType::Image);
+        shot.id = format!("drift_{idx}");
+        shot.name = format!("drift_{idx}");
+        shot.x = 0.0;
+        shot.y = 0.0;
+        shot.width = 1920.0;
+        shot.height = 1080.0;
+        shot.src = format!("/api/media/shot_{idx}.png");
+        shot.animations
+            .extend(make_show_hide(&shot.id, start, end, 6.0));
+        let anim: Animation = serde_json::from_value(json!({
+            "id": format!("drift_anim_{idx}"),
+            "name": "drift",
+            "kind": "custom",
+            "start": start,
+            "duration": 1.6,
+            "easing": "expo-out",
+            "from": { "scaleX": 1.0, "scaleY": 1.0, "x": 0.0 },
+            "to": { "scaleX": 1.12, "scaleY": 1.12, "x": -36.0 },
+            "enabled": true
+        }))
+        .expect("valid x-drift animation");
+        shot.animations.push(anim);
+        scene_b.layers.push(shot);
+    }
+    doc_b.scenes = vec![scene_b.clone()];
+    let rep_b = check_scene(
+        &doc_b,
+        &scene_b,
+        &CheckOptions {
+            codes: Some(vec!["repetitive_motion".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep_b
+            .findings
+            .iter()
+            .any(|f| f.rule == "repetitive_motion" && f.severity == Severity::Error),
+        "3 shots with upward scale + same-sign x drift must trigger Pattern B error: {:?}",
+        rep_b.findings
+    );
+}
+
+#[test]
+fn repetitive_motion_allows_varied_five_shot_grammar() {
+    let (mut doc, mut scene) = make_doc_and_scene(10.0);
+
+    // Shot 1: full-frame kinetic title card (0..2s).
+    let mut title = make_text_layer(
+        "title_card",
+        "REMEMBER EVERYTHING",
+        260.0,
+        440.0,
+        96.0,
+        0.0,
+        2.0,
+        10.0,
+    );
+    title.width = 1400.0;
+    title.height = 160.0;
+    title.text_align = kino_schema::TextAlign::Center;
+    scene.layers.push(title);
+
+    // Shot 2: 3D tilt perspective hero shot (2..4s).
+    let mut hero_tilt = create_layer(LayerType::Video);
+    hero_tilt.id = "hero_tilt".to_string();
+    hero_tilt.name = "hero_tilt".to_string();
+    hero_tilt.x = 0.0;
+    hero_tilt.y = 0.0;
+    hero_tilt.width = 1920.0;
+    hero_tilt.height = 1080.0;
+    hero_tilt.rotate_x = Some(12.0);
+    hero_tilt.rotate_y = Some(-10.0);
+    hero_tilt.src = "/api/media/hero.mp4".to_string();
+    hero_tilt
+        .animations
+        .extend(make_show_hide("hero_tilt", 2.0, 4.0, 10.0));
+    hero_tilt.animations.push(make_timed_anim(
+        "tilt_push",
+        "scaleX",
+        1.0,
+        1.10,
+        2.0,
+        4.0,
+        "smooth",
+    ));
+    scene.layers.push(hero_tilt);
+
+    // Shot 3: beat-snap punch-in (0.15s ease-out then hold, 4..6s).
+    let mut snap = create_layer(LayerType::Image);
+    snap.id = "beat_snap".to_string();
+    snap.name = "beat_snap".to_string();
+    snap.x = 0.0;
+    snap.y = 0.0;
+    snap.width = 1920.0;
+    snap.height = 1080.0;
+    snap.src = "/api/media/ui.png".to_string();
+    snap.animations
+        .extend(make_show_hide("beat_snap", 4.0, 6.0, 10.0));
+    let snap_anim: Animation = serde_json::from_value(json!({
+        "id": "snap_in",
+        "name": "punch",
+        "kind": "custom",
+        "start": 4.0,
+        "duration": 0.15,
+        "easing": "ease-out",
+        "from": { "scale": 1.0 },
+        "to": { "scale": 1.15 },
+        "enabled": true
+    }))
+    .expect("valid snap animation");
+    snap.animations.push(snap_anim);
+    scene.layers.push(snap);
+
+    // Shot 4: clean static screen (6..8s).
+    let mut static_shot = create_layer(LayerType::Image);
+    static_shot.id = "static_screen".to_string();
+    static_shot.name = "static_screen".to_string();
+    static_shot.x = 0.0;
+    static_shot.y = 0.0;
+    static_shot.width = 1920.0;
+    static_shot.height = 1080.0;
+    static_shot.src = "/api/media/static.png".to_string();
+    static_shot
+        .animations
+        .extend(make_show_hide("static_screen", 6.0, 8.0, 10.0));
+    scene.layers.push(static_shot);
+
+    // Shot 5: single clean center push (8..10s, no x drift).
+    let mut push = create_layer(LayerType::Video);
+    push.id = "clean_push".to_string();
+    push.name = "clean_push".to_string();
+    push.x = 0.0;
+    push.y = 0.0;
+    push.width = 1920.0;
+    push.height = 1080.0;
+    push.src = "/api/media/outro.mp4".to_string();
+    push.animations
+        .extend(make_show_hide("clean_push", 8.0, 10.0, 10.0));
+    let push_anim: Animation = serde_json::from_value(json!({
+        "id": "push_anim",
+        "name": "push",
+        "kind": "custom",
+        "start": 8.0,
+        "duration": 2.0,
+        "easing": "smooth",
+        "from": { "scale": 1.0 },
+        "to": { "scale": 1.08 },
+        "enabled": true
+    }))
+    .expect("valid push animation");
+    push.animations.push(push_anim);
+    scene.layers.push(push);
+
+    doc.scenes = vec![scene.clone()];
+    let rep = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec!["repetitive_motion".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep.findings.is_empty(),
+        "varied 5-shot sequence must produce 0 repetitive_motion findings: {:?}",
+        rep.findings
+    );
+}
+
+#[test]
+fn monotone_caption_layout_blocks_static_corner_treadmill_and_allows_varied_titles() {
+    // 1. 5 sequential text titles all stamped near (108, 912) trigger Severity::Error.
+    let (mut doc, mut scene) = make_doc_and_scene(10.0);
+    let captions = [
+        ("c1", "godspeed remembers.", 108.0, 912.0, 0.0, 2.0),
+        ("c2", "your notes. real math.", 108.0, 912.0, 2.0, 4.0),
+        ("c3", "guess before it explains.", 114.0, 908.0, 4.0, 6.0),
+        ("c4", "a space for every class.", 104.0, 916.0, 6.0, 8.0),
+        ("c5", "know what you know.", 108.0, 912.0, 8.0, 10.0),
+    ];
+    for (id, text, x, y, start, end) in captions {
+        scene
+            .layers
+            .push(make_text_layer(id, text, x, y, 42.0, start, end, 10.0));
+    }
+    doc.scenes = vec![scene.clone()];
+
+    let rep = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec!["monotone_caption_layout".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    let finding = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "monotone_caption_layout" && f.severity == Severity::Error)
+        .expect(
+            "5 sequential bottom-left stamped captions must trigger monotone_caption_layout Error",
+        );
+    let fix_text = match finding.fix.as_ref() {
+        Some(FixSpec::Hint { text, .. }) => text.as_str(),
+        other => panic!("expected hint fix, got {other:?}"),
+    };
+    assert!(
+        fix_text.contains("Repetitive caption treadmill: 5 consecutive text titles"),
+        "fix text must report consecutive count: {fix_text}"
+    );
+    assert!(
+        rep.final_render_blocked,
+        "monotone_caption_layout Error must block final render"
+    );
+
+    // 2. Varied titles (full-frame chapter cards, contextual callouts, varied positions) stay silent.
+    let (mut doc_ok, mut scene_ok) = make_doc_and_scene(10.0);
+    let varied = [
+        ("v1", "CHAPTER ONE", 560.0, 460.0, 84.0, 0.0, 2.0),
+        ("v2", "real math solved live", 1180.0, 240.0, 40.0, 2.0, 4.0),
+        ("v3", "every class, one vault", 108.0, 880.0, 44.0, 4.0, 6.0),
+        ("v4", "BUILT FOR FOCUS", 480.0, 480.0, 88.0, 6.0, 8.0),
+        ("v5", "17 topics, 96 facts", 1220.0, 740.0, 42.0, 8.0, 10.0),
+    ];
+    for (id, text, x, y, fs, start, end) in varied {
+        scene_ok
+            .layers
+            .push(make_text_layer(id, text, x, y, fs, start, end, 10.0));
+    }
+    doc_ok.scenes = vec![scene_ok.clone()];
+    let rep_ok = check_scene(
+        &doc_ok,
+        &scene_ok,
+        &CheckOptions {
+            codes: Some(vec!["monotone_caption_layout".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep_ok.findings.is_empty(),
+        "varied title positions must produce 0 monotone_caption_layout findings: {:?}",
+        rep_ok.findings
+    );
+
+    // 3. Explicit transcript subtitle track (>= 10 short timed lines with caption role) is ignored.
+    let (mut doc_sub, mut scene_sub) = make_doc_and_scene(12.0);
+    for idx in 0..12 {
+        let start = idx as f64;
+        let end = start + 0.9;
+        let mut sub = make_text_layer(
+            &format!("subtitle_{idx}"),
+            "short spoken subtitle line",
+            108.0,
+            912.0,
+            38.0,
+            start,
+            end,
+            12.0,
+        );
+        sub.role = Some(LayerRole::Caption);
+        scene_sub.layers.push(sub);
+    }
+    doc_sub.scenes = vec![scene_sub.clone()];
+    let rep_sub = check_scene(
+        &doc_sub,
+        &scene_sub,
+        &CheckOptions {
+            codes: Some(vec!["monotone_caption_layout".to_string()]),
+            ..CheckOptions::data_only()
+        },
+        &CheckContext::default(),
+    )
+    .unwrap();
+    assert!(
+        rep_sub.findings.is_empty(),
+        "12-line transcript subtitle track must be ignored by monotone_caption_layout: {:?}",
+        rep_sub.findings
     );
 }

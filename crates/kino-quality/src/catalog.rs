@@ -1,7 +1,7 @@
-//! Complete 155-rule quality catalog and execution runner.
+//! Complete 159-rule quality catalog and execution runner.
 //!
 //! Objective-gate catalog:
-//! - 155 rules total: 25 `Error`, 84 `Warn`, 46 `Info`
+//! - 159 rules total: 29 `Error`, 84 `Warn`, 46 `Info`
 //! - 13 pixel rules (`needs_pixels: true`)
 //! - 1 `final_only` gate (`effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
@@ -31,7 +31,7 @@ use crate::types::{
 };
 use crate::waivers::{stale_waivers, waivers_for};
 
-/// Evaluator signature for all 140 non-pixel rules.
+/// Evaluator signature for all 146 non-pixel rules.
 pub type DataRuleFn = fn(&CheckView, &CheckContext<'_>) -> Vec<Finding>;
 
 /// Evaluator signature for all 13 pixel rules.
@@ -44,7 +44,7 @@ pub enum RuleEvaluator {
     Pixel(PixelRuleFn),
 }
 
-/// Static catalog entry for one of the 155 quality rules.
+/// Static catalog entry for one of the 159 quality rules.
 #[derive(Clone, Copy)]
 pub struct RuleSpec {
     pub code: &'static str,
@@ -167,7 +167,7 @@ pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("text_slides", &["hold"]),
 ];
 
-/// Canonical 155-rule quality catalog in evaluation order.
+/// Canonical 159-rule quality catalog in evaluation order.
 pub static RULES: &[RuleSpec] = &[
     // 1..28: Error gates
     data_rule(
@@ -1155,6 +1155,22 @@ pub static RULES: &[RuleSpec] = &[
         Severity::Error,
         tells::check_void_text_monologue,
         "no 3+ sequential centered monologue text reveals over a flat/dot-grid void without real footage",
+        false,
+        false,
+    ),
+    data_rule(
+        "repetitive_motion",
+        Severity::Error,
+        motion::repetitive_motion,
+        "no repetitive Ken-Burns slow zoom-drift spam or center-pivot diagonal x-drift while zooming across shots",
+        false,
+        false,
+    ),
+    data_rule(
+        "monotone_caption_layout",
+        Severity::Error,
+        layout::monotone_caption_layout,
+        "no 4+ consecutive text titles stamped at the same static corner or band position",
         false,
         false,
     ),
