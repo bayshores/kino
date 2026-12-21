@@ -5,10 +5,11 @@
 //!    agent touches launches smoothly from below the bottom edge across 5 non-overlapping lanes
 //!    and drifts gently upward until floating cleanly out of view at the top. Rapid bursts of
 //!    agent file reads enqueue cleanly instead of strobing or flashing the screen.
-//! 2. **Foreground animated 2D vector SVG centerpiece**: a bespoke 2D graphic-design SVG wordmark
+//! 2. **Foreground animated 2D vector SVG centerpiece**: a bespoke 2D editorial SVG wordmark
 //!    (`kino is cooking`, `finding the rhythm`, `cutting the edit`, `locking to the beat`, etc.,
-//!    varied per project and phase) animated live at 60fps on macOS Metal with hollow stroke
-//!    tracing, 2D offset wireframe echo, rotating vector sparks, and a quiet phase line below it.
+//!    varied per project and phase) animated live at 60fps on macOS Metal with an unbroken hollow
+//!    outline fill-reveal wave, serene editorial ink sheen, rotating `i`-dot stars, and a quiet
+//!    phase line below it.
 //!
 //! Zero glowy background orbs, zero 4-corner frame brackets, zero React card boxes, zero 1px grid
 //! hairlines, zero clipped side text, zero rapid strobe switches, and zero idle CPU when settled,
@@ -51,6 +52,8 @@ const FRESH_SPAWN_INTERVAL_SECS: f32 = 0.85;
 const RECYCLE_SPAWN_INTERVAL_SECS: f32 = 1.45;
 /// Minimum seconds a foreground status subtitle holds before cross-fading to a new one.
 const SUBTITLE_HOLD_SECS: f32 = 1.8;
+/// Minimum seconds a displayed SVG wordmark holds before transitioning to a new phrase.
+const WORDMARK_HOLD_SECS: f32 = 12.0;
 
 /// Normalized X coordinates of the 5 discrete rising lanes (keeps outer flanks vivid and center airy).
 const STREAM_LANES: [f32; 5] = [0.16, 0.33, 0.50, 0.67, 0.84];
@@ -136,12 +139,13 @@ impl StreamArtifact {
 /// High-level stage mode before visual video layers exist.
 #[derive(Clone, Debug, PartialEq)]
 enum StageModeKind {
-    /// Active macOS guarded-folder permission prompt (always unobstructed).
+    /// Active macOS guarded-folder permission prompt when not actively crafting.
     Access { headline: String, subtitle: String },
     /// Active crafting canvas: rising artifact stream behind bespoke SVG display wordmark.
     Crafting {
         wordmark: StageWordmark,
         subtitle: String,
+        access_notice: Option<String>,
     },
     /// Quiet centered status when paused, awaiting plan approval, or idle.
     Quiet { headline: String },
@@ -149,14 +153,42 @@ enum StageModeKind {
 
 /// Returns true for internal kino instruction/doc filenames that should not float as user artifacts.
 fn is_internal_doc_name(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
+    let trimmed = name.trim();
+    let base = Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed);
+    let lower = base.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "moves.md" | "skill.md" | "fields.md" | "metrics.tsv" | "agents.md" | "claude.md"
+        "moves.md"
+            | "skill.md"
+            | "fields.md"
+            | "metrics.tsv"
+            | "agents.md"
+            | "claude.md"
+            | "screens.md"
+            | "building-blocks.md"
+            | "instructions.md"
+            | "sound.md"
+            | "inspire.md"
+            | "taste.md"
+            | "script-layers.md"
+            | "voice.md"
+            | "transitions.md"
+            | "captions.md"
+            | "camera.md"
+            | "cutouts.md"
+            | "3d.md"
+            | "plan.md"
     )
 }
 
 /// Classifies the current agent state into a curated `WordmarkMood`.
+///
+/// Inspects `state.voice.work_phase` and `active_step.summary` (never shell-command or file-search
+/// `detail` text) so a file search mentioning `"song"` or `"music"` never snaps the mood away from
+/// crafting/research.
 fn detect_wordmark_mood(state: &AppState) -> WordmarkMood {
     let active_step = state
         .live_steps
@@ -171,54 +203,42 @@ fn detect_wordmark_mood(state: &AppState) -> WordmarkMood {
         active_step.map(|s| s.summary.as_str()).unwrap_or(""),
     )
     .to_ascii_lowercase();
-    let detail = active_step
-        .map(|s| s.detail.as_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
 
-    let is_polishing = |s: &str| {
-        s.contains("looking at frames")
-            || s.contains("checking")
-            || s.contains("polish")
-            || s.contains("review")
-    };
-    let is_editing = |s: &str| {
-        s.contains("editing")
-            || s.contains("writing the plan")
-            || s.contains("setting up the project")
-            || s.contains("render")
-            || s.contains("timeline")
-            || s.contains("compose")
-    };
-    let is_sound = |s: &str| {
-        s.contains("sound")
-            || s.contains("audio")
-            || s.contains("bpm")
-            || s.contains("music")
-            || s.contains("song")
-            || s.contains("measur")
-            || s.contains("mix")
-            || s.contains("beat")
-    };
-
-    if is_polishing(&primary) {
+    let is_polishing = primary.contains("looking at frames")
+        || primary.contains("checking")
+        || primary.contains("polish")
+        || primary.contains("review");
+    if is_polishing {
         return WordmarkMood::Polishing;
     }
-    if is_editing(&primary) {
+
+    let is_editing = primary.contains("editing")
+        || primary.contains("building")
+        || primary.contains("render")
+        || primary.contains("timeline")
+        || primary.contains("scene")
+        || primary.contains("compose");
+    if is_editing {
         return WordmarkMood::Editing;
     }
-    if is_sound(&primary) {
+
+    let is_sound_phase = primary.contains("sound")
+        || primary.contains("audio")
+        || primary.contains("mix")
+        || primary.contains("beat")
+        || primary.contains("bpm")
+        || primary.contains("measur")
+        || primary.contains("stems")
+        || primary.contains("voice")
+        || primary.contains("music");
+    let sound_just_added = matches!(
+        state.desk.last().map(|e| &e.item),
+        Some(DeskItem::Sound { .. })
+    );
+    if is_sound_phase || sound_just_added {
         return WordmarkMood::Sound;
     }
-    if is_polishing(&detail) {
-        return WordmarkMood::Polishing;
-    }
-    if is_sound(&detail) {
-        return WordmarkMood::Sound;
-    }
-    if is_editing(&detail) || detail.contains("cut") {
-        return WordmarkMood::Editing;
-    }
+
     WordmarkMood::Cooking
 }
 
@@ -419,21 +439,28 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 /// Resolves the stage mode (`Access`, `Crafting`, or `Quiet`).
+///
+/// While actively working (and not paused), a running macOS guarded-folder prompt stays inside
+/// `StageModeKind::Crafting` as an inline `access_notice` so the rising crafting stream never
+/// unmounts or resets mid-session.
 fn resolve_stage_mode(state: &AppState, working: bool) -> StageModeKind {
-    // Priority 0: Active macOS guarded-folder prompt.
-    for entry in state.desk.iter().rev() {
-        if let DeskItem::Access {
+    let active_access = state.desk.iter().rev().find_map(|entry| match &entry.item {
+        DeskItem::Access {
             places,
             said,
             running,
-        } = &entry.item
-            && *running
-        {
-            return StageModeKind::Access {
-                headline: format!("Looking in {}", crate::drawer::join_places(places)),
-                subtitle: said.clone(),
-            };
-        }
+        } if *running => Some((places.as_slice(), said.as_str())),
+        _ => None,
+    });
+
+    // Standalone Access screen only when not actively crafting (idle or paused).
+    if (!working || state.held)
+        && let Some((places, said)) = active_access
+    {
+        return StageModeKind::Access {
+            headline: format!("Looking in {}", crate::drawer::join_places(places)),
+            subtitle: said.to_string(),
+        };
     }
 
     // Priority 1: Plan approval or explicit pause.
@@ -458,7 +485,17 @@ fn resolve_stage_mode(state: &AppState, working: bool) -> StageModeKind {
         let mood = detect_wordmark_mood(state);
         let wordmark = StageWordmark::pick(mood, seed);
         let subtitle = live_activity_subtitle(state);
-        return StageModeKind::Crafting { wordmark, subtitle };
+        let access_notice = active_access.map(|(places, _)| {
+            format!(
+                "Looking in {}. macOS may ask you to allow kino.",
+                crate::drawer::join_places(places)
+            )
+        });
+        return StageModeKind::Crafting {
+            wordmark,
+            subtitle,
+            access_notice,
+        };
     }
 
     StageModeKind::Quiet {
@@ -497,6 +534,9 @@ struct RisingStreamState {
     /// Stabilized foreground subtitle so rapid tool bursts never strobe the center text.
     shown_subtitle: String,
     subtitle_age: f32,
+    /// Stabilized foreground wordmark with dwell hysteresis so quick tool bursts never flip phrases.
+    shown_wordmark: Option<StageWordmark>,
+    wordmark_age: f32,
 }
 
 impl RisingStreamState {
@@ -588,7 +628,13 @@ impl RisingStreamState {
         });
     }
 
-    fn tick(&mut self, dt: f32, active: bool, latest_subtitle: &str) {
+    fn tick(
+        &mut self,
+        dt: f32,
+        active: bool,
+        latest_subtitle: &str,
+        requested_wordmark: Option<StageWordmark>,
+    ) {
         self.subtitle_age += dt;
         if self.shown_subtitle.is_empty()
             || (self.subtitle_age >= SUBTITLE_HOLD_SECS
@@ -597,6 +643,15 @@ impl RisingStreamState {
         {
             self.shown_subtitle = latest_subtitle.to_string();
             self.subtitle_age = 0.0;
+        }
+
+        self.wordmark_age += dt;
+        if let Some(req) = requested_wordmark
+            && (self.shown_wordmark.is_none()
+                || (self.wordmark_age >= WORDMARK_HOLD_SECS && self.shown_wordmark != Some(req)))
+        {
+            self.shown_wordmark = Some(req);
+            self.wordmark_age = 0.0;
         }
 
         self.seed_initial_if_needed();
@@ -629,7 +684,7 @@ impl RisingStreamState {
 }
 
 /// Smooth pose sampled per frame for calm buoyancy, subtle pointer parallax, live vector clock,
-/// and rising particles.
+/// stabilized wordmark, and rising particles.
 #[derive(Clone, Debug, Default)]
 struct SpatialPose {
     px: f32,
@@ -638,6 +693,7 @@ struct SpatialPose {
     active_secs: f32,
     particles: Vec<RisingParticle>,
     subtitle: String,
+    wordmark: Option<StageWordmark>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -673,6 +729,7 @@ impl Default for SpatialMotionState {
 }
 
 impl SpatialMotionState {
+    #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
         active: bool,
@@ -680,6 +737,7 @@ impl SpatialMotionState {
         reduce_motion: bool,
         incoming: &[StreamArtifact],
         latest_subtitle: &str,
+        requested_wordmark: Option<StageWordmark>,
         now: Instant,
     ) -> (SpatialPose, bool) {
         self.stream.ingest(incoming);
@@ -687,6 +745,9 @@ impl SpatialMotionState {
         if reduce_motion {
             self.stream.seed_initial_if_needed();
             self.stream.shown_subtitle = latest_subtitle.to_string();
+            if let Some(req) = requested_wordmark {
+                self.stream.shown_wordmark = Some(req);
+            }
             self.cur_x = 0.0;
             self.cur_y = 0.0;
             self.drift_amp = 0.0;
@@ -695,6 +756,7 @@ impl SpatialMotionState {
                 SpatialPose {
                     particles: self.stream.particles.clone(),
                     subtitle: self.stream.shown_subtitle.clone(),
+                    wordmark: self.stream.shown_wordmark,
                     ..SpatialPose::default()
                 },
                 false,
@@ -733,7 +795,8 @@ impl SpatialMotionState {
             self.cur_y = gy;
         }
 
-        self.stream.tick(dt, active, latest_subtitle);
+        self.stream
+            .tick(dt, active, latest_subtitle, requested_wordmark);
 
         let running =
             active || self.drift_amp > 0.002 || (track_pointer && (inside || !pointer_settled));
@@ -750,6 +813,7 @@ impl SpatialMotionState {
                 active_secs: self.active_secs,
                 particles: self.stream.particles.clone(),
                 subtitle: self.stream.shown_subtitle.clone(),
+                wordmark: self.stream.shown_wordmark,
             },
             running,
         )
@@ -764,9 +828,11 @@ struct SpatialTableMotion {
     reduce_motion: bool,
     incoming: Vec<StreamArtifact>,
     latest_subtitle: String,
+    requested_wordmark: Option<StageWordmark>,
     build: Option<Box<dyn FnOnce(SpatialPose) -> AnyElement>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spatial_table_motion<E: IntoElement>(
     id: impl Into<ElementId>,
     active: bool,
@@ -774,6 +840,7 @@ fn spatial_table_motion<E: IntoElement>(
     reduce_motion: bool,
     incoming: Vec<StreamArtifact>,
     latest_subtitle: String,
+    requested_wordmark: Option<StageWordmark>,
     build: impl FnOnce(SpatialPose) -> E + 'static,
 ) -> SpatialTableMotion {
     SpatialTableMotion {
@@ -783,6 +850,7 @@ fn spatial_table_motion<E: IntoElement>(
         reduce_motion,
         incoming,
         latest_subtitle,
+        requested_wordmark,
         build: Some(Box::new(move |pose| build(pose).into_any_element())),
     }
 }
@@ -818,6 +886,7 @@ impl Element for SpatialTableMotion {
         let track_pointer = self.track_pointer;
         let incoming = std::mem::take(&mut self.incoming);
         let latest_subtitle = std::mem::take(&mut self.latest_subtitle);
+        let requested_wordmark = self.requested_wordmark;
         let (pose, goal, running) = match global_id {
             Some(gid) => window.with_element_state(gid, |state: Option<SpatialMotionState>, _| {
                 let mut st = state.unwrap_or_default();
@@ -827,6 +896,7 @@ impl Element for SpatialTableMotion {
                     reduce_motion,
                     &incoming,
                     &latest_subtitle,
+                    requested_wordmark,
                     Instant::now(),
                 );
                 let goal = Rc::clone(&st.goal);
@@ -1177,11 +1247,16 @@ pub(crate) fn render_desk(
             false,
             reduce_motion,
         )),
-        StageModeKind::Crafting { wordmark, subtitle } => {
+        StageModeKind::Crafting {
+            wordmark,
+            subtitle,
+            access_notice,
+        } => {
             let artifacts = collect_stream_artifacts(state);
             Some(render_crafting_stage(
                 wordmark,
                 subtitle,
+                access_notice,
                 artifacts,
                 pal,
                 fonts,
@@ -1200,6 +1275,7 @@ pub(crate) fn render_desk(
 fn render_crafting_stage(
     wordmark: StageWordmark,
     latest_subtitle: String,
+    access_notice: Option<String>,
     incoming_artifacts: Vec<StreamArtifact>,
     pal: TablePalette,
     fonts: &BundledFonts,
@@ -1210,8 +1286,6 @@ fn render_crafting_stage(
 ) -> Div {
     let fonts = fonts.clone();
     let max_wordmark_w = (stage_w * 0.72).clamp(220.0, 520.0);
-    let wordmark_label = wordmark.label().to_string();
-    let wordmark_key = wordmark.key().to_string();
 
     div()
         .size_full()
@@ -1233,6 +1307,7 @@ fn render_crafting_stage(
             reduce_motion,
             incoming_artifacts,
             latest_subtitle,
+            Some(wordmark),
             move |pose| {
                 // Background layer: rising real artifacts drifting bottom -> top.
                 let mut stream_layer = div().absolute().inset_0().overflow_hidden();
@@ -1247,8 +1322,11 @@ fn render_crafting_stage(
                 // Foreground layer: animated 2D vector SVG centerpiece anchored calmly in the
                 // center with zero box, zero pill, and zero corner brackets; live 60fps Metal
                 // vector animation runs on `pose.active_secs` with subtle pointer parallax.
+                let active_wordmark = pose.wordmark.unwrap_or(wordmark);
+                let wordmark_key = active_wordmark.key();
+                let wordmark_label = active_wordmark.label().to_string();
                 let wordmark_canvas = render_animated_wordmark(
-                    wordmark,
+                    active_wordmark,
                     max_wordmark_w,
                     pal.dark,
                     pose.active_secs,
@@ -1280,7 +1358,7 @@ fn render_crafting_stage(
                 } else {
                     center_inner = center_inner.child(render_headline_fade(
                         "desk-focal-headline",
-                        wordmark_label.clone(),
+                        wordmark_label,
                         28.0,
                         true,
                         pal,
@@ -1288,20 +1366,23 @@ fn render_crafting_stage(
                     ));
                 }
 
-                let sub = pose.subtitle.trim().to_string();
-                if !sub.is_empty() {
+                let (status_line, status_color) = match access_notice.as_deref().map(str::trim) {
+                    Some(notice) if !notice.is_empty() => (notice.to_string(), pal.amber),
+                    _ => (pose.subtitle.trim().to_string(), pal.dim),
+                };
+                if !status_line.is_empty() {
                     center_inner = center_inner.child(
                         div()
-                            .max_w(px((stage_w * 0.62).clamp(200.0, 440.0)))
+                            .max_w(px((stage_w * 0.66).clamp(200.0, 480.0)))
                             .text_center()
                             .font_family(fonts.ui_sans.clone())
                             .text_size(px(13.0))
                             .line_height(relative(1.4))
-                            .text_color(pal.dim)
+                            .text_color(status_color)
                             .line_clamp(1)
                             .child(crate::motion::key_fade(
                                 "desk-crafting-subtitle",
-                                sub,
+                                status_line,
                                 move |prev, next, t| {
                                     let mut box_el = div().w_full().relative();
                                     if let Some(old) = prev.filter(|_| t < 0.999) {
@@ -1390,6 +1471,7 @@ fn render_focal_canvas(
             reduce_motion,
             Vec::new(),
             subtitle.clone(),
+            None,
             move |pose| {
                 let mut center = div()
                     .w_full()
@@ -1519,26 +1601,46 @@ mod tests {
     use crate::state::WorkStep;
 
     #[test]
-    fn resolve_stage_mode_picks_crafting_moods_and_prioritizes_access_and_pause() {
+    fn resolve_stage_mode_keeps_crafting_during_active_access_and_ignores_search_detail_moods() {
         let mut s = AppState::demo_empty_1s();
         s.project.id = "proj-godspeed".into();
         s.voice.working = true;
         s.live_steps = vec![WorkStep {
             summary: "Searching library".into(),
-            detail: "Study kinetic product trailer edits".into(),
+            detail: "Find godspeed assets, song file, and memories".into(),
             done: false,
             ..Default::default()
         }];
         assert!(matches!(
             resolve_stage_mode(&s, true),
-            StageModeKind::Crafting { .. }
+            StageModeKind::Crafting {
+                access_notice: None,
+                ..
+            }
         ));
+        // Mentioning "song" in a file-search detail must NOT flip mood to Sound.
         assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Cooking);
 
+        // Actual audio/music summary or newly added Sound desk item flips cleanly to Sound.
         s.live_steps.push(WorkStep {
-            summary: "Analyze Scorned song energy map".into(),
+            summary: "Measuring soundtrack beats".into(),
             done: false,
             ..Default::default()
+        });
+        assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Sound);
+
+        s.live_steps.push(WorkStep {
+            summary: "Searching files".into(),
+            done: false,
+            ..Default::default()
+        });
+        s.desk.push(DeskEntry {
+            key: "snd-1".into(),
+            item: DeskItem::Sound {
+                name: "Scorned".into(),
+                src: "scorned.mp3".into(),
+                peaks: vec![0.4, 0.8],
+            },
         });
         assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Sound);
 
@@ -1557,19 +1659,77 @@ mod tests {
         });
         assert_eq!(detect_wordmark_mood(&s), WordmarkMood::Polishing);
 
-        // Active macOS guarded-folder prompt always takes top priority.
+        // Active macOS guarded-folder prompt while working stays in Crafting with an inline
+        // amber notice instead of unmounting the rising stream.
         s.desk.push(DeskEntry {
             key: "acc1".into(),
             item: DeskItem::Access {
-                places: vec!["Desktop".into()],
+                places: vec!["Desktop".into(), "Downloads".into()],
                 said: "Reading clip".into(),
                 running: true,
             },
         });
         assert!(matches!(
             resolve_stage_mode(&s, true),
-            StageModeKind::Access { ref headline, .. } if headline == "Looking in Desktop"
+            StageModeKind::Crafting {
+                access_notice: Some(ref notice),
+                ..
+            } if notice.contains("Looking in") && notice.contains("macOS may ask you to allow kino.")
         ));
+
+        // Standalone Access screen is returned only when not actively working or paused.
+        assert!(matches!(
+            resolve_stage_mode(&s, false),
+            StageModeKind::Access { ref headline, .. } if headline.contains("Looking in")
+        ));
+        s.held = true;
+        assert!(matches!(
+            resolve_stage_mode(&s, true),
+            StageModeKind::Access { ref headline, .. } if headline.contains("Looking in")
+        ));
+    }
+
+    #[test]
+    fn internal_kino_skill_docs_are_filtered_from_rising_stream() {
+        for name in [
+            "SKILL.md",
+            "moves.md",
+            "fields.md",
+            "references/sound.md",
+            "taste.md",
+            "script-layers.md",
+            "3d.md",
+            "plan.md",
+            "building-blocks.md",
+            "instructions.md",
+            "screens.md",
+        ] {
+            assert!(
+                is_internal_doc_name(name),
+                "expected internal doc {name} to be filtered"
+            );
+        }
+        assert!(!is_internal_doc_name("README.md"));
+        assert!(!is_internal_doc_name("fly.py"));
+    }
+
+    #[test]
+    fn wordmark_dwell_hysteresis_holds_phrase_for_twelve_seconds() {
+        let mut stream = RisingStreamState::default();
+        stream.tick(0.016, true, "Searching", Some(StageWordmark::StudyingCraft));
+        assert_eq!(stream.shown_wordmark, Some(StageWordmark::StudyingCraft));
+
+        // Requesting a new phrase before WORDMARK_HOLD_SECS keeps the current phrase steady.
+        for _ in 0..100 {
+            stream.tick(0.1, true, "Mixing", Some(StageWordmark::LockingBeat));
+        }
+        assert_eq!(stream.shown_wordmark, Some(StageWordmark::StudyingCraft));
+
+        // Once >= WORDMARK_HOLD_SECS have elapsed, the phrase transitions cleanly.
+        for _ in 0..30 {
+            stream.tick(0.1, true, "Mixing", Some(StageWordmark::LockingBeat));
+        }
+        assert_eq!(stream.shown_wordmark, Some(StageWordmark::LockingBeat));
     }
 
     #[test]
@@ -1583,7 +1743,12 @@ mod tests {
             })
             .collect();
         stream.ingest(&burst);
-        stream.tick(0.016, true, "Reading files");
+        stream.tick(
+            0.016,
+            true,
+            "Reading files",
+            Some(StageWordmark::KinoCooking),
+        );
 
         // Pre-seeded with 4 staggered particles across distinct lanes.
         assert_eq!(stream.particles.len(), 4);
@@ -1591,7 +1756,12 @@ mod tests {
 
         // Stepping forward advances progress upward and never exceeds MAX_ACTIVE_PARTICLES.
         for _ in 0..120 {
-            stream.tick(0.05, true, "Reading files");
+            stream.tick(
+                0.05,
+                true,
+                "Reading files",
+                Some(StageWordmark::KinoCooking),
+            );
             assert!(stream.particles.len() <= MAX_ACTIVE_PARTICLES);
         }
         assert!(
@@ -1610,10 +1780,18 @@ mod tests {
             detail: "Scorned - Rawthang".into(),
         }];
 
-        let (_, running_idle) = st.step(false, false, false, &sample, "", t0);
+        let (_, running_idle) = st.step(false, false, false, &sample, "", None, t0);
         assert!(!running_idle);
 
-        let (_, running1) = st.step(true, true, false, &sample, "Searching library", t0);
+        let (_, running1) = st.step(
+            true,
+            true,
+            false,
+            &sample,
+            "Searching library",
+            Some(StageWordmark::KinoCooking),
+            t0,
+        );
         assert!(running1);
         let (pose2, running2) = st.step(
             true,
@@ -1621,12 +1799,14 @@ mod tests {
             false,
             &sample,
             "Searching library",
+            Some(StageWordmark::KinoCooking),
             t0 + Duration::from_millis(80),
         );
         assert!(running2);
         assert!(pose2.float_a.abs() > 0.0);
         assert!(pose2.active_secs > 0.0);
         assert!(!pose2.particles.is_empty());
+        assert_eq!(pose2.wordmark, Some(StageWordmark::KinoCooking));
 
         let (reduced_pose, reduced_running) = st.step(
             true,
@@ -1634,6 +1814,7 @@ mod tests {
             true,
             &sample,
             "Searching library",
+            Some(StageWordmark::KinoCooking),
             t0 + Duration::from_millis(160),
         );
         assert_eq!(reduced_pose.float_a, 0.0);
