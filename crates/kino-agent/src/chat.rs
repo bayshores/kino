@@ -582,6 +582,54 @@ impl ChatManager {
         Ok(thread)
     }
 
+    /// Switch a thread's provider and/or reset its CLI session id safely.
+    /// Always clears `thread.session` when switching providers (to prevent cross-provider
+    /// `--resume` errors) or when `reset_session` is true (for fresh-session token savings).
+    pub fn switch_thread_provider_or_session(
+        &self,
+        svc: &AgentService,
+        thread_id: &str,
+        new_provider: ProviderKind,
+        reset_session: bool,
+        system_note: Option<&str>,
+    ) -> Result<ChatThread, AgentError> {
+        let mut thread = self.require_thread(thread_id)?;
+        let old_app = thread.app;
+        thread.app = new_provider;
+        thread.routing.target_provider = None;
+        if reset_session || old_app != new_provider {
+            thread.session = None;
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut appended: Option<ChatMessage> = None;
+        if let Some(note) = system_note {
+            let trimmed = note.trim();
+            if !trimmed.is_empty() {
+                let clean = trimmed.replace('\u{2014}', ", ");
+                let msg = ChatMessage {
+                    id: format!("m{}", thread.next_message),
+                    role: ChatRole::System,
+                    text: truncate_utf8(&clean, MAX_MESSAGE_BYTES),
+                    at: now.clone(),
+                    agent_id: None,
+                    agent_name: None,
+                    mentions: Vec::new(),
+                    tool_calls: Vec::new(),
+                    project_rev: None,
+                };
+                thread.next_message += 1;
+                thread.messages.push(msg.clone());
+                appended = Some(msg);
+            }
+        }
+        thread.updated_at = now;
+        thread.enforce_bounds();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, appended.as_ref());
+        Ok(thread)
+    }
+
     /// Append a user message without a project revision checkpoint.
     pub fn append_user_message(
         &self,
@@ -1699,6 +1747,99 @@ mod tests {
             .expect("run 2 finished");
         assert_eq!(finished2.state, ChatRunState::Ended);
         assert_eq!(finished2.last_reply.as_deref(), Some("Steered done"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn switch_thread_provider_or_session_resets_safely() {
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-chat-switch-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
+        let mgr = ChatManager::new(&dir);
+        let mut events = svc.subscribe_events();
+
+        let thread = mgr
+            .create_thread(&svc, ProviderKind::ClaudeCode, Some("proj-s"))
+            .await
+            .expect("create thread");
+        let _ = events.try_recv().unwrap();
+
+        mgr.apply_provider_event(
+            &svc,
+            &thread.id,
+            &ChatStreamEvent::Session {
+                id: "cli-sess-abc".to_string(),
+            },
+        )
+        .expect("set session");
+
+        // Same provider with reset_session=false keeps the existing session.
+        let kept = mgr
+            .switch_thread_provider_or_session(
+                &svc,
+                &thread.id,
+                ProviderKind::ClaudeCode,
+                false,
+                None,
+            )
+            .expect("same provider keep");
+        assert_eq!(kept.app, ProviderKind::ClaudeCode);
+        assert_eq!(kept.routing.target_provider, None);
+        assert_eq!(kept.session.as_deref(), Some("cli-sess-abc"));
+        assert!(kept.messages.is_empty());
+        assert_eq!(events.try_recv().expect("event")["type"], "chat");
+
+        // Same provider with reset_session=true clears session for fresh token budget.
+        let reset = mgr
+            .switch_thread_provider_or_session(
+                &svc,
+                &thread.id,
+                ProviderKind::ClaudeCode,
+                true,
+                Some("  "),
+            )
+            .expect("same provider reset");
+        assert_eq!(reset.session, None);
+        assert!(reset.messages.is_empty());
+        let _ = events.try_recv().unwrap();
+
+        // Restore session, then switch provider with reset_session=false: session MUST clear.
+        mgr.apply_provider_event(
+            &svc,
+            &thread.id,
+            &ChatStreamEvent::Session {
+                id: "cli-sess-def".to_string(),
+            },
+        )
+        .expect("restore session");
+        let switched = mgr
+            .switch_thread_provider_or_session(
+                &svc,
+                &thread.id,
+                ProviderKind::Codex,
+                false,
+                Some("Switched to Codex \u{2014} starting fresh session"),
+            )
+            .expect("cross-provider switch");
+        assert_eq!(switched.app, ProviderKind::Codex);
+        assert_eq!(switched.routing.target_provider, None);
+        assert_eq!(switched.session, None);
+        assert_eq!(switched.messages.len(), 1);
+        assert_eq!(switched.messages[0].role, ChatRole::System);
+        assert!(!switched.messages[0].text.contains('\u{2014}'));
+        assert!(switched.messages[0].text.contains("Switched to Codex"));
+        let ev = events.try_recv().expect("switch event");
+        assert_eq!(ev["type"], "chat");
+        assert_eq!(ev["message"]["role"], "system");
+
+        let reloaded = ChatManager::new(&dir)
+            .load_thread(&thread.id)
+            .expect("reload")
+            .expect("exists");
+        assert_eq!(reloaded.app, ProviderKind::Codex);
+        assert_eq!(reloaded.session, None);
+        assert_eq!(reloaded.messages.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -709,6 +709,12 @@ pub struct LivePresence {
     /// The agent's own few words on why it makes the current call (its `why` field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// Optional model identifier reported by the agent (`KINO_AGENT_MODEL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional role label reported by the agent (`KINO_AGENT_ROLE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 /// One finished call, kept in memory so the app can show each agent's recent calls.
@@ -784,6 +790,16 @@ fn clean_result(raw: &str) -> Option<String> {
     } else {
         flat
     })
+}
+
+/// Read an optional trimmed env var for agent presence metadata, capped to 80 chars.
+fn env_presence_field(name: &str) -> Option<String> {
+    let raw = std::env::var(name).ok()?;
+    let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    Some(flat.chars().take(80).collect())
 }
 
 /// The `why` of a call on one line, at most `WHY_LIMIT` letters; `None` when empty.
@@ -1070,6 +1086,8 @@ impl CrewRegistry {
                 running,
                 at: Utc::now().to_rfc3339(),
                 why: clean_why(why),
+                model: env_presence_field("KINO_AGENT_MODEL"),
+                role: env_presence_field("KINO_AGENT_ROLE"),
             };
             guard.live.insert(member.id.clone(), p.clone());
             if guard.live.len() > MAX_PRESENCE_KEPT
@@ -1106,7 +1124,17 @@ impl CrewRegistry {
                 *count = count.saturating_sub(1);
                 *count
             };
-            let why = guard.live.get(&member.id).and_then(|p| p.why.clone());
+            let (why, model, role) = guard
+                .live
+                .get(&member.id)
+                .map(|p| (p.why.clone(), p.model.clone(), p.role.clone()))
+                .unwrap_or_else(|| {
+                    (
+                        None,
+                        env_presence_field("KINO_AGENT_MODEL"),
+                        env_presence_field("KINO_AGENT_ROLE"),
+                    )
+                });
             let p = LivePresence {
                 agent_id: member.id.clone(),
                 name: member.name.clone(),
@@ -1122,6 +1150,8 @@ impl CrewRegistry {
                 running,
                 at: Utc::now().to_rfc3339(),
                 why,
+                model,
+                role,
             };
             guard.live.insert(member.id.clone(), p.clone());
             p
@@ -1573,6 +1603,19 @@ mod tests {
         );
         assert_eq!(call_result_line("status", &check_data), None);
         assert_eq!(snap.live[0].why.as_deref(), Some("fade the title in"));
+
+        // Legacy LivePresence JSON without model/role deserializes with None defaults.
+        let mut legacy_json = serde_json::to_value(&snap.live[0]).expect("serialize presence");
+        let obj = legacy_json.as_object_mut().expect("object");
+        obj.remove("model");
+        obj.remove("role");
+        let legacy: LivePresence =
+            serde_json::from_value(legacy_json).expect("deserialize legacy presence");
+        assert_eq!(legacy.model, None);
+        assert_eq!(legacy.role, None);
+        let re_encoded = serde_json::to_value(&legacy).expect("re-encode legacy presence");
+        assert!(re_encoded.get("model").is_none());
+        assert!(re_encoded.get("role").is_none());
 
         let work_dir = dir.join("work");
         std::fs::create_dir_all(&work_dir).unwrap();

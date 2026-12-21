@@ -138,6 +138,7 @@ mod stop_wait;
 pub mod stops;
 mod style_spec;
 pub mod subject_op;
+pub mod swarm;
 pub mod timeline_edit;
 mod timeline_ops;
 mod times;
@@ -244,6 +245,7 @@ pub struct AgentService {
     taste_log: Arc<TasteLog>,
     crew: Arc<crew::CrewRegistry>,
     chat: Arc<chat::ChatManager>,
+    swarm: Arc<swarm::SwarmManager>,
     ready_probe: Arc<ready::ReadyProbe>,
     event_tx: broadcast::Sender<Value>,
     app_streams: Arc<AtomicUsize>,
@@ -301,6 +303,7 @@ impl AgentService {
         let taste_log = Arc::new(TasteLog::new(taste_dir));
         let crew_reg = Arc::new(crew::CrewRegistry::open(&agent_dir));
         let chat_mgr = Arc::new(chat::ChatManager::new(data_dir));
+        let swarm_mgr = Arc::new(swarm::SwarmManager::new(data_dir.clone()));
         let ready_probe = Arc::new(ready::ReadyProbe::new(
             data_dir.clone(),
             config.repo_root.clone(),
@@ -320,6 +323,7 @@ impl AgentService {
             taste_log,
             crew: crew_reg,
             chat: chat_mgr,
+            swarm: swarm_mgr,
             ready_probe,
             event_tx,
             app_streams: Arc::new(AtomicUsize::new(0)),
@@ -647,6 +651,11 @@ impl AgentService {
     /// Access the per-project chat thread manager.
     pub fn chat(&self) -> &Arc<chat::ChatManager> {
         &self.chat
+    }
+
+    /// Access the per-project multi-agent swarm manager.
+    pub fn swarm(&self) -> &swarm::SwarmManager {
+        &self.swarm
     }
 
     /// Access the cached environment readiness prober.
