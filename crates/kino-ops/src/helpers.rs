@@ -928,12 +928,47 @@ fn extract_waiver_targets(op: &Map<String, Value>) -> Result<(String, Vec<String
     Ok((code, targets))
 }
 
+/// Check rules that cannot be silenced across the whole video with a wildcard (`"*"` or `"all"`)
+/// waiver. Agents must fix the underlying timing, framing, legibility, or craft issue instead
+/// (or justify a specific layer target where the rule allows it).
+pub const NO_WILDCARD_WAIVER_CODES: &[&str] = &[
+    "off_beat",
+    "repetitive_motion",
+    "monotone_caption_layout",
+    "fake_ui_mockup",
+    "void_text_monologue",
+    "crop_no_subject",
+    "hook_readable",
+    "music_stall",
+    "held_static",
+    "contrast",
+    "out_of_bounds",
+    "audio_clipping",
+    "clipping",
+];
+
+/// Maximum number of project-wide wildcard (`"*"` or `"all"`) waivers kept on one project.
+pub const MAX_WILDCARD_WAIVERS: usize = 4;
+
+fn is_wildcard_waiver_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    trimmed == "*" || trimmed.eq_ignore_ascii_case("all")
+}
+
 /// Add or replace quality check waivers.
 pub fn with_waiver(
     existing: Option<&[CheckWaiver]>,
     op: &Map<String, Value>,
 ) -> Result<Vec<CheckWaiver>, OpsError> {
     let (code, targets) = extract_waiver_targets(op)?;
+    let has_wildcard_target = targets.iter().any(|t| is_wildcard_waiver_target(t));
+    if has_wildcard_target
+        && NO_WILDCARD_WAIVER_CODES.contains(&code.trim().to_ascii_lowercase().as_str())
+    {
+        return Err(OpsError::Operation(format!(
+            "waive_check cannot use target \"*\" for '{code}'. Fix the underlying timing, framing, or craft issue (try check {{fix:\"auto\"}} or vary the edit) instead of silencing '{code}' across the whole video."
+        )));
+    }
     let reason = op
         .get("reason")
         .and_then(Value::as_str)
@@ -977,6 +1012,15 @@ pub fn with_waiver(
             detail: slot.clone(),
             extra: BTreeMap::new(),
         });
+    }
+    let wildcard_count = next
+        .iter()
+        .filter(|w| is_wildcard_waiver_target(&w.target))
+        .count();
+    if has_wildcard_target && wildcard_count > MAX_WILDCARD_WAIVERS {
+        return Err(OpsError::Operation(format!(
+            "waive_check would make {wildcard_count} wildcard (\"*\") waivers; a project keeps at most {MAX_WILDCARD_WAIVERS}. Fix the underlying findings (try check {{fix:\"auto\"}}) or target specific layers instead of waiving rules across the whole video."
+        )));
     }
     if next.len() > MAX_WAIVERS {
         return Err(OpsError::Operation(format!(

@@ -3040,3 +3040,157 @@ fn phase5_layers_camera_depth_material_procedural_textpath_depthcut_stemmix() {
         "inverted drumDropoutWindows must fail"
     );
 }
+
+#[test]
+fn waive_check_blocks_wildcard_on_objective_and_anti_slop_rules() {
+    let doc = doc_with_scene("s1");
+    let ctx = OperationContext::default();
+
+    for code in [
+        "off_beat",
+        "repetitive_motion",
+        "monotone_caption_layout",
+        "fake_ui_mockup",
+        "void_text_monologue",
+        "crop_no_subject",
+        "hook_readable",
+        "music_stall",
+        "held_static",
+        "contrast",
+        "out_of_bounds",
+        "audio_clipping",
+        "clipping",
+    ] {
+        for target in [json!("*"), json!("all"), json!(["L4", "*"])] {
+            let err = apply_operations(
+                &doc,
+                &[json!({
+                    "type": "waive_check",
+                    "code": code,
+                    "target": target,
+                    "reason": "trying to silence everything"
+                })],
+                &ctx,
+            )
+            .expect_err(&format!(
+                "wildcard waiver for '{code}' with target {target} must fail"
+            ));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(&format!(
+                    "waive_check cannot use target \"*\" for '{code}'."
+                )),
+                "unexpected error for {code}: {msg}"
+            );
+            assert!(
+                msg.contains("check {fix:\"auto\"}"),
+                "error should suggest check auto-fix for {code}: {msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn waive_check_allows_specific_layer_targets_and_caps_wildcard_waivers() {
+    let mut doc = doc_with_scene("s1");
+    let mut layer = create_layer_with_id(LayerType::Image, "L4");
+    layer.name = "Hero".to_string();
+    doc.scenes[0].layers.push(layer);
+    let ctx = OperationContext::default();
+
+    // Specific layer-targeted waivers remain allowed for layer-level rules.
+    let targeted = apply_operations(
+        &doc,
+        &[
+            json!({
+                "type": "waive_check",
+                "code": "held_static",
+                "target": "L4",
+                "reason": "intentional 1.2s end-card hold on L4"
+            }),
+            json!({
+                "type": "waive_check",
+                "code": "crop_no_subject",
+                "target": "L4",
+                "reason": "abstract texture background"
+            }),
+        ],
+        &ctx,
+    )
+    .expect("specific layer waivers must succeed");
+    assert_eq!(targeted.document.check_waivers.as_ref().unwrap().len(), 2);
+
+    // Legitimate workflow waivers with target "*" succeed up to MAX_WILDCARD_WAIVERS (4).
+    let with_four_wildcards = apply_operations(
+        &targeted.document,
+        &[
+            json!({
+                "type": "waive_check",
+                "code": "reference",
+                "target": "*",
+                "reason": "person approved skipping references"
+            }),
+            json!({
+                "type": "waive_check",
+                "code": "treatments",
+                "target": "*",
+                "reason": "single quick cutdown"
+            }),
+            json!({
+                "type": "waive_check",
+                "code": "review",
+                "target": "*",
+                "reason": "already approved in person"
+            }),
+            json!({
+                "type": "waive_check",
+                "code": "needs",
+                "target": "*",
+                "reason": "all footage already local"
+            }),
+        ],
+        &ctx,
+    )
+    .expect("4 legitimate wildcard waivers must succeed");
+    assert_eq!(
+        with_four_wildcards
+            .document
+            .check_waivers
+            .as_ref()
+            .unwrap()
+            .len(),
+        6
+    );
+
+    // Updating an existing wildcard waiver keeps count at 4 and succeeds.
+    let updated = apply_operations(
+        &with_four_wildcards.document,
+        &[json!({
+            "type": "waive_check",
+            "code": "reference",
+            "target": "*",
+            "reason": "updated reason for skipping references"
+        })],
+        &ctx,
+    )
+    .expect("updating an existing wildcard waiver at cap must succeed");
+    assert_eq!(updated.document.check_waivers.as_ref().unwrap().len(), 6);
+
+    // Adding a 5th wildcard waiver is rejected.
+    let err = apply_operations(
+        &updated.document,
+        &[json!({
+            "type": "waive_check",
+            "code": "default_font",
+            "target": "*",
+            "reason": "brand uses Inter"
+        })],
+        &ctx,
+    )
+    .expect_err("5th wildcard waiver must fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("at most 4"),
+        "expected wildcard cap message, got: {msg}"
+    );
+}
