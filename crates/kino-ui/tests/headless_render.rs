@@ -2102,9 +2102,10 @@ fn capture_model_swarm_recorder_qa_pngs() {
         RecorderTargetOption, SwarmSlotDraft,
     };
 
-    let out_dir = PathBuf::from(
-        "/Users/seane/.gemini/antigravity-cli/brain/a981e945-71a1-4532-9966-a6a4c8dcda03/scratch/ui-qa",
-    );
+    let out_dir = match std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA") {
+        Some(v) if !v.is_empty() && v != "1" => PathBuf::from(v),
+        _ => std::env::temp_dir().join("kino-ui-qa"),
+    };
     fs::create_dir_all(&out_dir).expect("create ui-qa dir");
 
     let base_models = || {

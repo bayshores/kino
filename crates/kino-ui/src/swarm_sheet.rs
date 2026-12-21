@@ -473,7 +473,8 @@ where
                             .items_center()
                             .cursor_pointer()
                             .text_size(px(11.5))
-                            .text_color(theme.fg2)
+                            .text_color(theme.fg1)
+                            .bg(theme.fg0.opacity(if dark { 0.05 } else { 0.04 }))
                             .child(control_wash(8.0, false, theme))
                             .on_click(move |_, window, cx| {
                                 on_rm(SwarmEvent::RemoveAgent(id_rm.clone()), window, cx);
