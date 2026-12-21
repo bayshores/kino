@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use kino_platform::helpers::{HelperDiscovery, HelperKind, RecorderHelper};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 
@@ -55,12 +56,75 @@ const MAX_ITEMS: usize = 2000;
 const THIN_TOLERANCE: f64 = 0.75;
 const DRAG_DISTANCE: f64 = 4.0;
 
+/// Real-time UI snapshot of the screen recorder state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingSnapshot {
+    pub active: bool,
+    pub paused: bool,
+    pub id: String,
+    pub target_label: String,
+    pub elapsed_secs: u64,
+    pub marks: usize,
+    pub clicks: usize,
+    pub last_saved_name: Option<String>,
+    pub last_saved_media_id: Option<String>,
+    pub last_saved_src: Option<String>,
+}
+
 struct Active {
     id: String,
     folder: PathBuf,
     name: String,
     project: Option<String>,
     started: std::time::Instant,
+    target_label: String,
+    paused: bool,
+    paused_at: Option<std::time::Instant>,
+    paused_total: std::time::Duration,
+    marks_count: usize,
+    clicks_count: usize,
+}
+
+impl Active {
+    fn elapsed_secs_at(&self, now: std::time::Instant) -> u64 {
+        let current_pause = self
+            .paused_at
+            .map(|t| now.saturating_duration_since(t))
+            .unwrap_or_default();
+        now.saturating_duration_since(self.started)
+            .saturating_sub(self.paused_total.saturating_add(current_pause))
+            .as_secs()
+    }
+
+    fn elapsed_secs(&self) -> u64 {
+        self.elapsed_secs_at(std::time::Instant::now())
+    }
+
+    fn pause(&mut self, now: std::time::Instant) {
+        if !self.paused {
+            self.paused = true;
+            self.paused_at = Some(now);
+        }
+    }
+
+    fn resume(&mut self, now: std::time::Instant) {
+        if self.paused {
+            if let Some(paused_at) = self.paused_at.take() {
+                self.paused_total = self
+                    .paused_total
+                    .saturating_add(now.saturating_duration_since(paused_at));
+            }
+            self.paused = false;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SavedSummary {
+    name: String,
+    media_id: String,
+    src: String,
 }
 
 /// What a finished recording left in the media library.
@@ -79,7 +143,51 @@ struct State {
     active: Option<Active>,
     // The last recording a stop rule or the person finished, told at the next status or stop.
     last_done: Option<Done>,
+    last_saved: Option<SavedSummary>,
     recovered: bool,
+}
+
+impl State {
+    fn snapshot(&self) -> RecordingSnapshot {
+        let (last_saved_name, last_saved_media_id, last_saved_src) = match &self.last_saved {
+            Some(saved) => (
+                Some(saved.name.clone()),
+                Some(saved.media_id.clone()),
+                Some(saved.src.clone()),
+            ),
+            None => (None, None, None),
+        };
+        match &self.active {
+            Some(active) => RecordingSnapshot {
+                active: true,
+                paused: active.paused,
+                id: active.id.clone(),
+                target_label: active.target_label.clone(),
+                elapsed_secs: active.elapsed_secs(),
+                marks: active.marks_count,
+                clicks: active.clicks_count,
+                last_saved_name,
+                last_saved_media_id,
+                last_saved_src,
+            },
+            None => RecordingSnapshot {
+                last_saved_name,
+                last_saved_media_id,
+                last_saved_src,
+                ..RecordingSnapshot::default()
+            },
+        }
+    }
+
+    fn record_saved(&mut self, name: String, media_id: &str) {
+        if !media_id.is_empty() {
+            self.last_saved = Some(SavedSummary {
+                name,
+                src: format!("/api/media/{media_id}"),
+                media_id: media_id.to_string(),
+            });
+        }
+    }
 }
 
 /// The recorder an [`AgentService`] keeps: one recording at a time.
@@ -103,11 +211,27 @@ impl Recorder {
         *self.helper_path.lock().expect("recorder helper path") = Some(path.into());
     }
 
-    /// The seconds the recording running now has run, if one runs. A step in progress (a stop
-    /// finishing its files) answers `None` rather than waiting.
+    /// Non-blocking snapshot of the recorder state for the UI. Returns the idle default if a
+    /// recorder step holds the lock briefly.
+    pub fn snapshot(&self) -> RecordingSnapshot {
+        self.state
+            .try_lock()
+            .map(|state| state.snapshot())
+            .unwrap_or_default()
+    }
+
+    /// Dismiss the last saved recording notice without blocking the UI thread.
+    pub fn clear_last_saved(&self) {
+        if let Ok(mut state) = self.state.try_lock() {
+            state.last_saved = None;
+        }
+    }
+
+    /// The seconds the recording running now has run (excluding paused time), if one runs. A
+    /// step in progress (a stop finishing its files) answers `None` rather than waiting.
     pub fn active_seconds(&self) -> Option<u64> {
         let state = self.state.try_lock().ok()?;
-        state.active.as_ref().map(|a| a.started.elapsed().as_secs())
+        state.active.as_ref().map(Active::elapsed_secs)
     }
 
     fn connect(
@@ -191,6 +315,7 @@ impl Recorder {
         match kept {
             Ok(mut done) => {
                 done.id = active.id;
+                state.record_saved(active.name, &done.media_id);
                 Some(done)
             }
             Err(error) => Some(Done {
@@ -404,6 +529,9 @@ impl Recorder {
                         let mark = self
                             .call(state, svc, "mark", json!({ "label": label }))
                             .await?;
+                        if let Some(active) = state.active.as_mut() {
+                            active.marks_count = active.marks_count.saturating_add(1);
+                        }
                         let at = mark.get("t").and_then(Value::as_f64).unwrap_or(0.0);
                         let shown = mark
                             .get("label")
@@ -420,6 +548,14 @@ impl Recorder {
                     }
                     "pause" | "resume" => {
                         let answer = self.call(state, svc, name, json!({})).await?;
+                        if let Some(active) = state.active.as_mut() {
+                            let now = std::time::Instant::now();
+                            if name == "pause" {
+                                active.pause(now);
+                            } else {
+                                active.resume(now);
+                            }
+                        }
                         let text = if name == "pause" {
                             "paused: this part is cut out of the video; resume with options:{step:\"resume\"}"
                         } else {
@@ -429,6 +565,20 @@ impl Recorder {
                     }
                     "status" => {
                         let status = self.call(state, svc, "status", json!({})).await?;
+                        if let Some(active) = state.active.as_mut() {
+                            if let Some(clicks) = json_count(status.get("clicks")) {
+                                active.clicks_count = clicks;
+                            }
+                            if let Some(marks) = json_count(status.get("marks")) {
+                                active.marks_count = marks;
+                            }
+                            let now = std::time::Instant::now();
+                            match status.get("state").and_then(Value::as_str) {
+                                Some("paused") => active.pause(now),
+                                Some("recording") => active.resume(now),
+                                _ => {}
+                            }
+                        }
                         let n = |k: &str| status.get(k).and_then(Value::as_f64).unwrap_or(0.0);
                         let text = format!(
                             "{} {}: {} clicks, {} marks",
@@ -532,12 +682,19 @@ impl Recorder {
             .chars()
             .take(120)
             .collect();
+        let target_label = format_target_label(status.get("target"));
         state.active = Some(Active {
             id: id.clone(),
             folder,
             name,
             project: project.clone(),
             started: std::time::Instant::now(),
+            target_label,
+            paused: false,
+            paused_at: None,
+            paused_total: std::time::Duration::ZERO,
+            marks_count: 0,
+            clicks_count: 0,
         });
         svc.emit_event(
             json!({ "type": "recording", "state": "recording", "id": id, "project": project }),
@@ -564,6 +721,66 @@ impl Recorder {
             "recording {id}: {target} ({rules}).{missing} Mark each step with project {{action:\"record\", options:{{step:\"mark\", label:\"<what happens>\"}}}}; stop with options:{{step:\"stop\"}}."
         );
         Ok((status, text))
+    }
+}
+
+fn json_count(value: Option<&Value>) -> Option<usize> {
+    let v = value?;
+    if let Some(u) = v.as_u64() {
+        return usize::try_from(u).ok();
+    }
+    v.as_f64()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| n.round() as usize)
+}
+
+/// Concise, human-readable label for a recording target shown in the UI.
+pub fn format_target_label(target: Option<&Value>) -> String {
+    let kind = target.and_then(|t| t.get("kind")).and_then(Value::as_str);
+    match kind {
+        Some("window") => {
+            let app = target
+                .and_then(|t| t.get("app"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let title = target
+                .and_then(|t| t.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (app, title) {
+                (Some(app), Some(title)) if title != app => {
+                    let short = if title.chars().count() > 40 {
+                        let prefix: String = title.chars().take(37).collect();
+                        format!("{prefix}...")
+                    } else {
+                        title.to_string()
+                    };
+                    format!("{app}: {short}")
+                }
+                (Some(app), _) => app.to_string(),
+                (None, Some(title)) => title.to_string(),
+                (None, None) => "Window".to_string(),
+            }
+        }
+        Some("area") => "Screen area".to_string(),
+        _ => {
+            let display_id = target
+                .and_then(|t| t.get("displayId"))
+                .and_then(|v| match v {
+                    Value::Number(n) => n.as_u64().map(|u| u.to_string()),
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    }
+                    _ => None,
+                });
+            match display_id {
+                Some(id) => format!("Display {id}"),
+                None => "Display".to_string(),
+            }
+        }
     }
 }
 
@@ -1023,4 +1240,159 @@ pub fn recording_for(svc: &AgentService, media_id: &str) -> Option<Value> {
     kino_schema::recording::validate_recording_value(&value, "recording")
         .ok()
         .map(|()| value)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+
+    use super::{Active, RecordingSnapshot, State, format_target_label};
+
+    fn test_active(started: Instant) -> Active {
+        Active {
+            id: "rec-1".into(),
+            folder: std::path::PathBuf::from("/tmp/rec-1.kinorec"),
+            name: "Take 1".into(),
+            project: None,
+            started,
+            target_label: "Cursor: app.tsx".into(),
+            paused: false,
+            paused_at: None,
+            paused_total: Duration::ZERO,
+            marks_count: 0,
+            clicks_count: 0,
+        }
+    }
+
+    #[test]
+    fn recording_snapshot_default_is_idle() {
+        let snap = RecordingSnapshot::default();
+        assert!(!snap.active);
+        assert!(!snap.paused);
+        assert!(snap.id.is_empty());
+        assert!(snap.target_label.is_empty());
+        assert_eq!(snap.elapsed_secs, 0);
+        assert_eq!(snap.marks, 0);
+        assert_eq!(snap.clicks, 0);
+        assert_eq!(snap.last_saved_name, None);
+        assert_eq!(snap.last_saved_media_id, None);
+        assert_eq!(snap.last_saved_src, None);
+    }
+
+    #[test]
+    fn format_target_label_handles_window_display_and_area() {
+        assert_eq!(
+            format_target_label(Some(&json!({ "kind": "window", "app": "Cursor" }))),
+            "Cursor"
+        );
+        assert_eq!(
+            format_target_label(Some(&json!({
+                "kind": "window",
+                "app": "Cursor",
+                "title": "app.tsx"
+            }))),
+            "Cursor: app.tsx"
+        );
+        assert_eq!(
+            format_target_label(Some(&json!({
+                "kind": "window",
+                "app": "Cursor",
+                "title": "Cursor"
+            }))),
+            "Cursor"
+        );
+        assert_eq!(
+            format_target_label(Some(&json!({
+                "kind": "window",
+                "app": "Cursor",
+                "title": "   "
+            }))),
+            "Cursor"
+        );
+        assert_eq!(
+            format_target_label(Some(&json!({ "kind": "display", "displayId": 1 }))),
+            "Display 1"
+        );
+        assert_eq!(
+            format_target_label(Some(&json!({ "kind": "display" }))),
+            "Display"
+        );
+        assert_eq!(
+            format_target_label(Some(&json!({ "kind": "area", "displayId": 1 }))),
+            "Screen area"
+        );
+        assert_eq!(format_target_label(None), "Display");
+    }
+
+    #[test]
+    fn pause_and_resume_freeze_elapsed_timer() {
+        let t0 = Instant::now();
+        let mut active = test_active(t0);
+
+        assert_eq!(active.elapsed_secs_at(t0 + Duration::from_secs(5)), 5);
+
+        // Pause at t0 + 5s; elapsed stays frozen at 5s while paused.
+        active.pause(t0 + Duration::from_secs(5));
+        assert!(active.paused);
+        assert_eq!(active.elapsed_secs_at(t0 + Duration::from_secs(12)), 5);
+
+        // Calling pause again while paused does not reset paused_at.
+        active.pause(t0 + Duration::from_secs(10));
+        assert_eq!(active.elapsed_secs_at(t0 + Duration::from_secs(15)), 5);
+
+        // Resume at t0 + 15s (10s paused); at t0 + 18s elapsed is 8s.
+        active.resume(t0 + Duration::from_secs(15));
+        assert!(!active.paused);
+        assert_eq!(active.paused_total, Duration::from_secs(10));
+        assert_eq!(active.elapsed_secs_at(t0 + Duration::from_secs(18)), 8);
+
+        // Second pause/resume cycle accumulates paused_total cleanly.
+        active.pause(t0 + Duration::from_secs(18));
+        active.resume(t0 + Duration::from_secs(23));
+        assert_eq!(active.paused_total, Duration::from_secs(15));
+        assert_eq!(active.elapsed_secs_at(t0 + Duration::from_secs(25)), 10);
+
+        // Calling resume again while running is a no-op.
+        active.resume(t0 + Duration::from_secs(30));
+        assert_eq!(active.paused_total, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn snapshot_exposes_and_clears_last_saved_fields() {
+        let mut state = State::default();
+        assert_eq!(state.snapshot(), RecordingSnapshot::default());
+
+        // Empty media_id does not record a saved summary.
+        state.record_saved("Broken take".into(), "");
+        assert_eq!(state.snapshot().last_saved_media_id, None);
+
+        let mut active = test_active(Instant::now());
+        active.marks_count = 3;
+        active.clicks_count = 7;
+        state.active = Some(active);
+        let running = state.snapshot();
+        assert!(running.active);
+        assert!(!running.paused);
+        assert_eq!(running.id, "rec-1");
+        assert_eq!(running.target_label, "Cursor: app.tsx");
+        assert_eq!(running.marks, 3);
+        assert_eq!(running.clicks, 7);
+
+        // Recording finishes and populates last_saved.
+        state.active = None;
+        state.record_saved("Export flow".into(), "med-42");
+        let after = state.snapshot();
+        assert!(!after.active);
+        assert_eq!(after.marks, 0);
+        assert_eq!(after.clicks, 0);
+        assert_eq!(after.last_saved_name.as_deref(), Some("Export flow"));
+        assert_eq!(after.last_saved_media_id.as_deref(), Some("med-42"));
+        assert_eq!(after.last_saved_src.as_deref(), Some("/api/media/med-42"));
+
+        // Clearing removes the saved-take notice.
+        state.last_saved = None;
+        assert_eq!(state.snapshot(), RecordingSnapshot::default());
+    }
 }
