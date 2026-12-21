@@ -2481,7 +2481,11 @@ pub(crate) fn pre_action_cheat_sheet(
     }
 
     lines.push(
-        "  avoid: never draw fake CSS/HTML window cards or skeleton bars from shapes/scripts, and never fade sequential centered text on a dark/dot-grid void; lead with real screenshots or footage."
+        "  avoid: fake UI cards or void text monologues; scale/rotation pivot at layer center (w/2,h/2) (never shift x/y to re-center a zoom); no repeated slow Ken-Burns scale pushes (repetitive_motion), no 4+ same-corner titles (monotone_caption_layout), no wildcard * waivers on off_beat/craft errors."
+            .to_string(),
+    );
+    lines.push(
+        "  craft: drive from saved RefDna (compose {from:\"dna\"}) + real screens/footage; product trailers need 3-act clarity: Act 1 hook + name, Act 2 3 feature chapters (full-frame kinetic type + 1 clear screen each), Act 3 beat-locked climax + clean end card."
             .to_string(),
     );
 
@@ -3087,6 +3091,10 @@ mod tests {
         assert!(text.contains("turn @6.4s"), "{text}");
         assert!(text.contains("drop @12.8s"), "{text}");
         assert!(text.contains("contrast"), "{text}");
+        assert!(text.contains("layer center (w/2,h/2)"), "{text}");
+        assert!(text.contains("repetitive_motion"), "{text}");
+        assert!(text.contains("monotone_caption_layout"), "{text}");
+        assert!(text.contains("3-act clarity"), "{text}");
         assert!(text.contains("ready next:"), "{text}");
         // Must steer away from dark polarity and Sporting Grotesque from prev house entry.
         assert!(

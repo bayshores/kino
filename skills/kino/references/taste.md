@@ -2,7 +2,7 @@
 
 What the checks measure, and how to keep a video small.
 
-Contents: Taste · Basics and style · Keep it small · Polish (what a viewer calls sloppy)
+Contents: Taste · Basics and style · 3-Act Product Trailer Clarity & Shot Grammar Variety · Keep it small · Polish (what a viewer calls sloppy)
 
 ## Taste
 
@@ -72,6 +72,24 @@ Contents: Taste · Basics and style · Keep it small · Polish (what a viewer ca
   fastest point of a move (cut on action). `cut_motivation` warns when over 40% of 8+ cuts have none.
 - Vary the busyness every 2-bar phrase: a hold, a stutter, a beat of stillness, then a release.
   With a rhythm, `rhythm_arc` warns on 3 phrases in a row with about the same count of visual events.
+
+## 3-Act Product Trailer Clarity & Shot Grammar Variety
+
+- Ban Ken-Burns zoom-drift spam (`scale 1.0 -> 1.14` repeated across consecutive shots:
+  `repetitive_motion` blocks final render) and ban the bottom-left corner subtitle treadmill
+  (stamping 4+ plain titles in the same corner over a dark scrim while jumping randomly between
+  screens: `monotone_caption_layout` blocks final render).
+- Structure product trailers into clear 3-act clarity driven by saved `RefDna`
+  (`compose {from:"dna"}`):
+  - **Act 1 (Hook, 0-20%)**: Open on the product name and one crisp hook over real hero footage
+    or a focused screen reveal so viewers know what the product does within 2 seconds.
+  - **Act 2 (Chaptered Features, 20-75%)**: Build 3 distinct feature chapters. Open each chapter
+    with a full-frame kinetic title card (varying scale, layout, or polarity), then show 1 clean
+    real screen or macro crop (`screen-detail`, `cut_out`, 3D `tilt`) proving that feature.
+  - **Act 3 (Beat-Locked Climax & End Card, 75-100%)**: Escalate into the drop with varied shot
+    grammar (beat-snap punch-ins, optical transitions `whip-pan`/`whip-zoom`/`match-motion`,
+    kinetic type hits), then resolve on a clean held end card + logo.
+- Never wildcard-waive (`waive_check {target:"*"}`) `off_beat` or craft gates; fix the edit.
 
 ## Keep it small
 

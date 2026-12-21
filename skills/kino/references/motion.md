@@ -3,6 +3,23 @@
 What a still frame cannot show: a push, a dip, a sliver at the edge, a chopped move. `check`
 judges it (the camera rules); `look` lets you see it.
 
+## Center-pivot transforms & studio camera moves
+
+- **Center pivot by default**: `x`/`y` are top-left scene pixels, while `scale` (`scaleX`/`scaleY`)
+  and `rotation` already pivot around layer center `(width/2, height/2)` unless `anchor` is set.
+  Never subtract or offset `x`/`y` during a `scale` animation to "re-center" a zoom: doing so
+  causes diagonal sideways drift on every frame.
+- **Contrast Ken-Burns drift against studio camera moves**: Repeating slow `scale 1.0 -> 1.14`
+  Ken-Burns pushes across consecutive shots triggers `repetitive_motion` and flattens pacing.
+  Vary shot grammar every 1-2 beats instead:
+  - **Beat-locked snap punch-in + hold**: quick `0.15s` `ease-out` scale punch landing on the beat
+    (`Align::Land`), then a crisp locked hold.
+  - **3D `tilt` perspective sweep**: subtle yaw/pitch reveal across hero screens ([tilt](tilt.md)).
+  - **Optical transitions**: `whip-pan`, `whip-zoom`, or `match-motion` across section turns
+    ([moves](moves.md)).
+  - **Full-frame kinetic type breaks**: bold full-frame chapter titles between live screens to
+    reset visual rhythm.
+
 ## Motion checks
 
 Camera rules read the model at 30 samples a second (no render).
