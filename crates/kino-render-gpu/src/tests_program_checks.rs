@@ -738,7 +738,8 @@ fn after_an_edit_a_check_draws_only_what_it_touched() {
     );
     assert_eq!(check(&doc, Some(&shelf)), (first, 0));
 
-    let edits: [(&str, fn(&mut Document)); 3] = [
+    type Edit = fn(&mut Document);
+    let edits: [(&str, Edit); 3] = [
         ("a hidden text a program reads", |doc| {
             doc.scenes[0].layers[4].text = "Changed".to_string();
         }),
