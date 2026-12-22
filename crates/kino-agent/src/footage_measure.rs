@@ -369,8 +369,9 @@ fn measure_video(
                 / gray.len().max(1) as f64
         });
         previous = Some(gray);
-        samples
-            .push(json!({ "t": r3(from + index as f64 / FPS), "luma": r3(luma), "change": r3(change) }));
+        samples.push(
+            json!({ "t": r3(from + index as f64 / FPS), "luma": r3(luma), "change": r3(change) }),
+        );
         if let Some(runs) = runs.as_mut() {
             let mut jobs = if index > 0 { MeasureJobs::FLOW } else { 0 };
             if index.is_multiple_of(2) {

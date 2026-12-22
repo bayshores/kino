@@ -45,6 +45,7 @@ pub mod edit;
 mod explore;
 mod explore_grow;
 mod face_at_call;
+mod film_words;
 mod final_gates;
 mod font_catalog;
 mod font_help;
@@ -10191,13 +10192,30 @@ done
         let times: Vec<f64> = (0..30).map(|i| f64::from(i) / 10.0).collect();
         let many = look(json!({ "mode": "source", "layer": "moving.mp4", "times": times })).await;
         let many = many.expect("source at times");
-        let rest = "look {mode:\"source\", layer:\"moving.mp4\", times:[2.4, 2.5, 2.6, 2.7, 2.8, 2.9]}";
+        let rest =
+            "look {mode:\"source\", layer:\"moving.mp4\", times:[2.4, 2.5, 2.6, 2.7, 2.8, 2.9]}";
         assert_eq!(many.next.as_deref(), Some(rest));
         assert!(
             many.text
                 .contains("not drawn: 6 more times (24 a picture); look {"),
             "{}",
             many.text
+        );
+        // Words over an imported film: without the image model it says what is missing, and the
+        // next call shows the film's pictures.
+        let words = json!({ "topic": "footage", "scan": "moving.mp4", "want": "a red square" });
+        let words = call(ToolVerb::Library, words).await.expect("words");
+        assert_eq!(words.error_code.as_deref(), Some("unavailable"));
+        assert!(
+            words
+                .text
+                .contains("\"a red square\" was not looked for in moving.mp4. Kino's image model is not on this computer: put tokenizer.json"),
+            "{}",
+            words.text
+        );
+        assert_eq!(
+            words.next.as_deref(),
+            Some("look {\"mode\":\"source\",\"layer\":\"moving.mp4\"}")
         );
         let said = look(json!({ "mode": "source", "layer": "moving.mp4" }))
             .await

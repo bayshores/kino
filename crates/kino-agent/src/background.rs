@@ -32,7 +32,10 @@ pub fn set_worker(program: PathBuf) {
 
 /// The program to hand a render to, when this process ends with its call.
 pub(crate) fn worker() -> Option<&'static Path> {
-    WORKER.get().filter(|_| ends_with_call()).map(PathBuf::as_path)
+    WORKER
+        .get()
+        .filter(|_| ends_with_call())
+        .map(PathBuf::as_path)
 }
 
 /// Whether this process ends with its call, so nothing goes on after the answer.
@@ -42,11 +45,7 @@ pub(crate) fn ends_with_call() -> bool {
 
 /// How long a call waits for its work before it answers "still being made".
 pub(crate) fn patience(usual: Duration) -> Duration {
-    if ends_with_call() {
-        LONGEST
-    } else {
-        usual
-    }
+    if ends_with_call() { LONGEST } else { usual }
 }
 
 /// `tokio::spawn` for work whose result a later call reads.

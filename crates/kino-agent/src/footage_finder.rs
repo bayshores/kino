@@ -79,6 +79,8 @@ const TEXT_SHARE: f64 = 0.5;
 const SUBTITLE_SHARE: f64 = 0.15;
 const SAME_RANGE: f64 = 0.5;
 const TOUCH_SECONDS: f64 = 0.1;
+/// What one standard deviation nearer to the asked words adds to a shot's score.
+const MATCH_WEIGHT: f64 = 10.0;
 const TAG_ONLY: [&str; 2] = ["logo", "dark"];
 
 pub(crate) const REUSED_LINE: &str = "already on this computer: reused";
@@ -1878,7 +1880,7 @@ fn work_folder(data_dir: &Path, id: &str, windows: &[Window]) -> std::io::Result
         .filter(|path| *path != folder)
         .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
         .collect();
-    others.sort_by(|a, b| b.0.cmp(&a.0));
+    others.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     for (_, old) in others.iter().skip(WORK_FOLDERS_MOST - 1) {
         let _ = std::fs::remove_dir_all(old);
     }
@@ -1950,7 +1952,11 @@ fn open_film(file: &Path, span: f64, whole: bool) -> Result<Film, String> {
         width: f64::from(facts.width.unwrap_or(0)),
         height: f64::from(facts.height.unwrap_or(0)),
         duration,
-        lead: if whole { 0.0 } else { (duration - span).max(0.0) },
+        lead: if whole {
+            0.0
+        } else {
+            (duration - span).max(0.0)
+        },
         shots: shots.iter().map(|s| (s.start, s.end)).collect(),
         until: 0.0,
         samples: Vec::new(),
@@ -2090,7 +2096,10 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
     }
     let measured = measure_films(&ask, &job, &title, &files, whole).await;
     // Kept only when a later call goes on with it.
-    if !measured.as_ref().is_ok_and(|scan| scan["partial"].is_object()) {
+    if !measured
+        .as_ref()
+        .is_ok_and(|scan| scan["partial"].is_object())
+    {
         let _ = std::fs::remove_dir_all(&work);
     }
     measured
@@ -2166,26 +2175,57 @@ async fn measure_films(
                 break;
             }
             if ask.is_over() {
-                return save_films(ask, title, files, &films, Some((looked, total))).await;
+                return save_films(ask, title, files, &films, Some((looked, total)), None).await;
             }
             if saved.elapsed() >= SAVE_EVERY {
-                let part = save_films(ask, title, files, &films, Some((looked, total))).await?;
+                let part =
+                    save_films(ask, title, files, &films, Some((looked, total)), None).await?;
                 *job.part.lock().unwrap_or_else(|e| e.into_inner()) = Some(part);
                 saved = Instant::now();
             }
         }
     }
-    save_films(ask, title, files, &films, None).await
+    if ask.want.trim().is_empty() {
+        return save_films(ask, title, files, &films, None, None).await;
+    }
+    say(
+        job,
+        format!("Comparing the pictures with \"{}\".", ask.want.trim()),
+    );
+    let shots: Vec<crate::film_words::FilmShots> = films
+        .iter()
+        .zip(files)
+        .map(|(film, (_, _, file))| (file.clone(), film.duration, film.shots.clone()))
+        .collect();
+    let (data_dir, want) = (ask.data_dir.clone(), ask.want.trim().to_string());
+    let until = ask
+        .until
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(DOWNLOAD_LEAST_SECONDS as u64));
+    let near = tokio::task::spawn_blocking(move || {
+        crate::film_words::compare_films(&data_dir, &shots, &want, until)
+    })
+    .await
+    .map_err(blocking_failed)?;
+    let partial = matches!(near, Ok(None)).then_some((total, total));
+    let near = near.map(Option::unwrap_or_default);
+    save_films(ask, title, files, &films, partial, Some(near)).await
 }
 
 /// Ranks the measured shots and saves the scan. `partial`: the seconds measured, of how many.
+/// `near`: how near each stretch's shots are to `want`, or why the image model did not say.
 async fn save_films(
     ask: &ScanAsk,
     title: &str,
     files: &[(f64, f64, PathBuf)],
     films: &[Film],
     partial: Option<(f64, f64)>,
+    near: Option<Result<Vec<Vec<Option<f64>>>, String>>,
 ) -> Result<Value, Failure> {
+    let (near, model_why) = match near {
+        Some(Ok(near)) => (near, None),
+        Some(Err(why)) => (Vec::new(), Some(why)),
+        None => (Vec::new(), None),
+    };
     let mut vision = json!({ "faces": false, "text": false, "flow": false, "people": false, "foreground": false });
     let mut all: Vec<Value> = Vec::new();
     let mut stretches: Vec<Stretch> = Vec::new();
@@ -2232,16 +2272,20 @@ async fn save_films(
     let marks = scan_marks(&shot_lines);
     let mark_boxes: Vec<[f64; 4]> = marks.iter().filter_map(|m| box_of(&m["box"])).collect();
     for (index, (at, ranges, samples)) in stretches.iter().enumerate() {
-        for (start, end) in ranges {
+        for (shot, (start, end)) in ranges.iter().enumerate() {
             let mut row = shot_facts(*start, *end, samples, &mark_boxes);
             row["start"] = json!(round3((at + start).max(0.0)));
             row["end"] = json!(round3(at + end));
             // Where its still is: the stretch file and the shot's middle in it (not saved).
             row["_still"] = json!([index, (start + end) / 2.0]);
+            if let Some(near) = near.get(index).and_then(|n| n.get(shot)).copied().flatten() {
+                row["_near"] = json!(near);
+            }
             all.push(row);
         }
     }
-    let ranked = rank_shots(all);
+    let mut ranked = rank_shots(all);
+    let matched = rank_by_match(&mut ranked);
     let before = crate::footage_scans::read_scan(&ask.data_dir, &ask.id);
     let known: Vec<Value> = before
         .as_ref()
@@ -2273,7 +2317,7 @@ async fn save_films(
         .map(|(shot, (n, start, end))| {
             let mut row = json!({
                 "n": n, "start": start, "end": end, "motion": shot["motion"], "face": shot["face"],
-                "match": Value::Null, "score": shot["score"], "base": shot["base"], "flags": shot["flags"],
+                "match": shot["match"], "score": shot["score"], "base": shot["base"], "flags": shot["flags"],
             });
             if let Some(luma) = number(shot.get("luma")) {
                 row["luma"] = json!(luma);
@@ -2363,12 +2407,13 @@ async fn save_films(
         "scannedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         "windows": windows_seen,
         "vision": vision,
-        "model": Value::Null,
+        "model": matched.map(|_| kino_ml::embeddings::SIGLIP_MODEL),
+        "modelWhy": model_why,
         "drawn": false,
         "marks": marks,
-        "matchShown": false,
-        "matchBest": Value::Null,
-        "matchBar": Value::Null,
+        "matchShown": matched.is_some_and(|m| m.0 >= m.1),
+        "matchBest": matched.map(|m| m.0),
+        "matchBar": matched.map(|m| m.1),
         "skipped": skipped,
         "sheet": sheet,
         "shots": rows,
@@ -2686,6 +2731,36 @@ fn rank_shots(shots: Vec<Value>) -> Vec<Value> {
     rows
 }
 
+/// Puts the shots that show the asked words first, when the best clean one clearly beats the rest
+/// (each then carries its `match`). Answers the best and what it had to reach; None when the image
+/// model did not compare them.
+fn rank_by_match(rows: &mut [Value]) -> Option<(f64, f64)> {
+    let near: Vec<(usize, f64)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| Some((index, row["_near"].as_f64()?)))
+        .collect();
+    let values: Vec<f64> = near.iter().map(|(_, value)| *value).collect();
+    let over = crate::film_words::over_mean(&values)?;
+    let bar = round1(crate::film_words::match_bar(values.len()));
+    let best = near
+        .iter()
+        .zip(&over)
+        .filter(|((index, _), _)| clean_shot(&rows[*index]))
+        .map(|(_, over)| round1(*over))
+        .max_by(f64::total_cmp)?;
+    if best >= bar {
+        for ((index, _), over) in near.iter().zip(&over) {
+            let row = &mut rows[*index];
+            let base = number(row.get("base")).unwrap_or(0.0);
+            row["match"] = json!(round1(*over));
+            row["score"] = json!(round1(base + MATCH_WEIGHT * over));
+        }
+        rows.sort_by(compare_shots);
+    }
+    Some((best, bar))
+}
+
 fn overlap_of(a: (f64, f64), b: (f64, f64)) -> f64 {
     a.1.min(b.1) - a.0.max(b.0)
 }
@@ -2827,6 +2902,9 @@ pub(crate) fn shot_line(code: &str, shot: &Value) -> String {
             "no figure read (mask covers {cover}% of the picture)"
         ));
     }
+    if let Some(over) = number(shot.get("match")) {
+        parts.push(format!("match {over:+.1}"));
+    }
     let flags = flags_of(shot);
     if !flags.is_empty() {
         parts.push(flags.join(" "));
@@ -2964,11 +3042,15 @@ fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>, shown: &Sho
     )];
     if scan["partial"].is_object() {
         let time = |key: &str| clock_of(number(scan["partial"].get(key)).unwrap_or(0.0));
-        lines.push(format!(
-            "Not finished: {} of {} measured, and these shots are from that part. Send the same call again: it goes on from there.",
-            time("looked"),
-            time("of")
-        ));
+        lines.push(if scan["partial"]["looked"] == scan["partial"]["of"] {
+            "Not finished: every shot is measured, not yet compared with the words. Send the same call again: it goes on from there.".to_string()
+        } else {
+            format!(
+                "Not finished: {} of {} measured, and these shots are from that part. Send the same call again: it goes on from there.",
+                time("looked"),
+                time("of")
+            )
+        });
     }
     if !shown.view.line.is_empty() {
         lines.push(shown.view.line.clone());
@@ -3008,11 +3090,18 @@ fn scan_text(candidate: &Value, scan: &Value, heard: Option<&Heard>, shown: &Sho
         lines.push("Faces: not read on drawn footage.".to_string());
     }
     let want = text_of(scan.get("want"));
-    if !want.is_empty() && scan["matchShown"] != Value::Bool(true) {
-        lines.push(format!(
-            "The image model did not run, so \"{want}\" was not looked for: shots rank on motion{} and clean frames.",
-            if drawn { "" } else { ", faces" }
-        ));
+    let best = number(scan.get("matchBest")).zip(number(scan.get("matchBar")));
+    if !want.is_empty() && !scan["partial"].is_object() && scan["matchShown"] != Value::Bool(true) {
+        let faces = if drawn { "" } else { ", faces" };
+        lines.push(match best {
+            Some((best, bar)) => format!(
+                "No visual match for \"{want}\" (closest {best:+.1}, a match needs {bar:+.1}): shots rank on motion{faces} and clean frames."
+            ),
+            None => format!(
+                "The image model did not run, so \"{want}\" was not looked for: shots rank on motion{faces} and clean frames. {}",
+                text_of(scan.get("modelWhy"))
+            ).trim_end().to_string(),
+        });
     }
     if !shots.is_empty() {
         lines.push(format!("Stills: look {{mode:\"source\", ref:\"{code}\"}}"));
@@ -3204,14 +3293,37 @@ async fn scan(
         return crate::footage_shots::scan_all(svc, project_id, input).await;
     }
     let Some(asked) = parse_ref(&asked_text) else {
-        return Ok(refuse(
-            "bad_input",
-            format!(
-                "scan is \"top\", a code such as F1, or yt:<id>; \"{}\" is none of these.",
-                short(&asked_text, 40)
-            ),
-            Some(scan_call("top")),
-        ));
+        let records = svc.media().read_all_records()?;
+        let record =
+            crate::look_frames::record_named_with_footage(&records, project_id, &asked_text, None);
+        let Some(record) = record else {
+            return Ok(refuse(
+                "bad_input",
+                format!(
+                    "scan is \"top\", a code such as F1, yt:<id> or an imported file's name; \"{}\" is none of these.",
+                    short(&asked_text, 40)
+                ),
+                Some(scan_call("top")),
+            ));
+        };
+        let words = |want: String| {
+            let fields = [
+                ("topic", json!("footage")),
+                ("scan", json!(asked_text)),
+                ("want", json!(want)),
+            ];
+            call_text("library", &fields)
+        };
+        let want = short(&one_line(&text_of(input.get("want"))), 160);
+        if want.is_empty() {
+            return Ok(refuse(
+                "bad_input",
+                "An imported file is searched by words: say in want what the camera sees.",
+                Some(words("<who or what is in the picture>".into())),
+            ));
+        }
+        let repeat = words(want.clone());
+        return crate::film_words::find(svc, record, &want, repeat).await;
     };
     let footage = footage_of(&svc.agent_state().read(project_id).await?);
     let mut candidate = find_candidate(&footage, &asked);
@@ -3745,6 +3857,14 @@ mod tests {
             shots.sort_by_key(|s| s["n"].as_u64());
             shots.iter().map(|s| s["end"].clone()).collect()
         };
+        // Three shots compared with the words: one is far nearer, and leads with its match.
+        let shot = |start: f64, near: f64| json!({ "start": start, "end": start + 2.0, "motion": 50, "luma": 0.5, "_near": near });
+        let mut rows = rank_shots(vec![shot(0.0, 0.1), shot(2.0, 0.1), shot(4.0, 0.3)]);
+        assert_eq!(rank_by_match(&mut rows), Some((1.4, 1.3)));
+        assert_eq!(
+            (&rows[0]["start"], &rows[0]["match"]),
+            (&json!(4.0), &json!(1.4))
+        );
         let part = measure_films(&ask, &job, "Long", &files, true).await;
         let part = part.unwrap_or_else(|_| panic!("a part"));
         assert_eq!(part["partial"], json!({ "looked": 60.0, "of": 100.0 }));
