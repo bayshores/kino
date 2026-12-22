@@ -1,6 +1,6 @@
-//! Every program ends in bounded time. A per-pixel count of turns, shared by all its loops, breaks
-//! out of a loop once it runs out, and a turn that does more work counts as more turns. Work
-//! outside loops (functions that call functions) is added up before the program is accepted.
+//! Every program ends in bounded time. A per-pixel count of operations, shared by all its loops,
+//! breaks out of a loop once it runs out. Work outside loops (functions that call functions) is
+//! added up before the program is accepted.
 
 use std::collections::HashMap;
 
@@ -9,11 +9,11 @@ use naga::{
     MemoryDecorations, Module, Range, Scalar, Span, Statement, Type, TypeInner,
 };
 
-/// Work of one loop turn, in shader operations. A turn with more counts as several.
-const TURN_WORK: u64 = 200;
+/// The least one loop turn counts, in shader operations: the turn itself costs something too.
+const TURN_WORK: u64 = 20;
 
-/// The variable of `prelude.wgsl` that holds a pixel's turns.
-const COUNTER: &str = "k_turns";
+/// The variable of `prelude.wgsl` that holds what a pixel's loops spent.
+const COUNTER: &str = "k_spent";
 
 type Works = HashMap<Handle<Function>, u64>;
 
@@ -129,7 +129,7 @@ fn guard_block(
                     works,
                     false,
                 ));
-                let cost = (work / TURN_WORK).clamp(1, u64::from(limit)) as u32;
+                let cost = work.clamp(TURN_WORK, u64::from(limit)) as u32;
                 let mut counted = Block::from_vec(count_turn(function, counter, limit, cost));
                 let mut body = guard_block(body, function, counter, limit, works);
                 counted.append(&mut body);
@@ -146,7 +146,7 @@ fn guard_block(
     out
 }
 
-/// Adds the turn count to every loop of every function in `module`, and gives the most work an
+/// Adds the count to every loop of every function in `module`, and gives the most work an
 /// entry point does outside its loops' extra turns.
 pub(crate) fn limit_loops(module: &mut Module, limit: u32) -> u64 {
     let ty = module.types.insert(

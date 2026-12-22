@@ -184,7 +184,7 @@ fn an_endless_loop_is_given_an_end() {
         .module
         .global_variables
         .iter()
-        .filter(|(_, v)| v.name.as_deref() == Some("k_turns"))
+        .filter(|(_, v)| v.name.as_deref() == Some("k_spent"))
         .count();
     assert_eq!(counters, 1);
 }

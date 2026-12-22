@@ -14,7 +14,7 @@ mod light;
 mod still;
 mod times;
 
-pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
+pub use assemble::{MAX_LOOP_WORK, Program, binding, compile};
 pub use grow::{Form, Grown, Wish, breed, grow, mutate};
 pub use header::{Bumps, Edge, Header, Input, Param, ParamKind, Units, read_color, read_header};
 pub use identity::{code_id, shape_id};

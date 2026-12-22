@@ -10,7 +10,7 @@ fn fs_paint(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let c_at = at.xy * k_u.res.zw;
     let uv = k_local(c_at);
     let c = paint(uv);
-    if (K_SHOW_CUT && k_turns > K_MOST_TURNS) { return vec4f(1.0, 0.0, 1.0, 1.0); }
+    if (K_SHOW_CUT && k_spent > K_MOST_WORK) { return vec4f(1.0, 0.0, 1.0, 1.0); }
     return k_write(c) * k_cover(uv, c_at);
 }
 //@ step

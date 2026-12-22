@@ -17,8 +17,9 @@ const ENTRIES: &str = include_str!("entries.wgsl");
 const FLY: &str = include_str!("fly.wgsl");
 const STAGE: &str = include_str!("stage.wgsl");
 
-/// Loop turns one pixel gets in total, over all loops of a program.
-pub const MAX_LOOP_TURNS: u32 = 6_000;
+/// Shader operations one pixel gets in total for the turns of all loops of a program: about a
+/// second of GPU time for a full HD frame whose every pixel spends it all.
+pub const MAX_LOOP_WORK: u32 = 1_200_000;
 
 /// Values kino sets before a program runs; a program reads them and never declares them.
 const GIVEN: [&str; 21] = [
@@ -608,7 +609,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     }
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
     let _ = writeln!(source, "const K_SHOW_CUT: bool = {};", header.show_cut);
-    let _ = writeln!(source, "const K_MOST_TURNS: u32 = {MAX_LOOP_TURNS}u;");
+    let _ = writeln!(source, "const K_MOST_WORK: u32 = {MAX_LOOP_WORK}u;");
     let _ = writeln!(source, "const K_SHOTS: bool = {};", header.shots);
     let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
     let _ = writeln!(source, "const K_TILES: bool = {};", header.units.is_none());
@@ -772,7 +773,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "`override` has no value here; use `const`, or `//! param` for a setting",
         ));
     }
-    let work = limit_loops(&mut module, MAX_LOOP_TURNS);
+    let work = limit_loops(&mut module, MAX_LOOP_WORK);
     if work > MAX_WORK {
         return Err(ProgramError::new(format!(
             "about {work} operations for every pixel (at most {MAX_WORK}): functions that call each other several times multiply; compute a value once and pass it on"
