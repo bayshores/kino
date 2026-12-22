@@ -1,7 +1,7 @@
 //! Sound effects from Openverse (https://api.openverse.org), commercially usable licenses only
 //! (`license_type=commercial`: CC0, CC BY and the like, never NC), and from Freesound when the
 //! person adds a free Freesound API key in kino Settings. It stays off until
-//! the person turns on "Web search for media" in Settings (`settings.sounds.search`).
+//! the person turns on "Find music and clips online" in Settings (`settings.sounds.search`).
 //!
 //! - `search(words)`: up to 10 sounds no longer than `max_seconds`, as `openverse:<id>` (and
 //!   `freesound:<id>`) lines the agent passes to project import.
@@ -335,7 +335,7 @@ fn ready(svc: &AgentService) -> Result<(), AgentError> {
     if !search_on(svc) {
         return Err(sound_error(
             "sound_search_off",
-            "Sound search is off: the person turns it on in kino Settings (web search). Until then, ask them for sound files and import those.",
+            "Sound search is off: only the person can turn it on, in kino Settings, \"Find music and clips online\". Without it: library {topic:\"sounds\", name:\"commons\", search} finds recordings, and library {topic:\"inspire\", kind:\"sounds\", search} sound effects.",
         ));
     }
     let until = *BLOCKED_UNTIL.lock().unwrap_or_else(|e| e.into_inner());

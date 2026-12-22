@@ -1,8 +1,10 @@
 //! Brief-driven soundtrack finder (`library {topic:"soundtrack"}`).
 //!
 //! Sources, reached only when asked:
+//! - Wikimedia Commons songs (`commons.rs`), always.
 //! - Openverse (CC0, CC BY, CC BY-SA, Public Domain Mark) and Internet Archive netlabels
-//!   (same usable licenses) by default when Settings web search (`sounds.search`) is on.
+//!   (same usable licenses) by default when the Settings switch "Find music
+//!   and clips online" (`sounds.search`) is on.
 //! - Optional YouTube search via `yt-dlp` only when explicitly asked (`source:"youtube"`,
 //!   `song:"<title> by <artist>"` / YouTube link / `yt:<id>`, `like:"yt:<id>"`, or `explore`).
 //!
@@ -69,6 +71,23 @@ const WORDS_KEPT: usize = 100;
 const DECODE_RATE: u32 = 22_050;
 const ENOUGH_MEASURED: usize = 3;
 const SONG_WAIT_MS: u64 = 12_000;
+/// The longest a song search waits for Wikimedia Commons.
+const COMMONS_WAIT: Duration = Duration::from_secs(20);
+/// What is off, whose choice it is, and what works without it.
+const SEARCH_OFF: &str = "Openverse and Internet Archive songs are off: only the person can turn them on, in kino Settings, \"Find music and clips online\". Without it: songs from Wikimedia Commons (this search), kino's own tracks (library {topic:\"music\"}) and the person's files.";
+
+/// One style that sits at a tempo (up to this BPM): files do not state their tempo, so a search
+/// that names one asks for the style first. One plain style each: a longer question is what
+/// Commons calls too busy.
+const TEMPO_STYLES: [(f64, &str); 7] = [
+    (72.0, "ambient"),
+    (100.0, "hip hop"),
+    (116.0, "funk"),
+    (128.0, "house music"),
+    (138.0, "techno"),
+    (156.0, "trance"),
+    (185.0, "drum and bass"),
+];
 
 const FILE_HOSTS: [&str; 5] = [
     "jamendo.com",
@@ -189,7 +208,7 @@ fn openverse_api() -> String {
         .unwrap_or_else(|| OPENVERSE_API.to_string())
 }
 
-fn archive_api() -> String {
+pub(crate) fn archive_api() -> String {
     STUBS
         .lock()
         .ok()
@@ -241,8 +260,9 @@ static OPENVERSE_ID_RE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^openverse:(
 static YT_ID_RE: LazyLock<Regex> = LazyLock::new(|| re(r"^yt:([A-Za-z0-9_-]{11})$"));
 static ARCHIVE_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^archive:([A-Za-z0-9._-]{1,100})/([^\s/]{1,240})$"));
-static SONG_KEY_RE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(?:yt-[A-Za-z0-9_-]{11}|ov-[0-9a-f-]{36}|ia-[A-Za-z0-9_-]{1,120})$"));
+static SONG_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^(?:yt-[A-Za-z0-9_-]{11}|ov-[0-9a-f-]{36}|ia-[A-Za-z0-9_-]{1,120}|cm-[0-9]{1,12})$")
+});
 static LICENSE_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)creativecommons\.org/(?:licenses/([a-z-]+)|publicdomain/(zero|mark))/(\d+(?:\.\d+)?)")
 });
@@ -458,7 +478,8 @@ fn percent_encode_path_segment(input: &str) -> String {
 
 // ---- Song keys, licenses and parsing ------------------------------------------------------
 
-/// File-safe key for a candidate song ID: `yt-<id>`, `ov-<uuid>`, or `ia-<archive>`.
+/// File-safe key for a candidate song ID: `yt-<id>`, `ov-<uuid>`, `ia-<archive>` or
+/// `cm-<Commons page>`.
 pub(crate) fn song_key(id: &str) -> Option<String> {
     if let Some(cap) = YT_ID_RE.captures(id) {
         return Some(format!("yt-{}", &cap[1]));
@@ -468,6 +489,12 @@ pub(crate) fn song_key(id: &str) -> Option<String> {
     }
     if let Some(cap) = OPENVERSE_ID_RE.captures(id) {
         return Some(format!("ov-{}", cap[1].to_ascii_lowercase()));
+    }
+    if let Some(page) = id.strip_prefix("commons:")
+        && (1..=12).contains(&page.len())
+        && page.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(format!("cm-{page}"));
     }
     None
 }
@@ -3028,6 +3055,7 @@ fn source_label(source: &'static str) -> &'static str {
         "openverse" => "Openverse",
         "archive" => "Internet Archive",
         "listenbrainz" => "ListenBrainz",
+        "commons" => "Wikimedia Commons",
         _ => source,
     }
 }
@@ -3056,7 +3084,7 @@ fn is_stub_url(url: &str) -> bool {
             return true;
         }
     }
-    false
+    crate::commons::is_stub(url)
 }
 
 fn allowed_file_host(url: &url::Url) -> bool {
@@ -3457,6 +3485,71 @@ async fn fetch_listenbrainz_tag(
     Ok(songs)
 }
 
+/// The words that name a song's sound, and the tempo asked for: "a CC-licensed song with hard
+/// drums around 170 BPM" is ("hard drums", 170).
+fn sound_words(search: &str) -> (String, Option<f64>) {
+    const ASKING: [&str; 21] = [
+        "find", "me", "for", "of", "to", "at", "in", "around", "about", "bpm", "cc", "license",
+        "licensed", "licence", "commons", "creative", "free", "track", "tracks", "tempo", "is",
+    ];
+    let mut tempo = None;
+    let lower = search.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .filter(|word| {
+            let number = word.trim_end_matches("bpm").parse::<f64>().ok();
+            if let Some(bpm) = number.filter(|n| (50.0..=200.0).contains(n)) {
+                tempo = Some(bpm);
+            }
+            number.is_none() && !ASKING.contains(word) && !PLAIN_WORDS.contains(word)
+        })
+        .collect();
+    (words.join(" "), tempo)
+}
+
+/// Songs of Wikimedia Commons for a search, and what to say about them. A search that names a
+/// tempo asks for the style that sits at it, and for its other words only when that finds few.
+async fn fetch_commons(svc: &AgentService, words: &str) -> (Vec<Value>, Vec<String>) {
+    let limit = MAX_MEGABYTES * 1024 * 1024;
+    let (sound, tempo) = sound_words(words);
+    let style = tempo
+        .and_then(|bpm| TEMPO_STYLES.iter().find(|(most, _)| bpm <= *most))
+        .map(|(_, style)| *style);
+    let mut notes = Vec::new();
+    let mut found: Vec<Value> = Vec::new();
+    for ask in [style, Some(sound.as_str())].into_iter().flatten() {
+        if ask.is_empty() || found.len() >= ENOUGH_MEASURED {
+            continue;
+        }
+        match crate::commons::songs(svc, ask, limit, RESULTS_LIMIT).await {
+            Ok(songs) => {
+                if let (Some(bpm), true) = (tempo, Some(ask) == style && !songs.is_empty()) {
+                    notes.push(format!(
+                        "The first {} are {ask}, a style that often runs near {} BPM: a file does not state its tempo, so measure 3 or more.",
+                        songs.len(),
+                        fmt_num(bpm)
+                    ));
+                }
+                for song in songs {
+                    if found.len() < RESULTS_LIMIT && !found.iter().any(|f| f["id"] == song["id"]) {
+                        found.push(song);
+                    }
+                }
+            }
+            // Asking a busy search again with other words does not help.
+            Err(why) => {
+                notes.push(why);
+                break;
+            }
+        }
+    }
+    if found.is_empty() && notes.is_empty() {
+        notes.push("Wikimedia Commons: no song for these words; it matches titles and descriptions, so name one style (\"drum and bass\", \"piano\").".to_string());
+    }
+    (found, notes)
+}
+
 // ---- Download, measure and preview --------------------------------------------------------
 
 /// The song's file in `folder`: `whole` for an import, else what measuring needs.
@@ -3541,8 +3634,8 @@ async fn download_candidate(
         return Ok(file);
     }
 
-    if !crate::sound_search::search_on(svc) {
-        return Err("Sound search is off: the person turns it on in kino Settings.".to_string());
+    if source != "commons" && !crate::sound_search::search_on(svc) {
+        return Err(format!("{id} is not downloaded: {SEARCH_OFF}"));
     }
     let raw_url = candidate
         .get("url")
@@ -3555,10 +3648,10 @@ async fn download_candidate(
             parsed.host_str().unwrap_or("")
         ));
     }
-    let src_tag: &'static str = if source == "archive" {
-        "archive"
-    } else {
-        "openverse"
+    let src_tag: &'static str = match source {
+        "archive" => "archive",
+        "commons" => "commons",
+        _ => "openverse",
     };
     let resp = http_get_with(svc, parsed.as_str(), DOWNLOAD_TIMEOUT_SECS, src_tag, true)
         .await
@@ -3622,10 +3715,17 @@ async fn import_candidate(
                     .map_err(|why| AgentError::Internal(format!("{id} was not imported: {why}")))?;
                 let end = file.extension().map_or("m4a".into(), |e| e.to_string_lossy());
                 let name = format!("{title}.{end}");
+                let license = match license_tag(song) {
+                    tag if tag.is_empty() => String::new(),
+                    tag => tag.replacen(" · ", ", ", 1),
+                };
                 let mut credit = json!({ "source": song["source"], "id": id, "title": title,
                     "creator": creator, "page": page,
                     "license": song["license"].as_str().unwrap_or("unknown"),
-                    "line": format!("\"{title}\" by {creator} ({})", if page.is_empty() { id } else { &page }) });
+                    "line": format!("\"{title}\" by {creator}{license} ({})", if page.is_empty() { id } else { &page }) });
+                if let Some(url) = song["licenseUrl"].as_str().filter(|url| !url.is_empty()) {
+                    credit["licenseUrl"] = json!(url);
+                }
                 if song["verified"] == json!(true) {
                     credit["verified"] = json!(true);
                 }
@@ -3826,6 +3926,14 @@ async fn measure_candidate(svc: &AgentService, candidate: &Value) -> Result<Valu
             };
             let mut measure = Map::new();
             measure.insert("seconds".into(), json!(seconds));
+            // From the one channel kept for measuring: about right, not the master's own number.
+            let both =
+                kino_audio::StereoAudio::new(samples.clone(), samples, DECODE_RATE, DECODE_RATE, 2);
+            if let Ok(report) = kino_audio::analyze_loudness(&both)
+                && let Some(lufs) = report.integrated_lufs
+            {
+                measure.insert("lufs".into(), json!(round_to(lufs, 1)));
+            }
             measure.insert("bpm".into(), json!(beats.bpm));
             if let Some(alt) = beats.alt {
                 measure.insert("alt".into(), json!(alt));
@@ -4553,6 +4661,16 @@ async fn handle_note(sc: &SoundtrackCtx<'_>, note: &Value) -> Result<ToolRespons
     sc.save(next, None, ToolResponse::ok(data, text)).await
 }
 
+/// How loud a song is between two times, 0 to 100 (the curve has one number a second).
+fn part_loudness(measure: &Value, from: f64, to: Option<f64>) -> Option<i64> {
+    let curve = measure["energy"].as_array()?;
+    let from = (from.round() as usize).min(curve.len());
+    let to = to.map_or(curve.len(), |to| to.round() as usize);
+    let part = &curve[from..to.clamp(from, curve.len())];
+    let sum: f64 = part.iter().filter_map(Value::as_f64).sum();
+    (!part.is_empty()).then(|| (sum / part.len() as f64).round() as i64)
+}
+
 async fn handle_measure(
     sc: &SoundtrackCtx<'_>,
     target_id: &str,
@@ -4596,11 +4714,17 @@ async fn handle_measure(
         .filter(|a| !a.is_empty())
         .map(|arr| {
             arr.iter()
-                .filter_map(|p| {
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let at = p.get("at")?.as_f64()?;
+                    let end = arr.get(i + 1).and_then(|next| next.get("at")?.as_f64());
+                    let loud = part_loudness(&measure, at, end)
+                        .map(|loud| format!(" ({loud})"))
+                        .unwrap_or_default();
                     Some(format!(
-                        "{} {}s",
+                        "{} {}s{loud}",
                         p.get("kind")?.as_str()?,
-                        fmt_num(p.get("at")?.as_f64()?)
+                        fmt_num(at)
                     ))
                 })
                 .collect::<Vec<_>>()
@@ -4651,6 +4775,12 @@ async fn handle_measure(
         "measured {entry_id}: {bpm_part} · {}s · {sections_text}",
         fmt_num(measure["seconds"].as_f64().unwrap_or(0.0))
     )];
+    if let Some(lufs) = measure["lufs"].as_f64() {
+        lines.push(format!(
+            "  loudness: about {} LUFS; the number after each part is how loud it is, 0 to 100",
+            fmt_num(lufs)
+        ));
+    }
     if let Some(s) = sound_line {
         lines.push(s);
     }
@@ -5141,10 +5271,10 @@ async fn handle_search(
         ));
     }
     if let Some(src) = source
-        && !matches!(src, "openverse" | "archive" | "youtube")
+        && !matches!(src, "openverse" | "archive" | "commons" | "youtube")
     {
         return Err(AgentError::InvalidInput(
-            "source is \"openverse\", \"archive\" or \"youtube\" (default: openverse and archive)."
+            "source is \"commons\", \"openverse\", \"archive\" or \"youtube\" (default: the first three)."
                 .to_string(),
         ));
     }
@@ -5154,6 +5284,11 @@ async fn handle_search(
     };
     let web_on = crate::sound_search::search_on(sc.svc);
     let grace = Duration::from_millis(grace_ms());
+    // Wikimedia Commons needs no switch; it is asked beside the others.
+    let commons = asks("commons").then(|| {
+        let (svc, words) = (sc.svc.clone(), words.clone());
+        tokio::spawn(async move { fetch_commons(&svc, &words).await })
+    });
 
     let mut ov_results = Vec::new();
     let mut ov_notes = Vec::new();
@@ -5164,15 +5299,7 @@ async fn handle_search(
     let mut yt_notes = Vec::new();
 
     if asks("openverse") && asks("archive") {
-        if !web_on {
-            ov_notes.push(
-                "Openverse: off (the person turns on web search in kino Settings).".to_string(),
-            );
-            ia_notes.push(
-                "Internet Archive: off (the person turns on web search in kino Settings)."
-                    .to_string(),
-            );
-        } else {
+        if web_on {
             let svc_ov = sc.svc.clone();
             let words_ov = words.clone();
             let ov_task = tokio::spawn(async move {
@@ -5264,11 +5391,7 @@ async fn handle_search(
             }
         }
     } else if asks("openverse") {
-        if !web_on {
-            ov_notes.push(
-                "Openverse: off (the person turns on web search in kino Settings).".to_string(),
-            );
-        } else {
+        if web_on {
             match fetch_openverse(sc.svc, &words).await {
                 Ok(mut found) => {
                     ov_answered = true;
@@ -5299,12 +5422,7 @@ async fn handle_search(
             }
         }
     } else if asks("archive") {
-        if !web_on {
-            ia_notes.push(
-                "Internet Archive: off (the person turns on web search in kino Settings)."
-                    .to_string(),
-            );
-        } else {
+        if web_on {
             match fetch_archive(sc.svc, &words).await {
                 Ok(found) => {
                     if found.is_empty() {
@@ -5345,6 +5463,21 @@ async fn handle_search(
 
     let mut results = Vec::new();
     let mut notes = Vec::new();
+    if let Some(mut task) = commons {
+        match tokio::time::timeout(COMMONS_WAIT, &mut task).await {
+            Ok(Ok((found, said))) => {
+                results.extend(found);
+                notes.extend(said);
+            }
+            _ => {
+                task.abort();
+                notes.push(
+                    "Wikimedia Commons is slow right now; send the same search again in a minute."
+                        .to_string(),
+                );
+            }
+        }
+    }
     if ov_answered {
         results.extend(ov_results);
         notes.extend(ov_notes);
@@ -5358,6 +5491,9 @@ async fn handle_search(
     }
     results.extend(yt_results);
     notes.extend(yt_notes);
+    if !web_on && (asks("openverse") || asks("archive")) {
+        notes.push(SEARCH_OFF.to_string());
+    }
 
     let fresh: Vec<Value> = results
         .iter()
@@ -6122,7 +6258,31 @@ mod tests {
         let agent = CallerContext::for_channel("test");
         let person = CallerContext::for_channel("desktop");
 
-        // Enable Settings web search switch.
+        // With the switch off the answer names it once, and what works without it.
+        let off = svc
+            .call(
+                ToolVerb::Library,
+                json!({ "project": pid, "topic": "soundtrack", "search": "hard drums 170 bpm" }),
+                agent.clone(),
+            )
+            .await
+            .expect("search with the switch off");
+        assert_eq!(off.text.matches("are off:").count(), 1, "{}", off.text);
+        for said in [
+            "Find music and clips online",
+            "Wikimedia Commons",
+            "topic:\"music\"",
+        ] {
+            assert!(off.text.contains(said), "{}", off.text);
+        }
+        // What Commons is asked for: the sound words, and the tempo by its styles.
+        assert_eq!(
+            sound_words("a CC-licensed song with hard drums around 170 BPM"),
+            ("hard drums".to_string(), Some(170.0))
+        );
+        assert_eq!(song_key("commons:42").as_deref(), Some("cm-42"));
+
+        // Enable the Settings switch.
         let mut settings = svc.dashboard_state().settings();
         settings.sounds.search = true;
         svc.dashboard_state()
@@ -6251,6 +6411,7 @@ mod tests {
                 .text
                 .contains("story: 2 beats from notes intents · 20s")
         );
+        assert!(measured.text.contains(" LUFS; ") && measured.text.contains("s ("));
         assert!(measured.text.contains("energy by beat:"));
         assert!(measured.text.contains("  fit "));
         assert!(measured.data["compare"]["dropAt"].as_f64().is_some());

@@ -1,7 +1,7 @@
 //! One picture of a footage search's results: the small picture each source already gives for a
 //! clip, side by side, each with the code that imports or scans it.
 //!
-//! - The pictures come from Wikimedia Commons and YouTube only, with kino's general agent name.
+//! - The pictures come from Wikimedia Commons, the Internet Archive and YouTube only, with kino's general agent name.
 //! - Each is kept once by its address in `<data>/footage/thumbs` (at most [`THUMB_FILES`] files
 //!   and [`THUMB_BYTES`], the oldest go first), so the same search asks for nothing again.
 //! - A picture that does not come in time is left out. The text answer never waits longer than
@@ -53,7 +53,10 @@ fn allowed(address: &str) -> bool {
     }
     !cfg!(test)
         && url.scheme() == "https"
-        && (host == "i.ytimg.com" || host.ends_with(".wikimedia.org"))
+        && (host == "i.ytimg.com"
+            || host.ends_with(".wikimedia.org")
+            || host == "archive.org"
+            || host.ends_with(".archive.org"))
 }
 
 /// The kept or fetched picture at `address`.

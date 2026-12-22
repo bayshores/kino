@@ -35,9 +35,9 @@ const ATTRIBUTION_LICENSES: [&str; 4] = ["cc-by", "cc by", "cc-by 4.0", "cc-by-s
 const REJECTED_MARKERS: [&str; 6] = [
     "all rights reserved",
     "non-commercial",
-    "cc-by-nc",
+    "by-nc",
     "no-derivatives",
-    "cc-by-nd",
+    "by-nd",
     "editorial only",
 ];
 
@@ -480,25 +480,28 @@ pub(crate) fn vet_and_rank_search_results_with_house(
     }
 }
 
+/// `950`, `12K`, `3.7M`.
+fn short_count(n: f64) -> String {
+    match n {
+        n if n >= 9_950_000.0 => format!("{:.0}M", n / 1e6),
+        n if n >= 999_500.0 => format!("{:.1}M", n / 1e6),
+        n if n >= 1_000.0 => format!("{:.0}K", n / 1e3),
+        n => format!("{n:.0}"),
+    }
+}
+
 /// Format vetted search candidates into compact text lines (< 2,000 tokens for up to 10 results).
 pub(crate) fn format_vetted_search_lines(results: &[Value]) -> String {
     let mut lines = Vec::with_capacity(results.len());
     for item in results.iter().take(10) {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
-        let title: String = item
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Untitled")
-            .chars()
-            .take(64)
-            .collect();
-        let maker: String = item
-            .get("maker")
-            .and_then(Value::as_str)
-            .unwrap_or("Unknown")
-            .chars()
-            .take(28)
-            .collect();
+        let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+        let named = crate::ref_names::name_by(text("title"), text("maker"));
+        let views = item
+            .get("views")
+            .and_then(Value::as_f64)
+            .map(|n| format!(", {} views", short_count(n)))
+            .unwrap_or_default();
         let dur = item
             .get("duration")
             .and_then(Value::as_f64)
@@ -534,7 +537,7 @@ pub(crate) fn format_vetted_search_lines(results: &[Value]) -> String {
             .filter(|s| !s.is_empty());
         let flag = doubt.map(|d| format!(" | doubt: {d}")).unwrap_or_default();
         lines.push(format!(
-            "- {id} ({dur}, {maker}) \"{title}\" [richness {richness:.2}{novelty_part}]{flag}"
+            "- {id} {named} ({dur}{views}) [richness {richness:.2}{novelty_part}]{flag}"
         ));
     }
     lines.join("\n")
@@ -743,6 +746,7 @@ pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
             .and_then(Value::as_str)
             .unwrap_or("Unknown");
         let duration = row.get("duration").and_then(Value::as_f64);
+        let views = row.get("view_count").and_then(Value::as_u64);
         let mut found = json!({
             "id": format!("yt:{raw_id}"),
             "title": title,
@@ -751,6 +755,9 @@ pub fn parse_ytdlp_search_lines(stdout: &str) -> Vec<Value> {
             "url": format!("https://www.youtube.com/watch?v={raw_id}"),
             "source": "youtube",
         });
+        if let Some(views) = views {
+            found["views"] = json!(views);
+        }
         // A page read carries the most replayed graph (`parseVideoInfo`); a search row has none.
         if let Some(replay) = crate::ref_replay::read_replay(row.get("heatmap")) {
             found["replay"] = serde_json::to_value(replay).unwrap_or(Value::Null);
@@ -1051,7 +1058,8 @@ pub async fn handle_inspire(
                 .take(15)
                 .map(|r| {
                     let id = r.get("id").and_then(Value::as_str).unwrap_or("?");
-                    let title = r.get("title").and_then(Value::as_str).unwrap_or("Untitled");
+                    let text = |key: &str| r.get(key).and_then(Value::as_str).unwrap_or_default();
+                    let title = crate::ref_names::name_by(text("title"), text("maker"));
                     let nov = match (
                         r.get("noveltyScore").and_then(Value::as_f64),
                         r.get("novelty").and_then(Value::as_str),
@@ -1062,13 +1070,28 @@ pub async fn handle_inspire(
                     format!("- {id}: {title}{nov}")
                 })
                 .collect();
-            format!("{} saved reference(s):\n{}", cached.len(), lines.join("\n"))
+            format!(
+                "{} found reference(s), any search:\n{}",
+                cached.len(),
+                lines.join("\n")
+            )
         };
         // The project's numbered searches first, for forget and sounds <n> (projectText).
         let mut searches = Vec::new();
         let mut text = text;
         if let Ok(project_id) = crate::look::resolve_project_id(svc, input, caller) {
             let state = svc.agent_state().read(&project_id).await?;
+            // What this video saved, apart from what searches found.
+            let saved = crate::references::saved_refs(&state).saved;
+            if !saved.is_empty() {
+                let names = saved.iter().map(|id| {
+                    let name = crate::references::read_record(data_dir, id)
+                        .map(|r| crate::ref_names::name_by(&r.title, &r.channel))
+                        .unwrap_or_else(|| "not studied yet".to_string());
+                    format!("\n- {id}: {name}")
+                });
+                text = format!("saved for this video:{}\n{text}", names.collect::<String>());
+            }
             let line = crate::inspire_verbs::searches_line(&state);
             if !line.is_empty() {
                 text = format!("{line}\n{text}");
@@ -1127,7 +1150,8 @@ pub async fn handle_inspire(
                 cached_dna.as_ref().map(|d| d.richness_score),
             );
             let mut text = format!(
-                "Cached reference {wanted_id}: {title} [richness {:.2}]",
+                "Cached reference {wanted_id}: {} [richness {:.2}]",
+                crate::ref_names::name_by(title, maker),
                 verdict.richness_score
             );
             if !verdict.doubt.is_empty() {
@@ -1172,7 +1196,10 @@ pub async fn handle_inspire(
             let cached_dna = crate::ref_dna::load_cached_ref_dna_for_record(data_dir, &record);
             let mut text = format!(
                 "Studied reference {}: {} ({:.1}s, {} shots)",
-                record.id, record.title, record.duration, record.shots
+                record.id,
+                crate::ref_names::name_by(&record.title, &record.channel),
+                record.duration,
+                record.shots
             );
             let mut resp_data = json!({
                 "topic": "inspire",
@@ -1214,6 +1241,9 @@ pub async fn handle_inspire(
             })
             .collect();
         vet_and_rank_search_results_with_house(data_dir, &house, &mut matches);
+        if !q_lower.is_empty() {
+            crate::ref_fit::rank(data_dir, search, &mut matches);
+        }
         let text = if matches.is_empty() {
             "Offline mode (no_outside=1): external reference lookup is disabled and no local cache entry matched."
                 .to_string()
@@ -1270,7 +1300,8 @@ pub async fn handle_inspire(
             "--dump-json".to_string(),
             "--flat-playlist".to_string(),
             "--skip-download".to_string(),
-            format!("ytsearch{limit}:{q}"),
+            // More than are listed, as the best of them is seldom the site's first.
+            format!("ytsearch{}:{q}", crate::ref_fit::ASKED),
         ]
     };
 
@@ -1294,10 +1325,27 @@ pub async fn handle_inspire(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut results = parse_ytdlp_search_lines(&stdout);
+    let found = results.len();
+    vet_and_rank_search_results_with_house(data_dir, &house, &mut results);
+    if target.is_none() {
+        crate::ref_fit::rank(data_dir, search, &mut results);
+        results.truncate(limit as usize);
+    }
     let mut replay = Vec::new();
     for item in &mut results {
         let mut with_ts = item.clone();
         if let Some(map) = with_ts.as_object_mut() {
+            // What this search said of it is worked out again on each read.
+            for said in [
+                "richnessScore",
+                "noveltyScore",
+                "novelty",
+                "closestHouseProject",
+                "doubt",
+                "staticLoop",
+            ] {
+                map.remove(said);
+            }
             map.insert("cachedAt".to_string(), json!(Utc::now().to_rfc3339()));
             // A page read of one video asked for its graph too (`add` sets replayAt).
             if target.is_some() {
@@ -1310,13 +1358,24 @@ pub async fn handle_inspire(
             map.remove("replay");
         }
     }
-    vet_and_rank_search_results_with_house(data_dir, &house, &mut results);
 
+    let count = match found > results.len() {
+        true => format!("{} of {found}", results.len()),
+        false => results.len().to_string(),
+    };
     let mut text = format!(
-        "Found {} reference(s) via yt-dlp {ytdlp_ver}:\n{}",
-        results.len(),
+        "Found {count} reference(s) via yt-dlp {ytdlp_ver}:\n{}",
         format_vetted_search_lines(&results)
     );
+    let edits = (results.iter())
+        .filter(|row| crate::ref_fit::is_edit(row))
+        .filter(|row| row["doubt"].as_array().is_none_or(Vec::is_empty))
+        .count();
+    let few_edits = target.is_none() && edits < 2;
+    if few_edits {
+        let few = if edits == 0 { "None" } else { "Only 1" };
+        text.push_str(&format!("\n{few} is titled as an edit: also search the words people title edits with (\"<subject> edit\", \"AMV\", \"trailer\", \"launch film\")."));
+    }
     for line in replay {
         text.push('\n');
         text.push_str(&line);
@@ -1347,7 +1406,12 @@ pub async fn handle_inspire(
         }),
         text,
     );
-    if let Some(next) = next {
+    let plainer = few_edits.then(|| crate::ref_fit::plainer(search)).flatten();
+    if let (Some(_), Some(plainer)) = (&next, plainer) {
+        // What is listed is likely no edit: search again before saving any.
+        let again = json!({ "topic": "inspire", "search": plainer });
+        answer = answer.with_next(format!("library {again}"));
+    } else if let Some(next) = next {
         answer
             .text
             .push_str("\nSave the 2 that fit this edit in one call, before the first build.");

@@ -566,9 +566,18 @@ pub(crate) fn study_youtube(
         .strip_prefix("yt:")
         .ok_or_else(|| format!("{id} is not a YouTube reference"))?;
     let clip = fetch_clip(data_dir, video_id, command, force)?;
+    // A video no search found (saved by its link) has no name yet: its page says it.
+    let known = title.as_ref().is_some_and(|title| title != id);
+    let page = match known {
+        true => serde_json::Value::Null,
+        false => lookup_video(command, video_id).unwrap_or_default(),
+    };
+    let said = |key: &str| page[key].as_str().map(str::to_string);
     let mut record = measure_file(data_dir, id, &clip, helper);
-    record.title = title.unwrap_or_else(|| id.to_string());
-    record.channel = maker.unwrap_or_else(|| "YouTube".to_string());
+    record.title = said("title").or(title).unwrap_or_else(|| id.to_string());
+    record.channel = said("channel")
+        .or(maker)
+        .unwrap_or_else(|| "YouTube".to_string());
     Ok(record)
 }
 

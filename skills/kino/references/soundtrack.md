@@ -2,9 +2,9 @@
 
 Pick music for the story's emotional shape, not genre alone: tone and lane first (driving
 electronic, hip-hop, cinematic...), then the song whose shape fits the cut. kino finds, measures
-and lines up songs against story beats; you pick and say why. Licensed Creative Commons music
-(Openverse, Internet Archive) is default when web search is on, plus built-in CC BY 4.0 tracks
-(sound-library guide). Optional YouTube search via yt-dlp runs only when asked.
+and lines up songs against story beats; you pick and say why. Creative Commons songs
+from Wikimedia Commons are always there, plus built-in CC BY 4.0 tracks (sound-library guide);
+Openverse and Internet Archive join when the person turns on "Find music and clips online" in Settings. Optional YouTube search via yt-dlp runs only when asked.
 
 Contents: Principles · Named song · Search · Measure and compare · Note your verdict · No music · Hear the mix · More like a song · Brief and lanes
 
@@ -31,14 +31,15 @@ whole song with its credit.
 
 ## Search
 
-Openverse and Internet Archive (CC music) are searched by default when Settings web search is on
-(cached a day). Pass `source:"youtube"` only when asked to search YouTube via optional yt-dlp.
+Wikimedia Commons is searched always, Openverse and Internet Archive too with "Find music and clips
+online" on in Settings (the person's switch; cached a day). A tempo in the words ("170 bpm") puts the
+styles that run near it first; measure to know the real tempo. Pass `source:"youtube"` only when asked to search YouTube via optional yt-dlp.
 
 ```json
 {"tool":"library","topic":"soundtrack","search":"tense cinematic build, 120 bpm"}
 ```
 
-`source:"openverse"`, `"archive"` or `"youtube"` asks only one. Ids are `openverse:<id>`,
+`source:"commons"`, `"openverse"`, `"archive"` or `"youtube"` asks only one. Ids are `commons:<id>`, `openverse:<id>`,
 `archive:<item>/<file>` or `yt:<id>`.
 YouTube results (`source:"youtube"`) skip reviews, live sets, lyric, slowed and mix uploads (unless
 asked), repeats, and non-songs (type beats, BPM drills, gameplay, hour mixes). A video keeps 24
@@ -51,7 +52,7 @@ candidates; measured, noted and picked songs stay.
 ```
 
 kino downloads one song at a time (4 min max), finds tempo and beat grid ("130 bpm (or 65)" is the
-other octave), loudness curve (0 to 100/s), sections (intro, build, drop, break, outro), `sound:`
+other octave), loudness (LUFS, and 0 to 100 for each part), sections (intro, build, drop, break, outro), `sound:`
 fingerprint (groove; bass, brightness, density, dynamics, vocals 0-100) and vocal spans
 (whisper.cpp; a guess without it), then deletes it, keeping a short preview (whole song, or 90 s
 build through drop). The reply lines it up to beats: start window holding fit_music's drop with
@@ -84,15 +85,15 @@ the best song least like those above it, so the top 3 cover several lanes. Fit r
 verdict is `pick`, `maybe` or `no`. The person sees the candidates on the inspire screen (source,
 tempo, fit, energy curve, your verdict and why) and marks songs "use" or "no"
 (only they can; you hear it in your inbox); both are kept as their taste. Then
-import it: `project {action:"import", file:"<yt:, openverse: or archive: id>"}`.
+import it: `project {action:"import", file:"<the song's id>"}`.
 
 ## No music, and the sound stop
 
 A video of 10 s or more with no song under it is never silent by accident:
 - `check` warns `no_music` (no audio layer kino hears a beat in, and none playing 30% of the
   video that is not a transcribed voice). Its fix is the next call: a named song, a search or explore.
-- The sound stop refuses (`music_first`) until you found and measured 2 songs when web search is on.
-  With web search off, use kino's built-in library (`library {topic:"music"}`) or ask: "No music yet:
+- The sound stop refuses (`music_first`) until you found and measured 2 songs when that switch is on.
+  With it off, use a Commons song, kino's built-in library (`library {topic:"music"}`) or ask: "No music yet:
   name a song or artist, send a track, or keep it silent." A plain approval ("your call", "ok") passes it as
   "silent by the person's call": say exactly that in your final message, never that they asked for silence.
 - Search found nothing: `waive_check {code:"no_music", target:"*", reason}`. The person asked
