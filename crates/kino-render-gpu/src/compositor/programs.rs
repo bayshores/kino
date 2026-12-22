@@ -27,6 +27,7 @@ use crate::program_gpu::{
 };
 use crate::raster_cache::{MusicFrame, raster_grid};
 
+mod around;
 mod lists;
 mod models;
 mod past;
@@ -42,6 +43,8 @@ const NEIGHBOR_COST: u64 = 8;
 const SOLID_LETTER_COST: u64 = 2_000;
 /// The state's longest side, in cells.
 const STATE_SIDES: (f32, f32) = (64.0, 2_048.0);
+
+pub(super) use around::Around;
 
 type Tree = Rc<RenderTree>;
 
@@ -287,6 +290,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
     }
     texts_reaching(doc, &node.id, &p.opts.blank_text).hash(&mut hash);
     (p.program_depth, &p.copies).hash(&mut hash);
+    p.around.as_ref().map(|around| around.key()).hash(&mut hash);
     if kind == 1
         && let Some(laid) = p.camera.and_then(|c| c.laid)
     {
@@ -380,9 +384,17 @@ pub(crate) fn texts_reaching<'a>(
     blank.iter().filter(read).collect()
 }
 
+/// The tree as the canvas being drawn shows it.
+fn seen(p: &NodePassCtx<'_>, tree: RenderTree) -> Tree {
+    Rc::new(match &p.around {
+        Some(around) => around.seen(tree),
+        None => tree,
+    })
+}
+
 fn tree_at(p: &NodePassCtx<'_>, time: f64) -> Result<Option<Tree>, RenderError> {
     let tree = p.shot.map(|shot| shot.tree(time, p.opts, p.fonts));
-    Ok(tree.transpose()?.map(Rc::new))
+    Ok(tree.transpose()?.map(|tree| seen(p, tree)))
 }
 
 /// The scene as it is now, sampled once for a frame.
@@ -395,7 +407,7 @@ fn tree_now(p: &mut NodePassCtx<'_>) -> Result<Option<Tree>, RenderError> {
         // What a program reads keeps one picture per frame too.
         hold_media(&mut tree.nodes, held.media);
     }
-    p.tree_now = tree.transpose()?.map(Rc::new);
+    p.tree_now = tree.transpose()?.map(|tree| seen(p, tree));
     Ok(p.tree_now.clone())
 }
 
@@ -594,6 +606,7 @@ fn draw_close(
             taken: p.taken.clone(),
             copies: p.copies.clone(),
             tree_now: p.tree_now.clone(),
+            around: p.around.clone(),
             inside: p.inside.clone(),
             looked: p.looked,
             world: None,
@@ -1412,6 +1425,8 @@ pub(super) fn run(
         clear_rt(enc, out);
         return Ok(());
     }
+    let into = (&mut views, &mut frame);
+    around::read_around(p, enc, node, (fx, call), program, into)?;
     views.flow = read_moves(p, enc, node, (fx, call), header, moves, p.time)?;
     views.inks = store(p).ink_map(device, queue, enc, &views, program.draw_inks);
     let canvas = ([p.out_w, p.out_h], p.scene_w);

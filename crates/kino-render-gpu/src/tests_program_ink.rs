@@ -140,3 +140,36 @@ fn letters_that_start_inside_each_other_part_and_are_not_thrown_away() {
         }
     }
 }
+
+#[test]
+fn a_phrase_is_one_body_and_grows_with_the_size_fly_gives_it() {
+    let fall = |units: &str, size: &str| {
+        let code = format!(
+            "//! dots {units}\n//! steps 4\n//! solid 1\n//! floor 80\n//! walls open\n\
+             fn fly(d0: Dot) -> Dot {{ var d = d0; {size} d.vel.y += 500.0 * dt; return d; }}"
+        );
+        after(&text_stage("TO THE\nMOON", Some(&code)), 1.6)
+    };
+    // How far the lowest white is under the text's middle, and how high all of it stands.
+    let stands = |frame: &[u8]| {
+        let white = |y: &usize| (0..320).any(|x| frame[(y * 320 + x) * 4] > 128);
+        let rows: Vec<usize> = (0..180).filter(white).collect();
+        let (top, low) = (rows[0] as f64, rows[rows.len() - 1] as f64 + 1.0);
+        (low - 90.0, low - top)
+    };
+    let (_, lines) = fall("lines", "");
+    assert_eq!(lines.len(), 2, "one body a line");
+    let (frame, whole) = fall("text", "");
+    assert_eq!(whole.len(), 1, "one body for both lines");
+    let (low, tall) = stands(&frame);
+    assert!((low - 80.0).abs() < 3.0, "it stands on the floor: {low}");
+    // Half as large it still stands there, so its solid shrank with the picture.
+    let half = "d.size = d.wide.x * mix(1.0, 0.5, min(d.age, 1.0));";
+    let (frame, _) = fall("text", half);
+    let (small_low, small_tall) = stands(&frame);
+    assert!((small_low - 80.0).abs() < 3.0, "on the floor: {small_low}");
+    assert!(
+        (small_tall / tall - 0.5).abs() < 0.05,
+        "{small_tall} of {tall}"
+    );
+}

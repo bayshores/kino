@@ -808,7 +808,7 @@ fn program_units(flat: &[Animation]) -> Option<TextUnit> {
         .map(|units| match units {
             kino_program::Units::Letters => TextUnit::Letters,
             kino_program::Units::Words => TextUnit::Words,
-            kino_program::Units::Lines => TextUnit::Lines,
+            kino_program::Units::Lines | kino_program::Units::Text => TextUnit::Lines,
         })
         .reduce(finer_text_unit)
 }

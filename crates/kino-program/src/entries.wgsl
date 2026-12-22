@@ -354,7 +354,7 @@ fn k_dot_color(in: KDotOut) -> vec4f {
     var c = k_ink(in.uv, in.spot);
     if (in.kind.x < 0.5) {
         if (in.kind.y > 0.5) {
-            let seen = k_get(k_layer, k_canvas(in.home));
+            let seen = k_get(0, k_layer, k_canvas(in.home));
             c = vec4f(seen.rgb, min(c.a, seen.a));
         }
         let own = clamp(in.look.y, 0.0, 1.0);

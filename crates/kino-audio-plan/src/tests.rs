@@ -1595,6 +1595,24 @@ fn a_sequence_joins_its_scenes_with_a_program() {
     assert_eq!(effect.inputs["from_shot"], first.id);
     assert_eq!(effect.to["heat"], 3.0);
 
+    let with_model = |file: &str| {
+        plan(
+            json!({ "type": "program", "code": format!("//! model bust\n{code}"),
+            "models": { "bust": file } }),
+        )
+    };
+    let made = with_model("/api/media/a.glb").expect("a sequence");
+    let models = made.scene.layers[1]
+        .animations
+        .iter()
+        .find_map(|a| match a {
+            Animation::Effect(effect) => Some(effect.models.clone()),
+            _ => None,
+        });
+    assert_eq!(models.expect("a program")["bust"], "/api/media/a.glb");
+    let error = with_model("bust").expect_err("not a file").to_string();
+    assert!(error.contains("models.bust"), "{error}");
+
     for (transition, words) in [
         (json!("program"), "needs code"),
         (

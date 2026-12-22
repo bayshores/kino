@@ -70,8 +70,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Cells a side of the grid that tells where a picture's ink is.
 const INK_GRID: u32 = 1_024;
-/// Bindings that hold several pictures: the earlier frames, and each picture's motion.
-const ARRAYS: [u32; 4] = [8, 14, 16, binding::RIMS];
+/// Bindings that hold several pictures: the earlier frames, each picture's motion and the like.
+const ARRAYS: [u32; 5] = [8, 14, 16, binding::RIMS, binding::AROUND];
 /// How many cells a distance field has for a picture of this size.
 fn edge_grid([w, h]: [u32; 2]) -> [u32; 2] {
     let shrink = (EDGE_GRID as f32 / w.max(h).max(1) as f32).min(1.0);
@@ -82,7 +82,7 @@ fn edge_grid([w, h]: [u32; 2]) -> [u32; 2] {
 fn pictures() -> impl Iterator<Item = u32> {
     (2..binding::ROWS)
         .chain((4..kino_program::MAX_INPUTS).map(binding::input))
-        .chain([binding::RIMS])
+        .chain([binding::RIMS, binding::AROUND])
 }
 
 /// A place through a perspective, as WGSL lays a `mat3x3f` out: three columns of four.
@@ -131,6 +131,8 @@ pub(crate) struct ProgramViews {
     pub inks: Option<wgpu::TextureView>,
     /// How far each spot is from the outline of each input.
     pub rims: Option<wgpu::TextureView>,
+    /// The pictures that go on past the canvas, with what lies there.
+    pub around: Option<wgpu::TextureView>,
     /// The lists of numbers it reads.
     pub lists: Option<wgpu::Buffer>,
     /// The 3D objects it reads.
@@ -207,6 +209,8 @@ pub(crate) struct ProgramStore {
     pub watch: Watch,
     /// The working pictures of the last input drawn finer than the canvas (`//! input words x3`).
     pub close: Option<Box<TargetPool>>,
+    /// The same for the pictures that go on past the canvas.
+    pub around: Option<Box<TargetPool>>,
     /// The targets a nested scene of another shape than the frame is drawn in.
     pub place: Option<Box<TargetPool>>,
     /// Made when a program first reads motion.
@@ -302,6 +306,42 @@ fn make_texture(
     })
 }
 
+fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+/// Pictures of one size as the layers of one texture.
+pub(crate) fn stacked(
+    device: &wgpu::Device,
+    enc: &mut wgpu::CommandEncoder,
+    pictures: &[RenderTarget],
+) -> wgpu::TextureView {
+    let first = &pictures[0];
+    if pictures.len() == 1 {
+        return array_view(&first.texture);
+    }
+    let (size, format) = ([first.width, first.height], first.texture.format());
+    let all = [size[0], size[1], pictures.len() as u32];
+    let stack = make_texture(device, "program-around", all, 1, 1, format);
+    for (z, picture) in pictures.iter().enumerate() {
+        let mut into = stack.as_image_copy();
+        into.origin.z = z as u32;
+        enc.copy_texture_to_texture(
+            picture.texture.as_image_copy(),
+            into,
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    array_view(&stack)
+}
+
 fn color_pass<'a>(
     enc: &'a mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
@@ -382,12 +422,6 @@ impl ProgramStore {
             1,
             wgpu::TextureFormat::Rgba8Unorm,
         );
-        let array_view = |texture: &wgpu::Texture| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            })
-        };
         // Distance cells are 32-bit floats, which this GPU reads one by one but does not blend.
         let bgls = [true, false].map(|filterable| {
             let mut list = frame_entries().to_vec();
@@ -434,6 +468,7 @@ impl ProgramStore {
             fluid: None,
             watch: Watch::new(device),
             close: None,
+            around: None,
             place: None,
             flows: None,
             stage: None,
@@ -569,6 +604,7 @@ impl ProgramStore {
             &views.inputs[6],
             &views.inputs[7],
             &views.rims,
+            &views.around,
         ];
         let mut entries = vec![
             wgpu::BindGroupEntry {

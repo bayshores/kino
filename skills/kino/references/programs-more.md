@@ -74,7 +74,7 @@ fn paint(uv: vec2f) -> vec4f { let s = state(uv); return vec4f(s.rgb / max(s.a, 
 ## Transitions: the change from one shot to the next
 
 The same program, reading two moving pictures. `from_shot(uv)` is the shot that leaves, `to_shot(uv)`
-the one that arrives (`soft_from`, `soft_to` with a radius: blurred). uv covers the whole frame, and
+the one that arrives (`soft_from`, `soft_to` with a radius: blurred; `from_shot_mirror`, `to_shot_mirror`: mirrored past the frame's edges). uv covers the whole frame, and
 both keep moving under it. Two layers, clips or recipes in one scene, or scenes in a sequence
 (`transition` for every join, `transitions[]` one per join):
 

@@ -1016,6 +1016,83 @@ fn close(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[test]
+fn a_program_reads_what_lies_past_the_canvas() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    // Whole inside the canvas, half off it and wholly off it, the circle fills the card the same.
+    let mut fitted = |x: f64, code: &str, tilted: bool| {
+        let code = format!("//! input other\nfn paint(uv: vec2f) -> vec4f {{ {code} }}");
+        let mut doc = stage(&code, &[("other", "dot")]);
+        let layers = &mut doc.scenes[0].layers;
+        layers[0].x = x;
+        if tilted {
+            let mut eye = create_layer_with_id(LayerType::Camera, "eye");
+            eye.x = 20.0;
+            eye.rotation = 6.0;
+            eye.camera = Some(kino_schema::CameraSpec {
+                fov_deg: 50.0,
+                ..Default::default()
+            });
+            layers.push(eye);
+        }
+        draw(&mut comp, &doc, 1.0).expect("draws")
+    };
+    let fit = "return over(other_fit(uv), vec4f(1.0));";
+    for tilted in [false, true] {
+        // Here the circle is under the card; elsewhere it shows beside it, so only the card counts.
+        let whole = fitted(70.0, fit, tilted);
+        for x in [-30.0, 290.0, 400.0, -250.0] {
+            let off = fitted(x, fit, tilted);
+            let inside = (60..110).flat_map(|y| (55..135).map(move |x| (x, y)));
+            let red = |frame: &[u8], (x, y)| at(frame, x, y)[0];
+            let differ = |p: &(u32, u32)| red(&whole, *p).abs_diff(red(&off, *p)) > 60;
+            let far = inside.filter(differ).count();
+            assert!(far <= 20, "{x} {tilted}: {far} of 4000 differ");
+        }
+    }
+    // Past its own edge the circle goes on mirrored: at -0.5 it is as at 0.5.
+    let mirrored = "return over(other_fit_mirror(uv * 2.0 - 1.0), vec4f(1.0));";
+    let frame = fitted(-30.0, mirrored, false);
+    for (x, y) in [(70, 60), (70, 100), (130, 60), (130, 100)] {
+        assert!(near(at(&frame, x, y), [0, 0, 255]), "{x} {y}");
+    }
+    assert!(near(at(&frame, 100, 80), [255, 255, 255]), "its corners");
+    let there = "return over(other_mirror(uv), vec4f(1.0));";
+    let frame = fitted(290.0, there, false);
+    assert!(near(at(&frame, 141, 80), [0, 0, 255]), "two circles on");
+
+    // The layer itself, larger than the canvas: red on both sides of it, and mirrored past its box.
+    for code in [
+        "layer(uv + vec2f(0.24, 0.0))",
+        "layer(uv - vec2f(0.24, 0.0))",
+        "layer_mirror(uv * 3.0 - 1.0)",
+        "layer_wide(uv * 0.9, vec2f(0.01, 0.0), vec2f(0.0, 0.01))",
+    ] {
+        let mut wide = stage(
+            &format!("fn paint(uv: vec2f) -> vec4f {{ return {code}; }}"),
+            &[],
+        );
+        let card = &mut wide.scenes[0].layers[1];
+        [card.x, card.y, card.width, card.height] = [-160.0, -90.0, 640.0, 360.0];
+        let frame = draw(&mut comp, &wide, 1.0).expect("draws");
+        for (x, y) in [(1, 1), (318, 1), (160, 90), (1, 178), (318, 178)] {
+            assert!(near(at(&frame, x, y), [255, 0, 0]), "{code} at {x} {y}");
+        }
+    }
+
+    // A shot of a transition has its own picture there, and goes on mirrored past the frame.
+    let mut push = cut("fn paint(uv: vec2f) -> vec4f { return from_shot(uv * 1.5 - 0.25); }");
+    let leaves = &mut push.scenes[0].layers[1];
+    [leaves.y, leaves.width, leaves.height] = [-90.0, 640.0, 360.0];
+    let frame = draw(&mut comp, &push, 1.5).expect("draws");
+    assert!(near(at(&frame, 318, 2), [255, 0, 0]), "past its right side");
+    let mirror =
+        cut("fn paint(uv: vec2f) -> vec4f { return from_shot_mirror(uv - vec2f(0.5, 0.0)); }");
+    let frame = draw(&mut comp, &mirror, 1.5).expect("draws");
+    assert!(near(at(&frame, 60, 90), [255, 0, 0]), "from the other side");
+    assert!(near(at(&frame, 159, 90), [0, 255, 0]), "its own edge");
+}
+
+#[test]
 fn a_transition_goes_from_one_moving_shot_to_the_other() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     let fade =

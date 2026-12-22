@@ -154,10 +154,8 @@ fn refusal(code: &str, kind: &str, number: usize, op_type: &str, why: &str) -> T
 /// The answer for an edit refused with one or more batch op failures (nothing was saved).
 fn batch_refusal(code: &str, refusals: &[OpRefusal]) -> ToolResponse {
     let first = &refusals[0];
-    let lines: Vec<String> = refusals
-        .iter()
-        .map(|r| format!("Operation {} ({}): {}", r.number, r.op_type, r.message))
-        .collect();
+    let mistakes = distinct(refusals);
+    let lines: Vec<String> = mistakes.iter().map(|same| told(same)).collect();
     let fixes: serde_json::Map<String, Value> = refusals
         .iter()
         .filter_map(|r| Some((r.number.to_string(), r.fix.as_deref()?.clone())))
@@ -185,21 +183,68 @@ fn batch_refusal(code: &str, refusals: &[OpRefusal]) -> ToolResponse {
         obj.insert(
             "errors".to_string(),
             Value::Array(
-                refusals
+                mistakes
                     .iter()
-                    .map(|r| {
-                        json!({
+                    .map(|same| {
+                        let r = same[0];
+                        let mut error = json!({
                             "opIndex": r.number,
                             "opType": r.op_type,
                             "code": r.code,
                             "message": r.message,
-                        })
+                        });
+                        if same.len() > 1 {
+                            let numbers = same.iter().map(|r| r.number);
+                            error["opIndexes"] = numbers.collect();
+                        }
+                        error
                     })
                     .collect(),
             ),
         );
     }
     resp
+}
+
+/// The layer a program's mistake is on, and the mistake itself.
+fn program_mistake(message: &str) -> Option<(&str, &str)> {
+    let why = message.strip_prefix("operation error: ").unwrap_or(message);
+    why.strip_prefix("The program on ")?.split_once(": ")
+}
+
+/// The refusals with the ones that say the same thing together: one program put on many layers
+/// has its mistake once.
+fn distinct(refusals: &[OpRefusal]) -> Vec<Vec<&OpRefusal>> {
+    let mistake =
+        |r: &OpRefusal| program_mistake(&r.message).map_or(r.message.clone(), |m| m.1.into());
+    let mut out: Vec<(String, Vec<&OpRefusal>)> = Vec::new();
+    for refusal in refusals {
+        let said = mistake(refusal);
+        match out.iter_mut().find(|(other, _)| *other == said) {
+            Some((_, same)) => same.push(refusal),
+            None => out.push((said, vec![refusal])),
+        }
+    }
+    out.into_iter().map(|(_, same)| same).collect()
+}
+
+/// One mistake in words, with every op that has it.
+fn told(same: &[&OpRefusal]) -> String {
+    let first = same[0];
+    let mut numbers: Vec<usize> = same.iter().map(|r| r.number).collect();
+    numbers.dedup();
+    let [number, more @ ..] = &numbers[..] else {
+        return first.message.clone();
+    };
+    if more.is_empty() {
+        return format!("Operation {number} ({}): {}", first.op_type, first.message);
+    }
+    let all: Vec<String> = numbers.iter().map(usize::to_string).collect();
+    let why = match program_mistake(&first.message) {
+        Some((_, why)) => format!("the same mistake in each program: {why}"),
+        None => first.message.clone(),
+    };
+    format!("Operations {} ({}): {why}", all.join(", "), first.op_type)
 }
 
 /// A refused edit can be sent again only for the project it was refused on.
@@ -2884,5 +2929,31 @@ mod tests {
             }],
         );
         assert_eq!(without_op.next.as_deref(), Some("status {}"));
+
+        // One program on many layers has its mistake once, and another mistake stays its own.
+        let refused = |number: usize, message: String| OpRefusal {
+            number,
+            op_type: "add_animation".to_string(),
+            code: "op_failed",
+            message,
+            fix: None,
+        };
+        let mut many: Vec<OpRefusal> = (0..27)
+            .map(|n| {
+                refused(
+                    n,
+                    format!("operation error: The program on Card {n}: line 3: no `glow` here"),
+                )
+            })
+            .collect();
+        many.push(refused(
+            27,
+            "The program on Card 1: line 9: no `heat`".into(),
+        ));
+        let answer = batch_refusal("E9", &many);
+        assert_eq!(answer.text.matches("line 3: no `glow` here").count(), 1);
+        assert!(answer.text.contains("Operations 0, 1, 2, ") && answer.text.contains("line 9"));
+        let errors = answer.data["errors"].as_array().expect("errors");
+        assert_eq!((errors.len(), &errors[0]["opIndexes"][26]), (2, &json!(26)));
     }
 }

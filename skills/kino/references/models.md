@@ -14,7 +14,7 @@ become something else. Use it to say something about the subject. A turning mode
 ```
 
 `models` works the same in `update_animation` (null takes one out), in the `programs` of
-`look {mode:"variants"}`, in `transition {name:"program"}`, and in a beat's `program` in `compose`.
+`look {mode:"variants"}`, in `transition {name:"program"}`, in the `transition` and `transitions[]` of `add_sequence`, and in a beat's `program` in `compose`.
 
 Three thousand years in three seconds: the wind takes the dune away and a face is under it.
 

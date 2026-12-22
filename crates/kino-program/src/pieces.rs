@@ -35,6 +35,14 @@ fn first_piece(code: &str) -> Option<usize> {
     None
 }
 
+/// The lines of `code` on which a carried piece begins (1 is the first).
+pub(crate) fn starts(code: &str) -> Vec<u32> {
+    let lines = code.lines().enumerate();
+    lines
+        .filter_map(|(at, line)| begins(line).map(|_| at as u32 + 1))
+        .collect()
+}
+
 /// What the author wrote, without the pieces it carries.
 pub fn own_code(code: &str) -> &str {
     match first_piece(code) {
@@ -199,8 +207,11 @@ mod tests {
         };
         let said = bad("fn ink(uv: vec2f) -> vec4f {\n  return vec4f(wett);\n}");
         assert!(said.starts_with("piece ink, line 2: "), "{said}");
-        let said = bad("fn ink(uv: vec2f) -> vec4f { return vec4f(1.0); }\nconst size = 2.0;");
-        assert!(said.starts_with("piece ink, line 2: "), "{said}");
+        // A value of kino's that a piece has itself is the piece's own; outside it stays kino's.
+        let own = "fn ink(uv: vec2f) -> vec4f { return vec4f(size + front(1.0)); }\nconst size = 2.0;\nfn front(a: f32) -> f32 { return a; }";
+        let asks = PAINT.replace("ink(uv);", "ink(uv) * size.x * front(1.0);");
+        let find_own = |name: &str| if name == "ink" { Some(own) } else { find(name) };
+        compile(&with_pieces(&asks, find_own).unwrap()).unwrap();
         let own = with_pieces(&PAINT.replace("ink(uv)", "inky(uv)"), find).unwrap();
         let said = compile(&own).unwrap_err().message;
         assert!(said.starts_with("line 3: "), "{said}");
