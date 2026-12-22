@@ -220,6 +220,27 @@ fn requested_span(
     Ok(Some([thousandth(from), thousandth(to)]))
 }
 
+/// Seconds of the clip cut out before and after the part a span plays: room for the steadying
+/// and held-shape passes, and for blends that read a neighbor frame.
+const RANGE_MARGIN: f64 = 0.5;
+
+/// The frames [first, end) of the clip's file (at `fps`, `total` in all) that the layer plays
+/// during the scene span, with a margin. None when that is the whole clip.
+fn source_frames(layer: &Layer, span: [f64; 2], fps: f64, total: usize) -> Option<(usize, usize)> {
+    let steps = ((span[1] - span[0]) * 60.0).ceil().max(1.0) as usize;
+    let (mut low, mut high) = (f64::INFINITY, 0.0f64);
+    for step in 0..=steps {
+        let time = span[0] + (span[1] - span[0]) * step as f64 / steps as f64;
+        let clock = kino_anim::playback::resolve_playback(layer, time).time;
+        let source = kino_anim::playback::media_frame_state(layer, clock).source_time;
+        low = low.min(source);
+        high = high.max(source);
+    }
+    let first = (((low - RANGE_MARGIN) * fps).floor().max(0.0) as usize).min(total - 1);
+    let end = ((((high + RANGE_MARGIN) * fps).ceil() as usize) + 1).min(total);
+    (first > 0 || end < total).then_some((first, end))
+}
+
 /// The copy shows only inside its span (`withSpan`): its own Show at the start and Hide at the
 /// end (none at the scene's edges), in place of the Show and Hide it copied from the layer.
 fn with_span(doc: &mut Document, scene_id: &str, layer_id: &str, span: [f64; 2]) {
@@ -681,8 +702,11 @@ struct Job {
     video: bool,
     size: (usize, usize),
     fps: f64,
-    /// About how many frames the clip has (the plate samples every total / 24th).
+    /// About how many frames are cut out (the plate samples every total / 24th).
     total: usize,
+    /// The frames [first, end) of the clip to cut out; the file's other frames are left empty, so
+    /// it keeps the clip's own length and timing.
+    range: Option<(usize, usize)>,
     engine: &'static str,
     output: Output,
     grow: f64,
@@ -1077,8 +1101,11 @@ fn build_plate(job: &Job, picked: Option<&Picked>) -> Result<Option<Plate>, Stri
         .arg(&job.source)
         .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
         .arg(format!(
-            "fps=fps={}:round=near,select=not(mod(n\\,{every})),scale={w}:{h}:flags=area,format=bgra",
-            job.fps
+            "fps=fps={}:round=near,{}select=not(mod(n\\,{every})),scale={w}:{h}:flags=area,format=bgra",
+            job.fps,
+            job.range.map_or(String::new(), |(first, end)| format!(
+                "trim=start_frame={first}:end_frame={end},"
+            )),
         ))
         .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"]);
     let mut decode = decode_cmd
@@ -1223,18 +1250,30 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let mut writer = None;
     let mut from_helper = None;
     let mut decoded_here = None;
+    let (first, end) = job.range.unwrap_or((0, usize::MAX));
     if let Some(helper) = helper.as_mut() {
-        let mut to_helper = helper
+        let to_helper = helper
             .stdin
             .take()
             .ok_or("The kino-cutout helper took no input.")?;
+        // Gives the helper the frames of the range and returns how many the clip has.
         writer = Some(std::thread::spawn(move || {
             let mut buf = vec![0u8; w * h * 4];
+            let mut open = Some((send, to_helper));
+            let mut count = 0usize;
             while let Ok(true) = read_frame(&mut decoded, &mut buf) {
-                if send.send(buf.clone()).is_err() || to_helper.write_all(&buf).is_err() {
+                if count >= first
+                    && let Some((send, to_helper)) = open.as_mut()
+                    && (send.send(buf.clone()).is_err() || to_helper.write_all(&buf).is_err())
+                {
                     break;
                 }
+                count += 1;
+                if count == end {
+                    open = None;
+                }
             }
+            count
         }));
         from_helper = Some(
             helper
@@ -1250,6 +1289,23 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         Some(child) => Some(child.stdin.take().ok_or("FFmpeg took no input.")?),
         None => None,
     };
+    // Frames outside the range are empty: written as they are, never looked at.
+    let blank = vec![
+        0u8;
+        if job.output == Output::Matte {
+            w * h
+        } else {
+            w * h * 4
+        }
+    ];
+    let write_blank = |to: &mut Option<std::process::ChildStdin>, frames: usize| {
+        let Some(to) = to.as_mut() else { return Ok(()) };
+        (0..frames).try_for_each(|_| {
+            to.write_all(&blank)
+                .map_err(|e| format!("FFmpeg stopped taking frames: {e}"))
+        })
+    };
+    write_blank(&mut to_encoder, first)?;
     let mut steadier: Steadier<Vec<u8>> = Steadier::new(w, h);
     let outline_size = crate::cutout_outline::outline_size(w, h);
     let mut made = Made {
@@ -1280,13 +1336,13 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         // A file's boxes are read from the frames it shows (`emit`); an outline's from Vision's.
         if job.output == Output::Outline && index.is_multiple_of(BOX_STEP) {
             let (found, shape) = box_and_shape(matte, w, h);
-            made.boxes.push((index, found, shape));
+            made.boxes.push((first + index, found, shape));
         }
         if job.output == Output::Outline && index.is_multiple_of(job.step) {
             let (ow, oh) = outline_size;
             let small = crate::cutout_outline::shrink(matte, w, h, ow, oh);
             let traced = crate::cutout_outline::trace_outline(&small, ow, oh, job.points);
-            made.outline.push((index, traced));
+            made.outline.push((first + index, traced));
         }
     };
     // A file's frames hold the last good shape where Vision lost the subject (an outline holds and
@@ -1313,7 +1369,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         // The box and shape of the frames the file shows (a held frame has its neighbor's).
         if emitted.is_multiple_of(BOX_STEP) {
             let (found, shape) = box_and_shape(&matte, w, h);
-            made.boxes.push((emitted, found, shape));
+            made.boxes.push((first + emitted, found, shape));
         }
         emitted += 1;
         let finished = match refiner.as_mut() {
@@ -1452,6 +1508,13 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     }
     made.held = holder.held;
     drop(emit);
+    if failure.is_none()
+        && job.range.is_some()
+        && let Some(reading) = writer.take()
+    {
+        let count = reading.join().unwrap_or(0);
+        failure = write_blank(&mut to_encoder, count.saturating_sub(end)).err();
+    }
     drop(to_encoder);
     drop(pictures);
     drop(from_helper);
@@ -1981,6 +2044,23 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         .and_then(Value::as_u64)
         .map_or(OUTLINE_POINTS, |p| p as usize);
 
+    let job_fps = if fps > 0.0 { fps.min(MAX_FPS) } else { 30.0 };
+    let clip_seconds = record
+        .as_ref()
+        .and_then(|r| r.extra.get("duration"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let clip_frames = if video {
+        ((clip_seconds * job_fps).round() as usize).max(1)
+    } else {
+        1
+    };
+    // With a span only what it plays is cut out. Picking by points reads the whole clip.
+    let range = span
+        .filter(|_| video && pick.is_none() && clip_frames > 1)
+        .and_then(|span| source_frames(layer, span, job_fps, clip_frames));
+    let total = range.map_or(clip_frames, |(first, end)| end - first);
+
     let (bytes, modified) = file_stamp(&file);
     let mut pick = pick;
     // Each pass's engine, time and what it found (the behind note), and the cut-out kept.
@@ -2024,8 +2104,16 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         if let Some(pick) = &pick {
             settings["pick"] = json!([pick.points, pick.exclude, pick.time]);
         }
-        let key = cache_key(&settings);
         let cache_dir = svc.config().data_dir.join("cache").join("cutout");
+        // A kept cut-out of the whole clip answers any span; else the range is part of the key.
+        let mut key = cache_key(&settings);
+        let mut range = range;
+        if range.is_some() && cache_dir.join(format!("{key}.json")).exists() {
+            range = None;
+        } else if let Some(range) = range {
+            settings["range"] = json!(range);
+            key = cache_key(&settings);
+        }
         let saved_path = cache_dir.join(format!("{key}.json"));
         let saved: Option<Value> = std::fs::read_to_string(&saved_path)
             .ok()
@@ -2040,17 +2128,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                 (s, None, true)
             }
             _ => {
-                let job_fps = if fps > 0.0 { fps.min(MAX_FPS) } else { 30.0 };
-                let total = if video {
-                    let duration = record
-                        .as_ref()
-                        .and_then(|r| r.extra.get("duration"))
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    ((duration * job_fps).round() as usize).max(1)
-                } else {
-                    1
-                };
+                let total = if range.is_some() { total } else { clip_frames };
                 let plan = Plan {
                     svc: svc.clone(),
                     job: Job {
@@ -2061,6 +2139,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                         size,
                         fps: job_fps,
                         total,
+                        range,
                         engine,
                         output,
                         grow: px("grow"),
@@ -2305,6 +2384,14 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     );
     if let Some(shows) = shows_report(&next, scene_id, &copy_id) {
         note.push_str(&format!("; {shows}"));
+    }
+    if let Some(first) = facts["range"][0].as_f64() {
+        let end = facts["range"][1].as_f64().unwrap_or(first);
+        note.push_str(&format!(
+            "; only the clip's {}-{} s were cut out (what that span plays): a longer span needs cut_out again",
+            round(first / fps_used, 1),
+            round(end / fps_used, 1)
+        ));
     }
     if let Some((_, _, report)) = &subject {
         note.push_str(&format!("; {report}"));
@@ -2648,6 +2735,9 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
     });
     if let Some(picked) = &made.picked {
         facts["picked"] = picked.clone();
+    }
+    if let Some((first, end)) = job.range {
+        facts["range"] = json!([first, end]);
     }
     if output == Output::Outline {
         let rounded = |points: &Vec<[f64; 2]>| {
@@ -3239,6 +3329,103 @@ fn subject_report(
 
 #[cfg(test)]
 mod tests {
+    /// A span of a clip cuts out only what it plays, and frame n of the file is still frame n.
+    #[test]
+    fn a_short_span_cuts_out_only_its_frames_and_lines_up() {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kino-range-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let (clip, out, helper) = (dir.join("in.mp4"), dir.join("out.mp4"), dir.join("helper"));
+        // A white 24 px square that moves 4 px a frame, 3 s at 10 fps.
+        let made = ffmpeg()
+            .args(["-y", "-f", "lavfi", "-i", "color=c=black:s=160x90:r=10:d=3"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=white:s=24x24:r=10:d=3",
+                "-filter_complex",
+            ])
+            .args(["overlay=x=4*n:y=30", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipping: no ffmpeg here");
+            return;
+        }
+        // Stands in for Vision: the matte is each picture's green channel.
+        std::fs::write(
+            &helper,
+            "#!/usr/bin/perl\nbinmode STDIN; binmode STDOUT; $| = 1;\nwhile (read(STDIN, $f, 160*90*4) == 160*90*4) { print pack('C*', map { (unpack('x1 C', $_))[0] } unpack('(a4)*', $f)); }\n",
+        )
+        .expect("helper");
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let mut layer = kino_schema::create_layer(kino_schema::LayerType::Video);
+        layer.media_offset = 1.0;
+        layer.media_source_duration = 3.0;
+        // Scene 0.2-0.4 s plays file 1.2-1.4 s; with the margin that is frames 7 to 20.
+        let range = source_frames(&layer, [0.2, 0.4], 10.0, 30).expect("a part");
+        assert_eq!(range, (7, 20));
+        assert_eq!(source_frames(&layer, [0.0, 2.0], 10.0, 30), Some((5, 30)));
+
+        let progress = Arc::new(AtomicUsize::new(0));
+        let job = Job {
+            helper,
+            source: clip,
+            target: out.clone(),
+            video: true,
+            size: (160, 90),
+            fps: 10.0,
+            total: range.1 - range.0,
+            range: Some(range),
+            engine: "subject",
+            output: Output::Matte,
+            grow: 0.0,
+            feather: 0.0,
+            open_edges: 0.0,
+            crisp: false,
+            refine: 0.0,
+            holes: 0.0,
+            color: [255; 3],
+            invert: false,
+            step: 1,
+            points: 8,
+            pick: None,
+            progress: progress.clone(),
+        };
+        let made = run_cutout(&job, None).expect("run");
+        assert_eq!((made.frames, progress.load(Ordering::Relaxed)), (13, 13));
+        assert_eq!(made.boxes.first().map(|b| b.0), Some(7));
+        let grays = |file: &std::path::Path| {
+            let decoded = ffmpeg()
+                .arg("-i")
+                .arg(file)
+                .args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+                .output();
+            decoded.expect("decode").stdout
+        };
+        let (cut, source) = (grays(&out), grays(dir.join("in.mp4").as_path()));
+        assert_eq!(
+            (cut.len(), source.len()),
+            (160 * 90 * 30, 160 * 90 * 30),
+            "the clip's length"
+        );
+        let left_of =
+            |file: &[u8], n: usize| (0..160).find(|x| file[n * 160 * 90 + 42 * 160 + x] > 128);
+        let left = |n: usize| left_of(&cut, n);
+        for n in [10, 13, 16] {
+            let (got, was) = (
+                left(n).expect("the square"),
+                left_of(&source, n).expect("it"),
+            );
+            assert!(got.abs_diff(was) <= 2, "frame {n}: {got} for {was}");
+        }
+        assert_eq!((left(3), left(25)), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

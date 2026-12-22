@@ -700,50 +700,10 @@ impl RefResolver {
         {
             let layer_ref = &trimmed[..dot];
             let job = trimmed[dot + 1..].to_ascii_lowercase();
-            if let Ok(layer_id) = self.resolve(layer_ref, RefKind::Layer) {
-                let own: Vec<&AnimInfo> = self
-                    .animations
-                    .values()
-                    .filter(|a| {
-                        a.layer_id.as_deref() == Some(layer_id.as_str())
-                            && a.top_level
-                            && !self.is_removed(RefKind::Animation, &a.id)
-                    })
-                    .collect();
-                let by_kind_or_name: Vec<&AnimInfo> = own
-                    .iter()
-                    .copied()
-                    .filter(|a| a.kind == job || a.name.to_ascii_lowercase() == job)
-                    .collect();
-                let matches = if !by_kind_or_name.is_empty() {
-                    by_kind_or_name
-                } else {
-                    own.into_iter()
-                        .filter(|a| {
-                            a.effect
-                                .as_deref()
-                                .is_some_and(|e| e.to_ascii_lowercase() == job)
-                        })
-                        .collect()
-                };
-                if matches.len() == 1 {
-                    return Ok(matches[0].id.clone());
-                }
-                if matches.len() > 1 {
-                    let codes: Vec<String> =
-                        matches.iter().map(|a| self.display_id(&a.id)).collect();
-                    return Err(RefError {
-                        message: format!(
-                            "\"{trimmed}\" matches {} animations ({}). Use its short code instead.",
-                            matches.len(),
-                            codes.join(", ")
-                        ),
-                        reference: trimmed.to_string(),
-                        kind,
-                        suggestions: codes,
-                        ambiguous: true,
-                    });
-                }
+            if let Ok(layer_id) = self.resolve(layer_ref, RefKind::Layer)
+                && let Some(found) = self.own_animation(&layer_id, &job, trimmed)
+            {
+                return found;
             }
         }
 
@@ -793,6 +753,79 @@ impl RefResolver {
         }
 
         Err(self.missing_error(trimmed, kind))
+    }
+
+    /// An animation named by an op that also names its layer: the name, kind or effect is looked
+    /// for on that layer first, so "program" there is that layer's program.
+    pub fn resolve_animation(&self, raw: &str, layer_id: Option<&str>) -> Result<String, RefError> {
+        let trimmed = raw.trim();
+        let job = trimmed.to_ascii_lowercase();
+        match layer_id.and_then(|layer| self.own_animation(layer, &job, trimmed)) {
+            Some(found) => found,
+            None => self.resolve(raw, RefKind::Animation),
+        }
+    }
+
+    // The layer's one animation of this name, kind or effect.  when it has none.
+    fn own_animation(
+        &self,
+        layer_id: &str,
+        job: &str,
+        shown: &str,
+    ) -> Option<Result<String, RefError>> {
+        let own: Vec<&AnimInfo> = self
+            .animations
+            .values()
+            .filter(|a| {
+                a.layer_id.as_deref() == Some(layer_id)
+                    && a.top_level
+                    && !self.is_removed(RefKind::Animation, &a.id)
+            })
+            .collect();
+        let by_kind_or_name: Vec<&AnimInfo> = own
+            .iter()
+            .copied()
+            .filter(|a| a.kind == job || a.name.to_ascii_lowercase() == job)
+            .collect();
+        let matches = if !by_kind_or_name.is_empty() {
+            by_kind_or_name
+        } else {
+            own.into_iter()
+                .filter(|a| {
+                    a.effect
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_lowercase() == job)
+                })
+                .collect()
+        };
+        match matches.as_slice() {
+            [] => None,
+            [one] => Some(Ok(one.id.clone())),
+            many => {
+                let mut codes: Vec<String> = many.iter().map(|a| self.display_id(&a.id)).collect();
+                codes.sort();
+                Some(Err(RefError {
+                    message: format!(
+                        "\"{shown}\" matches {} animations ({}). Use its short code instead.",
+                        many.len(),
+                        codes.join(", ")
+                    ),
+                    reference: shown.to_string(),
+                    kind: RefKind::Animation,
+                    suggestions: codes,
+                    ambiguous: true,
+                }))
+            }
+        }
+    }
+
+    /// Whether an animation of this scene that is still there has this name.
+    pub fn animation_name_taken(&self, scene_id: &str, name: &str) -> bool {
+        self.animations.values().any(|a| {
+            a.scene_id == scene_id
+                && a.name.eq_ignore_ascii_case(name)
+                && !self.is_removed(RefKind::Animation, &a.id)
+        })
     }
 
     fn removed_mut(&mut self, kind: RefKind) -> &mut HashSet<String> {

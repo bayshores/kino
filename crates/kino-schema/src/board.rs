@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::limits::{
     BOARD_MAX_ALTS, BOARD_MAX_BOXES, BOARD_MAX_CALL, BOARD_MAX_CALLS, BOARD_MAX_FAMILY,
-    BOARD_MAX_ITEM, BOARD_MAX_MORE, BOARD_MAX_OPEN, BOARD_MAX_SHOTS, BOARD_MAX_TEXT,
+    BOARD_MAX_ITEM, BOARD_MAX_MORE, BOARD_MAX_OPEN, BOARD_MAX_OWN, BOARD_MAX_SHOTS, BOARD_MAX_TEXT,
     BOARD_MAX_WHAT, BOARD_MAX_WHY, MAX_MEDIA_SECONDS, MAX_TIME,
 };
 
@@ -521,7 +521,7 @@ fn normalize_board_move(value: &Value, path: &str, move_ref_re: &Regex) -> Resul
         .filter(|k| matches!(*k, "type" | "transition" | "camera" | "ui"))
         .ok_or_else(|| format!("{path}.kind is type, transition, camera or ui."))?;
     if own {
-        let words = require_trimmed_text(obj.get("own"), &format!("{path}.own"), BOARD_MAX_WHY)?;
+        let words = require_trimmed_text(obj.get("own"), &format!("{path}.own"), BOARD_MAX_OWN)?;
         return Ok(serde_json::json!({ "kind": kind, "own": words }));
     }
     let name = obj

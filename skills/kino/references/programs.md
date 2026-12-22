@@ -9,7 +9,8 @@ picture does in this film; do not start from a named effect.
  "code":"<WGSL>","params":{"heat":2},"inputs":{"clip":"L3"}}
 ```
 
-- `update_animation {animation, properties:{params:{heat:4}}}` changes a setting; `code` swaps the
+- `update_animation {animation, properties:{params:{heat:4}}}` changes a setting (with `layer`,
+  `animation:"program"` means that layer's; unnamed ones are called `<layer word> program`); `code` swaps the
   program and keeps the settings it still declares. A mistake is refused with its line.
 - `from:{heat:0}` with `params:{heat:4}`, `duration` and `easing` moves a setting over time.
 - In `compose`, a beat takes `program:{code, params}` and `transition:{type:"program", code}`; reduced motion

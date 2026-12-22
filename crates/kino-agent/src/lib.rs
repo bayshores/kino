@@ -6975,6 +6975,14 @@ done
             "{}",
             board.text
         );
+        // The next call is a board that saves as it stands.
+        let mut ready = board.data["nextCall"]["input"].clone();
+        ready["project"] = json!(pid);
+        ready["dryRun"] = json!(true);
+        let sent = Box::pin(svc.call(ToolVerb::Edit, ready, caller.clone()))
+            .await
+            .expect("the ready board");
+        assert!(sent.ok, "{} | {:?}", sent.text, board.next);
         let draft = json!({ "project": pid, "quality": "draft", "format": "png" });
         let held = Box::pin(svc.call(ToolVerb::Render, draft, caller.clone()))
             .await
@@ -7971,9 +7979,15 @@ done
             (refused.code.as_str(), refused.message.as_str()),
             (
                 "move_needed",
-                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
+                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). A film meant to be plain says why on one of them instead (move {none:\"<3 words or more>\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
             )
         );
+        // A written reason to stay plain is a choice made, as a documentary makes it.
+        let mut quiet = board_a.shots.clone();
+        quiet[0].move_spec = Some(kino_schema::BoardMove::Plain {
+            none: "quiet documentary, plain cuts".into(),
+        });
+        assert!(crate::move_picks::moves_needed(&quiet, &Default::default(), None).is_none());
         let mut board_a = board_a;
         board_a.shots[0].move_spec = Some(kino_schema::BoardMove::Designed {
             kind: kino_schema::BoardMoveKind::Camera,
@@ -11251,6 +11265,98 @@ done
             bounded
                 .text
                 .contains("truncated to stay within 8,000-token budget")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_programs_default_name_and_layer_scope_the_animation_name() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("program-names");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Program Names").await;
+        let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+        let edit = |ops: Value| {
+            svc.call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": ops }),
+                caller.clone(),
+            )
+        };
+        let added = edit(json!([
+            { "op": "add_text", "id": "bot6", "name": "bot6 word", "text": "Six" },
+            { "op": "add_text", "id": "top1", "name": "top1 word", "text": "One" },
+            { "op": "add_animation", "layer": "bot6", "effect": "program", "code": code },
+            { "op": "add_animation", "layer": "top1", "effect": "program", "code": code },
+            // The effect's own name, which both layers' programs answer to.
+            { "op": "update_animation", "layer": "bot6", "animation": "program", "properties": { "duration": 1.5 } }
+        ]))
+        .await
+        .expect("add");
+        assert!(added.ok, "{}", added.text);
+        let later = edit(json!([
+            { "op": "update_animation", "layer": "top1", "animation": "program", "properties": { "duration": 2 } }
+        ]))
+        .await
+        .expect("update");
+        assert!(later.ok, "{}", later.text);
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let programs: Vec<(String, f64)> = entry.document.scenes[0]
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.animations)
+            .map(|a| serde_json::to_value(a).unwrap())
+            .map(|a| {
+                (
+                    a["name"].as_str().unwrap().to_string(),
+                    a["duration"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            programs,
+            [
+                ("bot6 program".to_string(), 1.5),
+                ("top1 program".to_string(), 2.0)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn outline_text_reads_a_bundled_face() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("outline-bundled");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Outline").await;
+        let edit = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": [
+                    { "op": "add_text", "id": "word", "name": "word", "text": "HEAVY" },
+                    { "op": "set_font", "layers": ["word"], "family": "Montserrat" },
+                    { "op": "outline_text", "layer": "word" }
+                ] }),
+                CallerContext::for_channel("test"),
+            )
+            .await
+            .expect("edit");
+        assert!(edit.ok, "{}", edit.text);
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let layers = &entry.document.scenes[0].layers;
+        assert!(
+            layers.iter().any(|layer| layer.name == "word outlines"),
+            "{}",
+            edit.text
         );
     }
 

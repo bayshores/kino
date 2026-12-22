@@ -166,14 +166,6 @@ pub fn prepare(
             obj.insert(field.into(), json!(ids));
         }
     }
-    if obj.contains_key("animationIds") {
-        let ids = resolve_all(
-            resolver,
-            strings(obj.get("animationIds")),
-            RefKind::Animation,
-        )?;
-        obj.insert("animationIds".into(), json!(ids));
-    }
     if let Some(raw) = obj.get("layerId").and_then(Value::as_str) {
         let id = resolver
             .resolve(raw, RefKind::Layer)
@@ -182,6 +174,18 @@ pub fn prepare(
             scene = resolver.scene_of_layer(&id).map(str::to_string);
         }
         obj.insert("layerId".into(), json!(id));
+    }
+    if obj.contains_key("animationIds") {
+        let layer = obj.get("layerId").and_then(Value::as_str);
+        let ids = strings(obj.get("animationIds"))
+            .iter()
+            .map(|raw| {
+                resolver
+                    .resolve_animation(raw, layer)
+                    .map_err(|e| e.message)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        obj.insert("animationIds".into(), json!(ids));
     }
     // copy_scene without a scene makes a new one; every other op lands in a scene.
     if scene.is_none() && op_type != "copy_scene" && op_type != "apply_easing" {

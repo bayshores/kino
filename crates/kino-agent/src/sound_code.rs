@@ -716,6 +716,10 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64) -> String {
         .collect::<Vec<_>>();
     if !clap.is_empty() {
         parts.push(format!("nearest sounds: {}", clap.join(", ")));
+    } else if dur > crate::sound_heard::HEARD_MAX_SECONDS {
+        parts.push("no nearest sounds: the ear model takes up to 10 s".to_string());
+    } else if !crate::sound_heard::ear_installed(&svc.config().data_dir) {
+        parts.push("no nearest sounds: the ear model (CLAP) is not installed".to_string());
     }
     let measured = tokio::task::spawn_blocking(move || {
         crate::audio_measure::decode_mono_at(&file, 24_000).map(|samples| course(&samples, at))
@@ -740,6 +744,28 @@ fn shown(picture: &[Seen], at: f64) -> String {
     format!("pic motion and light: {}", along.join(", "))
 }
 
+/// Where a new sound starts, as (10 ms tick, how hard it hits): by what rises in the spectrum, so
+/// a drum is found while the one before it still rings.
+fn sharp_starts(samples: &[f32], hz: usize) -> Vec<(usize, f32)> {
+    use kino_audio_plan::beats::{find_onsets, onset_strength, weigh_onsets};
+    // Silence before it, so a hit on the first sample is a rise too.
+    let lead = hz / 5;
+    let mut led = vec![0.0; lead];
+    led.extend_from_slice(samples);
+    let rate = hz as f64;
+    let found = find_onsets(&led, rate, &onset_strength(&led, rate));
+    let ticks = samples.len().div_ceil(hz / 100);
+    let mut hits: Vec<(usize, f32)> = Vec::new();
+    for onset in weigh_onsets(&led, rate, &found) {
+        let weight = onset.weight.unwrap_or(0.0) as f32;
+        let tick = ((onset.time - lead as f64 / rate) * 100.0).round().max(0.0) as usize;
+        if weight >= 0.2 && tick < ticks && hits.last().is_none_or(|(last, _)| tick > last + 8) {
+            hits.push((tick, weight));
+        }
+    }
+    hits
+}
+
 fn course(samples: &[f32], at: f64) -> String {
     const HZ: usize = 24_000;
     const TICK: usize = HZ / 100;
@@ -749,18 +775,13 @@ fn course(samples: &[f32], at: f64) -> String {
     };
     let levels: Vec<f32> = samples.chunks(TICK).map(db).collect();
     let top = levels.iter().copied().fold(-90.0, f32::max);
-    // A hit: 9 dB up on the 40 ms before, near the loudest, and not within 80 ms of the last.
-    let mut hits: Vec<(usize, f32)> = Vec::new();
-    for (i, level) in levels.iter().enumerate() {
-        let before = levels[i.saturating_sub(4)..i]
+    let mut hits = sharp_starts(samples, HZ);
+    // The quiet ones (a tail, a hat under the drums) are left out.
+    hits.retain(|(i, _)| {
+        levels[*i..levels.len().min(*i + 4)]
             .iter()
-            .copied()
-            .fold(f32::INFINITY, f32::min);
-        let rise = if i == 0 { 90.0 } else { level - before };
-        if rise > 9.0 && *level > top - 24.0 && hits.last().is_none_or(|(last, _)| i > last + 8) {
-            hits.push((i, *level));
-        }
-    }
+            .any(|l| *l > top - 24.0)
+    });
     let many = hits.len();
     hits.sort_by(|a, b| b.1.total_cmp(&a.1));
     hits.truncate(12);
@@ -859,6 +880,31 @@ mod tests {
         let models = vec![("bell".to_string(), tapes["bell"].pcm.clone())];
         let (js, line) = script(&doc, code, &params, &tapes, picture, 0.0, 0.1);
         run(js, line, 4800, models).map(|(samples, _)| samples)
+    }
+
+    #[test]
+    fn every_drum_hit_is_a_sharp_start_while_the_last_one_still_rings() {
+        // Kicks and snares every 0.5 s for 4 s over a long ringing tail.
+        let mut noise = 1_u32;
+        let samples: Vec<f32> = (0..96_000)
+            .map(|n| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let white = (noise >> 8) as f32 / 8_388_608.0 - 1.0;
+                let (beat, t) = (n / 12_000, (n % 12_000) as f32 / 24_000.0);
+                let body = (t * 55.0 * std::f32::consts::TAU).sin();
+                let drum = if beat % 2 == 0 {
+                    body * (-t * 6.0).exp() * 0.8 + white * (-t * 300.0).exp() * 0.4
+                } else {
+                    white * (-t * 14.0).exp() * 0.6
+                };
+                drum + white * 0.12 * (-t * 1.5).exp()
+            })
+            .collect();
+        let found: Vec<usize> = sharp_starts(&samples, 24_000).iter().map(|h| h.0).collect();
+        assert_eq!(found.len(), 8, "{found:?}");
+        for (beat, tick) in found.iter().enumerate() {
+            assert!(tick.abs_diff(beat * 50) <= 2, "{found:?}");
+        }
     }
 
     #[test]

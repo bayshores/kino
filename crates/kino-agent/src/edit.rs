@@ -1226,7 +1226,19 @@ pub(crate) async fn apply_agent_ops_all(
                 .flatten();
             // keep_line measures the line it leveled in the mix after (`capKeptLinePeak`).
             let kept_before = (op_type == "keep_line").then(|| working_doc.clone());
-            match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
+            // Outlining reads the letters' shapes, so it gets the faces the renderer draws with.
+            let applied = if op_type == "outline_text" {
+                let mut fonts = svc.base_fonts();
+                StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                let context = OperationContext {
+                    fonts: Some(&fonts),
+                    ..Default::default()
+                };
+                apply_operations(&working_doc, std::slice::from_ref(op), &context)
+            } else {
+                apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx)
+            };
+            match applied {
                 Ok(applied) => {
                     working_doc = applied.document;
                     engine_ops_applied.push(op.clone());
@@ -1316,6 +1328,52 @@ pub(crate) async fn apply_agent_ops_all(
         footage,
         deferred,
     })
+}
+
+/// A scene still on the default white whose first picture is a full-frame video, from its start,
+/// goes black behind it, so a fade in comes from black. A background someone set stays.
+fn black_behind_first_footage(
+    before: &kino_schema::Document,
+    after: &mut kino_schema::Document,
+) -> Vec<String> {
+    use kino_schema::{LayerType, Paint};
+    let white = Paint::Solid("#ffffff".to_string());
+    let visual = |scene: &&kino_schema::Scene| {
+        scene
+            .layers
+            .iter()
+            .any(|l| l.layer_type != LayerType::Audio)
+    };
+    let mut notes = Vec::new();
+    for scene in &mut after.scenes {
+        let was = before.scenes.iter().find(|s| s.id == scene.id);
+        if was.as_ref().is_some_and(visual)
+            || was.is_some_and(|s| s.background != white)
+            || scene.background != white
+            || !scene.background_animations.is_empty()
+        {
+            continue;
+        }
+        let footage = scene
+            .layers
+            .iter()
+            .find(|l| l.layer_type != LayerType::Audio);
+        if footage.is_some_and(|l| {
+            l.layer_type == LayerType::Video
+                && l.media_start <= 0.01
+                && l.x <= 0.5
+                && l.y <= 0.5
+                && l.x + l.width >= scene.width - 0.5
+                && l.y + l.height >= scene.height - 0.5
+        }) {
+            scene.background = Paint::Solid("#000000".to_string());
+            notes.push(format!(
+                "{}: background #ffffff -> #000000 behind its first full-frame video, so a fade comes from black (update_scene background sets another)",
+                scene.name
+            ));
+        }
+    }
+    notes
 }
 
 /// Execute the `edit` verb.
@@ -1633,6 +1691,10 @@ pub async fn handle_edit(
     if let Some(note) = retry_note {
         block_notes.insert(0, note);
     }
+    block_notes.extend(black_behind_first_footage(
+        &entry.document,
+        &mut working_doc,
+    ));
 
     // compose {footage}: check fixes the new edit before it is saved, in this same revision
     // (`finishFootage`); a dry run shows the whole plan in words and builds nothing more.
@@ -2216,6 +2278,25 @@ fn compute_check_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_full_frame_footage_turns_the_untouched_white_black() {
+        let before = kino_schema::create_document();
+        let mut after = before.clone();
+        let mut clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+        (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 640.0, 360.0);
+        after.scenes[0].layers.push(clip);
+        let built = after.clone();
+        assert_eq!(
+            super::black_behind_first_footage(&before, &mut after).len(),
+            1
+        );
+        let black = kino_schema::Paint::Solid("#000000".into());
+        assert_eq!(after.scenes[0].background, black);
+        // A scene that already showed something keeps its white.
+        let mut later = built.clone();
+        assert!(super::black_behind_first_footage(&built, &mut later).is_empty());
+    }
 
     #[test]
     fn apply_fix_deep_merges_properties_and_removes_nulls() {

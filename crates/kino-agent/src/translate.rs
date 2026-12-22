@@ -1165,6 +1165,37 @@ fn declared_animation(obj: &Map<String, Value>) -> (String, String, Option<Strin
     )
 }
 
+/// A GPU program added without a name is called after its layer, "<first word> program", so
+/// that twelve programs are not all called "Program".
+fn name_program(
+    obj: &mut Map<String, Value>,
+    resolver: &RefResolver,
+    scene_id: &str,
+    layer_id: Option<&str>,
+) {
+    let (_, name, effect) = declared_animation(obj);
+    if !name.is_empty() || effect.as_deref() != Some(PROGRAM_EFFECT) {
+        return;
+    }
+    let Some(word) = layer_id
+        .and_then(|id| resolver.layer_name(id))
+        .and_then(|layer| layer.split_whitespace().next())
+    else {
+        return;
+    };
+    let base = format!("{word} program");
+    let mut name = base.clone();
+    let mut next = 2;
+    while resolver.animation_name_taken(scene_id, &name) {
+        name = format!("{base} {next}");
+        next += 1;
+    }
+    match obj.get_mut("animation").and_then(Value::as_object_mut) {
+        Some(animation) => animation.insert("name".into(), Value::String(name)),
+        None => obj.insert("name".into(), Value::String(name)),
+    };
+}
+
 fn new_animation_id() -> String {
     format!("anim-{}", &Uuid::new_v4().to_string()[..8])
 }
@@ -2094,7 +2125,7 @@ fn translate_one_op(
         .map(String::from)
     {
         let resolved = resolver
-            .resolve(&raw_ref, RefKind::Animation)
+            .resolve_animation(&raw_ref, obj.get("layerId").and_then(Value::as_str))
             .map_err(|e| {
                 let suggested_fix = e.suggestions.first().map(|s| json!({ "animation": s }));
                 TranslationError {
@@ -2199,6 +2230,7 @@ fn translate_one_op(
             .unwrap_or(default_scene_id)
             .to_string();
         let lid = obj.get("layerId").and_then(Value::as_str).map(String::from);
+        name_program(&mut obj, resolver, &sid, lid.as_deref());
         let (aid, aname, aeffect) = declared_animation(&obj);
         if !aid.is_empty() {
             resolver.declare_animation(aid, sid, lid, akind, aname, aeffect);
@@ -2271,6 +2303,7 @@ fn translate_one_op(
                             suggested_fix: None,
                         },
                     )?;
+                    name_program(&mut anim_map, resolver, &sid, Some(&lid));
                     let (aid, aname, aeffect) = declared_animation(&anim_map);
                     if !aid.is_empty() {
                         resolver.declare_animation(

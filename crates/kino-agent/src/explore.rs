@@ -806,9 +806,18 @@ pub(crate) async fn look_programs(
             .map(|raw| resolver.resolve(raw, kind).map_err(|e| bad(e.to_string())))
             .transpose()
     };
-    let anim = named("anim", RefKind::Animation)?;
     let layer_id = named("layer", RefKind::Layer)?
         .ok_or_else(|| bad("Trying programs needs layer: the layer to draw them on."))?;
+    let anim = input
+        .get("anim")
+        .and_then(Value::as_str)
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|raw| {
+            resolver
+                .resolve_animation(raw, Some(&layer_id))
+                .map_err(|e| bad(e.to_string()))
+        })
+        .transpose()?;
     let (scene, layer) = doc
         .scenes
         .iter()
