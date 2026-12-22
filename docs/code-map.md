@@ -15,7 +15,7 @@ Which crate and folder does what, for a first code change. For how the layers co
 | `crates/kino-audio-plan/` | Music beat grids, section maps, speech alignment, caption timing, audio ducking, sound placement, and mix plans |
 | `crates/kino-ops/` | Document edit engine: applying scene, layer, animation, grouping, masking, component, SVG, clipboard, and bulk CSV operations |
 | `crates/kino-blocks/` | Creative building blocks: recipes, looks, moves, deck dealing, footage assembly, and format presets |
-| `crates/kino-quality/` | All 155 quality rules (25 errors, 84 warnings, 46 info), parallel `CheckView`, pixel analyzers, speech/song-band/burned-text/clip-damage rules, waivers, and auto-fixes |
+| `crates/kino-quality/` | All 161 quality rules (30 errors, 85 warnings, 46 info), parallel `CheckView`, pixel analyzers, speech/song-band/burned-text/clip-damage rules, waivers, and auto-fixes |
 | `crates/kino-store/` | Atomic zero-migration storage for `store.json`, media files, agent state, shares, history, `.kinopiece` zips, and `O(1)` perf budgets |
 | `crates/kino-parity/` | Pure-Rust frozen parity test harness verifying core engine, store, moves, and golden frames with zero Node dependency |
 | `crates/kino-render-gpu/` | WGPU/Metal GPU compositor, WGSL shaders, LUTs, raster cache, `look` contact sheets, streaming FFmpeg pipe, Lottie, GIF/Gifski, and ZIP export |

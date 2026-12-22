@@ -16,6 +16,7 @@ use crate::easing::easing_at_or_linear;
 use crate::effects_catalog::EFFECT_CATALOG_JSON;
 use crate::evaluate::enabled_animations;
 use crate::playback::resolve_playback;
+use crate::still::held_at;
 
 /// The 7 effect catalog groups in UI order.
 pub const EFFECT_GROUPS: [&str; 7] = [
@@ -843,6 +844,7 @@ pub fn effects_at(layer: &Layer, time: f64) -> Result<Vec<EvaluatedEffect>, Anim
                     from.insert(k.clone(), v.clone());
                 }
             }
+            let clock = held_at(&operation).unwrap_or(clock);
             active.push(Some(sample_effect(&operation, effect, &from, clock)));
         }
     }

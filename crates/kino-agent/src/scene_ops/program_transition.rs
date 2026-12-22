@@ -35,7 +35,7 @@ pub(super) const FIELDS: [&str; 11] = [
     "out",
     "in",
 ];
-const USUAL_SECONDS: f64 = 0.8;
+const USUAL_SECONDS: f64 = kino_blocks::scene::compose::PROGRAM_CHANGE;
 const MOST_SECONDS: f64 = 5.0;
 /// A frame at 60 fps is 0.0167 s; times closer than this are the same.
 const SAME: f64 = 1e-3;
@@ -248,140 +248,12 @@ impl SceneBuilder<'_> {
                 "{id} is already the id of something else; give the transition another id."
             )));
         }
-        let shot = |side: &str| -> Made<Vec<usize>> {
-            let wanted = text(op, side).unwrap_or_default();
-            let of_recipe = |layer: &Layer| {
-                let made_by = layer.recipe.as_ref();
-                made_by.is_some_and(|r| r.instance == wanted && r.name != "mask-wipe")
-            };
-            let all = |keep: &dyn Fn(&Layer) -> bool| -> Vec<usize> {
-                let kept = layers.iter().enumerate().filter(|(_, layer)| keep(layer));
-                kept.map(|(at, _)| at).collect()
-            };
-            let mut found = all(&of_recipe);
-            if found.is_empty() {
-                found = all(&|layer| layer.id == wanted);
-            }
-            found.retain(|at| layers[*at].layer_type != LayerType::Audio);
-            if found.is_empty() {
-                let names: Vec<String> = layers.iter().map(|layer| layer.id.clone()).collect();
-                let words = format!(
-                    "{side} must name a layer, clip or recipe in scene {id}.",
-                    id = scene.id
-                );
-                return Err(unknown(words, wanted, &names));
-            }
-            Ok(found)
+        let given = op.get("at").filter(|value| !value.is_null());
+        let at = match given {
+            Some(at) => Some(resolve_at(at, &self.times(scene, BTreeSet::new())).map_err(refuse)?),
+            None => None,
         };
-        let (outgoing, incoming) = (shot("out")?, shot("in")?);
-        if outgoing.iter().any(|at| incoming.contains(at)) {
-            return Err(refuse(
-                "out and in are the same shot; a transition joins two.",
-            ));
-        }
-        let (out, into) = (
-            text(op, "out").unwrap_or_default(),
-            text(op, "in").unwrap_or_default(),
-        );
-
-        let given = |key: &str| op.get(key).filter(|value| !value.is_null());
-        let length = match given("dur").or(given("duration")) {
-            Some(value) => value.as_f64().unwrap_or(f64::NAN),
-            None => USUAL_SECONDS,
-        };
-        if !(0.05..=MOST_SECONDS).contains(&length) {
-            return Err(refuse(format!(
-                "dur must be 0.05 to {MOST_SECONDS} seconds."
-            )));
-        }
-        let starts = |shot: &[usize]| {
-            let each = shot.iter().map(|at| begins(&layers[*at], self.fonts));
-            each.fold(f64::INFINITY, f64::min)
-        };
-        let gone = outgoing.iter().map(|at| ends(&layers[*at], scene));
-        let gone = gone.fold(0.0, f64::max);
-        let arrives = starts(&incoming);
-        let start = match given("at") {
-            Some(at) => resolve_at(at, &self.times(scene, BTreeSet::new())).map_err(refuse)?,
-            None => {
-                let cut = match middle {
-                    Some(middle) => middle,
-                    None if arrives > SAME => arrives,
-                    None if gone < scene.duration - SAME => gone,
-                    None => {
-                        return Err(refuse(format!(
-                            "{out} and {into} are both on screen all the time, so there is no cut between them; give at."
-                        )));
-                    }
-                };
-                (cut - length / 2.0).max(0.0)
-            }
-        };
-        let window = Window {
-            start: round(start),
-            end: round(start + length),
-        };
-        if window.end > scene.duration + SAME {
-            return Err(refuse(format!(
-                "the transition would end at {} s, after the scene does ({} s); start it earlier or shorten dur.",
-                window.end, scene.duration
-            )));
-        }
-        let (since, start) = (starts(&outgoing), window.start);
-        if since > start + SAME || gone < start - SAME {
-            return Err(refuse(format!(
-                "{out} is on screen {}-{} s, not when the transition starts ({start} s); change at.",
-                round(since),
-                round(gone)
-            )));
-        }
-
-        let mut notes = vec![format!(
-            "program transition {id}: {out} to {into}, {start}-{} s",
-            window.end
-        )];
-        for at in &outgoing {
-            leave(&mut layers[*at], id, window, &mut notes);
-        }
-        for at in &incoming {
-            arrive(&mut layers[*at], id, window, &mut notes);
-        }
-        // The arriving shot's main layer carries it, so it draws where that shot stands.
-        let main = incoming.iter().copied().find(|at| layers[*at].id == into);
-        let main = main.unwrap_or(incoming[0]);
-        let others = incoming.iter().filter(|at| **at != main);
-        let mut inputs = BTreeMap::new();
-        for (side, shot) in [
-            ("from_shot", outgoing.iter().collect::<Vec<_>>()),
-            ("to_shot", others.collect()),
-        ] {
-            let first = if side == "from_shot" { 1 } else { 2 };
-            for (number, at) in (first..).zip(shot) {
-                let name = if number == 1 {
-                    side.to_string()
-                } else {
-                    format!("{side}_{number}")
-                };
-                inputs.insert(name, layers[*at].id.clone());
-            }
-        }
-        let params: BTreeMap<String, Value> = ["parameters", "params"]
-            .iter()
-            .filter_map(|key| op.get(*key)?.as_object())
-            .flatten()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        let made = create_transition_animation(
-            text(op, "code").unwrap_or_default(),
-            inputs,
-            &layers[main],
-            (start, round(window.end - start)),
-            id,
-            &params,
-        )
-        .map_err(|error| refuse(format!("The transition program {id}: {error}")))?;
-        layers[main].animations.push(Animation::Effect(made));
-
+        let (layers, notes) = join(scene, layers, op, self.fonts, (at, middle))?;
         let mut changed = scene.clone();
         changed.layers = layers;
         let checks = assertions(&scene.id, saved_assertions(scene))?;
@@ -390,6 +262,152 @@ impl SceneBuilder<'_> {
             notes,
         })
     }
+}
+
+/// `layers` of `scene` with the change `op` describes, from `at` on or around `middle`; without
+/// either, around the cut between its two shots.
+pub(super) fn join(
+    scene: &Scene,
+    mut layers: Vec<Layer>,
+    op: &Object,
+    fonts: &FontRegistry,
+    (at, middle): (Option<f64>, Option<f64>),
+) -> Made<(Vec<Layer>, Vec<String>)> {
+    let id = text(op, "id").unwrap_or_default();
+    let shot = |side: &str| -> Made<Vec<usize>> {
+        let wanted = text(op, side).unwrap_or_default();
+        let of_recipe = |layer: &Layer| {
+            let made_by = layer.recipe.as_ref();
+            made_by.is_some_and(|r| r.instance == wanted && r.name != "mask-wipe")
+        };
+        let all = |keep: &dyn Fn(&Layer) -> bool| -> Vec<usize> {
+            let kept = layers.iter().enumerate().filter(|(_, layer)| keep(layer));
+            kept.map(|(at, _)| at).collect()
+        };
+        let mut found = all(&of_recipe);
+        if found.is_empty() {
+            found = all(&|layer| layer.id == wanted);
+        }
+        found.retain(|at| layers[*at].layer_type != LayerType::Audio);
+        if found.is_empty() {
+            let names: Vec<String> = layers.iter().map(|layer| layer.id.clone()).collect();
+            let words = format!(
+                "{side} must name a layer, clip or recipe in scene {id}.",
+                id = scene.id
+            );
+            return Err(unknown(words, wanted, &names));
+        }
+        Ok(found)
+    };
+    let (outgoing, incoming) = (shot("out")?, shot("in")?);
+    if outgoing.iter().any(|at| incoming.contains(at)) {
+        return Err(refuse(
+            "out and in are the same shot; a transition joins two.",
+        ));
+    }
+    let (out, into) = (
+        text(op, "out").unwrap_or_default(),
+        text(op, "in").unwrap_or_default(),
+    );
+
+    let given = |key: &str| op.get(key).filter(|value| !value.is_null());
+    let length = match given("dur").or(given("duration")) {
+        Some(value) => value.as_f64().unwrap_or(f64::NAN),
+        None => USUAL_SECONDS,
+    };
+    if !(0.05..=MOST_SECONDS).contains(&length) {
+        return Err(refuse(format!(
+            "dur must be 0.05 to {MOST_SECONDS} seconds."
+        )));
+    }
+    let starts = |shot: &[usize]| {
+        let each = shot.iter().map(|at| begins(&layers[*at], fonts));
+        each.fold(f64::INFINITY, f64::min)
+    };
+    let gone = outgoing.iter().map(|at| ends(&layers[*at], scene));
+    let gone = gone.fold(0.0, f64::max);
+    let arrives = starts(&incoming);
+    let start = match at {
+        Some(at) => at,
+        None => {
+            let cut = match middle {
+                Some(middle) => middle,
+                None if arrives > SAME => arrives,
+                None if gone < scene.duration - SAME => gone,
+                None => {
+                    return Err(refuse(format!(
+                        "{out} and {into} are both on screen all the time, so there is no cut between them; give at."
+                    )));
+                }
+            };
+            (cut - length / 2.0).max(0.0)
+        }
+    };
+    let window = Window {
+        start: round(start),
+        end: round(start + length),
+    };
+    if window.end > scene.duration + SAME {
+        return Err(refuse(format!(
+            "the transition would end at {} s, after the scene does ({} s); start it earlier or shorten dur.",
+            window.end, scene.duration
+        )));
+    }
+    let (since, start) = (starts(&outgoing), window.start);
+    if since > start + SAME || gone < start - SAME {
+        return Err(refuse(format!(
+            "{out} is on screen {}-{} s, not when the transition starts ({start} s); change at.",
+            round(since),
+            round(gone)
+        )));
+    }
+
+    let mut notes = vec![format!(
+        "program transition {id}: {out} to {into}, {start}-{} s",
+        window.end
+    )];
+    for at in &outgoing {
+        leave(&mut layers[*at], id, window, &mut notes);
+    }
+    for at in &incoming {
+        arrive(&mut layers[*at], id, window, &mut notes);
+    }
+    // The arriving shot's main layer carries it, so it draws where that shot stands.
+    let main = incoming.iter().copied().find(|at| layers[*at].id == into);
+    let main = main.unwrap_or(incoming[0]);
+    let others = incoming.iter().filter(|at| **at != main);
+    let mut inputs = BTreeMap::new();
+    for (side, shot) in [
+        ("from_shot", outgoing.iter().collect::<Vec<_>>()),
+        ("to_shot", others.collect()),
+    ] {
+        let first = if side == "from_shot" { 1 } else { 2 };
+        for (number, at) in (first..).zip(shot) {
+            let name = if number == 1 {
+                side.to_string()
+            } else {
+                format!("{side}_{number}")
+            };
+            inputs.insert(name, layers[*at].id.clone());
+        }
+    }
+    let params: BTreeMap<String, Value> = ["parameters", "params"]
+        .iter()
+        .filter_map(|key| op.get(*key)?.as_object())
+        .flatten()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let made = create_transition_animation(
+        text(op, "code").unwrap_or_default(),
+        inputs,
+        &layers[main],
+        (start, round(window.end - start)),
+        id,
+        &params,
+    )
+    .map_err(|error| refuse(format!("The transition program {id}: {error}")))?;
+    layers[main].animations.push(Animation::Effect(made));
+    Ok((layers, notes))
 }
 
 /// What a program transition needs besides its two shots.

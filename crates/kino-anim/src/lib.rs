@@ -11,6 +11,7 @@ pub mod evaluate;
 pub mod playback;
 pub mod presets;
 pub mod render_tree;
+mod still;
 
 #[cfg(test)]
 mod tests;
@@ -110,3 +111,4 @@ pub use render_tree::{
     RenderTreeOptions, TextPartOf, build_render_tree, build_render_tree_for_scene,
     build_render_tree_for_scene_with_reduced_motion, build_render_tree_with_reduced_motion,
 };
+pub use still::is_reduced;

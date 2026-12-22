@@ -17,6 +17,7 @@ use crate::evaluate::{
     legacy_box_styles,
 };
 use crate::playback::get_scene_playback_duration;
+use crate::still::{hold_programs, is_reduced};
 
 /// Maximum nested component expansion depth.
 pub const MAX_COMPONENT_DEPTH: usize = 16;
@@ -1142,6 +1143,10 @@ fn materialize_instance(
             false,
         )?;
         relink_inputs(&mut copied.animations, &|id| layer_ids.get(id).cloned());
+        // Fresh ids mean the layers are saved, which must keep the program as written.
+        if !ctx.fresh_ids && is_reduced(source_scene) {
+            hold_programs(&mut copied.animations);
+        }
         if !ctx.fresh_ids {
             copied.extra.insert(
                 "componentOwnerId".to_string(),
@@ -1237,6 +1242,11 @@ pub fn expand_components(
     if !options.camera {
         ctx.output_layers
             .retain(|l| l.layer_type != LayerType::Camera);
+    }
+    if !ctx.fresh_ids && is_reduced(scene) {
+        for layer in &mut ctx.output_layers {
+            hold_programs(&mut layer.animations);
+        }
     }
     drawn.layers = ctx.output_layers;
     if let (Some(doc_shutter), None) = (document.shutter_angle, scene.shutter_angle) {

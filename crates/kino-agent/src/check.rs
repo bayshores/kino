@@ -2152,6 +2152,11 @@ pub async fn handle_check(
         }
     } else if total_warns > 0 && !auto_fix && auto_fixes > 0 {
         r#"check {"fix":"auto"}"#.to_string()
+    } else if let Some(moment) = checked_scene(&doc, target_scene_id.as_deref())
+        .filter(|_| crate::stops::waiting_stop(&state).is_none())
+        .and_then(|scene| crate::moment::plain_moment(&doc, scene, &state, &codes))
+    {
+        moment.call()
     } else {
         r#"look {"mode":"sheet"}"#.to_string()
     };

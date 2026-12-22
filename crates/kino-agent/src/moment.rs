@@ -1,0 +1,280 @@
+//! The main moment of a cut: which layer carries it, and whether anything is made for it yet.
+//! While nothing is, `next:` of status and check names trying GPU programs on that layer.
+
+use kino_anim::PROGRAM_EFFECT;
+use kino_anim::evaluate::hidden_ranges;
+use kino_anim::playback::media_playback_range;
+use kino_schema::{Animation, Document, Layer, LayerRole, LayerType, Scene};
+use kino_store::{AgentCodes, AgentState};
+use serde_json::json;
+
+use crate::viewer::{signature_ranges, style_of};
+
+/// A layer covering less of the frame than this cannot carry the moment on its own.
+const SMALLEST_SHARE: f64 = 0.02;
+
+/// The moment that still has no move of its own.
+pub(crate) struct PlainMoment {
+    /// The layer's code, or its name when it has none.
+    pub layer: String,
+    pub from: f64,
+    pub to: f64,
+}
+
+impl PlainMoment {
+    /// The call that tries programs on it.
+    pub fn call(&self) -> String {
+        let idea = |name: &str| json!({ "name": name, "code": "<WGSL: library {topic:\"effects\", name:\"program\"}>" });
+        let input = json!({
+            "mode": "variants",
+            "layer": self.layer,
+            "programs": [idea("<one idea>"), idea("<another material>")],
+        });
+        format!("look {input}")
+    }
+
+    pub fn step(&self) -> String {
+        format!(
+            "the main moment ({}, {:.1}-{:.1} s) has no move of its own: try programs on it",
+            self.layer, self.from, self.to
+        )
+    }
+}
+
+/// The seconds a layer can be seen, or `None` when it cannot.
+fn seen(layer: &Layer, scene: &Scene) -> Option<(f64, f64)> {
+    if !layer.visible || layer.is_mask || layer.layer_type == LayerType::Audio {
+        return None;
+    }
+    let (mut from, mut to) = match layer.layer_type {
+        LayerType::Video => {
+            media_playback_range(layer, scene.duration).map(|range| (range.start, range.end))?
+        }
+        _ => (0.0, scene.duration),
+    };
+    for (a, b) in hidden_ranges(&layer.animations, scene.duration) {
+        if a <= from {
+            from = from.max(b);
+        } else if b >= to {
+            to = to.min(a);
+        }
+    }
+    (to > from).then_some((from, to))
+}
+
+/// Someone made this for the moment: a set piece, a script, or a GPU program that plays in it.
+fn is_designed(layer: &Layer, from: f64, to: f64) -> bool {
+    fn program(animation: &Animation, from: f64, to: f64) -> bool {
+        match animation {
+            Animation::Effect(effect) => {
+                let end = effect.start + effect.duration;
+                effect.effect == PROGRAM_EFFECT && effect.start < to && end > from
+            }
+            Animation::Composed(group) => group.animations.iter().any(|a| program(a, from, to)),
+            _ => false,
+        }
+    }
+    layer.move_ref.is_some()
+        || layer.layer_type == LayerType::Script
+        || layer.animations.iter().any(|a| program(a, from, to))
+}
+
+/// The main moment of `scene`, when nothing is made for it yet: the signature the brief names, else
+/// its hero layer, else the drop of the song. `None` when the scene names no moment, or it is done.
+pub(crate) fn plain_moment(
+    doc: &Document,
+    scene: &Scene,
+    state: &AgentState,
+    codes: &AgentCodes,
+) -> Option<PlainMoment> {
+    let shown: Vec<(&Layer, (f64, f64))> = scene
+        .layers
+        .iter()
+        .filter_map(|layer| Some((layer, seen(layer, scene)?)))
+        .collect();
+    let is_hero = |layer: &Layer| layer.role == Some(LayerRole::Hero);
+    let films = doc
+        .scenes
+        .iter()
+        .filter(|s| !s.is_component && !s.layers.is_empty());
+    // The brief's seconds and the cues are the video's: they are this scene's only when it is the
+    // whole video.
+    let whole = films.count() == 1;
+    let named = whole
+        .then(|| signature_ranges(&style_of(state)))
+        .and_then(|ranges| ranges.first().copied())
+        .filter(|(from, _)| *from < scene.duration);
+    let (from, to) = named
+        .or_else(|| {
+            shown
+                .iter()
+                .find(|(l, _)| is_hero(l))
+                .map(|(_, span)| *span)
+        })
+        .or_else(|| {
+            let mut cues = doc.cues.iter().flatten().filter(|_| whole);
+            let drop = cues.find(|cue| cue.name == "drop" && cue.time < scene.duration)?;
+            Some((drop.time, (drop.time + 1.0).min(scene.duration)))
+        })?;
+    let during = |span: (f64, f64)| span.0 < to && span.1 > from;
+    if shown
+        .iter()
+        .any(|(layer, span)| during(*span) && is_designed(layer, from, to))
+    {
+        return None;
+    }
+    let middle = (from + to.min(scene.duration)) / 2.0;
+    let area = |layer: &Layer| layer.width * layer.height;
+    let least = scene.width * scene.height * SMALLEST_SHARE;
+    let rank = |layer: &Layer| match layer.layer_type {
+        _ if is_hero(layer) => 3,
+        LayerType::Video | LayerType::Image => 2,
+        LayerType::Text => 1,
+        _ => 0,
+    };
+    let (layer, _) = shown
+        .iter()
+        .filter(|(layer, span)| {
+            let backdrop = matches!(
+                layer.role,
+                Some(LayerRole::Background | LayerRole::Decor | LayerRole::Caption)
+            );
+            span.0 <= middle && span.1 > middle && !backdrop && area(layer) >= least
+        })
+        .max_by(|(a, _), (b, _)| (rank(a).cmp(&rank(b))).then(area(a).total_cmp(&area(b))))?;
+    let code = crate::refs::code_of(&layer.id, codes);
+    Some(PlainMoment {
+        layer: code.unwrap_or(&layer.id).to_string(),
+        from,
+        to,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_schema::{create_document, create_layer_with_id, create_scene_with_id};
+
+    #[test]
+    fn a_plain_main_moment_is_named_until_something_is_made_for_it() {
+        let mut scene = create_scene_with_id("film");
+        scene.duration = 6.0;
+        for (id, kind) in [("photo", LayerType::Image), ("title", LayerType::Text)] {
+            let mut layer = create_layer_with_id(kind, id);
+            (layer.width, layer.height) = (900.0, 400.0);
+            scene.layers.push(layer);
+        }
+        let mut doc = create_document();
+        doc.scenes = vec![scene];
+        let mut state = AgentState::default();
+        let codes = AgentCodes::default();
+        let ask = |doc: &Document, state: &AgentState| {
+            plain_moment(doc, &doc.scenes[0], state, &codes).map(|m| (m.layer.clone(), m.call()))
+        };
+        assert!(
+            ask(&doc, &state).is_none(),
+            "nothing says which moment is the main one"
+        );
+
+        state.brief =
+            Some(json!({ "style": { "signatures": [{ "what": "it melts", "at": [3, 4] }] } }));
+        let (layer, call) = ask(&doc, &state).expect("the brief names it");
+        assert_eq!(layer, "photo");
+        let input: serde_json::Value =
+            serde_json::from_str(call.strip_prefix("look ").expect("a look")).expect("JSON");
+        assert_eq!(
+            (&input["mode"], &input["layer"]),
+            (&json!("variants"), &json!("photo"))
+        );
+
+        // The hero carries it when the brief names no second.
+        state.brief = None;
+        doc.scenes[0].layers[1].role = Some(LayerRole::Hero);
+        assert_eq!(ask(&doc, &state).expect("the hero").0, "title");
+
+        let mut moved = doc.clone();
+        moved.scenes[0].layers[0].move_ref = serde_json::from_value(
+            json!({ "name": "odometer", "instance": "m", "part": "digits" }),
+        )
+        .expect("a move");
+        assert!(
+            ask(&moved, &state).is_none(),
+            "a set piece is a move of its own"
+        );
+
+        let layer = &doc.scenes[0].layers[1];
+        let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv) * progress; }";
+        let none = std::collections::BTreeMap::new();
+        let made = kino_anim::create_program_animation(
+            code,
+            none.clone(),
+            layer,
+            6.0,
+            "p",
+            &std::collections::BTreeMap::new(),
+        );
+        let made = Animation::Effect(made.expect("a program"));
+        doc.scenes[0].layers[1].animations.push(made);
+        assert!(ask(&doc, &state).is_none(), "a program is on it");
+    }
+
+    #[tokio::test]
+    async fn status_and_check_send_an_agent_to_try_programs_and_stop_after_one_is_on() {
+        use crate::types::{CallerContext, ServiceConfig, ToolVerb};
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-moment-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let svc = crate::AgentService::open(ServiceConfig::new(dir.clone())).expect("svc");
+        let call = |verb, args| svc.call(verb, args, CallerContext::default());
+        let made = call(
+            ToolVerb::Project,
+            json!({ "action": "create", "name": "m" }),
+        )
+        .await;
+        let project = made.expect("made").data["project"].clone();
+        let edit = async |op: serde_json::Value| {
+            let ops = json!({ "project": project, "ops": [op] });
+            let answer = call(ToolVerb::Edit, ops).await.expect("an answer");
+            assert!(answer.ok, "{}", answer.text);
+        };
+        let next = async || {
+            let ask = json!({ "project": project, "pixels": false });
+            let status = call(ToolVerb::Status, ask.clone()).await.expect("status");
+            let check = call(ToolVerb::Check, ask).await.expect("check");
+            (status, check.next.expect("a next"))
+        };
+        edit(
+            json!({ "op": "compose", "type": "promo", "duration": 6, "beats": [
+            { "recipe": "hook-slam", "id": "hook", "text": "Stop guessing" },
+            { "recipe": "cta-end", "id": "end", "text": "Try it free" },
+        ] }),
+        )
+        .await;
+        let (status, checked) = next().await;
+        let named = "look {\"mode\":\"variants\",\"layer\":\"L";
+        let status_next = status.next.expect("a next");
+        assert!(
+            status_next.starts_with(named),
+            "{status_next}\n{}",
+            status.text
+        );
+        assert!(
+            status.text.contains("step: the main moment (L"),
+            "{}",
+            status.text
+        );
+        assert_eq!(checked, status_next);
+
+        let input: serde_json::Value = serde_json::from_str(&status_next[5..]).expect("JSON");
+        let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv) * min(time * 4.0, 1.0); }";
+        edit(json!({ "op": "add_animation", "layer": input["layer"], "effect": "program", "code": code })).await;
+        let (status, checked) = next().await;
+        assert!(
+            !status.next.unwrap_or_default().contains("variants"),
+            "{}",
+            status.text
+        );
+        assert!(!checked.contains("variants"), "{checked}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

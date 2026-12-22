@@ -123,7 +123,7 @@ fn cs_fly(@builtin(global_invocation_id) id: vec3u) {
 fn k_absent(i: u32) -> bool { return false; }
 //@ tick_letters
 fn k_absent(i: u32) -> bool { return k_units[i].who.w < 0.5; }
-//@ crowd
+//@ crowd_seen
 struct Crowd {
     // how many others are within the radius
     count: f32,
@@ -133,6 +133,7 @@ struct Crowd {
     // away from them, stronger from the closer ones: about 1 for one that touches
     push: vec3f,
 }
+//@ crowd
 struct KNear {
     pos: vec3f,
     who: u32,

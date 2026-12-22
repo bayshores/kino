@@ -12,6 +12,8 @@ picture does in this film; do not start from a named effect.
 - `update_animation {animation, properties:{params:{heat:4}}}` changes a setting; `code` swaps the
   program and keeps the settings it still declares. A mistake is refused with its line.
 - `from:{heat:0}` with `params:{heat:4}`, `duration` and `easing` moves a setting over time.
+- In `compose`, a beat takes `program:{code, params}` and `transition:{type:"program", code}`; reduced motion
+  draws `fn still(uv)` or holds `//! still 0.5` ([programs-more](programs-more.md)).
 - Look at it (`look {mode:"frames"}` over its span) before building on it. Two effects stack in order.
 
 ## Five forms (the functions you define pick the form)

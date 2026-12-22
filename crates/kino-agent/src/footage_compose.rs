@@ -4654,6 +4654,10 @@ fn round2(value: f64) -> f64 {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/saas_board.rs"]
+mod saas_board;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use kino_quality::{Finding, FixSpec, Severity};
@@ -6501,18 +6505,39 @@ mod tests {
                 .expect("save brief");
             assert!(b_resp.ok, "brief failed for {pid}: {}", b_resp.text);
 
+            // The storyboard comes before the cut, and only the person says yes to it.
+            let cut = json!([{
+                "op": "compose",
+                "footage": ["workspace.mp4", "dashboard.mp4", "founder.mp4", "detail.mp4"],
+                "music": "bed.wav",
+                "duration": 16.0,
+                "title": name
+            }]);
+            let early = json!({ "project": pid, "ops": cut });
+            let early = crate::edit::handle_edit(&svc, &early, &caller).await;
+            let early = early.map_or_else(|error| error.to_string(), |answer| answer.text);
+            assert!(early.contains("storyboard comes before the cut"), "{early}");
+            let boarded = json!({ "project": pid, "ops": saas_board::storyboard_ops(name) });
+            let boarded = crate::edit::handle_edit(&svc, &boarded, &caller).await;
+            let boarded = boarded.expect("board");
+            assert!(boarded.ok, "board failed for {pid}: {}", boarded.text);
+            let notes = |input: Value, caller: crate::types::CallerContext| {
+                svc.call(crate::types::ToolVerb::Notes, input, caller)
+            };
+            let ask = json!({ "action": "checkpoint", "project": pid, "id": "board" });
+            let asked = notes(ask, caller.clone()).await.expect("checkpoint");
+            assert!(asked.ok, "checkpoint failed for {pid}: {}", asked.text);
+            let person = crate::types::CallerContext::for_channel("desktop");
+            let yes = json!({ "action": "approve", "project": pid, "id": "C1" });
+            let yes = notes(yes, person).await.expect("the person's yes");
+            assert!(yes.ok, "approval failed for {pid}: {}", yes.text);
+
             // Compose with NO ref pinned -> must sample diverse editorial grammars via HouseMemory repulsion!
             let c_resp = crate::edit::handle_edit(
                 &svc,
                 &json!({
                     "project": pid,
-                    "ops": [{
-                        "op": "compose",
-                        "footage": ["workspace.mp4", "dashboard.mp4", "founder.mp4", "detail.mp4"],
-                        "music": "bed.wav",
-                        "duration": 16.0,
-                        "title": name
-                    }]
+                    "ops": cut
                 }),
                 &caller,
             )

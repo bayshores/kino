@@ -1367,6 +1367,22 @@ fn choose_shot_motion_style(
     style
 }
 
+/// Screen pixels for each pixel of the clip at the closest point of a shot. `soft_upscale` is an
+/// error over 2.
+const MOST_UPSCALE: f64 = 1.95;
+
+/// The largest scale `build_shot_motion_anims` gives a shot of this style.
+fn motion_peak(style: ShotMotionStyle) -> f64 {
+    match style {
+        ShotMotionStyle::SnapPunch { .. } => 1.10,
+        ShotMotionStyle::WhipSettle => 1.07,
+        ShotMotionStyle::SlowPush | ShotMotionStyle::SlowPull => 1.06,
+        ShotMotionStyle::SlowSpeedRamp => 1.05,
+        ShotMotionStyle::HeroTilt { .. } => 1.04,
+        ShotMotionStyle::Pan | ShotMotionStyle::Handheld | ShotMotionStyle::StaticHold => 1.0,
+    }
+}
+
 fn build_shot_motion_anims(
     layer_id: &str,
     style: ShotMotionStyle,
@@ -2678,7 +2694,8 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
         };
 
         // Full-frame 16:9 edge-to-edge bleed with purposeful overscan for camera moves and macro shots.
-        let overscan = if is_macro_ui && matches!(target_scale, ShotScale::Ui | ShotScale::Ecu) {
+        let overscan: f64 = if is_macro_ui && matches!(target_scale, ShotScale::Ui | ShotScale::Ecu)
+        {
             1.22
         } else if matches!(target_scale, ShotScale::Ecu) {
             1.16
@@ -2695,6 +2712,10 @@ pub fn compile_direction_dna(input: &DnaCompileInput) -> Result<DnaCompiledPlan,
                 ShotMotionStyle::StaticHold => 1.0,
             }
         };
+        // A small clip gets less overscan, so its camera move ends inside the soft_upscale gate.
+        let cover = (scene_w / clip.width.max(1.0)).max(scene_h / clip.height.max(1.0));
+        let room = MOST_UPSCALE / (cover * motion_peak(motion_style));
+        let overscan = overscan.min(room.max(1.0));
         let (x, y, w, h) = cover_geometry(scene_w, scene_h, clip.width, clip.height, overscan);
 
         let mut anims = Vec::new();
@@ -3786,6 +3807,48 @@ mod tests {
             assert_eq!(scene.color_space, ColorSpace::LinearHdr);
             assert!(scene.finish.is_some());
             assert!(scene.layers.iter().any(|l| l.id == "dna-music"));
+        }
+    }
+
+    #[test]
+    fn a_720p_clip_is_never_drawn_past_twice_its_pixels() {
+        let mut clips = saas_broll_clips();
+        for c in &mut clips {
+            (c.width, c.height) = (1280.0, 720.0);
+        }
+        let mut dna = dna_nocturnal_kinetic();
+        dna.seed_id = "ui-as-cinema".to_string();
+        for seed in 0..24 {
+            let plan = compile_direction_dna(&DnaCompileInput {
+                scene_id: "scene-1".into(),
+                width: 1920.0,
+                height: 1080.0,
+                duration_s: 16.0,
+                seed,
+                dna: dna.clone(),
+                clips: clips.clone(),
+                ..DnaCompileInput::default()
+            })
+            .expect("a plan");
+            for op in &plan.operations {
+                if op["layerType"] != "video" {
+                    continue;
+                }
+                let props = &op["properties"];
+                let moves = props["animations"].as_array().into_iter().flatten();
+                let camera =
+                    moves.filter(|a| a["id"].as_str().is_some_and(|id| id.contains(".cam-")));
+                let peak = camera
+                    .flat_map(|a| [&a["from"]["scaleX"], &a["to"]["scaleX"]])
+                    .filter_map(Value::as_f64)
+                    .fold(1.0, f64::max);
+                let drawn = props["width"].as_f64().expect("a width") * peak / 1280.0;
+                assert!(
+                    drawn <= 2.0,
+                    "seed {seed}: {} is drawn {drawn:.2}x",
+                    props["name"]
+                );
+            }
         }
     }
 

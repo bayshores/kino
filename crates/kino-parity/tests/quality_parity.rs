@@ -1,12 +1,12 @@
-//! Frozen-fixture parity tests for `kino-quality`: exact 155-rule catalog parity,
-//! `default_font` contexts, 27 golden-scene findings/signatures/techniques, and the
+//! Frozen-fixture parity tests for `kino-quality`: the 155 frozen catalog rules plus the ones
+//! added since, `default_font` contexts, 27 golden-scene findings/signatures/techniques, and the
 //! 17-shot `crop_no_subject` / `narrow_window` face-cut replay regression.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use kino_parity::{assert_json_approx_eq, read_fixture_json, read_fixture_json_gz, repo_root};
 use kino_quality::{
-    CheckContext, CheckViewOptions, RULES, SILENCED_BY, TASTE_RULES, create_check_view,
+    CheckContext, CheckViewOptions, RULES, RuleSpec, SILENCED_BY, TASTE_RULES, create_check_view,
     layout_signature, run_data_quality, structure_signature, techniques_used, type_signature,
 };
 use kino_schema::{Document, parse_document_value};
@@ -39,12 +39,28 @@ fn bundled_font_registry() -> FontRegistry {
     reg
 }
 
+/// Rules newer than the frozen fixture. A new rule is named here, so none arrives unseen.
+const ADDED_RULES: [&str; 6] = [
+    "fake_ui_mockup",
+    "monotone_caption_layout",
+    "program_error",
+    "program_no_effect",
+    "repetitive_motion",
+    "void_text_monologue",
+];
+
 #[test]
-fn quality_rule_catalog_all_155_parity() {
+fn quality_rule_catalog_keeps_every_frozen_rule_and_names_the_added_ones() {
     let fixture = read_fixture_json("quality_parity.json");
     let node_out = &fixture["catalog"];
 
-    let mut rust_rules: Vec<Value> = RULES
+    let (added, frozen): (Vec<&RuleSpec>, Vec<&RuleSpec>) =
+        (RULES.iter()).partition(|r| ADDED_RULES.contains(&r.code));
+    let mut added: Vec<&str> = added.iter().map(|r| r.code).collect();
+    added.sort_unstable();
+    assert_eq!(added, ADDED_RULES);
+
+    let mut rust_rules: Vec<Value> = frozen
         .iter()
         .map(|r| {
             json!({
@@ -72,9 +88,9 @@ fn quality_rule_catalog_all_155_parity() {
         rust_silenced.insert(code, sorted);
     }
 
-    assert_eq!(RULES.len(), 155, "expected exact 155 quality rules");
+    assert_eq!(RULES.len(), 161, "the docs state this count");
     let rust_out = json!({
-        "count": RULES.len(),
+        "count": rust_rules.len(),
         "rules": rust_rules,
         "tasteRules": rust_taste,
         "finalGates": rust_final,
@@ -82,7 +98,7 @@ fn quality_rule_catalog_all_155_parity() {
     });
 
     assert_json_approx_eq(node_out, &rust_out, 0.0, "quality_catalog")
-        .expect("155-rule catalog parity against frozen fixture");
+        .expect("catalog parity against the frozen fixture");
 }
 
 /// `default_font` over kino's own families and the common defaults, with and

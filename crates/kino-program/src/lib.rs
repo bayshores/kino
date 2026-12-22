@@ -10,12 +10,14 @@ pub mod grow;
 mod guard;
 mod header;
 mod identity;
+mod still;
 mod times;
 
 pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
 pub use grow::{Form, Grown, Wish, breed, grow, mutate};
 pub use header::{Bumps, Edge, Header, Input, Param, ParamKind, Units, read_color, read_header};
 pub use identity::{code_id, shape_id};
+pub use still::{DISSOLVE, still_code};
 pub use times::{LEAVING, MAX_KEPT, Ring, TIME_SOURCES, Times};
 
 use std::collections::VecDeque;

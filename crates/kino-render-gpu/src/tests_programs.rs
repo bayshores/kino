@@ -843,3 +843,47 @@ fn paint(uv: vec2f) -> vec4f { var n = copy; for (var i = 0; i < 5900; i++) { n 
     assert!(message.contains("too heavy"), "{message}");
     assert_eq!(draw(&mut comp, &calm, 1.0).expect("draws"), before);
 }
+
+#[test]
+fn reduced_motion_holds_a_program_draws_its_still_or_leaves_the_layer_alone() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let reduced = |doc: &Document| {
+        let mut doc = doc.clone();
+        doc.scenes[0].composition = Some(serde_json::json!({ "reduced": true }));
+        doc
+    };
+    let moving = "fn paint(uv: vec2f) -> vec4f { return vec4f(progress, 0.0, bass, 1.0); }";
+    let doc = stage(moving, &[]);
+    let mut plain = doc.clone();
+    plain.scenes[0].layers[1].animations.clear();
+    let bare = draw(&mut comp, &plain, 0.7).expect("draws");
+    assert!(draw(&mut comp, &doc, 0.7).expect("draws") != bare);
+    assert!(draw(&mut comp, &reduced(&doc), 0.7).expect("draws") == bare);
+
+    let own =
+        format!("{moving}\nfn still(uv: vec2f) -> vec4f {{ return vec4f(0.0, 1.0, 0.0, 1.0); }}");
+    for (code, color) in [
+        (format!("//! still 0.2\n{moving}"), [51, 0, 0]),
+        (own, [0, 255, 0]),
+    ] {
+        let held = reduced(&stage(&code, &[]));
+        let first = draw(&mut comp, &held, 0.1).expect("draws");
+        assert!(near(at(&first, 80, 60), color), "{:?}", at(&first, 80, 60));
+        assert!(
+            first == draw(&mut comp, &held, 0.9).expect("draws"),
+            "it stands still"
+        );
+    }
+
+    // The two shots still slide; the change itself is a fade over the middle half second.
+    let wild = reduced(&cut(
+        "fn paint(uv: vec2f) -> vec4f { return mix(from_shot(uv), vec4f(1.0), progress) + to_shot(uv); }",
+    ));
+    for (time, layer) in [(1.2, 1), (1.8, 0)] {
+        let frame = draw(&mut comp, &wild, time).expect("draws");
+        let shot = draw(&mut comp, &alone(&wild, layer), time).expect("draws");
+        assert!(close(&frame, &shot), "at {time} only one shot shows");
+    }
+    let half = at(&draw(&mut comp, &wild, 1.5).expect("draws"), 160, 90);
+    assert!(half[0] > 40 && half[2] > 40 && half[1] < 40, "{half:?}");
+}
