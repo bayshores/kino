@@ -1106,8 +1106,9 @@ struct ProgramText<'a> {
     reads_at: &'a dyn Fn(usize) -> Option<bool>,
 }
 
-/// The contrast finding of a text under a program, judged on its best-read stretch: a program may
-/// bring letters in, burn them away or hit them for a moment, as long as they read long enough.
+/// The contrast finding of a text under a program, judged on the stretches it reads best in: a
+/// program may bring letters in, burn them away or hit them for a moment, as long as they read long
+/// enough.
 fn program_text_contrast(
     view: &CheckView,
     ctx: &CheckContext<'_>,
@@ -1150,7 +1151,9 @@ fn program_text_contrast(
             .flatten()
             .is_some_and(|ratio| ratio >= required - 1e-9)
     };
-    let mut best = 0usize;
+    // A word that comes back is read on, so its clear stretches add up; a blink reads nothing.
+    let blink = 0.2 * view.fps;
+    let mut clear = 0usize;
     for run in &runs {
         let moments: Vec<usize> = (run.from..=run.to)
             .step_by(step)
@@ -1165,7 +1168,7 @@ fn program_text_contrast(
             if clear_at(idx) {
                 reads.push(idx);
                 let longest = clear_stretches(&moments, &reads).map(|(from, to)| to - from);
-                if longest.max().is_some_and(|clear| clear >= need) {
+                if longest.max().is_some_and(|longest| longest >= need) {
                     return None;
                 }
             }
@@ -1180,9 +1183,11 @@ fn program_text_contrast(
             while to + fine <= run.to && to - last < step && clear_at(to + fine) {
                 to += fine;
             }
-            best = best.max(to - from + fine);
+            if (to - from + fine) as f64 >= blink {
+                clear += to - from + fine;
+            }
         }
-        if best + fine > need {
+        if clear + fine > need {
             return None;
         }
     }
@@ -1201,7 +1206,7 @@ fn program_text_contrast(
             ),
             "not seen".to_string(),
         ),
-        Some((idx, ratio)) if best == 0 => (
+        Some((idx, ratio)) if ratio < required => (
             idx,
             format!(
                 "{name} as its program draws it has {}:1 contrast at best with what is behind it, at {}s",
@@ -1220,12 +1225,12 @@ fn program_text_contrast(
                 || format!("not seen at {at}s"),
                 |ratio| format!("{}:1 at {at}s", two(ratio)),
             );
-            hint = "Keep the words readable in the program for that long at one stretch, or shorten them.";
+            hint = "Keep the words readable in the program for longer, or shorten them.";
             (
                 idx,
                 format!(
-                    "{name} as its program draws it can be read for {}s at one stretch and takes {}s to read ({worst})",
-                    frames(best),
+                    "{name} as its program draws it can be read for {}s in all and takes {}s to read ({worst})",
+                    frames(clear),
                     frames(need)
                 ),
                 worst,
@@ -1335,7 +1340,7 @@ pub(crate) struct Flashes {
     /// The first and last change in it.
     pub from: usize,
     pub to: usize,
-    /// The tick most of the picture flashes at.
+    /// The middle of the second most of the picture flashes in.
     pub peak: usize,
     /// The most flashes a pixel makes in the second around the peak.
     pub worst: usize,
@@ -1343,73 +1348,84 @@ pub(crate) struct Flashes {
     pub share: f64,
 }
 
-/// Every stretch where more than [`FLASH_AREA`] of the picture makes more than [`MAX_FLASHES`]
-/// flashes a second at the same time. Each frame comes with its place on a clock of `rate` ticks a
-/// second.
+/// Every stretch where, inside one second, more than [`FLASH_AREA`] of the picture makes more than
+/// [`MAX_FLASHES`] flashes. Each frame comes with its place on a clock of `rate` ticks a second.
 pub(crate) fn flashes_in(frames: &[(usize, &RgbaFrame)], rate: f64) -> Vec<Flashes> {
-    let Some((_, first)) = frames.first() else {
+    /// The second that starts at a tick: its flashing pixels, the most flashes one of them makes,
+    /// and the first and last change that count.
+    #[derive(Clone, Default)]
+    struct Second {
+        pixels: u32,
+        most: usize,
+        from: usize,
+        to: usize,
+    }
+    let (Some((start, first)), Some((end, _))) = (frames.first(), frames.last()) else {
         return Vec::new();
     };
     let pixel_count = (first.width * first.height).max(1);
-    // Per frame: the pixels that are flashing then, and the most flashes one of them makes.
-    let mut flashing = vec![0u32; frames.len()];
-    let mut most = vec![0usize; frames.len()];
+    let second = rate as usize;
+    // Changes of brightness in the fewest flashes that are too many.
+    let too_many = (MAX_FLASHES + 1) * 2;
+    let mut seconds = vec![Second::default(); end - start + 1];
     let mut values = vec![0.0_f64; frames.len()];
     for px in 0..pixel_count {
         let (x, y) = (px % first.width, px / first.width);
-        let start = first.pixel(x, y);
-        if frames.iter().all(|(_, frame)| frame.pixel(x, y) == start) {
+        let color = first.pixel(x, y);
+        if frames.iter().all(|(_, frame)| frame.pixel(x, y) == color) {
             continue;
         }
         for (value, (_, frame)) in values.iter_mut().zip(frames) {
             let p = frame.pixel(x, y);
             *value = luminance([p[0], p[1], p[2]]);
         }
-        let changes = luminance_transitions(&values);
-        let (mut last, mut counted) = (0, 0);
-        for (at, &from) in changes.iter().enumerate() {
-            last = last.max(at);
-            while changes
-                .get(last + 1)
-                .is_some_and(|&next| (frames[next].0 - frames[from].0) as f64 <= rate)
-            {
-                last += 1;
-            }
-            let flashes = (last - at).div_ceil(2);
-            if flashes <= MAX_FLASHES {
-                continue;
-            }
-            for on in from..=changes[last] {
-                most[on] = most[on].max(flashes);
-                if on >= counted {
-                    flashing[on] += 1;
+        let changes: Vec<usize> = luminance_transitions(&values)
+            .into_iter()
+            .map(|at| frames[at].0 - start)
+            .collect();
+        let mut counted = 0;
+        for run in changes.windows(too_many) {
+            let (from, to) = (run[0], run[too_many - 1]);
+            // Every second that holds this run, once a pixel.
+            let first = to.saturating_sub(second).max(counted);
+            for (on, now) in seconds.iter_mut().enumerate().take(from + 1).skip(first) {
+                let held = changes.partition_point(|&at| at < on)
+                    ..changes.partition_point(|&at| at <= on + second);
+                if now.pixels == 0 {
+                    (now.from, now.to) = (changes[held.start], changes[held.end - 1]);
                 }
+                now.pixels += 1;
+                now.most = now.most.max(held.len() / 2);
+                now.from = now.from.min(changes[held.start]);
+                now.to = now.to.max(changes[held.end - 1]);
+                counted = on + 1;
             }
-            counted = counted.max(changes[last] + 1);
         }
     }
-    let share = |on: usize| f64::from(flashing[on]) / f64::from(pixel_count);
     let mut found: Vec<Flashes> = Vec::new();
     let mut open = false;
-    for (on, (tick, _)) in frames.iter().enumerate() {
-        if share(on) < FLASH_AREA {
+    for now in &seconds {
+        let share = f64::from(now.pixels) / f64::from(pixel_count);
+        if share < FLASH_AREA {
             open = false;
             continue;
         }
         if !open {
             found.push(Flashes {
-                from: *tick,
-                to: *tick,
-                peak: *tick,
+                from: start + now.from,
+                to: start + now.to,
+                peak: 0,
                 worst: 0,
                 share: 0.0,
             });
             open = true;
         }
-        if let Some(now) = found.last_mut() {
-            now.to = *tick;
-            if share(on) > now.share {
-                (now.share, now.peak, now.worst) = (share(on), *tick, most[on]);
+        if let Some(last) = found.last_mut() {
+            last.from = last.from.min(start + now.from);
+            last.to = last.to.max(start + now.to);
+            if share > last.share {
+                last.peak = start + usize::midpoint(now.from, now.to);
+                (last.share, last.worst) = (share, now.most);
             }
         }
     }

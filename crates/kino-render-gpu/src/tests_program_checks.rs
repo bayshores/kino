@@ -208,6 +208,12 @@ fn words_a_program_moves_are_judged_where_it_draws_them_and_while_they_read() {
             ink,
             "return layer(uv) * step(1.5, time);",
         ),
+        (
+            "gone and back, a little too short to read at once",
+            bone,
+            ink,
+            "return layer(uv) * step(fract(time), 0.4);",
+        ),
     ] {
         let found = one(ground, fill, body);
         assert!(found.is_empty(), "{what}: {found:?}");
@@ -217,6 +223,10 @@ fn words_a_program_moves_are_judged_where_it_draws_them_and_while_they_read() {
         (
             "there for a tenth of a second",
             "return layer(uv) * step(abs(time - 1.5), 0.05);",
+        ),
+        (
+            "blinking for a tenth of a second at a time",
+            "return layer(uv) * step(fract(time * 2.0), 0.2);",
         ),
         (
             "bone on bone",

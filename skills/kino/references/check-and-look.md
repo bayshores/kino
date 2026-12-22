@@ -18,7 +18,7 @@ Contents: Check · Looking · Review before final · Building in order
 - `covered_layer`: a solid shape, mp4 or jpg above hides a layer (png, webm, mov may be clear).
 - Motion rules (camera, brightness, frozen pictures): motion reference.
 - Contrast: under 0.2 s warns, longer is an error; the fix tries a scrim, a halo, a darker place, larger text, a plate.
-  Under a program: judged where the program draws the letters, on their best stretch, so they may arrive, burn or take a hit; reported when no stretch is long enough to read.
+  Under a program: judged where the program draws the letters, over the stretches they read best, so they may arrive, burn or take a hit; reported when those are too short to read.
 - `flashing` lists every flashing span of the scene in one line (times, layer, flashes a second). `luma_jump`: a program that switches half the picture or more in one frame is a cut.
 - With sound in the scene, `check` adds a `mix:` line: each place the mix passes the master
   limiter at loudness `"off"` (time, dB over, layers, xN to clear it), then what the default
