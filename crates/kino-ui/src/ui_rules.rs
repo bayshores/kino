@@ -183,6 +183,8 @@ mod tests {
         "hover_wash(",
         "text_swap(",
         "steady_rim(",
+        "cinema::button(",
+        "cinema::choice_row(",
     ];
 
     /// Names that mean "position in a list", not "which item".

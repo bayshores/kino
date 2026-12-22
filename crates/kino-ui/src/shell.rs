@@ -8901,7 +8901,7 @@ impl Render for KinoWorkspaceView {
                     self.page_grow_anim.animate_to_with_curve(
                         1.0,
                         MotionSpec::PAGE_GROW,
-                        crate::motion::EASE_OUT,
+                        crate::motion::EASE_TRAVEL,
                         Instant::now(),
                         false,
                     );

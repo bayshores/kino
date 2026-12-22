@@ -874,7 +874,10 @@ where
             })
             .child(shown)
     })
-    .durations(Duration::from_millis(240), Duration::from_millis(160))
+    .durations(
+        crate::motion::MotionSpec::OVERLAY_ENTER,
+        crate::motion::MotionSpec::OVERLAY_LEAVE,
+    )
 }
 
 fn panel_icon(section: SettingsSection) -> Icon {
