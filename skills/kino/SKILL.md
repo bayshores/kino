@@ -40,7 +40,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 
 ## Tools
 
-`mcp__kino__<verb>` (plugin: `mcp__plugin_kino_kino__<verb>`); CLI: `kino <verb> --help`.
+`mcp__kino__<verb>` (plugin: `mcp__plugin_kino_kino__<verb>`); CLI: `kino <verb> [action] --help`.
 
 | Tool | Use |
 |---|---|

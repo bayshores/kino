@@ -17,6 +17,9 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 - `set_cue {name, at | layer, media}`
 - `remove_cue {name}`
 - `variants {scene, vary?:"layout"|"timing"|"look"|"deck"|"format", count?, formats?}`
+- `apply_look {look, scene?}`
+- `deal_deck {count?:3, tags?: [word], exclude?: [card], maxLoud?:1, seed?}` (names treatment cards to build with; changes nothing)
+- `compose_footage {footage:[media or {media, in?, out?}], ...}` (the same as `compose` with footage)
 - `pick_variant {scene | variant:"V7", sheet?}` (a scene variant, an idea from `look {mode:"variants", ideas}`, or a program from `look {mode:"variants", layer, programs}`, or grown by kino with `programs:[{"grow":true, count:8}]`)
 - `make_template {scene, intro?, outro?, fields?: [{name, layer, property}]}`
 - `use_template {template, id?, name?, values?: {field: value}, duration?}`
@@ -25,7 +28,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and `rotation` pivot around layer center `(width/2, height/2)` unless `anchor` is set (never offset `x`/`y` to re-center a zoom).
 
-- `add_layer {scene?, layerType: rectangle|ellipse|star|text|image|video|path|group|audio|component|script|camera, properties: {…, z?, camera?: {fovDeg?, focalLengthMm?, focusDistance?, apertureFstop?, dofStrength?, panDeg?, tiltDeg?, rollDeg?, handheldShake?, handheldFreqHz?}, material?: extrude|chrome|glass|ink-bleed|{kind, depthPx?, bevelPx?, lightAngleDeg?, roughness?, metallic?, refraction?, tint?, intensity?}, procedural?: {preset: liquid-metal|optical-caustics|kinetic-halftone|volumetric-haze|chromatic-ribbon, speed?, scale?, detail?, contrast?, seed?, colorA?, colorB?, colorC?, intensity?}, textPath?: {kind: arc|wave|circle|bezier, radius?, amplitude?, frequency?, offset?, alignToTangent?, points?}, depthCut?: {zThreshold?, feather?, invert?, dofFromDepth?, mediaLayerId?}, stemMix?: {vocalsDb?, drumsDb?, bassDb?, otherDb?, duckVocalsUnderVoiceDb?, drumDropoutWindows?}, mediaInterpolation?: nearest|blend|flow, audioLead?, audioTrail?, audioFx?: {eq?, reverb?, delay?, saturation?, transient?, stereoWidth?, sidechain?}}, animations?, start?, duration? | end?}` (`start` with `duration` or `end`: the seconds the layer is on screen or heard)
+- `add_layer {scene?, layerType: rectangle|ellipse|star|text|image|video|path|group|audio|component|script|camera, properties: {…, z?, camera?: {fovDeg?, focalLengthMm?, focusDistance?, apertureFstop?, dofStrength?, panDeg?, tiltDeg?, rollDeg?, handheldShake?, handheldFreqHz?}, material?: extrude|chrome|glass|ink-bleed|{kind, depthPx?, bevelPx?, lightAngleDeg?, roughness?, metallic?, refraction?, tint?, intensity?}, procedural?: {preset: liquid-metal|optical-caustics|kinetic-halftone|volumetric-haze|chromatic-ribbon, speed?, scale?, detail?, contrast?, seed?, colorA?, colorB?, colorC?, intensity?}, textPath?: {kind: arc|wave|circle|bezier, radius?, amplitude?, frequency?, offset?, alignToTangent?, points?}, depthCut?: {zThreshold?, feather?, invert?, dofFromDepth?, mediaLayerId?}, stemMix?: {vocalsDb?, drumsDb?, bassDb?, otherDb?, duckVocalsUnderVoiceDb?, drumDropoutWindows?}, mediaInterpolation?: nearest|blend|flow, audioLead?, audioTrail?, audioFx?: {eq?, reverb?, delay?, saturation?, transient?, stereoWidth?, sidechain?}}, animations?, start?, duration? | end?}` (`start` with `duration` or `end`: the seconds the layer is on screen or heard; `z` is depth for a camera layer, drawing order is `reorder_layer`)
 - `update_layer {scene?, layer, properties: {…, z?, camera?, material?, procedural?, textPath?, depthCut?, stemMix?, mediaInterpolation?, mediaFreeze?: none|first|last|both (hold an end frame past the clip), audioLead?, audioTrail?, audioFx?}}`
 - `update_layers {scene?, layers, properties}`
 - `delete_layer {scene?, layer}`
@@ -36,7 +39,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 - `ungroup_layer {scene?, layer}`
 - `create_mask {scene?, layers, maskLayerId?, name?, groupId?, maskInvert?, maskMode?}`
 - `remove_mask {scene?, layer}`
-- `reorder_layer {scene?, layer, to}`
+- `reorder_layer {scene?, layer, to: front|back|forward|backward|<number, 0 is the bottom>}`
 - `move_layers {scene?, layers, position, referenceId? | parent?, mask?}`
 - `set_layer_flags {scene?, layers, visible?, locked?}`
 - `multi_transform {layers, action:{kind:"move",dx,dy}|{kind:"scale",scaleX,scaleY,anchor?,keepAspect?}|{kind:"rotate",degrees}}`
@@ -59,7 +62,9 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 ## Animations
 
-- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, start?, duration?, easing?}` ([programs](programs.md))
+An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bezier(0.2, 0.8, 0.2, 1)` or `[x1, y1, x2, y2]`: `library {topic:"easings"}`.
+
+- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, start?, duration?, easing?}` (a preset from `library {topic:"presets"}`, a motion spelled with from, to or keys, or a program you write: [programs](programs.md))
 - `update_animation {scene?, layer, animation, properties}`
 - `update_animations {scene?, animationIds, properties}`
 - `delete_animation {scene?, layer, animation, pair?}`
@@ -78,6 +83,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 - `update_scene {scene?, properties: {name?, width?: 1 to 65536 px, height?: 1 to 65536 px, duration?: seconds, background?: "#RRGGBB", backgroundEnabled?: bool, finish?: true|false|{grain?, blackLift?, halation?, vignette?, soften?, haze?: each 0 to 1}, letterbox?: 1.2 to 6 or false, shutterAngle?: 0 to 360 degrees, rests?: [{at, until}], drift?, colorSpace?: srgb|linear-hdr}}`
 - `duplicate_scene {scene}`
 - `delete_scene {scene}`
+- `borrow_rhythm {ref, fit?, at?, scene?, seed?, order?}`
 - `retime {scene, duration} or {scene, snap:"song", from, to, reach?}`
 - `add_sequence {properties: {id?, name}, scenes, transition?: {type, duration?, …; program: code, params?}, transitions?: [one per join], background?}`
 
@@ -135,7 +141,11 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 - `deblock_upscaled {layer? | layers?, ratio?, scene?, remove?}`
 - `split_image {layer, boxes:[{name, rect:[x, y, w, h]}]}`
 - `source {name, text}`
-- `board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move: {kind, own:"<what happens, made of what>"} | {kind, name, ref} | {none:"cut"}, why, speed?, lift?, drop?, alts?, id?}], calls?, open?} or {snap:"beats"}`
+- `board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move: {kind, own:"<what happens, made of what>"} | {kind, name, ref} | {none:"cut"}, why, speed?, lift?, drop?, alts?, id?}], calls?, open?} or {snap:"beats"}` (a scene with nothing built yet takes the length of a longer board)
 - `split_layer {layer, at} or {layer, from, to}`
 - `trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?} or {layer, lines:true, detail?, frameRate?, name?}`
 - `use_piece {piece,scene?,at?:s,x?,y?,name?}`
+- `doodle {kind: line|underline|circle|box|arrow|arc|bracket|check|cross|star|squiggle|blob, name?, x?, y?, width?, height?, color?, strokeWidth?, roughness?, passes?, seed?, scene?}`
+- `hatch {name?, x?, y?, width?, height?, angle?, spacing?, cross?, color?, seed?, scene?}`
+- `pen {points: [[x, y, pressure?], ...], name?, x?, y?, size?, color?, scene?}`
+- `splatter {name?, x?, y?, width?, height?, drops?, spread?, color?, seed?, scene?}`

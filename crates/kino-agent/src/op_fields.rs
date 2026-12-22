@@ -1,7 +1,8 @@
 //! The fields an edit may carry, so one kino does not know is refused by name instead of being
 //! dropped without a word (`properties:{startTime:3}` once did nothing and said nothing).
 
-use serde_json::{Map, Value};
+use kino_schema::{Document, LayerType};
+use serde_json::{Map, Value, json};
 
 use crate::refs::closest;
 
@@ -342,6 +343,100 @@ pub fn layer_property_problem(props: &Map<String, Value>) -> Option<(String, Vec
     Some((message, suggestions))
 }
 
+/// Properties only one layer type draws. Any other plain layer keeps them and shows nothing.
+const TYPE_ONLY: &[(LayerType, &[&str])] = &[
+    (
+        LayerType::Text,
+        &[
+            "text",
+            "textStyleRanges",
+            "fontFamily",
+            "fontSize",
+            "fontWeight",
+            "fontStyle",
+            "lineHeight",
+            "letterSpacing",
+            "textAlign",
+            "verticalAlign",
+            "textResize",
+            "textCase",
+            "textPath",
+        ],
+    ),
+    (LayerType::Ellipse, &["donut", "sweep", "startAngle"]),
+    (LayerType::Star, &["spikes", "starThickness"]),
+];
+
+/// Receipt lines for properties these ops set that change nothing in the finished `doc`, each
+/// with what does the job. Groups, components and scripts pass properties on: never named here.
+pub(crate) fn ignored_properties(doc: &Document, ops: &[Value]) -> Vec<String> {
+    let scenes = &doc.scenes;
+    let camera = scenes
+        .iter()
+        .any(|s| s.layers.iter().any(|l| l.layer_type == LayerType::Camera));
+    let mut lines: Vec<String> = Vec::new();
+    for op in ops {
+        if !matches!(
+            op["type"].as_str(),
+            Some("add_layer" | "update_layer" | "update_layers")
+        ) {
+            continue;
+        }
+        let Some(props) = op["properties"].as_object() else {
+            continue;
+        };
+        let ids = [
+            &op["layerId"],
+            &props.get("id").cloned().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .chain(
+            op["layerIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .map(String::from)
+        .collect::<Vec<_>>();
+        for layer in scenes
+            .iter()
+            .flat_map(|s| &s.layers)
+            .filter(|l| ids.contains(&l.id))
+        {
+            let name = json!(layer.name);
+            if !camera && props.get("z").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
+                lines.push(format!(
+                    "ignored z on {name}: it is depth for a camera layer, and there is none. Drawing order: {{op:\"reorder_layer\", layer:{name}, to:\"back\"}}"
+                ));
+            }
+            if matches!(
+                layer.layer_type,
+                LayerType::Group | LayerType::Component | LayerType::Script
+            ) {
+                continue;
+            }
+            for (only, fields) in TYPE_ONLY {
+                let set: Vec<&str> = fields
+                    .iter()
+                    .filter(|f| props.get(**f).is_some_and(|v| !v.is_null()))
+                    .copied()
+                    .collect();
+                if layer.layer_type != *only && !set.is_empty() {
+                    lines.push(format!(
+                        "ignored {} on {name}: only {} layers use it",
+                        set.join(", "),
+                        only.as_str()
+                    ));
+                }
+            }
+        }
+    }
+    lines.dedup();
+    lines
+}
+
 /// Fields every op may carry, in the short and the long spelling.
 const ALWAYS: &[&str] = &[
     "op",
@@ -419,10 +514,31 @@ pub fn op_field_problem(op_type: &str, op: &Map<String, Value>) -> Option<(Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn object(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("an object")
+    }
+
+    #[test]
+    fn properties_that_change_nothing_are_named_with_what_does_the_job() {
+        let mut doc = kino_schema::create_document();
+        let mut card = kino_schema::create_layer_with_id(LayerType::Rectangle, "card-1");
+        card.name = "card".into();
+        doc.scenes[0].layers.push(card);
+        let ops = [json!({ "type": "update_layer", "layerId": "card-1",
+            "properties": { "z": -1, "fontSize": 40, "x": 5 } })];
+        assert_eq!(
+            ignored_properties(&doc, &ops),
+            [
+                "ignored z on \"card\": it is depth for a camera layer, and there is none. Drawing order: {op:\"reorder_layer\", layer:\"card\", to:\"back\"}",
+                "ignored fontSize on \"card\": only text layers use it",
+            ]
+        );
+        // With a camera, z is real depth.
+        doc.scenes[0]
+            .layers
+            .push(kino_schema::create_layer_with_id(LayerType::Camera, "cam"));
+        assert_eq!(ignored_properties(&doc, &ops).len(), 1);
     }
 
     #[test]

@@ -737,6 +737,33 @@ fn easing_aliases_and_security_and_text_range_rejections() {
         EasingSpec::Named("custom".into()).normalize().unwrap(),
         EasingSpec::CubicBezier([0.5, 0.0, 0.5, 1.0])
     );
+    // The names CSS and animation libraries share, in any spelling, and cubic-bezier().
+    for family in [
+        "Sine", "Quad", "Cubic", "Quart", "Quint", "Expo", "Circ", "Back",
+    ] {
+        for way in ["In", "Out", "InOut"] {
+            let name = format!("ease{way}{family}");
+            assert!(
+                EasingSpec::Named(name.clone()).normalize().is_ok(),
+                "{name}"
+            );
+        }
+    }
+    let curve = |x1, y1, x2, y2| EasingSpec::CubicBezier([x1, y1, x2, y2]);
+    for (word, meant) in [
+        ("easeOutCubic", curve(0.33, 1.0, 0.68, 1.0)),
+        ("ease-in-out-quad", curve(0.45, 0.0, 0.55, 1.0)),
+        ("power2.out", curve(0.33, 1.0, 0.68, 1.0)),
+        ("cubic-bezier(0.35,0.12,0.2,1)", curve(0.35, 0.12, 0.2, 1.0)),
+    ] {
+        assert_eq!(
+            EasingSpec::Named(word.into()).normalize().unwrap(),
+            meant,
+            "{word}"
+        );
+    }
+    let refused = EasingSpec::Named("wobbly".into()).normalize().unwrap_err();
+    assert!(refused.contains("easeOutCubic"), "{refused}");
     assert!(
         EasingSpec::CubicBezier([1.5, 0.0, 0.5, 1.0])
             .normalize()

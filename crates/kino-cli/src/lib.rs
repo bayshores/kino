@@ -22,7 +22,7 @@ use thiserror::Error;
 use crate::client::{default_data_dir, default_runtime_file, dispatch_verb};
 use crate::doctor::{DoctorConfig, format_doctor_report, run_doctor};
 use crate::format::{FormatOptions, format_tool_response, outputs_differ, stdout_is_tty};
-use crate::verb_parser::{UsageError, closest_choices, parse_command, split_options};
+use crate::verb_parser::{UsageError, closest_choices, parse_command, split_options, verb_help};
 use crate::watch::{WatchOptions, run_watch};
 use kino_agent::setup::{SetupClient, SetupOptions, execute_setup};
 
@@ -32,7 +32,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "project", "doctor", "mcp", "serve", "setup", "watch", "version", "help",
 ];
 
-/// Top-level help text printed for `kino`, `kino help`, `kino --help`, and `kino <verb> --help`.
+/// Top-level help text printed for `kino`, `kino help` and `kino --help` (one verb: `verb_help`).
 pub const HELP_TEXT: &str = "\
 kino: make motion videos from the command line or an AI agent.
 
@@ -51,6 +51,7 @@ kino: make motion videos from the command line or an AI agent.
   kino inspect title \"text[fontSize>40]\"   (or layers=title,body)
   kino render start quality=final out=~/Movies && kino render wait
   kino library op compose              one operation's fields
+  kino notes --help                    one verb's fields (kino <verb> [action] --help)
   kino history                         turns; kino history revert T3 undoes one
   kino notes brief ask=\"30s product launch from my clips\"
   kino project create id=launch name=\"Launch\" duration=30
@@ -256,9 +257,9 @@ pub async fn run_argv(argv: &[String]) -> i32 {
         if TOP_SUBCOMMANDS.contains(&cmd.as_str()) {
             return run_top_subcommand(argv).await;
         }
-        if ToolVerb::parse(&cmd).is_some() {
+        if let Some(verb) = ToolVerb::parse(&cmd) {
             if argv.iter().any(|w| w == "--help" || w == "-h") {
-                println!("{HELP_TEXT}");
+                println!("{}", verb_help(verb, argv));
                 return 0;
             }
             return run_verb_argv(argv).await;

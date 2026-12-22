@@ -851,6 +851,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_name_made_in_an_edit_works_for_its_later_ops_and_programs() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("names-in-one-edit");
+        let svc = ws.service();
+        let pid = create_sample_project(&svc, "Names").await;
+        let caller = CallerContext::for_channel("test");
+        let word = |name: &str| json!({ "op": "add_layer", "layerType": "text", "name": name, "properties": { "text": name, "z": -1 } });
+        let ops = json!([
+            word("a"), word("b"), word("tag"),
+            { "op": "add_layer", "layerType": "rectangle", "name": "page", "properties": { "width": 1280, "height": 720 } },
+            { "op": "group_layers", "layers": ["a", "b"], "name": "note" },
+            { "op": "update_layer", "layer": "note", "properties": { "opacity": 0.5 } },
+            { "op": "add_animation", "layer": "note", "preset": "preset-fade", "start": 0, "duration": 0.5 },
+            { "op": "add_animation", "layer": "page", "effect": "program", "start": 0, "duration": 5,
+              "code": "//! input note\n//! input tag\nfn paint(uv: vec2f) -> vec4f { return note(uv) + tag(uv); }",
+              "inputs": { "note": "note", "tag": "tag" } },
+        ]);
+        let made = svc
+            .call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": ops }),
+                caller,
+            )
+            .await
+            .expect("one edit");
+        assert!(made.ok, "{}", made.text);
+        assert!(made.text.contains("ignored z on \"tag\""), "{}", made.text);
+        let saved = svc.store().get_project_readonly(&pid).await;
+        let doc = &saved.expect("read").expect("project").document;
+        let layer = |name: &str| {
+            let found = doc.scenes[0].layers.iter().find(|l| l.name == name);
+            found.unwrap_or_else(|| panic!("{name}"))
+        };
+        assert_eq!(
+            (layer("note").opacity, layer("note").animations.len()),
+            (0.5, 1)
+        );
+        let program = serde_json::to_value(&layer("page").animations[0]).expect("program");
+        let ids = json!({ "note": layer("note").id, "tag": layer("tag").id });
+        assert_eq!(program["inputs"], ids, "{program}");
+    }
+
+    #[tokio::test]
     async fn status_edit_inspect_check_history_pipeline() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("pipeline");
@@ -7103,6 +7146,33 @@ done
             .await
             .expect("the ready board");
         assert!(sent.ok, "{} | {:?}", sent.text, board.next);
+        // So is the one for a build that also changes the length, longer or shorter.
+        for (length, said) in [(15.0, true), (9.0, false)] {
+            let mut longer = build.clone();
+            longer["ops"].as_array_mut().expect("ops").insert(
+                0,
+                json!({ "op": "update_scene", "properties": { "duration": length } }),
+            );
+            let refused = Box::pin(svc.call(ToolVerb::Edit, longer, caller.clone()))
+                .await
+                .expect("a build of another length");
+            assert_eq!(refused.error_code.as_deref(), Some("board_needed"));
+            let mut ready = refused.data["nextCall"]["input"].clone();
+            ready["project"] = json!(pid);
+            ready["dryRun"] = json!(true);
+            let sent = Box::pin(svc.call(ToolVerb::Edit, ready, caller.clone()))
+                .await
+                .expect("the ready board of another length");
+            assert!(sent.ok, "{} | {:?}", sent.text, refused.next);
+            assert_eq!(
+                sent.data["notes"]
+                    .to_string()
+                    .contains("the scene is now 15 s long, like the board (it was 10 s)"),
+                said,
+                "{}",
+                sent.data["notes"]
+            );
+        }
         let draft = json!({ "project": pid, "quality": "draft", "format": "png" });
         let held = Box::pin(svc.call(ToolVerb::Render, draft, caller.clone()))
             .await

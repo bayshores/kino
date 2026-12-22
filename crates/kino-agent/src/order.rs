@@ -1689,7 +1689,11 @@ fn board_from(before: &Document, after: &Document) -> Value {
             Some((l, range.start, range.end))
         })
         .max_by(|a, b| (a.2 - a.1).total_cmp(&(b.2 - b.1)));
-    let (from, to) = music.map_or((0.0, scene.duration), |(_, from, to)| (from, to));
+    // Sound the board itself adds plays from 0 s.
+    let (from, to) = music.map_or((0.0, scene.duration), |(layer, from, to)| {
+        let kept = placed.contains(layer.id.as_str());
+        (if kept { from } else { 0.0 }, to)
+    });
     let new: Vec<_> = scene
         .layers
         .iter()
@@ -1761,7 +1765,22 @@ pub(crate) fn refuse_before_board(
     }
     let mut gate = board_gate(state, settings, caller, after, before.board.is_some())?;
     if before.board.is_none() {
-        gate.input = json!({ "ops": [board_from(before, after)] });
+        let mut ops = vec![board_from(before, after)];
+        // The refused edit also made the scene shorter: a board that short needs it to be.
+        let main = |doc: &Document| {
+            let scene = doc.scenes.iter().find(|s| !s.is_component)?;
+            Some((scene.id.clone(), scene.duration))
+        };
+        if let (Some((id, was)), Some((same, now))) = (main(before), main(after))
+            && id == same
+            && now < was
+        {
+            ops.insert(
+                0,
+                json!({ "op": "update_scene", "scene": id, "properties": { "duration": now } }),
+            );
+        }
+        gate.input = json!({ "ops": ops });
     }
     let placed: BTreeSet<&str> = before
         .scenes

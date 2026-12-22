@@ -32,7 +32,7 @@ use kino_cli::format::{
 };
 use kino_cli::run_argv;
 use kino_cli::verb_parser::{
-    UsageError, guess_note, is_kino_import_id, parse_command, parse_command_with_stdin,
+    UsageError, guess_note, is_kino_import_id, parse_command, parse_command_with_stdin, verb_help,
 };
 use kino_cli::watch::{
     NoteBatcher, WatchOptions, batch_line, check_pending_notes, format_activity_line, note_text,
@@ -1109,6 +1109,27 @@ async fn watch_sse_parser_batcher_tailing_and_pending() {
     assert_eq!(pending.1[0]["id"], "N7");
 }
 
+#[test]
+fn verb_help_lists_the_verbs_own_fields() {
+    let help = verb_help(ToolVerb::Notes, &s(&["notes", "checkpoint", "--help"]));
+    assert!(
+        help.starts_with("kino notes checkpoint id=<board|rough|color|sound>"),
+        "{help}"
+    );
+    for tool in kino_mcp::tools::default_agent_tools() {
+        let tool = serde_json::to_value(tool).unwrap();
+        let name = tool["name"].as_str().unwrap();
+        let help = verb_help(ToolVerb::parse(name).unwrap(), &s(&[name, "--help"]));
+        for field in tool["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            assert!(help.contains(&format!("\n  {field}")), "{name} {field}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 6. End-to-end standalone AgentService dispatch & live runtime.json routing
 // ---------------------------------------------------------------------------
@@ -1327,24 +1348,10 @@ async fn skill_fields_reference_lists_all_agent_operations() {
     let ops = resp.data["ops"].as_array().expect("ops array");
     assert!(!ops.is_empty());
 
-    // Internal/shorthand Rust op names exposed in `library {topic:"op"}` that are documented
-    // under parent ops (`compose`, `add_layer`, `variants`) rather than separate `fields.md` rows.
-    const SHORTHAND_OR_INTERNAL: &[&str] = &[
-        "apply_look",
-        "borrow_rhythm",
-        "compose_footage",
-        "deal_deck",
-        "doodle",
-        "hatch",
-        "pen",
-        "splatter",
-        "transition",
-    ];
-
     let mut missing = Vec::new();
     for op in ops {
         let name = op.as_str().expect("op name");
-        if !listed.contains(name) && !SHORTHAND_OR_INTERNAL.contains(&name) {
+        if !listed.contains(name) {
             missing.push(name.to_string());
         }
     }
