@@ -241,6 +241,38 @@ const FLOWS: &str = "fn step_state(uv: vec2f) -> vec4f {
 /// The most shader operations one pixel, dot or corner runs outside extra loop turns.
 const MAX_WORK: u64 = 100_000;
 
+/// The checker's words without its own numbering: "[132]" says nothing to the program's writer.
+fn plain_words(text: &str) -> String {
+    if text.contains("doesn't match the type stored in") {
+        return "this gives another type than the thing it is stored in (an f32 into a vec2f, or the other way)".into();
+    }
+    let mut out = text;
+    if text.starts_with("Function [")
+        && let Some((_, rest)) = text.split_once("is invalid: ")
+    {
+        out = rest;
+    }
+    let mut plain = String::with_capacity(out.len());
+    let mut rest = out;
+    while let Some(at) = rest.find('[') {
+        let (head, tail) = rest.split_at(at);
+        plain.push_str(head);
+        let inside = tail[1..].find(']').map(|end| &tail[1..=end]);
+        match inside {
+            Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => {
+                plain.push_str("a value");
+                rest = &tail[n.len() + 2..];
+            }
+            _ => {
+                plain.push('[');
+                rest = &tail[1..];
+            }
+        }
+    }
+    plain.push_str(rest);
+    plain
+}
+
 /// Reads, checks and assembles one program.
 pub fn compile(code: &str) -> Result<Program, ProgramError> {
     if code.len() > MAX_CODE {
@@ -447,6 +479,13 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     let place = |line: Option<u32>, message: String| -> ProgramError {
         match line {
             Some(l) if l > before && l <= before + own_lines => {
+                let text = source.lines().nth(l as usize - 1).unwrap_or("").trim();
+                let shown: String = text.chars().take(90).collect();
+                let message = if shown.is_empty() || message.contains('`') {
+                    message
+                } else {
+                    format!("{message}, in `{shown}`")
+                };
                 ProgramError::at(l - before, message)
             }
             Some(l) if l > before + own_lines => ProgramError::new(format!(
@@ -490,7 +529,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
                 let _ = write!(text, ": {inner}");
                 cause = inner.source();
             }
-            place(line, text)
+            place(line, plain_words(&text))
         })?;
     let uses = |list: &[&str]| list.iter().any(|w| words.contains(w) && !has(w));
     let (step_reads, step_moves) = reads(&module, &info, |name| name.starts_with("fs_step"));

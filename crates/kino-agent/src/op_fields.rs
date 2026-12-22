@@ -337,7 +337,7 @@ pub fn layer_property_problem(props: &Map<String, Value>) -> Option<(String, Vec
         message.push_str(" To hide a layer (its animations cannot show it): {\"visible\":false}; true shows it again.");
     }
     if timing {
-        message.push_str(" A layer has no start or end of its own: an entrance animation hides it until then, such as {op:\"add_animation\", layer, preset:\"preset-fade\", start:3, duration:0.4}, and an exit animation ends it.");
+        message.push_str(" A layer that is there already takes its times from animations: {preset:\"show\", start} and {preset:\"hide\", start}, or an entrance such as {op:\"add_animation\", layer, preset:\"preset-fade\", start:3, duration:0.4}. add_layer itself takes start with duration or end.");
     }
     Some((message, suggestions))
 }
@@ -454,7 +454,7 @@ mod tests {
         assert!(hidden.contains("visible"));
         let (timed, _) =
             layer_property_problem(&object(json!({ "startTime": 3 }))).expect("refused");
-        assert!(timed.contains("entrance animation"), "{timed}");
+        assert!(timed.contains("add_layer itself takes start"), "{timed}");
     }
 
     #[test]

@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::blocks_bridge::{BLOCK_OP_TYPES, is_block_op};
 use crate::doc_ops::DOC_OP_TYPES;
+use crate::layer_span;
 use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
     unknown_layer_properties, unknown_op_fields,
@@ -1754,6 +1755,9 @@ fn translate_one_op(
         } else {
             &["type", "sceneId", "layerId", "layerType"]
         };
+        if op_type == "add_layer" {
+            trailing_animations = layer_span::take(&mut obj, &mut props, fixes);
+        }
         let extra_keys: Vec<String> = obj
             .keys()
             .filter(|k| !keep_top.contains(&k.as_str()))
@@ -1787,33 +1791,6 @@ fn translate_one_op(
                     ),
                     suggestions: vec!["add_animation".to_string()],
                     example: Some(ex),
-                    suggested_fix: None,
-                });
-            } else if op_type == "add_layer"
-                && [
-                    "start",
-                    "duration",
-                    "end",
-                    "delay",
-                    "at",
-                    "startTime",
-                    "endTime",
-                    "showAt",
-                    "hideAt",
-                ]
-                .contains(&k.as_str())
-            {
-                return Err(TranslationError {
-                    index: raw_idx,
-                    op_type: Some(op_type.clone()),
-                    message: format!(
-                        "\"{k}\" is not a valid field of {op_type}. A layer has no start, duration, end, or delay; remove \"{k}\" and attach an add_animation op instead."
-                    ),
-                    fix_hint: Some(format!(
-                        "Remove \"{k}\" from add_layer and add an add_animation op for timing."
-                    )),
-                    suggestions: Vec::new(),
-                    example: None,
                     suggested_fix: None,
                 });
             } else {
@@ -1882,7 +1859,7 @@ fn translate_one_op(
 
         if op_type == "add_layer" {
             if let Some(Value::Array(anims)) = obj.remove("animations") {
-                trailing_animations = anims;
+                trailing_animations.extend(anims);
             }
             if !obj.contains_key("layerType") {
                 obj.insert(
@@ -2453,28 +2430,20 @@ mod tests {
             .expect("empty ops should succeed");
         assert!(empty.operations.is_empty());
 
-        // Non-object op, missing op, update_layer+animations, and add_layer timing fields must
-        // NOT emit destructive or dummy suggested_fix patches.
+        // Non-object op, missing op and update_layer+animations must NOT emit destructive or dummy
+        // suggested_fix patches.
         let bad_ops = vec![
             json!("not an object"),
             json!({ "layerType": "text", "text": "NoOp" }),
             json!({ "op": "update_layer", "layer": "L1", "properties": { "opacity": 0.5 }, "animations": [] }),
-            json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "duration": 2.0 }),
         ];
         let mut bad_resolver = RefResolver::new(&doc, &codes);
         let bad_errs = translate_operations_all(&doc, &mut bad_resolver, "s1", &bad_ops)
-            .expect_err("all four ops should be refused");
-        assert_eq!(bad_errs.len(), 4, "{bad_errs:?}");
+            .expect_err("all three ops should be refused");
+        assert_eq!(bad_errs.len(), 3, "{bad_errs:?}");
         for err in &bad_errs {
             assert_eq!(err.suggested_fix, None, "unexpected suggested_fix: {err:?}");
         }
-        assert!(
-            bad_errs[3].suggestions.is_empty(),
-            "timing field must not map to unrelated layer property: {:?}",
-            bad_errs[3]
-        );
-        assert!(bad_errs[3].message.contains("add_animation"));
-
         // Cascading batch check: referencing a layer created by an earlier valid op in the same
         // batch must succeed without emitting a bogus error.
         let cascade_ops = vec![
@@ -2505,16 +2474,20 @@ mod tests {
             None
         );
 
+        // A new layer's time on screen becomes a show and a hide step.
         let mut at_resolver = RefResolver::new(&doc, &codes);
-        let at_err = translate_operations_all(
+        let timed = translate_operations_all(
             &doc,
             &mut at_resolver,
             "s1",
-            &[json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "at": 0 })],
+            &[json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "at": 1, "end": "3s" })],
         )
-        .expect_err("add_layer.at must be refused");
-        assert_eq!(at_err[0].suggested_fix, None);
-        assert!(at_err[0].message.contains("add_animation"));
+        .expect("a layer with its times");
+        let kinds: Vec<&str> = timed.operations[1..]
+            .iter()
+            .filter_map(|op| op["animation"]["kind"].as_str())
+            .collect();
+        assert_eq!(kinds, ["show", "hide"], "{:?}", timed.operations);
     }
 
     #[test]

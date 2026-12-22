@@ -68,6 +68,7 @@ pub mod inspire;
 mod inspire_sounds;
 mod inspire_verbs;
 pub mod kit_ops;
+mod layer_span;
 pub mod layout_ops;
 pub mod library;
 mod library_media;
@@ -7966,7 +7967,7 @@ done
             (refused.code.as_str(), refused.message.as_str()),
             (
                 "move_needed",
-                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a designed move {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
+                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
             )
         );
         let mut board_a = board_a;

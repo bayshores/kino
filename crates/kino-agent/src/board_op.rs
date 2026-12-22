@@ -65,7 +65,7 @@ const ENTRANCE_NEAR: f64 = 0.1;
 const NO_BOARD: &str = "There is no storyboard to build: save one first, edit {ops:[{op:\"board\", music, shots}]} (library guide storyboard).";
 
 pub fn help() -> &'static str {
-    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer with a clean tail fade). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds; auto-slid off detected source cuts to avoid flash cuts), speed (default 1: a shot uses dur x speed seconds of the file), lift (true, false, or a mean luma 1 to 255; auto-applied when clip luma is very dark), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (size (px, or % of height when <= 15); y: center, % from the top; omitted fields derive from the locked direction / font catalog, subject placement, and background contrast inside safe margins; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free (may also be set once at top level as default for shots omitting it); why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
+    "board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is \"none\"; music may be an imported sound's src or id (kino adds its audio layer with a clean tail fade). Every layer given, \"none\" when empty: media (an imported video or picture, or a video layer), in (file seconds; auto-slid off detected source cuts to avoid flash cuts), speed (default 1: a shot uses dur x speed seconds of the file), lift (true, false, or a mean luma 1 to 255; auto-applied when clip luma is very dark), drop:true (the song's drop lands on this shot's cut), crop [x, y, w, h] (% of the source, the video's shape) or \"whole\", subject {what, box, eyes?} (% of the source), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?, until?, more?} (size (px, or % of height when <= 15); y: center, % from the top; omitted fields derive from the locked direction / font catalog, subject placement, and background contrast inside safe margins; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts), sound {media, what} and/or {keep:\"all\" | [from, to]}. move: {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref \"<reference key>@<seconds>\"} (slow-push, push-in and zoom-in are read as push), {kind, own:\"<what happens, made of what>\"}: a move of your own, built as a GPU program, or {none:\"<reason>\"}. pacing beat_cut|phrase_flow|free (may also be set once at top level as default for shots omitting it); why: one line; calls (up to 6), open: questions for the person (up to 3). A shot sent without id keeps the id of the shot it continues. look {mode:\"board\"} shows it. board {end: seconds} moves only the last shot's end; board {snap:\"beats\"} moves the cuts after the song's drop onto its measured beats (fit_music and detect_beats measure them); board {snap:\"rhythm\"} moves the cuts onto the rhythm-N marker cues. compose {from:\"board\"} builds it: one layer per shot named board-<id>, a camera push as a frame move, other moves as move ops."
 }
 
 fn round(value: f64, places: i32) -> f64 {
@@ -2084,9 +2084,33 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     }
     let Some(given) = value.as_object() else {
         return vec![format!(
-            "{path} is {{kind, name, ref}} or {{none:\"<reason>\"}}."
+            "{path} is {{kind, own:\"<what happens>\"}}, {{kind, name, ref}} or {{none:\"<reason>\"}}."
         )];
     };
+    if let Some(own) = given.get("own") {
+        let mut problems = Vec::new();
+        if let Some(extra) = given
+            .keys()
+            .find(|k| !["kind", "own"].contains(&k.as_str()))
+        {
+            problems.push(format!(
+                "{path}.{extra} is not a field of a move of your own: {{kind, own}}, with no name and no reference."
+            ));
+        }
+        if !given["kind"]
+            .as_str()
+            .is_some_and(|k| MOVE_KINDS.contains(&k))
+        {
+            problems.push(format!("{path}.kind is type, transition, camera or ui."));
+        }
+        let words = own.as_str().map(str::trim).unwrap_or("");
+        if words.split_whitespace().count() < 3 || words.chars().count() > MAX_WHY {
+            problems.push(format!(
+                "{path}.own says what happens and what it is made of, 3 words to {MAX_WHY} characters (\"the title is wax and the flame in the clip melts it\")."
+            ));
+        }
+        return problems;
+    }
     let kind = given.get("kind").and_then(Value::as_str).unwrap_or("");
     let plain = kind.trim().to_lowercase();
     if !kind.is_empty()
@@ -2108,7 +2132,9 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     let mut problems: Vec<String> = given
         .keys()
         .filter(|k| !["kind", "name", "ref", "planned"].contains(&k.as_str()))
-        .map(|k| format!("{path}.{k} is not a field of a move (kind, name, ref, planned)."))
+        .map(|k| {
+            format!("{path}.{k} is not a field of a move (kind, name, ref, planned; or kind, own).")
+        })
         .collect();
     if !MOVE_KINDS.contains(&kind) {
         problems.push(format!("{path}.kind is type, transition, camera or ui."));
@@ -2129,7 +2155,7 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
     } else if planned == Some(&json!(true)) {
         if !PLANNED_MOVES.contains(&name) {
             problems.push(format!(
-                "{path}.name \"{name}\" is not a planned move: planned are {}.",
+                "{path}.name \"{name}\" is not a planned move: planned are {}. A move of your own needs no name: {{kind, own:\"<what happens>\"}}.",
                 PLANNED_MOVES.join(", ")
             ));
         }
@@ -2140,7 +2166,7 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
             let near = closest(name, names, 3);
             if near.is_empty() {
                 format!(
-                    "{path}.name \"{name}\" is not a kino move or preset (library {{topic:\"moves\"}})."
+                    "{path}.name \"{name}\" is not a kino move or preset (library {{topic:\"moves\"}}). A move of your own needs no name: {{kind, own:\"<what happens>\"}}."
                 )
             } else {
                 let named: Vec<String> = near.iter().map(|n| format!("\"{n}\"")).collect();
@@ -2636,6 +2662,10 @@ fn normalize_move_shorthand(raw: &str, cue: f64, names: &[String]) -> Value {
         "" | "none" | "cut" | "hard-cut" | "plain-cut" | "straight-cut" | "plain"
     ) {
         return json!({ "none": "clean cut" });
+    }
+    // Words that describe a move, not a name from the list: a move of its own.
+    if trimmed.split_whitespace().count() >= 4 && !names.contains(&lower) {
+        return json!({ "kind": "type", "own": trimmed });
     }
     let mapped = match lower.as_str() {
         "slow-push" | "push-in" | "zoom-in" => "push",
@@ -3513,6 +3543,18 @@ fn build_ops(
             text_name = Some(own);
         }
         let own = layer.clone().or(text_name.clone());
+        if let Some(own_move) = shot["move"]["own"].as_str() {
+            let kind = shot["move"]["kind"].as_str().unwrap_or("");
+            let target = (kind == "type").then_some(text_name.as_deref()).flatten();
+            built.moves.push(own_line(
+                n,
+                own_move,
+                kind,
+                target.or(own.as_deref()),
+                previous.as_deref(),
+                (r3(cue), r3(dur)),
+            ));
+        }
         let planned = shot["move"]["name"].as_str().is_some() && shot["move"].get("none").is_none();
         if planned {
             let made = move_op(
@@ -3557,6 +3599,41 @@ fn build_ops(
     }
     built.ops.extend(on_top);
     built
+}
+
+/// A move of the shot's own: only the agent can write it, so the receipt carries its words and
+/// the call that tries programs for it on the built layer.
+fn own_line(
+    n: usize,
+    words: &str,
+    kind: &str,
+    layer: Option<&str>,
+    before: Option<&str>,
+    (cue, dur): (f64, f64),
+) -> PlannedMove {
+    let layer = layer.unwrap_or("");
+    let call = match before.filter(|_| kind == "transition") {
+        Some(before) => format!(
+            "edit {{ops:[{}]}}",
+            json!({ "op": "transition", "name": "program", "out": before, "in": layer, "code": "<WGSL>" })
+        ),
+        None => format!(
+            "look {}",
+            json!({ "mode": "variants", "layer": layer, "programs": [{ "name": "<try>", "code": "<WGSL>", "start": cue, "duration": dur }, { "grow": true, "count": 6 }] })
+        ),
+    };
+    PlannedMove {
+        n,
+        name: format!("\"{words}\""),
+        op: None,
+        said: None,
+        reason: "write it as a GPU program (library {topic:\"guide\", name:\"programs\"})".into(),
+        call: Some(call),
+        layer: Some(layer.to_string()),
+        cue,
+        dur,
+        before: before.map(str::to_string),
+    }
 }
 
 /// The receipt's words for a move compose could not place: the reason and the one call.
@@ -4265,11 +4342,24 @@ mod tests {
             "shots": [
                 { "dur": 2.0, "text": "Open", "move": "push" },
                 { "dur": 2.0, "text": "Turn", "move": "none" },
-                { "dur": 2.0, "text": "End" }
+                { "dur": 2.0, "text": "End", "move": "the letters are wax and melt off" }
             ]
         });
         save_board(&mut doc, &op, &ctx, &mut notes).expect("minimal sequential board");
         let saved = doc.board.as_ref().expect("saved board");
+        assert_eq!(
+            saved.shots[2].move_spec,
+            Some(kino_schema::BoardMove::Own {
+                kind: kino_schema::BoardMoveKind::Type,
+                own: "the letters are wax and melt off".into(),
+            })
+        );
+        let own = |value: Value| move_problems(&value, "shot 1 move", &[]).join(" ");
+        assert_eq!(
+            own(json!({ "kind": "camera", "own": "the floor tilts away" })),
+            ""
+        );
+        assert!(own(json!({ "kind": "camera", "own": "tilt" })).contains("what happens"));
         assert_eq!(saved.music, "none");
         assert_eq!(saved.shots.len(), 3);
         assert_eq!(saved.shots[0].cue, 0.0);

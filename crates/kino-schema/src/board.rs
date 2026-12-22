@@ -175,6 +175,11 @@ pub enum BoardMove {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         planned: Option<bool>,
     },
+    /// A move nobody has made before: what happens, in words. It is built as a GPU program.
+    Own {
+        kind: BoardMoveKind,
+        own: String,
+    },
 }
 
 /// Dark-footage lift setting: `true` (auto) or target mean luma (`1..=255`).
@@ -498,18 +503,27 @@ fn normalize_board_move(value: &Value, path: &str, move_ref_re: &Regex) -> Resul
         let reason = require_trimmed_text(Some(none_val), &format!("{path}.none"), BOARD_MAX_WHY)?;
         return Ok(serde_json::json!({ "none": reason }));
     }
-    for key in obj.keys() {
-        if !matches!(key.as_str(), "kind" | "name" | "ref" | "planned") {
-            return Err(format!(
-                "{path}.{key} is not a field of a move (kind, name, ref, planned)."
-            ));
-        }
+    let own = obj.contains_key("own");
+    let fields: &[&str] = if own {
+        &["kind", "own"]
+    } else {
+        &["kind", "name", "ref", "planned"]
+    };
+    if let Some(key) = obj.keys().find(|key| !fields.contains(&key.as_str())) {
+        return Err(format!(
+            "{path}.{key} is not a field of a move ({}).",
+            fields.join(", ")
+        ));
     }
     let kind = obj
         .get("kind")
         .and_then(Value::as_str)
         .filter(|k| matches!(*k, "type" | "transition" | "camera" | "ui"))
         .ok_or_else(|| format!("{path}.kind is type, transition, camera or ui."))?;
+    if own {
+        let words = require_trimmed_text(obj.get("own"), &format!("{path}.own"), BOARD_MAX_WHY)?;
+        return Ok(serde_json::json!({ "kind": kind, "own": words }));
+    }
     let name = obj
         .get("name")
         .and_then(Value::as_str)

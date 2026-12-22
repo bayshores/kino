@@ -34,8 +34,8 @@ picture does in this film; do not start from a named effect.
 - `fn force(uv: vec2f) -> vec2f`: a real liquid. Return the push at a point (scene units a second,
   a second); kino keeps its volume and swirls it. On its own it carries the layer's picture away.
 
-A Dot has: `home` (uv), `index`, `id` 0..1, `pick` (3 random numbers), `color`, `pos` (scene units
-from the layer's middle, z toward the viewer), `size`, `stretch`, `turn` (radians), `round`
+A Dot has: `home` (uv), `index`, `id` 0..1, `pick` (vec3f, random), `color` (vec4f), `pos` (vec3f, scene
+units from the layer's middle, z toward the viewer), `size` (f32), `stretch` (vec2f), `turn` (vec3f, radians), `round`
 (0 square, 1 round, 2 glow), `image` (1 its piece of the picture, 0 its flat color), `fade`, and
 `total` (how many dots). Letters, words and lines also have `word`, `line` (numbers from 0) and
 `wide` (width and height of the ink in scene units).

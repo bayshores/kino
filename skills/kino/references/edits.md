@@ -42,7 +42,7 @@ Contents: Ops and names · Refusals and fixes · Examples · Animations · Fonts
 - Refused: a percent `x` or `y` (`place` centers), a field the animation lacks (`repeat`: a
   `behavior` loop), `from`/`to` with a preset change, a field given two values (`size`,
   `width`), a `src` file path (import first).
-- `add_layer` has no `start` or `duration`: the retry fix removes only those and keeps them as `{preset:"show", start}` and `{preset:"hide", start:<end>}`.
+- `add_layer` takes `start` with `duration` or `end`: a show and a hide step, or the media times of a clip. On a layer that is there already add `{preset:"show", start}` and `{preset:"hide", start:<end>}`.
 - notMade names layers a refused edit did not make. Its `next:` is `edit {retry:"E1", fix:{...}}` with known fixes filled in; send it as given.
 
 ## Examples

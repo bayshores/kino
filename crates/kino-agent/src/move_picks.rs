@@ -576,7 +576,7 @@ pub(crate) fn moves_needed(
     let s = if keys.len() == 1 { "" } else { "s" };
     Some((
         format!(
-            "no designed move on the {named} (shot{s} {}). Give {which} a designed move {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). Fits: {}.",
+            "no designed move on the {named} (shot{s} {}). Give {which} a move of its own {{kind, own:\"<what happens, made of what>\"}} (built as a GPU program), or a designed one {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). Fits: {}.",
             numbers.join(", "),
             each.join("; ")
         ),

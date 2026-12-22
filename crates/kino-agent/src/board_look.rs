@@ -150,7 +150,10 @@ pub(crate) fn shot_texts(shot: &BoardShot) -> Vec<ShotText<'_>> {
 
 /// Whether a shot is plain, "footage plus words": no designed move, or none named.
 pub(crate) fn is_plain_shot(shot: &BoardShot) -> bool {
-    !matches!(shot.move_spec, Some(BoardMove::Designed { .. }))
+    !matches!(
+        shot.move_spec,
+        Some(BoardMove::Designed { .. } | BoardMove::Own { .. })
+    )
 }
 
 /// Whether a shot names no move at all: neither a designed move nor a chosen plain cut.
@@ -173,6 +176,9 @@ pub(crate) fn move_words(shot: &BoardShot, most: usize) -> String {
     match &shot.move_spec {
         None => "unknown".to_string(),
         Some(BoardMove::Plain { none }) => format!("none: {}", clip(none, most)),
+        Some(BoardMove::Own { kind, own }) => {
+            format!("{} of its own: {}", kind_word(*kind), clip(own, most))
+        }
         Some(BoardMove::Designed {
             kind,
             name,
@@ -455,6 +461,10 @@ fn shot_line(entry: &Entry) -> String {
         && most.mv > 0
     {
         parts.push(format!("move {name}"));
+    } else if let Some(BoardMove::Own { own, .. }) = &shot.move_spec
+        && most.mv > 0
+    {
+        parts.push(format!("move of its own: {}", clip(own, 60)));
     }
     if most.quote > 0 {
         parts.push(match &shot.text {
