@@ -266,6 +266,9 @@ fn curve_of(easing: &EasingSpec, intensity: u32) -> CurveInfo {
             };
         }
     }
+    // The name is read once, not at each of the 99 steps.
+    let known = easing.normalize();
+    let easing = known.as_ref().unwrap_or(easing);
     let mut overshoots = false;
     let mut straight = true;
     let mut wobbles = false;

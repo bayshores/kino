@@ -137,9 +137,6 @@ impl EasingSpec {
                 Ok(Self::CubicBezier(*curve))
             }
             Self::Named(raw) => {
-                if let Some(points) = css_bezier(raw) {
-                    return points.and_then(|curve| Self::CubicBezier(curve).normalize());
-                }
                 let token: String = raw
                     .chars()
                     .filter(|c| c.is_ascii_alphanumeric())
@@ -164,6 +161,9 @@ impl EasingSpec {
                     "steps" | "stepped" => "steps",
                     "backout" | "easeoutback" | "outback" => "back-out",
                     other => {
+                        if let Some(points) = css_bezier(raw) {
+                            return points.and_then(|curve| Self::CubicBezier(curve).normalize());
+                        }
                         return common_easing(other).ok_or_else(|| {
                             format!("unsupported easing \"{raw}\": use {EASING_FORMS}")
                         });
