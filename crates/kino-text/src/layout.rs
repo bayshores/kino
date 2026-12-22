@@ -1,9 +1,6 @@
 //! Real GSUB/GPOS text shaping (`rustybuzz`), line wrapping, alignment,
 //! intrinsic resizing, and per-character / per-word / per-line unit boxes.
 
-use std::num::NonZeroUsize;
-
-use lru::LruCache;
 use rustybuzz::ttf_parser::Tag as RbTag;
 use rustybuzz::{Direction as RbDirection, Face as RbFace, Feature as RbFeature, UnicodeBuffer};
 use skrifa::MetadataProvider;
@@ -711,7 +708,19 @@ fn build_display_style_runs(
 
 /// Lays out a text block with full BiDi, script itemization, `rustybuzz` GSUB/GPOS shaping,
 /// wrapping, alignment, `letterSpacing`, `lineHeight`, `textResize`, and optional `jitter`.
+/// The registry keeps the newest layouts, so asking again for the same one is cheap.
 pub fn layout_text(input: &TextLayoutInput, fonts: &FontRegistry) -> Result<ShapedText, TextError> {
+    fonts
+        .layouts
+        .get(input, fonts)
+        .map(std::sync::Arc::unwrap_or_clone)
+}
+
+/// `layout_text` without the kept layouts.
+pub(crate) fn layout_fresh(
+    input: &TextLayoutInput,
+    fonts: &FontRegistry,
+) -> Result<ShapedText, TextError> {
     let font_size = layout_font_size(input.font_size);
     let base_style = EffectiveSpanStyle {
         font: input.font.clone(),
@@ -1123,80 +1132,6 @@ pub fn text_units(layout: &ShapedText, mode: TextUnitMode) -> Vec<TextUnitBox> {
     }
 
     units
-}
-
-/// Bounded LRU cache of `ShapedText` layouts keyed by font registry version and layout inputs
-/// (`MAX_CACHE_ENTRIES = 256`).
-pub struct TextLayoutCache {
-    entries: LruCache<String, ShapedText>,
-    hits: u64,
-    misses: u64,
-}
-
-impl Default for TextLayoutCache {
-    fn default() -> Self {
-        Self::new(256)
-    }
-}
-
-impl TextLayoutCache {
-    pub fn new(capacity: usize) -> Self {
-        let cap = NonZeroUsize::new(capacity.max(1)).unwrap();
-        Self {
-            entries: LruCache::new(cap),
-            hits: 0,
-            misses: 0,
-        }
-    }
-
-    pub fn hits(&self) -> u64 {
-        self.hits
-    }
-
-    pub fn misses(&self) -> u64 {
-        self.misses
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Returns a cached layout or computes and stores it, ignoring box dimensions that
-    /// auto-sizing ignores (`width-height` ignores both, `height` ignores height).
-    pub fn get_or_layout(
-        &mut self,
-        input: &TextLayoutInput,
-        fonts: &FontRegistry,
-    ) -> Result<ShapedText, TextError> {
-        let mut normalized_key_input = input.clone();
-        match normalized_key_input.text_resize {
-            TextResize::WidthHeight => {
-                normalized_key_input.width = 0.0;
-                normalized_key_input.height = 0.0;
-            }
-            TextResize::Height => {
-                normalized_key_input.height = 0.0;
-            }
-            TextResize::Fixed => {}
-        }
-        let key = format!(
-            "{}:{}",
-            fonts.version(),
-            serde_json::to_string(&normalized_key_input).unwrap_or_default()
-        );
-        if let Some(hit) = self.entries.get(&key) {
-            self.hits += 1;
-            return Ok(hit.clone());
-        }
-        self.misses += 1;
-        let shaped = layout_text(input, fonts)?;
-        self.entries.put(key, shaped.clone());
-        Ok(shaped)
-    }
 }
 
 /// Returns placed glyphs in `layout` belonging to `unit`'s character range `[source_utf16_start, source_utf16_end)`.

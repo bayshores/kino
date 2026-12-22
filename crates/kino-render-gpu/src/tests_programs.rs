@@ -772,3 +772,32 @@ fn a_program_hears_the_music_of_the_moment_it_draws_or_steps() {
         "played is the same as jumped to"
     );
 }
+
+/// Holds the GPU until the driver stops it, about 11 s, so it is run by hand:
+/// `cargo test -p kino-render-gpu --lib too_heavy -- --ignored`.
+#[test]
+#[ignore = "holds the GPU for 11 s"]
+fn a_program_too_heavy_for_the_gpu_is_an_error_with_its_name_and_the_next_frame_draws() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let calm = stage("fn paint(uv: vec2f) -> vec4f { return layer(uv); }", &[]);
+    let before = draw(&mut comp, &calm, 1.0).expect("draws");
+    let endless = "//! copies 2000
+//! grid 1
+fn more(p: vec2f) -> f32 { return noise(p + noise(p + noise(p + noise(p + noise(p + noise(p + noise(p + noise(p)))))))); }
+fn most(p: vec2f) -> f32 { return more(p + more(p + more(p + more(p + more(p + more(p + more(p + more(p)))))))); }
+fn bend(uv: vec2f) -> vec3f { return flat_at(uv) * 9.0; }
+fn paint(uv: vec2f) -> vec4f { var n = copy; for (var i = 0; i < 5900; i++) { n = most(uv * 9.0 + n); } return vec4f(n * 0.1); }";
+    let got = draw(&mut comp, &stage(endless, &[]), 1.0);
+    let Err(RenderError::Program {
+        layer,
+        effect,
+        message,
+        ..
+    }) = got
+    else {
+        panic!("a blank frame is not an answer");
+    };
+    assert_eq!((layer.as_str(), effect.as_str()), ("card", "fx"));
+    assert!(message.contains("too heavy"), "{message}");
+    assert_eq!(draw(&mut comp, &calm, 1.0).expect("draws"), before);
+}

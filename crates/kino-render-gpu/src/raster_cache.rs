@@ -30,6 +30,7 @@ use tiny_skia::{
 };
 
 use crate::RenderError;
+use crate::text_hash::{hash_json, hash_text};
 
 /// Default maximum GPU texture entries kept in `RasterCache`.
 pub const DEFAULT_CACHE_MAX_ENTRIES: usize = 256;
@@ -431,29 +432,19 @@ impl RasterCache {
         node.transform.width.to_bits().hash(&mut h);
         node.transform.height.to_bits().hash(&mut h);
         node.fill_enabled.hash(&mut h);
-        if let Ok(s) = serde_json::to_string(&node.fill) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.stroke) {
-            s.hash(&mut h);
-        }
+        hash_json(&node.fill, &mut h);
+        hash_json(&node.stroke, &mut h);
         node.stroke_width.to_bits().hash(&mut h);
         node.stroke_align.hash(&mut h);
-        if let Ok(s) = serde_json::to_string(&node.strokes) {
-            s.hash(&mut h);
+        hash_json(&node.strokes, &mut h);
+        hash_json(&node.shadow, &mut h);
+        hash_json(&node.shadows, &mut h);
+        if let RenderNodeKind::Text(text) = &node.kind {
+            hash_text(text, &mut h);
+        } else {
+            hash_json(&node.kind, &mut h);
         }
-        if let Ok(s) = serde_json::to_string(&node.shadow) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.shadows) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.kind) {
-            s.hash(&mut h);
-        }
-        if let Ok(s) = serde_json::to_string(&node.extra) {
-            s.hash(&mut h);
-        }
+        hash_json(&node.extra, &mut h);
         external_hash.hash(&mut h);
         h.finish()
     }

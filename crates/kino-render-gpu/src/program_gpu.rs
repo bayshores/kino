@@ -10,18 +10,27 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use kino_program::Program;
 use lru::LruCache;
+use rayon::prelude::*;
 
+mod build;
+mod corners;
 mod letters;
+mod watch;
+
+pub use watch::ProgramTime;
+pub(crate) use watch::{Slot, Watch};
 
 pub(crate) use letters::LetterJob;
 
 use crate::RenderError;
 use crate::flow_gpu::FlowStore;
 use crate::fluid_gpu::Fluid;
-use crate::gpu_context::{RenderTarget, block_on_simple};
+use crate::gpu_context::RenderTarget;
 
 /// Compiled programs kept per compositor.
 const KEPT_PROGRAMS: usize = 64;
+/// Surfaces of different fineness, at most 6 MB each.
+const KEPT_GRIDS: usize = 8;
 /// Bytes of simulation states kept per compositor, oldest out first.
 const KEPT_STATE_BYTES: u64 = 384 * 1024 * 1024;
 /// Bytes of earlier frames kept per compositor, and the most one ring of them takes: longer ones
@@ -127,6 +136,7 @@ pub(crate) struct ProgramStore {
     sampler: wgpu::Sampler,
     blank: wgpu::TextureView,
     blank_array: wgpu::TextureView,
+    corners: LruCache<u32, wgpu::Buffer>,
     ready: LruCache<(String, wgpu::TextureFormat), Arc<ReadyProgram>>,
     helpers: Helpers,
     letters: letters::LetterStore,
@@ -134,6 +144,7 @@ pub(crate) struct ProgramStore {
     clock: u64,
     pasts: Vec<(u64, Past)>,
     fluid: Option<Fluid>,
+    pub watch: Watch,
     /// Made when a program first reads motion.
     flows: Option<FlowStore>,
 }
@@ -220,6 +231,7 @@ fn make_texture(
 fn color_pass<'a>(
     enc: &'a mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
+    slot: Option<&Slot>,
 ) -> wgpu::RenderPass<'a> {
     enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("program-pass"),
@@ -233,7 +245,7 @@ fn color_pass<'a>(
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: slot.map(Slot::writes),
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -312,6 +324,7 @@ impl ProgramStore {
             blank_array: array_view(&empty),
             layout,
             sampler,
+            corners: LruCache::new(NonZeroUsize::new(KEPT_GRIDS).unwrap_or(NonZeroUsize::MIN)),
             ready: LruCache::new(NonZeroUsize::new(KEPT_PROGRAMS).unwrap_or(NonZeroUsize::MIN)),
             letters: letters::LetterStore::new(device, &bgl),
             bgl,
@@ -320,6 +333,7 @@ impl ProgramStore {
             clock: 0,
             pasts: Vec::new(),
             fluid: None,
+            watch: Watch::new(device),
             flows: None,
         }
     }
@@ -339,136 +353,47 @@ impl ProgramStore {
         if let Some(found) = self.ready.get(&key) {
             return Ok(found.clone());
         }
-        let program = kino_program::compile(code)
-            .map_err(|e| RenderError::Render(format!("GPU program: {e}")))?;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("kino-program"),
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(program.module.clone())),
-        });
-        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-        let light = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: over.alpha,
-        };
-        let full = |entry: &str, format: wgpu::TextureFormat| {
-            let names = ["vs_full", entry];
-            self.pipeline(device, &module, &self.layout, names, format, None, None)
-        };
-        let ready = ReadyProgram {
-            paint: (!program.has_scatter && !program.has_bend).then(|| full("fs_paint", format)),
-            step: program.has_step.then(|| full("fs_step", STATE_FORMAT)),
-            step2: program.has_step2.then(|| full("fs_step2", STATE_FORMAT)),
-            force: program
-                .has_force
-                .then(|| full("fs_step_force", STATE_FORMAT)),
-            solid: None,
-            clear: None,
-            place: None,
-            program,
-        };
-        let ready = if ready.program.has_scatter || ready.program.has_bend {
-            let names = if ready.program.has_scatter {
-                ["vs_dots", "fs_dots_solid", "fs_dots_clear"]
-            } else {
-                ["vs_mesh", "fs_mesh_solid", "fs_mesh_clear"]
-            };
-            let add = ready.program.header.add;
-            let letters = ready.program.header.units.is_some();
-            let layout = if letters {
-                &self.letters.layout
-            } else {
-                &self.layout
-            };
-            ReadyProgram {
-                solid: (!add).then(|| {
-                    self.pipeline(
-                        device,
-                        &module,
-                        layout,
-                        [names[0], names[1]],
-                        format,
-                        None,
-                        Some(true),
-                    )
-                }),
-                clear: Some(self.pipeline(
-                    device,
-                    &module,
-                    layout,
-                    [names[0], names[2]],
-                    format,
-                    Some(if add { light } else { over }),
-                    Some(false),
-                )),
-                place: letters.then(|| {
-                    let names = ["vs_full", "fs_place"];
-                    let format = wgpu::TextureFormat::Rgba32Float;
-                    self.pipeline(device, &module, layout, names, format, None, None)
-                }),
-                ..ready
-            }
-        } else {
-            ready
-        };
-        if let Some(problem) = block_on_simple(scope.pop()) {
-            return Err(RenderError::Render(format!("GPU program: {problem}")));
-        }
-        let ready = Arc::new(ready);
+        let layouts = [&self.layout, &self.letters.layout];
+        let ready = Arc::new(build::build(device, layouts, code, format)?);
         self.ready.put(key, ready.clone());
         Ok(ready)
     }
 
-    /// `solid`: `None` for a full-frame pass, or whether a 3D pass writes depth.
-    #[allow(clippy::too_many_arguments)]
-    fn pipeline(
-        &self,
+    /// Builds the programs of `codes` that are not built yet, side by side: one alone takes 50 to
+    /// 200 ms. A mistake in one is told when it is drawn.
+    pub(crate) fn build_all<'c>(
+        &mut self,
         device: &wgpu::Device,
-        module: &wgpu::ShaderModule,
-        layout: &wgpu::PipelineLayout,
-        [vertex, fragment]: [&str; 2],
+        codes: impl Iterator<Item = &'c str>,
         format: wgpu::TextureFormat,
-        blend: Option<wgpu::BlendState>,
-        solid: Option<bool>,
-    ) -> wgpu::RenderPipeline {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(fragment),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module,
-                entry_point: Some(vertex),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: solid.map(|writes| wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(writes),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: if solid.is_some() { SAMPLES } else { 1 },
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some(fragment),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+    ) {
+        let mut missing: Vec<(String, wgpu::TextureFormat)> = Vec::new();
+        for code in codes.take(KEPT_PROGRAMS) {
+            let key = (code.to_string(), format);
+            if !self.ready.contains(&key) && !missing.contains(&key) {
+                missing.push(key);
+            }
+        }
+        if missing.len() < 2 {
+            return;
+        }
+        let layouts = [&self.layout, &self.letters.layout];
+        let built: Vec<_> = missing
+            .into_par_iter()
+            .filter_map(|key| {
+                let ready = build::build(device, layouts, &key.0, format).ok()?;
+                Some((key, Arc::new(ready)))
+            })
+            .collect();
+        for (key, ready) in built {
+            self.ready.put(key, ready);
+        }
+    }
+
+    /// The corners to draw for a surface of `grid` squares a side, or for dots with 0.
+    pub(crate) fn corners(&mut self, device: &wgpu::Device, grid: u32) -> wgpu::Buffer {
+        let made = || corners::buffer(device, grid);
+        self.corners.get_or_insert(grid, made).clone()
     }
 
     pub(crate) fn bind(
@@ -591,7 +516,7 @@ impl ProgramStore {
                 },
             ],
         });
-        let mut pass = color_pass(enc, target.0);
+        let mut pass = color_pass(enc, target.0, None);
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
@@ -916,8 +841,9 @@ pub(crate) fn draw_full(
     pipe: &wgpu::RenderPipeline,
     bind: &wgpu::BindGroup,
     target: &wgpu::TextureView,
+    slot: Option<&Slot>,
 ) {
-    let mut pass = color_pass(enc, target);
+    let mut pass = color_pass(enc, target, slot);
     pass.set_pipeline(pipe);
     pass.set_bind_group(0, bind, &[]);
     pass.draw(0..3, 0..1);
@@ -934,7 +860,8 @@ pub(crate) fn draw_solid(
     letters: Option<&wgpu::BindGroup>,
     target: &RenderTarget,
     format: wgpu::TextureFormat,
-    (vertices, instances): (u32, u32),
+    (corners, instances): (&wgpu::Buffer, u32),
+    slot: Option<&Slot>,
 ) {
     let size = [target.width, target.height, 1];
     let view = |label, format| {
@@ -962,7 +889,7 @@ pub(crate) fn draw_solid(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes: slot.map(Slot::writes),
         occlusion_query_set: None,
         multiview_mask: None,
     });
@@ -973,8 +900,10 @@ pub(crate) fn draw_solid(
     if let Some(letters) = letters {
         pass.set_bind_group(1, letters, &[]);
     }
+    pass.set_index_buffer(corners.slice(..), wgpu::IndexFormat::Uint32);
+    let count = (corners.size() / 4) as u32;
     for pipe in [&ready.solid, &ready.clear].into_iter().flatten() {
         pass.set_pipeline(pipe);
-        pass.draw(0..vertices, 0..instances);
+        pass.draw_indexed(0..count, 0, 0..instances);
     }
 }

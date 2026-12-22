@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use kino_anim::ProgramCall;
 use kino_program::{FROM_SHOT, Header, ParamKind, TO_SHOT, binding, is_shot_input};
@@ -15,7 +16,8 @@ use kino_program::{FROM_SHOT, Header, ParamKind, TO_SHOT, binding, is_shot_input
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
-    LetterJob, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Warp, draw_full, draw_solid,
+    LetterJob, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Slot, Warp, draw_full,
+    draw_solid,
 };
 use crate::raster_cache::{MusicFrame, raster_grid};
 
@@ -183,6 +185,40 @@ pub(super) fn taken_layers(
 fn store<'s>(p: &'s mut NodePassCtx<'_>) -> &'s mut ProgramStore {
     let device = &p.ctx.device;
     p.programs.get_or_insert_with(|| ProgramStore::new(device))
+}
+
+/// Where the next pass of this program writes its times.
+fn slot(
+    p: &mut NodePassCtx<'_>,
+    node: &RenderNode,
+    fx: &EvaluatedEffect,
+    step: bool,
+) -> Option<Slot> {
+    let layer = (node.id.as_str(), node.name.as_str());
+    store(p).watch.slot(layer, &fx.operation_id, step)
+}
+
+/// Builds the programs of these layers that are not built yet, all at once.
+pub(super) fn build_all(
+    programs: &mut Option<ProgramStore>,
+    device: &wgpu::Device,
+    nodes: &[RenderNode],
+    format: wgpu::TextureFormat,
+) {
+    fn collect<'n>(nodes: &'n [RenderNode], out: &mut Vec<&'n str>) {
+        for node in nodes.iter().filter(|n| n.visible) {
+            let calls = node.effects.iter().filter_map(|fx| fx.program.as_ref());
+            out.extend(calls.map(|call| call.code.as_str()));
+            collect(&node.children, out);
+        }
+    }
+    let mut codes = Vec::new();
+    collect(nodes, &mut codes);
+    if codes.len() > 1 {
+        programs
+            .get_or_insert_with(|| ProgramStore::new(device))
+            .build_all(device, codes.into_iter(), format);
+    }
 }
 
 /// Names everything that decides a kept state: an edit anywhere in the scene starts it over.
@@ -699,7 +735,8 @@ fn run_steps(
                 views.now = views.was.clone();
                 views.was2 = Some(now2.view.clone());
                 let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
-                draw_full(enc, force, &bind, &spare2.view);
+                let slot = slot(p, node, fx, true);
+                draw_full(enc, force, &bind, &spare2.view, slot.as_ref());
                 store(p).fluid(&ctx.device).settle(
                     &ctx.device,
                     &ctx.queue,
@@ -712,7 +749,9 @@ fn run_steps(
             views.now = views.was.clone();
             views.was2 = sim.now2.as_ref().map(|t| t.view.clone());
             let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
-            draw_full(enc, step, &bind, &sim.spare.view);
+            let timed = slot(p, node, fx, true);
+            store(p).watch.count_step();
+            draw_full(enc, step, &bind, &sim.spare.view, timed.as_ref());
             std::mem::swap(&mut sim.now, &mut sim.spare);
             if let (Some(pipe), Some(now2), Some(spare2)) =
                 (&ready.step2, &mut sim.now2, &mut sim.spare2)
@@ -720,7 +759,8 @@ fn run_steps(
                 views.was = Some(sim.now.view.clone());
                 views.now = views.was.clone();
                 let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
-                draw_full(enc, pipe, &bind, &spare2.view);
+                let slot = slot(p, node, fx, true);
+                draw_full(enc, pipe, &bind, &spare2.view, slot.as_ref());
                 std::mem::swap(now2, spare2);
             }
         }
@@ -734,6 +774,7 @@ fn run_steps(
                     label: Some("kino-program-steps"),
                 });
             // Wait for the steps before these, so a long catch-up never piles up in memory.
+            let waiting = Instant::now();
             if let Some(before) = sent.take() {
                 let _ = ctx.device.poll(wgpu::PollType::Wait {
                     submission_index: Some(before),
@@ -743,6 +784,11 @@ fn run_steps(
             sent = ctx
                 .queue
                 .submit(Some(std::mem::replace(enc, next).finish()));
+            // Steps too heavy for the GPU end here, not after the whole catch-up.
+            let watch = &mut store(p).watch;
+            if watch.is_due(waiting.elapsed()) {
+                watch.look(&ctx.device, &ctx.queue)?;
+            }
         }
     }
     let views = (
@@ -936,7 +982,8 @@ pub(super) fn run(
 
     if let Some(paint) = &ready.paint {
         let bind = store(p).bind(device, queue, &frame, &views);
-        draw_full(enc, paint, &bind, &out.view);
+        let slot = slot(p, node, fx, false);
+        draw_full(enc, paint, &bind, &out.view, slot.as_ref());
         return Ok(());
     }
     frame.misc[3] = header.copies as f32;
@@ -968,31 +1015,39 @@ pub(super) fn run(
                 || node.material.is_some()
                 || node.procedural.is_some(),
             units,
+            effect: &fx.operation_id,
         };
         letters = store(p)
             .letters(ctx, enc, &ready, &mut frame, &views, &job)
             .map_err(|e| problem(node, e))?;
-        (6, letters.as_ref().map_or(0, |l| l.1))
+        (0, letters.as_ref().map_or(0, |l| l.1))
     } else if program.has_scatter {
         let grid = (frame.shape[0] * frame.shape[1]) as u32;
         let dots = if header.ink { header.dots } else { grid };
         frame.shape[3] = dots as f32;
-        (6, dots * header.copies)
+        (0, dots * header.copies)
     } else {
         views.layer = Some(store(p).with_mips(device, queue, enc, cur, format));
         if let Some(from) = &from {
             views.from = Some(store(p).with_mips(device, queue, enc, from, format));
         }
-        (6 * header.grid * header.grid, header.copies)
+        (header.grid, header.copies)
     };
+    let corners = store(p).corners(device, draw.0);
+    let draw = (&corners, draw.1);
+    // A pass that draws nothing may not tell its time.
+    let slot = (draw.1 > 0).then(|| slot(p, node, fx, false)).flatten();
+    let slot = slot.as_ref();
     let bind = store(p).bind(device, queue, &frame, &views);
     let letters = letters.as_ref().map(|l| &l.0);
     if !header.keep {
-        draw_solid(device, enc, &ready, &bind, letters, out, format, draw);
+        draw_solid(device, enc, &ready, &bind, letters, out, format, draw, slot);
         return Ok(());
     }
     let top = RenderTarget::new(device, p.out_w, p.out_h, format, "program-top");
-    draw_solid(device, enc, &ready, &bind, letters, &top, format, draw);
+    draw_solid(
+        device, enc, &ready, &bind, letters, &top, format, draw, slot,
+    );
     copy_rt(enc, cur, out);
     composite_quad(
         ctx,

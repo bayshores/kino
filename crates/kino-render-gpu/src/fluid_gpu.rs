@@ -224,7 +224,7 @@ impl Fluid {
                 (6, &bench.swirled),
             ],
         );
-        crate::program_gpu::draw_full(enc, &self.done, &last, &to.view);
+        crate::program_gpu::draw_full(enc, &self.done, &last, &to.view, None);
         self.bench = Some(bench);
     }
 }

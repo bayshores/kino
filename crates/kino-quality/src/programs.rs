@@ -39,6 +39,29 @@ const MOTION_STEP: f64 = 0.45;
 const MOVED_LEVELS: u8 = 24;
 const MOVED_SHARE: f64 = 0.005;
 
+/// What one program cost on the GPU in one frame. Other layers and earlier frames it reads are not
+/// in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramTime {
+    pub effect: String,
+    /// All the steps its state moved.
+    pub step_ms: f64,
+    pub draw_ms: f64,
+}
+
+/// What one played frame of a program costs at the scene's own size, in ms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProgramCost {
+    pub step_ms: f64,
+    pub draw_ms: f64,
+}
+
+impl ProgramCost {
+    pub fn total(&self) -> f64 {
+        self.step_ms + self.draw_ms
+    }
+}
+
 /// One program, as measured.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProgramFacts {
@@ -50,6 +73,7 @@ pub struct ProgramFacts {
     /// Per compared moment: the time, the share of the picture it changes, and the share it fills
     /// with something other than one flat color.
     pub moments: Vec<(f64, f64, f64)>,
+    pub cost: Option<ProgramCost>,
 }
 
 impl ProgramFacts {
@@ -234,6 +258,8 @@ struct Probe<'a> {
     programs: Vec<ProgramFacts>,
     broken: Vec<String>,
     unchecked: Option<String>,
+    /// The width of each picture drawn, and what a program cost in it.
+    times: Vec<(u32, ProgramTime)>,
 }
 
 impl Probe<'_> {
@@ -253,7 +279,11 @@ impl Probe<'_> {
                     .provider
                     .render_rgba_with_options(&self.view.scene_id, time, &request)
                 {
-                    Ok(frame) => return Some(frame),
+                    Ok(frame) => {
+                        let times = self.provider.program_times();
+                        self.times.extend(times.into_iter().map(|t| (width, t)));
+                        return Some(frame);
+                    }
                     Err(why) => why,
                 };
             if let QualityError::Program {
@@ -281,6 +311,34 @@ impl Probe<'_> {
         }
         None
     }
+}
+
+/// What a program costs a frame at the scene's size, from the two sizes it was drawn at: a line
+/// through both keeps what does not grow with the picture (dots, corners) apart from what does.
+/// The quickest draw counts, since anything else the GPU was doing only adds time. The state has its
+/// own size and the tiny frames play in order, so the middle one's steps count as they are.
+fn cost_of(view: &CheckView, times: &[(u32, ProgramTime)], effect: &str) -> Option<ProgramCost> {
+    let sorted = |width: u32, of: fn(&ProgramTime) -> f64| {
+        let own = times
+            .iter()
+            .filter(|t| t.0 == width && t.1.effect == effect);
+        let mut own: Vec<f64> = own.map(|t| of(&t.1)).collect();
+        own.sort_by(f64::total_cmp);
+        own
+    };
+    let pixels = |width: u32| {
+        let (w, h) = scaled_dims(view, width);
+        f64::from(w) * f64::from(h)
+    };
+    let (tiny, small) = (pixels(FLASH_WIDTH), pixels(COMPARE_WIDTH));
+    let quickest = |width: u32| sorted(width, |t| t.draw_ms).first().copied();
+    let (at_tiny, at_small) = (quickest(FLASH_WIDTH)?, quickest(COMPARE_WIDTH)?);
+    let slope = ((at_small - at_tiny) / (small - tiny).max(1.0)).max(0.0);
+    let steps = sorted(FLASH_WIDTH, |t| t.step_ms);
+    Some(ProgramCost {
+        step_ms: *steps.get(steps.len() / 2)?,
+        draw_ms: at_small + slope * (view.width * view.height - small).max(0.0),
+    })
 }
 
 fn apart(a: &RgbaFrame, b: &RgbaFrame, levels: u8) -> Vec<usize> {
@@ -363,6 +421,7 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
             .collect(),
         broken: Vec::new(),
         unchecked: None,
+        times: Vec::new(),
     };
     // A hidden layer's program still counts while another program reads it, so a program with no
     // visible moment is tried whenever it is on.
@@ -408,6 +467,10 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
     // 2. Each program on and off.
     for (at, span) in spans.iter().enumerate() {
         compare(&mut probe, at, span, &frames, rate);
+    }
+
+    for facts in &mut probe.programs {
+        facts.cost = cost_of(view, &probe.times, &facts.animation_id);
     }
 
     // 3. Motion, only where nothing else moves, so it is the program's.

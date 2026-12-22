@@ -527,6 +527,13 @@ impl Job {
     fn run(mut self) -> Result<ToolResponse, AgentError> {
         let started = Instant::now();
         let mut compositor = self.media.compositor(&self.now)?;
+        let codes = self.made.iter().filter_map(|made| {
+            let asked = program_of(made, &self.scene.id, &self.layer.id);
+            asked.and_then(|fx| fx.code)
+        });
+        let codes: Vec<String> = codes.collect();
+        let space = self.scene.color_space;
+        compositor.build_programs(codes.iter().map(String::as_str), space);
         let hide = [self.layer.id.clone()];
         let (mut now, mut hidden, mut without) =
             (Drawn::default(), Drawn::default(), Drawn::default());

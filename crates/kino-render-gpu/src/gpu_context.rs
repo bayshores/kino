@@ -268,6 +268,8 @@ impl GpuContext {
         let adapter_name = adapter.get_info().name.clone();
         let (device, queue) = block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("kino-render-gpu-device"),
+            // Tells what a GPU program costs, and that one was stopped.
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             ..Default::default()
         }))
         .map_err(|e| RenderError::Render(format!("failed to create wgpu device: {e}")))?;

@@ -1,4 +1,4 @@
-//! Pluggable `FrameProvider` trait and all 15 pixel-based quality rule analyzers.
+//! Pluggable `FrameProvider` trait and all 16 pixel-based quality rule analyzers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
@@ -11,7 +11,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
-use crate::programs::touching;
+use crate::programs::{ProgramFacts, ProgramTime, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
 use crate::types::{
     CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ScriptIssue,
@@ -97,6 +97,11 @@ pub trait FrameProvider: Send + Sync {
         req: &RenderFrameRequest,
     ) -> Result<RgbaFrame, QualityError> {
         self.render_rgba(scene_id, time, req.width, req.height)
+    }
+
+    /// What each GPU program cost in the frame drawn last, where the GPU can tell.
+    fn program_times(&self) -> Vec<ProgramTime> {
+        Vec::new()
     }
 }
 
@@ -2020,9 +2025,57 @@ pub fn check_program_no_effect(
         .collect()
 }
 
+pub fn check_program_slow(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    _provider: &CachedFrameProvider<'_>,
+) -> Vec<Finding> {
+    let Some(report) = &view.programs else {
+        return Vec::new();
+    };
+    let slow = |facts: &&ProgramFacts| facts.cost.is_some_and(|c| c.total() > SLOW_FRAME_MS);
+    let found = report.programs.iter().filter(slow).filter_map(|facts| {
+        let cost = facts.cost?;
+        let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+        let ms = cost.total().round();
+        let (part, lower) = if cost.step_ms > cost.draw_ms {
+            (
+                "its steps",
+                "Lower `//! rate`, `//! steps` or `//! scale` (the size of its state), or the loop turns and noise calls in `step`",
+            )
+        } else {
+            (
+                "drawing it",
+                "Lower `//! dots`, `//! copies` or `//! grid`, the size of its dots, or the loop turns and noise calls for each pixel",
+            )
+        };
+        Some(
+            Finding::new(
+                "program_slow",
+                Severity::Warn,
+                format!(
+                    "The program \"{}\" on {} takes about {ms} ms of GPU time a frame at {}x{}, most of it {part}.",
+                    facts.name,
+                    ctx.format_item_name(layer),
+                    view.width.round(),
+                    view.height.round(),
+                ),
+            )
+            .with_item(&facts.item_id)
+            .with_tween(&facts.animation_id)
+            .with_measured(format!("{ms} ms a frame"), format!("{SLOW_FRAME_MS} ms or less"))
+            .with_fix(FixSpec::hint(format!("{lower}. It does not block a render."))),
+        )
+    });
+    found.collect()
+}
+
 // ============================================================================
 // 6. source_jump (askOnly: true)
 // ============================================================================
+
+/// A frame over this many ms of GPU time makes a preview stutter and an export crawl.
+const SLOW_FRAME_MS: f64 = 100.0;
 
 const MEDIA_WIDTH: u32 = 48;
 const EDGE_SEC: f64 = 0.25;
