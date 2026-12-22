@@ -109,9 +109,11 @@ Helpers of yours (a brush, a paper, the ink colors) are saved once as a piece an
 ```
 
 - `set_code` with the same name changes every program that uses it, and the receipt names their layers.
-  `code:null` removes a piece nothing uses. Up to 24 pieces a project.
+  `code:null` removes a piece nothing uses. Programs are checked as the whole edit leaves them, so
+  the same edit may replace or delete one that the new text breaks. Up to 24 pieces a project.
 - A piece may hold functions, constants, `//! param` lines and `//! use <other piece>`. A setting the
   program declares too keeps the program's line. Each program has its own copy: names never clash
-  between two layers.
+  between two layers. A piece may hold a whole `solid` or `paint`. For a program that has its own,
+  name the piece's `ball_solid` and call that from the program's `solid`.
 - A mistake names its place: `piece ink, line 2: ...`. `inspect {targets:["code"]}` lists the pieces,
   `["code:ink"]` prints one. Copied layers, saved pieces and exports bring their code along.

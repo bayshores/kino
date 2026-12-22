@@ -503,8 +503,58 @@ fn shared_code(doc: &Document, wanted: &str) -> (Vec<String>, String) {
     (names, lines.join("\n"))
 }
 
-/// Execute the `inspect` verb (strictly read-only on `store.json`).
+/// Every key `inspect` reads, and the two the `kino` command adds to a call.
+const KEYS: [&str; 21] = [
+    "targets",
+    "target",
+    "layers",
+    "layer",
+    "layerId",
+    "speech",
+    "fields",
+    "at",
+    "time",
+    "scene",
+    "sceneId",
+    "section",
+    "kind",
+    "what",
+    "limit",
+    "project",
+    "projectId",
+    "why",
+    "next",
+    "client",
+    "by",
+];
+
+/// Execute the `inspect` verb (strictly read-only on `store.json`), and name the keys of the call
+/// that it does not have.
 pub async fn handle_inspect(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let mut answer = inspect(svc, input, caller).await?;
+    let given = input.as_object().into_iter().flatten().map(|(key, _)| key);
+    let unknown: Vec<&str> = given
+        .map(String::as_str)
+        .filter(|key| !KEYS.contains(key))
+        .collect();
+    if !unknown.is_empty() {
+        let line = format!(
+            "inspect has no {}: it takes targets:[names or codes], fields, at, scene, project.",
+            unknown.join(", ")
+        );
+        answer.text = format!("{}\n{line}", answer.text);
+        if let Some(data) = answer.data.as_object_mut() {
+            data.insert("unknownKeys".to_string(), json!(unknown));
+        }
+    }
+    Ok(answer)
+}
+
+async fn inspect(
     svc: &AgentService,
     input: &Value,
     caller: &CallerContext,

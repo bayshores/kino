@@ -748,6 +748,10 @@ pub(crate) async fn apply_agent_ops_all(
     // with nothing else to apply is refused.
     let mut waiting: Vec<Waiting> = Vec::new();
     let mut waiting_ids: std::collections::HashMap<String, usize> = Default::default();
+    // Pieces of code that got new text, and those to remove, with each op's number: a later op may
+    // still replace or delete a program that uses one, so both wait for the end of the edit.
+    let mut new_pieces: Vec<(usize, String)> = Vec::new();
+    let mut old_pieces: Vec<(usize, Value)> = Vec::new();
     let is_delete = |op: &Value| op.get("type").and_then(Value::as_str) == Some("delete_layer");
     let mut deleted_to = 0;
     for (idx, op) in operations.iter().enumerate() {
@@ -1357,6 +1361,20 @@ pub(crate) async fn apply_agent_ops_all(
                     ..Default::default()
                 };
                 apply_operations(&working_doc, std::slice::from_ref(op), &context)
+            } else if op_type == "set_code" {
+                let context = OperationContext {
+                    programs_later: true,
+                    ..Default::default()
+                };
+                let applied = apply_operations(&working_doc, std::slice::from_ref(op), &context);
+                if applied.is_ok() {
+                    let name = op["name"].as_str().unwrap_or_default();
+                    new_pieces.push((number, name.to_string()));
+                } else if op["code"].is_null() && idx + 1 < operations.len() {
+                    old_pieces.push((number, op.clone()));
+                    continue;
+                }
+                applied
             } else {
                 apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx)
             };
@@ -1398,6 +1416,29 @@ pub(crate) async fn apply_agent_ops_all(
                 ),
             }
         }
+    }
+    for (number, op) in &old_pieces {
+        if !refusals.is_empty() {
+            break;
+        }
+        match apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx) {
+            Ok(applied) => {
+                working_doc = applied.document;
+                engine_ops_applied.push(op.clone());
+            }
+            Err(e) => refusals.push(refuse("op_failed", *number, "set_code", e.to_string())),
+        }
+    }
+    if refusals.is_empty()
+        && let Some((last, _)) = new_pieces.last()
+        && let Err(e) = kino_ops::check_programs(doc, &working_doc)
+    {
+        let said = e.to_string();
+        let named = |(_, name): &&(usize, String)| said.contains(&format!("piece {name},"));
+        let number = new_pieces.iter().rev().find(named).map_or(last, |(n, _)| n);
+        let message =
+            format!("{said}. A later op of this edit may give that layer its new program");
+        refusals.push(refuse("op_failed", *number, "set_code", message));
     }
     if refusals.is_empty() {
         refusals.extend(unseen_programs(&working_doc, operations, sources));

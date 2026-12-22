@@ -369,8 +369,11 @@ const TYPE_ONLY: &[(LayerType, &[&str])] = &[
     (LayerType::Star, &["spikes", "starThickness"]),
 ];
 
-/// Receipt lines for properties these ops set that change nothing in the finished `doc`, each
-/// with what does the job. Groups, components and scripts pass properties on: never named here.
+/// The `letterSpacing` above which the receipt says what it comes to.
+const WIDE_LETTERS: f64 = 30.0;
+
+/// Receipt lines for properties these ops set that change nothing in the finished `doc`, or not
+/// what they seem to, each with what does the job. Groups, components and scripts pass properties on: never named here.
 pub(crate) fn ignored_properties(doc: &Document, ops: &[Value]) -> Vec<String> {
     let scenes = &doc.scenes;
     let camera = scenes
@@ -412,6 +415,7 @@ pub(crate) fn ignored_properties(doc: &Document, ops: &[Value]) -> Vec<String> {
             {
                 lines.extend(place_in_frame(doc, layer));
             }
+            lines.extend(wide_letters(layer, props));
             if !camera && props.get("z").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
                 lines.push(format!(
                     "ignored z on {name}: it is depth for a camera layer, and there is none. Drawing order: {{op:\"reorder_layer\", layer:{name}, to:\"back\"}}"
@@ -441,6 +445,22 @@ pub(crate) fn ignored_properties(doc: &Document, ops: &[Value]) -> Vec<String> {
     }
     lines.dedup();
     lines
+}
+
+/// What a very wide `letterSpacing` comes to in pixels: a number that large was usually meant as
+/// pixels already.
+fn wide_letters(layer: &kino_schema::Layer, props: &Map<String, Value>) -> Option<String> {
+    let given = props.get("letterSpacing").and_then(Value::as_f64)?;
+    if layer.layer_type != LayerType::Text || given.abs() <= WIDE_LETTERS {
+        return None;
+    }
+    let percent = kino_text::letter_spacing_percent(given, layer.font_size);
+    Some(format!(
+        "letterSpacing {given} on {} is a percentage of the font size: {} px after every letter. For {given} px write {}",
+        json!(layer.name),
+        kino_text::letter_spacing_pixels(given, layer.font_size).round(),
+        (percent * 10.0).round() / 10.0
+    ))
 }
 
 /// Where a layer inside a group sits in the frame, when that is not its own x and y.

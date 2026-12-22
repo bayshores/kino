@@ -292,7 +292,9 @@ pub(crate) fn animates(layer: &Layer, channel: &str) -> bool {
 
 /// Says which of a layer's animations go on moving what was just placed.
 pub(crate) fn moved_by_animations(layer: &Layer) -> Option<String> {
-    let mut named = vec!["x", "y", "z", "scaleX", "scaleY"];
+    let mut named = vec![
+        "x", "y", "z", "scaleX", "scaleY", "panDeg", "tiltDeg", "rollDeg",
+    ];
     named.retain(|channel| animates(layer, channel));
     (!named.is_empty()).then(|| {
         format!(

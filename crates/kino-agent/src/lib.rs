@@ -984,6 +984,12 @@ mod tests {
         ] {
             assert!(said.text.contains(line), "{line}: {}", said.text);
         }
+        // letterSpacing is a percentage of the font size, so a pixel value comes out huge.
+        let wide = json!([{ "op": "update_layer", "layer": "tag",
+            "properties": { "letterSpacing": 60, "fontSize": 200 } }]);
+        let said = send(wide).await.text;
+        assert!(said.contains("120 px after every letter"), "{said}");
+        assert!(said.contains("For 60 px write 30"), "{said}");
         let look = json!({ "project": pid, "targets": ["drop"] });
         let listed = svc.call(ToolVerb::Inspect, look, CallerContext::for_channel("test"));
         let listed = listed.await.expect("inspect").text;
@@ -1015,6 +1021,32 @@ mod tests {
             let answer = answer.expect("an answer");
             assert!(answer.text.contains(says), "{}", answer.text);
         }
+
+        // A new version of a piece that its program cannot use: refused, unless a later op of the
+        // same edit gives the layer another program. The old piece may go in that edit too.
+        let try_edit = async |ops: Value| {
+            let input = json!({ "project": pid, "ops": ops });
+            let caller = CallerContext::for_channel("test");
+            match svc.call(ToolVerb::Edit, input, caller).await {
+                Ok(answer) => (answer.ok, answer.text),
+                Err(e) => (false, e.to_string()),
+            }
+        };
+        let other = json!({ "op": "set_code", "name": "ink", "code": "fn dye(c: vec4f) -> vec4f { return c; }" });
+        let (ok, said) = try_edit(json!([other])).await;
+        assert!(!ok && said.contains("A later op of this edit"), "{said}");
+        let gone = json!({ "op": "delete_layer", "layer": "page" });
+        let page = json!({ "op": "add_layer", "scene": "s1", "layerType": "rectangle", "name": "sheet",
+            "properties": { "width": 1280, "height": 720 } });
+        let drawn = json!({ "op": "add_animation", "layer": "sheet", "effect": "program", "start": 0,
+            "duration": 5, "code": "//! use ink\nfn paint(uv: vec2f) -> vec4f { return dye(vec4f(uv, 1.0, 1.0)); }" });
+        let (ok, said) = try_edit(json!([other, gone, page, drawn])).await;
+        assert!(ok, "{said}");
+        let none = json!({ "op": "set_code", "name": "ink", "code": null });
+        let (ok, said) = try_edit(json!([none, page])).await;
+        assert!(!ok && said.contains("still used by sheet"), "{said}");
+        let (ok, said) = try_edit(json!([none, { "op": "delete_layer", "layer": "sheet" }])).await;
+        assert!(ok, "{said}");
     }
 
     #[tokio::test]
@@ -1113,6 +1145,11 @@ mod tests {
         assert_eq!(
             (data["cues"].as_u64(), data["matched"].as_u64()),
             (Some(2), Some(1))
+        );
+        let (ok, text, _) = inspect(json!({ "project": pid, "ref": "Hero Title" })).await;
+        assert!(
+            ok && text.contains("inspect has no ref: it takes targets"),
+            "{text}"
         );
         let (_, text, _) = inspect(json!({ "project": pid, "target": "cues[from=5]" })).await;
         assert!(text.ends_with("no cues in that time"), "{text}");

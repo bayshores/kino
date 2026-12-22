@@ -700,6 +700,32 @@ fn shapes_called(message: &str, line: &str) -> String {
     }
 }
 
+/// What to do when `name` is declared twice and one of the two is in a shared piece.
+fn twice_named(code: &str, names: &[(u32, &str)], name: &str) -> Option<String> {
+    let mut places = names.iter().filter(|(_, n)| *n == name);
+    let mut place = || Some(pieces::place(code, places.next()?.0));
+    let (first, second) = (place()?, place()?);
+    let piece = second.strip_prefix("piece ")?.split(',').next()?;
+    let called = format!("{piece}_{name}");
+    let owners = match first
+        .strip_prefix("piece ")
+        .and_then(|p| p.split(',').next())
+    {
+        Some(other) => format!("the pieces {other} and {piece}"),
+        None => format!("this program and its piece {piece}"),
+    };
+    let then = match matches!(
+        name,
+        "solid" | "paint" | "scatter" | "bend" | "step" | "fly"
+    ) {
+        true => format!(", and call that from the program's own `{name}`"),
+        false => String::new(),
+    };
+    Some(format!(
+        "; {owners} both have it, and all of them share one set of names: call it `{called}` in the piece{then}"
+    ))
+}
+
 /// The checker's words without its own numbering: "[132]" says nothing to the program's writer.
 fn plain_words(text: &str) -> String {
     if text.contains("doesn't match the type stored in") {
@@ -1280,7 +1306,12 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     let mut module = naga::front::wgsl::parse_str(&source).map_err(|e| {
         let line = e.location(&source).map(|l| l.line_number);
         let unknown = e.message().contains("no definition in scope");
-        let hint = if words.contains("gl_FragCoord") || words.contains("void") {
+        let said = e.message();
+        let twice = said.strip_prefix("redefinition of `");
+        let twice = twice.and_then(|rest| twice_named(code, &names, rest.split('`').next()?));
+        let hint = if let Some(twice) = &twice {
+            twice.as_str()
+        } else if words.contains("gl_FragCoord") || words.contains("void") {
             "; this is GLSL, a program is WGSL"
         } else if unknown && !header.inputs.is_empty() {
             inputs_read.as_str()

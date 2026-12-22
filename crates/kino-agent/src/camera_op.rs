@@ -7,7 +7,7 @@ use kino_geom::camera::{
 use kino_geom::room::{Card, eye_of, face_on, looking_along};
 use kino_geom::tilt::Mat4;
 use kino_quality::check_view::ink_box;
-use kino_schema::{Document, EasingSpec, Layer, LayerType, Scene};
+use kino_schema::{Animation, Document, EasingSpec, Layer, LayerType, Scene, TimedAnimation};
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
 
@@ -28,14 +28,22 @@ const FOCUS_FIELDS: &[&str] = &[
 /// Places of the camera kept for each second of a flight or a followed focus, and the most in all.
 const KEYS_A_SECOND: f64 = 12.0;
 const MOST_KEYS: f64 = 96.0;
-/// How long, as a share of the flight, the camera takes to turn to what it looks at.
+/// The share of the way in which the camera turns to what it looks at. Of the way, not of the
+/// time: an easing holds back or hurries the turn with the move.
 const TURNS_FOR: f64 = 0.4;
+/// How many degrees farther from the middle than at the start a layer may be on a plain flight to it.
+const STRAYS: f64 = 1.0;
+/// A layer is gone at its very end (a Hide counts 1 ms early), so what ends there is looked at this
+/// much earlier.
+const JUST: f64 = 0.002;
 /// The aperture of a lens that was not in use before.
 const OPEN_FSTOP: f64 = 2.0;
+/// What turns the picture about the line the camera looks along.
+const ROLL: [&str; 2] = ["rollDeg", "rotation"];
 /// How far off, as a share of its distance, a thing may be from the focus and still look sharp.
 const SHARP: f64 = 0.004;
 
-pub const FLY_HELP: &str = "fly_to {layer?, eye?:[x, y, z], look?:[x, y, z]|\"ahead\", via?:[[x, y, z], ...], start?:0, duration?:1, fill?:1, whole?, easing?, camera?}: moves and turns the scene's camera layer. With layer alone it ends straight in front of that layer, however the layer is turned. At fill 1 the layer just covers the frame, so a cut to the nested scene that plays on it does not show; fill 0.5 is half as large. whole:true keeps all of it in the frame (words do). eye is where it ends instead, in scene pixels (z grows away), and it looks at the layer, at look, or ahead along its way. via are points it flies through on one smooth curve. The receipt names each moment it goes through something solid in a drawn place. It starts from where the camera is at start; duration 0 puts the camera there.";
+pub const FLY_HELP: &str = "fly_to {layer?, eye?:[x, y, z], look?:[x, y, z]|\"ahead\", via?:[[x, y, z], ...], start?:0, duration?:1, fill?:1, whole?, easing?, camera?}: moves and turns the scene's camera layer. With layer alone it ends straight in front of that layer, however the layer is turned. At fill 1 the layer just covers the frame, so a cut to the nested scene that plays on it does not show; fill 0.5 is half as large. whole:true keeps all of it in the frame (words do). eye is where it ends instead, in scene pixels (z grows away), and it looks at the layer, at look, or ahead along its way. via are points it flies through on one smooth curve. The receipt names each moment it goes through something solid in a drawn place. It starts from where the camera is at start; duration 0 puts the camera there. With eye, a rollDeg that the camera animates on its own keeps running; a flight to a layer needs the roll to face it, and the receipt names every animation it takes over from.";
 pub const FOCUS_HELP: &str = "focus_on {layer | at:[x, y, z], start?:0, duration?:0.5, fstop?:2, strength?:1, end?, easing?, camera?}: the scene's camera keeps that layer or point sharp from start on and blurs what is nearer or farther, layers and drawn places alike. It pulls the focus over duration (0: at once), then follows when the camera or the layer moves, to end or until the next focus_on. A smaller fstop blurs more (0.7 to 32). Use it after the camera's moves are set, and again when they change.";
 
 /// Whether something solid of a drawn place lies between two points at a time.
@@ -116,6 +124,8 @@ struct Shot<'a> {
     scene: &'a Scene,
     still: Scene,
     fonts: Option<&'a FontRegistry>,
+    /// From when to when the op's camera is on.
+    on: (f64, f64),
 }
 
 impl<'a> Shot<'a> {
@@ -131,6 +141,7 @@ impl<'a> Shot<'a> {
             scene,
             still,
             fonts,
+            on: (0.0, scene.duration),
         })
     }
 
@@ -139,7 +150,7 @@ impl<'a> Shot<'a> {
     }
 
     fn last(&self) -> f64 {
-        (self.scene.duration - 0.001).max(0.0)
+        (self.scene.duration - JUST).max(0.0)
     }
 
     fn find(&self, id: Option<&str>) -> Option<&'a Layer> {
@@ -160,30 +171,76 @@ impl<'a> Shot<'a> {
         Ok(Some(layer))
     }
 
+    /// Where the op's camera is at `time`, or at the nearest time it is on.
     fn state(&self, time: f64) -> Result<CameraState, String> {
+        let time = time.min(self.on.1 - JUST).max(self.on.0);
         kino_anim::scene_camera(&self.still, time, self.fonts)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("No camera is on at {} s.", round(time, 2)))
     }
 
-    /// The camera layer the op names, or the one that is on at `time`.
-    fn camera(&self, op: &Value, time: f64) -> Result<&'a Layer, String> {
-        let on = |l: &&Layer| {
-            l.layer_type == LayerType::Camera
-                && kino_anim::playback::shown_range(l, self.scene.duration)
-                    .is_some_and(|(from, to)| from <= time && time <= to)
+    /// The camera layer the op names, or the one that is on at `time`. From here on it is the only
+    /// one: where shots meet, the next one's camera is on already.
+    fn camera(&mut self, op: &Value, time: f64) -> Result<&'a Layer, String> {
+        let scene = self.scene;
+        let cameras = || {
+            let all = scene.layers.iter();
+            all.filter(|l| l.layer_type == LayerType::Camera && l.visible)
         };
-        let named = op.get("camera").and_then(Value::as_str);
-        let camera = match named {
-            Some(id) => self.find(Some(id)),
-            None => self.scene.layers.iter().find(on),
+        let shown = |l: &Layer| kino_anim::playback::shown_range(l, scene.duration);
+        let camera = match op.get("camera").and_then(Value::as_str) {
+            Some(id) => cameras().find(|l| l.id == id),
+            None => {
+                let on = |late: f64| {
+                    cameras().find(|l| {
+                        shown(l).is_some_and(|(from, to)| from <= time && time < to + late)
+                    })
+                };
+                on(0.0).or_else(|| on(JUST))
+            }
         };
-        let camera = camera.filter(|l| l.layer_type == LayerType::Camera);
-        camera.ok_or_else(|| format!("No camera layer is on at {} s.", round(time, 2)))
+        let Some(camera) = camera else {
+            let spans = cameras().filter_map(|l| {
+                let (from, to) = shown(l)?;
+                Some(format!(
+                    "{} {} to {} s",
+                    label(l),
+                    round(from, 3),
+                    round(to, 3)
+                ))
+            });
+            return Err(format!(
+                "No camera layer is on at {} s ({}).",
+                round(time, 3),
+                spans.collect::<Vec<_>>().join(", ")
+            ));
+        };
+        self.on = shown(camera).unwrap_or(self.on);
+        for other in self.still.layers.iter_mut() {
+            if other.layer_type == LayerType::Camera && other.id != camera.id {
+                other.visible = false;
+            }
+        }
+        Ok(camera)
     }
 
     /// The layer's box in its scene at `time`, or only its ink for words.
     fn card(&self, layer: &Layer, time: f64) -> Result<Card, String> {
+        let there = self.card_at(layer, time)?;
+        let there = there.map_or_else(
+            || self.card_at(layer, (time - JUST).max(0.0)),
+            |c| Ok(Some(c)),
+        );
+        there?.ok_or_else(|| {
+            format!(
+                "{} is not on screen at {} s, when the camera looks at it.",
+                label(layer),
+                round(time, 2)
+            )
+        })
+    }
+
+    fn card_at(&self, layer: &Layer, time: f64) -> Result<Option<Card>, String> {
         let opts = kino_anim::RenderTreeOptions {
             fonts: self.fonts,
             ..kino_anim::RenderTreeOptions::render_default()
@@ -205,14 +262,67 @@ impl<'a> Shot<'a> {
                 card.model = card.model.multiply(Mat4::translate(ink.x0, ink.y0, 0.0));
                 (card.width, card.height) = (ink.width(), ink.height());
             }
-            return Ok(card);
+            return Ok(Some(card));
         }
-        Err(format!(
-            "{} is not on screen at {} s, when the camera looks at it.",
-            label(layer),
-            round(time, 2)
-        ))
+        Ok(None)
     }
+}
+
+/// The animations of `layer` that move its values, while they are switched on.
+fn moves(layer: &Layer) -> impl Iterator<Item = &TimedAnimation> {
+    layer.animations.iter().filter_map(|a| match a {
+        Animation::In(a) | Animation::Out(a) | Animation::Custom(a) => {
+            (a.enabled != Some(false)).then_some(a)
+        }
+        _ => None,
+    })
+}
+
+fn sets(a: &TimedAnimation, key: &str) -> bool {
+    a.from.contains_key(key) || a.to.contains_key(key)
+}
+
+/// Whether the camera rolls in an animation of its own by `end`, apart from any pose.
+fn rolls_alone(camera: &Layer, end: f64) -> bool {
+    moves(camera).any(|a| {
+        a.start < end
+            && ROLL.iter().any(|key| sets(a, key))
+            && !["x", "y", "z", "panDeg", "tiltDeg"]
+                .iter()
+                .any(|key| sets(a, key))
+    })
+}
+
+/// Which animations of the camera a flight that sets `pose` cuts short, and which cut it short.
+fn takeovers(camera: &Layer, pose: &Value, [start, end]: [f64; 2]) -> Vec<String> {
+    let keys = || {
+        pose.as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, _)| key.as_str())
+    };
+    let both = moves(camera).filter_map(|a| {
+        let shared: Vec<&str> = keys().filter(|key| sets(a, key)).collect();
+        let (from, to) = (a.start, a.start + a.duration);
+        let cut = from <= start && to > start + JUST;
+        let cuts = from > start && from < end - JUST;
+        if shared.is_empty() || !(cut || cuts) {
+            return None;
+        }
+        let what = format!(
+            "{} of {} ({} to {} s)",
+            shared.join(", "),
+            a.name,
+            round(from, 2),
+            round(to, 2)
+        );
+        Some(if cut {
+            format!("this replaces {what} from {} s on", round(start, 2))
+        } else {
+            format!("{what} takes over before it arrives")
+        })
+    });
+    both.collect()
 }
 
 /// How many steps a move of `duration` is kept in.
@@ -227,7 +337,7 @@ fn fly_to(
     blocked: Blocked<'_>,
 ) -> Result<Reached, String> {
     only(op, FLY_FIELDS)?;
-    let shot = Shot::new(doc, op, fonts)?;
+    let mut shot = Shot::new(doc, op, fonts)?;
     let given = |key: &str| op.get(key).filter(|v| !v.is_null());
     let layer = shot.layer(op)?;
     let eye = given("eye").map(|v| point(v, "eye")).transpose()?;
@@ -254,7 +364,8 @@ fn fly_to(
     let words = layer.is_some_and(|l| l.layer_type == LayerType::Text);
     let whole = given("whole").and_then(Value::as_bool).unwrap_or(words);
     let end = (start + duration).min(shot.last());
-    let camera = shot.camera(op, end)?;
+    // Two shots meet at the end of a flight: it is a move of the first one's camera.
+    let camera = shot.camera(op, (end - JUST).max(start.min(end)))?;
     let from = shot.state(start.min(end))?;
     // The lens it has when it gets there decides how far away it stops.
     let fov_deg = shot.state(end)?.fov_deg;
@@ -298,6 +409,8 @@ fn fly_to(
             face_on(&CameraState { fov_deg, ..from }, [w, h], &card, whole, fill)
         }
     };
+    // A way through eye says nothing about the roll, so one the camera has of its own goes on.
+    let own_roll = eye.is_some() && rolls_alone(camera, end);
     let pose = |cam: &CameraState| {
         let mut pose = json!({
             "x": round(cam.x, 3), "y": round(cam.y, 3), "z": round(cam.z, 3),
@@ -314,6 +427,9 @@ fn fly_to(
                 pose[key] = json!(0);
             }
         }
+        if let Some(pose) = pose.as_object_mut().filter(|_| own_roll) {
+            pose.retain(|key, _| !ROLL.contains(&key.as_str()));
+        }
         pose
     };
     let name = op.get("name").cloned().unwrap_or_else(|| {
@@ -327,7 +443,45 @@ fn fly_to(
             "from": pose(&from), "to": pose(&to), "easing": easing,
         });
         let mut legs = Vec::new();
-        if eye.is_some() || !via.is_empty() || ahead {
+        let flown = eye.is_some() || !via.is_empty() || ahead;
+        // Straight to a layer, moving and turning at one pace can still lose it on the way. Then the
+        // camera aims at it instead: as far off as at the start, and less and less so.
+        let there = |time: f64| match target(time) {
+            Ok(Some(at)) => Ok(Some(at)),
+            _ => target(end),
+        };
+        let off = |state: &CameraState, at: Vec3| {
+            let [pan, tilt] = looking_along(minus(at, eye_of(state, w, h)), state.pan_deg);
+            [state.pan_deg - pan, state.tilt_deg - tilt]
+        };
+        let mut aims = None;
+        if let Some(at) = there(start)?.filter(|_| !flown) {
+            let far = |a: Vec3, b: Vec3| minus(a, b).iter().fold(0.0f64, |sum, v| sum.hypot(*v));
+            let first = off(&from, at);
+            let (mut worst, mut nearest) = (0.0f64, f64::MAX);
+            for i in 0..=8 {
+                let share = i as f64 / 8.0;
+                let mix = |a: f64, b: f64| a + (b - a) * share;
+                let now = CameraState {
+                    x: mix(from.x, to.x),
+                    y: mix(from.y, to.y),
+                    z: mix(from.z, to.z),
+                    pan_deg: mix(from.pan_deg, to.pan_deg),
+                    tilt_deg: mix(from.tilt_deg, to.tilt_deg),
+                    ..from
+                };
+                let at = there(start + duration * share)?.unwrap_or(at);
+                let [pan, tilt] = off(&now, at);
+                worst = worst.max(pan.hypot(tilt));
+                nearest = nearest.min(far(at, eye_of(&now, w, h)));
+            }
+            // Past the layer or through it, aiming at it would whip the camera around.
+            let last = there(end)?.unwrap_or(at);
+            let ends = far(at, begin).min(far(last, eye_of(&to, w, h)));
+            let strays = worst > first[0].hypot(first[1]) + STRAYS;
+            aims = (strays && nearest > ends * 0.9).then_some(first);
+        }
+        if flown || aims.is_some() {
             let mut points = vec![begin];
             points.extend(&via);
             points.push(eye_of(&to, w, h));
@@ -340,24 +494,28 @@ fn fly_to(
                 let time = (start + duration * t).min(end);
                 let gone = kino_anim::easing_at_or_linear(Some(&easing), t, None);
                 let (eye, along) = way.at(gone);
-                let turn = target(time)?.map_or(along, |at| minus(at, eye));
+                let at = if flown { target(time)? } else { there(time)? };
+                let turn = at.map_or(along, |at| minus(at, eye));
                 let [to_pan, to_tilt] = looking_along(turn, pan);
-                // From where it looked to what it looks at, then with it.
-                let share = (t / TURNS_FOR).min(1.0);
-                let share = share * share * (3.0 - 2.0 * share);
                 let mix = |a: f64, b: f64, share: f64| a + (b - a) * share;
-                pan = mix(from.pan_deg, to_pan, share);
+                let tilt;
+                if let Some(first) = aims {
+                    pan = to_pan + first[0] * (1.0 - gone);
+                    tilt = to_tilt + first[1] * (1.0 - gone);
+                } else {
+                    // From where it looked to what it looks at, then with it.
+                    let share = (gone / TURNS_FOR).clamp(0.0, 1.0);
+                    let share = share * share * (3.0 - 2.0 * share);
+                    pan = mix(from.pan_deg, to_pan, share);
+                    tilt = mix(from.tilt_deg, to_tilt, share);
+                }
                 let now = CameraState {
-                    roll_deg: mix(from.roll_deg, to.roll_deg, t),
-                    ..at_eye(
-                        eye,
-                        [pan, mix(from.tilt_deg, to_tilt, share)],
-                        0.0,
-                        shot.state(time)?.fov_deg,
-                    )
+                    roll_deg: mix(from.roll_deg, to.roll_deg, gone.clamp(0.0, 1.0)),
+                    ..at_eye(eye, [pan, tilt], 0.0, shot.state(time)?.fov_deg)
                 };
+                let now = if i == many && !flown { to } else { now };
                 keys.push(json!({ "t": round(t, 5), "value": pose(&now), "ease": "linear" }));
-                if i > 0 {
+                if i > 0 && flown {
                     legs.push((time, [seen, eye]));
                 }
                 seen = eye;
@@ -395,13 +553,15 @@ fn fly_to(
                 ));
             }
         }
+        notes.extend(takeovers(camera, &move_["to"], [start, end]));
         json!({ "type": "add_animation", "sceneId": shot.scene.id, "layerId": camera.id, "animation": move_ })
     } else {
         let mut props = pose(&to);
         let mut lens = serde_json::to_value(camera.camera.unwrap_or_default()).unwrap_or_default();
         for key in ["panDeg", "tiltDeg", "rollDeg"] {
-            lens[key] = props[key].take();
-            props.as_object_mut().map(|p| p.remove(key));
+            if let Some(turn) = props.as_object_mut().and_then(|p| p.remove(key)) {
+                lens[key] = turn;
+            }
         }
         props["camera"] = lens;
         json!({ "type": "update_layer", "sceneId": shot.scene.id, "layerId": camera.id, "properties": props })
@@ -497,7 +657,7 @@ impl Curve {
 
 fn focus_on(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
     only(op, FOCUS_FIELDS)?;
-    let shot = Shot::new(doc, op, fonts)?;
+    let mut shot = Shot::new(doc, op, fonts)?;
     let layer = shot.layer(op)?;
     let at = op.get("at").filter(|v| !v.is_null());
     let at = at.map(|v| point(v, "at")).transpose()?;
@@ -526,10 +686,15 @@ fn focus_on(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<
     let end = number(op, "end")?.unwrap_or(f64::MAX);
     let end = (end.min(next).min(shown(camera))).min(layer.map_or(f64::MAX, shown));
     let end = end.max(start);
-    let duration = duration.min(end - start);
 
     let mut lens = camera.camera.unwrap_or_default();
     let had_lens = lens.dof_strength > 0.0 || animates(camera, "dofStrength");
+    // A lens that was not in use has nothing to pull from: it is sharp there at once.
+    let duration = if had_lens {
+        duration.min(end - start)
+    } else {
+        0.0
+    };
     let set = |key: &str, to: &mut f64, [least, most]: [f64; 2]| match number(op, key)? {
         Some(v) if !(least..=most).contains(&v) => {
             Err(format!("{key} is from {least} to {most}, not {v}."))
@@ -573,7 +738,7 @@ fn focus_on(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<
         seen.push((time, away, camera_focus_for(&state, [w, h], middle)));
     }
     let (_, away, first) = seen[0];
-    let pulls = had_lens && duration > 0.0;
+    let pulls = duration > 0.0;
     let value = |focus: f64| json!({ "focusDistance": round(focus, 1) });
     let strays = |to: f64| {
         let off = |(time, away, focus): &(f64, f64, f64)| {
@@ -720,6 +885,39 @@ mod tests {
     }
 
     #[test]
+    fn a_flight_to_a_turned_layer_keeps_it_in_the_frame() {
+        let (mut doc, _) = room();
+        let wall = &mut doc.scenes[0].layers[1];
+        (wall.x, wall.y, wall.z, wall.rotate_y) = (1400.0, 300.0, 1500.0, Some(50.0));
+        let (w, h) = (doc.scenes[0].width, doc.scenes[0].height);
+        let middle = [
+            1400.0 + wall_half(&doc)[0],
+            300.0 + wall_half(&doc)[1],
+            1500.0,
+        ];
+        for easing in ["linear", "ease-in"] {
+            let op = json!({ "type": "fly_to", "layerId": "wall", "duration": 2, "fill": 0.5,
+                "easing": easing });
+            let flown = done(&doc, op).document;
+            let off = |time: f64| {
+                let state = state(&flown, time);
+                let seen = camera_project_point(&state, w, h, middle[0], middle[1], middle[2]);
+                (seen.expect("in front").x - w * 0.5).abs()
+            };
+            for i in 0..=20 {
+                let now = off(i as f64 * 0.1);
+                assert!(now < off(0.0) + 20.0, "{easing} {i}: {now} of {}", off(0.0));
+            }
+            assert!(off(2.0) < 0.1);
+        }
+    }
+
+    fn wall_half(doc: &Document) -> [f64; 2] {
+        let wall = &doc.scenes[0].layers[1];
+        [wall.width * 0.5, wall.height * 0.5]
+    }
+
+    #[test]
     fn a_flight_goes_through_its_points_and_keeps_looking_at_its_target() {
         let (doc, _) = room();
         let (w, h) = (doc.scenes[0].width, doc.scenes[0].height);
@@ -768,6 +966,96 @@ mod tests {
         });
         let told = told.expect("it flies").notes.join(" ");
         assert!(told.contains("into something solid of hills"), "{told}");
+    }
+
+    /// `doc` with an animation on one of its layers.
+    fn with(doc: &Document, layer: &str, animation: Value) -> Document {
+        let op = json!({ "type": "add_animation", "sceneId": doc.scenes[0].id, "layerId": layer,
+            "animation": animation });
+        edit(doc, op, None).expect("an animation")
+    }
+
+    #[test]
+    fn a_move_may_end_where_its_camera_and_its_layer_end() {
+        let (mut doc, _) = room();
+        doc.scenes[0].duration = 9.0;
+        let gone = |id: &str| json!({ "id": id, "name": "Hide", "kind": "hide", "start": 5 });
+        let doc = with(&with(&doc, "cam", gone("h1")), "wall", gone("h2"));
+        // Alone, and with the next shot's camera on from that very moment, before it in the list.
+        let mut next = doc.clone();
+        let mut other = create_layer_with_id(LayerType::Camera, "next");
+        (other.name, other.x) = ("next".into(), 5000.0);
+        next.scenes[0].layers.insert(0, other);
+        let show = json!({ "id": "s1", "name": "Show", "kind": "show", "start": 5 });
+        let next = with(&next, "next", show);
+        for doc in [&doc, &next] {
+            let fly = json!({ "type": "fly_to", "layerId": "wall", "start": 0, "duration": 5 });
+            let flown = done(doc, fly).document;
+            assert!((state(&flown, 4.99).pan_deg + 90.0).abs() < 0.1);
+            let focus = json!({ "type": "focus_on", "layerId": "wall", "duration": 5 });
+            let sharp = done(&flown, focus).document;
+            for layer in &sharp.scenes[0].layers {
+                let most = if layer.id == "cam" { 3 } else { 1 };
+                assert_eq!(layer.animations.len(), most, "{}", layer.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_flight_keeps_the_roll_and_names_what_it_replaces() {
+        let (doc, _) = room();
+        let roll = json!({ "id": "r", "name": "Roll", "kind": "custom", "start": 0.5, "duration": 3,
+            "easing": "linear", "from": { "rollDeg": 0 }, "to": { "rollDeg": 180 } });
+        let doc = with(&doc, "cam", roll);
+        let eye = json!({ "type": "fly_to", "eye": [900.0, 500.0, 300.0], "look": [500.0, 600.0, 900.0],
+            "start": 1, "duration": 2 });
+        let kept = done(&doc, eye);
+        for time in [1.0, 2.0, 3.0, 4.0] {
+            let (was, now) = (state(&doc, time), state(&kept.document, time));
+            assert!(
+                (was.roll_deg - now.roll_deg).abs() < 1e-3,
+                "{time}: {now:?}"
+            );
+        }
+        assert_eq!(kept.notes.len(), 1, "{:?}", kept.notes);
+
+        let faces = json!({ "type": "fly_to", "layerId": "wall", "start": 1, "duration": 2 });
+        let faces = done(&doc, faces);
+        assert!(state(&faces.document, 3.5).roll_deg.abs() < 1e-3);
+        let told = faces.notes.join(" ");
+        assert!(
+            told.contains("replaces rollDeg of Roll (0.5 to 3.5 s)"),
+            "{told}"
+        );
+    }
+
+    #[test]
+    fn every_easing_shows_the_target_the_same_way_along_the_flight() {
+        let (doc, _) = room();
+        let (w, h) = (doc.scenes[0].width, doc.scenes[0].height);
+        // How far the target is from the middle of the frame when the eye is at `share` of its way.
+        let off = |easing: &str, share: f64| {
+            let op = json!({ "type": "fly_to", "eye": [2400.0, 500.0, 1200.0],
+                "look": [1500.0, 500.0, 1800.0], "duration": 4, "easing": easing });
+            let flown = done(&doc, op).document;
+            let far = |time: f64| {
+                let [a, b] = [0.0, time].map(|t| state(&flown, t));
+                (b.x - a.x).hypot(b.z - a.z)
+            };
+            let time = (0..=400)
+                .map(|i| i as f64 * 0.01)
+                .find(|t| far(*t) >= share * far(4.0));
+            let time = time.expect("it gets there");
+            let seen = camera_project_point(&state(&flown, time), w, h, 1500.0, 500.0, 1800.0);
+            seen.expect("in front").x - w * 0.5
+        };
+        for share in [0.1, 0.2, 0.3, 0.5, 0.9] {
+            let all = ["linear", "ease-in", "ease-out"].map(|easing| off(easing, share));
+            assert!(
+                all.iter().all(|x| (x - all[0]).abs() < 25.0),
+                "{share}: {all:?}"
+            );
+        }
     }
 
     #[test]

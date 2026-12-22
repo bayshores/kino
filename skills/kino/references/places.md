@@ -40,6 +40,8 @@ For a place with real shapes (rocks, arches, hills, towers, sunbeams), one progr
 - `fly_to {eye:[x, y, z], via:[[x, y, z], ...], look:[x, y, z]}` flies one smooth curve through the
   `via` points to `eye`, looking at `look`, at `layer`, or `"ahead"`. Give a start pose first with
   `duration` 0. The receipt says when the way goes through something solid of a drawn place.
+  A `rollDeg` animation of the camera's own keeps running through such a flight. A flight to a
+  layer sets the roll too, and the receipt names what it replaces.
 - `focus_on {layer, start, duration, fstop}` keeps that layer sharp and blurs what is nearer or
   farther. It follows the camera's and the layer's moves, so set those first. A second one at a later
   `start` pulls the focus over to something else: `{"op":"focus_on","at":[960,500,3000],"start":2,"duration":0.8}`.

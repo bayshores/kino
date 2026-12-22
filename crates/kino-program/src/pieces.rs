@@ -204,5 +204,20 @@ mod tests {
         let own = with_pieces(&PAINT.replace("ink(uv)", "inky(uv)"), find).unwrap();
         let said = compile(&own).unwrap_err().message;
         assert!(said.starts_with("line 3: "), "{said}");
+
+        // A piece may hold the whole shape. Beside a `solid` of the program's own it needs a name.
+        let ball = |_: &str| Some("fn solid(p: vec3f) -> f32 { return length(p) - 300.0; }");
+        compile(&with_pieces("//! use ball", ball).unwrap()).unwrap();
+        let both = "//! use ball\nfn solid(p: vec3f) -> f32 { return 900.0 - p.y; }";
+        let said = compile(&with_pieces(both, ball).unwrap())
+            .unwrap_err()
+            .message;
+        for words in [
+            "this program and its piece ball",
+            "`ball_solid`",
+            "own `solid`",
+        ] {
+            assert!(said.contains(words), "{said}");
+        }
     }
 }

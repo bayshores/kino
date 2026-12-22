@@ -1106,6 +1106,14 @@ fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) 
 
         anim.entry("from".to_string()).or_insert_with(|| json!({}));
         anim.entry("to".to_string()).or_insert_with(|| json!({}));
+    } else if kind == "counter" {
+        for (key, value) in [
+            ("from", json!(0)),
+            ("duration", json!(1)),
+            ("easing", json!("smooth")),
+        ] {
+            anim.entry(key.to_string()).or_insert(value);
+        }
     } else if matches!(kind.as_str(), "show" | "hide") {
         anim.remove("preset");
         anim.remove("duration");
@@ -1168,6 +1176,46 @@ fn preset_kind(preset: &str, mode: Option<&str>) -> &'static str {
         .unwrap_or(if mode == Some("out") { "out" } else { "in" })
 }
 
+/// The kinds of animation that are often given as an effect, each with the form it takes.
+const KINDS: [(&str, &str); 7] = [
+    (
+        "custom",
+        "animation:{kind:\"custom\", from:{x:0}, to:{x:300}, start:0, duration:1}",
+    ),
+    (
+        "in",
+        "animation:{kind:\"in\", from:{opacity:0}, to:{opacity:1}, start:0, duration:0.5}",
+    ),
+    (
+        "out",
+        "animation:{kind:\"out\", from:{opacity:1}, to:{opacity:0}, start:4, duration:0.5}",
+    ),
+    (
+        "counter",
+        "animation:{kind:\"counter\", from:0, to:100, start:0, duration:1}",
+    ),
+    (
+        "change-text",
+        "animation:{kind:\"change-text\", text:\"<new words>\", start:1}",
+    ),
+    ("show", "animation:{kind:\"show\", start:1}"),
+    ("hide", "animation:{kind:\"hide\", start:1}"),
+];
+
+/// The kind of animation that `effect` names, and whether `obj` has the values it needs.
+fn kind_as_effect(effect: &str, obj: &Map<String, Value>) -> Option<(&'static str, bool)> {
+    let word = effect.trim().to_ascii_lowercase().replace('_', "-");
+    let (kind, _) = KINDS.iter().find(|(kind, _)| *kind == word)?;
+    let has = |key: &str| obj.get(key).is_some_and(|v| !v.is_null());
+    let whole = match *kind {
+        "show" | "hide" => true,
+        "change-text" => has("text"),
+        "counter" => has("to"),
+        _ => has("from") || has("to") || has("keys"),
+    };
+    Some((kind, whole))
+}
+
 /// Shape the fields of one `add_animation` (or one entry of `add_layer {animations:[...]}`).
 ///
 /// A named preset or effect stays as named, so the engine builds it with its own movement,
@@ -1204,7 +1252,27 @@ fn shape_animation_fields(
     let effect = obj.get("effect").and_then(Value::as_str).map(String::from);
     let preset = obj.get("preset").and_then(Value::as_str).map(String::from);
 
-    let kind = if let Some(effect) = effect {
+    let meant = effect.as_deref().and_then(|e| kind_as_effect(e, obj));
+    let kind = if let Some((kind, whole)) = meant {
+        if !whole {
+            return Err((
+                format!(
+                    "\"{kind}\" is a kind of animation, not an effect: write {}.",
+                    KINDS
+                        .iter()
+                        .find(|(k, _)| *k == kind)
+                        .map_or("", |(_, form)| form)
+                ),
+                Vec::new(),
+            ));
+        }
+        obj.remove("effect");
+        obj.insert("kind".to_string(), json!(kind));
+        fixes.push(format!(
+            "effect \"{kind}\" -> animation:{{kind:\"{kind}\"}}"
+        ));
+        return shape_by_hand(obj, fixes);
+    } else if let Some(effect) = effect {
         if effect != PROGRAM_EFFECT && effect_definition(&effect).is_err() {
             let keys: Vec<String> = effects().iter().map(|d| d.key.clone()).collect();
             let near = closest(&effect, &keys, 3);
@@ -1309,7 +1377,7 @@ fn shape_by_hand(
     let mut anim = Map::new();
     for key in [
         "id", "name", "kind", "preset", "start", "duration", "easing", "from", "to", "keys",
-        "text", "enabled", "spring", "behavior", "unit", "stagger", "anchor",
+        "text", "enabled", "spring", "behavior", "unit", "stagger", "anchor", "step", "overlap",
     ] {
         if let Some(value) = obj.remove(key) {
             anim.insert(key.to_string(), value);
@@ -2901,6 +2969,21 @@ mod tests {
         let (op, kind) = shaped(json!({ "preset": "move", "to": { "x": 10 } }));
         assert_eq!(kind.as_deref(), Ok("custom"));
         assert_eq!(op["animation"]["to"]["x"], 10);
+
+        // A kind of animation given as an effect is that animation, when its values are there.
+        let (op, kind) = shaped(json!({ "effect": "custom", "to": { "x": 10 }, "start": 1 }));
+        assert_eq!(kind.as_deref(), Ok("custom"));
+        assert_eq!(op["animation"]["to"]["x"], 10);
+        assert!(!op.contains_key("effect"));
+        let (op, kind) = shaped(json!({ "effect": "change_text", "text": "Two", "start": 1 }));
+        assert_eq!(kind.as_deref(), Ok("change-text"));
+        assert_eq!(op["animation"]["text"], "Two");
+        let (op, _) = shaped(json!({ "effect": "counter", "to": 50 }));
+        let made = serde_json::from_value::<kino_schema::Animation>(op["animation"].clone());
+        assert!(matches!(made, Ok(kino_schema::Animation::Counter(c)) if c.duration == 1.0));
+        let (said, near) = shaped(json!({ "effect": "custom" })).1.unwrap_err();
+        assert!(said.contains("animation:{kind:\"custom\""), "{said}");
+        assert!(near.is_empty());
 
         let (_, refused) = shaped(json!({ "preset": "slidee-up" }));
         assert!(refused.unwrap_err().1.contains(&"slide-up".to_string()));

@@ -127,6 +127,9 @@ pub struct OperationContext<'a> {
     pub media_by_src: HashMap<String, BulkMediaRecord>,
     pub media_by_id: HashMap<String, UploadedMediaRecord>,
     pub sound_levels: HashMap<String, SoundLevelData>,
+    /// These are the first operations of a longer edit, and a later one may replace or delete a
+    /// program that no longer works: the caller runs `check_programs` when all are in.
+    pub programs_later: bool,
 }
 
 /// Side-channel receipt report emitted by one operation or post-pass (`reports` Map in JS).
@@ -2444,7 +2447,9 @@ pub fn apply_operations(
         Some(&ctx.sound_levels)
     };
     refresh_behavior_links(&mut parsed, sound_opt)?;
-    crate::programs::check_all(source, &parsed)?;
+    if !ctx.programs_later {
+        crate::programs::check_programs(source, &parsed)?;
+    }
 
     Ok(ApplyResult {
         document: parsed,
