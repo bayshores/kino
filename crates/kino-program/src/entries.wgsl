@@ -46,17 +46,17 @@ struct KDotOut {
     @location(2) @interpolate(flat) home: vec3f,
     @location(3) @interpolate(flat) look: vec4f,
 }
-@vertex
-fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KDotOut {
-    k_begin();
-    var corners = array<vec2f, 6>(vec2f(-0.5, -0.5), vec2f(0.5, -0.5), vec2f(-0.5, 0.5),
-                                  vec2f(-0.5, 0.5), vec2f(0.5, -0.5), vec2f(0.5, 0.5));
-    let q = corners[v];
-    let i = n % u32(k_u.shape.w);
-    copy = f32(n / u32(k_u.shape.w));
+// What a dot is for as long as it lives.
+fn k_who(i: u32) -> Dot {
+    var d = k_new_dot(i);
+    d.wide = size / k_u.shape.xy;
+    return d;
+}
+// A dot of the layer at rest.
+fn k_rest(i: u32) -> Dot {
     let columns = u32(k_u.shape.x);
     let grid = k_u.shape.xy;
-    var d = k_new_dot(i);
+    var d = k_who(i);
     d.home = (vec2f(f32(i % columns), f32(i / columns)) + 0.5) / grid;
     if (K_INK) { d.home = k_spot(d.id); }
     d.color = k_shown(d.shot, k_canvas(d.home));
@@ -66,7 +66,17 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     d.wide = d.size * d.stretch;
     d.round = select(0.0, 1.0, K_INK);
     d.image = select(1.0, 0.0, K_INK);
-    d = scatter(d);
+    return d;
+}
+@vertex
+fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KDotOut {
+    k_begin();
+    var corners = array<vec2f, 6>(vec2f(-0.5, -0.5), vec2f(0.5, -0.5), vec2f(-0.5, 0.5),
+                                  vec2f(-0.5, 0.5), vec2f(0.5, -0.5), vec2f(0.5, 0.5));
+    let q = corners[v];
+    let i = n % u32(k_u.shape.w);
+    copy = f32(n / u32(k_u.shape.w));
+    var d = scatter(k_start(i));
     // A dot larger than the canvas shows nothing more and costs the GPU its whole area.
     let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
     d.stretch = clamp(d.size * d.stretch, vec2f(-widest), vec2f(widest));
@@ -121,20 +131,30 @@ struct KDotOut {
     // 1 for its shadow, 1 when its color comes from the layer's picture, how much of it shows
     @location(6) @interpolate(flat) kind: vec3f,
 }
-fn k_letter(n: u32) -> Dot {
-    let total = u32(k_u.shape.w);
-    let u = k_units[n % total];
-    copy = f32(n / total);
-    var d = k_new_dot(n % total);
+// What a letter is for as long as it lives.
+fn k_who(i: u32) -> Dot {
+    let u = k_units[i];
+    var d = k_new_dot(i);
+    d.wide = u.ink.zw;
+    d.word = u.who.x;
+    d.line = u.who.y;
+    return d;
+}
+// A letter where the text has it.
+fn k_rest(i: u32) -> Dot {
+    let u = k_units[i];
+    var d = k_who(i);
     d.home = u.ink.xy / size + 0.5;
     d.color = u.shade;
     d.pos = vec3f(u.ink.xy, 0.0);
     d.size = u.ink.z;
     d.stretch = vec2f(1.0, u.ink.w / u.ink.z);
-    d.wide = u.ink.zw;
-    d.word = u.who.x;
-    d.line = u.who.y;
-    d = scatter(d);
+    return d;
+}
+fn k_letter(n: u32) -> Dot {
+    let total = u32(k_u.shape.w);
+    copy = f32(n / total);
+    var d = scatter(k_start(n % total));
     // As for tiles: nothing larger than the canvas shows more.
     let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
     d.size = clamp(d.size, -widest, widest);

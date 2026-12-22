@@ -97,7 +97,7 @@ struct Cell {
 
 pub(super) struct LetterStore {
     pub(super) layout: wgpu::PipelineLayout,
-    bgl: wgpu::BindGroupLayout,
+    pub(super) bgl: wgpu::BindGroupLayout,
     texts: LruCache<u64, Arc<Vec<Piece>>>,
     cells: LruCache<CellKey, Arc<Cell>>,
     cell_bytes: usize,
@@ -112,7 +112,7 @@ impl LetterStore {
     pub(super) fn new(device: &wgpu::Device, frame: &wgpu::BindGroupLayout) -> Self {
         let list = |binding| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility: super::STAGES,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
@@ -453,20 +453,26 @@ fn share_of(piece: &Piece, grid: Grid, job: &LetterJob<'_>) -> [f32; 4] {
     [x, y, w, h]
 }
 
+/// A text taken apart: its name in the caches, its pieces, and each where the text has it.
+type Taken = (u64, Arc<Vec<Piece>>, Vec<GpuUnit>);
+
 impl ProgramStore {
-    /// Prepares the letters of a text program: their pictures, sharp enough for where the program
-    /// puts them, sorted far to near. Returns what to bind and how many quads to draw, or nothing
-    /// for a text without ink.
-    pub(crate) fn letters(
+    /// The letters of a text where they rest, which is what `fly` moves, and how many there are.
+    pub(crate) fn resting_letters(
         &mut self,
         ctx: &GpuContext,
-        enc: &mut wgpu::CommandEncoder,
-        ready: &ReadyProgram,
-        frame: &mut ProgramFrame,
-        views: &ProgramViews,
+        copies: u32,
         job: &LetterJob<'_>,
-    ) -> Result<Option<(wgpu::BindGroup, u32)>, RenderError> {
-        let device = &ctx.device;
+    ) -> Result<(wgpu::BindGroup, u32), RenderError> {
+        let (_, _, mut units) = self.taken(copies, job)?;
+        let count = units.len() as u32;
+        // A list cannot be empty; with no dots nobody reads it.
+        units.resize(units.len().max(1), GpuUnit::default());
+        let bind = self.letters.bind(&ctx.device, &units, &[0], &self.blank);
+        Ok((bind, count))
+    }
+
+    fn taken(&mut self, copies: u32, job: &LetterJob<'_>) -> Result<Taken, RenderError> {
         let mut name = DefaultHasher::new();
         RasterCache::compute_eval_hash(job.node, 1.0, 0).hash(&mut name);
         (job.units, job.blur.to_bits(), job.grid.2.to_bits()).hash(&mut name);
@@ -479,20 +485,13 @@ impl ProgramStore {
                 made
             }
         };
-        let copies = ready.program.header.copies;
-        let count = pieces.len() as u64 * u64::from(copies);
-        if count > u64::from(MAX_LETTERS) {
+        if pieces.len() as u64 * u64::from(copies) > u64::from(MAX_LETTERS) {
             return Err(RenderError::Render(format!(
                 "{} {} times {copies} copies; a program draws at most {MAX_LETTERS}",
                 pieces.len(),
                 job.units.name()
             )));
         }
-        frame.shape[3] = pieces.len() as f32;
-        if pieces.is_empty() {
-            return Ok(None);
-        }
-
         let has_shadow = shadows_of(job.node).next().is_some();
         let mut units = Vec::with_capacity(pieces.len());
         for (i, piece) in pieces.iter().enumerate() {
@@ -528,8 +527,33 @@ impl ProgramStore {
                 ..GpuUnit::default()
             });
         }
+        Ok((name, pieces, units))
+    }
 
-        let placed = self.placed(ctx, enc, ready, frame, views, &units, count as u32)?;
+    /// Prepares the letters of a text program: their pictures, sharp enough for where the program
+    /// puts them, sorted far to near. Returns what to bind and how many quads to draw, or nothing
+    /// for a text without ink. `dots` are the ones it remembers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn letters(
+        &mut self,
+        ctx: &GpuContext,
+        enc: &mut wgpu::CommandEncoder,
+        ready: &ReadyProgram,
+        frame: &mut ProgramFrame,
+        views: &ProgramViews,
+        job: &LetterJob<'_>,
+        dots: Option<&wgpu::BindGroup>,
+    ) -> Result<Option<(wgpu::BindGroup, u32)>, RenderError> {
+        let device = &ctx.device;
+        let copies = ready.program.header.copies;
+        let (name, pieces, mut units) = self.taken(copies, job)?;
+        frame.shape[3] = pieces.len() as f32;
+        if pieces.is_empty() {
+            return Ok(None);
+        }
+        let has_shadow = shadows_of(job.node).next().is_some();
+        let count = pieces.len() as u32 * copies;
+        let placed = self.placed(ctx, enc, ready, frame, views, &units, (count, dots))?;
         let mut need = vec![0.0_f32; pieces.len()];
         let mut order: Vec<(i64, bool, u32)> = Vec::new();
         for (i, [far, pixels, seen, _]) in placed.into_iter().enumerate() {
@@ -567,7 +591,7 @@ impl ProgramStore {
         frame: &ProgramFrame,
         views: &ProgramViews,
         units: &[GpuUnit],
-        count: u32,
+        (count, dots): (u32, Option<&wgpu::BindGroup>),
     ) -> Result<Vec<[f32; 4]>, RenderError> {
         let device = &ctx.device;
         let pipe = ready
@@ -593,6 +617,9 @@ impl ProgramStore {
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, &bind, &[]);
             pass.set_bind_group(1, &letters, &[]);
+            if let Some(dots) = dots {
+                pass.set_bind_group(2, dots, &[]);
+            }
             pass.draw(0..3, 0..1);
         }
         enc.copy_texture_to_buffer(

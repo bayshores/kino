@@ -190,3 +190,55 @@ fn work_that_would_hang_the_gpu_is_refused() {
         assert!(refused.contains(says), "{refused}");
     }
 }
+
+#[test]
+fn dots_that_remember_compile_in_every_form_and_say_what_they_cannot_do() {
+    let fly = "//! dots 500 ink\n//! copies 3\n//! solid 0.9\n//! walls -200 200\nfn fly(d0: Dot) -> Dot {\n  var d = d0;\n  if (d.age == 0.0) { d.vel = (d.pick - 0.5) * 90.0; d.spin.z = 2.0; }\n  let near = crowd(d, 40.0);\n  d.vel += near.push * 40.0 * dt + (near.pos - d.pos) * near.count + near.vel * was(uv_of(d.pos)).x;\n  d.mem.x += dt;\n  return d;\n}";
+    let program = compile(fly).unwrap();
+    assert!(program.has_fly && program.has_scatter && program.crowds && !program.has_step);
+    let bumps = program.header.bumps;
+    assert_eq!(bumps.floor, crate::Edge::Scene, "solid dots have a floor");
+    assert_eq!(bumps.walls, crate::Edge::At([-200.0, 200.0]));
+    let past = 1 << crate::binding::LAYER;
+    assert_ne!(program.step_reads & past, 0, "a new dot reads its color");
+    // A liquid carries text dots, and `scatter` decides how they look.
+    let carried = compile("//! dots letters\nfn force(uv: vec2f) -> vec2f { return uv; }\nfn fly(d0: Dot) -> Dot { var d = d0; d.vel = vec3f(stream(uv_of(d.pos)), 0.0); return d; }\nfn scatter(d0: Dot) -> Dot { var d = d0; d.fade = 1.0 - d.age; return d; }").unwrap();
+    assert!(carried.has_force && carried.has_fly && !carried.crowds);
+    let still = "fn scatter(d0: Dot) -> Dot { var d = d0; let dt = 2.0; d.size *= dt; return d; }";
+    assert!(!compile(still).unwrap().has_fly);
+
+    let fall = "fn fly(d: Dot) -> Dot { return d; }";
+    let look = "fn fly(d: Dot) -> Dot { let c = crowd(d, 9.0); return d; }";
+    for (code, says) in [
+        (
+            "//! floor 90\nfn scatter(d: Dot) -> Dot { return d; }".to_string(),
+            "fn fly",
+        ),
+        (format!("//! dots 200001\n{fall}"), "200000"),
+        (format!("//! dots 60001\n//! solid 1\n{fall}"), "60000"),
+        (format!("//! dots 60001\n{look}"), "60000"),
+        (format!("//! walls 5 -5\n{fall}"), "left one first"),
+        (
+            format!("{fall}\nfn paint(uv: vec2f) -> vec4f {{ return layer(uv); }}"),
+            "d.color",
+        ),
+        (format!("{fall}\nfn dt() {{}}"), "seconds one step"),
+        (
+            format!(
+                "{fall}\nfn scatter(d0: Dot) -> Dot {{ var d = d0; d.size += crowd(d, 9.0).count; return d; }}"
+            ),
+            "d.mem",
+        ),
+        (
+            "fn fly(d: Dot) -> Dot { return Dot(before(0.1, d.home)); }".to_string(),
+            "",
+        ),
+        (
+            "fn scatter(d0: Dot) -> Dot { var d = d0; d.vel.x = 1.0; return d; }".to_string(),
+            "fn fly",
+        ),
+    ] {
+        let message = compile(&code).unwrap_err().message;
+        assert!(message.contains(says), "{code}: {message}");
+    }
+}
