@@ -177,18 +177,15 @@ pub(crate) fn saved_refs(state: &AgentState) -> SavedRefs {
 /// Saved references' measured loudness in save order (used by render `"auto"` loudness):
 /// reads `heard.lufs`, `None` for one measured without
 /// it; one not measured yet (no record) is left out. Reads one small record file per reference.
-/// References saved after the film was built count for none of it, so its sound keeps its level.
+/// One saved for another part, or after the film was built, is listed with why it does not count.
 pub(crate) fn saved_loudness(
     data_dir: &Path,
     state: &AgentState,
 ) -> Vec<crate::loudness::RefLoudness> {
-    if built_before_references(state).is_some() {
-        return Vec::new();
-    }
+    let late = built_before_references(state).is_some();
     saved_refs(state)
         .saved
         .into_iter()
-        .filter(|id| Purpose::saved(state, id, true).sound)
         .filter_map(|id| {
             let record = read_record(data_dir, &id)?;
             let lufs = record
@@ -197,7 +194,14 @@ pub(crate) fn saved_loudness(
                 .and_then(|heard| heard.get("lufs"))
                 .and_then(serde_json::Value::as_f64)
                 .filter(|lufs| lufs.is_finite());
-            Some(crate::loudness::RefLoudness { id, lufs })
+            let left = if late {
+                Some("saved after the film was built")
+            } else if !Purpose::saved(state, &id, true).sound {
+                Some("saved for another part, not its sound")
+            } else {
+                None
+            };
+            Some(crate::loudness::RefLoudness { id, lufs, left })
         })
         .collect()
 }

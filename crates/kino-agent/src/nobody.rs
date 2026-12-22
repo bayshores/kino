@@ -186,6 +186,19 @@ mod tests {
         );
         assert_eq!(state.stops[0]["status"], crate::stops::NO_PERSON_STATUS);
 
+        // An "approve" the agent words itself in such a job is nobody's.
+        let mut away = state.clone();
+        let asked =
+            crate::stop_ask::checkpoint_step(&mut away, &settings, "color", &on("w1")).unwrap();
+        let said = json!({ "id": asked.data["id"], "rev": 4, "words": "yes, looks great",
+            "read_as": "approve" });
+        let answered =
+            crate::stop_answer::answer_step(&mut away, &said, (4, Some(&doc)), Some("w1"), None)
+                .unwrap();
+        assert_eq!(answered.data["read_as"], "no person");
+        assert_eq!(away.stops[1]["status"], crate::stops::NO_PERSON_STATUS);
+        assert_eq!(away.stops[1]["answer"], "nobody can answer during this run");
+
         person_is_here(&mut state);
         let asked =
             crate::stop_ask::checkpoint_step(&mut state, &settings, "color", &on("w1")).unwrap();

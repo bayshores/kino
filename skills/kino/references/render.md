@@ -95,7 +95,8 @@ render wrote, unchanged since, is replaced. Any other file there asks the person
   measured after AAC or Opus encoding: when encoding pushed a peak over, the render turns the
   sound down once to fit (the video is not encoded again) and `wait` says by how much. Before it, every mp4, webm or mov (drafts too) brings the
   whole mix (after ducking) to a loudness target: options:{loudness} auto (default: the median
-  LUFS of the saved references measured with it, each named in the receipt; with none, a song-led
+  LUFS of two or more measured references saved for their sound, kept inside -18 to -9, each named
+  in the receipt; with fewer, the receipt says why none counts and a song-led
   mix keeps the song's own LUFS when over -14, else -14), a number from -30 to -6 LUFS
   (`loudness:-10`: 'target -10 asked'), web (-14), podcast (-16), broadcast (-23),
   off (top-level `loudness` too); wait says why. `audioLoudness` warns 0.5 LU off target.

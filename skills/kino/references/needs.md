@@ -73,7 +73,8 @@ Only the person answers. When they answer in the chat, save their words:
 {"tool":"notes","action":"needs","items":[]}
 ```
 
-`items:[]` records that the material is enough. Say it only when it is.
+`items:[]` records that the material is enough. Say it only when it is. The plain call records
+it too, when nothing is open and the final render is waiting for this check.
 
 ## Never fake it
 

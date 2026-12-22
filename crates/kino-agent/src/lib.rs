@@ -3531,9 +3531,10 @@ mod tests {
         let record = json!({ "id": "r1", "title": "r1", "channel": "local file",
             "duration": 12.0, "heard": { "lufs": -20.0 } });
         std::fs::write(records.join("r1.json"), record.to_string()).expect("record");
+        std::fs::write(records.join("r2.json"), record.to_string()).expect("record");
         svc.agent_state()
             .update(&pid, |state| {
-                let refs = json!({ "saved": ["r1"] });
+                let refs = json!({ "saved": ["r1", "r2"] });
                 state.extra.insert("references".into(), refs);
             })
             .await
@@ -3554,7 +3555,7 @@ mod tests {
         assert!(
             !mix_line(&checked.text).contains(" references")
                 && mix_line(&led.text).contains(
-                    "loudness \"auto\" (the render default, target -20 references: median of 1 saved reference (r1 -20)) adds "
+                    "loudness \"auto\" (the render default, target -18 references: median of 2 saved references (r1 -20, r2 -20) (-20 kept inside -18 to -9)) adds "
                 ),
             "{}",
             led.text
@@ -3565,7 +3566,8 @@ mod tests {
         let refs = crate::references::saved_loudness(&svc.config().data_dir, &state);
         assert_eq!(
             crate::try_clips::asked_loudness(&refs),
-            Some(json!({ "lufs": -20.0, "why": "median of 1 saved reference (r1 -20)" }))
+            Some(json!({ "lufs": -18.0,
+                "why": "median of 2 saved references (r1 -20, r2 -20) (-20 kept inside -18 to -9)" }))
         );
         assert_eq!(crate::try_clips::asked_loudness(&[]), None);
         // References saved after the film was built leave its level alone.
@@ -3574,7 +3576,8 @@ mod tests {
             "firstBuild".into(),
             json!({ "rev": 1, "saved": [], "studied": [] }),
         );
-        assert!(crate::references::saved_loudness(&svc.config().data_dir, &late).is_empty());
+        let late = crate::references::saved_loudness(&svc.config().data_dir, &late);
+        assert_eq!(crate::try_clips::asked_loudness(&late), None);
         // Without one, the round levels to its loudest sketch, inside -30 to -6 LUFS.
         let loudest = crate::try_clips::loudest_level;
         assert_eq!(loudest(&[Some(-19.0), None, Some(-15.3)]), Some(-15.3));
@@ -3655,7 +3658,7 @@ mod tests {
             sketch_lufs(Vec::new(), Some(-24.0), "level.mp4").await,
         );
         assert!(
-            (led + 20.0).abs() < 1.0 && (own - led).abs() > 3.0 && (quieter + 24.0).abs() < 1.0,
+            (led + 18.0).abs() < 1.0 && (own - led).abs() > 3.0 && (quieter + 24.0).abs() < 1.0,
             "{led} {own} {quieter}"
         );
         // A stretch from 0.6 s plays the scene's sound from 0.6 s (the original's audioStart): the
@@ -13524,11 +13527,11 @@ done
             "expected viewer open note for speech-only video: {open_notes}"
         );
 
-        // Recording notes needs items:[] clears needs_unchecked.
+        // With nothing open, the plain call records the check and clears needs_unchecked.
         let checked_needs = svc
             .call(
                 ToolVerb::Notes,
-                json!({ "project": pid, "action": "needs", "items": [] }),
+                json!({ "project": pid, "action": "needs" }),
                 agent.clone(),
             )
             .await

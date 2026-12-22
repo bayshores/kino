@@ -410,10 +410,18 @@ fn first_set<'a>(values: &[&'a Value]) -> &'a Value {
         .unwrap_or(&Value::Null)
 }
 
+/// A film asks its style bible for fonts once it has words: a text layer (or no project to read).
+pub(crate) fn has_words(doc: Option<&Document>) -> bool {
+    doc.is_none_or(|doc| {
+        (doc.scenes.iter().flat_map(|scene| &scene.layers))
+            .any(|layer| layer.layer_type == kino_schema::LayerType::Text)
+    })
+}
+
 /// "missing" (no spine, fonts, or idea and signature when the idea rule holds), "unapproved", or
 /// "locked" (the person's quote, or a waiver with a reason).
-pub(crate) fn direction_lock(spec: &Value, brief: &Value) -> &'static str {
-    if !non_empty_list(&spec["spine"]) || !non_empty_map(&spec["fonts"]) {
+pub(crate) fn direction_lock(spec: &Value, brief: &Value, words: bool) -> &'static str {
+    if !non_empty_list(&spec["spine"]) || (words && !non_empty_map(&spec["fonts"])) {
         return "missing";
     }
     let idea_rule = truthy(&brief["treatments"]["picked"])
@@ -647,12 +655,13 @@ pub(crate) fn lock_call_with_house(
 /// Everything the lock still needs, in one list (lockNeeded's `left`): with the direction missing,
 /// the idea, its signature, the spine and the fonts the bible lacks; then always the person's
 /// approval or a waiver with a reason.
-pub(crate) fn lock_left(state: &AgentState) -> Vec<&'static str> {
+pub(crate) fn lock_left(state: &AgentState, doc: Option<&Document>) -> Vec<&'static str> {
     let empty = Value::Null;
     let brief = state.brief.as_ref().unwrap_or(&empty);
     let style = &brief["style"];
     let mut left = Vec::new();
-    if direction_lock(style, brief) == "missing" {
+    let words = has_words(doc);
+    if direction_lock(style, brief, words) == "missing" {
         let no_idea = !truthy(first_set(&[
             &style["idea"],
             &brief["fields"]["idea"]["text"],
@@ -667,7 +676,7 @@ pub(crate) fn lock_left(state: &AgentState) -> Vec<&'static str> {
         if !non_empty_list(&style["spine"]) {
             left.push("spine");
         }
-        if !non_empty_map(&style["fonts"]) {
+        if words && !non_empty_map(&style["fonts"]) {
             left.push("fonts");
         }
     }
@@ -698,7 +707,8 @@ pub(crate) fn lock_needed_with_house(
         return None;
     }
     let style = &brief["style"];
-    let lock = direction_lock(style, brief);
+    let words = has_words(doc);
+    let lock = direction_lock(style, brief, words);
     if lock == "locked" {
         return None;
     }
@@ -714,7 +724,8 @@ pub(crate) fn lock_needed_with_house(
         &brief["fields"]["idea"]["text"],
         &brief["treatments"]["picked"],
     ]));
-    let only_idea = no_idea || (non_empty_list(&style["spine"]) && non_empty_map(&style["fonts"]));
+    let fonts_done = !words || non_empty_map(&style["fonts"]);
+    let only_idea = no_idea || (non_empty_list(&style["spine"]) && fonts_done);
     let what = if only_idea {
         "idea + signature"
     } else if non_empty_list(&style["spine"]) {
@@ -722,9 +733,13 @@ pub(crate) fn lock_needed_with_house(
     } else {
         "spine + style bible"
     };
+    let mut call = lock_call_with_house(state, subject, false, house);
+    if !words && let Some(style) = call.pointer_mut("/input/fields/style") {
+        style.as_object_mut().map(|style| style.remove("fonts"));
+    }
     Some((
         format!("lock direction: {what} ({layers} layers built)"),
-        lock_call_with_house(state, subject, false, house),
+        call,
     ))
 }
 

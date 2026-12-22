@@ -466,6 +466,15 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
     if name == "pick" {
         return Some(Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"])));
     }
+    if ["spine", "signature", "signatures", "fonts", "moments"].contains(&name) {
+        return Some(Refusal::new(
+            "bad_input",
+            format!(
+                "{name} goes inside fields.style, for example: {}",
+                crate::style_spec::STYLE_EXAMPLE
+            ),
+        ));
+    }
     if !BRIEF_FIELDS.contains(&name) && name != "about" {
         let mut all: Vec<&str> = BRIEF_FIELDS.to_vec();
         all.extend(["about", "ask", "style", "treatments", "length", "controls"]);
@@ -575,10 +584,95 @@ fn seconds_of(value: &Value) -> Value {
     }
 }
 
+/// The first length `text` states, as (seconds, tolerance, its bytes). A range stays a range:
+/// "30 to 40 s" is 35 within 5, "under a minute" 30 within 30, "about 35 s" 35 within 3.5.
+fn stated_length(text: &str) -> Option<(f64, Option<f64>, std::ops::Range<usize>)> {
+    static SAID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:(?:\b(?P<q>under|less than|at most|no (?:more|longer) than|up to",
+            r"|max(?:imum)?(?: of)?|about|around|roughly|approximately)\s+|(?P<near>~)\s*))?",
+            r"(?:\b(?P<between>between)\s+)?",
+            r"\b(?P<a>\d{1,3}(?:\.\d+)?|a|one)",
+            r"(?:\s*(?:s|sec|secs|seconds?)?\s*(?P<joint>-|\x{2013}|\bto\b|\band\b)\s*",
+            r"(?P<b>\d{1,3}(?:\.\d+)?))?",
+            r"\s*(?P<unit>s|sec|secs|seconds?|min|mins|minutes?)\b",
+        ))
+        .unwrap()
+    });
+    SAID.captures_iter(text).find_map(|said| {
+        let unit = if said["unit"].to_ascii_lowercase().starts_with('m') {
+            60.0
+        } else {
+            1.0
+        };
+        let q = said.name("q").map(|q| q.as_str().to_ascii_lowercase());
+        let near = said.name("near").is_some()
+            || matches!(
+                q.as_deref(),
+                Some("about" | "around" | "roughly" | "approximately")
+            );
+        let most = q.is_some() && !near;
+        let a = match said["a"].parse::<f64>() {
+            Ok(a) => a * unit,
+            // "a minute" is a length only where a word says how to read it.
+            Err(_) if unit == 60.0 && (near || most) => unit,
+            Err(_) => return None,
+        };
+        let b = said
+            .name("b")
+            .and_then(|b| b.as_str().parse::<f64>().ok())
+            .map(|b| b * unit);
+        let joined_by_and = said
+            .name("joint")
+            .is_some_and(|j| j.as_str().eq_ignore_ascii_case("and"));
+        let (seconds, tolerance) = match b {
+            Some(b) if b > a && (!joined_by_and || said.name("between").is_some()) => {
+                ((a + b) / 2.0, Some((b - a) / 2.0))
+            }
+            // "6 and 30 s" are two lengths: the second one.
+            Some(b) => (b, None),
+            None if most => (a / 2.0, Some(a / 2.0)),
+            None if near => (a, Some((a * 0.1).max(2.0).min(a))),
+            None => (a, None),
+        };
+        let whole = said.get(0)?.range();
+        (seconds > 0.0 && seconds <= LENGTH_MAX).then_some((seconds, tolerance, whole))
+    })
+}
+
+/// A length as people read it: a wide tolerance is said as its two ends.
+fn length_words(seconds: f64, tolerance: f64) -> String {
+    let round = |n: f64| crate_number((n * 1000.0).round() / 1000.0);
+    if tolerance > seconds * 0.101 {
+        format!(
+            "{} to {} s",
+            round(seconds - tolerance),
+            round(seconds + tolerance)
+        )
+    } else {
+        format!("{} s (within {} s)", round(seconds), round(tolerance))
+    }
+}
+
 fn clean_length(value: &Value) -> Result<Value, String> {
-    let how = "length is the video's length in seconds (30), or {seconds:30, tolerance:1}; null removes it.";
-    let sent = if value.is_number() || value.is_string() {
+    let how = "length is the video's length in seconds (30), a range (\"30-40 s\", {from:30, to:40}) or {seconds:30, tolerance:1}; null removes it.";
+    let worded = value.as_str().and_then(|text| {
+        let text = text.trim();
+        let (seconds, tolerance, at) = stated_length(text)?;
+        (at == (0..text.len())).then(|| json!({ "seconds": seconds, "tolerance": tolerance }))
+    });
+    let sent = if let Some(worded) = worded {
+        worded
+    } else if value.is_number() || value.is_string() {
         json!({ "seconds": seconds_of(value) })
+    } else if let (Some(from), Some(to)) = (
+        value["from"].as_f64(),
+        value["to"]
+            .as_f64()
+            .filter(|_| value.as_object().is_some_and(|o| o.len() == 2)),
+    ) && to >= from
+    {
+        json!({ "seconds": (from + to) / 2.0, "tolerance": (to - from) / 2.0 })
     } else {
         value.clone()
     };
@@ -595,10 +689,10 @@ fn clean_length(value: &Value) -> Result<Value, String> {
     let tolerance = match obj.get("tolerance").map(seconds_of) {
         None | Some(Value::Null) => None,
         Some(t) => match t.as_f64() {
-            Some(t) if t.is_finite() && t >= 0.0 && t < seconds => Some(t),
+            Some(t) if t.is_finite() && t >= 0.0 && t <= seconds => Some(t),
             _ => {
                 return Err(format!(
-                    "{how} tolerance is 0 or more seconds, under the length."
+                    "{how} tolerance is 0 or more seconds, at most the length."
                 ));
             }
         },
@@ -726,9 +820,6 @@ pub(crate) fn seed_from_ask(
     media_hint: Option<&str>,
     doc_duration: Option<f64>,
 ) -> (Vec<(String, Value)>, Option<Value>) {
-    static LENGTH_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b").unwrap()
-    });
     static NEVER_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^\s*(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48})$").unwrap()
     });
@@ -947,13 +1038,16 @@ pub(crate) fn seed_from_ask(
         ),
     ];
 
-    let parsed_len = LENGTH_RE
-        .captures(&cleaned)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<f64>().ok())
-        .filter(|s| *s > 0.0 && *s <= LENGTH_MAX)
-        .or_else(|| doc_duration.filter(|s| *s > 0.0 && *s <= LENGTH_MAX));
-    let length = parsed_len.map(|s| json!({ "seconds": s, "tolerance": Value::Null }));
+    let length = stated_length(&cleaned)
+        .map(|(seconds, tolerance, _)| (seconds, tolerance))
+        .or_else(|| {
+            doc_duration
+                .filter(|s| *s > 0.0 && *s <= LENGTH_MAX)
+                .map(|s| (s, None))
+        })
+        .map(|(seconds, tolerance)| {
+            json!({ "seconds": crate_number(seconds), "tolerance": tolerance.map(crate_number) })
+        });
 
     (lines, length)
 }
@@ -1147,7 +1241,17 @@ pub fn brief_changes(
         let saved = current["style"].as_object().map(|_| &current["style"]);
         let checked = crate::style_spec::merge_style(&fields["style"], saved).and_then(|merged| {
             match crate::style_spec::style_problem(&merged, saved, subject) {
-                Some(problem) => Err(problem),
+                Some(mut problem) => {
+                    let shape = ["spine", "signatures", "fonts"];
+                    if shape.iter().any(|part| problem.message.contains(part)) {
+                        problem.message = format!(
+                            "{} For example: {}",
+                            problem.message,
+                            crate::style_spec::STYLE_EXAMPLE
+                        );
+                    }
+                    Err(problem)
+                }
                 None => Ok(merged),
             }
         });
@@ -2277,11 +2381,7 @@ fn length_line(brief: &Value) -> Option<String> {
     let tolerance = brief["length"]["tolerance"]
         .as_f64()
         .unwrap_or_else(|| ((seconds * 0.02).max(0.5) * 1000.0).round() / 1000.0);
-    Some(format!(
-        "length: {} s (within {} s)",
-        crate_number(seconds),
-        crate_number(tolerance)
-    ))
+    Some(format!("length: {}", length_words(seconds, tolerance)))
 }
 
 /// The answer to notes {action:"brief"} with nothing to save (the original's briefText, without
@@ -2898,6 +2998,29 @@ mod tests {
         // Top-level ask is now accepted for minimal-intent brief saves.
         assert!(
             unknown_keys(&json!({ "action": "brief", "ask": "Cut a 15s skate reel" })).is_none()
+        );
+    }
+
+    #[test]
+    fn a_length_said_as_a_range_stays_a_range() {
+        let read = |text: &str| stated_length(text).map(|(s, t, _)| (s, t));
+        let range = Some((35.0, Some(5.0)));
+        assert_eq!(read("make it 30 to 40 seconds"), range);
+        assert_eq!(read("a 30-40 s trailer"), range);
+        assert_eq!(read("between 30 and 40 seconds"), range);
+        assert_eq!(read("about 35 s please"), Some((35.0, Some(3.5))));
+        assert_eq!(read("under a minute"), Some((30.0, Some(30.0))));
+        assert_eq!(read("a 30 s ad"), Some((30.0, None)));
+        assert_eq!(read("wait a second"), None);
+        let kept = json!({ "seconds": 35, "tolerance": 5 });
+        assert_eq!(clean_length(&json!("30-40 s")), Ok(kept.clone()));
+        assert_eq!(
+            clean_length(&json!({ "from": 30, "to": 40 })),
+            Ok(kept.clone())
+        );
+        assert_eq!(
+            length_line(&json!({ "length": kept })).as_deref(),
+            Some("length: 30 to 40 s")
         );
     }
 

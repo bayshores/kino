@@ -2769,12 +2769,21 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             Finding::new(
                 "assertions",
                 Severity::Error,
-                format!(
-                    "The video is {} s, but the brief asks for {} s (within {} s).",
-                    sec(len.video),
-                    len.seconds,
-                    len.tolerance
-                ),
+                if len.tolerance > len.seconds * 0.101 {
+                    format!(
+                        "The video is {} s, but the brief asks for {} to {} s.",
+                        sec(len.video),
+                        sec(len.seconds - len.tolerance),
+                        sec(len.seconds + len.tolerance)
+                    )
+                } else {
+                    format!(
+                        "The video is {} s, but the brief asks for {} s (within {} s).",
+                        sec(len.video),
+                        len.seconds,
+                        len.tolerance
+                    )
+                },
             )
             .with_measured(
                 format!("{} s", sec(len.video)),
