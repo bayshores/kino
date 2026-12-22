@@ -19,15 +19,15 @@ Contents: Principles · Named song · Search · Measure and compare · Note your
 - Speech needs room: quieter under a spoken line.
 - Cut the song to the edit's beats (start it later, end on a section change) when the
   story needs its own timing; cut the edit to the song only when the music is the story.
-- Prefer the person's own tracks or CC music. If they ask for a YouTube track (`source:"youtube"`,
-  `song:"..."` or `yt:<id>`), `project {action:"import", file:"yt:<id>"}` imports WAV with source
-  metadata so they can verify rights before publishing.
+- Prefer the person's own tracks or CC music. A YouTube track they ask for keeps its source, so they
+  can check its rights before publishing.
 
 ## Named song
 
 A song the person names is the song: `library {topic:"soundtrack", song:"Night Drive by Example Artist"}`
 ("Artist - Title", a YouTube link or `yt:<id>` too) finds the upload ("- Topic" first), marks it
-picked and measures it in the background; then import it.
+picked and measures it in the background; then `project {action:"import", file:"yt:<id>"}` brings in the
+whole song with its credit.
 
 ## Search
 
@@ -102,6 +102,8 @@ A video of 10 s or more with no song under it is never silent by accident:
 
 `look {mode:"audio", from?, to?, layer?}` draws it: frames, every pitch of the mix under them, a row for
 each layer, and in words the cuts nothing starts on. Does it fill, thin out and stop where the story does?
+A whole song, placed or not: `look {mode:"motion", ref:"sound", layer:"<the import's id or name, or a layer>"}`
+gives its tempo, parts with energy, drops, loudest hits, quiet parts and where two pieces join on the beat.
 `look {mode:"motion", ref:"sound"}` (the CLI also takes `mode:"sound"`) measures the mix (nothing
 is played): short-term loudness every 0.5 s (`st:`), each beat's level, each spoken line in LU over
 the music (under 6 is flagged; 8 to 10 is good), the songs' sections and the ducking dips, one graph.
@@ -146,7 +148,6 @@ the background.
 {"tool":"library","topic":"soundtrack","explore":true}
 ```
 
-`explore:{lanes:4..6, per:2..3}` sets how many. The answer lists each queued song with its lane and
-tag; about a minute. Measuring runs one song at a time (about 20 s each): wait, then
+`explore:{lanes:4..6, per:2..3}` sets how many; the answer lists them in about a minute. Measuring runs one song at a time (about 20 s each): wait, then
 `library {topic:"soundtrack"}` ranks them (a song still "not measured" is not done). Exploring again
 skips songs already kept. The person picks the lane on the music tab.

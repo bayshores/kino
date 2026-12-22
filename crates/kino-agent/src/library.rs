@@ -315,12 +315,12 @@ pub async fn handle_library(
         "templates" => topic_templates(svc, caller, search).await,
         "formats" => topic_formats(name, search),
         "stage_themes" => topic_stage_themes(name, search),
-        "music" => topic_music(svc, search),
+        "music" => crate::library_sounds::topic_music(svc, input, search, MUSIC_LANES),
         "soundtrack" => {
             if !crate::soundtrack_finder::has_action(input, name, search)
                 && crate::service::resolve_call_project(svc, input, caller).is_none()
             {
-                topic_music(svc, search)
+                crate::library_sounds::topic_music(svc, input, search, MUSIC_LANES)
             } else {
                 crate::soundtrack_finder::handle(svc, input, caller, name, search).await
             }
@@ -350,7 +350,10 @@ pub async fn handle_library(
                 crate::sound_search::sounds_text(&found),
             ))
         }
-        "sfx" => topic_sfx(svc, search),
+        "sfx" if input.get("actions").and_then(Value::as_bool) == Some(true) => {
+            crate::library_sounds::topic_actions(svc, input, caller).await
+        }
+        "sfx" => crate::library_sounds::topic_sounds(svc, input, search),
         "stickers" => topic_stickers(svc, search),
         "luts" => topic_luts(search),
         "techniques" => topic_techniques(name, search),
@@ -1128,84 +1131,6 @@ fn topic_stage_themes(name: Option<&str>, search: &str) -> Result<ToolResponse, 
             items.len(),
             docks.len()
         ),
-    ))
-}
-
-fn topic_music(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    let lanes: Vec<Value> = MUSIC_LANES
-        .iter()
-        .map(|(id, desc)| json!({ "id": id, "description": desc }))
-        .collect();
-    let tracks: Vec<Value> = load_catalogs(svc)
-        .map(|cat| {
-            cat.sound_library
-                .music
-                .iter()
-                .filter(|m| {
-                    q.is_empty()
-                        || m.title.to_ascii_lowercase().contains(&q)
-                        || m.genre.to_ascii_lowercase().contains(&q)
-                        || m.energy.to_ascii_lowercase().contains(&q)
-                        || m.moods
-                            .iter()
-                            .any(|md| md.to_ascii_lowercase().contains(&q))
-                })
-                .take(40)
-                .map(|m| {
-                    json!({
-                        "id": m.id,
-                        "title": m.title,
-                        "genre": m.genre,
-                        "bpm": m.bpm,
-                        "energy": m.energy,
-                        "seconds": m.seconds,
-                        "moods": m.moods,
-                        "license": m.license,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(ToolResponse::ok(
-        json!({ "topic": "music", "tracks": tracks, "lanes": lanes }),
-        format!(
-            "{} music track(s), {} mood lane(s).",
-            tracks.len(),
-            lanes.len()
-        ),
-    ))
-}
-
-fn topic_sfx(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
-    let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = load_catalogs(svc)
-        .map(|cat| {
-            cat.sound_library
-                .sounds
-                .iter()
-                .filter(|s| {
-                    q.is_empty()
-                        || s.id.to_ascii_lowercase().contains(&q)
-                        || s.words.to_ascii_lowercase().contains(&q)
-                })
-                .take(50)
-                .map(|s| {
-                    json!({
-                        "id": s.id,
-                        "words": s.words,
-                        "seconds": s.seconds,
-                        "lufs": s.lufs,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(ToolResponse::ok(
-        json!({ "topic": "sfx", "sounds": items }),
-        format!("{} sound effect(s).", items.len()),
     ))
 }
 

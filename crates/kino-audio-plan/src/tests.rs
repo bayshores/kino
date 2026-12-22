@@ -961,7 +961,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
 
     // The mix's limiter places (limiterPlaces): windows over the ceiling under 0.3 s apart are one
     // place, at its loudest window, with the factor that clears it; "auto"'s gain shifts them.
-    use crate::peaks::{self, PeakWindow, RoomDip, RoomEntry};
+    use crate::peaks::{self, PeakWindow, RoomEntry};
     let windows: Vec<PeakWindow> = [(0.0, -5.5), (0.1, 1.3), (0.2, 0.1), (0.3, -8.5), (1.0, 2.5)]
         .iter()
         .map(|&(t, peak)| PeakWindow { t, peak, m: -20.0 })
@@ -1034,18 +1034,11 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         over_db: Some(25.0),
         factor: 0.91,
         volume: 0.91,
-        dip: Some(RoomDip {
-            db: 8.0,
-            seconds: 0.2,
-            from: 0.4,
-            to: 0.6,
-            layers: vec!["Bed".into()],
-        }),
-        why: Some("alone it passes the ceiling".into()),
+        why: "alone it passes the ceiling".into(),
     };
     assert_eq!(
         peaks::room_line(&entry),
-        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: Bed dips 8 dB for 0.2 s (0.4-0.6 s), x0.91 -> volume 0.91 (alone it passes the ceiling)"
+        "sfx-hit-1 -1 dBFS, +25 dB over the rest of the mix (-26 dBFS) at 0.5 s: x0.91 -> volume 0.91 (alone it passes the ceiling)"
     );
     // keep_line's peak cap (capLinePeak): the line's share of the peak over the ceiling, none
     // when the rest of the mix alone is over it; and its ways clause (linePeakText).
@@ -1214,8 +1207,11 @@ fn sfx_features_classification_families_and_place_sounds() {
         seconds_per_peak: 0.05,
     };
     assert_eq!(transient_of(Some(&peaks)), 0.1);
-    let room = effect_room(1.3, 0.8, 0.7, 0.95).unwrap();
-    assert!(room.gain <= 1.0 && room.factor <= 1.0);
+    // 0.3 of room for a share of 0.5; a rest that leaves none keeps the effect 12 dB under it.
+    let room = effect_room(1.2, 0.7, 1.0).unwrap();
+    assert!((0.599..=0.6).contains(&room.factor) && !room.tight);
+    let room = effect_room(1.5, 1.0, 0.9).unwrap();
+    assert!((0.5..0.503).contains(&room.factor) && room.tight);
     assert_eq!(catalog_level(None, Some(-2.0)), Some(-14.0));
 
     let (mut doc, sid) = make_doc_with_scene(10.0);

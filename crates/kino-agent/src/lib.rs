@@ -79,6 +79,7 @@ mod layer_span;
 pub mod layout_ops;
 pub mod library;
 mod library_media;
+mod library_sounds;
 pub mod line_art;
 mod line_peak;
 mod lines_heard;
@@ -2666,7 +2667,10 @@ mod tests {
         let kept = format!("{}.beats", wav.display());
         let saved: Value =
             serde_json::from_slice(&std::fs::read(&kept).expect("beats kept")).unwrap();
-        assert_eq!(saved["version"], json!(8));
+        assert_eq!(
+            saved["version"],
+            json!(kino_audio_plan::beats::BEAT_ANALYSIS_VERSION)
+        );
         assert!(
             (saved["bpm"].as_f64().expect("bpm") - 100.0).abs() < 3.0,
             "{saved}"
@@ -3618,6 +3622,26 @@ mod tests {
             "{}",
             placed.text
         );
+        // An unknown name beside a known one: the known sound is placed, and the receipt gives the
+        // nearest names and the call for the other.
+        let partly = Box::pin(edit_call(
+            &svc,
+            json!({ "project": pid, "dryRun": true, "ops": [{ "op": "place_sounds", "scene": scene,
+                "at": [{ "at": 0.6, "sound": "tone.wav" }, { "at": 1.2, "sound": "sfx:clickk" }] }] }),
+        ))
+        .await;
+        let retry = format!(
+            "Place only these: edit {{ops:[{{op:\"place_sounds\", scene:\"{scene}\", at:[{{at:1.2, sound:\"sfx:click-"
+        );
+        assert!(
+            partly.ok
+                && partly
+                    .text
+                    .contains("not placed, no such sound: \"clickk\" at 1.2 (nearest: sfx:click-")
+                && partly.text.contains(&retry),
+            "{}",
+            partly.text
+        );
         // Refusals in the original's words: an unknown action, a time without a sound, words no
         // sound has.
         for (at, says) in [
@@ -3658,8 +3682,8 @@ mod tests {
         println!("at:\"all\" with nothing to place: {:?}", started.elapsed());
 
         // A loud click over a quiet bed passes the limiter, even after "auto" (held by the
-        // click's peak): the bed dips 8 dB under it (the most a dip goes), the click comes down
-        // for the rest, and the receipt says both.
+        // click's peak): the click comes down to the room the bed leaves, and the bed keeps
+        // its level.
         let wave = |name: &str, seconds: f32, amplitude: f32| {
             let samples: Vec<f32> = (0..(rate as f32 * seconds) as u32)
                 .map(|i| amplitude * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin())
@@ -3715,11 +3739,7 @@ mod tests {
             hit.ok
                 && summary.contains(" · peak: sfx-")
                 && summary.contains(" dB over the rest of the mix (-26 dBFS) at 0.")
-                && summary.contains(": Bed dips 8 dB for 0.")
-                && summary.contains(
-                    " (alone it passes the ceiling); so the mix stays under the limiter (-1 dBFS)"
-                )
-                && receipt["peaks"][0]["dip"]["layers"] == json!(["Bed"]),
+                && summary.contains(" (the rest of the mix leaves room for -"),
             "{receipt}"
         );
         let doc = svc
@@ -3740,11 +3760,14 @@ mod tests {
             .find(|l| l.id.starts_with("sfx-"))
             .expect("hit");
         assert!(
-            bed.animations.iter().any(|a| a.name() == "Peak down") && effect.volume < 1.0,
+            bed.animations.iter().all(|a| a.name() == "Auto tail fade") && effect.volume < 1.0,
             "{:?} {}",
             bed.animations,
             effect.volume
         );
+        let mix = crate::mix_peaks::mix_peaks_of(&svc, &doc.scenes[0], false, &[]).await;
+        let mix = mix.expect("a mix");
+        assert!(mix.places.is_empty(), "{:?}", mix.places);
         // The same click put down by hand at twice its level passes the limiter: check names the
         // place on its "mix:" line, and check {fix:"auto"} turns it down and measures the mix
         // before and after.
@@ -3924,7 +3947,10 @@ mod tests {
             svc.config().repo_root.is_none()
                 && sounds.data["sounds"]
                     .as_array()
-                    .is_some_and(|list| !list.is_empty()),
+                    .is_some_and(|list| !list.is_empty())
+                && sounds
+                    .text
+                    .contains("\nsfx:swish-1 to swish-13 0.1-0.2s: swish whoosh"),
             "{}",
             sounds.text
         );

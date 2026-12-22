@@ -24,7 +24,7 @@ use kino_anim::{
 use kino_audio_plan::{audible_ranges, audio_playback_range};
 use kino_schema::{AudioFxRack, Layer, LayerType, MediaPitch, ParametricEq4, Scene, StemMixSpec};
 
-use crate::decode::{DecodedClipCache, StereoAudio};
+use crate::decode::{ClipSound, DecodedClipCache, StereoAudio};
 use crate::fx::{ParametricEq4Processor, TrackFxRack, WsolaTimeStretch};
 use crate::{AudioError, OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
@@ -1018,6 +1018,10 @@ pub struct MixerTrack {
     pub id: String,
     pub name: String,
     pub audio: Arc<StereoAudio>,
+    /// The file second `audio` starts at: past 0 when only the seconds a scene plays are decoded.
+    pub audio_from: f64,
+    /// The whole file's length in seconds.
+    pub file_seconds: f64,
     /// Optional pre-separated 4-stem PCM buffers for stem-aware mixing, drum dropouts, and
     /// vocal-only ducking.
     pub stems: Option<ExternalStemBuffers>,
@@ -1088,6 +1092,8 @@ impl MixerTrack {
             id: name.clone(),
             name,
             audio,
+            audio_from: 0.0,
+            file_seconds: duration,
             stems: None,
             stem_mix: None,
             start_seconds: 0.0,
@@ -1139,6 +1145,23 @@ impl MixerTrack {
         sample_rate: u32,
         scene_bpm: Option<f64>,
     ) -> Self {
+        Self::from_layer_sound(
+            layer,
+            range,
+            ClipSound::whole(audio),
+            sample_rate,
+            scene_bpm,
+        )
+    }
+
+    /// [`Self::from_layer_with_bpm`] playing `sound`, which may be only a part of its file.
+    fn from_layer_sound(
+        layer: Layer,
+        range: MediaPlaybackRange,
+        sound: ClipSound,
+        sample_rate: u32,
+        scene_bpm: Option<f64>,
+    ) -> Self {
         let sr_u32 = sample_rate.max(1);
         let sr = sr_u32 as f64;
         let pan = layer
@@ -1163,7 +1186,7 @@ impl MixerTrack {
 
         // Clamp J/L-cut duration cleanly against actual decoded audio duration.
         let mut duration_seconds = range.duration.max(0.0);
-        let audio_dur = audio.duration_seconds();
+        let audio_dur = sound.file_seconds;
         if !reverse && audio_dur > 0.0 && (layer.audio_lead_s > 0.0 || layer.audio_trail_s > 0.0) {
             let max_play = ((audio_dur - range.offset).max(0.0)) / speed.max(0.01);
             duration_seconds = duration_seconds.min(max_play);
@@ -1196,7 +1219,9 @@ impl MixerTrack {
         Self {
             id: layer.id.clone(),
             name: layer.name.clone(),
-            audio,
+            audio: sound.audio,
+            audio_from: sound.from,
+            file_seconds: sound.file_seconds,
             stems: None,
             stem_mix,
             start_seconds: range.start,
@@ -1515,7 +1540,7 @@ impl MixerTrack {
     /// Maps a scene timestamp in seconds to a source buffer timestamp in seconds. Takes the
     /// track's `media_clock`.
     pub(crate) fn file_time_at(&self, scene_time: f64, clock: Option<&MediaClock<'_>>) -> f64 {
-        let audio_dur = self.audio.duration_seconds();
+        let audio_dur = self.file_seconds;
         if let Some(layer) = &self.layer
             && let Some(clock) = clock
         {
@@ -1563,6 +1588,18 @@ impl MixerTrack {
                 out
             }
         }
+    }
+
+    /// The first and last file second this track plays, read along its clock.
+    fn file_span(&self) -> (f64, f64) {
+        let clock = self.media_clock();
+        let steps = (self.duration_seconds / 0.05).ceil().max(1.0) as usize;
+        (0..=steps)
+            .map(|i| self.start_seconds + self.duration_seconds * i as f64 / steps as f64)
+            .map(|time| self.file_time_at(time, clock.as_ref()))
+            .fold((f64::INFINITY, 0.0), |(from, to), at| {
+                (at.min(from), at.max(to))
+            })
     }
 
     /// Renders `num_frames` starting at `start_sample` (at `output_sample_rate`) and accumulates
@@ -1717,7 +1754,8 @@ impl MixerTrack {
                         scratch_r[i] = 0.0;
                     } else {
                         let src_t = t0 + dt * i as f64;
-                        let (sl, sr_val) = wsola.next_sample(&self.audio, src_t * audio_sr);
+                        let (sl, sr_val) =
+                            wsola.next_sample(&self.audio, (src_t - self.audio_from) * audio_sr);
                         scratch_l[i] = sl;
                         scratch_r[i] = sr_val;
                     }
@@ -1730,7 +1768,9 @@ impl MixerTrack {
                         scratch_r[i] = 0.0;
                     } else {
                         let src_t = t0 + dt * i as f64;
-                        let (sl, sr_val) = self.audio.sample_cubic(src_t * audio_sr);
+                        let (sl, sr_val) = self
+                            .audio
+                            .sample_cubic((src_t - self.audio_from) * audio_sr);
                         scratch_l[i] = sl;
                         scratch_r[i] = sr_val;
                     }
@@ -1873,6 +1913,50 @@ pub struct AudioMixer {
     auto_voice_key: Vec<f32>,
 }
 
+/// Whether nothing of a layer can be heard: at volume 0 with no volume move.
+fn is_silent(layer: &Layer) -> bool {
+    layer.volume <= 0.0 && !animates_volume(layer)
+}
+
+/// Files longer than this (s) are decoded only where a scene plays them. A video's sound is read
+/// for the mix alone; a song is also listened to for its beat, so it is read whole while the
+/// cache can keep it.
+const LONG_VIDEO_SECONDS: f64 = 30.0;
+const LONG_SONG_SECONDS: f64 = 300.0;
+
+/// The sound `layer` plays in `ranges`: the whole file, or only the seconds used of a long one.
+fn layer_sound(
+    layer: &Layer,
+    ranges: &[MediaPlaybackRange],
+    path: &Path,
+    cache: &DecodedClipCache,
+) -> Result<ClipSound, AudioError> {
+    let long = if layer.layer_type == LayerType::Video {
+        LONG_VIDEO_SECONDS
+    } else {
+        LONG_SONG_SECONDS
+    };
+    if let Some(file_seconds) = cache.file_seconds(path)?.filter(|s| *s > long) {
+        let unread = ClipSound {
+            audio: Arc::new(StereoAudio::silence(0, cache.target_sample_rate())),
+            from: 0.0,
+            file_seconds,
+        };
+        let (from, to) = ranges
+            .iter()
+            .map(|range| {
+                let rate = cache.target_sample_rate();
+                MixerTrack::from_layer_sound(layer.clone(), *range, unread.clone(), rate, None)
+                    .file_span()
+            })
+            .fold((f64::INFINITY, 0.0), |(a, b), (from, to)| {
+                (from.min(a), to.max(b))
+            });
+        return cache.get_or_decode_part(path, file_seconds, (from, to));
+    }
+    cache.get_or_decode(path).map(ClipSound::whole)
+}
+
 /// A scene's sound, with one plain sentence for each layer whose sound is missing from it.
 pub struct SceneMix {
     pub mixer: AudioMixer,
@@ -1934,8 +2018,12 @@ impl AudioMixer {
         let mut problems = Vec::new();
 
         for (layer, ranges) in sounding_layers(scene) {
-            let audio = match find(&layer.src).map(|path| cache.get_or_decode(&path)) {
-                Some(Ok(audio)) => audio,
+            if is_silent(layer) {
+                continue;
+            }
+            let read = find(&layer.src).map(|path| layer_sound(layer, &ranges, &path, cache));
+            let sound = match read {
+                Some(Ok(sound)) => sound,
                 Some(Err(error)) => {
                     problems.push(format!(
                         "the sound of \"{}\" could not be read: {error}",
@@ -1951,16 +2039,17 @@ impl AudioMixer {
                     continue;
                 }
             };
-            if audio.left.is_empty() {
+            if sound.audio.left.is_empty() {
                 continue;
             }
             let stems = find_stems(layer);
             for range in ranges {
-                let mut track = MixerTrack::from_layer(
+                let mut track = MixerTrack::from_layer_sound(
                     layer.clone(),
                     range,
-                    Arc::clone(&audio),
+                    sound.clone(),
                     config.sample_rate,
+                    None,
                 );
                 if let Some(ref s) = stems {
                     track = track.with_stems(s.clone());

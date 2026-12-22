@@ -567,16 +567,6 @@ pub fn trim_place(place: &LimiterPlace) -> PeakPlace {
     }
 }
 
-/// A dip place_sounds put under a new effect: how deep, how long, where, and on which layers.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RoomDip {
-    pub db: f64,
-    pub seconds: f64,
-    pub from: f64,
-    pub to: f64,
-    pub layers: Vec<String>,
-}
-
 /// One new effect's room in the mix (`roomForPlaced`'s entries).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomEntry {
@@ -588,14 +578,14 @@ pub struct RoomEntry {
     pub over_db: Option<f64>,
     pub factor: f64,
     pub volume: f64,
-    pub dip: Option<RoomDip>,
-    pub why: Option<String>,
+    /// Why the effect came down.
+    pub why: String,
 }
 
 impl RoomEntry {
-    /// The receipt's stored shape: `{layer, at, ownDbfs, restDbfs, overDb, factor, volume, dip?, why?}`.
+    /// The receipt's stored shape: `{layer, at, ownDbfs, restDbfs, overDb, factor, volume, why}`.
     pub fn to_json(&self) -> Value {
-        let mut out = json!({
+        json!({
             "layer": self.layer,
             "at": self.at,
             "ownDbfs": self.own_dbfs,
@@ -603,17 +593,8 @@ impl RoomEntry {
             "overDb": self.over_db,
             "factor": self.factor,
             "volume": self.volume,
-        });
-        if let Some(dip) = &self.dip {
-            out["dip"] = json!({
-                "db": dip.db, "seconds": dip.seconds, "from": dip.from, "to": dip.to,
-                "layers": dip.layers,
-            });
-        }
-        if let Some(why) = &self.why {
-            out["why"] = json!(why);
-        }
-        out
+            "why": self.why,
+        })
     }
 }
 
@@ -732,29 +713,8 @@ pub fn room_line(entry: &RoomEntry) -> String {
             if over > 0.0 { "+" } else { "" }
         ),
     };
-    let dip = entry.dip.as_ref().map_or(String::new(), |dip| {
-        format!(
-            "{} {} {} dB for {} s ({}-{} s), ",
-            dip.layers.join(", "),
-            if dip.layers.len() == 1 { "dips" } else { "dip" },
-            dip.db,
-            dip.seconds,
-            dip.from,
-            dip.to
-        )
-    });
-    let down = if entry.factor < 1.0 {
-        format!(
-            "x{} -> volume {}{}",
-            entry.factor,
-            entry.volume,
-            entry
-                .why
-                .as_ref()
-                .map_or(String::new(), |why| format!(" ({why})"))
-        )
-    } else {
-        format!("it keeps volume {}", entry.volume)
-    };
-    format!("{} {level} at {} s: {dip}{down}", entry.layer, entry.at)
+    format!(
+        "{} {level} at {} s: x{} -> volume {} ({})",
+        entry.layer, entry.at, entry.factor, entry.volume, entry.why
+    )
 }

@@ -833,6 +833,84 @@ fn scene_mixer_evaluates_animated_volume_media_timing_and_scrub_reset() {
 }
 
 #[test]
+fn a_long_clip_is_decoded_only_where_it_is_heard_and_sounds_the_same() {
+    let dir = std::env::temp_dir().join(format!("kino-audio-part-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 32 s that never repeat: a sine that climbs, at 44.1 kHz so the part is resampled too.
+    let wav = dir.join("film.wav");
+    let rate = 44_100.0;
+    let climb: Vec<f32> = (0..(rate * 32.0) as usize)
+        .map(|i| i as f64 / rate)
+        .map(|t| 0.4 * (2.0 * PI * (200.0 * t + 15.0 * t * t)).sin() as f32)
+        .collect();
+    let film = StereoAudio::new(climb.clone(), climb, 44_100, 44_100, 2);
+    write_wav_file(&wav, &film, WavSampleFormat::Float32).unwrap();
+    for (name, codec) in [
+        ("film.m4a", "aac"),
+        ("film.mp3", "libmp3lame"),
+        ("film.webm", "libopus"),
+    ] {
+        let made = std::process::Command::new(kino_schema::tools::media_tool("ffmpeg"))
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&wav)
+            .args(["-c:a", codec])
+            .arg(dir.join(name))
+            .status()
+            .expect("FFmpeg is installed");
+        assert!(made.success());
+    }
+    for name in ["film.wav", "film.m4a", "film.mp3", "film.webm"] {
+        let path = dir.join(name);
+        let whole = decode_media_sound(&path, OUTPUT_SAMPLE_RATE)
+            .unwrap()
+            .unwrap();
+        let part = crate::decode::decode_media_sound_part(&path, OUTPUT_SAMPLE_RATE, (20.0, 25.0));
+        let part = part.unwrap().unwrap();
+        assert_eq!(part.len(), 240_000, "{name}");
+        // WebM keeps its times in whole milliseconds, so its part may sit that far off.
+        let slack = if name == "film.webm" { 48 } else { 0 };
+        let off = (962_400 - slack..=962_400 + slack)
+            .map(|at| {
+                let pairs = part.left[2_400..].iter().zip(&whole.left[at..]);
+                rms(&pairs.map(|(a, b)| a - b).collect::<Vec<f32>>())
+            })
+            .fold(f64::MAX, f64::min);
+        assert!(off < 0.02, "{name} is off by {off}");
+    }
+
+    let mut scene = kino_schema::create_scene();
+    scene.duration = 6.0;
+    let mut loud = create_layer(LayerType::Video);
+    loud.src = "film.wav".to_string();
+    (loud.media_start, loud.media_duration, loud.media_offset) = (1.0, 3.0, 21.0);
+    loud.media_source_duration = 32.0;
+    loud.volume = 0.8;
+    let mut silent = loud.clone();
+    (silent.id, silent.src, silent.volume) = ("mute".into(), "not a sound file".into(), 0.0);
+    scene.layers = vec![silent, loud];
+    let cache = DecodedClipCache::default_budget();
+    let find = |src: &str| Some(dir.join(src));
+    let mix = AudioMixer::from_scene(&scene, find, &cache, MixerConfig::default());
+    assert!(
+        mix.problems.is_empty(),
+        "a silent clip is not opened: {:?}",
+        mix.problems
+    );
+    assert!(
+        cache.stats().current_bytes <= 10 * 48_000 * 8,
+        "10 of 32 s are read"
+    );
+    let heard = { mix.mixer }.render_all(6.0);
+    let from = (0.5 * 48_000.0) as usize;
+    let whole = cache.get_or_decode(&wav).unwrap();
+    let off: Vec<f32> = (0..96_000)
+        .map(|i| heard.left[48_000 + from + i] - 0.8 * whole.left[21 * 48_000 + from + i])
+        .collect();
+    assert!(rms(&off) < 0.001, "{}", rms(&off));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn realtime_256_frame_pull_blocks_respect_limiter_ceiling() {
     let loud_a = Arc::new(synth_stereo_sine(
         OUTPUT_SAMPLE_RATE,

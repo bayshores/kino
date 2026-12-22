@@ -62,6 +62,8 @@ const MIX_LIMIT: usize = 12;
 const SEARCH_TIMEOUT_SECS: u64 = 60;
 const GRACE_MS: u64 = 8_000;
 const DOWNLOAD_TIMEOUT_SECS: u64 = 90;
+/// An imported song is taken whole up to this length; a longer upload gives its first part.
+const IMPORT_SECONDS: usize = 900;
 const TASTE_KEPT: usize = 60;
 const WORDS_KEPT: usize = 100;
 const DECODE_RATE: u32 = 22_050;
@@ -3457,10 +3459,12 @@ async fn fetch_listenbrainz_tag(
 
 // ---- Download, measure and preview --------------------------------------------------------
 
+/// The song's file in `folder`: `whole` for an import, else what measuring needs.
 async fn download_candidate(
     svc: &AgentService,
     candidate: &Value,
     folder: &Path,
+    whole: bool,
 ) -> Result<PathBuf, String> {
     let source = candidate["source"].as_str().unwrap_or("");
     let id = candidate["id"].as_str().unwrap_or("");
@@ -3490,11 +3494,19 @@ async fn download_candidate(
             "--no-write-thumbnail",
             "--no-write-info-json",
             "-f",
-            "ba/b",
-            "--download-sections",
-            &format!("*0-{MEASURE_SECONDS}"),
+            if whole { "ba[ext=m4a]/ba/b" } else { "ba/b" },
         ] {
             args.push(flag.into());
+        }
+        let length = candidate["seconds"].as_f64().unwrap_or(0.0);
+        let most = if whole {
+            IMPORT_SECONDS
+        } else {
+            MEASURE_SECONDS
+        };
+        if !whole || length <= 0.0 || length > most as f64 {
+            args.push("--download-sections".into());
+            args.push(format!("*0-{most}").into());
         }
         let ffmpeg = kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path;
         if ffmpeg.is_absolute() {
@@ -3567,6 +3579,83 @@ async fn download_candidate(
     let path = folder.join(format!("song.{ext}"));
     fs::write(&path, &bytes).map_err(|e| format!("Could not write temporary song: {e}"))?;
     Ok(path)
+}
+
+/// `project import` of a song the soundtrack finder listed (`yt:<id>`, its link or
+/// `archive:<id>`): the whole song, with its credit and its beat measured. None when the open
+/// project has no such candidate.
+pub(crate) async fn import_song(
+    svc: &AgentService,
+    file: &str,
+    project_id: Option<&str>,
+) -> Option<Result<ToolResponse, AgentError>> {
+    let project_id = project_id?;
+    let id = crate::inspire::extract_ref_id(file).unwrap_or_else(|| file.trim().to_string());
+    let state = svc.agent_state().read(project_id).await.ok()?;
+    let song = (state.extra.get("soundtrack")?["candidates"].as_array()?)
+        .iter()
+        .find(|c| c["id"].as_str() == Some(&id))?;
+    Some(import_candidate(svc, song, &id, project_id).await)
+}
+
+async fn import_candidate(
+    svc: &AgentService,
+    song: &Value,
+    id: &str,
+    project_id: &str,
+) -> Result<ToolResponse, AgentError> {
+    let said = |key: &str| song[key].as_str().unwrap_or_default().to_string();
+    let (title, creator, page) = (said("title"), said("creator"), said("page"));
+    let kept = (svc.media().read_all_records().unwrap_or_default())
+        .into_iter()
+        .find(|r| {
+            r.extra.get("credit").is_some_and(|c| c["id"] == json!(id))
+                && svc.media().media_path(&r.id).is_file()
+        });
+    let made = match kept {
+        Some(record) => crate::media_import::ImportedMedia { record, note: None },
+        None => {
+            let folder = std::env::temp_dir().join(format!("kino-song-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&folder)?;
+            let made = async {
+                let file = (download_candidate(svc, song, &folder, true).await)
+                    .map_err(|why| AgentError::Internal(format!("{id} was not imported: {why}")))?;
+                let end = file.extension().map_or("m4a".into(), |e| e.to_string_lossy());
+                let name = format!("{title}.{end}");
+                let mut credit = json!({ "source": song["source"], "id": id, "title": title,
+                    "creator": creator, "page": page,
+                    "license": song["license"].as_str().unwrap_or("unknown"),
+                    "line": format!("\"{title}\" by {creator} ({})", if page.is_empty() { id } else { &page }) });
+                if song["verified"] == json!(true) {
+                    credit["verified"] = json!(true);
+                }
+                let fields = Map::from_iter([("credit".to_string(), credit)]);
+                let project = Some(project_id.to_string());
+                crate::media_import::import_for_project_with(
+                    svc, &file, Some(&name), project, fields,
+                )
+                .await
+            }
+            .await;
+            let _ = fs::remove_dir_all(&folder);
+            made?
+        }
+    };
+    let path = svc.media().media_path(&made.record.id);
+    let measured =
+        tokio::task::spawn_blocking(move || crate::audio_measure::measure(&path, true)).await;
+    let beat = match measured {
+        Ok(Ok((beats, _))) if beats.bpm.is_some() => {
+            format!("\n{:.0} BPM", beats.bpm.unwrap_or_default())
+        }
+        _ => String::new(),
+    };
+    let line = made.record.extra["credit"]["line"].as_str().unwrap_or(id);
+    let text = format!(
+        "{}{beat}\ncredit kept with the file: {line}.",
+        crate::media_import::imported_text(&made, None)
+    );
+    Ok(ToolResponse::ok(json!({ "media": &made.record }), text))
 }
 
 async fn read_bounded_body(
@@ -3684,7 +3773,7 @@ async fn measure_candidate(svc: &AgentService, candidate: &Value) -> Result<Valu
     let folder = std::env::temp_dir().join(format!("kino-sound-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&folder).map_err(|e| format!("Could not create temp dir: {e}"))?;
     let outcome = async {
-        let file = download_candidate(svc, candidate, &folder).await?;
+        let file = download_candidate(svc, candidate, &folder, false).await?;
         let data_dir = svc.config().data_dir.clone();
         let cand_id = candidate["id"].as_str().unwrap_or("").to_string();
         tokio::task::spawn_blocking(move || {
@@ -5990,7 +6079,8 @@ mod tests {
         fs::write(
             &ytdlp_stub,
             format!(
-                "#!/bin/sh\ncase \"$*\" in\n  *--playlist-end*) cat '{}' ;;\n  *) cat '{}' ;;\nesac\n",
+                "#!/bin/sh\ncase \"$*\" in\n  *ext=m4a*) while [ \"$1\" != -o ]; do shift; done; cp '{}' \"$(dirname \"$2\")/song.wav\" ;;\n  *--playlist-end*) cat '{}' ;;\n  *) cat '{}' ;;\nesac\n",
+                wav_path.display(),
                 ytdlp_mix.display(),
                 ytdlp_results.display()
             ),
@@ -6261,24 +6351,44 @@ mod tests {
             "Night Drive by Example Artist"
         );
 
-        // 7. Import the drop WAV with matching credit.id and verify audio_measure::song_facts
-        //    and order/status song-drop payoff drafting read the soundtrack candidates seamlessly!
-        let imported = crate::media_import::import_media_file_with(
-            svc.media(),
-            &wav_path,
-            Some("Night Drive.wav"),
-            Some(pid.clone()),
-            {
-                let mut extra = Map::new();
-                extra.insert("credit".into(), json!({ "id": "yt:def12345678" }));
-                extra.insert("duration".into(), json!(36.0));
-                extra
-            },
-        )
-        .await
-        .expect("import song");
-        let song_file = svc.media().media_path(&imported.record.id);
-        crate::audio_measure::measure(&song_file, true).expect("measure sidecars");
+        // 7. The call the answer names imports the whole song with its credit and measures its
+        //    beat; song_facts and the song-drop payoff read the found song from it.
+        assert_eq!(
+            named.next.as_deref(),
+            Some("project {\"action\":\"import\",\"file\":\"yt:def12345678\"}")
+        );
+        let import = json!({ "project": pid, "action": "import", "file": "yt:def12345678" });
+        let imported = svc
+            .call(ToolVerb::Project, import.clone(), agent.clone())
+            .await
+            .expect("import song");
+        assert!(
+            imported.ok
+                && imported.text.contains("\n120 BPM")
+                && imported
+                    .text
+                    .contains("credit kept with the file: \"Night Drive\" by Example Artist"),
+            "{}",
+            imported.text
+        );
+        let record = &imported.data["media"];
+        assert_eq!(record["credit"]["id"], "yt:def12345678");
+
+        // The whole song's map, by the file's name, with no layer that plays it.
+        let look =
+            json!({ "project": pid, "mode": "motion", "ref": "sound", "layer": "Night Drive" });
+        let mapped = (svc.call(ToolVerb::Look, look, agent.clone()).await).expect("song map");
+        for part in [
+            "tempo 120",
+            "4 beats a bar",
+            "drops at: 16.",
+            "loudest hits at",
+        ] {
+            assert!(mapped.text.contains(part), "{part}: {}", mapped.text);
+        }
+
+        let again = svc.call(ToolVerb::Project, import, agent.clone()).await;
+        assert_eq!(again.expect("again").data["media"]["id"], record["id"]);
 
         let facts = crate::audio_measure::song_facts(&svc, &pid, &state)
             .expect("song_facts reads candidate persisted by soundtrack_finder");
@@ -6676,7 +6786,7 @@ mod tests {
             "url": format!("{good_base}/redirect.mp3"),
             "filetype": "mp3"
         });
-        let err = download_candidate(&svc, &cand, &ws.path)
+        let err = download_candidate(&svc, &cand, &ws.path, false)
             .await
             .expect_err("disallowed redirect must be refused");
         assert!(

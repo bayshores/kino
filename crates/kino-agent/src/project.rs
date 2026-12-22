@@ -725,6 +725,19 @@ async fn import_media(
     if let Some(imported) = crate::inspire_sounds::import(svc, file).await {
         return imported;
     }
+    // A song from library {topic:"soundtrack"}: the whole song with its credit and its beat.
+    let project_id = resolve_project_id(svc, input, caller).ok();
+    let song = crate::soundtrack_finder::import_song(svc, file, project_id.as_deref()).await;
+    if let Some(imported) = song {
+        return imported;
+    }
+    if let Some(id) = crate::inspire::extract_ref_id(file)
+        .filter(|_| file.contains("yt:") || file.contains("youtu"))
+    {
+        return Err(AgentError::InvalidInput(format!(
+            "{id} is not in this project's found songs yet. library {{topic:\"soundtrack\", song:\"{id}\"}} finds it; then project {{action:\"import\", file:\"{id}\"}} imports it with its credit."
+        )));
+    }
     // A Wikimedia Commons file (commons:<id>, its page or its file link): downloaded at 1080p
     // at most, with its author and license as its credit.
     if crate::commons::is_file(file) {

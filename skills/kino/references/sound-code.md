@@ -32,6 +32,7 @@ or crowd, a real recording is better: `library {topic:"inspire", kind:"sounds"}`
 
 - Shape: `hit(t, at, attack, fall)`, `step(a, b, x)`, `mix`, `clamp`, `gain(db)`, `note(midi)`, `pan(x, -1..1)`.
 - Sources: `noise(seed)()`, `pink(seed)()`, `random(seed)()`, `osc("sine|saw|square|triangle")(hz)`.
+- `dry_run:true` runs the code and says what it would sound like in numbers, or what is wrong.
 - Bodies: `modes([[hz, seconds, amount], ...], level)(x)` rings like a solid thing when `x` hits it. Longer
   blows build up far over `x`: `level` (such as 0.5) is the peak it comes out at, so mix with that number;
   `string(lowest)(x, hz, seconds, bright)`; `convolve(a, b)` hears one recording through another.

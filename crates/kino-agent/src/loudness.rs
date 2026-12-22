@@ -356,7 +356,7 @@ pub(crate) fn auto_lead(
         let song = kino_audio_plan::common::told_music(layer)
             .unwrap_or_else(|| is_song(&path, &track.audio, layer.layer_type == LayerType::Audio));
         if song {
-            let lufs = span_lufs(&track.audio, from, to);
+            let lufs = span_lufs(&track.audio, from - track.audio_from, to - track.audio_from);
             match songs.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, song)) => {
                     song.seconds += played;

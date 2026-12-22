@@ -1219,6 +1219,19 @@ mod tests {
             None,
         );
         assert!(blown.expect_err("not a number").contains("from 0.050 s on"));
+        // A list of the wrong shape is named, not called silence.
+        for list in [
+            "[[[190, 0.12, 1], [415, 0.07, 0.6]]]",
+            "[190, 0.12, 1]",
+            "190",
+        ] {
+            let code = format!("const b = modes({list}); function sample(t) {{ return b(1); }}");
+            let said = made(&code, json!({}), None).expect_err("a wrong list");
+            assert!(
+                said.contains("modes wants [[hz, seconds, amount], ...]"),
+                "{said}"
+            );
+        }
         let guide = concat!(
             include_str!("../../../skills/kino/references/sound-code.md"),
             include_str!("../../../skills/kino/references/data-lists.md")
@@ -1314,6 +1327,22 @@ mod tests {
         let (said, _) =
             edit(json!({ "op": "set_cues", "cues": [{ "name": "a", "time": 1 }] })).await;
         assert!(!said.contains("sound \"clicks\""), "made once: {said}");
+        // A dry run runs the code: it says what was heard and saves nothing, or names the mistake.
+        for (code, ok, says) in [
+            (code, true, "sound \"dry\": "),
+            (
+                "function sample(t) { return missing(t); }",
+                false,
+                "missing",
+            ),
+        ] {
+            let op = json!({ "op": "make_sound", "name": "dry", "dur": 0.3,
+                "params": { "high": 440 }, "code": code });
+            let input = json!({ "project": project, "dryRun": true, "ops": [op] });
+            let caller = CallerContext::for_channel("test");
+            let said = (svc.call(ToolVerb::Edit, input, caller).await).expect("dry run");
+            assert!(said.ok == ok && said.text.contains(says), "{}", said.text);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

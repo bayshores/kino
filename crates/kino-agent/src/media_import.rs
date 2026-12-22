@@ -701,6 +701,9 @@ fn megabytes(bytes: u64) -> String {
     format!("{} MB", (bytes as f64 / (1024.0 * 1024.0)).round())
 }
 
+/// An imported sound this long is taken for a song.
+const SONG_SECONDS: f64 = 20.0;
+
 /// The answer an agent reads: the file's facts and the edit that places it. A Rive file's edit
 /// makes its layer `frame` big (the video's width and height).
 pub fn imported_text(made: &ImportedMedia, frame: Option<(f64, f64)>) -> String {
@@ -757,6 +760,12 @@ pub fn imported_text(made: &ImportedMedia, frame: Option<(f64, f64)>) -> String 
     }
     if kind == "video" {
         text.push_str(&format!("\n{}", shots_line(record)));
+    }
+    if kind == "audio" && duration.is_some_and(|d| d >= SONG_SECONDS) {
+        text.push_str(&format!(
+            "\n{}",
+            crate::sound_map::whole_song_call(&record.id)
+        ));
     }
     if let Some(carried) = record.extra.get("renderCredits") {
         let count = carried["sources"].as_array().map_or(0, Vec::len);
