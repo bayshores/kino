@@ -6974,6 +6974,14 @@ done
             "{}",
             board.text
         );
+        // The next call is a board that saves as it stands.
+        let mut ready = board.data["nextCall"]["input"].clone();
+        ready["project"] = json!(pid);
+        ready["dryRun"] = json!(true);
+        let sent = Box::pin(svc.call(ToolVerb::Edit, ready, caller.clone()))
+            .await
+            .expect("the ready board");
+        assert!(sent.ok, "{} | {:?}", sent.text, board.next);
         let draft = json!({ "project": pid, "quality": "draft", "format": "png" });
         let held = Box::pin(svc.call(ToolVerb::Render, draft, caller.clone()))
             .await
@@ -7970,9 +7978,15 @@ done
             (refused.code.as_str(), refused.message.as_str()),
             (
                 "move_needed",
-                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
+                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). A film meant to be plain says why on one of them instead (move {none:\"<3 words or more>\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
             )
         );
+        // A written reason to stay plain is a choice made, as a documentary makes it.
+        let mut quiet = board_a.shots.clone();
+        quiet[0].move_spec = Some(kino_schema::BoardMove::Plain {
+            none: "quiet documentary, plain cuts".into(),
+        });
+        assert!(crate::move_picks::moves_needed(&quiet, &Default::default(), None).is_none());
         let mut board_a = board_a;
         board_a.shots[0].move_spec = Some(kino_schema::BoardMove::Designed {
             kind: kino_schema::BoardMoveKind::Camera,

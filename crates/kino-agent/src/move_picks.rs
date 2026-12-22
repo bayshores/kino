@@ -524,7 +524,13 @@ pub(crate) fn moves_needed(
         .filter(|(_, entry)| entry.role.is_some_and(|role| KEY_ROLES.contains(&role)))
         .map(|(index, _)| index + 1)
         .collect();
-    let plain = |n: usize| matches!(shots[n - 1].move_spec, None | Some(BoardMove::Plain { .. }));
+    // A key shot kept plain with a written reason (a quiet or documentary film) is a choice; the
+    // bare "cut" is not one.
+    let plain = |n: usize| match &shots[n - 1].move_spec {
+        None => true,
+        Some(BoardMove::Plain { none }) => none.split_whitespace().count() < 3,
+        Some(_) => false,
+    };
     if keys.is_empty() || keys.iter().any(|n| !plain(*n)) {
         return None;
     }
@@ -576,7 +582,7 @@ pub(crate) fn moves_needed(
     let s = if keys.len() == 1 { "" } else { "s" };
     Some((
         format!(
-            "no designed move on the {named} (shot{s} {}). Give {which} a move of its own {{kind, own:\"<what happens, made of what>\"}} (built as a GPU program), or a designed one {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). Fits: {}.",
+            "no designed move on the {named} (shot{s} {}). Give {which} a move of its own {{kind, own:\"<what happens, made of what>\"}} (built as a GPU program), or a designed one {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). A film meant to be plain says why on one of them instead (move {{none:\"<3 words or more>\"}}). Fits: {}.",
             numbers.join(", "),
             each.join("; ")
         ),

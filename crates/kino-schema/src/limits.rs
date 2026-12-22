@@ -121,6 +121,8 @@ pub const SOURCE_MAX_TEXT: usize = 8_000;
 pub const BOARD_MAX_SHOTS: usize = 60;
 pub const BOARD_MAX_WHAT: usize = 40;
 pub const BOARD_MAX_WHY: usize = 100;
+/// A shot's own move in words (move.own): what happens and what it is made of.
+pub const BOARD_MAX_OWN: usize = 200;
 pub const BOARD_MAX_CALLS: usize = 6;
 pub const BOARD_MAX_CALL: usize = 100;
 pub const BOARD_MAX_OPEN: usize = 3;

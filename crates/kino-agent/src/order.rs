@@ -1667,6 +1667,83 @@ pub(crate) fn refuse_out_of_order(
     ))
 }
 
+/// A board op for what the refused edit was adding, ready to send: a shot from each time a new
+/// picture or text comes on, with its media and words, over the music it had. The agent corrects
+/// it instead of writing it from nothing.
+fn board_from(before: &Document, after: &Document) -> Value {
+    let none = json!({ "op": "board", "music": "none", "shots": [{ "cue": 0, "dur": 5 }] });
+    let Some(scene) = after.scenes.iter().find(|s| !s.is_component) else {
+        return none;
+    };
+    let placed: BTreeSet<&str> = before
+        .scenes
+        .iter()
+        .flat_map(|scene| scene.layers.iter().map(|layer| layer.id.as_str()))
+        .collect();
+    let music = scene
+        .layers
+        .iter()
+        .filter(|l| l.layer_type == LayerType::Audio && l.src.starts_with("/api/media/"))
+        .filter_map(|l| {
+            let range = kino_anim::playback::media_playback_range(l, scene.duration)?;
+            Some((l, range.start, range.end))
+        })
+        .max_by(|a, b| (a.2 - a.1).total_cmp(&(b.2 - b.1)));
+    let (from, to) = music.map_or((0.0, scene.duration), |(_, from, to)| (from, to));
+    let new: Vec<_> = scene
+        .layers
+        .iter()
+        .filter(|l| !placed.contains(l.id.as_str()))
+        .filter(|l| {
+            matches!(
+                l.layer_type,
+                LayerType::Video | LayerType::Image | LayerType::Text
+            )
+        })
+        .collect();
+    let tenth = |t: f64| (t * 10.0).round() / 10.0;
+    let mut cuts = vec![from];
+    for layer in &new {
+        let steps = ((to - from) * 10.0).ceil().max(0.0) as usize;
+        if let Some(on) = (0..steps)
+            .map(|i| from + i as f64 / 10.0)
+            .find(|t| crate::bare_gaps::visible_at(layer, *t + 0.01))
+        {
+            cuts.push(tenth(on));
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| *a - *b < 0.5);
+    cuts.truncate(24);
+    let shots: Vec<Value> = (cuts.iter().enumerate())
+        .map(|(i, &cue)| {
+            let end = cuts.get(i + 1).copied().unwrap_or(to);
+            let mid = (cue + end) / 2.0;
+            let on = || new.iter().filter(|l| crate::bare_gaps::visible_at(l, mid));
+            let mut shot = json!({ "cue": cue, "dur": ((end - cue) * 1000.0).round() / 1000.0 });
+            let picture = on()
+                .filter(|l| l.src.starts_with("/api/media/"))
+                .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)));
+            if let Some(picture) = picture {
+                shot["media"] = json!(picture.src);
+                if picture.layer_type == LayerType::Video {
+                    shot["in"] = json!(tenth(picture.media_offset));
+                }
+            }
+            let words: Vec<&str> = on()
+                .filter(|l| l.layer_type == LayerType::Text)
+                .map(|l| l.text.trim())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if !words.is_empty() {
+                shot["text"] = json!(words.join(" ").chars().take(200).collect::<String>());
+            }
+            shot
+        })
+        .collect();
+    json!({ "op": "board", "music": music.map_or("none", |(l, ..)| l.src.as_str()), "shots": shots })
+}
+
 /// The first build or the first cut before the storyboard: `board_needed`. The saved board is
 /// read from the document the edit started from, so an edit that saves the board and cuts in one
 /// call is refused whole.
@@ -1682,7 +1759,10 @@ pub(crate) fn refuse_before_board(
     {
         return None;
     }
-    let gate = board_gate(state, settings, caller, after, before.board.is_some())?;
+    let mut gate = board_gate(state, settings, caller, after, before.board.is_some())?;
+    if before.board.is_none() {
+        gate.input = json!({ "ops": [board_from(before, after)] });
+    }
     let placed: BTreeSet<&str> = before
         .scenes
         .iter()

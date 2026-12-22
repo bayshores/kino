@@ -244,7 +244,7 @@ fn windows_of(layer: &Layer) -> Option<Vec<(f64, f64)>> {
 
 /// What Hide, Show and the media's own window leave visible at `time` (evaluate_layer's
 /// `visible` for a layer without playback windows).
-fn visible_at(layer: &Layer, time: f64) -> bool {
+pub(crate) fn visible_at(layer: &Layer, time: f64) -> bool {
     kino_anim::resolve_playback(layer, time).visible
         && kino_anim::media_frame_state(layer, time).visible
         && kino_anim::visible_by_operations(&layer.animations, time)
