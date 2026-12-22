@@ -169,6 +169,34 @@ fn text_a_program_recolors_is_measured_as_drawn() {
 }
 
 #[test]
+fn a_hidden_layer_a_program_reads_is_not_on_screen_for_a_check() {
+    let one = |shown: bool| {
+        let mut ink = text("ink", "Made by hand", 130.0, 64.0, "#121212");
+        ink.visible = shown;
+        let code = "//! input ink\nfn paint(uv: vec2f) -> vec4f { return mix(layer(uv), vec4f(1.0), ink(uv).a); }";
+        let inputs = BTreeMap::from([("ink".to_string(), "ink".to_string())]);
+        let mut wall = backdrop("#101010");
+        let made = create_program_animation(code, inputs, &wall, 3.0, "fx", &BTreeMap::new());
+        wall.animations
+            .push(Animation::Effect(made.expect("a program")));
+        let title = text("title", "Over it", 140.0, 64.0, "#ffffff");
+        let codes = [
+            "contrast",
+            "text_collision",
+            "text_ghost",
+            RULES[0],
+            RULES[1],
+        ];
+        findings(&film(vec![wall, ink, title], 3.0), &codes)
+    };
+    assert!(!one(true).is_empty(), "shown, it is judged");
+    let ink: Vec<Finding> = (one(false).into_iter())
+        .filter(|f| f.item_id.as_deref() != Some("title"))
+        .collect();
+    assert!(ink.is_empty(), "{ink:?}");
+}
+
+#[test]
 fn words_a_program_moves_are_judged_where_it_draws_them_and_while_they_read() {
     let one = |ground: &str, fill: &str, body: &str| {
         let code = format!("fn paint(uv: vec2f) -> vec4f {{ {body} }}");

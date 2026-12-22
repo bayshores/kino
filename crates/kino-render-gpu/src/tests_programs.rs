@@ -136,6 +136,81 @@ fn a_program_paints_reads_other_layers_and_the_shape() {
 }
 
 #[test]
+fn a_hidden_layer_or_group_is_there_for_the_program_that_reads_it() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let read = "//! input ink\nfn paint(uv: vec2f) -> vec4f { return over(ink(uv), vec4f(1.0)); }";
+    let mut doc = stage(read, &[("ink", "dot")]);
+    let layers = &mut doc.scenes[0].layers;
+    [layers[0].x, layers[0].y] = [60.0, 50.0];
+    let seen = draw(&mut comp, &doc, 1.0).expect("draws");
+    doc.scenes[0].layers[0].visible = false;
+    let hidden = draw(&mut comp, &doc, 1.0).expect("draws");
+    assert_eq!(seen, hidden, "the program sees the same circle");
+    assert!(near(at(&hidden, 90, 80), [0, 0, 255]));
+
+    // A hidden group with a moving circle in it, beside one that hides itself.
+    let mut doc = stage(read, &[("ink", "map")]);
+    let scene = &mut doc.scenes[0];
+    let mut map = create_layer_with_id(LayerType::Group, "map");
+    map.visible = false;
+    [map.x, map.y] = [0.0, 0.0];
+    let mut off = scene.layers[0].clone();
+    (off.id, off.visible) = ("off".into(), false);
+    [off.x, off.y] = [50.0, 50.0];
+    for layer in [&mut scene.layers[0], &mut off] {
+        layer.parent_id = Some("map".into());
+    }
+    scene.layers[0].animations = vec![
+        serde_json::from_value(serde_json::json!({
+            "kind": "custom", "id": "go", "name": "go", "start": 0.0, "duration": 1.0,
+            "easing": "linear", "from": {"x": 220.0}, "to": {"x": 95.0}
+        }))
+        .expect("an animation"),
+    ];
+    scene.layers.push(off);
+    scene.layers.push(map);
+    let frame = draw(&mut comp, &doc, 2.0).expect("draws");
+    assert!(near(at(&frame, 125, 80), [0, 0, 255]), "it moved here");
+    assert!(near(at(&frame, 60, 80), [255, 255, 255]), "still hidden");
+    assert!(near(at(&frame, 250, 80), [0, 0, 0]), "not on screen itself");
+}
+
+#[test]
+fn a_wide_read_of_a_steep_layer_is_even() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    // One pixel down covers ten of the layer, whose stripes are two high.
+    let stripes = |read: &str| {
+        format!(
+            "//! input lines\nfn paint(uv: vec2f) -> vec4f {{ let at = vec2f(uv.x, fract(uv.y * 10.0)); return vec4f({read}.rgb, 1.0); }}"
+        )
+    };
+    let spread = |comp: &mut GpuCompositor, read: &str| {
+        let mut doc = stage(&stripes(read), &[("lines", "dot")]);
+        let lines = &mut doc.scenes[0].layers[0];
+        [lines.x, lines.y, lines.width, lines.height] = [0.0, 0.0, 320.0, 180.0];
+        lines.visible = false;
+        let made = create_program_animation(
+            "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(step(0.5, fract(uv.y * size.y / 4.0))), 1.0); }",
+            BTreeMap::new(),
+            lines,
+            4.0,
+            "stripes",
+            &BTreeMap::new(),
+        );
+        lines.animations = vec![Animation::Effect(
+            made.expect("the program's settings read"),
+        )];
+        let frame = draw(comp, &doc, 1.0).expect("draws");
+        let column: Vec<u8> = (50..110).map(|y| at(&frame, 100, y)[0]).collect();
+        column.iter().max().unwrap() - column.iter().min().unwrap()
+    };
+    let plain = spread(&mut comp, "lines_fit(at)");
+    let wide = spread(&mut comp, "lines_fit_wide(at, dpdx(uv), dpdy(uv) * 10.0)");
+    assert!(plain > 200, "one point a pixel makes stripes: {plain}");
+    assert!(wide < 60, "the whole patch does not: {wide}");
+}
+
+#[test]
 fn dots_and_surfaces_at_rest_are_the_layer() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     for code in [

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use kino_anim::{
     PROGRAM_EFFECT, background_layer, create_program_animation, definition_of,
-    normalize_parameters_of, relink_inputs,
+    normalize_parameters_of, relink_inputs, runs_on,
 };
 use kino_program::{FROM_SHOT, Header, MAX_LETTERS, MAX_SOLID_LETTERS, Units, is_shot_input};
 use kino_schema::{Animation, Document, EffectAnimation, KeepStill, Layer, LayerType, Scene};
@@ -135,9 +135,9 @@ fn check_shots(
             layer.name, layer.name
         )));
     }
-    if effect.keep_still != Some(KeepStill::Off) {
+    if effect.keep_still != Some(KeepStill::Off) || runs_on(effect) {
         return Err(problem(format!(
-            "The transition on {} plays only from its start to its end: leave keepStill \"off\".",
+            "The transition on {} plays only from its start to its end: leave keepStill \"off\" and hold out.",
             layer.name
         )));
     }

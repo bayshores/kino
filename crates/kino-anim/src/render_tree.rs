@@ -46,6 +46,7 @@ use crate::playback::{
     media_sound_time, resolve_playback,
 };
 use crate::still::hold_programs;
+use crate::unseen::take_marks;
 
 /// Options controlling `build_render_tree`.
 #[derive(Default)]
@@ -598,6 +599,8 @@ fn evaluate_media_for(layer: &Layer, time: f64, design: bool) -> Option<RenderMe
 }
 
 struct TreeBuildCtx<'a> {
+    /// Hidden layers that a program reads: in the tree, not on screen.
+    unseen: &'a HashSet<String>,
     items: &'a [TreeItem<'a>],
     scene: &'a Scene,
     time: f64,
@@ -1769,8 +1772,41 @@ fn with_boil_step(mut extra: Value, time: f64) -> Value {
     extra
 }
 
-/// Resolves sibling paint order, mask groups, and adjacent sibling masks.
+/// The nodes of some siblings: those on screen, then the hidden ones that a program reads.
 fn build_siblings(
+    indices: &[usize],
+    bctx: &TreeBuildCtx<'_>,
+    parent_world: Affine2D,
+    parent_world_z: f64,
+    mask_group: Option<&Layer>,
+    audio_tracks: &mut Vec<RenderAudioTrack>,
+) -> Result<Vec<RenderNode>, AnimError> {
+    let mut nodes = build_shown(
+        indices,
+        bctx,
+        parent_world,
+        parent_world_z,
+        mask_group,
+        audio_tracks,
+    )?;
+    if bctx.unseen.is_empty() {
+        return Ok(nodes);
+    }
+    for &idx in indices {
+        if bctx.unseen.contains(&bctx.items[idx].layer.id) {
+            // Nobody hears what is in it either.
+            let mut unheard = Vec::new();
+            let mut node = build_node(idx, bctx, parent_world, parent_world_z, &mut unheard)?;
+            node.visible = false;
+            node.world_bounds = None;
+            nodes.push(node);
+        }
+    }
+    Ok(nodes)
+}
+
+/// Resolves sibling paint order, mask groups, and adjacent sibling masks.
+fn build_shown(
     indices: &[usize],
     bctx: &TreeBuildCtx<'_>,
     parent_world: Affine2D,
@@ -1781,12 +1817,13 @@ fn build_siblings(
     let items = bctx.items;
     let time = bctx.time;
     let opts = bctx.opts;
+    let shown = |i: usize| items[i].layer.visible && !bctx.unseen.contains(&items[i].layer.id);
     if let Some(group_layer) = mask_group
         && let Some(pos) = indices.iter().position(|&i| items[i].layer.is_mask)
     {
         let mask_idx = indices[pos];
         let mask_layer = items[mask_idx].layer;
-        if mask_layer.visible {
+        if shown(mask_idx) {
             if mask_switched_off(mask_layer, time, opts.design) {
                 let rest: Vec<usize> = indices
                     .iter()
@@ -1794,7 +1831,7 @@ fn build_siblings(
                     .filter(|&(i, _)| i != pos)
                     .map(|(_, &idx)| idx)
                     .collect();
-                return build_siblings(
+                return build_shown(
                     &rest,
                     bctx,
                     parent_world,
@@ -1803,7 +1840,7 @@ fn build_siblings(
                     audio_tracks,
                 );
             }
-            let mut below = build_siblings(
+            let mut below = build_shown(
                 &indices[..pos],
                 bctx,
                 parent_world,
@@ -1812,12 +1849,12 @@ fn build_siblings(
                 audio_tracks,
             )?;
             let above_indices = &indices[pos + 1..];
-            if !above_indices.iter().any(|&i| items[i].layer.visible) {
+            if !above_indices.iter().any(|&i| shown(i)) {
                 return Ok(below);
             }
             let (invert, mode) = mask_style(mask_layer, Some(group_layer));
             let mask_node = build_node(mask_idx, bctx, parent_world, parent_world_z, audio_tracks)?;
-            let masked_children = build_siblings(
+            let masked_children = build_shown(
                 above_indices,
                 bctx,
                 parent_world,
@@ -1892,11 +1929,7 @@ fn build_siblings(
         }
     }
 
-    let visible_indices: Vec<usize> = indices
-        .iter()
-        .copied()
-        .filter(|&i| items[i].layer.visible)
-        .collect();
+    let visible_indices: Vec<usize> = indices.iter().copied().filter(|&i| shown(i)).collect();
     let mut output = Vec::with_capacity(visible_indices.len());
     let mut i = 0usize;
     while i < visible_indices.len() {
@@ -2072,10 +2105,12 @@ pub fn build_render_tree_for_scene_with_reduced_motion(
             hold_programs(&mut layer.animations);
         }
     }
+    let unseen = take_marks(&mut drawn.layers);
     let background = background_paint_at(&drawn, time, opts.design)?;
     let (items, roots) = build_layer_hierarchy(&drawn.layers)?;
     let mut audio_tracks = Vec::new();
     let bctx = TreeBuildCtx {
+        unseen: &unseen,
         items: &items,
         scene: &drawn,
         time,

@@ -23,6 +23,18 @@ fn a_paint_program_compiles_with_its_settings() {
 }
 
 #[test]
+fn only_a_real_use_of_the_music_counts_as_hearing_it() {
+    let hears = |code: &str| {
+        let header = compile(code).unwrap().header;
+        (header.hears_sound, header.hears_beat)
+    };
+    let own = "fn wave(band: f32) -> f32 { return band * 2.0; }\nfn paint(uv: vec2f) -> vec4f { let bar = rect(uv, vec2f(0.1), 0.0); var beat = fract(time); return vec4f(bar, beat, wave(uv.x), 1.0); }";
+    assert_eq!(hears(own), (false, false), "names of its own");
+    let deep = "fn pump() -> f32 { return bar + band(2); }\nfn paint(uv: vec2f) -> vec4f { return layer(uv) * pump(); }";
+    assert_eq!(hears(deep), (true, true), "read inside a function");
+}
+
+#[test]
 fn every_library_function_and_form_compiles() {
     compile(
         "//! input other\n//! steps 4\n//! spill\nfn step(uv: vec2f) -> vec4f { return max(was(uv) * 0.98, vec4f(layer(uv).a) + step(0.5, uv.x) * 0.0); }\n\
@@ -32,7 +44,7 @@ fn every_library_function_and_form_compiles() {
            let b = palette(a.x, vec3f(0.5), vec3f(0.5), vec3f(1.0), vec3f(0.0)) + hsv(a.y, 1.0, 1.0) + oklch(0.7, 0.1, 2.0) + hash3(uv);\n\
            let c = edge(uv) + depth(uv) + band(3) + fbm(uv) + fbm3(vec3f(uv, 1.0)) + noise3(vec3f(uv, time)) + hash(uv) + hash1(1.0);\n\
            let d = smin(circle(uv, 0.2), rect(uv, vec2f(0.1), 0.02), 0.1) + line(uv, vec2f(0.0), vec2f(1.0)) + spring(1.0) + remap(c, 0.0, 1.0, 0.0, 2.0) + ease_in(1.0) + ease_out(1.0) + ease_both(1.0);\n\
-           let e = over(before(0.1, uv) + after(0.1, uv), behind(uv)) + soft(uv, 9.0) + soft_behind(uv, 9.0) + state2(uv) + layer_mirror(uv) + layer_wrap(uv) + layer_hold(uv) + other(uv) + other_fit(uv);\n\
+           let e = over(before(0.1, uv) + after(0.1, uv), behind(uv)) + soft(uv, 9.0) + soft_behind(uv, 9.0) + state2(uv) + layer_mirror(uv) + layer_wrap(uv) + layer_hold(uv) + layer_wide(uv, dpdx(uv), dpdy(uv)) + other_wide(uv, uv, uv) + other_fit_wide(uv, uv, uv) + other(uv) + other_fit(uv);\n\
            return vec4f(lit(b, normal, vec3f(0.0, -1.0, 1.0)) * d + TAU * PI, lum(e.rgb));\n\
          }",
     )

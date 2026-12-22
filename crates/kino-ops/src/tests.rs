@@ -3227,6 +3227,12 @@ fn a_program_is_added_changed_copied_and_checked() {
         .expect("changed")
         .document;
     assert_eq!(effect(&hotter, 0).to["heat"], 4.0);
+    let mut ends = add(code, json!({"clip": "Clip"}));
+    (ends["duration"], ends["hold"]) = (json!(1), json!(true));
+    let held = run(&doc, ends).expect("added").document;
+    assert!(kino_anim::runs_on(&effect(&held, 0)));
+    let stops = run(&held, update(json!({"hold": false}))).expect("changed");
+    assert!(!kino_anim::runs_on(&effect(&stops.document, 0)));
     let swapped = code
         .replace("* heat", "* heat * glow")
         .replace("//! input", "//! param glow 0..1 = 0.5\n//! input");

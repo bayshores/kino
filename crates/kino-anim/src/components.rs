@@ -18,6 +18,7 @@ use crate::evaluate::{
 };
 use crate::playback::get_scene_playback_duration;
 use crate::still::{hold_programs, is_reduced};
+use crate::unseen::{Read, mark};
 
 /// Maximum nested component expansion depth.
 pub const MAX_COMPONENT_DEPTH: usize = 16;
@@ -850,6 +851,8 @@ struct InstanceFrame<'a> {
     own_overrides: Option<OverrideMap>,
     component_path_prefix: String,
     wrapper_overridden: bool,
+    /// A program reads this instance, or something around it, even when it is hidden.
+    needed: bool,
 }
 
 fn materialize_instance(
@@ -967,6 +970,10 @@ fn materialize_instance(
         frame.preserve_root_animations,
     )?;
     let wrapper_visible = wrapper.visible;
+    let unseen = !ctx.fresh_ids && !wrapper_visible && frame.needed;
+    if unseen {
+        mark(&mut wrapper, instance.visible);
+    }
     ctx.output_layers.push(wrapper);
     if ctx.output_layers.len() > MAX_EXPANDED_LAYERS {
         return Err(fail_component(format!(
@@ -1001,6 +1008,9 @@ fn materialize_instance(
     )?;
     background.stroke_width = 0.0;
     background.visible = wrapper_visible;
+    if unseen {
+        mark(&mut background, true);
+    }
     let mut child_windows = frame.playback_windows.clone();
     let mut held_window = window;
     held_window.hold = true;
@@ -1026,6 +1036,7 @@ fn materialize_instance(
     let source_layers = apply_component_overrides(original_layers, frame.overrides.as_ref());
     let source_by_id: HashMap<&str, &Layer> =
         source_layers.iter().map(|l| (l.id.as_str(), l)).collect();
+    let read = Read::of(&source_layers, &source_by_id);
 
     let overridden_by_owner = |index: usize| -> bool {
         let Some(ref own) = frame.own_overrides else {
@@ -1078,6 +1089,7 @@ fn materialize_instance(
         };
         let visible = effective_visibility(source_layer, &source_by_id, wrapper_visible)?;
         let windows = inherited_windows(source_layer, &source_by_id, &child_windows, child_offset)?;
+        let needed = unseen || read.needs(source_layer, &source_by_id);
 
         if source_layer.layer_type == LayerType::Component {
             let nested_wrapper_id = layer_ids[&source_layer.id].clone();
@@ -1118,6 +1130,7 @@ fn materialize_instance(
                     },
                     component_path_prefix: component_path,
                     wrapper_overridden: overridden_by_owner(index),
+                    needed,
                 },
             )?;
             continue;
@@ -1127,6 +1140,9 @@ fn materialize_instance(
         copied.id = layer_ids[&source_layer.id].clone();
         copied.parent_id = next_parent;
         copied.visible = visible;
+        if needed && !ctx.fresh_ids {
+            mark(&mut copied, source_layer.visible);
+        }
         copied.playback_windows = windows;
         copied.media_start = add_time(
             copied.media_start,
@@ -1189,6 +1205,7 @@ pub fn expand_components(
     let (used_layer_ids, used_animation_ids) = collect_used_ids(document);
     let scene_layers_by_id: HashMap<&str, &Layer> =
         scene.layers.iter().map(|l| (l.id.as_str(), l)).collect();
+    let read = Read::of(&scene.layers, &scene_layers_by_id);
 
     let mut ctx = MaterializeCtx {
         document,
@@ -1209,6 +1226,9 @@ pub fn expand_components(
             copied.playback_windows = inherited_windows(layer, &scene_layers_by_id, &[], 0.0)?;
             if !options.fresh_ids {
                 copied.visible = effective_visibility(layer, &scene_layers_by_id, true)?;
+                if !copied.visible && read.needs(layer, &scene_layers_by_id) {
+                    mark(&mut copied, layer.visible);
+                }
             }
             ctx.output_layers.push(copied);
             continue;
@@ -1234,6 +1254,7 @@ pub fn expand_components(
                 own_overrides: layer.component_overrides.clone(),
                 component_path_prefix: String::new(),
                 wrapper_overridden: false,
+                needed: read.needs(layer, &scene_layers_by_id),
             },
         )?;
     }

@@ -723,6 +723,26 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
 }
 
 #[test]
+fn a_held_program_keeps_its_last_settings_while_its_clock_runs_on() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "r");
+    let code = "//! param heat 0..4 = 0\nfn paint(uv: vec2f) -> vec4f { return layer(uv) * heat; }";
+    let to = BTreeMap::from([("heat".into(), json!(4.0))]);
+    let made = crate::create_program_animation(code, BTreeMap::new(), &layer, 6.0, "p", &to);
+    let mut made = made.unwrap();
+    (made.start, made.duration) = (1.0, 2.0);
+    made.from = Some(BTreeMap::from([("heat".into(), json!(0.0))]));
+    made.keep_still = Some(KeepStill::Off);
+    layer.animations = vec![Animation::Effect(made.clone())];
+    assert!(effects_at(&layer, 5.0).unwrap().is_empty(), "it stops");
+    made.extra.insert("hold".into(), json!(true));
+    layer.animations = vec![Animation::Effect(made)];
+    assert!(effects_at(&layer, 0.5).unwrap().is_empty(), "not before");
+    let held = &effects_at(&layer, 5.0).unwrap()[0];
+    assert_eq!(held.parameters["heat"], json!(4.0));
+    assert_eq!((held.time, held.progress), (4.0, 1.0));
+}
+
+#[test]
 fn render_tree_covers_components_masks_tilt_wipes_finish_and_bounds() {
     let mut scene = create_scene_with_id("s1");
     scene.width = 1920.0;
