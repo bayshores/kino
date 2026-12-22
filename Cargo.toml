@@ -137,3 +137,26 @@ opt-level = 2
 
 [profile.dev.package.symphonia]
 opt-level = 2
+
+# Reading and writing pictures: at level 0 one offscreen frame of the app takes half a second,
+# too slow to photograph a transition.
+[profile.dev.package.gpui_platform_apple]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.weezl]
+opt-level = 2
+
+[profile.dev.package."gif@0.14.2"]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
