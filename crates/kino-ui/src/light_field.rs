@@ -1,0 +1,1349 @@
+//! The one soft light behind the whole window. Its color says what the edit is doing: orange while
+//! an agent edits, teal and blue while it mixes sound, blue when it is the person's turn, green
+//! when a film is saved or ready, red for a problem.
+//!
+//! How it flows: `mood_of` reads the state, `LightField` asks a background task for that mood's
+//! picture (drawn once, then kept), and `layer` paints it over the full window, fading each new
+//! picture in above the ones already showing. `spill_color` and `melt_edges` join the video to it:
+//! the video's own color tints the field past its edge, and its last pixels turn transparent.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, Context, IntoElement, ObjectFit, ParentElement, RenderImage, Styled, StyledImage,
+    Task, Window, div, img,
+};
+use image::{Frame, RgbaImage};
+use kino_agent::swarm::SwarmWorkerStatus;
+use smallvec::smallvec;
+
+use crate::motion::{CubicBezier, REDUCED_FADE, motion_reduced};
+use crate::state::{AppScreen, AppState, DecisionKind, StageMode};
+use crate::theme::{KinoTheme, ThemeMode};
+
+/// Size of a field picture. One side stays over 512 px, so GPUI gives it a texture of its own and
+/// its edges never pick up pixels of a neighbor.
+pub const FIELD_W: usize = 720;
+pub const FIELD_H: usize = 470;
+/// How long the light takes to change.
+pub const LIGHT_FADE: Duration = Duration::from_millis(1400);
+/// The part of the video's width (its last 72 of 1120 px) that melts into the field.
+pub const MELT: f32 = 72.0 / 1120.0;
+/// The part of a full-width film's width (60 of 1440 px) that melts at its top and bottom.
+const MELT_FILM: f32 = 60.0 / 1440.0;
+
+/// The space the shapes are placed in; the picture is stretched over the window.
+const SPACE_W: f32 = 1440.0;
+const SPACE_H: f32 = 940.0;
+/// The light is computed on a grid this coarse and blended between: it has no detail finer.
+const CELL: usize = 8;
+const GRID_W: usize = SPACE_W as usize / CELL + 1;
+const GRID_H: usize = SPACE_H as usize / CELL + 2;
+/// Pictures kept (1.4 MB each).
+const KEPT: usize = 12;
+/// Pictures fading at once; a further change waits for the oldest fade to end.
+const MAX_LAYERS: usize = 4;
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+const LIGHT_EASE: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
+
+/// What the light says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mood {
+    /// Home, with the prompt.
+    Home,
+    /// Home with the projects lined up.
+    Line,
+    /// Home with the tools open.
+    Tools,
+    /// The agent works and the video has no picture yet.
+    Draft,
+    /// The agent edits.
+    Cut,
+    /// Several agents edit.
+    Team,
+    /// The agent works on the sound.
+    Mix,
+    /// The person picks one of several pictures.
+    Pick,
+    /// The person's answer or first note is awaited.
+    Wait,
+    /// The film is being saved.
+    Save,
+    /// The cut is ready, or the film is saved.
+    Done,
+    /// Something went wrong.
+    Stop,
+    /// Settings.
+    Set,
+    /// The film plays over the full window.
+    Play,
+}
+
+impl Mood {
+    pub const ALL: [Self; 14] = [
+        Self::Home,
+        Self::Line,
+        Self::Tools,
+        Self::Draft,
+        Self::Cut,
+        Self::Team,
+        Self::Mix,
+        Self::Pick,
+        Self::Wait,
+        Self::Save,
+        Self::Done,
+        Self::Stop,
+        Self::Set,
+        Self::Play,
+    ];
+
+    /// Whether the video is on screen, so its color reaches the field.
+    fn takes_spill(self) -> bool {
+        !matches!(self, Self::Home | Self::Line | Self::Tools | Self::Set)
+    }
+}
+
+/// The mood for what the app shows and what the agents do now.
+pub fn mood_of(state: &AppState) -> Mood {
+    match state.screen {
+        AppScreen::Settings(_) => return Mood::Set,
+        AppScreen::Projects => return Mood::Line,
+        AppScreen::YourVideo => {}
+    }
+    if state.stage_mode == StageMode::NewVideo {
+        return if state.tools_open {
+            Mood::Tools
+        } else if state.home_vault_open {
+            Mood::Line
+        } else {
+            Mood::Home
+        };
+    }
+    if let StageMode::Decision(kind) = state.stage_mode {
+        return match kind {
+            DecisionKind::Pick
+            | DecisionKind::Variants
+            | DecisionKind::Judge
+            | DecisionKind::TrySketch => Mood::Pick,
+            DecisionKind::Stop | DecisionKind::Approval | DecisionKind::TryQuestion => Mood::Wait,
+        };
+    }
+    if state.playing && state.stage_mode == StageMode::Live {
+        return Mood::Play;
+    }
+    if has_problem(state) {
+        return Mood::Stop;
+    }
+    if state.voice.active_render.is_some() {
+        return Mood::Save;
+    }
+    if state.render_done.is_some() {
+        return Mood::Done;
+    }
+    if awaits_person(state) {
+        return Mood::Wait;
+    }
+    let workers = active_workers(state);
+    let working = state.voice.working || workers > 0 || state.crew.iter().any(|c| c.working);
+    if working {
+        return if workers > 1 {
+            Mood::Team
+        } else if works_on_sound(state) {
+            Mood::Mix
+        } else if state.stage_awaiting_visuals() {
+            Mood::Draft
+        } else {
+            Mood::Cut
+        };
+    }
+    if state.video_empty() {
+        Mood::Wait
+    } else {
+        Mood::Done
+    }
+}
+
+fn has_problem(state: &AppState) -> bool {
+    let render_failed = state
+        .status_flash
+        .as_deref()
+        .is_some_and(|t| t.starts_with("Render failed") || t.starts_with("Could not start render"));
+    let team_failed = shown_swarm(state).is_some_and(|workers| {
+        workers
+            .iter()
+            .any(|w| w.status == SwarmWorkerStatus::Failed)
+            && !workers.iter().any(|w| w.status.is_active())
+    });
+    let no_agent = state.agent_missing.is_some() && !state.voice.working && !state.held;
+    render_failed || team_failed || no_agent
+}
+
+/// The agent stopped for the person: it is paused, or a plan, an approval or a need is open.
+fn awaits_person(state: &AppState) -> bool {
+    state.held
+        || state
+            .plan_progress
+            .as_ref()
+            .is_some_and(|p| p.total > 0 && p.awaiting_approval)
+        || state.needs_items.iter().any(|n| !n.elsewhere)
+        || state.notes_view.needs.iter().any(|n| n.answered.is_none())
+}
+
+fn shown_swarm(state: &AppState) -> Option<&[kino_agent::swarm::SwarmWorkerState]> {
+    state
+        .swarm_session
+        .as_ref()
+        .filter(|s| state.swarm_strip_dismissed_id.as_deref() != Some(s.id.as_str()))
+        .map(|s| s.workers.as_slice())
+}
+
+fn active_workers(state: &AppState) -> usize {
+    shown_swarm(state).map_or(0, |w| w.iter().filter(|w| w.status.is_active()).count())
+}
+
+/// The running step (or, between calls, the phase line) names sound or music.
+fn works_on_sound(state: &AppState) -> bool {
+    const WORDS: [&str; 11] = [
+        "sound",
+        "sounds",
+        "soundtrack",
+        "music",
+        "song",
+        "songs",
+        "audio",
+        "sfx",
+        "mix",
+        "mixing",
+        "voiceover",
+    ];
+    let says = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| WORDS.iter().any(|known| w.eq_ignore_ascii_case(known)))
+    };
+    let mut running = state.live_steps.iter().filter(|s| !s.done).peekable();
+    if running.peek().is_some() {
+        return running.any(|s| says(&s.summary) || says(&s.detail));
+    }
+    says(&state.voice.work_phase) || says(&state.voice.headline)
+}
+
+/// Where the video sits, as fractions of the window. Give the place it settles at, not every step
+/// of a move: a new place asks for a new picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Default for StageRect {
+    fn default() -> Self {
+        Self {
+            left: 0.0,
+            top: 0.0,
+            right: 1120.0 / SPACE_W,
+            bottom: 630.0 / SPACE_H,
+        }
+    }
+}
+
+impl StageRect {
+    /// The rectangle of `bounds` in a window of `window_w` by `window_h`.
+    pub fn of_window(bounds: [f32; 4], window_w: f32, window_h: f32) -> Self {
+        let (w, h) = (window_w.max(1.0), window_h.max(1.0));
+        let [x, y, width, height] = bounds;
+        Self {
+            left: x / w,
+            top: y / h,
+            right: (x + width) / w,
+            bottom: (y + height) / h,
+        }
+    }
+
+    /// Whole percents: smaller moves keep the same picture.
+    fn percents(self) -> [i16; 4] {
+        [self.left, self.top, self.right, self.bottom]
+            .map(|v| (v.clamp(-1.0, 2.0) * 100.0).round() as i16)
+    }
+}
+
+/// What one field picture depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FieldKey {
+    mood: Mood,
+    light: bool,
+    /// The video's color and its place in percents of the window.
+    spill: Option<([u8; 3], [i16; 4])>,
+}
+
+impl FieldKey {
+    fn new(mood: Mood, light: bool, spill: Option<[u8; 3]>, stage: StageRect) -> Self {
+        let place = if mood == Mood::Play {
+            [0; 4]
+        } else {
+            stage.percents()
+        };
+        Self {
+            mood,
+            light,
+            spill: spill.filter(|_| mood.takes_spill()).map(|c| (c, place)),
+        }
+    }
+}
+
+/// Colors from the faintest light to the strongest, as sRGB hex.
+type Ramp = [u32; 4];
+
+/// One ribbon of light: `path` points are x, y, width and strength. `near` colors it, `far` is a
+/// neighboring color it drifts to and back.
+struct Shape {
+    path: &'static [[f32; 4]],
+    seed: f32,
+    dark: [Ramp; 2],
+    light: [Ramp; 2],
+    /// Strength of the dark colors.
+    gain: f32,
+    /// Full strength is measured under the video only (from y 630 down).
+    below_video: bool,
+}
+
+const DARK: f32 = 0.38;
+const RAMP_STOPS: [f32; 4] = [0.0, 0.35, 0.7, 1.0];
+
+const ORANGE: [Ramp; 2] = [
+    [0x110605, 0x300f07, 0x78290d, 0xbd4c12],
+    [0x10060a, 0x300d12, 0x6c1d1a, 0xa03a1c],
+];
+const TEAL: [Ramp; 2] = [
+    [0x061319, 0x08303c, 0x0b5a68, 0x12788a],
+    [0x071022, 0x0b2449, 0x104479, 0x17609a],
+];
+const CALL_BLUE: [Ramp; 2] = [
+    [0x080c1a, 0x10204a, 0x1b4196, 0x2a62d2],
+    [0x07101c, 0x0c2744, 0x134a7a, 0x1c6aa8],
+];
+const BLUE: [Ramp; 2] = [
+    [0x070a12, 0x0f1c38, 0x1d3f78, 0x3568b8],
+    [0x060d14, 0x0c2436, 0x16476a, 0x2873a4],
+];
+const GREEN: [Ramp; 2] = [
+    [0x06120c, 0x0b2a1a, 0x135032, 0x1d7348],
+    [0x06141a, 0x0b2a2e, 0x114a48, 0x186a5c],
+];
+const RED: [Ramp; 2] = [
+    [0x110508, 0x330b14, 0x7a1826, 0xb92c38],
+    [0x0e0510, 0x2a0c1c, 0x5c1630, 0x94253e],
+];
+
+const PALE_ORANGE: [Ramp; 2] = [
+    [0xf2eeea, 0xf1e2d8, 0xf1ceb9, 0xf0ba9b],
+    [0xf2edeb, 0xf0ded9, 0xefcac1, 0xeeb6a9],
+];
+const PALE_TEAL: [Ramp; 2] = [
+    [0xe7f0f1, 0xd4e8eb, 0xbbdfe5, 0xa2d6de],
+    [0xe8eef4, 0xd5e3f0, 0xbdd5ea, 0xa6c8e5],
+];
+const PALE_BLUE: [Ramp; 2] = [
+    [0xe9eef4, 0xd9e4f2, 0xc1d4ef, 0xa9c5ec],
+    [0xe7eff3, 0xd4e6ee, 0xbddbe9, 0xa5cfe3],
+];
+const PALE_GREEN: [Ramp; 2] = [
+    [0xe9f0ec, 0xd8e9df, 0xbfe2cc, 0xa5dab8],
+    [0xe6eff1, 0xd3e7e9, 0xbbe0de, 0xa2d8cf],
+];
+const PALE_RED: [Ramp; 2] = [
+    [0xf3eceb, 0xf2dddc, 0xf1c8c8, 0xf0b3b4],
+    [0xf2ecec, 0xefdcdc, 0xecc6c9, 0xe9b1b6],
+];
+
+/// The dim blue air over Home's dark light (its rain picture's own average color).
+const HOME_AIR: u32 = 0x061119;
+
+/// Where the light of each mood lies. `None`: Play has no ribbon, only the film's own color.
+fn shape(mood: Mood) -> Option<Shape> {
+    let shape = |path, seed, dark, light| Shape {
+        path,
+        seed,
+        dark,
+        light,
+        gain: DARK,
+        below_video: false,
+    };
+    Some(match mood {
+        Mood::Home => Shape {
+            gain: DARK * 0.9,
+            ..shape(
+                &[
+                    [-60., 960., 150., 0.5],
+                    [420., 930., 150., 0.8],
+                    [760., 900., 170., 1.0],
+                    [1150., 930., 150., 0.75],
+                    [1500., 960., 140., 0.5],
+                ],
+                1.3,
+                BLUE,
+                PALE_BLUE,
+            )
+        },
+        Mood::Line => Shape {
+            gain: DARK * 0.9,
+            ..shape(
+                &[
+                    [-60., 560., 160., 0.45],
+                    [400., 520., 200., 0.75],
+                    [720., 500., 250., 1.0],
+                    [1040., 520., 200., 0.75],
+                    [1500., 560., 160., 0.45],
+                ],
+                1.3,
+                BLUE,
+                PALE_BLUE,
+            )
+        },
+        Mood::Tools => Shape {
+            gain: DARK * 0.9,
+            ..shape(
+                &[
+                    [-60., 960., 130., 0.3],
+                    [420., 640., 200., 0.7],
+                    [720., 600., 230., 1.0],
+                    [1050., 640., 200., 0.7],
+                    [1500., 960., 130., 0.3],
+                ],
+                1.3,
+                BLUE,
+                PALE_BLUE,
+            )
+        },
+        Mood::Draft => shape(
+            &[
+                [60., 860., 110., 1.0],
+                [420., 870., 110., 0.7],
+                [900., 880., 90., 0.2],
+                [1290., 600., 120., 0.3],
+                [1290., 150., 150., 0.95],
+            ],
+            2.6,
+            ORANGE,
+            PALE_ORANGE,
+        ),
+        Mood::Cut => Shape {
+            below_video: true,
+            ..shape(
+                &[
+                    [330., 860., 80., 0.2],
+                    [570., 790., 130., 1.0],
+                    [960., 820., 100., 0.55],
+                    [1280., 690., 110., 0.4],
+                    [1340., 400., 120., 0.42],
+                    [1280., 130., 130., 0.8],
+                ],
+                0.4,
+                ORANGE,
+                PALE_ORANGE,
+            )
+        },
+        Mood::Team => shape(
+            &[
+                [110., 860., 90., 0.7],
+                [560., 790., 110., 1.0],
+                [840., 800., 90., 0.7],
+                [1010., 850., 90., 0.75],
+                [1290., 560., 150., 0.7],
+                [1290., 130., 130., 0.8],
+            ],
+            0.4,
+            ORANGE,
+            PALE_ORANGE,
+        ),
+        Mood::Mix => Shape {
+            below_video: true,
+            ..shape(
+                &[
+                    [0., 930., 100., 0.7],
+                    [560., 900., 120., 1.0],
+                    [1050., 880., 120., 0.75],
+                    [1300., 650., 150., 0.5],
+                    [1330., 330., 150., 0.6],
+                    [1290., 90., 150., 0.75],
+                ],
+                2.1,
+                TEAL,
+                PALE_TEAL,
+            )
+        },
+        Mood::Pick => shape(
+            &[
+                [180., 800., 120., 0.5],
+                [560., 800., 140., 0.6],
+                [960., 790., 130., 0.7],
+                [1290., 560., 150., 0.9],
+                [1290., 320., 170., 1.0],
+            ],
+            3.3,
+            BLUE,
+            PALE_BLUE,
+        ),
+        Mood::Wait => Shape {
+            below_video: true,
+            ..shape(
+                &[
+                    [300., 960., 120., 0.1],
+                    [1000., 900., 120., 0.2],
+                    [1300., 860., 130., 0.42],
+                    [1290., 340., 170., 1.0],
+                    [1330., 90., 150., 0.6],
+                ],
+                3.3,
+                CALL_BLUE,
+                PALE_BLUE,
+            )
+        },
+        Mood::Save => shape(
+            &[
+                [0., 820., 110., 1.0],
+                [330., 820., 110., 0.95],
+                [650., 830., 120., 1.0],
+                [800., 840., 60., 0.2],
+                [1290., 560., 110., 0.3],
+                [1290., 130., 150., 0.85],
+            ],
+            5.2,
+            GREEN,
+            PALE_GREEN,
+        ),
+        Mood::Done => Shape {
+            below_video: true,
+            ..shape(
+                &[
+                    [0., 900., 130., 0.6],
+                    [560., 860., 130., 0.8],
+                    [1050., 850., 130., 0.85],
+                    [1310., 620., 130., 0.6],
+                    [1330., 330., 130., 0.6],
+                    [1270., 110., 140., 1.0],
+                ],
+                5.2,
+                GREEN,
+                PALE_GREEN,
+            )
+        },
+        Mood::Stop => shape(
+            &[
+                [330., 960., 120., 0.12],
+                [1000., 900., 110., 0.25],
+                [1300., 840., 130., 0.4],
+                [1290., 330., 170., 1.0],
+                [1330., 90., 150., 0.6],
+            ],
+            3.3,
+            RED,
+            PALE_RED,
+        ),
+        Mood::Set => shape(
+            &[
+                [150., 900., 170., 0.35],
+                [420., 560., 200., 0.35],
+                [900., 420., 300., 1.0],
+                [1250., 240., 230., 0.8],
+            ],
+            3.9,
+            BLUE,
+            PALE_BLUE,
+        ),
+        Mood::Play => return None,
+    })
+}
+
+fn linear(hex: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| (((hex >> shift) & 0xff) as f32 / 255.0).powf(2.2))
+}
+
+fn linear_rgb(rgb: [u8; 3]) -> [f32; 3] {
+    rgb.map(|v| (f32::from(v) / 255.0).powf(2.2))
+}
+
+fn luminance(c: [f32; 3]) -> f32 {
+    c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2]
+}
+
+/// `a` moved toward `b` by `t`.
+fn blend(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn smooth(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
+}
+
+fn smoother(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    v * v * v * (v * (6.0 * v - 15.0) + 10.0)
+}
+
+/// Bends the space, so no light is a straight band.
+fn warp(x: f32, y: f32, s: f32) -> (f32, f32) {
+    (
+        x + 70.0 * (y / 210.0 + s).sin() + 34.0 * (x / 330.0 + y / 170.0 + s * 2.0).sin(),
+        y + 46.0 * (x / 260.0 + s * 1.7).sin() + 24.0 * (x / 140.0 - y / 300.0 + s).sin(),
+    )
+}
+
+/// Every point of the grid, row by row.
+fn grid() -> impl Iterator<Item = (f32, f32)> {
+    (0..GRID_H).flat_map(|j| (0..GRID_W).map(move |i| ((i * CELL) as f32, (j * CELL) as f32)))
+}
+
+/// Soft light that follows a path round its corners, 0 to 1 on every grid point.
+fn ribbon(shape: &Shape) -> Vec<f32> {
+    const STEPS: usize = 14;
+    let mut dabs: Vec<[f32; 4]> = Vec::with_capacity(shape.path.len() * STEPS);
+    for pair in shape.path.windows(2) {
+        dabs.extend((0..STEPS).map(|n| {
+            let t = n as f32 / STEPS as f32;
+            std::array::from_fn(|i| pair[0][i] + (pair[1][i] - pair[0][i]) * t)
+        }));
+    }
+    dabs.extend(shape.path.last());
+    let strongest = shape.path.iter().map(|p| p[3]).fold(0.0, f32::max);
+
+    let mut soft_top = 0.0_f32;
+    let mut light: Vec<(f32, f32)> = grid()
+        .map(|(x, y)| {
+            let (x, y) = warp(x, y, shape.seed);
+            let (mut top, mut soft) = (0.0_f32, 0.0_f32);
+            for [px, py, width, strength] in &dabs {
+                let width = width * 1.45;
+                let far = (x - px).powi(2) + (y - py).powi(2);
+                let g = strength * (-far / (2.0 * width * width)).exp();
+                top = top.max(g);
+                soft += g;
+            }
+            soft_top = soft_top.max(soft);
+            (top, soft)
+        })
+        .collect();
+    let mut full = 0.0_f32;
+    for ((_, y), (top, soft)) in grid().zip(&mut light) {
+        *top = 0.55 * *top + 0.45 * *soft / soft_top * strongest;
+        if y < SPACE_H && (!shape.below_video || y >= 630.0) {
+            full = full.max(*top);
+        }
+    }
+    light.iter().map(|(v, _)| smooth(v / full)).collect()
+}
+
+fn ramp_color(ramp: &[[f32; 3]; 4], v: f32) -> [f32; 3] {
+    for i in 1..4 {
+        if v <= RAMP_STOPS[i] {
+            let t = (v - RAMP_STOPS[i - 1]) / (RAMP_STOPS[i] - RAMP_STOPS[i - 1]);
+            return blend(ramp[i - 1], ramp[i], t.max(0.0));
+        }
+    }
+    ramp[3]
+}
+
+/// How far the neighboring color takes over, 0 to 1.
+fn drift(x: f32, y: f32, seed: f32) -> f32 {
+    let (x, y) = warp(x, y, seed + 1.0);
+    smooth(((x / 390.0 + seed).sin() + (y / 300.0 - x / 700.0 + seed * 1.3).cos() + 2.0) / 4.0)
+}
+
+/// The mood's light on every grid point, in linear color.
+fn field(mood: Mood, light: bool) -> Vec<[f32; 3]> {
+    let Some(shape) = shape(mood) else {
+        return vec![linear(if light { 0xeceeed } else { 0x0c0d0e }); GRID_W * GRID_H];
+    };
+    let [near, far] = if light { shape.light } else { shape.dark }.map(|ramp| ramp.map(linear));
+    let gain = if light { 1.0 } else { shape.gain };
+    let air = match mood {
+        Mood::Home | Mood::Line | Mood::Tools if !light => linear(HOME_AIR).map(|v| v * 0.62),
+        _ => [0.0; 3],
+    };
+    grid()
+        .zip(ribbon(&shape))
+        .map(|((x, y), v)| {
+            let color = blend(
+                ramp_color(&near, v),
+                ramp_color(&far, v),
+                drift(x, y, shape.seed),
+            );
+            std::array::from_fn(|i| color[i] * gain + air[i])
+        })
+        .collect()
+}
+
+/// Adds the video's color past its right and bottom edge, or, for Play, all over.
+fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
+    let Some((rgb, place)) = key.spill else {
+        return;
+    };
+    let mut tint = linear_rgb(rgb);
+    if key.light {
+        // On the light theme only the hue reaches the field, never the picture's darkness.
+        let top = tint.iter().copied().fold(0.0, f32::max);
+        if top < 0.004 {
+            return;
+        }
+        let strength = smooth(top / 0.08);
+        tint = tint.map(|v| 1.0 - (1.0 - (0.5 + 0.5 * v / top)) * strength);
+    } else {
+        // A bright video must not take the white text under 7:1.
+        let bright = luminance(tint);
+        let most = 0.2;
+        if bright > most {
+            tint = tint.map(|v| v * most / bright);
+        }
+    }
+    let [_, _, right, bottom] = place.map(|v| f32::from(v) / 100.0);
+    for ((x, y), color) in grid().zip(colors) {
+        if key.mood == Mood::Play {
+            let across = 0.8 + 0.2 * drift(x, y, 3.9);
+            let glow = across * (0.45 + 0.55 * (-((y - 470.0) / 360.0).powi(2)).exp());
+            *color = if key.light {
+                blend(*color, tint, 0.5 * glow)
+            } else {
+                std::array::from_fn(|i| color[i] * 0.5 + tint[i] * 0.42 * glow)
+            };
+            continue;
+        }
+        let past_right = (x - (right * SPACE_W - 60.0)).max(0.0);
+        let past_bottom = (y - (bottom * SPACE_H - 60.0)).max(0.0);
+        let near = 1.0 - smoother(past_right.hypot(past_bottom) / 190.0);
+        *color = if key.light {
+            blend(*color, tint, near * 0.45)
+        } else {
+            std::array::from_fn(|i| tint[i] * near * 0.36 + color[i] * (1.0 - near * 0.86))
+        };
+    }
+}
+
+/// Fixed grain of about one level, the same on every picture: dark ramps show no bands, and the
+/// grain holds still while two pictures cross-fade.
+fn grain(x: usize, y: usize) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
+    h ^= h >> 15;
+    let sum: u32 = h.to_le_bytes().iter().map(|b| u32::from(*b)).sum();
+    // Four even spreads of 0..255 add up to a near bell shape, 147 wide.
+    (sum as f32 - 510.0) / 147.0 * 1.2
+}
+
+/// One field picture as opaque BGRA pixels, `FIELD_W` by `FIELD_H`.
+fn paint(key: &FieldKey) -> Vec<u8> {
+    let mut colors = field(key.mood, key.light);
+    spill(&mut colors, key);
+    // Encoded before the blend: the blend then needs no power function for each pixel.
+    let levels: Vec<[f32; 3]> = colors
+        .iter()
+        .map(|c| [c[2], c[1], c[0]].map(|v| 255.0 * v.clamp(0.0, 1.0).powf(1.0 / 2.2)))
+        .collect();
+    let mut out = Vec::with_capacity(FIELD_W * FIELD_H * 4);
+    let across = SPACE_W / FIELD_W as f32 / CELL as f32;
+    let down = SPACE_H / FIELD_H as f32 / CELL as f32;
+    let mut row = vec![[0.0_f32; 3]; GRID_W];
+    for y in 0..FIELD_H {
+        let v = (y as f32 + 0.5) * down;
+        let j = (v as usize).min(GRID_H - 2);
+        for (i, cell) in row.iter_mut().enumerate() {
+            let above = levels[j * GRID_W + i];
+            *cell = blend(above, levels[(j + 1) * GRID_W + i], v - j as f32);
+        }
+        for x in 0..FIELD_W {
+            let u = (x as f32 + 0.5) * across;
+            let i = (u as usize).min(GRID_W - 2);
+            let noise = grain(x, y);
+            let [b, g, r] = blend(row[i], row[i + 1], u - i as f32)
+                .map(|v| (v + noise).round().clamp(0.0, 255.0) as u8);
+            out.extend_from_slice(&[b, g, r, 255]);
+        }
+    }
+    out
+}
+
+fn field_image(key: &FieldKey) -> Arc<RenderImage> {
+    let pixels = RgbaImage::from_raw(FIELD_W as u32, FIELD_H as u32, paint(key))
+        .expect("paint fills the picture");
+    Arc::new(RenderImage::new(smallvec![Frame::new(pixels)]))
+}
+
+/// Things fading in one above the other. The lowest one is always whole; a change adds on top of
+/// whatever shows, so it never jumps.
+struct FadeStack<T> {
+    items: Vec<(T, Option<Instant>)>,
+}
+
+impl<T> FadeStack<T> {
+    fn full(&self) -> bool {
+        self.items.len() >= MAX_LAYERS
+    }
+
+    fn top(&self) -> Option<&T> {
+        self.items.last().map(|(item, _)| item)
+    }
+
+    /// Adds `item` above the rest; the first one shows at once.
+    fn push(&mut self, item: T, now: Instant) {
+        let from = (!self.items.is_empty()).then_some(now);
+        self.items.push((item, from));
+    }
+
+    /// Drops what a whole item covers.
+    fn settle(&mut self, now: Instant, length: Duration) {
+        let whole = self
+            .items
+            .iter()
+            .rposition(|(_, from)| from.is_none_or(|from| now.duration_since(from) >= length));
+        if let Some(whole) = whole {
+            self.items.drain(..whole);
+            self.items[0].1 = None;
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.items.len() > 1
+    }
+
+    /// Each item from the back to the front with its opacity.
+    fn shown(&self, now: Instant, length: Duration) -> impl Iterator<Item = (&T, f32)> {
+        self.items.iter().map(move |(item, from)| {
+            let alpha = from.map_or(1.0, |from| {
+                let age = now.duration_since(from).as_secs_f32();
+                LIGHT_EASE.sample(age / length.as_secs_f32().max(0.001))
+            });
+            (item, alpha)
+        })
+    }
+}
+
+type FieldPicture = (FieldKey, Arc<RenderImage>);
+
+/// The light behind the window: the mood asked for, the pictures kept, and the fade that runs.
+pub struct LightField {
+    mood: Mood,
+    spill: Option<[u8; 3]>,
+    stage: StageRect,
+    /// The newest used last.
+    kept: Vec<FieldPicture>,
+    stack: FadeStack<FieldPicture>,
+    /// The picture being drawn, one at a time.
+    job: Option<Task<()>>,
+    drawn: Arc<Mutex<Option<FieldPicture>>>,
+}
+
+impl Default for LightField {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LightField {
+    pub fn new() -> Self {
+        Self {
+            mood: Mood::Home,
+            spill: None,
+            stage: StageRect::default(),
+            kept: Vec::new(),
+            stack: FadeStack { items: Vec::new() },
+            job: None,
+            drawn: Arc::default(),
+        }
+    }
+
+    /// The mood `layer` shows next. The same mood again changes nothing.
+    pub fn set_mood(&mut self, mood: Mood) {
+        self.mood = mood;
+    }
+
+    /// The video's own color (`spill_color` of its shown frame), or `None` with no video. A shift
+    /// of one step keeps the color, so a frame on the line between two steps does not flicker.
+    pub fn set_spill(&mut self, rgb: Option<[u8; 3]>) {
+        if let (Some(old), Some(new)) = (self.spill, rgb)
+            && old
+                .iter()
+                .zip(new)
+                .all(|(a, b)| a.abs_diff(b) <= SPILL_STEP)
+        {
+            return;
+        }
+        self.spill = rgb;
+    }
+
+    /// Where the video sits when the layout is at rest.
+    pub fn set_stage(&mut self, stage: StageRect) {
+        self.stage = stage;
+    }
+
+    /// The light over the full window: the root's first child. Call it on every draw; it asks for
+    /// frames only while it fades, and redraws the view `cx` belongs to when a picture is ready.
+    pub fn layer<V: 'static>(
+        &mut self,
+        theme: &KinoTheme,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> AnyElement {
+        let light = theme.mode == ThemeMode::Light;
+        let wanted = FieldKey::new(self.mood, light, self.spill, self.stage);
+        let length = if motion_reduced(cx) {
+            REDUCED_FADE
+        } else {
+            LIGHT_FADE
+        };
+        let now = Instant::now();
+
+        let drawn = self
+            .drawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(picture) = drawn {
+            self.job = None;
+            self.kept.push(picture);
+        }
+        self.stack.settle(now, length);
+        if self.stack.top().is_none_or(|(key, _)| *key != wanted) {
+            if let Some(at) = self.kept.iter().position(|(key, _)| *key == wanted) {
+                if !self.stack.full() {
+                    let picture = self.kept.remove(at);
+                    self.kept.push(picture.clone());
+                    self.stack.push(picture, now);
+                }
+            } else if self.stack.top().is_none() {
+                // The very first picture is drawn here, so the window never opens on bare black.
+                let picture = (wanted, field_image(&wanted));
+                self.kept.push(picture.clone());
+                self.stack.push(picture, now);
+            } else if self.job.is_none() {
+                self.job = Some(self.draw_behind(wanted, cx));
+            }
+        }
+        for old in self.surplus() {
+            cx.drop_image(old, Some(window));
+        }
+        if self.stack.running() {
+            window.request_animation_frame();
+        }
+
+        div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .children(self.stack.shown(now, length).map(|((_, image), alpha)| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .opacity(alpha)
+                    .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+            }))
+            .into_any_element()
+    }
+
+    /// Draws a picture off the main thread, then redraws the view.
+    fn draw_behind<V: 'static>(&self, key: FieldKey, cx: &Context<V>) -> Task<()> {
+        let drawn = self.drawn.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { field_image(&key) });
+        cx.spawn(async move |view, cx| {
+            let image = work.await;
+            *drawn.lock().unwrap_or_else(PoisonError::into_inner) = Some((key, image));
+            view.update(cx, |_, cx| cx.notify()).ok();
+        })
+    }
+
+    /// Takes out the oldest pictures over the limit that are not on screen.
+    fn surplus(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut out = Vec::new();
+        while self.kept.len() > KEPT {
+            let free = self
+                .kept
+                .iter()
+                .position(|(key, _)| !self.stack.items.iter().any(|((k, _), _)| k == key));
+            let Some(free) = free else { break };
+            out.push(self.kept.remove(free).1);
+        }
+        out
+    }
+}
+
+/// The step `spill_color` rounds to.
+const SPILL_STEP: u8 = 16;
+
+/// The average color of a frame's right and bottom edge, in steps of 16 levels. Reads under 800
+/// pixels whatever the frame's size. Works before and after `melt_edges`.
+pub fn spill_color(rgba: &[u8], w: usize, h: usize) -> [u8; 3] {
+    const ALONG: usize = 64;
+    const DEEP: usize = 6;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return [0; 3];
+    }
+    let depth = (w as f32 * MELT * 2.0).min(h as f32).max(1.0) as usize;
+    let mut sum = [0.0_f32; 3];
+    let mut add = |x: usize, y: usize| {
+        let at = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+        for (total, v) in sum.iter_mut().zip(&rgba[at..at + 3]) {
+            // Squares stand in for linear light.
+            *total += f32::from(*v) * f32::from(*v);
+        }
+    };
+    for a in 0..ALONG {
+        for d in 0..DEEP {
+            let back = (d * depth + depth / 2) / DEEP;
+            add((w - 1).saturating_sub(back), (a * h + h / 2) / ALONG);
+            add((a * w + w / 2) / ALONG, (h - 1).saturating_sub(back));
+        }
+    }
+    let count = (2 * ALONG * DEEP) as f32;
+    sum.map(|v| {
+        let step = f32::from(SPILL_STEP);
+        (((v / count).sqrt() / step).round() * step) as u8
+    })
+}
+
+/// How many pixels of a frame `frame_w` wide melt at its right and bottom edge.
+pub fn melt_px(frame_w: usize) -> f32 {
+    frame_w as f32 * MELT
+}
+
+/// Fades a frame's alpha to nothing over its last `px_right` columns and `px_bottom` rows (see
+/// `melt_px`). Straight alpha: the colors stay. Only edge pixels are touched.
+pub fn melt_edges(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    right: bool,
+    bottom: bool,
+    px_right: f32,
+    px_bottom: f32,
+) {
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    if right {
+        let ramp = melt_ramp(px_right, w);
+        for row in rgba[..w * h * 4].chunks_exact_mut(w * 4) {
+            // The ramp starts at the edge; the row's end is read backward to meet it.
+            for (px, k) in row.as_chunks_mut::<4>().0.iter_mut().rev().zip(&ramp) {
+                px[3] = scale_alpha(px[3], *k);
+            }
+        }
+    }
+    if bottom {
+        for (back, k) in melt_ramp(px_bottom, h).iter().enumerate() {
+            fade_row(rgba, w, h - 1 - back, *k);
+        }
+    }
+}
+
+/// Fades the top and bottom (60 of 1440 px) of a film that fills the window's width.
+pub fn melt_all(rgba: &mut [u8], w: usize, h: usize) {
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    for (back, k) in melt_ramp(w as f32 * MELT_FILM, h).iter().enumerate() {
+        fade_row(rgba, w, back, *k);
+        fade_row(rgba, w, h - 1 - back, *k);
+    }
+}
+
+/// Alpha from the edge inward, 0 to 255, over `px` pixels of a side `side` long.
+fn melt_ramp(px: f32, side: usize) -> Vec<u8> {
+    let count = (px.max(0.0).ceil() as usize).min(side);
+    (0..count)
+        .map(|back| (smoother((back as f32 + 0.5) / px) * 255.0).round() as u8)
+        .collect()
+}
+
+fn fade_row(rgba: &mut [u8], w: usize, y: usize, k: u8) {
+    for px in rgba[y * w * 4..(y + 1) * w * 4].as_chunks_mut::<4>().0 {
+        px[3] = scale_alpha(px[3], k);
+    }
+}
+
+/// `alpha * k / 255`, rounded.
+fn scale_alpha(alpha: u8, k: u8) -> u8 {
+    let v = u16::from(alpha) * u16::from(k) + 128;
+    ((v + (v >> 8)) >> 8) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ActiveRender, RenderDoneCard, SettingsSection, WorkStep};
+    use kino_agent::swarm::{SwarmSession, SwarmWorkerState};
+
+    fn key(mood: Mood, light: bool, spill: Option<[u8; 3]>) -> FieldKey {
+        FieldKey::new(mood, light, spill, StageRect::default())
+    }
+
+    /// The least contrast of white (dark) or black (light) text anywhere on `colors`.
+    fn worst_contrast(colors: &[[f32; 3]], light: bool) -> f32 {
+        let lum = colors.iter().map(|c| luminance(*c));
+        if light {
+            (lum.fold(f32::MAX, f32::min) + 0.05) / 0.05
+        } else {
+            1.05 / (lum.fold(0.0, f32::max) + 0.05)
+        }
+    }
+
+    #[test]
+    fn text_keeps_its_contrast_on_every_mood_whatever_the_video_shows() {
+        for mood in Mood::ALL {
+            for light in [false, true] {
+                let bare = field(mood, light);
+                for video in [None, Some([240; 3]), Some([240, 32, 16]), Some([0; 3])] {
+                    let mut colors = bare.clone();
+                    spill(&mut colors, &key(mood, light, video));
+                    let contrast = worst_contrast(&colors, light);
+                    assert!(
+                        contrast >= 7.0,
+                        "{mood:?} light={light} {video:?}: {contrast}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_mood_follows_what_the_app_really_does() {
+        type Case = (&'static str, Mood, fn(&mut AppState));
+        fn step(s: &mut AppState, words: &str, done: bool) {
+            s.voice.working = true;
+            s.live_steps.push(WorkStep {
+                summary: words.into(),
+                done,
+                ..Default::default()
+            });
+        }
+        let cases: [Case; 17] = [
+            ("idle with a cut", Mood::Done, |_| {}),
+            ("settings", Mood::Set, |s| {
+                s.screen = AppScreen::Settings(SettingsSection::General);
+            }),
+            ("home", Mood::Home, |s| s.stage_mode = StageMode::NewVideo),
+            ("home with projects open", Mood::Line, |s| {
+                s.stage_mode = StageMode::NewVideo;
+                s.home_vault_open = true;
+            }),
+            ("no picture yet", Mood::Draft, |s| {
+                s.layers.clear();
+                step(s, "Editing", false);
+            }),
+            ("editing", Mood::Cut, |s| step(s, "Editing", false)),
+            ("sound", Mood::Mix, |s| {
+                step(s, "Measuring soundtrack", false);
+            }),
+            ("a finished sound step", Mood::Cut, |s| {
+                step(s, "Soundtrack", true);
+                step(s, "Editing", false);
+            }),
+            ("a team", Mood::Team, |s| {
+                s.swarm_session = Some(swarm(SwarmWorkerStatus::Running));
+            }),
+            ("a team that failed", Mood::Stop, |s| {
+                s.swarm_session = Some(swarm(SwarmWorkerStatus::Failed));
+            }),
+            ("paused", Mood::Wait, |s| {
+                step(s, "Editing", false);
+                s.held = true;
+            }),
+            ("a question", Mood::Wait, |s| {
+                s.stage_mode = StageMode::Decision(DecisionKind::TryQuestion);
+            }),
+            ("a pick that plays", Mood::Pick, |s| {
+                s.stage_mode = StageMode::Decision(DecisionKind::Pick);
+                s.playing = true;
+            }),
+            ("saving", Mood::Save, |s| {
+                s.voice.active_render = Some(ActiveRender {
+                    format_label: "MP4".into(),
+                    progress_pct: 4,
+                    eta_label: String::new(),
+                });
+            }),
+            ("saved", Mood::Done, |s| {
+                step(s, "Editing", false);
+                s.render_done = Some(RenderDoneCard::new("/none.mp4".into(), None, None));
+            }),
+            ("the render failed", Mood::Stop, |s| {
+                s.status_flash = Some("Render failed: disk full".into());
+            }),
+            ("playing", Mood::Play, |s| s.playing = true),
+        ];
+        for (name, mood, change) in cases {
+            let mut state = AppState {
+                playing: false,
+                voice: Default::default(),
+                live_steps: Vec::new(),
+                needs_items: Vec::new(),
+                notes_view: Default::default(),
+                plan_progress: None,
+                crew: Vec::new(),
+                ..AppState::demo_populated()
+            };
+            change(&mut state);
+            assert_eq!(mood_of(&state), mood, "{name}");
+        }
+    }
+
+    fn swarm(status: SwarmWorkerStatus) -> SwarmSession {
+        let worker: SwarmWorkerState = serde_json::from_value(serde_json::json!({
+            "spec": { "id": "w", "role": "Edit", "provider": "codex", "focus": "" },
+            "agentName": "Agent 1",
+            "status": status,
+        }))
+        .expect("worker");
+        SwarmSession {
+            id: "s".into(),
+            project_id: "p".into(),
+            goal: String::new(),
+            created_at: String::new(),
+            workers: vec![worker.clone(), worker],
+        }
+    }
+
+    #[test]
+    fn a_change_during_a_fade_goes_on_from_what_shows() {
+        let (start, length) = (Instant::now(), LIGHT_FADE);
+        // What a viewer sees: each item's own value, painted over the ones below.
+        let seen = |stack: &FadeStack<f32>, now: Instant| {
+            stack
+                .shown(now, length)
+                .fold(0.0, |under, (v, alpha)| under + (v - under) * alpha)
+        };
+        let mut stack = FadeStack { items: Vec::new() };
+        stack.push(0.0, start);
+        assert!(!stack.running(), "the first one shows at once");
+        stack.push(1.0, start);
+        let mid = start + length / 2;
+        let before = seen(&stack, mid);
+        assert!((0.2..0.95).contains(&before));
+        stack.push(0.0, mid);
+        assert!((seen(&stack, mid) - before).abs() < 1e-4, "no jump");
+        // When the lower fade ends, only what it covered goes.
+        let first_ends = start + length;
+        let before = seen(&stack, first_ends);
+        stack.settle(first_ends, length);
+        assert_eq!(stack.items.len(), 2);
+        assert!((seen(&stack, first_ends) - before).abs() < 1e-3);
+        stack.settle(mid + length, length);
+        assert!(!stack.running(), "no more frames");
+        assert_eq!(stack.top(), Some(&0.0));
+    }
+
+    struct Backdrop(LightField);
+
+    impl gpui::Render for Backdrop {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let light = self.0.layer(&KinoTheme::dark(), window, cx);
+            div().size_full().relative().child(light)
+        }
+    }
+
+    #[gpui::test]
+    fn a_new_mood_is_drawn_behind_and_shown_by_itself(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Backdrop(LightField::new()));
+        // Each picture is drawn once: going back to Home uses the kept one.
+        for (mood, kept) in [(Mood::Home, 1), (Mood::Cut, 2), (Mood::Home, 2)] {
+            view.update(cx, |v, cx| {
+                v.0.set_mood(mood);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.0.stack.top().map(|(key, _)| key.mood), Some(mood));
+                assert_eq!(v.0.kept.len(), kept);
+                assert!(v.0.job.is_none());
+            });
+        }
+    }
+
+    #[test]
+    fn small_color_changes_keep_the_spill() {
+        let (w, h) = (320, 180);
+        let frame = |right: [u8; 3]| -> Vec<u8> {
+            (0..w * h)
+                .flat_map(|_| [right[0], right[1], right[2], 255])
+                .collect()
+        };
+        assert_eq!(spill_color(&frame([64, 32, 0]), w, h), [64, 32, 0]);
+        let mut light = LightField::new();
+        light.set_spill(Some(spill_color(&frame([72, 32, 0]), w, h)));
+        let first = light.spill;
+        light.set_spill(Some(spill_color(&frame([71, 33, 0]), w, h)));
+        assert_eq!(light.spill, first, "one step is no change");
+        light.set_spill(Some(spill_color(&frame([200, 33, 0]), w, h)));
+        assert_ne!(light.spill, first);
+    }
+
+    #[test]
+    fn melting_fades_only_the_edges_it_is_told_to() {
+        let (w, h) = (224, 126);
+        let alpha = |px: &[u8], x: usize, y: usize| px[(y * w + x) * 4 + 3];
+        let whole = vec![255_u8; w * h * 4];
+        let mut px = whole.clone();
+        melt_edges(&mut px, w, h, true, false, melt_px(w), melt_px(w));
+        assert_eq!(alpha(&px, w - 1, 10), 0);
+        assert!((120..=140).contains(&alpha(&px, w - 8, 10)), "half way");
+        assert_eq!(alpha(&px, w - 16, 10), 255);
+        assert_eq!(alpha(&px, 0, h - 1), 255, "the bottom was not asked for");
+        assert_eq!(px[(w * 11 - 1) * 4], 255, "the colors stay");
+        let mut film = whole;
+        melt_all(&mut film, w, h);
+        assert_eq!(alpha(&film, 100, 0), 0);
+        assert_eq!(alpha(&film, 100, h - 1), 0);
+        assert_eq!(alpha(&film, 0, h / 2), 255);
+    }
+
+    /// Run by hand: `KINO_FIELD_OUT=<dir> cargo test -p kino-ui --lib light_field -- --ignored
+    /// --nocapture` writes every mood as a PNG and prints times and contrasts.
+    #[test]
+    #[ignore = "writes pictures to look at"]
+    fn write_every_mood() {
+        let dir =
+            std::path::PathBuf::from(std::env::var("KINO_FIELD_OUT").expect("KINO_FIELD_OUT"));
+        std::fs::create_dir_all(&dir).expect("folder");
+        for light in [false, true] {
+            for mood in Mood::ALL {
+                let key = key(mood, light, Some([16, 48, 32]));
+                let began = Instant::now();
+                let mut pixels = paint(&key);
+                let took = began.elapsed();
+                pixels
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .for_each(|p| p.swap(0, 2));
+                let theme = if light { "light" } else { "dark" };
+                let name = format!("{theme}-{mood:?}.png").to_lowercase();
+                RgbaImage::from_raw(FIELD_W as u32, FIELD_H as u32, pixels)
+                    .expect("size")
+                    .save(dir.join(&name))
+                    .expect("save");
+                println!("{name}: {took:?}");
+            }
+        }
+        let (w, h) = (1920, 1080);
+        let mut frame = vec![200_u8; w * h * 4];
+        let began = Instant::now();
+        for _ in 0..50 {
+            melt_edges(&mut frame, w, h, true, true, melt_px(w), melt_px(w));
+        }
+        println!("melt_edges 1920x1080: {:?}", began.elapsed() / 50);
+        let began = Instant::now();
+        for _ in 0..50 {
+            melt_all(&mut frame, w, h);
+        }
+        println!("melt_all 1920x1080: {:?}", began.elapsed() / 50);
+        let began = Instant::now();
+        for _ in 0..50 {
+            std::hint::black_box(spill_color(&frame, w, h));
+        }
+        println!("spill_color 1920x1080: {:?}", began.elapsed() / 50);
+    }
+}
