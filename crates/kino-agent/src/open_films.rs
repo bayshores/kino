@@ -477,7 +477,8 @@ async fn download(film: &Film, limit: u64) -> Result<std::path::PathBuf, String>
             "The film's file is on {host}, which kino does not download from."
         ));
     }
-    let folder = std::env::temp_dir().join(format!("kino-film-{}", uuid::Uuid::new_v4()));
+    let folder = crate::import_jobs::download_folder("film");
+    let whole = answer.content_length().unwrap_or(film.bytes);
     let ending = film.file.rsplit('.').next().unwrap_or("mp4").to_lowercase();
     let target = folder.join(format!("film.{ending}"));
     let written = async {
@@ -490,6 +491,7 @@ async fn download(film: &Film, limit: u64) -> Result<std::path::PathBuf, String>
                 return Err("it is over the import limit".to_string());
             }
             std::io::Write::write_all(&mut out, &chunk).map_err(|e| e.to_string())?;
+            crate::import_jobs::tell("downloading", size, whole);
         }
         Ok(())
     }

@@ -708,6 +708,46 @@ async fn large_import(
     }))
 }
 
+/// [`import_media`], and for one that takes long (a film from the web, a big file) the same call
+/// again joins the import under way and says how far it is (import_jobs.rs).
+async fn import_once(
+    svc: &AgentService,
+    input: &Value,
+    file: &str,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let web = crate::commons::is_file(file) || crate::open_films::is_file(file);
+    let facts = (!web && Path::new(file).is_absolute())
+        .then(|| fs::metadata(file).ok())
+        .flatten()
+        .filter(|facts| facts.is_file() && facts.len() > crate::import_jobs::LONG_BYTES);
+    if !web && facts.is_none() {
+        return import_media(svc, input, file, caller).await;
+    }
+    let changed = facts.as_ref().and_then(|facts| facts.modified().ok());
+    let project = resolve_project_id(svc, input, caller).ok();
+    let mut again = vec![("action", json!("import")), ("file", json!(file))];
+    for key in ["project", "name", "credit", "options"] {
+        if let Some(value) = input.get(key) {
+            again.push((key, value.clone()));
+        }
+    }
+    let what = json!({ "project": project, "call": again, "bytes": facts.map(|f| f.len()),
+        "changed": changed.map(|at| format!("{at:?}")) });
+    // Once a person has approved it, nobody makes the call again to read its answer.
+    let wait = match caller.approved {
+        Some(_) => std::time::Duration::from_secs(3_600),
+        None => crate::background::patience(crate::import_jobs::WAIT),
+    };
+    let again = crate::footage_finder::call_text("project", &again);
+    let work = {
+        let (svc, input, file, caller) =
+            (svc.clone(), input.clone(), file.to_string(), caller.clone());
+        async move { import_media(&svc, &input, &file, &caller).await }
+    };
+    crate::import_jobs::once(&svc.config().data_dir, &what, &again, wait, work).await
+}
+
 /// `import {file}`: a kino project file opens as a new project, anything else joins the media
 /// library and belongs to the project it was imported for.
 async fn import_media(
@@ -900,7 +940,7 @@ async fn action_import(
         .filter(|s| !s.is_empty())
     {
         if !is_project_file(path_str) {
-            return import_media(svc, input, path_str, caller).await;
+            return import_once(svc, input, path_str, caller).await;
         }
         let text = fs::read_to_string(path_str)?;
         let parsed: Value = serde_json::from_str(&text)

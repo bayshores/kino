@@ -276,20 +276,7 @@ fn no_stream(said: &str) -> bool {
     said.contains("matches no streams") || said.contains("does not contain any stream")
 }
 
-/// FFmpeg runs at low priority, so the preview and an export keep the fast cores.
-pub(crate) fn lower_priority(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: setpriority is async-signal-safe and changes only the new child process.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
-                Ok(())
-            });
-        }
-    }
-}
+pub(crate) use kino_render_gpu::ffmpeg_pipe::lower_priority;
 
 /// Streams 32-bit float stereo PCM into peaks without keeping the decoded sound
 /// (`createPeakAccumulator`). At the cap, pairs of complete peaks merge.

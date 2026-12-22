@@ -133,7 +133,7 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", whole / 60, whole % 60)
 }
 
-fn track_line(track: &MusicTrackEntry) -> String {
+pub(crate) fn track_line(track: &MusicTrackEntry) -> String {
     let drop = track
         .drop
         .map_or("no drop".to_string(), |at| format!("drop at {at:.1}s"));

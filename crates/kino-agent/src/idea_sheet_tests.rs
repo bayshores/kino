@@ -85,10 +85,13 @@ fn a_sketch_is_seen_while_it_plays_and_a_favorite_stands_beside_the_obvious() {
         "Moth",
         &BTreeSet::new(),
     );
-    assert!(said.contains("Chance drew 2, 3 of your 3."), "{said}");
+    assert!(
+        said.contains("Of the 3 ideas you listed, chance picked 2, 3."),
+        "{said}"
+    );
     assert!(said.contains("obvious: a moth flies to a lamp"), "{said}");
     assert!(
-        said.contains("V2 (the first you wrote, not drawn)"),
+        said.contains("V2 (idea 1 on your list; chance did not pick it)"),
         "{said}"
     );
     assert!(

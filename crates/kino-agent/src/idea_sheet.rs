@@ -325,9 +325,8 @@ fn beside_the_obvious(
             continue;
         }
         let from = match row {
-            Some(1) => "the first you wrote, not drawn".to_string(),
-            Some(row) => format!("row {row} of your list, not drawn"),
-            None => "not in your list".to_string(),
+            Some(row) => format!("idea {row} on your list; chance did not pick it"),
+            None => "not on your list of ideas".to_string(),
         };
         let both = things(obvious, asked);
         let both: Vec<String> = both.intersection(&things(idea, asked)).cloned().collect();
@@ -346,10 +345,10 @@ fn beside_the_obvious(
     if lines.is_empty() {
         return String::new();
     }
-    let drawn: Vec<String> = picked.iter().map(usize::to_string).collect();
+    let numbers: Vec<String> = picked.iter().map(usize::to_string).collect();
     format!(
-        "\nChance drew {} of your {}. Beside the obvious film, the ideas it did not draw:\n  obvious: {}{}\n",
-        drawn.join(", "),
+        "\nOf the {1} ideas you listed, chance picked {0}. The ideas here it did not pick, beside the obvious film:\n  obvious: {2}{3}\n",
+        numbers.join(", "),
         rows.len(),
         obvious.trim(),
         lines.concat()

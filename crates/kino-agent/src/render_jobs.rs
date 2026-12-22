@@ -37,7 +37,7 @@ pub(crate) fn is_active(job: &Value) -> bool {
     matches!(job["status"].as_str(), Some("queued" | "running"))
 }
 
-fn is_alive(pid: u64) -> bool {
+pub(crate) fn is_alive(pid: u64) -> bool {
     // Signal 0 sends nothing: it only asks whether the process is there.
     i32::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0)
 }

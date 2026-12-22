@@ -1774,16 +1774,35 @@ fn board_from(before: &Document, after: &Document) -> Value {
             }
             let words: Vec<&str> = on()
                 .filter(|l| l.layer_type == LayerType::Text)
-                .map(|l| l.text.trim())
-                .filter(|t| !t.is_empty())
+                .flat_map(|l| read_words(&l.text))
                 .collect();
             if !words.is_empty() {
-                shot["text"] = json!(words.join(" ").chars().take(200).collect::<String>());
+                shot["text"] = json!(words[..words.len().min(BOARD_WORDS)].join(" "));
             }
             shot
         })
         .collect();
     json!({ "op": "board", "music": music.map_or("none", |(l, ..)| l.src.as_str()), "shots": shots })
+}
+
+/// Words of a shot a suggested board repeats: enough to know the text by.
+const BOARD_WORDS: usize = 12;
+
+/// The words of a text layer that a person reads: none of a list of numbers a program reads.
+fn read_words(text: &str) -> Vec<&str> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let is_data = |word: &&&str| {
+        word.split([',', ';', ':', '|', '/'])
+            .filter(|part| !part.is_empty())
+            .all(|part| part.parse::<f64>().is_ok())
+    };
+    let data = words.iter().filter(is_data).count();
+    let longest = words.iter().map(|word| word.len()).max().unwrap_or(0);
+    // "2026" or "3 2 1" is something to read; a hundred values, or one endless word, is not.
+    if (data > 6 && data * 2 > words.len()) || longest > 60 {
+        return Vec::new();
+    }
+    words
 }
 
 /// Where a film drawn by programs changes shot: where each program starts, and the times of a list
@@ -1970,6 +1989,18 @@ mod tests {
             "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
         ));
         assert_eq!(shots(&after).len(), 2);
+
+        // A visible layer that holds a program's numbers is not text; long words are cut short.
+        let mut numbers = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "values");
+        numbers.text = (0..170).map(|i| format!("0.{i} ")).collect();
+        let mut line = kino_schema::create_layer_with_id(kino_schema::LayerType::Text, "line");
+        line.text = format!("The 3 of us {}", "went on ".repeat(40));
+        after.scenes[0].layers.extend([numbers, line]);
+        let long = shots(&after);
+        assert_eq!(
+            long[0]["text"],
+            "The 3 of us went on went on went on went on"
+        );
     }
 
     #[test]
