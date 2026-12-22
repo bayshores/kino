@@ -117,7 +117,9 @@ pub(crate) async fn notes_answer(
             };
             // A stop that passed: the state as saved, for the final gates after it.
             let passed = matches!(&answered, Ok(answered) if answered.data["passed"] == true);
-            let nobody = read_as_words(&input["read_as"]) == NO_PERSON;
+            let nobody = answered
+                .as_ref()
+                .is_ok_and(|answered| answered.data["read_as"] == NO_PERSON);
             if passed && !nobody && state.plan.approved_at.is_none() {
                 state.plan.approved_at = Some(chrono::Utc::now().to_rfc3339());
             }
@@ -252,9 +254,18 @@ async fn answer_approval(
         .as_str()
         .map(|r| r.trim().to_lowercase())
         .unwrap_or_default();
-    let nobody = read_as_words(&input["read_as"]) == NO_PERSON;
     let may_go_on = crate::nobody::may_go_on(&approval.kinds);
+    // A final approval "given" in the chat of a job nobody can answer is no one's.
+    let away = svc.agent_state().read(project_id).await?;
+    let away = crate::nobody::words(&away).map(str::to_string);
+    let unseen = may_go_on && read.starts_with("approve") && away.is_some();
+    let words = match &away {
+        Some(away) if unseen => away.as_str(),
+        _ => words,
+    };
+    let nobody = unseen || read_as_words(&input["read_as"]) == NO_PERSON;
     let decision = match read.as_str() {
+        _ if unseen => kino_store::GO_ON,
         "approve" | "approve with notes" | "allow" | "yes" => "allow",
         "deny" | "redo" | "no" => "deny",
         _ if nobody => kino_store::GO_ON,
@@ -310,7 +321,7 @@ async fn answer_approval(
     let answer = ApprovalAnswer {
         decision: decision.to_string(),
         always: false,
-        note: if read == "approve with notes" {
+        note: if read == "approve with notes" && !unseen {
             words.to_string()
         } else {
             String::new()
@@ -525,7 +536,13 @@ pub(crate) fn how_passed(round: &Value) -> String {
     } else {
         &answer["at"]
     };
-    format!("{read}{in_kino}{silent}, {}", clock(at))
+    // A chat answer is the agent's report: kino saw nobody.
+    let told = if via == Some("chat") {
+        ", told by the agent from chat"
+    } else {
+        ""
+    };
+    format!("{read}{in_kino}{told}{silent}, {}", clock(at))
 }
 
 fn closest_read(read: &str) -> Option<&'static str> {
@@ -978,7 +995,7 @@ pub(crate) fn answer_step(
             ),
         ));
     }
-    let read_as = read_as_words(&input["read_as"]);
+    let mut read_as = read_as_words(&input["read_as"]);
     if !READ_AS.contains(&read_as.as_str()) {
         let mut refused = Refusal::new(
             "bad_input",
@@ -989,10 +1006,22 @@ pub(crate) fn answer_step(
         }
         return Err(refused);
     }
-    let nobody = read_as == NO_PERSON;
-    if nobody && let Some(refused) = refuse_no_person(state, words) {
+    // With the job on record as one nobody can answer, an approval from the chat is no one's: it
+    // is kept as not seen, under the task's own line.
+    let away = crate::nobody::words(state).map(str::to_string);
+    let unseen = read_as.starts_with("approve") && away.is_some();
+    let words = match &away {
+        Some(away) if unseen => away.as_str(),
+        _ => words,
+    };
+    if unseen {
+        read_as = NO_PERSON.to_string();
+    } else if read_as == NO_PERSON
+        && let Some(refused) = refuse_no_person(state, words)
+    {
         return Err(refused);
     }
+    let nobody = read_as == NO_PERSON;
     // A round this app asked with the notes stop action has no revision: nothing to compare.
     if let Some(round_rev) = round_rev {
         let given = input["rev"]
@@ -1184,7 +1213,9 @@ pub(crate) fn answer_step(
             "{id} {kind}: {read_as}, recorded {after_seconds} s after asking \u{b7} replies {count} of {limit}"
         )
     }];
-    if by_itself {
+    if unseen {
+        lines.push("Not recorded as approve: nobody can answer during this job, so no person said it. A person here now answers in kino.".to_string());
+    } else if by_itself {
         lines.push("Recorded by itself: nobody can answer during this job.".to_string());
     } else if nobody {
         lines.push("From here on this project's stops and its final approval are recorded the same way by themselves, until a person writes or answers in the app.".to_string());

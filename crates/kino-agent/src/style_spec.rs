@@ -175,6 +175,10 @@ fn list_len(value: &Value) -> usize {
 /// comes in one answer: the first one's code and details, and all the messages. A null spec
 /// removes it; the person's spec (by:"you") can only be replaced by another of theirs. `subject`:
 /// an edit of a subject in footage, so the idea and signature help name the subject.
+/// A style bible that saves as it is, shown when a call gets the shape wrong. `fonts` only for a
+/// film with words.
+pub(crate) const STYLE_EXAMPLE: &str = r#"fields:{style:{by:"guessed", idea:"the slowest car wins", signatures:[{beat:1, what:"the clock runs backward", source:"my idea", why:"viewers retell it"}], spine:[{role:"hook", from:0, to:3, purpose:"the question"}, {role:"signature", from:3, to:12, purpose:"the answer"}], fonts:{display:{family:"Syne", size:96}}}} (no words in the film: leave fonts out). Then their yes: style {by:"you", quote}; nobody to ask: style {waived:"why"}"#;
+
 pub(crate) fn style_problem(
     spec: &Value,
     current: Option<&Value>,
@@ -937,6 +941,14 @@ mod tests {
             "yours"
         );
         assert!(style_problem(&guessed, None, false).is_none());
+        // The example a refusal shows is itself accepted.
+        let example = json!({ "by": "guessed", "idea": "the slowest car wins",
+            "signatures": [{ "beat": 1, "what": "the clock runs backward", "source": "my idea",
+                "why": "viewers retell it" }],
+            "spine": [{ "role": "hook", "from": 0, "to": 3, "purpose": "the question" },
+                { "role": "signature", "from": 3, "to": 12, "purpose": "the answer" }],
+            "fonts": { "display": { "family": "Syne", "size": 96 } } });
+        assert_eq!(style_problem(&example, None, false), None);
         // Saved: trimmed, tags once, quote only with by:"you", a source only when it is not by.
         let saved = clean_style(
             &json!({ "wants": ["cut", "cut"], "lines": [{ "text": " a ", "ref": "yt:x", "at": 1.234 }], "by": "guessed", "idea": " one ", "sources": { "wants": "dealt", "avoids": "copied" } }),

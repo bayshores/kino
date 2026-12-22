@@ -156,18 +156,19 @@ pub struct StopRecord {
     pub reason: Option<String>,
 }
 
-/// Compute a compact fingerprint of a document's structure so stale stops can detect work changes.
+/// A compact fingerprint of everything that shows or sounds, so a passed or waiting stop can tell
+/// that the work changed. A new name, the credits list and check waivers do not count.
 pub fn work_print(doc: &Document) -> String {
-    let summary = json!({
-        "scenes": doc.scenes.iter().map(|s| json!({
-            "id": s.id,
-            "duration": s.duration,
-            "layers": s.layers.len(),
-        })).collect::<Vec<_>>(),
-        "boardRev": doc.board.as_ref().map(|b| b.rev),
-    });
+    let work = (
+        (&doc.scenes, doc.version, &doc.fps, doc.shutter_angle),
+        (&doc.video_type, &doc.rhythm, &doc.cues, &doc.clip_links),
+        (&doc.brands, doc.board.as_ref().map(|b| b.rev)),
+        (&doc.data_lists, &doc.code_pieces),
+    );
     let mut hasher = Sha256::new();
-    hasher.update(summary.to_string().as_bytes());
+    // Streamed into the hash, so no second copy of the project is made. It cannot fail: a hasher
+    // takes every byte and the document saves as JSON.
+    let _ = serde_json::to_writer(&mut hasher, &work);
     let hex = format!("{:x}", hasher.finalize());
     hex[..16].to_string()
 }
@@ -676,5 +677,25 @@ pub fn stops_summary(state: &AgentState) -> Option<String> {
         None
     } else {
         Some(format!("stops passed: {}", approved.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_sees_a_new_color_but_not_a_new_name() {
+        let doc = |name: &str, red: f64| {
+            let mut doc = kino_schema::create_document();
+            (doc.id, doc.scenes[0].id) = ("d".into(), "s".into());
+            doc.name = name.into();
+            doc.scenes[0].background =
+                kino_schema::Paint::Solid(if red > 0.0 { "#ff0000" } else { "#000000" }.into());
+            doc
+        };
+        let first = work_print(&doc("a", 0.0));
+        assert_eq!(first, work_print(&doc("b", 0.0)));
+        assert_ne!(first, work_print(&doc("a", 1.0)));
     }
 }

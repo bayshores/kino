@@ -1279,7 +1279,26 @@ async fn action_needs(
                 )
             })
             .collect();
-        let text = if lines.is_empty() {
+        // With nothing open and the final render still waiting for the check, the agent's plain
+        // call is that check: it records what needs items:[] records.
+        let mut recorded = false;
+        if lines.is_empty()
+            && caller.channel != "desktop"
+            && let Ok(entry) = svc.store().get_project_readonly(project_id).await
+            && let Some(entry) = entry
+            && crate::needs::unchecked(svc, &entry.document, &state)
+        {
+            svc.agent_state()
+                .update(project_id, |state| {
+                    crate::needs::add_needs(state, Vec::new(), entry.revision, &now)
+                })
+                .await?
+                .map_err(AgentError::InvalidInput)?;
+            recorded = true;
+        }
+        let text = if recorded {
+            "No open needs: recorded that the material is enough for this video.".to_string()
+        } else if lines.is_empty() {
             "No open needs.".to_string()
         } else {
             lines.join("\n")
@@ -1672,6 +1691,15 @@ async fn action_brief(
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     use crate::brief_save::{Video, brief_data, brief_text, call_text, next_move, saved_text};
+    // `length` sent beside fields is the fields line of that name.
+    let mut input = input.clone();
+    if (input["fields"].is_null() || input["fields"].is_object())
+        && let Some(length) = input.as_object_mut().and_then(|o| o.remove("length"))
+        && !length.is_null()
+    {
+        input["fields"]["length"] = length;
+    }
+    let input = &input;
     if let Some(refused) = crate::brief_save::unknown_keys(input) {
         return Ok(refusal_response(refused));
     }

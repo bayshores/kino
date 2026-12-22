@@ -146,7 +146,7 @@ fn gates_of(
     if let Some((_, lock)) =
         crate::direction_lock::lock_needed_with_house(state, Some(doc), layers, &house)
     {
-        let left = crate::direction_lock::lock_left(state);
+        let left = crate::direction_lock::lock_left(state, Some(doc));
         gates.push(
             gate(
                 "direction_needed",
@@ -176,13 +176,7 @@ fn gates_of(
                 )
                 .named(format!("needs answered ({})", ids.join(" "))),
             );
-        } else if !crate::needs::needs_checked(state)
-            && crate::viewer::has_brief(state)
-            && whole.iter().any(|scene| {
-                scene.duration >= crate::needs::NEEDS_UNCHECKED_UNDER
-                    && crate::needs::has_footage_or_speech(svc, doc, state.brief.as_ref(), scene)
-            })
-        {
+        } else if crate::needs::unchecked(svc, doc, state) {
             let subject = crate::order::is_subject_edit(state, doc);
             let treatments = state.brief.as_ref().and_then(|b| b.get("treatments"));
             gates.push(
