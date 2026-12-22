@@ -5068,6 +5068,29 @@ fn a_layer_in_a_place_is_judged_where_the_camera_shows_it() {
         "{fast:?}"
     );
 
+    // A place a program draws is all around the camera, wherever that looks.
+    let mut land = create_layer(LayerType::Rectangle);
+    (land.id, land.x, land.y) = ("land".to_string(), 0.0, 0.0);
+    (land.width, land.height) = (1920.0, 1080.0);
+    let code = "fn solid(p: vec3f) -> f32 { return 900.0 - p.y; }";
+    let program = json!({"id": "draws", "name": "", "kind": "effect", "effect": "program",
+        "code": code, "easing": "linear", "start": 0, "duration": 3});
+    let mut land_at = |drawn: bool| {
+        let (mut camera, mut land) = (camera.clone(), land.clone());
+        camera.x = 1800.0;
+        if drawn {
+            (land.animations).push(serde_json::from_value(program.clone()).unwrap());
+        }
+        let mut scene = scene.clone();
+        scene.layers = vec![camera, land];
+        doc.scenes = vec![scene.clone()];
+        let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+        let item = view.items.iter().find(|item| item.id == "land").unwrap();
+        (item.samples.x0[30], item.samples.x1[30])
+    };
+    assert!(land_at(false).1 < 200.0, "a card is left behind");
+    assert_eq!(land_at(true), (0.0, 1920.0));
+
     // Used inside another scene at half its size, it is where its own camera shows it there.
     let mut boxes = |half: bool| {
         let (mut camera, mut inner) = (camera.clone(), scene.clone());

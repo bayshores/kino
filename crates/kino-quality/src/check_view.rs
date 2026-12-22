@@ -2163,6 +2163,18 @@ pub fn create_check_view(
         in_room.push(around && !layer.flat && !behind);
         place_of.push(place.or_else(|| parent_indices[z].and_then(|pz| place_of[pz])));
     }
+    // A place a program draws is all around the camera: wherever that looks, it fills the picture.
+    let drawn_place: Vec<bool> = (ordered_layers.iter())
+        .map(|layer| {
+            layer.animations.iter().any(|animation| match animation {
+                Animation::Effect(e) => {
+                    e.enabled != Some(false)
+                        && e.code.as_deref().is_some_and(kino_program::is_place)
+                }
+                _ => false,
+            })
+        })
+        .collect();
 
     // Phase 3: Parallelize world-transform & opacity propagation across timestamps using `rayon`.
     // For each timestamp `t_idx`, iterate items in paint order (0..num_items).
@@ -2249,7 +2261,9 @@ pub fn create_check_view(
                         ),
                         None => (cameras[t_idx].as_ref(), (expanded.width, expanded.height)),
                     };
-                    if let Some(camera) = camera.filter(|_| moved) {
+                    if camera.is_some() && moved && at == z && drawn_place[z] {
+                        (wb, turn) = (Rect::new(0.0, 0.0, size.0, size.1), 0.0);
+                    } else if let Some(camera) = camera.filter(|_| moved) {
                         let state = &per_layer_local[at].1[t_idx];
                         let middle =
                             matrices[at].transform_point(state.width * 0.5, state.height * 0.5);
