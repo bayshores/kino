@@ -1027,6 +1027,11 @@ pub fn told_music(layer: &Layer) -> Option<bool> {
     named(&EFFECT_WORDS).then_some(false)
 }
 
+/// Whether make_sound wrote the layer's sound. It is an effect until the layer says it is music.
+pub fn made_sound(layer: &Layer) -> bool {
+    layer.extra.contains_key("soundCode")
+}
+
 /// Whether a layer's role says it is an effect, so nobody is listened for in it.
 pub fn only_effects(layer: &Layer) -> bool {
     layer.role == Some(LayerRole::Sfx)
@@ -1034,7 +1039,8 @@ pub fn only_effects(layer: &Layer) -> bool {
 
 /// Whether `layer` is music in `scene`, the one answer every rule and report uses: what the layer
 /// says ([`told_music`]), else `is_music` (its file has a steady beat, or is a found song), else a
-/// long sound without words. A sound written by make_sound needs one of the first two.
+/// long sound without words. A sound written by make_sound is an effect until it says it is music:
+/// steps, bites and ticks keep a steady beat too.
 pub fn is_music_layer(
     layer: &Layer,
     scene: &Scene,
@@ -1047,10 +1053,13 @@ pub fn is_music_layer(
     if let Some(told) = told_music(layer) {
         return told;
     }
+    if made_sound(layer) {
+        return false;
+    }
     if is_music == Some(true) {
         return true;
     }
-    if has_words || layer.extra.contains_key("soundCode") {
+    if has_words {
         return false;
     }
     media_playback_range(layer, scene.duration)

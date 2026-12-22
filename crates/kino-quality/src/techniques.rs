@@ -675,6 +675,7 @@ pub fn covered_at(view: &CheckView, item: &ViewItem, index: usize) -> bool {
         plate.z > item.z
             && (plate.samples.opacity[index] as f64) * plate.paint_alpha.unwrap_or(1.0) >= 0.9
             && !chain.iter().any(|c| c.id == plate.id)
+            && !crate::programs::see_through(view, plate, index)
     })
 }
 

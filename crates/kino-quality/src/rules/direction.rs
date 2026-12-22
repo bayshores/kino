@@ -1211,6 +1211,9 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                 if view.covers_frame(ov) && ov.samples.opacity[i] < 0.85 {
                     return false;
                 }
+                if crate::programs::see_through(view, ov, i) {
+                    return false;
+                }
                 let sb = Rect::new(
                     subj.x0[i] as f64,
                     subj.y0[i] as f64,

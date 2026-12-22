@@ -488,3 +488,72 @@ fn a_program_whose_loops_run_out_of_turns_is_named() {
         cut[0].message
     );
 }
+
+/// A film one program draws: two pictures of the same lightness, cut at 1 s, printing a hidden
+/// title.
+fn two_pictures() -> Document {
+    let code = "//! input ink\nfn paint(uv: vec2f) -> vec4f { let p = select(uv.x, uv.y, time > 0.99); return max(vec4f(vec3f(step(0.5, fract(p * 4.0 + time * 0.02))), 1.0), ink(uv)); }";
+    let mut ink = text("ink", "Made by hand", 130.0, 64.0, "#ffffff");
+    ink.visible = false;
+    let mut wall = backdrop("#101010");
+    let inputs = BTreeMap::from([("ink".to_string(), "ink".to_string())]);
+    let made = create_program_animation(code, inputs, &wall, 3.0, "fx", &BTreeMap::new());
+    wall.animations
+        .push(Animation::Effect(made.expect("a program")));
+    film(vec![wall, ink], 3.0)
+}
+
+#[test]
+fn a_cut_inside_a_program_counts_as_a_cut_and_its_picture_as_made() {
+    let doc = two_pictures();
+    let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
+    let store = ProbeStore::new();
+    let cuts = kino_quality::drawn_cuts(&doc, &doc.scenes[0], &provider, 30.0, &store);
+    assert_eq!(cuts, [1.0]);
+
+    let mut ctx = CheckContext::new().with_frame_provider(&provider);
+    ctx.measure_made = true;
+    let report = check_scene(&doc, &doc.scenes[0], &CheckOptions::full(), &ctx).expect("checks");
+    let made = report.made.expect("a made share");
+    assert_eq!((made.time, made.kinds[0], made.guessed), (1.0, 1.0, false));
+    assert!(made.area > 0.9, "{made:?}");
+}
+
+#[test]
+fn a_program_over_another_picture_does_not_hide_it() {
+    let one = |code: &str| {
+        let photo = shape(
+            LayerType::Rectangle,
+            "photo",
+            [40.0, 40.0, 400.0, 240.0],
+            "#c08040",
+        );
+        let lens = with_program(backdrop("#101010"), 3.0, code);
+        let found = findings(&film(vec![photo, lens], 3.0), &["covered_layer"]);
+        found.len()
+    };
+    assert_eq!(
+        one("fn paint(uv: vec2f) -> vec4f { return behind(uv + 0.01 * sin(uv.yx * 9.0)); }"),
+        0
+    );
+    assert_eq!(one(DRIFT), 1);
+}
+
+#[test]
+fn a_strobe_under_a_solid_picture_does_not_flash() {
+    let strobe =
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(step(0.5, fract(time * 6.0))), 1.0); }";
+    let doc = film(
+        vec![
+            with_program(backdrop("#803020"), 2.0, strobe),
+            with_program(
+                shape(LayerType::Rectangle, "lid", [0.0, 0.0, W, H], "#ffffff"),
+                2.0,
+                DRIFT,
+            ),
+        ],
+        2.0,
+    );
+    let found = findings(&doc, &["flashing"]);
+    assert!(found.is_empty(), "{found:?}");
+}

@@ -1770,13 +1770,26 @@ fn translate_one_op(
     };
 
     if !known.iter().any(|k| k == &op_type) {
-        let near = closest(&op_type, known, 3);
-        let fix = if near.is_empty() {
+        let setters = crate::library::ops_with_field(&op_type);
+        let near = if setters.is_empty() {
+            closest(&op_type, known, 3)
+        } else {
+            setters.iter().map(|op| op.to_string()).collect()
+        };
+        let fix = if !setters.is_empty() {
+            let field = op_type.strip_prefix("set_").unwrap_or(&op_type);
+            Some(format!(
+                "{field} is a field of {}: library {{topic:\"op\", name:\"{field}\"}} shows the calls.",
+                setters.join(" and ")
+            ))
+        } else if near.is_empty() {
             Some("Check `library {\"topic\":\"op\"}` for valid operation names.".to_string())
         } else {
             Some(format!("Did you mean {}?", near.join(", ")))
         };
-        let suggested_fix = near.first().map(|s| json!({ "op": s }));
+        // Another op's name alone would keep the fields written for the unknown one.
+        let suggested_fix =
+            (near.first().filter(|_| setters.is_empty())).map(|s| json!({ "op": s }));
         return Err(TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),

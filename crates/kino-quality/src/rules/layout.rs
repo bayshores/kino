@@ -846,6 +846,7 @@ pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     if (c.samples.opacity[idx] as f64) < SOLID
                         || c.samples.blur[idx] > 0.5
                         || c.samples.turn[idx].abs() > 0.01
+                        || crate::programs::see_through(view, c, idx)
                     {
                         return false;
                     }

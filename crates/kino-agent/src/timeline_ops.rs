@@ -507,11 +507,10 @@ fn credit_of(path: &Path) -> String {
 }
 
 /// Whether a layer's saved song shape counts: what the layer says it is, else any file but a
-/// library effect or a made sound without a beat of its own (any long sound can have a shape).
+/// library effect or a made sound (any long sound can have a shape).
 fn may_be_song(layer: &Layer, path: &Path) -> bool {
     kino_audio_plan::common::told_music(layer).unwrap_or_else(|| {
-        let credit = credit_of(path);
-        !(credit.starts_with("sfx:") || credit.starts_with("made:")) || music_beats(path).is_some()
+        !kino_audio_plan::common::made_sound(layer) && !credit_of(path).starts_with("sfx:")
     })
 }
 
@@ -598,10 +597,12 @@ pub(crate) fn scene_song<'a>(
             });
         }
     }
-    let (layer, beats) = audio
-        .iter()
-        .filter(|layer| kino_audio_plan::common::told_music(layer) != Some(false))
-        .find_map(|layer| Some((*layer, music_beats(&file_of(layer)?)?)))?;
+    let (layer, beats) = audio.iter().find_map(|layer| {
+        let path = file_of(layer)?;
+        may_be_song(layer, &path)
+            .then(|| music_beats(&path))?
+            .map(|beats| (*layer, beats))
+    })?;
     Some(SceneSong {
         layer,
         shape: None,

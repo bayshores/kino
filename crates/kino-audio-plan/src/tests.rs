@@ -2481,8 +2481,8 @@ fn a_made_sound_is_music_only_when_something_says_so() {
         .insert("soundCode".to_string(), serde_json::json!("fn sound() {}"));
     assert!(!is_music_layer(&layer, &scene, Some(false), false));
     assert!(
-        is_music_layer(&layer, &scene, Some(true), false),
-        "a steady beat"
+        !is_music_layer(&layer, &scene, Some(true), false),
+        "bites keep a steady beat too"
     );
     layer.name = "Night theme".to_string();
     assert!(is_music_layer(&layer, &scene, Some(false), false));

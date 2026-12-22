@@ -104,7 +104,7 @@
 ,{"op":"update_animations","animationIds":["A1","A2"],"properties":{"duration":0.6}}
 ,{"op":"update_layer","layer":"title","properties":{"text":"Hello again","opacity":0.9}}
 ,{"op":"update_layers","layers":["title","subtitle"],"properties":{"fill":"#ffffff"}}
-,{"op":"update_project","properties":{"fps":30}}
+,{"op":"update_project","properties":{"fps":30,"rhythm":{"bpm":120,"offset":0}}}
 ,{"op":"update_scene","properties":{"duration":12,"background":"#0b0d12"}}
 ,{"op":"use_piece","piece":"My lower third","at":2}
 ,{"op":"use_template","template":"Scene 1","name":"Monday","values":{"headline":"Hi Monday"},"duration":8}

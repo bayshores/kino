@@ -1905,6 +1905,27 @@ const PROGRAM_RULES: &[&str] = &[
     "hook_readable",
     "text_only_open",
     "music_stall",
+    // They count shots, and a program can cut inside one layer.
+    "centered_run",
+    "cut_mid_move",
+    "cut_motivation",
+    "duration_band",
+    "effect_fit",
+    "even_shot_lengths",
+    "first_entrance",
+    "flat_sections",
+    "luma_jump",
+    "metronome",
+    "off_beat",
+    "pacing_jump",
+    "reference_closeness",
+    "rest_fit",
+    "rhythm_arc",
+    "scene_lengths",
+    "seam_lock",
+    "silent_edit",
+    "soft_cuts",
+    "text_load",
 ];
 
 /// Build a `CheckView` for a scene and execute quality checks.

@@ -129,6 +129,9 @@ pub struct Header {
     pub show_cut: bool,
     /// It draws the change between two shots (`//! transition`, or it names a shot).
     pub shots: bool,
+    /// What lies under its layer can show: it reads `behind` or a shot, or it draws dots or a
+    /// surface in place of the layer.
+    pub see_through: bool,
     /// It reads `depth`, which only a clip or a picture has.
     pub depth: bool,
     /// Where its clock stops under reduced motion (`//! still 0.5`), as a share of its length.
@@ -185,6 +188,7 @@ impl Default for Header {
             spill: false,
             show_cut: false,
             shots: false,
+            see_through: false,
             depth: false,
             still: None,
             draws_still: false,

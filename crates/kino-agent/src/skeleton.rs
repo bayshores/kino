@@ -14,6 +14,8 @@ const FAST_RUN: usize = 4;
 const HOLD_TIMES_MEDIAN: f64 = 2.5;
 const HOLD_MIN: f64 = 1.0;
 const LEND_DRAWS: usize = 8;
+/// A cut a program draws this close to the edge of a shot, in seconds, is that edge.
+const CUT_APART: f64 = 0.25;
 /// The shortest lent shot, in frames.
 const LEND_MIN_FRAMES: f64 = 6.0;
 /// A run of this many shot lengths in order is a copy (`reference_closeness` COPY_RUN).
@@ -652,10 +654,20 @@ pub(crate) fn skeleton_text(
     }
 }
 
+/// The spans between `from` and `to`, cut at the drawn cuts inside.
+pub(crate) fn cut_at(from: f64, to: f64, drawn_cuts: &[f64]) -> Vec<(f64, f64)> {
+    let inside =
+        (drawn_cuts.iter().copied()).filter(|cut| cut - from >= CUT_APART && to - cut >= CUT_APART);
+    let starts: Vec<f64> = once(from).chain(inside).collect();
+    let ends = starts.iter().skip(1).copied().chain(once(to));
+    starts.iter().copied().zip(ends).collect()
+}
+
 /// Our edit's shots (`editShots`): the board's shots when there is a board, else the spans
-/// between the starts and ends of the first scene's shown videos and images; each says whether a
-/// text layer is shown at its middle.
-pub(crate) fn edit_shots(doc: &kino_schema::Document) -> Vec<EditShot> {
+/// between the starts and ends of the first scene's shown videos and images, cut again where its
+/// programs draw another picture (`drawn_cuts`); each says whether lettering is shown at its middle:
+/// a text layer, or a program that prints one.
+pub(crate) fn edit_shots(doc: &kino_schema::Document, drawn_cuts: &[f64]) -> Vec<EditShot> {
     use kino_schema::LayerType;
     let Some(scene) = doc.scenes.iter().find(|s| !s.is_component) else {
         return Vec::new();
@@ -695,6 +707,7 @@ pub(crate) fn edit_shots(doc: &kino_schema::Document) -> Vec<EditShot> {
                 .collect()
         }
     };
+    let spans = (spans.into_iter()).flat_map(|(from, to)| cut_at(from, to, drawn_cuts));
     let shown_at = |layer: &kino_schema::Layer, time: f64| {
         let mut item = Some(layer);
         while let Some(one) = item {
@@ -711,13 +724,16 @@ pub(crate) fn edit_shots(doc: &kino_schema::Document) -> Vec<EditShot> {
         }
         true
     };
+    let printed = kino_quality::printed_texts(scene);
     let texts: Vec<&kino_schema::Layer> = scene
         .layers
         .iter()
-        .filter(|l| l.layer_type == LayerType::Text && !l.text.trim().is_empty())
+        .filter(|l| {
+            (l.layer_type == LayerType::Text && !l.text.trim().is_empty())
+                || printed.iter().any(|(program, _)| *program == l.id)
+        })
         .collect();
     spans
-        .into_iter()
         .map(|(from, to)| EditShot {
             len: round3(to - from),
             text: texts.iter().any(|l| shown_at(l, (from + to) / 2.0)),
@@ -800,6 +816,36 @@ mod tests {
 
     fn made_up() -> Skeleton {
         reference_skeleton(Some("made up"), 12.0, &CUTS, Some(24.0)).expect("skeleton")
+    }
+
+    /// One full-frame program that prints a hidden text: two pictures, both with lettering.
+    #[test]
+    fn a_film_a_program_draws_has_its_cuts_and_lettering() {
+        use kino_schema::{Animation, LayerType, create_layer_with_id};
+        let mut plate = create_layer_with_id(LayerType::Rectangle, "plate");
+        let mut words = create_layer_with_id(LayerType::Text, "words");
+        words.text = "Made by hand".to_string();
+        words.visible = false;
+        let code = "//! input ink\nfn paint(uv: vec2f) -> vec4f { return ink(uv); }";
+        let inputs = [("ink".to_string(), "words".to_string())].into();
+        let made = kino_anim::create_program_animation(
+            code,
+            inputs,
+            &plate,
+            10.0,
+            "fx",
+            &Default::default(),
+        );
+        plate.animations = vec![Animation::Effect(made.expect("a program"))];
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 10.0;
+        doc.scenes[0].layers = vec![plate, words];
+        // The cut 0.1 s before the end is the end.
+        let shots = edit_shots(&doc, &[4.0, 9.9]);
+        let shot = |len| EditShot { len, text: true };
+        assert_eq!(shots, [shot(4.0), shot(6.0)]);
+        doc.scenes[0].layers[0].visible = false;
+        assert!(!edit_shots(&doc, &[])[0].text);
     }
 
     /// Canonical skeleton cut-rhythm values for a synthetic reference fixture.

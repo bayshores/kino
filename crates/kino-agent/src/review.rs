@@ -201,13 +201,15 @@ fn big_move(layer: &Layer, layers: &[Layer], scene: &Scene, start: f64, end: f64
 }
 
 /// Scene shots as `[start, end]`: a video layer's Play range ends and the
-/// cuts inside its file (`file_cuts`: the file shots' starts after the first, when known).
+/// cuts inside its file (`file_cuts`: the file shots' starts after the first, when known), and the
+/// cuts its programs draw (`drawn_cuts`).
 pub(crate) fn scene_shots(
     scene: &Scene,
+    drawn_cuts: &[f64],
     file_cuts: impl Fn(&Layer) -> Option<Vec<f64>>,
 ) -> Vec<(f64, f64)> {
     let duration = scene.duration;
-    let mut points = Vec::new();
+    let mut points = drawn_cuts.to_vec();
     for layer in &scene.layers {
         if layer.layer_type != LayerType::Video || !layer.visible {
             continue;
@@ -807,7 +809,8 @@ pub(crate) async fn scene_shots_for(
             files.insert(layer.src.clone(), found);
         }
     }
-    let shots = scene_shots(&drawn, |layer| {
+    let programs = crate::check::drawn_cuts_for(svc, doc, scene).await;
+    let shots = scene_shots(&drawn, &programs, |layer| {
         files.get(&layer.src).and_then(|f| f.cuts.clone())
     });
     let mut unknown_lines = Vec::new();
@@ -870,7 +873,10 @@ pub(crate) fn scene_moments(
             files.insert(layer.src.clone(), file_cuts(svc, layer));
         }
     }
-    let shots = scene_shots(&drawn, |layer| files.get(&layer.src).cloned().flatten());
+    let programs = crate::check::drawn_cuts(svc, doc, scene);
+    let shots = scene_shots(&drawn, &programs, |layer| {
+        files.get(&layer.src).cloned().flatten()
+    });
     let moments = keyed_moments(doc, &drawn, &shots, codes, range, fonts);
     (drawn, moments)
 }

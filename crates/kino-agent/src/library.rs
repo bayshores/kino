@@ -1491,10 +1491,42 @@ fn op_examples() -> &'static BTreeMap<String, Value> {
     })
 }
 
+/// The ops that take a field called `name`, for one who knows what to set but not the op that sets
+/// it ("rhythm", "set_rhythm"). None for a field many ops have: it tells nothing.
+pub(crate) fn ops_with_field(name: &str) -> Vec<&'static str> {
+    let name = name.strip_prefix("set_").unwrap_or(name);
+    let has = |fields: &str| {
+        fields
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == name)
+    };
+    let mut found = Vec::new();
+    for (op, (fields, _)) in op_rows() {
+        if has(fields.trim_start_matches(op.as_str())) {
+            found.push(op.as_str());
+        }
+    }
+    if found.len() > 3 { Vec::new() } else { found }
+}
+
 fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     let all_ops = all_known_ops();
     if let Some(wanted) = name {
         let Some(matched) = known_op(wanted) else {
+            let setters = ops_with_field(wanted);
+            if let Some(first) = setters.first() {
+                let field = wanted.strip_prefix("set_").unwrap_or(wanted);
+                let mut text = format!("{field} is a field, set by:");
+                for op in &setters {
+                    text.push_str(&format!("\n{}", op_rows()[*op].0));
+                    if let Some(example) = op_examples().get(*op) {
+                        text.push_str(&format!("\n  edit {}", json!({ "ops": [example] })));
+                    }
+                }
+                let data = json!({ "topic": "op", "field": field, "ops": setters });
+                return Ok(ToolResponse::ok(data, text)
+                    .with_next(format!("library {{topic:\"op\", name:\"{first}\"}}")));
+            }
             let near = closest(wanted, &all_ops, 3);
             let hint = if near.is_empty() {
                 String::new()
@@ -1891,6 +1923,14 @@ mod tests {
         // Another word for an op answers with the op, and a row's note comes along.
         let other = topic_op(Some("set_text"), "").expect("op");
         assert_eq!(other.data["name"], json!("update_layer"));
+        // A field's name, or a made-up op for it, answers with the ops that set it.
+        for word in ["rhythm", "set_rhythm"] {
+            let rhythm = topic_op(Some(word), "").expect("a field").text;
+            for call in ["\"rhythm\":true", "\"rhythm\":{\"bpm\":120"] {
+                assert!(rhythm.contains(call), "{rhythm}");
+            }
+        }
+        assert!(topic_op(Some("layer"), "").is_err());
         let fade = topic_op(Some("add_animation"), "").expect("op").text;
         assert!(
             fade.contains("spring?") && fade.contains("easing?"),

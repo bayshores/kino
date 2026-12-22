@@ -2162,7 +2162,7 @@ pub fn no_rhythm(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         )
         .with_measured("none", "a declared beat")
         .with_fix(FixSpec::hint(
-            "Set the project's rhythm {bpm, offset} to the music's tempo and first beat.",
+            "edit {ops:[{op:\"detect_beats\", layer:\"<the music>\", rhythm:true}]} finds the tempo and the first beat and sets them; edit {ops:[{op:\"update_project\", properties:{rhythm:{bpm:120, offset:0}}}]} sets numbers you know.",
         )),
     ]
 }

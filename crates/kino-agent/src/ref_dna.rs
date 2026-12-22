@@ -2278,7 +2278,10 @@ fn measure_edit_camera_stats(doc: &Document) -> EditCameraStats {
 
 #[derive(Default)]
 struct EditTypographyStats {
+    /// Texts on screen as they are.
     text_layers: usize,
+    /// Texts a program draws in its own way, wherever their own boxes are.
+    printed: usize,
     full_bleed_titles: usize,
     corner_captions: usize,
 }
@@ -2288,8 +2291,28 @@ fn measure_edit_typography_stats(doc: &Document) -> EditTypographyStats {
     for scene in doc.scenes.iter().filter(|s| !s.is_component) {
         let sw = scene.width.max(1.0);
         let sh = scene.height.max(1.0);
+        let find = |id: &str| scene.layers.iter().find(|layer| layer.id == id);
+        let hidden = |layer: &kino_schema::Layer| {
+            let mut item = Some(layer);
+            for _ in 0..=scene.layers.len() {
+                match item {
+                    Some(one) if one.visible => item = one.parent_id.as_deref().and_then(find),
+                    other => return other.is_some(),
+                }
+            }
+            true
+        };
+        let printed: std::collections::HashSet<String> = kino_quality::printed_texts(scene)
+            .into_iter()
+            .filter(|(program, _)| find(program).is_some_and(|layer| !hidden(layer)))
+            .map(|(_, text)| text)
+            .collect();
         for layer in &scene.layers {
             if layer.layer_type != kino_schema::LayerType::Text {
+                continue;
+            }
+            if hidden(layer) {
+                stats.printed += usize::from(printed.contains(&layer.id));
                 continue;
             }
             stats.text_layers += 1;
@@ -2310,9 +2333,10 @@ fn measure_edit_typography_stats(doc: &Document) -> EditTypographyStats {
 }
 
 /// Structural DNA deltas between the current edit and a saved reference [`RefDna`], paired with
-/// ready 1-call transfer ops.
+/// ready 1-call transfer ops. `drawn_cuts` are the cuts the edit's programs draw.
 pub(crate) fn format_versus_dna_deltas(
     doc: &Document,
+    drawn_cuts: &[f64],
     edit_tiles: &[RgbaFrame],
     ref_dnas: &[RefDna],
 ) -> (Vec<String>, Value) {
@@ -2321,7 +2345,7 @@ pub(crate) fn format_versus_dna_deltas(
     }
 
     // Current edit pacing metrics from board shots or scene cuts.
-    let edit_shots = crate::skeleton::edit_shots(doc);
+    let edit_shots = crate::skeleton::edit_shots(doc, drawn_cuts);
     let edit_dur: f64 = doc
         .scenes
         .iter()
@@ -2467,10 +2491,14 @@ pub(crate) fn format_versus_dna_deltas(
     }
     lines.push(cam_line);
     let mut type_line = format!(
-        "  typography layout: yours full-bleed={} corner-caption={} (of {} text) vs theirs text-card {:.0}% zone={} backdrop={}",
+        "  typography layout: yours full-bleed={} corner-caption={} (of {} text{}) vs theirs text-card {:.0}% zone={} backdrop={}",
         edit_type.full_bleed_titles,
         edit_type.corner_captions,
         edit_type.text_layers,
+        match edit_type.printed {
+            0 => String::new(),
+            count => format!(", {count} more printed by programs, layout not read"),
+        },
         ref_text_card_share * 100.0,
         anchor_zone_str(primary.typography.anchor_zone),
         backdrop_style_str(primary.typography.backdrop_style)
@@ -2571,6 +2599,7 @@ pub(crate) fn format_versus_dna_deltas(
         },
         "typographyLayout": {
             "textLayers": edit_type.text_layers,
+            "printedByPrograms": edit_type.printed,
             "fullBleedTitles": edit_type.full_bleed_titles,
             "cornerCaptions": edit_type.corner_captions,
             "theirsTextCardShare": round2(ref_text_card_share),
@@ -2867,6 +2896,7 @@ mod tests {
         let doc = kino_schema::create_document();
         let (delta_lines, delta_json) = format_versus_dna_deltas(
             &doc,
+            &[],
             std::slice::from_ref(&frames_a[0].1),
             std::slice::from_ref(&dna_b),
         );
@@ -3202,7 +3232,8 @@ mod tests {
         };
 
         let frame = solid_frame(96, 54, [40, 40, 48]);
-        let (lines, data) = format_versus_dna_deltas(&doc, &[frame], &[ref_dna]);
+        let (lines, data) =
+            format_versus_dna_deltas(&doc, &[], &[frame], std::slice::from_ref(&ref_dna));
         let joined = lines.join("\n");
         assert!(joined.contains("hook(0-3.5s):"), "{joined}");
         assert!(
@@ -3216,5 +3247,13 @@ mod tests {
         assert_eq!(data["cameraVariety"]["zoomDriftWarning"], true);
         assert_eq!(data["typographyLayout"]["cornerCaptionWarning"], true);
         assert_eq!(data["hookContrast"]["theirsHookCuts"], 2);
+
+        // A hidden text is not on screen: no corner caption to warn about.
+        if let Some(cap) = doc.scenes[0].layers.last_mut() {
+            cap.visible = false;
+        }
+        let (_, data) = format_versus_dna_deltas(&doc, &[], &[], &[ref_dna]);
+        assert_eq!(data["typographyLayout"]["textLayers"], 0);
+        assert_eq!(data["typographyLayout"]["cornerCaptionWarning"], false);
     }
 }
