@@ -1556,7 +1556,12 @@ impl<'a> LookAt<'a> {
         let files: Vec<Value> = clips.iter().map(Clip::json).collect();
         let extra = json!({ "files": files, "page": page, "pageCount": pages });
         // Two or more videos may hold a matching cut.
-        let pairs = clips.iter().filter(|clip| clip.video).count() >= 2;
+        let videos = || clips.iter().filter(|clip| clip.video);
+        let names: Vec<&str> = videos().map(|clip| clip.name).collect();
+        let fit = |clip: &&Clip| {
+            crate::match_cuts::can_pair(clip.name, (clip.width, clip.height), &names)
+        };
+        let pairs = videos().filter(fit).count() >= 2;
         if pairs {
             text.push_str("\nMatching cuts between these clips (the same outline, place or movement): pairs:true.");
         }

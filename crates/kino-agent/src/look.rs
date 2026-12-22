@@ -817,6 +817,7 @@ pub async fn handle_look(
             rev,
             &doc,
             &scene,
+            &codes,
         ))
         .await?;
         attach_pictures(&mut answer, input)?;

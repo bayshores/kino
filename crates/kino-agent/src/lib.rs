@@ -10292,6 +10292,11 @@ done
         assert_eq!(layers.len(), 4, "{layers:?}");
         assert_eq!((layers[0].0, layers[0].1 + layers[0].2), ("c1-out", 1.0));
         assert_eq!(layers[1], ("c1-in", 1.0, 1.0));
+        // The second cut leaves the first one as it was, though that one needed no correction.
+        assert_eq!(
+            found.data["pairs"][0]["to"]["t"],
+            scene.layers[1].media_offset
+        );
         assert_eq!((layers[2].0, layers[2].1), ("red-in", 2.0));
         assert_eq!(layers[3].0, "title");
         let seen = json!({ "mode": "frame", "times": [0.9667, 1, 1.9667, 2] });

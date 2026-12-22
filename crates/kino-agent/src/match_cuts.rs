@@ -26,17 +26,19 @@ use kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer;
 use kino_render_gpu::look::{LookCanvas, render_single_frame};
 use kino_render_gpu::{CompositorFrameRenderer, RenderFrameOptions};
 use kino_schema::{Document, LayerType, Scene};
-use kino_store::{AgentState, MediaRecord, media_allowed_in};
+use kino_store::{AgentCodes, AgentState, MediaRecord, media_allowed_in};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::cutout_op::base_name;
 use crate::footage_measure::{
     HelperRuns, ONE_AT_A_TIME, error_tail, ffmpeg, measure_helper, measure_size, read_frame,
     too_big,
 };
 use crate::look::cache_picture;
 use crate::look_plan::sec;
+use crate::refs::ref_name;
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, ToolResponse};
 
@@ -426,7 +428,22 @@ pub(crate) fn way_of(moment: &Moment) -> Option<&'static str> {
     Some(direction_word(moved.subject.unwrap_or(moved.camera)))
 }
 
-/// The videos the pairs come from: this project's own, each file once.
+/// Whether a video can be in a pair: small enough to be measured, and not a cut-out or steady
+/// copy kino made of another video in `names`, which would only match its own source.
+pub(crate) fn can_pair(name: &str, size: (f64, f64), names: &[&str]) -> bool {
+    too_big(Path::new(name), size).is_none() && !is_copy(name, names)
+}
+
+fn is_copy(name: &str, names: &[&str]) -> bool {
+    let base = base_name(name);
+    ["subject", "silhouette", "matte", "steady"]
+        .iter()
+        .filter_map(|made| base.strip_suffix(&format!(" ({made})")))
+        .any(|source| names.iter().any(|other| base_name(other) == source))
+}
+
+/// The videos the pairs come from: this project's own, each file once, without the copies kino
+/// made of them.
 fn footage(
     svc: &AgentService,
     project_id: &str,
@@ -449,6 +466,9 @@ fn footage(
         })
         .filter_map(|record| Footage::of(svc, record))
         .collect();
+    let names: Vec<String> = clips.iter().map(|clip| clip.name.clone()).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    clips.retain(|clip| !is_copy(&clip.name, &names));
     clips.sort_by_key(|clip| clip.name.to_lowercase());
     Ok(clips)
 }
@@ -460,6 +480,7 @@ pub(crate) async fn look_pairs(
     rev: u64,
     doc: &Document,
     scene: &Scene,
+    codes: &AgentCodes,
 ) -> Result<ToolResponse, AgentError> {
     let clips = footage(svc, project_id, doc)?;
     if clips.len() < 2 {
@@ -518,10 +539,12 @@ pub(crate) async fn look_pairs(
     .await
     .map_err(|e| AgentError::Internal(format!("the comparison stopped: {e}")))??;
     let Some(page) = page else {
-        let mut text = vec![format!(
-            "No matching cut in {} clips: no two moments share an outline, a place or a movement well enough. Cut on the beat or on the action instead.",
-            ready.len()
-        )];
+        let mut text = vec![match ready.len() {
+            0 | 1 => "No matching cut yet: it takes two clips that could be measured.".to_string(),
+            many => format!(
+                "No matching cut in {many} clips: no two moments share an outline, a place or a movement well enough. Cut on the beat or on the action instead."
+            ),
+        }];
         text.extend(notes);
         return Ok(ToolResponse::ok(
             json!({ "mode": "source", "rev": rev, "pairs": [] }),
@@ -564,14 +587,16 @@ pub(crate) async fn look_pairs(
             draft.extra.insert(STATE_KEY.to_string(), kept);
         })
         .await?;
-    let at = crate::match_cut_op::next_cut(scene, sides(&ready, &pairs[0]).0.1.room[0]);
+    let at = crate::match_cut_op::next_cut(doc, scene, sides(&ready, &pairs[0]).0.1.room[0]);
+    let mut op = json!({ "op": "match_cut", "pair": "C1", "at": at });
+    if doc.scenes.len() > 1 {
+        op["scene"] = json!(ref_name(&scene.id, codes));
+    }
     Ok(ToolResponse::ok(
         json!({ "mode": "source", "rev": rev, "path": path, "pairs": saved }),
         lines.join("\n"),
     )
-    .with_next(format!(
-        "edit {{\"ops\":[{{\"op\":\"match_cut\",\"pair\":\"C1\",\"at\":{at}}}]}}"
-    )))
+    .with_next(format!("edit {}", json!({ "ops": [op] }))))
 }
 
 type Side<'a> = (&'a Footage, &'a Moment);
@@ -709,6 +734,17 @@ mod tests {
         assert_eq!(subject.rows.len(), 27);
         assert_eq!(subject.rows[1], 0x8f << 40);
         assert_eq!(subject_of(&Value::Null), None);
+    }
+
+    #[test]
+    fn a_copy_kino_made_is_not_paired_with_its_source() {
+        let names = ["run.mp4", "run (subject).webm", "take (steady).mp4"];
+        let fits = |name: &str, side: f64| can_pair(name, (side, 720.0), &names);
+        assert!(fits("run.mp4", 1280.0));
+        assert!(!fits("run (subject).webm", 1280.0));
+        // Its source is not here, so it stands alone.
+        assert!(fits("take (steady).mp4", 1280.0));
+        assert!(!fits("run.mp4", 3840.0));
     }
 
     #[test]

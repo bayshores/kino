@@ -31,6 +31,8 @@ const SIDE_WANTED: f64 = 2.0;
 const EASE_MOST: f64 = 1.2;
 /// The name of the animation that eases the correction away.
 const EASE_NAME: &str = "Match cut";
+/// Marks a layer that a matching cut starts, whether or not it had to be corrected.
+const STARTS_KEY: &str = "matchCut";
 
 fn round3(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0 + 0.0
@@ -45,6 +47,15 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
         .get("pair")
         .and_then(Value::as_str)
         .map(str::to_lowercase);
+    // The scene of the layers named goes first: a clip on the other side is made there too.
+    for side in ["from", "to"] {
+        let layer = obj.get(side).and_then(|given| given["layer"].as_str());
+        if let Some(Ok(id)) = layer.map(|raw| resolver.resolve(raw, RefKind::Layer))
+            && let Some(own) = resolver.scene_of_layer(&id)
+        {
+            scene = own.to_string();
+        }
+    }
     for (side, ending) in [("from", "out"), ("to", "in")] {
         let mut given = obj.get(side).cloned().unwrap_or_else(|| json!({}));
         let Some(fields) = given.as_object_mut() else {
@@ -53,9 +64,6 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
         if let Some(raw) = fields.get("layer").and_then(Value::as_str) {
             // A layer that is not found stays as written, so apply says which one is missing.
             if let Ok(id) = resolver.resolve(raw, RefKind::Layer) {
-                if let Some(own) = resolver.scene_of_layer(&id) {
-                    scene = own.to_string();
-                }
                 fields.insert("layer".into(), json!(id));
             }
         } else {
@@ -132,6 +140,14 @@ fn side(
     let clip = Footage::of(svc, record).ok_or_else(|| {
         format!("match_cut {which}: {wanted} is not a video with a known size and length.")
     })?;
+    // The pair's moment belongs to the pair's clip.
+    if given["t"].is_null() && pair["src"].is_string() && pair["src"] != clip.src.as_str() {
+        return Err(format!(
+            "match_cut {which}: {} is not the clip of this pair ({}). Give {which}.t too, or leave pair out to find the best moment.",
+            clip.name,
+            pair["name"].as_str().unwrap_or("another file")
+        ));
+    }
     let t =
         match &given["t"] {
             Value::Null => pair["t"].as_f64(),
@@ -201,6 +217,11 @@ fn view_of(layer: &Layer, clip: &Footage, scene: &Scene, at: f64) -> Result<View
         "it is in a group"
     } else if layer.rotation != 0.0 || layer.rotate_x.is_some() || layer.rotate_y.is_some() {
         "it is turned"
+    } else if layer.skew_x != 0.0 || layer.skew_y.is_some_and(|skew| skew != 0.0) {
+        "it is slanted"
+    } else if layer.anchor.is_some_and(|anchor| anchor != [50.0, 50.0]) {
+        // The correction zooms around the middle.
+        "it zooms around a point that is not its middle"
     } else if layer.animations.iter().any(placed) {
         "it has its own move"
     } else {
@@ -278,10 +299,15 @@ fn keep_whole(clip: &mut ClipMoments, length: f64, before: bool) {
 }
 
 /// The scene second a cut lands on when none is given: after the last shot, with the outgoing
-/// one's own time before it.
-pub(crate) fn next_cut(scene: &Scene, room: f64) -> f64 {
+/// one's own time before it. Rounded down to a frame, so no frame before that shot is empty.
+pub(crate) fn next_cut(doc: &Document, scene: &Scene, room: f64) -> f64 {
     let last = shots(scene).fold(0.0, |last: f64, (_, end)| last.max(end));
-    round3(last + room.min(2.0))
+    let fps = frames_a_second(doc);
+    round3(((last + room.min(2.0)) * fps + 0.05).floor() / fps)
+}
+
+fn frames_a_second(doc: &Document) -> f64 {
+    doc.fps.map_or(30.0, |fps| fps.as_f64())
 }
 
 /// The scene seconds each video of the scene plays.
@@ -349,12 +375,12 @@ pub async fn apply(
             Some(crate::reach_ops::copy_times(svc, doc, scene, times, fonts).await?[0])
         }
     };
-    let fps = doc.fps.map_or(30.0, |fps| fps.as_f64());
+    let fps = frames_a_second(doc);
     let on_frame = |at: f64| round3((at * fps).round() / fps);
     // A shot that a matching cut already starts keeps that start, so it leaves on the frame it
     // has reached by this cut.
     if let (None, Some(at), Some(own)) = (from.t, asked, &from.layer)
-        && own.animations.iter().any(|a| a.name() == EASE_NAME)
+        && own.extra.get(STARTS_KEY) == Some(&json!(true))
     {
         let reached = own.media_offset + on_frame(at) - own.media_start;
         from.t = Some(reached.clamp(0.0, from.clip.duration));
@@ -387,10 +413,15 @@ pub async fn apply(
     notes.dedup();
     let frame = scene.width / scene.height;
     let framed = |one: &Side| match &one.layer {
-        // The outgoing shot is seen at the cut, after its own moves are over.
+        // The outgoing shot is seen at the cut, after its own moves are over. The incoming one
+        // loses the ease of an earlier matching cut, so that never counts.
         Some(layer) => {
-            let from = if one.id == from.id { asked } else { None };
-            view_of(layer, &one.clip, scene, from.unwrap_or(0.0))
+            let seen = if one.id == from.id {
+                asked.unwrap_or(0.0)
+            } else {
+                f64::INFINITY
+            };
+            view_of(layer, &one.clip, scene, seen)
         }
         None => Ok(View::cover(one.clip.size.0 / one.clip.size.1, frame)),
     };
@@ -418,7 +449,7 @@ pub async fn apply(
         notes.push(format!("{} is not lined up: {why}", one.name));
     }
 
-    let at = on_frame(asked.unwrap_or_else(|| next_cut(scene, out.room[0])));
+    let at = on_frame(asked.unwrap_or_else(|| next_cut(doc, scene, out.room[0])));
     if at < 0.1 {
         return Err(format!(
             "match_cut at {at} s leaves no time for the outgoing shot."
@@ -479,9 +510,10 @@ impl Cut<'_> {
         let mut told = Vec::new();
 
         let mut leaves = from.layer.clone().unwrap_or_else(|| new_layer(from, scene));
-        // On top of the incoming shot, the outgoing one ends 1 ms early so the cut shows.
+        // On top of the incoming shot, the outgoing one ends 1 ms early so the cut shows. A new
+        // one goes above every shot already there.
         let order = |id: &str| scene.layers.iter().position(|l| l.id == id);
-        let on_top = order(&from.id).is_some_and(|a| order(&to.id).is_some_and(|b| a > b));
+        let on_top = order(&to.id).is_some_and(|b| order(&from.id).is_none_or(|a| a > b));
         let early = if on_top { 0.001 } else { 0.0 };
         let lead = match &from.layer {
             Some(own) if own.media_start < at - 0.1 => (at - own.media_start).min(self.out.t),
@@ -553,6 +585,9 @@ impl Cut<'_> {
         enters.media_offset = round3(self.into.t);
         enters.media_duration = length;
         told.push(played(&enters, to.layer.as_ref()));
+        // The same cut made again starts from its own correction, not the earlier one.
+        enters.animations.retain(|a| a.name() != EASE_NAME);
+        enters.extra.insert(STARTS_KEY.into(), json!(true));
 
         let fix = &self.found.correction;
         if fix.is_needed() {
@@ -755,5 +790,45 @@ mod tests {
             assert!((edge - (shift - 0.1) * size).abs() < 0.01, "{key} {edge}");
             assert!(edge <= 0.01 && edge + size * 1.2 >= size - 0.01);
         }
+
+        // A zoom around another point than the middle is left as it is.
+        let mut own = wheel.clone();
+        own.animations.clear();
+        for (anchor, lined_up) in [([50.0, 50.0], true), ([0.0, 0.0], false)] {
+            own.anchor = Some(anchor);
+            let seen = view_of(&own, &bare("wheel").clip, scene, 0.0);
+            assert_eq!(seen.is_ok(), lined_up, "{anchor:?}");
+        }
+
+        // Cut again from a new shot, which goes on top and so stops just before the cut. The
+        // earlier correction is gone.
+        let found = Match {
+            correction: Correction::NONE,
+            ..found
+        };
+        let cut = Cut {
+            at: 3.5,
+            out: &moment(6.0),
+            into: &moment(3.0),
+            found: &found,
+        };
+        let again = Side {
+            layer: Some(moon.clone()),
+            ..bare("moon")
+        };
+        let (next, _) = cut.make(&next, scene, &bare("sun"), &again).expect("a cut");
+        let named = |id: &str| next.scenes[0].layers.iter().find(|l| l.id == id);
+        let (sun, moon) = (named("sun").expect("sun"), named("moon").expect("moon"));
+        assert_eq!(times(moon), (3.5, 3.0, 4.5));
+        assert!(moon.animations.is_empty());
+        assert!(sun.media_start + sun.media_duration < 3.4995);
+    }
+
+    /// The second offered for a next cut is a whole frame with no empty frame before the shot.
+    #[test]
+    fn the_next_cut_lands_on_a_frame_its_shot_can_fill() {
+        let doc = kino_schema::create_document();
+        assert_eq!(next_cut(&doc, &doc.scenes[0], 0.75), 0.733);
+        assert_eq!(next_cut(&doc, &doc.scenes[0], 5.0), 2.0);
     }
 }

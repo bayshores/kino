@@ -31,8 +31,9 @@ A pair made only of movement looks less alike in the still picture: judge it in 
   before it stays as it was.
 
 The incoming shot starts zoomed (at most 1.35x) and shifted to line up, and eases back to its own
-framing in up to 1.2 s; no edge of the clip shows. A layer that is turned, grouped, moving or
-smaller than the frame is cut but not lined up, and the receipt says so.
+framing in up to 1.2 s; no edge of the clip shows. A layer that is turned, slanted, grouped,
+moving, smaller than the frame or zoomed around another point than its middle is cut but not lined
+up, and the receipt says so.
 
 Then `look {mode:"frames", from, to}` over the cut.
 
