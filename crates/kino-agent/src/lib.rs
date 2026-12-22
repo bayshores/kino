@@ -5034,6 +5034,55 @@ done
             .output()
             .expect("ffprobe");
         assert_eq!(String::from_utf8_lossy(&counted.stdout).trim(), "13");
+        // A short shot of a longer clip cuts out only what it plays. Asked again it is the kept
+        // one, and an edit that makes the copy play a later part cuts that part out too.
+        let long = ws.dir.join("long.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=0x19285a:s=320x180:r=10:d=8")
+            .args(["-vf", square, "-pix_fmt", "yuv420p"])
+            .arg(&long)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "ffmpeg made long.mp4");
+        let import = json!({ "action": "import", "file": long, "project": clips });
+        let caller = CallerContext::for_channel("test");
+        let imported = svc.call(ToolVerb::Project, import, caller).await;
+        let long_src = imported.expect("import").data["media"]["src"].clone();
+        let part = edit(json!([
+            { "op": "add_layer", "layerType": "video", "name": "Long",
+              "properties": { "src": long_src, "x": 640, "y": 360, "width": 640, "height": 360,
+                              "mediaDuration": 1 } },
+            { "op": "cut_out", "layer": "Long" },
+        ]))
+        .await;
+        assert!(
+            part.ok && part.text.contains("only the clip's 0-1.6 s were cut out"),
+            "{}",
+            part.text
+        );
+        let kept = edit(json!([{ "op": "cut_out", "layer": "Long", "name": "Long again" }])).await;
+        assert!(kept.ok && kept.text.contains("cached"), "{}", kept.text);
+        let slipped = edit(json!([
+            { "op": "update_layer", "layer": "Long-subject", "properties": { "mediaOffset": 5 } }
+        ]))
+        .await;
+        assert!(
+            slipped.ok
+                && slipped
+                    .text
+                    .contains("\"Long-subject\" now plays the clip's 5-6"),
+            "{}",
+            slipped.text
+        );
+        let quiet = edit(json!([
+            { "op": "update_layer", "layer": "Long-subject", "properties": { "opacity": 0.8 } }
+        ]))
+        .await;
+        assert!(
+            quiet.ok && !quiet.text.contains("now plays"),
+            "{}",
+            quiet.text
+        );
         // points keep the object under them (followed through the clip); a point on the navy
         // background finds none, and points must be in % of the picture.
         let picked = edit(json!([

@@ -1,6 +1,7 @@
 //! Playback clocks, media time remapping, speed integrals, and scene playback duration.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
 
 use kino_schema::{
     Animation, ComponentPlayback, ComponentVisibility, Document, Layer, LayerType, MAX_TIME,
@@ -16,7 +17,7 @@ use crate::components::{
     apply_component_overrides, has_overrides, merge_overrides, overrides_under,
 };
 use crate::evaluate::{
-    SpeedCurve, animates_speed, enabled_animations, flatten_animations, speed_animations, speed_at,
+    SpeedCurve, animates_speed, enabled_animations, flatten_animations, speed_animations,
     total_unit_delay,
 };
 
@@ -116,7 +117,7 @@ pub fn media_frame_rate_of(layer: &Layer) -> f64 {
 
 /// True when the layer plays its file at a speed other than `1.0` (`mediaSpeed` or Speed animations).
 pub fn changes_speed(layer: &Layer) -> bool {
-    constant_speed(layer) != 1.0 || !speed_animations(layer).is_empty()
+    constant_speed(layer) != 1.0 || animates_speed(layer)
 }
 
 /// True when the layer plays its file backwards (`mediaReverse: true`).
@@ -183,15 +184,81 @@ enum SpeedPiece {
     },
 }
 
-struct SpeedMap<'a> {
-    layer: &'a Layer,
+struct SpeedMap {
+    /// The clip with only the animations its speed depends on.
+    layer: Layer,
     curve: SpeedCurve,
     start: f64,
     pieces: Vec<SpeedPiece>,
 }
 
-impl<'a> SpeedMap<'a> {
-    fn build(layer: &'a Layer) -> Self {
+/// Speed maps kept between calls. A check reads one clip's file time thousands of times, and each
+/// map takes thousands of steps to build. Keyed by everything a map is built from (see
+/// `SpeedMap::fits`), so a changed clip never reads an old map.
+static SPEED_MAPS: RwLock<VecDeque<Arc<SpeedMap>>> = RwLock::new(VecDeque::new());
+/// The most speed maps kept, oldest dropped first.
+const MAX_SPEED_MAPS: usize = 32;
+
+/// The animations a clip's speed depends on: speed changes, Hide and Show (a Hide restarts what
+/// later moves may claim), and groups, which may hold either.
+fn shapes_speed(animation: &&Animation) -> bool {
+    match animation {
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+            t.from.contains_key("speed") || t.to.contains_key("speed")
+        }
+        Animation::Hide(_) | Animation::Show(_) | Animation::Composed(_) => true,
+        _ => false,
+    }
+}
+
+/// The clip's speed map, or `None` when no animation changes its speed.
+fn speed_map(layer: &Layer) -> Option<Arc<SpeedMap>> {
+    if !animates_speed(layer) {
+        return None;
+    }
+    let kept = |maps: &VecDeque<Arc<SpeedMap>>| maps.iter().find(|map| map.fits(layer)).cloned();
+    if let Ok(maps) = SPEED_MAPS.read()
+        && let Some(map) = kept(&maps)
+    {
+        return Some(map);
+    }
+    let map = Arc::new(SpeedMap::build(layer));
+    if let Ok(mut maps) = SPEED_MAPS.write()
+        && kept(&maps).is_none()
+    {
+        while maps.len() >= MAX_SPEED_MAPS {
+            maps.pop_front();
+        }
+        maps.push_back(map.clone());
+    }
+    Some(map)
+}
+
+impl SpeedMap {
+    /// Whether this map was built from the same speed, start and animations as `layer` has.
+    fn fits(&self, layer: &Layer) -> bool {
+        self.layer.layer_type == layer.layer_type
+            && self.layer.media_speed == layer.media_speed
+            && self.layer.media_start.to_bits() == layer.media_start.to_bits()
+            && self
+                .layer
+                .animations
+                .iter()
+                .eq(layer.animations.iter().filter(shapes_speed))
+    }
+
+    fn build(clip: &Layer) -> Self {
+        let mut own = Layer {
+            animations: Vec::new(),
+            ..clip.clone()
+        };
+        own.animations = clip
+            .animations
+            .iter()
+            .filter(shapes_speed)
+            .cloned()
+            .collect();
+        let layer = &own;
         let curve = SpeedCurve::new(layer);
         let anims = speed_animations(layer);
         let start = finite_or(layer.media_start, 0.0);
@@ -277,7 +344,7 @@ impl<'a> SpeedMap<'a> {
             before += total;
         }
         Self {
-            layer,
+            layer: own,
             curve,
             start,
             pieces,
@@ -331,8 +398,8 @@ impl<'a> SpeedMap<'a> {
                     + sums[edge]
                     + (width / 6.0)
                         * (speeds[edge]
-                            + 4.0 * self.curve.at(self.layer, edge_from + width / 2.0)
-                            + self.curve.at(self.layer, clock))
+                            + 4.0 * self.curve.at(&self.layer, edge_from + width / 2.0)
+                            + self.curve.at(&self.layer, clock))
             }
         }
     }
@@ -417,10 +484,9 @@ pub fn file_seconds_played(layer: &Layer, local: f64) -> f64 {
     if local.is_nan() || local <= 0.0 {
         return 0.0;
     }
-    if speed_animations(layer).is_empty() {
+    let Some(map) = speed_map(layer) else {
         return constant_speed(layer) * local;
-    }
-    let map = SpeedMap::build(layer);
+    };
     map.read_until(map.start + local)
 }
 
@@ -432,19 +498,18 @@ pub fn play_seconds_for(layer: &Layer, amount: f64) -> f64 {
     if !amount.is_finite() {
         return f64::INFINITY;
     }
-    if speed_animations(layer).is_empty() {
+    let Some(map) = speed_map(layer) else {
         return amount / constant_speed(layer);
-    }
-    let map = SpeedMap::build(layer);
+    };
     map.clock_for(amount) - map.start
 }
 
 /// Clip speed at `clock` seconds on the layer's own clock.
 pub fn speed_at_clock(layer: &Layer, clock: f64) -> f64 {
-    if speed_animations(layer).is_empty() {
-        return constant_speed(layer);
+    match speed_map(layer) {
+        None => constant_speed(layer),
+        Some(map) => map.curve.at(&map.layer, clock),
     }
-    speed_at(layer, clock)
 }
 
 /// Clip speed when Play reaches `file_time` seconds in the source file.
@@ -690,6 +755,25 @@ pub fn media_playback_range(layer: &Layer, duration: f64) -> Option<MediaPlaybac
     })
 }
 
+/// The first and last second a layer is on screen, or heard: a clip's media time, less what its
+/// Hide and Show steps take off either end. `None` when it never is.
+pub fn shown_range(layer: &Layer, duration: f64) -> Option<(f64, f64)> {
+    let (mut from, mut to) = match layer.layer_type {
+        LayerType::Video | LayerType::Audio => {
+            media_playback_range(layer, duration).map(|range| (range.start, range.end))?
+        }
+        _ => (0.0, duration),
+    };
+    for (a, b) in crate::evaluate::hidden_ranges(&layer.animations, duration) {
+        if a <= from {
+            from = from.max(b);
+        } else if b >= to {
+            to = to.min(a);
+        }
+    }
+    (to > from).then_some((from, to))
+}
+
 /// Source timestamp (seconds) that a video/audio layer's sound plays at layer clock `time`.
 /// Unlike picture frames, sound does not apply `mediaFrameRate` stepping.
 pub fn media_sound_time(layer: &Layer, time: f64) -> f64 {
@@ -708,7 +792,7 @@ pub fn media_sound_time(layer: &Layer, time: f64) -> f64 {
 /// map once (each of those calls builds it three times), same answers.
 pub struct MediaClock<'a> {
     layer: &'a Layer,
-    map: Option<SpeedMap<'a>>,
+    map: Option<Arc<SpeedMap>>,
     remapped: bool,
     start: f64,
     offset: f64,
@@ -718,11 +802,7 @@ pub struct MediaClock<'a> {
 
 impl<'a> MediaClock<'a> {
     pub fn new(layer: &'a Layer) -> Self {
-        let map = if speed_animations(layer).is_empty() {
-            None
-        } else {
-            Some(SpeedMap::build(layer))
-        };
+        let map = speed_map(layer);
         let mut clock = Self {
             layer,
             map,

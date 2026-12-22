@@ -1635,9 +1635,10 @@ fn apply_single_operation(
             return Ok(());
         }
         "reorder_layer" => {
-            let lid = op.get("layerId").and_then(Value::as_str).ok_or_else(|| {
-                OpsError::Operation("reorder_layer needs layerId: the ID of a layer.".to_string())
-            })?;
+            let lids = match op.get("layerId").and_then(Value::as_str) {
+                Some(lid) => vec![lid.to_string()],
+                None => parse_layer_id_list(op.get("layerIds"), "reorder_layer")?,
+            };
             let target = match op.get("to") {
                 Some(Value::String(s)) if ORDER_MOVES.contains(&s.as_str()) => match s.as_str() {
                     "front" => ReorderTarget::Front,
@@ -1651,16 +1652,13 @@ fn apply_single_operation(
                 }
                 _ => {
                     return Err(OpsError::Operation(
-                        "reorder_layer needs to: \"front\", \"back\", \"forward\", \"backward\", or a whole number (0 is the bottom of its group)."
+                        "reorder_layer needs to: \"front\", \"back\", \"forward\", \"backward\", or a whole number (0 is the bottom of its group); or above or below: another layer."
                             .to_string(),
                     ));
                 }
             };
-            if let Some(next) = reorder_layers(
-                &document.scenes[scene_idx].layers,
-                &[lid.to_string()],
-                &target,
-            )? {
+            if let Some(next) = reorder_layers(&document.scenes[scene_idx].layers, &lids, &target)?
+            {
                 document.scenes[scene_idx].layers = next;
             }
             return Ok(());

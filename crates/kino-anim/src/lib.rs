@@ -98,8 +98,8 @@ pub use playback::{
     has_media_play, is_gif_layer, is_remapped, is_reversed, max_play_duration, max_play_offset,
     media_design_time, media_frame_rate_of, media_frame_state, media_interpolation_of,
     media_motion_blur_of, media_pitch_of, media_playback_range, media_scene_time, media_sound_time,
-    motion_blur_strength, play_seconds_for, resolve_playback, speed_at_clock, speed_at_file_time,
-    stepped_play_time, video_frame_index, video_sync_state,
+    motion_blur_strength, play_seconds_for, resolve_playback, shown_range, speed_at_clock,
+    speed_at_file_time, stepped_play_time, video_frame_index, video_sync_state,
 };
 pub use presets::{
     CatalogPresetDefinition, GeneratedPresetValues, PRESET_DIRECTIONS, PRESETS, WIPE_PARAMETERS,

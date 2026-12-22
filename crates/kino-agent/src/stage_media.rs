@@ -589,12 +589,7 @@ impl StageMedia {
             last_frame: probe.duration_secs.map_or(usize::MAX, |d| {
                 ((d * fps).round() as usize).saturating_sub(1)
             }),
-            // FFmpeg's own VP8 and VP9 decoders drop the alpha channel.
-            decoder: match probe.video_codec.as_deref() {
-                Some("vp9") if probe.has_alpha => Some("libvpx-vp9"),
-                Some("vp8") if probe.has_alpha => Some("libvpx"),
-                _ => None,
-            },
+            decoder: probe.alpha_decoder(),
             see_through: probe.has_alpha,
         };
         if opened.facts.len() >= 512 {

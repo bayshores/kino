@@ -11,7 +11,8 @@ use std::process::Command;
 
 use kino_render_gpu::FfmpegPipeConfig;
 use kino_render_gpu::ffmpeg_pipe::{
-    MediaProbe, clean_render_credits, probe_media, read_credits_sidecar, sidecar_path,
+    MediaProbe, clean_render_credits, hevc_has_alpha, probe_media, read_credits_sidecar,
+    sidecar_path,
 };
 use kino_render_gpu::fit::svg_size;
 use kino_render_gpu::gif_codec::GifDecoder;
@@ -57,11 +58,16 @@ const MEDIA_TYPES: [(&str, &str); 23] = [
     ("riv", RIVE_MIME),
 ];
 
-/// The share of the upload limit a smaller copy aims for.
+/// The largest clip kino keeps, whole or as a smaller copy.
+pub(crate) const MAX_CLIP_BYTES: u64 = 500 * 1024 * 1024;
+/// The share of the limit a smaller copy aims for.
 const COPY_FILL: f64 = 0.9;
 const COPY_LONG_EDGE: u32 = 1920;
 const COPY_SOUND_RATE: f64 = 160_000.0;
-const LEAST_VIDEO_RATE: f64 = 600_000.0;
+/// The bits each pixel of each frame needs to keep its detail. A copy with fewer to spend gets a
+/// smaller picture, down to `LEAST_LONG_EDGE`.
+const COPY_BITS_PER_PIXEL: f64 = 0.06;
+const LEAST_LONG_EDGE: f64 = 640.0;
 
 /// [`import_media_file`] for a video of `svc`, and tells everything that watches it.
 pub async fn import_for_project(
@@ -231,7 +237,7 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     let ffmpeg = FfmpegPipeConfig::default();
     let kind = mime.split('/').next().unwrap_or_default();
     let timed = matches!(kind, "video" | "audio");
-    let too_large = facts.len() > MAX_UPLOAD_BYTES as u64;
+    let mut too_large = facts.len() > MAX_UPLOAD_BYTES as u64;
     if too_large && !timed {
         return Err(refused(format!(
             "{name} is {}, over kino's {} limit.",
@@ -240,8 +246,15 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         )));
     }
     let probe = if timed {
-        let probe = probe_media(&ffmpeg, &source)
+        let mut probe = probe_media(&ffmpeg, &source)
             .map_err(|e| refused(format!("{name} could not be read as {kind}: {e}")))?;
+        if probe.video_codec.as_deref() == Some("hevc") && !probe.has_alpha {
+            probe.has_alpha = hevc_has_alpha(&ffmpeg, &source);
+        }
+        // A clip is kept whole up to its own limit, unless its picture is over 1080p.
+        if kind == "video" && probe.width.max(probe.height) <= Some(COPY_LONG_EDGE) {
+            too_large = facts.len() > MAX_CLIP_BYTES;
+        }
         if kind == "video" && probe.width.is_none() {
             return Err(refused(format!(
                 "{name} has no picture. Import sound as m4a, mp3 or wav."
@@ -257,7 +270,9 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
 
     let way = match &probe {
         Some(probe) if too_large => smaller_copy(&name, facts.len(), kind, probe)?,
-        Some(probe) if matches!(ending, "mov" | "m4v") => into_playable(&name, probe)?,
+        Some(probe) if matches!(ending, "mov" | "m4v") || (probe.has_alpha && ending == "mp4") => {
+            into_playable(&name, probe)?
+        }
         Some(_) if ending == "ogv" => from_ogg_video(),
         _ => Way::AsIs,
     };
@@ -276,7 +291,8 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
             None
         }
         Way::Convert { args, note, .. } => {
-            convert(&ffmpeg, &source, &args, &file.path)
+            let decoder = probe.as_ref().and_then(MediaProbe::alpha_decoder);
+            convert(&ffmpeg, &source, decoder, &args, &file.path)
                 .map_err(|e| refused(format!("kino could not convert {name}: {e}")))?;
             note
         }
@@ -284,7 +300,11 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     private(&file.path)?;
 
     let size = fs::metadata(&file.path)?.len();
-    if size > MAX_UPLOAD_BYTES as u64 {
+    let limit = match kind {
+        "video" => MAX_CLIP_BYTES,
+        _ => MAX_UPLOAD_BYTES as u64,
+    };
+    if size > limit {
         return Err(refused(format!(
             "{name} is still {} after kino made it smaller. Import a shorter part of it.",
             megabytes(size)
@@ -469,6 +489,10 @@ enum Way {
     },
 }
 
+/// How a transparent WebM is written: fast, and with its alpha in step with its picture.
+const WEBM_ALPHA: &str = "-deadline realtime -cpu-used 8 -row-mt 1 -auto-alt-ref 0 -c:a libopus \
+                          -b:a 192k -f webm";
+
 fn words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
 }
@@ -479,11 +503,10 @@ fn into_playable(name: &str, probe: &MediaProbe) -> Result<Way, AgentError> {
     let codec = probe.video_codec.as_deref().unwrap_or("unknown");
     if probe.has_alpha {
         return Ok(Way::Convert {
-            args: words(
+            args: words(&format!(
                 "-map 0:v:0 -map 0:a:0? -map_metadata 0 -c:v libvpx-vp9 -pix_fmt yuva420p -crf 18 \
-                 -b:v 0 -deadline realtime -cpu-used 8 -row-mt 1 -auto-alt-ref 0 -c:a libopus \
-                 -b:a 192k -f webm",
-            ),
+                 -b:v 0 {WEBM_ALPHA}"
+            )),
             ending: "webm",
             mime: "video/webm",
             note: Some("converted to a transparent webm".to_string()),
@@ -531,12 +554,18 @@ fn from_ogg_video() -> Way {
 
 /// A clip or sound over the limit comes in as a smaller copy that fits.
 fn smaller_copy(name: &str, size: u64, kind: &str, probe: &MediaProbe) -> Result<Way, AgentError> {
-    let limit = MAX_UPLOAD_BYTES as u64;
-    let over = format!(
-        "{name} is {}, over kino's {} limit",
-        megabytes(size),
-        megabytes(limit)
-    );
+    let limit = match kind {
+        "video" => MAX_CLIP_BYTES,
+        _ => MAX_UPLOAD_BYTES as u64,
+    };
+    let over = match size > limit {
+        true => format!(
+            "{name} is {}, over kino's {} limit",
+            megabytes(size),
+            megabytes(limit)
+        ),
+        false => format!("{name} is {} with a picture over 1080p", megabytes(size)),
+    };
     let Some(duration) = probe.duration_secs.filter(|d| *d > 0.0) else {
         return Err(refused(format!(
             "{over}, and its length could not be measured to make a smaller copy."
@@ -566,39 +595,63 @@ fn smaller_copy(name: &str, size: u64, kind: &str, probe: &MediaProbe) -> Result
         0.0
     };
     let rate = budget - sound;
-    if rate < LEAST_VIDEO_RATE {
-        return Err(refused(format!("{over}. Import a shorter part of it.")));
-    }
     let (width, height) = (probe.width.unwrap_or(0), probe.height.unwrap_or(0));
-    let scale = match width.max(height) > COPY_LONG_EDGE {
-        true if width >= height => format!("-vf scale={COPY_LONG_EDGE}:-2"),
-        true => format!("-vf scale=-2:{COPY_LONG_EDGE}"),
-        false => String::new(),
+    let Some((width, height)) = copy_size(width, height, probe.fps.unwrap_or(30.0), rate) else {
+        return Err(refused(format!("{over}. Import a shorter part of it.")));
+    };
+    let start = format!("-map 0:v:0 -map 0:a:0? -map_metadata 0 -vf scale={width}:{height}");
+    let (args, ending, mime) = match probe.has_alpha {
+        true => (
+            format!(
+                "{start} -c:v libvpx-vp9 -pix_fmt yuva420p -crf 18 -b:v {} {WEBM_ALPHA}",
+                rate as u64
+            ),
+            "webm",
+            "video/webm",
+        ),
+        false => (
+            format!(
+                "{start} -c:v libx264 -preset fast -crf 18 -maxrate {} -bufsize {} \
+                 -pix_fmt yuv420p -c:a aac -b:a {COPY_SOUND_RATE} -movflags +faststart -f mp4",
+                rate as u64,
+                rate as u64 * 2
+            ),
+            "mp4",
+            "video/mp4",
+        ),
     };
     Ok(Way::Convert {
-        args: words(&format!(
-            "-map 0:v:0 -map 0:a:0? -map_metadata 0 {scale} -c:v libx264 -preset fast -crf 18 \
-             -maxrate {} -bufsize {} -pix_fmt yuv420p -c:a aac -b:a {COPY_SOUND_RATE} \
-             -movflags +faststart -f mp4",
-            rate as u64,
-            rate as u64 * 2
-        )),
-        ending: "mp4",
-        mime: "video/mp4",
+        args: words(&args),
+        ending,
+        mime,
         note: Some(format!(
-            "{over}, so kino imported a smaller copy. The original is unchanged"
+            "{over}, so kino imported a {width}x{height} copy of it. The original is unchanged"
         )),
     })
+}
+
+/// The picture size of a smaller copy: at most 1080p, and small enough that `rate` bits a second
+/// keep its detail. `None` when that would be too small to use.
+fn copy_size(width: u32, height: u32, fps: f64, rate: f64) -> Option<(u32, u32)> {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let long = w.max(h).max(1.0);
+    let affordable = (rate.max(0.0) / (COPY_BITS_PER_PIXEL * fps.clamp(1.0, 60.0) * w * h)).sqrt();
+    let share = (f64::from(COPY_LONG_EDGE) / long).min(affordable).min(1.0);
+    let even = |side: f64| ((side * share / 2.0).round() as u32 * 2).max(2);
+    (long * share >= LEAST_LONG_EDGE.min(long)).then(|| (even(w), even(h)))
 }
 
 fn convert(
     ffmpeg: &FfmpegPipeConfig,
     source: &Path,
+    decoder: Option<&str>,
     args: &[String],
     target: &Path,
 ) -> Result<(), String> {
     let done = Command::new(&ffmpeg.ffmpeg_path)
-        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"])
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y"])
+        .args(decoder.iter().flat_map(|name| ["-c:v", *name]))
+        .arg("-i")
         .arg(source)
         .args(args)
         .arg(target)
@@ -751,6 +804,105 @@ mod tests {
         );
         assert_eq!(fs::read_dir(library.media_root()).unwrap().count(), before);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Makes a red clip, see-through on its left half, with FFmpeg; false when it cannot.
+    fn half_clip(to: &Path, codec: &[&str]) -> bool {
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=red:s=160x90:d=0.2:r=10,format=rgba,geq=r=255:g=0:b=0:a=255*gt(X\\,80)")
+            .args(codec)
+            .arg(to)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// The alpha at the left and the right of a clip's first frame, decoded as kino decodes it.
+    fn alpha_sides(clip: &Path) -> (u8, u8) {
+        let probe = probe_media(&FfmpegPipeConfig::default(), clip).unwrap();
+        assert!(probe.has_alpha, "{}", clip.display());
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error"])
+            .args(probe.alpha_decoder().iter().flat_map(|d| ["-c:v", *d]))
+            .arg("-i")
+            .arg(clip)
+            .args(["-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        let at = |x: usize| out.stdout[(45 * 160 + x) * 4 + 3];
+        (at(20), at(140))
+    }
+
+    #[tokio::test]
+    async fn a_see_through_clip_stays_see_through_in_every_copy() {
+        let root = std::env::temp_dir().join(format!("kino-import-{}", Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let vp9 = [
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            "yuva420p",
+            "-auto-alt-ref",
+            "0",
+        ];
+        let prores = [
+            "-c:v",
+            "prores_ks",
+            "-profile:v",
+            "4444",
+            "-pix_fmt",
+            "yuva444p10le",
+        ];
+        let hevc = [
+            "-c:v",
+            "hevc_videotoolbox",
+            "-allow_sw",
+            "1",
+            "-alpha_quality",
+            "1",
+        ];
+        let hevc = [&hevc[..], &["-pix_fmt", "bgra", "-tag:v", "hvc1"]].concat();
+        for (name, codec) in [
+            ("vp9.webm", &vp9[..]),
+            ("prores.mov", &prores[..]),
+            ("hevc.mov", &hevc[..]),
+            ("hevc.mp4", &hevc[..]),
+        ] {
+            let clip = root.join(name);
+            if !half_clip(&clip, codec) {
+                println!("skipped {name}: this computer's ffmpeg cannot write it");
+                continue;
+            }
+            let made = import_media_file(&library, &clip, None, None)
+                .await
+                .unwrap();
+            assert!(made.record.id.ends_with(".webm"), "{name}");
+            let (left, right) = alpha_sides(&library.media_path(&made.record.id));
+            assert!(left < 10 && right > 245, "{name}: {left} {right}");
+            // The smaller copy of a file over the limit, too.
+            let ffmpeg = FfmpegPipeConfig::default();
+            let mut probe = probe_media(&ffmpeg, &clip).unwrap();
+            probe.has_alpha |= hevc_has_alpha(&ffmpeg, &clip);
+            let Ok(Way::Convert { args, ending, .. }) =
+                smaller_copy(name, MAX_CLIP_BYTES * 2, "video", &probe)
+            else {
+                panic!("{name}: no copy");
+            };
+            let copy = root.join(format!("copy.{ending}"));
+            convert(&ffmpeg, &clip, probe.alpha_decoder(), &args, &copy).unwrap();
+            let (left, right) = alpha_sides(&copy);
+            assert!(left < 10 && right > 245, "copy of {name}: {left} {right}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_smaller_copy_gets_a_smaller_picture_before_it_loses_its_detail() {
+        assert_eq!(copy_size(3840, 2160, 30.0, 6e6), Some((1920, 1080)));
+        assert_eq!(copy_size(1280, 720, 30.0, 6e6), Some((1280, 720)));
+        assert_eq!(copy_size(1920, 1080, 24.0, 638_000.0), Some((888, 500)));
+        assert_eq!(copy_size(1080, 1920, 24.0, 638_000.0), Some((500, 888)));
+        assert_eq!(copy_size(1920, 1080, 30.0, 100_000.0), None);
     }
 
     #[tokio::test]

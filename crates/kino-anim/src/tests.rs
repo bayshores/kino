@@ -270,6 +270,13 @@ fn playback_speed_integral_reverse_and_framerate_match_node_oracle() {
         assert_eq!(clock.sound_time(time), media_sound_time(&vid, time));
         assert_eq!(clock.scene_time(time), media_scene_time(&vid, time));
     }
+
+    // The kept speed map is not read for a clip whose speed changed.
+    if let Animation::Custom(ramp) = &mut vid.animations[0] {
+        ramp.from.insert("speed".into(), json!(1.0));
+        ramp.to.insert("speed".into(), json!(1.0));
+    }
+    approx(file_seconds_played(&vid, 1.5), 1.5, 1e-9);
 }
 
 #[test]

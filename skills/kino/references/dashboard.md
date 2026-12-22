@@ -61,9 +61,9 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
 - Some calls need the person's approval: a final render over 600 frames (counted with
   `options.duration`, fps and boomerang), overwriting a file kino did not write (or that changed since), deleting a scene,
   archiving a project, an import over the person's import limit and share links
-  (`project {action:"share", id, role:"view"}`). Video and sound over 100 MB import as kino's
-  smaller copy, other files are refused. The import limit is 200 MB. The person can change these
-  limits.
+  (`project {action:"share", id, role:"view"}`). Large video (over 500 MB, or over 100 MB and
+  1920 px) and sound over 100 MB import as kino's smaller copy, other files are refused. The
+  import limit is 200 MB. The person can change these limits.
 - They answer at once with `{status:"awaiting_approval", id:"Q1"}`. Ask the person in the chat in
   one line; do not resend it. Their yes or no there counts: `notes {action:"answer", id:"Q1", words, read_as}`.
   The answer arrives in your inbox (`Q1 allowed: …` or `Q1 denied …`), and `render

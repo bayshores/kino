@@ -4081,7 +4081,18 @@ pub fn speed_animations(layer: &Layer) -> Vec<Animation> {
 }
 
 pub fn animates_speed(layer: &Layer) -> bool {
-    !speed_animations(layer).is_empty()
+    /// Whether any animation here names speed, read in place: most clips have none, and copying
+    /// a layer's animations (with the code of its programs) to find that out is the slow part.
+    fn names_speed(animations: &[Animation]) -> bool {
+        animations.iter().any(|a| match a {
+            Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
+                t.from.contains_key("speed") || t.to.contains_key("speed")
+            }
+            Animation::Composed(group) => names_speed(&group.animations),
+            _ => false,
+        })
+    }
+    names_speed(&layer.animations) && !speed_animations(layer).is_empty()
 }
 
 /// Evaluates clip speed in `0.0..=MAX_MEDIA_SPEED` at layer clock `time`.

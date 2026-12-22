@@ -1256,6 +1256,31 @@ pub struct MediaProbe {
     pub bit_rate: Option<u64>,
 }
 
+impl MediaProbe {
+    /// The decoder to name before `-i` so a see-through picture stays see-through: FFmpeg's own
+    /// VP8 and VP9 decoders drop the alpha channel.
+    pub fn alpha_decoder(&self) -> Option<&'static str> {
+        match self.video_codec.as_deref().filter(|_| self.has_alpha)? {
+            "vp9" => Some("libvpx-vp9"),
+            "vp8" => Some("libvpx"),
+            _ => None,
+        }
+    }
+}
+
+/// Whether an HEVC picture is see-through. Its alpha is a second layer that the stream facts leave
+/// out, so the first decoded frame tells.
+pub fn hevc_has_alpha(config: &FfmpegPipeConfig, path: &Path) -> bool {
+    Command::new(&config.ffprobe_path)
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-read_intervals", "%+#1", "-show_entries", "frame=pix_fmt"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).starts_with("yuva"))
+}
+
 /// Probe media container and stream metadata with `ffprobe`.
 pub fn probe_media(
     config: &FfmpegPipeConfig,

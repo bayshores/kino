@@ -3,8 +3,8 @@
 //! - `search(words, audio)`: freely licensed files as `commons:<page id>` lines (title, length,
 //!   size, license, author). Files Commons categories mark as AI-made are left out.
 //! - `import(svc, "commons:<id>" | a Commons file page or file link)`: reads the file's record
-//!   again, downloads it (never more than 1080p: Commons offers smaller transcodes) and adds it to
-//!   the media library with its author and license as its credit.
+//!   again, downloads it (never more than 1080p, nor more than the import limit: Commons offers
+//!   smaller transcodes) and adds it to the media library with its author and license as its credit.
 //! - A refused request (HTTP 429 or 5xx, a web page instead of data, an API error) is said
 //!   plainly. A busy answer is tried again after a growing wait ([`WAITS`]), or after the wait
 //!   Commons asks for when that is at most [`SHORT_WAIT_SECONDS`].
@@ -86,6 +86,8 @@ struct CommonsFile {
     page: String,
     url: String,
     ending: &'static str,
+    /// Its other copies, for when this one turns out larger than Commons said.
+    smaller: Vec<Download>,
     /// Its description, in plain words.
     about: String,
     /// One word said for a dictionary, not a recording of the thing.
@@ -147,14 +149,16 @@ fn within_1080p(width: u64, height: u64) -> bool {
 /// One file Commons offers: (url, ending, width, height, bytes).
 type Download = (String, &'static str, u64, u64, u64);
 
-/// The download: for a clip the largest picture of at most 1080p (webm or mp4 before ogv), for a
-/// sound the original when kino reads it, else Commons's MP3 of it.
-fn pick(info: &Value, audio: bool) -> Option<Download> {
+/// The downloads that fit, the one to take first: for a clip the largest picture of at most 1080p
+/// (webm or mp4 before ogv), for a sound the original when kino reads it, else Commons's MP3 of it.
+fn downloads(info: &Value, audio: bool, limit: u64) -> Vec<Download> {
     let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64).unwrap_or(0.0);
     let seconds = number(info, "duration");
-    let original = info.get("url").and_then(Value::as_str)?;
+    let Some(original) = info.get("url").and_then(Value::as_str) else {
+        return Vec::new();
+    };
     let original = original.split('?').next().unwrap_or(original);
-    let mut best: Option<((u64, bool, bool), Download)> = None;
+    let mut found: Vec<((u64, bool, bool), Download)> = Vec::new();
     let derived = info.get("derivatives").and_then(Value::as_array);
     let all = std::iter::once((info, original, true)).chain(
         derived.into_iter().flatten().filter_map(|d| {
@@ -184,16 +188,24 @@ fn pick(info: &Value, audio: bool) -> Option<Download> {
         } else {
             (number(entry, "bandwidth") * seconds / 8.0) as u64
         };
-        let rank = (if audio { 0 } else { w * h }, ending != "ogv", is_original);
-        if best.as_ref().is_none_or(|(top, _)| rank > *top) {
-            best = Some((rank, (url.to_string(), ending, w, h, bytes)));
+        if bytes > limit {
+            continue;
         }
+        let rank = (if audio { 0 } else { w * h }, ending != "ogv", is_original);
+        found.push((rank, (url.to_string(), ending, w, h, bytes)));
     }
-    best.map(|(_, file)| file)
+    found.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+    found.into_iter().map(|(_, file)| file).collect()
+}
+
+/// The most bytes one import takes: the person's setting, within what kino keeps.
+fn import_limit(svc: &AgentService) -> u64 {
+    let megabytes = svc.dashboard_state().settings().limits.import_megabytes;
+    (megabytes * 1024 * 1024).min(crate::media_import::MAX_CLIP_BYTES)
 }
 
 /// The record's file, or why kino leaves it out.
-fn file_of(page: &Value, audio: bool) -> Result<CommonsFile, &'static str> {
+fn file_of(page: &Value, audio: bool, limit: u64) -> Result<CommonsFile, &'static str> {
     let info = page
         .pointer("/videoinfo/0")
         .ok_or("Commons has no such file")?;
@@ -209,8 +221,10 @@ fn file_of(page: &Value, audio: bool) -> Result<CommonsFile, &'static str> {
     if !crate::inspire::vet_license(&license).allowed {
         return Err("its license does not allow this use");
     }
-    let (url, ending, width, height, bytes) =
-        pick(info, audio).ok_or("Commons offers no copy of 1080p or less that kino reads")?;
+    let mut offered = downloads(info, audio, limit).into_iter();
+    let (url, ending, width, height, bytes) = offered.next().ok_or(
+        "Commons has no copy of it, 1080p or less, that kino reads and that is under the import limit",
+    )?;
     let title = page.get("title").and_then(Value::as_str).unwrap_or("");
     let title = title.strip_prefix("File:").unwrap_or(title);
     let title = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
@@ -236,6 +250,7 @@ fn file_of(page: &Value, audio: bool) -> Result<CommonsFile, &'static str> {
             .to_string(),
         url,
         ending,
+        smaller: offered.collect(),
         about: plain(meta("ImageDescription")),
         spoken_word: title.starts_with("LL-Q")
             || meta("Categories").to_lowercase().contains("pronunciation"),
@@ -498,10 +513,11 @@ pub(crate) async fn search(
         Ok(body) => body,
         Err(Refused(code, message)) => return Ok(ToolResponse::error(code, message)),
     };
+    let import_limit = import_limit(svc);
     let mut ai = 0;
     let mut files = Vec::new();
     for page in pages_of(&body) {
-        match file_of(page, audio) {
+        match file_of(page, audio, import_limit) {
             Ok(file) => files.push(file),
             Err("AI-made") => ai += 1,
             _ => {}
@@ -615,6 +631,27 @@ pub(crate) fn is_file(value: &str) -> bool {
     asked_file(value).is_some()
 }
 
+/// A download that ran past the import limit.
+const OVER: &str = "over_limit";
+
+/// The call that looks for another file like this one, by the words of its title.
+fn another_like(title: &str) -> String {
+    let title = title.strip_prefix("File:").unwrap_or(title);
+    let title = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
+    let words: Vec<&str> = title
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|word| word.chars().count() > 2)
+        .take(3)
+        .collect();
+    crate::footage_finder::call_text(
+        "library",
+        &[
+            ("topic", json!("footage")),
+            ("search", json!(words.join(" "))),
+        ],
+    )
+}
+
 /// The downloaded file, inside its own temp folder.
 async fn download(file: &CommonsFile, limit: u64) -> Result<std::path::PathBuf, Refused> {
     let host = |text: &str| {
@@ -640,9 +677,9 @@ async fn download(file: &CommonsFile, limit: u64) -> Result<std::path::PathBuf, 
     let mut response = get(&file.url, Duration::from_secs(600)).await?;
     let over = || {
         Refused(
-            "refused",
+            OVER,
             format!(
-                "commons:{} is over the {} MB import limit.",
+                "commons:{} is over the {} MB import limit, in its smallest copy too.",
                 file.page_id,
                 limit / (1024 * 1024)
             ),
@@ -729,20 +766,33 @@ pub(crate) async fn import(
                 || (mime == "application/ogg"
                     && page.pointer("/videoinfo/0/width").and_then(Value::as_u64) == Some(0))
         });
-    let file = match file_of(page, audio) {
+    let limit = import_limit(svc);
+    let mut file = match file_of(page, audio, limit) {
         Ok(file) => file,
         Err(why) => {
-            return refused(Refused(
+            let title = page.get("title").and_then(Value::as_str).unwrap_or("");
+            return Ok(ToolResponse::error(
                 "refused",
                 format!("kino does not import {value}: {why}."),
-            ));
+            )
+            .with_next(another_like(title)));
         }
     };
-    let megabytes = svc.dashboard_state().settings().limits.import_megabytes;
-    let limit = (megabytes * 1024 * 1024).min(kino_schema::MAX_UPLOAD_BYTES as u64);
-    let path = match download(&file, limit).await {
-        Ok(path) => path,
-        Err(why) => return refused(why),
+    // Commons gives a rate, not a size: a copy that runs over the limit gives way to the next.
+    let path = loop {
+        match download(&file, limit).await {
+            Ok(path) => break path,
+            Err(Refused(OVER, _)) if !file.smaller.is_empty() => {
+                (file.url, file.ending, file.width, file.height, file.bytes) =
+                    file.smaller.remove(0);
+            }
+            Err(Refused(OVER, message)) => {
+                return Ok(
+                    ToolResponse::error("refused", message).with_next(another_like(&file.title))
+                );
+            }
+            Err(why) => return refused(why),
+        }
     };
     let id = format!("commons:{}", file.page_id);
     let line = format!(
@@ -807,17 +857,25 @@ mod tests {
 
     #[test]
     fn a_clip_lists_on_one_line_at_most_1080p_and_ai_made_ones_are_left_out() {
-        let file = file_of(&page("Videos of lighthouses", 3840, 2160), false).expect("kept");
+        let mb = 1024 * 1024;
+        let of = |page: &Value, limit: u64| file_of(page, false, limit);
+        let file = of(&page("Videos of lighthouses", 3840, 2160), 100 * mb).expect("kept");
         assert_eq!(
             line_of(&file),
             "commons:7 \"Waves at the light\" 1:15 1920x1080 8 MB, CC BY-SA 4.0, Ann & Bo"
         );
         assert!(file.url.ends_with(".1080p.vp9.webm"), "{}", file.url);
         // A 720p original is taken whole.
-        let small = file_of(&page("", 1280, 720), false).expect("kept");
+        let small = of(&page("", 1280, 720), 100 * mb).expect("kept");
         assert_eq!(small.url, file.url, "the larger transcode wins");
+        // Under a lower limit the largest copy that fits is taken; the rest wait behind it.
+        let file = of(&page("", 1280, 720), 5 * mb).expect("a smaller copy");
+        assert!(file.url.ends_with(".480p.vp9.webm"), "{}", file.url);
+        assert!(file.smaller.is_empty() && !small.smaller.is_empty());
+        assert!(of(&page("", 1280, 720), 1000).is_err());
+        assert!(another_like("File:Waves at the light 2.webm").contains("Waves the light"));
         for ai in ["AI-generated videos", "Videos created with Sora"] {
-            assert_eq!(file_of(&page(ai, 1280, 720), false).err(), Some("AI-made"));
+            assert_eq!(of(&page(ai, 1280, 720), 100 * mb).err(), Some("AI-made"));
         }
         assert!(!ai_made("Videos of Sora|Aircraft made in Italy"));
     }
@@ -831,7 +889,7 @@ mod tests {
             page["videoinfo"][0]["url"] = json!("https://upload.wikimedia.org/a/ab/s.wav");
             page["videoinfo"][0]["duration"] = json!(seconds);
             page["videoinfo"][0]["extmetadata"]["ImageDescription"] = json!({ "value": about });
-            file_of(&page, true).expect("kept")
+            file_of(&page, true, u64::MAX).expect("kept")
         };
         let mut found = [
             sound(1, "LL-Q1860 (eng)-Vealhurl-door slam", "", 1.0),

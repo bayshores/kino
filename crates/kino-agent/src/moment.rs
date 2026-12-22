@@ -1,11 +1,9 @@
 //! The main moment of a cut: which layer carries it, and whether anything is made for it yet.
 //! While nothing is, `next:` of status and check names trying GPU programs on that layer.
 
-use kino_anim::evaluate::hidden_ranges;
-use kino_anim::playback::media_playback_range;
 use std::collections::HashMap;
 
-use kino_anim::{PROGRAM_EFFECT, runs_on};
+use kino_anim::{PROGRAM_EFFECT, runs_on, shown_range};
 use kino_program::FROM_SHOT;
 use kino_schema::{
     Animation, Document, EffectAnimation, KeepStill, Layer, LayerRole, LayerType, Scene,
@@ -54,20 +52,7 @@ fn seen(layer: &Layer, scene: &Scene) -> Option<(f64, f64)> {
     if !layer.visible || layer.is_mask || layer.layer_type == LayerType::Audio {
         return None;
     }
-    let (mut from, mut to) = match layer.layer_type {
-        LayerType::Video => {
-            media_playback_range(layer, scene.duration).map(|range| (range.start, range.end))?
-        }
-        _ => (0.0, scene.duration),
-    };
-    for (a, b) in hidden_ranges(&layer.animations, scene.duration) {
-        if a <= from {
-            from = from.max(b);
-        } else if b >= to {
-            to = to.min(a);
-        }
-    }
-    (to > from).then_some((from, to))
+    shown_range(layer, scene.duration)
 }
 
 /// Someone made this for the moment: a set piece, a script, or a GPU program that plays in it.
@@ -259,6 +244,47 @@ pub(crate) fn early_ends(before: &Document, after: &Document) -> Vec<String> {
     notes
 }
 
+/// Why a program an op just added or changed can never show, and the start that shows it: it is
+/// over before its layer is on screen, or begins once the layer has gone. A start in that case was
+/// nearly always counted from the layer, so that is the start offered.
+pub(crate) fn never_shows(doc: &Document, op: &serde_json::Value) -> Option<(String, f64)> {
+    let named = |id: &str| op["animationId"] == id || op["id"] == id || op["animation"]["id"] == id;
+    for scene in &doc.scenes {
+        for layer in &scene.layers {
+            let Some(effect) = programs(layer).find(|e| named(&e.id)) else {
+                continue;
+            };
+            let (from, to) = seen(layer, scene)?;
+            let (start, length) = (effect.start, effect.duration);
+            let early = start + length <= from + 1e-6 && !runs_on(effect);
+            if !early && start < to - 1e-6 {
+                return None;
+            }
+            let from_layer = from + start;
+            let meant = if early && from_layer < to {
+                from_layer
+            } else {
+                (to - length).max(from)
+            };
+            let meant = round(meant);
+            return Some((
+                format!(
+                    "{} would never show: it plays {}-{} s of the scene, and {} is on screen {}-{} s. start counts from the scene: give start:{meant}, or start:\"layer+{}\" to count from the layer.",
+                    effect.name,
+                    round(start),
+                    round(start + length),
+                    layer.name,
+                    round(from),
+                    round(to),
+                    round(meant - from)
+                ),
+                meant,
+            ));
+        }
+    }
+    None
+}
+
 fn round(seconds: f64) -> f64 {
     (seconds * 100.0).round() / 100.0
 }
@@ -383,6 +409,34 @@ mod tests {
         assert!(early_ends(&before, &with(&[&made, &next])).is_empty());
         made.extra.insert("hold".into(), json!(true));
         assert!(early_ends(&before, &with(&[&made])).is_empty());
+    }
+
+    #[test]
+    fn a_program_that_can_never_show_is_given_the_start_that_shows_it() {
+        let mut scene = create_scene_with_id("film");
+        scene.duration = 10.0;
+        let mut clip = create_layer_with_id(LayerType::Video, "clip");
+        (clip.media_start, clip.media_duration) = (4.0, 3.0);
+        let (inputs, settings) = Default::default();
+        let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+        let made = kino_anim::create_program_animation(code, inputs, &clip, 10.0, "p", &settings);
+        let mut made = made.expect("a program");
+        made.keep_still = Some(KeepStill::Off);
+        scene.layers.push(clip);
+        let mut doc = create_document();
+        doc.scenes = vec![scene];
+        let mut ask = |start: f64, length: f64| {
+            (made.start, made.duration) = (start, length);
+            doc.scenes[0].layers[0].animations = vec![Animation::Effect(made.clone())];
+            never_shows(&doc, &json!({ "type": "add_animation", "id": "p" }))
+        };
+        // 0.5 s inside the clip, given as if the scene began with it.
+        let (message, start) = ask(0.5, 1.0).expect("over before the clip");
+        assert_eq!(start, 4.5);
+        assert!(message.contains("start:\"layer+0.5\""), "{message}");
+        assert_eq!(ask(8.0, 1.0).expect("after the clip").1, 6.0);
+        assert!(ask(4.5, 1.0).is_none());
+        assert!(ask(3.5, 1.0).is_none(), "the second half shows");
     }
 
     #[tokio::test]
