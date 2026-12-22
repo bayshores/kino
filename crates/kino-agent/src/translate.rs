@@ -751,8 +751,30 @@ fn gather_animation_changes(obj: &mut Map<String, Value>, fixes: &mut Vec<String
             props.insert(field.to_string(), json!(seconds));
         }
     }
-    spell_animated_values(&mut props, fixes);
     obj.insert(place.to_string(), Value::Object(props));
+}
+
+/// The changed values under the names the animation has: a move's are the layer's fields, an
+/// effect's or a program's are its own settings, where `scale` and `angle` stay as they are.
+fn name_changed_values(obj: &mut Map<String, Value>, of_effect: bool, fixes: &mut Vec<String>) {
+    for place in ["properties", "patch"] {
+        let Some(Value::Object(props)) = obj.get_mut(place) else {
+            continue;
+        };
+        if !of_effect {
+            spell_animated_values(props, fixes);
+        } else if props.get("to").is_some_and(Value::is_object)
+            && let Some(Value::Object(to)) = props.remove("to")
+        {
+            // As add_animation reads it: the settings not named keep their values.
+            if let Value::Object(settings) = props.entry("parameters").or_insert_with(|| json!({}))
+            {
+                for (name, value) in to {
+                    settings.entry(name).or_insert(value);
+                }
+            }
+        }
+    }
 }
 
 /// Repair common mistakes inside a layer's `properties` object.
@@ -2462,6 +2484,19 @@ fn translate_one_op(
         obj.insert("animationId".to_string(), Value::String(resolved));
     }
 
+    if op_type == "update_animation" || op_type == "update_animations" {
+        let changed = obj.get("animationId").into_iter().chain(
+            obj.get("animationIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        let of_effect = changed
+            .map(|id| id.as_str().or_else(|| id["animationId"].as_str()))
+            .all(|id| id.is_some_and(|id| resolver.is_effect(id)));
+        name_changed_values(&mut obj, of_effect, fixes);
+    }
+
     // Resolve `sceneId` (or fill default scene for scene-scoped ops).
     if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
         let resolved = resolver.resolve(&raw_scene, RefKind::Scene).map_err(|e| {
@@ -2754,10 +2789,18 @@ mod tests {
         ] {
             let mut op = op.as_object().cloned().expect("an op");
             gather_animation_changes(&mut op, &mut Vec::new());
+            let mut program = op.clone();
+            name_changed_values(&mut op, false, &mut Vec::new());
             assert_eq!(op["animationId"], "a");
             assert_eq!(
                 op["properties"],
                 json!({ "start": 1.5, "to": { "scaleX": 2, "scaleY": 2 } })
+            );
+            // A program's own setting named `scale` keeps its name.
+            name_changed_values(&mut program, true, &mut Vec::new());
+            assert_eq!(
+                program["properties"],
+                json!({ "start": 1.5, "parameters": { "scale": 2 } })
             );
         }
     }
