@@ -816,7 +816,9 @@ pub fn merge_documents_with_options(
 
     let (merged_val, conflicts) =
         merge_document_values(&base_val, &current_val, &incoming_val, options)?;
-    let document = parse_document_value(merged_val)?;
+    let mut document = parse_document_value(merged_val)?;
+    // One side may have changed a piece of code that a program of the other side uses.
+    crate::settle(&mut document);
     Ok(MergeResult {
         document,
         conflicts,

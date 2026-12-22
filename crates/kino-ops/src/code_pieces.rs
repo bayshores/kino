@@ -74,7 +74,8 @@ pub fn rewritten(before: &Document, after: &Document) -> Vec<String> {
 }
 
 /// Why the text of the piece `name` cannot be read at all. A name it takes from the program that
-/// will use it is not a mistake here: that program is checked with it.
+/// will use it (an input, a list, a dot's `vel`) is not a mistake here: that program is checked
+/// with it.
 fn broken(pieces: &Pieces, name: &str) -> Option<String> {
     let find = |piece: &str| pieces.get(piece).map(String::as_str);
     let alone = format!("//! use {name}\nfn paint(uv: vec2f) -> vec4f {{ return layer(uv); }}");
@@ -82,7 +83,8 @@ fn broken(pieces: &Pieces, name: &str) -> Option<String> {
         Ok(code) => kino_program::compile(&code).err()?.message,
         Err(missing) => return Some(missing_piece(Some(pieces), &missing)),
     };
-    (said.starts_with("piece ") && !said.contains("no definition in scope")).then_some(said)
+    let theirs = ["no definition in scope", "invalid field accessor"];
+    (said.starts_with("piece ") && !theirs.iter().any(|t| said.contains(t))).then_some(said)
 }
 
 /// Saves `code` as the piece `name` and rewrites every program that uses it; null removes it.
@@ -204,11 +206,20 @@ pub fn with_free_names<'e>(
         let along = carried(code).into_iter();
         brought.extend(along.map(|(name, text)| (name.to_string(), text.to_string())));
     });
-    let clash = |(name, text): &(&String, &String)| ours.get(*name).is_some_and(|o| o != *text);
-    let mut names = BTreeMap::new();
-    for (name, _) in brought.iter().filter(clash) {
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    // A piece that is the same in both but uses one that is not gets a new name too.
+    let clash = |name: &String, text: &String, names: &BTreeMap<String, String>| {
+        let other =
+            |ours: &String| ours != text || uses(text).iter().any(|n| names.contains_key(*n));
+        !names.contains_key(name) && ours.get(name).is_some_and(other)
+    };
+    while let Some((name, _)) = (brought.iter()).find(|(name, text)| clash(name, text, &names)) {
         let stem: String = name.chars().take(29).collect();
-        let free = |new: &String| !ours.contains_key(new) && !brought.contains_key(new);
+        let free = |new: &String| {
+            !ours.contains_key(new)
+                && !brought.contains_key(new)
+                && !names.values().any(|given| given == new)
+        };
         let new = (2..).map(|n| format!("{stem}{n}")).find(free);
         names.insert(name.clone(), new.unwrap_or_default());
     }

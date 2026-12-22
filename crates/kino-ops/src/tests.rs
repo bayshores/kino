@@ -3379,6 +3379,14 @@ fn a_piece_of_code_is_shared_by_programs_and_changing_it_changes_them_all() {
     );
     assert_eq!(effect(&made, 0).to["wet"], json!(0.5));
 
+    // A piece may move dots, though only a program with `step` gives them a speed.
+    run(
+        &doc,
+        json!([{ "type": "set_code", "name": "fall",
+        "code": "fn fall(d: Dot) -> Dot { var e = d; e.vel.y += dt; return e; }" }]),
+    )
+    .unwrap();
+
     // New code reaches both, with its new setting; a mistake in it changes nothing.
     let wetter = ink.replace("vec4f(wet)", "vec4f(wet * deep)");
     let wetter = format!("//! param deep 0..2 = 1.5\n{wetter}");
@@ -3425,4 +3433,27 @@ fn a_piece_of_code_is_shared_by_programs_and_changing_it_changes_them_all() {
             .iter()
             .any(|c| c.contains("//! use ink\n") && c.contains("deep"))
     );
+
+    // A piece that is the same in both projects still brings the other piece it was written with.
+    let brush = json!({ "type": "set_code", "name": "brush",
+        "code": "//! use ink\nfn brush(uv: vec2f) -> vec4f { return ink(uv); }" });
+    let stroke = "//! use brush\nfn paint(uv: vec2f) -> vec4f { return brush(uv); }";
+    let from = run(&made, json!([brush, add("one", stroke)])).unwrap();
+    let to = run(&other, json!([brush, add("four", stroke)])).unwrap();
+    let copied = crate::clipboard::copy_layers(&from, "main", &["one".to_string()]).unwrap();
+    let mut both = crate::clipboard::paste_layers(&to, "main", &copied, None, None)
+        .unwrap()
+        .document;
+    crate::settle(&mut both);
+    let text = serde_json::to_string(&both.scenes[0].layers).unwrap();
+    assert!(text.contains("use brush2") && text.contains("//! piece ink2"));
+    let pasted = (both.scenes[0].layers.iter()).find(|l| l.animations.len() == 2);
+    let pasted = serde_json::to_string(pasted.unwrap()).unwrap();
+    assert!(!pasted.contains("deep"), "{pasted}");
+
+    // Undoing the change of a piece also reaches a program that was added after it.
+    let later = run(&changed, json!([add("two", paint)])).unwrap();
+    let undone = crate::merge_documents(&changed, &made, &later).unwrap();
+    let undone = serde_json::to_string(&undone.document).unwrap();
+    assert!(!undone.contains("wet * deep"), "{undone}");
 }
