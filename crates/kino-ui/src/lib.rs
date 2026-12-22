@@ -15,6 +15,7 @@ pub mod drive;
 pub mod input;
 pub mod lanes;
 pub mod lettering;
+pub mod light_field;
 pub mod live_bridge;
 pub mod markdown;
 pub mod model_switch;
