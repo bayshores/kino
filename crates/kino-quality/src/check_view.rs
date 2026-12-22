@@ -2705,6 +2705,7 @@ pub fn create_check_view(
                     see_through: (e.code.as_deref()).is_some_and(|code| {
                         kino_program::check(code).is_ok_and(|header| header.see_through)
                     }),
+                    place: e.code.as_deref().is_some_and(kino_program::is_place),
                 });
             }
 

@@ -84,6 +84,8 @@ template. Find the thing, then ask what could happen to it that nobody has seen.
 - **What a shot already does**: a door, a wheel, a hand that can start the next thing.
 - **What stands behind what** in a clip or one photo ([inside-a-shot](inside-a-shot.md)): what could
   come from behind it, burn inside it, or be passed on the way in.
+- **A place the subject would build** ([drawn-places](drawn-places.md)): its own shape as a landscape, its
+  word as houses, with a camera that goes through it.
 - **Their own words**: one good sentence from the person or a user, attributed as given.
 
 ## Copy

@@ -32,12 +32,12 @@ struct KinoFrame {
     // it; seconds a step, a liquid's drag
     past: vec4f,
     // the same for each input
-    in_canvas: array<mat3x3f, 4>,
-    in_local: array<mat3x3f, 4>,
+    in_canvas: array<mat3x3f, 8>,
+    in_local: array<mat3x3f, 8>,
     params: array<vec4f, 32>,
     // of each picture read at other moments: its first place in the kept frames, how many it has
     // there, and which of them is the newest that is not later than now
-    times: array<vec4f, 6>,
+    times: array<vec4f, 10>,
 }
 
 @group(0) @binding(0) var<uniform> k_u: KinoFrame;
@@ -63,6 +63,10 @@ struct KinoFrame {
 // the program's lists: a row for each (where it starts, how many rows it has, where they are sorted
 // by time), then the rows
 @group(0) @binding(17) var<storage, read> k_rows: array<vec4f>;
+@group(0) @binding(18) var k_in4: texture_2d<f32>;
+@group(0) @binding(19) var k_in5: texture_2d<f32>;
+@group(0) @binding(20) var k_in6: texture_2d<f32>;
+@group(0) @binding(21) var k_in7: texture_2d<f32>;
 
 var<private> time: f32;
 var<private> progress: f32;
@@ -92,6 +96,10 @@ var<private> k_moves1: bool;
 var<private> k_moves2: bool;
 var<private> k_moves3: bool;
 var<private> k_moves4: bool;
+var<private> k_moves5: bool;
+var<private> k_moves6: bool;
+var<private> k_moves7: bool;
+var<private> k_moves8: bool;
 // The same for a picture's earlier and later frames: this layer's, each input's, the leaving shot's.
 var<private> k_back0: bool;
 var<private> k_back1: bool;
@@ -99,12 +107,20 @@ var<private> k_back2: bool;
 var<private> k_back3: bool;
 var<private> k_back4: bool;
 var<private> k_back5: bool;
+var<private> k_back6: bool;
+var<private> k_back7: bool;
+var<private> k_back8: bool;
+var<private> k_back9: bool;
 var<private> k_ahead0: bool;
 var<private> k_ahead1: bool;
 var<private> k_ahead2: bool;
 var<private> k_ahead3: bool;
 var<private> k_ahead4: bool;
 var<private> k_ahead5: bool;
+var<private> k_ahead6: bool;
+var<private> k_ahead7: bool;
+var<private> k_ahead8: bool;
+var<private> k_ahead9: bool;
 // And for a picture whose ink is looked up (`spot`).
 var<private> k_ink0: bool;
 var<private> k_ink1: bool;
@@ -112,6 +128,10 @@ var<private> k_ink2: bool;
 var<private> k_ink3: bool;
 var<private> k_ink4: bool;
 var<private> k_ink5: bool;
+var<private> k_ink6: bool;
+var<private> k_ink7: bool;
+var<private> k_ink8: bool;
+var<private> k_ink9: bool;
 // And where it asks for one band of the music.
 var<private> k_band: bool;
 // where the surface last read a picture
@@ -362,7 +382,7 @@ fn k_place(t: texture_2d<f32>, n: i32, id: f32) -> vec2f {
 }
 fn k_spot(id: f32) -> vec2f {
     k_ink0 = true;
-    if (K_SHOTS) { k_ink5 = true; return k_local(k_place(k_from, 5, id)); }
+    if (K_SHOTS) { k_ink9 = true; return k_local(k_place(k_from, 9, id)); }
     return k_local(k_place(k_layer, 0, id));
 }
 // One of `n` numbers for each of them, mixed up: no number comes twice.
@@ -642,9 +662,9 @@ fn to_shot_before(ago: f32, uv: vec2f) -> vec4f { k_back0 = true; return k_past_
 //# to_shot_after
 fn to_shot_after(ahead: f32, uv: vec2f) -> vec4f { k_ahead0 = true; return k_next_of(0, k_layer, ahead, k_canvas(uv)); }
 //# from_shot_before
-fn from_shot_before(ago: f32, uv: vec2f) -> vec4f { k_back5 = true; return k_past_of(5, k_from, ago, k_canvas(uv)); }
+fn from_shot_before(ago: f32, uv: vec2f) -> vec4f { k_back9 = true; return k_past_of(9, k_from, ago, k_canvas(uv)); }
 //# from_shot_after
-fn from_shot_after(ahead: f32, uv: vec2f) -> vec4f { k_ahead5 = true; return k_next_of(5, k_from, ahead, k_canvas(uv)); }
+fn from_shot_after(ahead: f32, uv: vec2f) -> vec4f { k_ahead9 = true; return k_next_of(9, k_from, ahead, k_canvas(uv)); }
 //# edge
 fn edge(uv: vec2f) -> f32 { return textureSampleLevel(k_edge, k_samp, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0)), 0.0).x; }
 //# depth

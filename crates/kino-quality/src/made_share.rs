@@ -200,7 +200,8 @@ fn drawn_by_program(
             } else {
                 0.0
             };
-            (weight, effect.see_through)
+            // Layers under a drawn place stand in it, but its own picture is solid.
+            (weight, effect.see_through && !effect.place)
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))?;
     let reads_footage = (view.program_inputs.iter())

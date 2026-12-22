@@ -256,7 +256,8 @@ fn every_program_in_the_guide_compiles() {
         include_str!("../../../skills/kino/references/programs-3d.md"),
         include_str!("../../../skills/kino/references/programs-examples.md"),
         include_str!("../../../skills/kino/references/data-lists.md"),
-        include_str!("../../../skills/kino/references/inside-a-shot.md")
+        include_str!("../../../skills/kino/references/inside-a-shot.md"),
+        include_str!("../../../skills/kino/references/drawn-places.md")
     );
     let codes: Vec<&str> = guide
         .split("```wgsl\n")
@@ -494,7 +495,7 @@ fn a_program_asks_for_the_boxes_of_words_and_letters() {
     assert_eq!(both.header.boxes, boxes);
     assert_ne!(both.draw_reads & (1 << binding::ROWS), 0);
     // Reading words alone needs no picture of the text.
-    assert_eq!(both.draw_reads & (1 << binding::INPUTS), 0);
+    assert_eq!(both.draw_reads & (1 << binding::input(0)), 0);
     assert!(paint("return note(uv);").unwrap().header.boxes.is_empty());
     // A function or a `Box` of the program's own stays its own.
     let own = "struct Box { a: f32 }\nfn layer_word(i: i32) -> f32 { return 1.0; }\nfn paint(uv: vec2f) -> vec4f { return vec4f(layer_word(0)); }";

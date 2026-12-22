@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use kino_program::Program;
+use kino_program::{Program, binding};
 use lru::LruCache;
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
@@ -67,6 +67,10 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const INK_GRID: u32 = 1_024;
 /// Bindings that hold several pictures: the earlier frames, and each picture's motion.
 const ARRAYS: [u32; 3] = [8, 14, 16];
+/// The binding numbers of a program's pictures, in the order `bind` lists them.
+fn pictures() -> impl Iterator<Item = u32> {
+    (2..binding::ROWS).chain((4..kino_program::MAX_INPUTS).map(binding::input))
+}
 
 /// A place through a perspective, as WGSL lays a `mat3x3f` out: three columns of four.
 pub(crate) type Warp = [[f32; 4]; 3];
@@ -89,8 +93,8 @@ pub(crate) struct ProgramFrame {
     pub pulse: [f32; 4],
     pub bands: [[f32; 4]; 2],
     pub past: [f32; 4],
-    pub in_canvas: [Warp; 4],
-    pub in_local: [Warp; 4],
+    pub in_canvas: [Warp; kino_program::MAX_INPUTS],
+    pub in_local: [Warp; kino_program::MAX_INPUTS],
     pub params: [[f32; 4]; kino_program::MAX_PARAMS],
     pub times: [[f32; 4]; kino_program::TIME_SOURCES],
 }
@@ -316,7 +320,7 @@ impl ProgramStore {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let two = wgpu::TextureViewDimension::D2;
         let mut entries = frame_entries().to_vec();
-        entries.extend((2..17).map(|binding| {
+        entries.extend(pictures().map(|binding| {
             let dimension = if ARRAYS.contains(&binding) {
                 wgpu::TextureViewDimension::D2Array
             } else {
@@ -325,7 +329,7 @@ impl ProgramStore {
             texture_entry(binding, dimension, true)
         }));
         entries.push(wgpu::BindGroupLayoutEntry {
-            binding: kino_program::binding::ROWS,
+            binding: binding::ROWS,
             visibility: STAGES,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -530,6 +534,10 @@ impl ProgramStore {
             &views.flow,
             &views.from,
             &views.inks,
+            &views.inputs[4],
+            &views.inputs[5],
+            &views.inputs[6],
+            &views.inputs[7],
         ];
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -541,8 +549,7 @@ impl ProgramStore {
                 resource: wgpu::BindingResource::Sampler(&self.sampler),
             },
         ];
-        entries.extend(flat.iter().enumerate().map(|(i, view)| {
-            let binding = i as u32 + 2;
+        entries.extend(flat.iter().zip(pictures()).map(|(view, binding)| {
             let blank = if ARRAYS.contains(&binding) {
                 &self.blank_array
             } else {
@@ -554,7 +561,7 @@ impl ProgramStore {
             }
         }));
         entries.push(wgpu::BindGroupEntry {
-            binding: kino_program::binding::ROWS,
+            binding: binding::ROWS,
             resource: (views.lists.as_ref())
                 .unwrap_or(&self.no_lists)
                 .as_entire_binding(),
@@ -698,14 +705,9 @@ impl ProgramStore {
         views: &ProgramViews,
         wanted: u32,
     ) -> Option<wgpu::TextureView> {
-        let pictures = [
-            &views.layer,
-            &views.inputs[0],
-            &views.inputs[1],
-            &views.inputs[2],
-            &views.inputs[3],
-            &views.from,
-        ];
+        let pictures = std::iter::once(&views.layer)
+            .chain(&views.inputs)
+            .chain([&views.from]);
         let layers = 32 - wanted.leading_zeros();
         if layers == 0 {
             return None;
@@ -714,7 +716,7 @@ impl ProgramStore {
         let format = wgpu::TextureFormat::R16Float;
         let size = [INK_GRID, INK_GRID, layers];
         let map = make_texture(device, "program-ink", size, levels, 1, format);
-        for (n, picture) in pictures.into_iter().enumerate() {
+        for (n, picture) in pictures.enumerate() {
             let Some(picture) = picture.as_ref().filter(|_| wanted & (1 << n) != 0) else {
                 continue;
             };

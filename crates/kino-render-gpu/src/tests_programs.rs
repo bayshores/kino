@@ -176,6 +176,35 @@ fn a_hidden_layer_or_group_is_there_for_the_program_that_reads_it() {
 }
 
 #[test]
+fn eight_inputs_each_show_their_own_layer() {
+    let names: Vec<String> = (0..8).map(|i| format!("p{i}")).collect();
+    let mut code: String = names.iter().map(|n| format!("//! input {n}\n")).collect();
+    code.push_str("fn paint(uv: vec2f) -> vec4f {\n  let i = i32(uv.x * 8.0);\n");
+    for (i, n) in names.iter().enumerate() {
+        code.push_str(&format!(
+            "  if (i == {i}) {{ return {n}_fit(vec2f(0.5)); }}\n"
+        ));
+    }
+    code.push_str("  return vec4f(p7_spot(0.5), 0.0, 1.0);\n}");
+    let inputs: Vec<_> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    let mut doc = stage(&code, &inputs);
+    let shade = |i: usize| (30 * i + 20) as u8;
+    for (i, name) in names.iter().enumerate() {
+        let mut layer = create_layer_with_id(LayerType::Rectangle, name);
+        [layer.x, layer.y, layer.width, layer.height] = [10.0 + 30.0 * i as f64, 5.0, 20.0, 20.0];
+        layer.fill = Paint::solid(format!("#{0:02x}{0:02x}{0:02x}", shade(i)));
+        layer.visible = false;
+        doc.scenes[0].layers.push(layer);
+    }
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+    for i in 0..8 {
+        let seen = at(&frame, 47 + 15 * i as u32, 80);
+        assert!(near(seen, [shade(i); 3]), "input {i} is {seen:?}");
+    }
+}
+
+#[test]
 fn an_input_drawn_finer_is_sharp_close_up_and_the_same_from_afar() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     let mut of = |finer: &str, near: f64| {

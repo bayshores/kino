@@ -4,6 +4,8 @@ Cut a character out of its shot and stand it in a place you drew: a hall, a stre
 inside of a machine. A `camera` layer looks into it and moves, so near things pass far ones, words
 lie on the road or run along a wall, and each figure leaves its shadow and reflection on the floor.
 Each shot can have its own place and its own camera, timed with `start` and `duration`.
+For a place with real shapes (rocks, arches, hills, towers, sunbeams), one program draws it all:
+[drawn-places](drawn-places.md). Everything here about the camera and `stand` holds there too.
 
 ## Order of work, in one edit
 

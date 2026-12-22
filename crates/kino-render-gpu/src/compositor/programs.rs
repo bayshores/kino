@@ -623,7 +623,7 @@ fn read_inputs(
     (views, frame): (&mut ProgramViews, &mut ProgramFrame),
 ) -> Result<(), RenderError> {
     for (i, input) in header.inputs.iter().enumerate() {
-        let shown = reads & (1 << (binding::INPUTS + i as u32)) != 0;
+        let shown = reads & (1 << binding::input(i)) != 0;
         let boxed = header.boxes.iter().any(|(from, _)| *from == Some(i));
         if !shown && !boxed && moves & (2 << i) == 0 {
             continue;
@@ -759,8 +759,8 @@ fn frame_of(
         pulse: [music.hit, music.beat, music.bar, music.beats],
         bands: *bytemuck::from_bytes(bytemuck::bytes_of(&music.bands)),
         past: [0.0; 4],
-        in_canvas: [SAME; 4],
-        in_local: [SAME; 4],
+        in_canvas: [SAME; kino_program::MAX_INPUTS],
+        in_local: [SAME; kino_program::MAX_INPUTS],
         params,
         times: [[0.0; 4]; kino_program::TIME_SOURCES],
     }

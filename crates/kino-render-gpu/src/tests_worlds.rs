@@ -91,7 +91,8 @@ fn what_is_nearer_in_a_place_hides_a_layer_and_a_flat_title_stays_on_top() {
     let frame = picture(&room([0.0; 5], vec![board, place(&balls), title]));
     assert_eq!(at(&frame, 20, 20), [255, 0, 0], "sky");
     assert_eq!(at(&frame, 125, 90), [0, 0, 255], "the near ball");
-    assert_eq!(at(&frame, 190, 90), [0, 255, 0], "the far ball is hidden");
+    let [r, g, b] = at(&frame, 190, 90);
+    assert!(g > 200 && r == 0 && b == 0, "the far ball is hidden");
     assert_eq!(at(&frame, 114, 90), [255, 255, 255], "the title");
 }
 
@@ -135,6 +136,27 @@ fn a_layer_standing_in_a_place_shades_it_and_shows_in_its_mirrors() {
         mirrored > plain + 500,
         "{plain} red pixels, then {mirrored}"
     );
+}
+
+#[test]
+fn a_layer_takes_the_shade_and_the_haze_of_its_place() {
+    // A roof keeps the sun off the right half of the board; the sky, and so the haze, is blue.
+    let shed = format!(
+        "//! sun 0 -1 0\n//! haze 900\n{PLAIN}fn sky(dir: vec3f) -> vec4f {{ return vec4f(0.0, 0.0, 1.0, 1.0); }}\n\
+         fn solid(p: vec3f) -> f32 {{ return block(p - vec3f(240.0, -60.0, 0.0), vec3f(80.0, 4.0, 400.0), 0.0); }}"
+    );
+    let look = |z: f64| {
+        let board = card("board", "#ff0000", [80.0, 40.0, z, 160.0, 100.0]);
+        picture(&room([0.0; 5], vec![place(&shed), board]))
+    };
+    let near = look(0.0);
+    let (sunny, shaded) = (at(&near, 100, 90), at(&near, 220, 90));
+    assert!(
+        sunny[0] > shaded[0] + 80,
+        "{sunny:?} in the sun, {shaded:?} not"
+    );
+    let far = at(&look(400.0), 130, 90);
+    assert!(far[2] > sunny[2] + 60, "{far:?} far away, {sunny:?} near");
 }
 
 #[test]

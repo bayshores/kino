@@ -74,7 +74,7 @@ pub struct Program {
     /// The pictures whose motion they read: bit 0 this layer's, bit 1 the first input's, and on.
     pub step_moves: u32,
     pub draw_moves: u32,
-    /// The pictures whose ink they look up: bit 0 this layer's, then each input's, bit 5 the leaving
+    /// The pictures whose ink they look up: bit 0 this layer's, then each input's, then the leaving
     /// shot's.
     pub step_inks: u32,
     pub draw_inks: u32,
@@ -89,7 +89,10 @@ pub mod binding {
     pub const EDGE: u32 = 6;
     pub const DEPTH: u32 = 7;
     pub const PAST: u32 = 8;
-    pub const INPUTS: u32 = 9;
+    /// Where an input's picture is: the first four together, the others after the lists.
+    pub const fn input(at: usize) -> u32 {
+        at as u32 + if at < 4 { 9 } else { 14 }
+    }
     pub const FROM: u32 = 15;
     /// The lists of numbers the program reads.
     pub const ROWS: u32 = 17;

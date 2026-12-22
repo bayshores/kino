@@ -22,11 +22,14 @@ struct KWorld {
     // for each unit away
     more: vec4f,
     cards: array<KCard, 8>,
+    // the layer that `fs_world_veil` puts into the place: a point on it and the way it faces
+    plane_at: vec4f,
+    plane_faces: vec4f,
 }
 @group(1) @binding(0) var<uniform> k_world: KWorld;
 // which way each pixel's surface looks and how far away it is (below 0: nothing there)
 @group(1) @binding(1) var k_ground: texture_2d<f32>;
-// the finished picture, before its edges are smoothed
+// the finished picture, before its edges are smoothed; for `fs_world_veil` the layer alone
 @group(1) @binding(2) var k_drawn: texture_2d<f32>;
 @group(1) @binding(3) var k_cards: texture_2d_array<f32>;
 
@@ -54,6 +57,17 @@ var<private> k_sun: vec3f;
 var<private> k_pix: vec2f;
 // 0 for what the eye sees itself, 1 for what is seen in a mirror
 var<private> k_bounce: i32;
+// The way a ray goes, and how far it may go before `every` begins another cell: what stands in the
+// next one is not known here, so a step over the border could pass right through it.
+var<private> k_way: vec3f;
+var<private> k_border: f32;
+
+fn k_ahead_of(from_at: vec3f, dir: vec3f, t: f32) -> f32 {
+    k_way = dir;
+    k_border = 1e9;
+    return solid(from_at + dir * t);
+}
+fn k_step(near: f32, least: f32) -> f32 { return min(max(near, least), max(k_border, 0.0) + least); }
 
 fn k_wide_at(far: f32) -> f32 { return max(far, 1.0) * k_world.more.w; }
 fn k_ray(at: vec2f) -> vec3f {
@@ -72,10 +86,10 @@ fn k_march(from_at: vec3f, dir: vec3f, first: f32, most: f32, turns: i32, wide: 
     var t = first;
     var near = 0.0;
     for (var i = 0; i < turns; i++) {
-        near = solid(from_at + dir * t);
+        near = k_ahead_of(from_at, dir, t);
         let close = max(t, 1.0) * wide;
         if (near < close) { return max(t + min(near, 0.0), first * 0.5); }
-        t += max(near * K_STRIDE, close);
+        t += k_step(near * K_STRIDE, close);
         if (t > most) { return -1.0; }
     }
     // It ran out of turns sliding along something: that is what the pixel shows.
@@ -168,10 +182,10 @@ fn k_open_way(p: vec3f, dir: vec3f, most: f32, soft: f32) -> f32 {
     var open = 1.0;
     var t = 1.0;
     for (var i = 0; i < 72; i++) {
-        let near = solid(p + dir * t);
+        let near = k_ahead_of(p, dir, t);
         open = min(open, sharp * near / t);
         if (open < 0.004) { return 0.0; }
-        t += clamp(near * K_STRIDE, 0.6 + t * 0.012, 600.0);
+        t += min(k_step(near * K_STRIDE, 0.6 + t * 0.012), 600.0);
         if (t > most) { break; }
     }
     let s = clamp(open, 0.0, 1.0);
@@ -187,6 +201,22 @@ fn k_openness(p: vec3f, n: vec3f) -> f32 {
         weight *= 0.62;
     }
     return clamp(1.0 - shut, 0.0, 1.0);
+}
+// The same for the layers that stand in the place: the ground is darker right at their feet.
+fn k_beside_cards(p: vec3f, n: vec3f) -> f32 {
+    var open = 1.0;
+    let count = i32(k_world.more.z);
+    for (var i = 0; i < count; i++) {
+        let card = k_world.cards[i];
+        let tall = min(length(card.down.xyz), length(card.right.xyz));
+        let faces = normalize(cross(card.right.xyz, card.down.xyz));
+        let away = dot(card.corner.xyz - p, faces);
+        if (abs(away) > tall * 0.4) { continue; }
+        let to_it = faces * select(-1.0, 1.0, away > 0.0);
+        let shut = k_card_on(p - to_it * 1.0, normalize(to_it + n * 0.8), tall * 0.5, 0.35).a;
+        open *= 1.0 - 0.7 * shut * (1.0 - abs(away) / (tall * 0.4));
+    }
+    return open;
 }
 // The light of the sky on something that looks along `n`.
 fn k_sky_on(n: vec3f) -> vec3f {
@@ -215,7 +245,7 @@ fn k_meet(p: vec3f, n0: vec3f, dir: vec3f, far: f32) -> Spot {
     s.facing = clamp(dot(n, k_sun), 0.0, 1.0);
     s.sun = s.facing;
     if (K_SHADOW > 0.0 && s.facing > 0.0) { s.sun *= mix(1.0, k_open_way(off, k_sun, K_FAR, K_SOFT), K_SHADOW); }
-    s.open = k_openness(p, n);
+    s.open = k_openness(p, n) * k_beside_cards(p, n);
     s.sky = k_curve_out(k_sky_on(n));
     s.mirror = s.sky;
     return s;
@@ -339,6 +369,37 @@ fn fs_world_smooth(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return sum / f32(done);
 }
 
+// A flat layer that stands in the place: the shade of what is between it and the sun, a little of
+// the color of the light, and the haze and the air in front of it.
+@fragment
+fn fs_world_veil(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let own = textureLoad(k_drawn, vec2i(at.xy), 0);
+    if (own.a <= 0.0) { discard; }
+    k_start();
+    k_pix = at.xy;
+    let eye = k_world.eye.xyz;
+    let dir = k_ray(at.xy);
+    let faces = k_world.plane_faces.xyz;
+    let slant = dot(dir, faces);
+    let far = dot(k_world.plane_at.xyz - eye, faces) / select(slant, 1e-6, abs(slant) < 1e-6);
+    if (far <= 0.0) { return own; }
+    var c = own.rgb / own.a;
+    if (k_u.misc.z < 0.5) { c = k_curve_in(c); }
+    if (K_SHADOW > 0.0) {
+        let p = eye + dir * far;
+        let shade = mix(1.0, k_open_way(p + k_sun * 6.0, k_sun, K_FAR, K_SOFT), K_SHADOW);
+        let above = k_curve_in(k_sky_on(-dir)) * 0.75;
+        let full = K_SUN_COLOR * 0.95 + above;
+        let tint = full / max(dot(full, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+        c *= (K_SUN_COLOR * 0.95 * shade + above) / max(full, vec3f(1e-4)) * mix(vec3f(1.0), tint, 0.35);
+    }
+    let behind = sky(dir);
+    c = mix(c, k_curve_in(behind.rgb), k_hazed(far) * clamp(behind.a, 0.0, 1.0));
+    if (K_HAS_AIR) { c = k_through_air(eye, dir, far, vec4f(c, 1.0)).rgb; }
+    if (k_u.misc.z < 0.5) { c = clamp(k_curve_out(c), vec3f(0.0), vec3f(1.0)); }
+    return vec4f(c * own.a, own.a);
+}
+
 //@ sky
 fn sky(dir: vec3f) -> vec4f { return vec4f(0.0); }
 //@ air
@@ -428,7 +489,13 @@ fn ring(p: vec3f, wide: f32, r: f32) -> f32 { return length(vec2f(length(p.xz) -
 fn rod(p: vec3f, a: vec3f, b: vec3f, r: f32) -> f32 { let q = b - a; return length(p - a - q * clamp(dot(p - a, q) / max(dot(q, q), 1e-6), 0.0, 1.0)) - r; }
 //# every
 // The place in its own cell when everything repeats each `gap` pixels; a gap of 0 does not repeat.
-fn every(p: vec3f, gap: vec3f) -> vec3f { return p - gap * round(p / max(gap, vec3f(1e-6))) * step(vec3f(1e-6), gap); }
+fn every(p: vec3f, gap: vec3f) -> vec3f {
+    let q = p - gap * round(p / max(gap, vec3f(1e-6))) * step(vec3f(1e-6), gap);
+    let way = select(k_way, vec3f(1e-6), abs(k_way) < vec3f(1e-6));
+    let ends = select(vec3f(1e9), (gap * 0.5 * sign(way) - q) / way, gap > vec3f(1e-6));
+    k_border = min(k_border, min(ends.x, min(ends.y, ends.z)));
+    return q;
+}
 //# cell_of
 // Which cell that is, as whole numbers: use it to make each one different.
 fn cell_of(p: vec3f, gap: vec3f) -> vec3f { return round(p / max(gap, vec3f(1e-6))) * step(vec3f(1e-6), gap); }

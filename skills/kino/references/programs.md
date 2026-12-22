@@ -38,6 +38,8 @@ picture does in this film; do not start from a named effect.
 - `fn bend(uv: vec2f) -> vec3f`: the layer as a 3D surface: give each point's place. `flat_at(uv)`
   is at rest. `//! grid 200` detail, `//! copies 7` draws it again with `copy` 0..6. An added
   `paint` colors it, with `normal`, `place` and `front`.
+- `fn solid(p: vec3f) -> f32`: a whole place with real depth (a canyon, a hall, houses made of letters) that
+  the scene's camera flies through and other layers stand in: [drawn-places](drawn-places.md).
 - `fn force(uv: vec2f) -> vec2f`: a real liquid. Return the push at a point (scene units a second,
   a second); kino keeps its volume and swirls it. On its own it carries the layer's picture away.
 
@@ -53,7 +55,7 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 
 ## Header lines
 
-`//! param heat 0..4 = 2` · `//! param ink color = #e23b1e` · `//! input clip` (another layer; `clip x3` draws it 2 or 3 times finer, for words a program goes close to) ·
+`//! param heat 0..4 = 2` · `//! param ink color = #e23b1e` · `//! input clip` (another layer, up to 8; `clip x3` draws it 2 or 3 times finer, for words a program goes close to) ·
 `//! rate 60` · `//! steps 4` (runs per tick) · `//! scale 0.5` (state size against the scene) ·
 `//! history 24 every 0.04` (frames kept for `before` and `after`) · `//! lens 1500` (camera distance: small is wide) ·
 `//! data bites` (a [list of rows](data-lists.md): `bites(i)`, `bites_at(t)`, and `bites_body(p, start, end)`: a creature, road or words bending along a path; do not paste tables of numbers) ·

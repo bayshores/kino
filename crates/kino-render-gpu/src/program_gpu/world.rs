@@ -43,6 +43,8 @@ struct WorldFrame {
     looking: Looking,
     more: [f32; 4],
     cards: [WorldCard; MAX_CARDS],
+    /// The plane of the layer that is put into the place: a point on it, and the way it faces.
+    plane: [[f32; 4]; 2],
 }
 
 /// What stands in a place: where, and one picture of each.
@@ -55,6 +57,11 @@ pub(crate) struct Cards {
 pub(crate) struct World {
     pub looking: Looking,
     depth: Arc<wgpu::Texture>,
+    /// What the place's own program needs to put a layer into its light and its haze.
+    frame: WorldFrame,
+    veil: wgpu::RenderPipeline,
+    pictures: wgpu::BindGroup,
+    cards: wgpu::TextureView,
 }
 
 /// How many pictures between passes are kept for the next frame.
@@ -142,6 +149,32 @@ impl WorldStore {
         }
     }
 
+    /// What the passes of a place read: how far away it is, a finished picture, the layers in it.
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &wgpu::Buffer,
+        [ground, drawn, cards]: [&wgpu::TextureView; 3],
+    ) -> wgpu::BindGroup {
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world-bg"),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                view(1, ground),
+                view(2, drawn),
+                view(3, cards),
+            ],
+        })
+    }
+
     /// A picture of the frame's size to draw into.
     fn picture(
         &mut self,
@@ -167,11 +200,49 @@ impl WorldStore {
     }
 }
 
-/// The three passes of one place.
+fn world_buffer(device: &wgpu::Device, frame: &WorldFrame) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("world-frame"),
+        contents: bytemuck::bytes_of(frame),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
+fn wide([x, y, z]: [f32; 3]) -> [f32; 4] {
+    [x, y, z, 0.0]
+}
+
+/// A pass that draws over what is already in `dest`.
+fn over_pass<'a>(
+    enc: &'a mut wgpu::CommandEncoder,
+    dest: &wgpu::TextureView,
+    label: &str,
+) -> wgpu::RenderPass<'a> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: dest,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// The passes of one place.
 pub(crate) struct WorldPipes {
     ray: wgpu::RenderPipeline,
     light: wgpu::RenderPipeline,
     smooth: wgpu::RenderPipeline,
+    /// Puts a layer into the light and the haze of the place.
+    veil: wgpu::RenderPipeline,
 }
 
 fn pipe(
@@ -213,8 +284,18 @@ pub(super) fn pipes(
     let make = |entry, format: wgpu::TextureFormat| {
         pipe(device, module, layout, ["vs_full", entry], format.into())
     };
-    let (ray, (light, smooth)) = rayon::join(
-        || make("fs_world_ray", STATE_32),
+    let over = wgpu::ColorTargetState {
+        format,
+        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    let ((ray, veil), (light, smooth)) = rayon::join(
+        || {
+            rayon::join(
+                || make("fs_world_ray", STATE_32),
+                || pipe(device, module, layout, ["vs_full", "fs_world_veil"], over),
+            )
+        },
         || {
             rayon::join(
                 || make("fs_world", format),
@@ -222,7 +303,12 @@ pub(super) fn pipes(
             )
         },
     );
-    WorldPipes { ray, light, smooth }
+    WorldPipes {
+        ray,
+        light,
+        smooth,
+        veil,
+    }
 }
 
 /// Distances past a few thousand pixels do not fit in half precision.
@@ -257,13 +343,11 @@ impl ProgramStore {
                 1.0 / (looking.eye[3] * frame.misc[1]).max(1e-6),
             ],
             cards: [WorldCard::default(); MAX_CARDS],
+            plane: [[0.0; 4]; 2],
         };
         world.cards[..count].copy_from_slice(&known[..count]);
-        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world-frame"),
-            contents: bytemuck::bytes_of(&world),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniforms = world_buffer(device, &world);
+        let standing = cards.map_or(&self.blank_array, |c| &c.pictures).clone();
         let size = [out.width, out.height, 1];
         let seen = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let kept = self.world.picture(device, size, STATE_32);
@@ -272,23 +356,8 @@ impl ProgramStore {
             (rays[0] >= 1.0).then(|| self.world.picture(device, size, out.texture.format()));
         let pictures = self.bind(device, &ctx.queue, frame, views);
         let bind = |ground: &wgpu::TextureView, drawn: &wgpu::TextureView| {
-            let view = |binding, view| wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::TextureView(view),
-            };
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("world-bg"),
-                layout: &self.world.bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniforms.as_entire_binding(),
-                    },
-                    view(1, ground),
-                    view(2, drawn),
-                    view(3, cards.map_or(&self.blank_array, |c| &c.pictures)),
-                ],
-            })
+            self.world
+                .bind(device, &uniforms, [ground, drawn, &standing])
         };
         let run = |enc: &mut wgpu::CommandEncoder, pipe, group, target, slot| {
             let mut pass = color_pass(enc, target, slot);
@@ -311,7 +380,36 @@ impl ProgramStore {
         World {
             looking,
             depth: kept,
+            frame: world,
+            veil: pipes.veil.clone(),
+            pictures,
+            cards: standing,
         }
+    }
+
+    /// Draws `layer`, alone in a picture of the frame's size, over `dest`: in the light and the haze
+    /// the place has at that plane.
+    pub(crate) fn put_into(
+        &mut self,
+        device: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        world: &World,
+        (corner, facing): ([f32; 3], [f32; 3]),
+        (layer, dest): (&RenderTarget, &RenderTarget),
+    ) {
+        let frame = WorldFrame {
+            plane: [wide(corner), wide(facing)],
+            ..world.frame
+        };
+        let uniforms = world_buffer(device, &frame);
+        let group = self
+            .world
+            .bind(device, &uniforms, [&self.blank, &layer.view, &world.cards]);
+        let mut pass = over_pass(enc, &dest.view, "world-veil");
+        pass.set_pipeline(&world.veil);
+        pass.set_bind_group(0, &world.pictures, &[]);
+        pass.set_bind_group(1, &group, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Asks for the distance of the next place drawn.
@@ -362,7 +460,6 @@ impl ProgramStore {
             return;
         };
         let depth = (world.depth).create_view(&wgpu::TextureViewDescriptor::default());
-        let wide = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world-hide-frame"),
             contents: bytemuck::bytes_of(&HideFrame {
@@ -391,22 +488,7 @@ impl ProgramStore {
                 },
             ],
         });
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("world-hide"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &dest.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = over_pass(enc, &dest.view, "world-hide");
         pass.set_bind_group(0, &bind, &[]);
         for pipe in pipes {
             pass.set_pipeline(pipe);

@@ -73,6 +73,7 @@ const PROGRAMS_EXAMPLES_MD: &str =
     include_str!("../../../skills/kino/references/programs-examples.md");
 const DATA_LISTS_MD: &str = include_str!("../../../skills/kino/references/data-lists.md");
 const PLACES_MD: &str = include_str!("../../../skills/kino/references/places.md");
+const DRAWN_PLACES_MD: &str = include_str!("../../../skills/kino/references/drawn-places.md");
 const INSIDE_A_SHOT_MD: &str = include_str!("../../../skills/kino/references/inside-a-shot.md");
 const SOUND_CODE_MD: &str = include_str!("../../../skills/kino/references/sound-code.md");
 
@@ -1769,6 +1770,11 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             PLACES_MD.trim_end().to_string(),
             "edit {\"ops\":[{\"op\":\"add_layer\",\"layerType\":\"camera\",\"name\":\"eye\"},{\"op\":\"add_side\",\"side\":\"floor\",\"name\":\"ground\"},{\"op\":\"stand\",\"layer\":\"<cut-out>\",\"on\":\"ground\"}]}",
         ),
+        "drawn-places" | "drawn-place" | "solid" => (
+            "drawn-places",
+            DRAWN_PLACES_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"add_layer\",\"layerType\":\"camera\",\"name\":\"eye\"},{\"op\":\"add_animation\",\"layer\":\"<rectangle>\",\"effect\":\"program\",\"code\":\"<WGSL with fn solid>\"},{\"op\":\"stand\",\"layer\":\"<cut-out>\",\"on\":\"<rectangle>\"}]}",
+        ),
         "inside-a-shot" | "depth" => (
             "inside-a-shot",
             INSIDE_A_SHOT_MD.trim_end().to_string(),
@@ -1782,12 +1788,12 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         "programs" | "program" => (
             "programs",
             PROGRAMS_MD.trim_end().to_string(),
-            "library {topic:\"guide\", name:\"programs-3d\"} for 3D letters, throwing, piling up and light, \"programs-more\" for liquid, picture motion and transitions, \"programs-examples\" for whole programs; edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+            "library {topic:\"guide\", name:\"programs-3d\"} for 3D letters, throwing, piling up and light, \"programs-more\" for liquid, picture motion and transitions, \"drawn-places\" for a solid place the camera flies through, \"programs-examples\" for whole programs; edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
         ),
         _ => (
             "workflow",
             format!(
-                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), direction, framing, recording, lip-sync (a mouth to a voice).\nOther reference docs in skills/kino/references/: {}.",
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), drawn-places (a solid place one program makes, for the camera to fly through), direction, framing, recording, lip-sync (a mouth to a voice).\nOther reference docs in skills/kino/references/: {}.",
                 OTHER_REFERENCE_GUIDES.join(", ")
             ),
             "library {\"topic\":\"guide\",\"name\":\"direction\"}",
@@ -1797,7 +1803,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "direction", "framing", "recording", "lip-sync"],
+            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "drawn-places", "direction", "framing", "recording", "lip-sync"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),
@@ -1986,7 +1992,7 @@ mod tests {
         let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
         assert_eq!(unknown.data["name"], json!("workflow"));
         assert!(unknown.text.contains(
-            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), direction, framing, recording, lip-sync (a mouth to a voice)."
+            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), drawn-places (a solid place one program makes, for the camera to fly through), direction, framing, recording, lip-sync (a mouth to a voice)."
         ));
         assert_single_json_next(unknown.next.as_deref());
     }

@@ -118,6 +118,16 @@ pub(super) fn cards_of(
     })))
 }
 
+/// Whether how a layer looks depends on the picture behind it.
+fn mixes(p: &mut NodePassCtx<'_>, node: &RenderNode) -> bool {
+    !is_normal_blend(&node.blend_mode)
+        || node.background_blur.as_ref().is_some_and(|b| b.enabled)
+        || node.glass.as_ref().is_some_and(|g| g.enabled)
+        || node.material.is_some()
+        || programs::reads_behind(p, node)
+        || node.children.iter().any(|child| mixes(p, child))
+}
+
 /// Draws a layer, or a nested place, with what is nearer in the drawn place in front of it.
 pub(super) fn draw_hidden(
     p: &mut NodePassCtx<'_>,
@@ -137,7 +147,20 @@ pub(super) fn draw_hidden(
         "kino-in-front",
     );
     copy_rt(enc, dest, &kept);
-    let drawn = render_node_into(p, enc, node, dest, clip);
+    // Drawn alone first when it does not depend on what is behind it, so that the place's light
+    // and haze change the layer and nothing else.
+    let alone = (!mixes(p, node)).then(|| {
+        let alone = RenderTarget::new(
+            &p.ctx.device,
+            dest.width,
+            dest.height,
+            dest.texture.format(),
+            "kino-alone",
+        );
+        clear_rt(enc, &alone);
+        alone
+    });
+    let drawn = render_node_into(p, enc, node, alone.as_ref().unwrap_or(dest), clip);
     let model = node.card().model;
     let along = |v: [f64; 4]| {
         let [x, y, z, _] = model.transform_vec4(v);
@@ -155,6 +178,9 @@ pub(super) fn draw_hidden(
         facing.map(|x| (x / long) as f32),
     );
     let (ctx, scale) = (p.ctx, p.out_w as f32 / p.scene_w);
+    if let Some(alone) = &alone {
+        programs::store(p).put_into(&ctx.device, enc, &world, plane, (alone, dest));
+    }
     programs::store(p).hide_behind(&ctx.device, enc, &world, plane, scale, (&kept, dest));
     p.world = Some(world);
     drawn
