@@ -18,6 +18,8 @@ or crowd, a real recording is better: `library {topic:"inspire", kind:"sounds"}`
 
 ## What it can read
 
+- `data:["bites"]`: a table the picture reads too ([data-lists](data-lists.md)): `bites[i]`, `bites_at(AT + t)`.
+  `AT` is where the sound starts in the scene, so `AT + t` is the second of the scene.
 - `SR`, `DUR`, each param by its name; `beats`, `bars` and `cues.<name>` in the sound's own seconds.
 - `inputs`: layers or media as recordings. `bell(t)` is its sound at `t` seconds, so speed, direction
   and jumps are only how you move `t`. Also `bell.left(t)`, `bell.right(t)`, `bell.L`, `bell.R`, `bell.dur`.

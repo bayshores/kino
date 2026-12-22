@@ -1,4 +1,4 @@
-//! Comprehensive test suite for `kino-ops`: all 55 `ENGINE_OPERATION_TYPES` and every editing
+//! Comprehensive test suite for `kino-ops`: all 56 `ENGINE_OPERATION_TYPES` and every editing
 //! module (grouping, masking, reparent, transform, components, clipboard, bulk/CSV, merge, SVG).
 
 use std::collections::{BTreeMap, HashSet};
@@ -58,10 +58,10 @@ fn rect_layer(id: &str, name: &str, x: f64, y: f64, w: f64, h: f64) -> Layer {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn all_55_engine_operation_types_are_registered_and_unique() {
-    assert_eq!(ENGINE_OPERATION_TYPES.len(), 55);
+fn all_56_engine_operation_types_are_registered_and_unique() {
+    assert_eq!(ENGINE_OPERATION_TYPES.len(), 56);
     let unique: HashSet<&str> = ENGINE_OPERATION_TYPES.iter().copied().collect();
-    assert_eq!(unique.len(), 55);
+    assert_eq!(unique.len(), 56);
     assert_eq!(AUDIO_CAPTION_OPERATIONS.len(), 12);
     assert_eq!(ANIMATION_GROUP_OP_TYPES.len(), 4);
 }
@@ -3259,6 +3259,35 @@ fn a_program_is_added_changed_copied_and_checked() {
     .expect("code without the input")
     .document;
     assert!(effect(&alone, 0).inputs.is_empty());
+
+    // Rows written in the call are kept once under their name; the project's list is what counts.
+    let rows = "fn paint(uv: vec2f) -> vec4f { return vec4f(bites(0).x / f32(bites_len())); }";
+    let mut op = add(rows, json!({}));
+    op["data"] = json!({"bites": [[1.5, 300], [2, 420]]});
+    op["params"] = json!({});
+    let listed = run(&doc, op).expect("rows in the call").document;
+    assert_eq!(
+        listed.data_lists.as_ref().unwrap()["bites"][1],
+        [2.0, 420.0]
+    );
+    assert_eq!(effect(&listed, 0).data["bites"], "bites");
+    let set = |rows: Value| json!({"type": "set_data", "name": "storm", "rows": rows});
+    let stormy = run(&listed, set(json!([4, 5])))
+        .expect("a new list")
+        .document;
+    let stormy = run(&stormy, update(json!({"data": {"bites": "storm"}})))
+        .expect("another list, the same code")
+        .document;
+    assert_eq!(effect(&stormy, 0).data["bites"], "storm");
+    let gone = run(&stormy, set(Value::Null)).expect_err("still read");
+    assert!(gone.to_string().contains("the list storm"), "{gone}");
+    let plain = update(json!({"code": "fn paint(uv: vec2f) -> vec4f { return layer(uv); }"}));
+    let plain = run(&stormy, plain).expect("code without the list").document;
+    assert!(effect(&plain, 0).data.is_empty());
+    let plain = run(&plain, set(Value::Null))
+        .expect("read by nothing")
+        .document;
+    assert!(!plain.data_lists.unwrap().contains_key("storm"));
 
     let mut old = made.clone();
     if let kino_schema::Animation::Effect(e) = &mut old.scenes[0].layers[0].animations[0] {

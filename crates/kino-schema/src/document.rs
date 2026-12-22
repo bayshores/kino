@@ -442,6 +442,9 @@ pub struct Document {
     pub board: Option<Board>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<SourceEntry>>,
+    /// Named lists of numbers that programs and sounds read (`set_data`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_lists: Option<BTreeMap<String, Vec<Vec<f64>>>>,
     /// Preserves any unknown or future document fields across Node <-> Rust round-trips.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -504,6 +507,7 @@ pub fn create_document() -> Document {
         brands: None,
         board: None,
         sources: None,
+        data_lists: None,
         extra: BTreeMap::new(),
     }
 }

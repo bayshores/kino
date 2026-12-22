@@ -105,8 +105,8 @@ Header lines, each off when left out:
   Not for text dots. In a `bend`'s `paint`, `shade(color, normal, rough)` is the same light.
 - `//! focus <z> <strength 0..1>`: sharp at that z, soft nearer and farther. Add
   `//! param focus -1500..600 = 0` and animate it to rack focus.
-- `//! shutter <0..360>`: motion blur along each dot's own way; 180 is film. It never doubles the
-  scene's own motion blur. Up to 24 draws a frame, so put it on last with many dots.
+- `//! shutter <0..360>` (or a share up to 1): motion blur along each dot's own way; 180 is film. It
+  never doubles the scene's own motion blur. Up to 24 draws a frame, so put it on last with many dots.
 
 Only this program's dots blur and shadow each other: `focus` leaves the picture under them sharp.
 Letters that land on a picture, with their shadows:

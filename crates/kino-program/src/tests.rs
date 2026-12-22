@@ -212,7 +212,8 @@ fn every_program_in_the_guide_compiles() {
     let guide = concat!(
         include_str!("../../../skills/kino/references/programs-more.md"),
         include_str!("../../../skills/kino/references/programs-3d.md"),
-        include_str!("../../../skills/kino/references/programs-examples.md")
+        include_str!("../../../skills/kino/references/programs-examples.md"),
+        include_str!("../../../skills/kino/references/data-lists.md")
     );
     let codes: Vec<&str> = guide
         .split("```wgsl\n")
@@ -402,4 +403,55 @@ fn light_focus_and_shutter_lines_fit_every_kind_of_3d_program() {
     assert!(refused(&format!("//! ball\n//! dots letters\n{dots}")).contains("stay flat"));
     let flat = "//! shadow 0.5\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }";
     assert!(refused(flat).contains("dots and surfaces"));
+}
+
+#[test]
+fn a_painted_picture_opens_its_shutter_and_a_simulation_does_not() {
+    let paint = "var<private> glow = 0.5;\nvar<private> path: array<vec2f, 3>;\nfn paint(uv: vec2f) -> vec4f { glow += time; path[1] += uv; return vec4f(path[1], glow, progress); }";
+    let open = |line: &str, rest: &str| compile(&format!("//! shutter {line}\n{rest}"));
+    let half = open("0.5", paint).unwrap().header;
+    assert_eq!((half.open, half.light.looks), (180.0, 12));
+    let degrees = open("90 24", paint).unwrap().header;
+    assert_eq!((degrees.open, degrees.light.looks), (90.0, 24));
+    // The dots of a 3D program are blurred where they are drawn, as before.
+    let dots = open("0.5", "fn scatter(d: Dot) -> Dot { return d; }")
+        .unwrap()
+        .header;
+    assert_eq!((dots.open, dots.light.shutter), (0.0, 180.0));
+    let step = "fn step(uv: vec2f) -> vec4f { return was(uv) + time; }";
+    open(
+        "0.5",
+        &format!("{step}\nfn paint(uv: vec2f) -> vec4f {{ return state(uv); }}"),
+    )
+    .unwrap();
+    let refused = open("0.5", step).unwrap_err();
+    assert!(
+        refused.message.contains("write a `paint` too"),
+        "{}",
+        refused.message
+    );
+    assert!(open("0.5 40", paint).is_err());
+    let still = open("0.5", &format!("//! still 0.5\n{paint}")).unwrap();
+    assert_eq!(still.header.open, 180.0);
+}
+
+#[test]
+fn a_program_reads_a_list_by_row_and_by_time() {
+    let code = "//! data bites\nfn paint(uv: vec2f) -> vec4f {\n  var sum = vec4f(0.0);\n  for (var i = 0; i < bites_len(); i++) { sum += bites(i) * f32(i); }\n  return sum + bites_at(AT + time);\n}";
+    let program = compile(code).unwrap();
+    assert_eq!(program.header.data, ["bites"]);
+    assert_ne!(program.draw_reads & (1 << binding::ROWS), 0);
+    // A simulation and dots read one too.
+    compile("//! data path\nfn step(uv: vec2f) -> vec4f { return was(uv) + path_at(time); }")
+        .unwrap();
+    compile("//! data path\nfn fly(d0: Dot) -> Dot { var d = d0; d.pos.x = path(i32(d.index)).x; return d; }").unwrap();
+    let clash = format!("{code}\nfn bites_len2() {{}}\nconst bites = 1.0;");
+    assert!(compile(&clash).unwrap_err().message.contains("`bites`"));
+    let many = "//! data a\n//! data b\n//! data c\n//! data d\n//! data e\n";
+    assert!(
+        compile(&format!("{many}{code}"))
+            .unwrap_err()
+            .message
+            .contains("at most 4")
+    );
 }

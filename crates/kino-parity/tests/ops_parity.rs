@@ -213,6 +213,8 @@ fn ops_catalog_all_55_types_parity() {
     let fixture = read_fixture_json("ops_parity.json");
     let expected_ops = &fixture["catalog"];
     let mut rust_ops: Vec<&str> = ENGINE_OPERATION_TYPES.to_vec();
+    // Added since the archived engine.
+    rust_ops.retain(|op| *op != "set_data");
     rust_ops.sort_unstable();
     let rust_val = json!(rust_ops);
 

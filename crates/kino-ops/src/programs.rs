@@ -13,6 +13,7 @@ use kino_schema::{Animation, Document, EffectAnimation, KeepStill, Layer, LayerT
 use serde_json::{Map, Value};
 
 use crate::OpsError;
+use crate::data_lists::{data_names, missing_list, with_data_lines};
 
 fn problem(message: impl Into<String>) -> OpsError {
     OpsError::Operation(message.into())
@@ -210,6 +211,27 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
     Ok(())
 }
 
+/// Whether the project has every list of numbers the program reads.
+fn check_lists(
+    effect: &EffectAnimation,
+    layer: &Layer,
+    document: &Document,
+    scene: &Scene,
+) -> Result<(), OpsError> {
+    let header = compiles(effect.code.as_deref().unwrap_or_default(), layer)?;
+    for name in &header.data {
+        let list = effect.data.get(name).unwrap_or(name);
+        if document.data_rows(&scene.id, list).is_none() {
+            return Err(problem(format!(
+                "The program on {} reads {}",
+                layer.name,
+                missing_list(document, name, list)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Builds the effect of one `add_animation {effect:"program", code, params?, inputs?}`.
 /// The program effect an op or a beat asks for, checked against the scene it will play in.
 pub fn create(
@@ -228,9 +250,11 @@ pub fn create(
                 "effect \"program\" needs code: WGSL with paint(uv), step(uv), scatter(d), fly(d), bend(uv) or force(uv). library {topic:\"effects\", name:\"program\"} shows how to write one.",
             )
         })?;
-    let header = compiles(code, layer)?;
+    let data = data_names(op.get("data"))?;
+    let code = with_data_lines(code, &data);
+    let header = compiles(&code, layer)?;
     let mut made = create_program_animation(
-        code,
+        &code,
         inputs(op, scene)?,
         layer,
         scene.duration,
@@ -238,6 +262,7 @@ pub fn create(
         &settings(op),
     )
     .map_err(|e| problem(format!("The program on {}: {e}", layer.name)))?;
+    made.data = data;
     made.start = start;
     made.duration = op
         .get("duration")
@@ -250,9 +275,9 @@ pub fn create(
     Ok(made)
 }
 
-/// Takes the settings (and a program's code and inputs) out of an `update_animation` patch and
-/// puts them into `effect`. Settings the new code no longer declares are dropped; its new ones
-/// start at their defaults.
+/// Takes the settings (and a program's code, inputs and lists) out of an `update_animation` patch and
+/// puts them into `effect`. Settings and lists the new code no longer has are dropped; its new
+/// settings start at their defaults.
 pub(crate) fn patch(
     effect: &mut EffectAnimation,
     layer: &Layer,
@@ -271,12 +296,25 @@ pub(crate) fn patch(
                 };
             }
         }
-        if let Some(code) = patch.remove("code") {
-            let header = compiles(code.as_str().unwrap_or_default(), layer)?;
+        let lists = patch.remove("data");
+        for (name, list) in lists.iter().filter_map(Value::as_object).flatten() {
+            if list.is_null() {
+                effect.data.remove(name);
+            }
+        }
+        let lists = data_names(lists.as_ref())?;
+        let code = patch.remove("code");
+        if code.is_some() || !lists.is_empty() {
+            let new = code.as_ref().map(|code| code.as_str().unwrap_or_default());
+            let code = new.or(effect.code.as_deref()).unwrap_or_default();
+            effect.data.retain(|name, _| code.contains(name.as_str()));
+            effect.data.extend(lists);
+            let code = with_data_lines(code, &effect.data);
+            let header = compiles(&code, layer)?;
             effect
                 .inputs
                 .retain(|name, _| header.inputs.iter().any(|i| i.name == *name));
-            effect.code = code.as_str().map(String::from);
+            effect.code = Some(code);
             let known = definition_of(effect).map_err(anim)?;
             let mut to = normalize_parameters_of(&known, &BTreeMap::new(), false).map_err(anim)?;
             for (name, value) in &effect.to {
@@ -333,6 +371,26 @@ pub fn programs_that_listen(scene: &Scene) -> Vec<(String, Arc<Header>)> {
     out
 }
 
+/// The lists of numbers the programs of `scene` read.
+pub fn lists_read(scene: &Scene) -> BTreeSet<String> {
+    let mut found = Vec::new();
+    for layer in &scene.layers {
+        visit(&layer.animations, &mut found);
+    }
+    visit(&scene.background_animations, &mut found);
+    let mut out = BTreeSet::new();
+    for effect in found {
+        let header = kino_program::check(effect.code.as_deref().unwrap_or_default());
+        let names = header.map(|h| h.data.clone()).unwrap_or_default();
+        out.extend(
+            names
+                .into_iter()
+                .map(|name| effect.data.get(&name).cloned().unwrap_or(name)),
+        );
+    }
+    out
+}
+
 /// What is wrong with the programs of `document`, by effect id.
 fn problems(document: &Document) -> Vec<(String, OpsError)> {
     let mut out = Vec::new();
@@ -343,7 +401,9 @@ fn problems(document: &Document) -> Vec<(String, OpsError)> {
             let mut found = Vec::new();
             visit(animations, &mut found);
             for effect in found {
-                if let Err(e) = check(effect, layer, &scene.layers) {
+                let checked = check(effect, layer, &scene.layers)
+                    .and_then(|()| check_lists(effect, layer, document, scene));
+                if let Err(e) = checked {
                     out.push((effect.id.clone(), e));
                 }
             }

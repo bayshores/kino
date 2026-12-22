@@ -10,7 +10,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 - `compose {from?:"dna", ref?, optics?, footage:[media or {media, in?, out?}], music?, voice?, treatment?: calm|story|punchy|loud, pace?: promo|velocity, accents?, cards?, cardGap?, lines?, duration?, format?, seed?, title?, end?} or {format?, duration?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, fps?, reduced?, beats:[{recipe, copy or its fields, media?, dur?, slot?, transition?: whip-pan|whip-zoom|whip-spin|subject-matte-wipe|film-burn|match-motion|...|{type:"program", code, params?, duration?}, program?: {code, params?, inputs?, start?, duration?}, id?, seed?, hero?, region?}], scene?, id?, name?}`
 - `recipe {name, scene?, id?, at?, dur?, slot?, copy or its fields (text, sub, …), media?, look?, brand?, feel?, seed?, align?, enter?, uppercase?, hero?, box?, color?, corner?, role?, reduced?}`
-- `transition {name:"program", code, params?, out, in, scene?, id?, at?, dur?:0.8}` (your own GPU program between two layers, clips or recipes: programs reference)
+- `transition {name:"program", code, params?, data?, out, in, scene?, id?, at?, dur?:0.8}` (your own GPU program between two layers, clips or recipes: programs reference)
 - `move {name: whip-pan|whip-zoom|whip-spin|subject-matte-wipe|film-burn|match-motion|<move>, at, align?: land|start|center, dur?, scene?, id?, seed?, reduced?, look?, brand?, …its fields}`
 - `set_brand {name, colors?: {bg, surface, text, accent, accent2}, fonts?: [{family, weight?}] (headlines, then body), logos?: [{media}|{text}], motion?: snappy|smooth|calm}`
 - `remove_brand {name}`
@@ -59,7 +59,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 ## Animations
 
-- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, start?, duration?, easing?}` ([programs](programs.md))
+- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, data?: [list] | {name: list | rows}, start?, duration?, easing?}` ([programs](programs.md))
 - `update_animation {scene?, layer, animation, properties}`
 - `update_animations {scene?, animationIds, properties}`
 - `delete_animation {scene?, layer, animation, pair?}`
@@ -105,6 +105,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 - `rename_project {name}`
 - `update_project {properties: {name?, videoType?, rhythm?, fps?, shutterAngle?}}`
+- `set_data {name, rows: [[1 to 4 numbers], ...] | null}` (a table programs and sounds read: [data-lists](data-lists.md))
 - `waive_check {code, target, reason} (target: the name or code check printed, a scene, a list or a glob; "*" is disallowed for objective sync/craft rules: off_beat, repetitive_motion, monotone_caption_layout, fake_ui_mockup, void_text_monologue, held_static, crop_no_subject, hook_readable)`
 - `unwaive_check {code, target}`
 - `copy_layers {fromProject?,fromScene?,layers,scene?,replaceLayers?}`
@@ -119,7 +120,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 - `color_filter {scene?, layer | layers, filter, strength?}`
 - `keep_line {scene?, layer, line? | from?, to? | sound?, text?, subtitle?, look?, name?, duck?, dip?, lift?, dropout?, wait?, even?, level?}`
 - `frame_shot {layer | layers}`
-- `make_sound {name, code?, dur?, at?, volume?, inputs?: {key: layer | media | {layer | media, from?, to?}}, watch?: true | layer, params?: {key: number}, scene?}` (a sound you write as JavaScript: [sound-code](sound-code.md))
+- `make_sound {name, code?, dur?, at?, volume?, inputs?: {key: layer | media | {layer | media, from?, to?}}, watch?: true | layer, params?: {key: number}, data?: [list] | {name: list | rows}, scene?}` (a sound you write as JavaScript: [sound-code](sound-code.md))
 - `place_sounds {scene?, at, under?, pump?, swell?, song?} or {from:"dna", ref?, scene?}`
 - `song_move {scene?, layer?, move, at, beats?, slice?} or {moves} or {move:"auto"}`
 - `match_color {scene?, layer? | layers?, to: layer | "dna" | "yt:<id>" | "file:<hash>", at?, optics?:true}` (alias `color_match`)

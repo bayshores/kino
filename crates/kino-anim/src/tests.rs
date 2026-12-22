@@ -697,6 +697,7 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
         to: BTreeMap::from([("strength".into(), json!(2.0))]),
         code: None,
         inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
         keep_still: Some(KeepStill::Off),
         behavior: None,
         peak: Some(0.5),

@@ -61,6 +61,9 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
                 if let Some(code) = &e.code {
                     obj.insert("code".to_string(), json!(code));
                     obj.insert("inputs".to_string(), json!(e.inputs));
+                    if !e.data.is_empty() {
+                        obj.insert("data".to_string(), json!(e.data));
+                    }
                 }
             }
             Animation::Counter(c) => {

@@ -762,6 +762,7 @@ pub fn paste_layers(
         check_waivers: None,
         cues: None,
         clip_links: None,
+        data_lists: None,
         brands: None,
         board: None,
         sources: None,

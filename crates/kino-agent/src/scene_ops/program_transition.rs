@@ -22,7 +22,7 @@ use crate::times::{entrance_window, ids_in_document, resolve_at};
 
 /// The name that asks for one.
 pub(super) const PROGRAM: &str = "program";
-pub(super) const FIELDS: [&str; 11] = [
+pub(super) const FIELDS: [&str; 12] = [
     "name",
     "id",
     "sceneId",
@@ -32,6 +32,7 @@ pub(super) const FIELDS: [&str; 11] = [
     "code",
     "params",
     "parameters",
+    "data",
     "out",
     "in",
 ];
@@ -397,15 +398,19 @@ pub(super) fn join(
         .flatten()
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    let made = create_transition_animation(
-        text(op, "code").unwrap_or_default(),
+    let words = |error: String| refuse(format!("The transition program {id}: {error}"));
+    let data = kino_ops::data_names(op.get("data")).map_err(|error| words(error.to_string()))?;
+    let code = kino_ops::with_data_lines(text(op, "code").unwrap_or_default(), &data);
+    let mut made = create_transition_animation(
+        &code,
         inputs,
         &layers[main],
         (start, round(window.end - start)),
         id,
         &params,
     )
-    .map_err(|error| refuse(format!("The transition program {id}: {error}")))?;
+    .map_err(|error| words(error.to_string()))?;
+    made.data = data;
     layers[main].animations.push(Animation::Effect(made));
     Ok((layers, notes))
 }

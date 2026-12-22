@@ -13,6 +13,25 @@ fn fs_paint(@builtin(position) at: vec4f) -> @location(0) vec4f {
     if (K_SHOW_CUT && k_spent > K_MOST_WORK) { return vec4f(1.0, 0.0, 1.0, 1.0); }
     return k_write(c) * k_cover(uv, c_at);
 }
+//@ open
+@fragment
+fn fs_paint(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let c_at = at.xy * k_u.res.zw;
+    let uv = k_local(c_at);
+    let open = k_u.box.z;
+    let looks = select(1, K_LOOKS, open > 0.0);
+    var sum = vec4f(0.0);
+    var done = 0.0;
+    for (var i = 0; i < looks; i++) {
+        k_slip = ((f32(i) + 0.5) / f32(looks) - 0.5) * open;
+        k_begin();
+        k_fresh();
+        sum += k_write(paint(uv));
+        done += 1.0;
+    }
+    if (K_SHOW_CUT && k_spent > K_MOST_WORK) { return vec4f(1.0, 0.0, 1.0, 1.0); }
+    return sum / done * k_cover(uv, c_at);
+}
 //@ step
 @fragment
 fn fs_step(@builtin(position) at: vec4f) -> @location(0) vec4f {

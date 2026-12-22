@@ -1,4 +1,4 @@
-//! `kino-ops`: transactional document operations (all 55 `ENGINE_OPERATION_TYPES`),
+//! `kino-ops`: transactional document operations (all 56 `ENGINE_OPERATION_TYPES`),
 //! coordinate-preserving grouping/masking/reparenting, alignment & multi-transforms,
 //! components, versioned clipboard, bounded CSV & Bulk Create, 3-way document merge,
 //! and SVG-to-layer conversion.
@@ -9,6 +9,7 @@ pub mod audio_ops;
 pub mod bulk;
 pub mod clipboard;
 pub mod components;
+mod data_lists;
 pub mod grouping;
 pub mod helpers;
 pub mod masking;
@@ -79,6 +80,7 @@ pub use components::{
     play_field_patch, raise_hidden_copies, remap_component_overrides, scene_rectangles,
     selection_start, split_layer, vary_values,
 };
+pub use data_lists::{data_names, keep_rows, missing_list, set_data, with_data_lines};
 pub use grouping::{
     GroupLayersResult, MoveLayersResult, MoveTarget, ORDER_MOVES, ReorderTarget,
     UngroupLayersResult, ancestors_of, animated_keys, check_group_masks, check_masks, group_effect,
@@ -108,7 +110,7 @@ pub use merge::{
     merge_document_values, merge_documents, merge_documents_with_options, merge_id_order,
     same_json_value,
 };
-pub use programs::{create as create_program, programs_that_listen};
+pub use programs::{create as create_program, lists_read, programs_that_listen};
 pub use svg_layers::{
     ImportedSvgLayers, geom_paint_to_schema, import_svg_to_layers, svg_document_to_layers,
     svg_item_to_layer,

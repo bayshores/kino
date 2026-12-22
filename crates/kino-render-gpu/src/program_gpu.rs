@@ -4,6 +4,7 @@
 //! reads (the layer, other layers, earlier frames) and when its state moves on.
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use bytemuck::{Pod, Zeroable};
 use kino_program::Program;
 use lru::LruCache;
 use rayon::prelude::*;
+use wgpu::util::DeviceExt;
 
 mod build;
 mod corners;
@@ -38,6 +40,8 @@ use crate::gpu_context::RenderTarget;
 const KEPT_PROGRAMS: usize = 64;
 /// Surfaces of different fineness, at most 6 MB each.
 const KEPT_GRIDS: usize = 8;
+/// Lists of numbers kept on the GPU, at most half a megabyte a program.
+const KEPT_LISTS: usize = 32;
 /// Bytes of simulation states kept per compositor, oldest out first.
 const KEPT_STATE_BYTES: u64 = 384 * 1024 * 1024;
 /// Bytes of earlier and later frames kept per compositor, and the most one program's take: longer
@@ -103,6 +107,8 @@ pub(crate) struct ProgramViews {
     pub from: Option<wgpu::TextureView>,
     /// How much ink each part of the pictures holds.
     pub inks: Option<wgpu::TextureView>,
+    /// The lists of numbers it reads.
+    pub lists: Option<wgpu::Buffer>,
 }
 
 /// One checked program and its pipelines for one target format.
@@ -158,6 +164,9 @@ pub(crate) struct ProgramStore {
     blank: wgpu::TextureView,
     blank_array: wgpu::TextureView,
     corners: LruCache<u32, wgpu::Buffer>,
+    no_lists: wgpu::Buffer,
+    /// By what is in them.
+    lists: LruCache<u64, wgpu::Buffer>,
     ready: LruCache<(String, wgpu::TextureFormat), Arc<ReadyProgram>>,
     helpers: Helpers,
     letters: letters::LetterStore,
@@ -281,6 +290,14 @@ fn color_pass<'a>(
     .forget_lifetime()
 }
 
+fn list_buffer(device: &wgpu::Device, rows: &[[f32; 4]]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("program-lists"),
+        contents: bytemuck::cast_slice(rows),
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
 impl ProgramStore {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let two = wgpu::TextureViewDimension::D2;
@@ -293,6 +310,16 @@ impl ProgramStore {
             };
             texture_entry(binding, dimension, true)
         }));
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: kino_program::binding::ROWS,
+            visibility: STAGES,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("program-bgl"),
             entries: &entries,
@@ -354,6 +381,8 @@ impl ProgramStore {
             blank_array: array_view(&empty),
             layout,
             sampler,
+            no_lists: list_buffer(device, &[[0.0; 4]; kino_program::MAX_DATA]),
+            lists: LruCache::new(NonZeroUsize::new(KEPT_LISTS).unwrap_or(NonZeroUsize::MIN)),
             corners: LruCache::new(NonZeroUsize::new(KEPT_GRIDS).unwrap_or(NonZeroUsize::MIN)),
             ready: LruCache::new(NonZeroUsize::new(KEPT_PROGRAMS).unwrap_or(NonZeroUsize::MIN)),
             dots: dots::DotStore::new(device, &bgl, &letters.bgl),
@@ -443,6 +472,14 @@ impl ProgramStore {
         self.corners.get_or_insert(grid, made).clone()
     }
 
+    /// `rows` on the GPU, the same buffer for the same numbers.
+    pub(crate) fn lists(&mut self, device: &wgpu::Device, rows: &[[f32; 4]]) -> wgpu::Buffer {
+        let mut hash = DefaultHasher::new();
+        bytemuck::cast_slice::<_, u8>(rows).hash(&mut hash);
+        let made = || list_buffer(device, rows);
+        self.lists.get_or_insert(hash.finish(), made).clone()
+    }
+
     pub(crate) fn bind(
         &self,
         device: &wgpu::Device,
@@ -496,6 +533,12 @@ impl ProgramStore {
                 resource: wgpu::BindingResource::TextureView(view.as_ref().unwrap_or(blank)),
             }
         }));
+        entries.push(wgpu::BindGroupEntry {
+            binding: kino_program::binding::ROWS,
+            resource: (views.lists.as_ref())
+                .unwrap_or(&self.no_lists)
+                .as_entire_binding(),
+        });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("program-bg"),
             layout: &self.bgl,

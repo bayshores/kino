@@ -4,7 +4,8 @@
 struct KinoFrame {
     // output width, height, 1/width, 1/height (pixels)
     res: vec4f,
-    // the layer's width and height in scene units
+    // the layer's width and height in scene units, how many seconds `paint`'s shutter is open, and
+    // the scene second the program starts at
     box: vec4f,
     // its top edge and its left edge as canvas steps (0..1), as they are at its middle
     axes: vec4f,
@@ -57,6 +58,9 @@ struct KinoFrame {
 @group(0) @binding(15) var k_from: texture_2d<f32>;
 // how much ink each part of a picture holds, one layer a picture, with halves down to one cell
 @group(0) @binding(16) var k_ink_map: texture_2d_array<f32>;
+// the program's lists: a row for each (where it starts, how many rows it has, where they are sorted
+// by time), then the rows
+@group(0) @binding(17) var<storage, read> k_rows: array<vec4f>;
 
 var<private> time: f32;
 var<private> progress: f32;

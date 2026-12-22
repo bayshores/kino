@@ -170,7 +170,11 @@ fn read_beat(raw: &Value, index: usize, ids: &mut BTreeSet<String>) -> Result<Va
                     "{place} as an object is {{type:\"program\", code, params, duration}}."
                 ));
             }
-            check_program(transition, &place, &["type", "code", "params", "duration"])?;
+            check_program(
+                transition,
+                &place,
+                &["type", "code", "params", "data", "duration"],
+            )?;
         } else if !one_of(transition, &TRANSITIONS.map(|(name, _)| name)) {
             return refuse(format!(
                 "{place} transition must be {{type:\"program\", code}} or one of {}.",
@@ -182,7 +186,7 @@ fn read_beat(raw: &Value, index: usize, ids: &mut BTreeSet<String>) -> Result<Va
         }
     }
     if let Some(program) = given(beat, "program") {
-        let keys = ["code", "params", "inputs", "start", "duration"];
+        let keys = ["code", "params", "inputs", "data", "start", "duration"];
         check_program(program, &format!("{place} program"), &keys)?;
     }
     if let Some(id) = given(beat, "id") {

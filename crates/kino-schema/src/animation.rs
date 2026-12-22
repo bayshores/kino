@@ -809,6 +809,9 @@ pub struct EffectAnimation {
     /// The layers that program reads: its input name to a layer id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, String>,
+    /// The lists of numbers it reads: the name in its code to the list's own (`set_data`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_still: Option<KeepStill>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

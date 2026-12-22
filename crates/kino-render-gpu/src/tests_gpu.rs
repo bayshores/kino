@@ -111,6 +111,7 @@ fn make_effect(id: &str, effect: &str, params: &[(&str, Value)]) -> Animation {
         to,
         code: None,
         inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
         keep_still: None,
         behavior: None,
         peak: None,

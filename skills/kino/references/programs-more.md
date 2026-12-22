@@ -39,6 +39,18 @@ fn paint(uv: vec2f) -> vec4f {
 }
 ```
 
+## Shutter: `//! shutter 0.5`
+
+Fine texture that shimmers in a move, or a fast shape that strobes, needs a shutter: `paint` is drawn
+at 12 moments across the open time and averaged. The number is the share of a frame it is open (over 1:
+degrees, 180 is film); a second number is how many moments, 2 to 32: `//! shutter 0.5 20`.
+
+- What moves by `time` or `progress` blurs. Pictures (`layer`, `state`, `was`, inputs) stay at the
+  frame's own moment, and `step` and `force` run as before: only their `paint` is averaged.
+- It costs that many times the `paint`: 12 moments of a 3 ms paint are 36 ms, and they share one budget of
+  loop turns. Lower the count first when `check` says `program_slow`. A still frame needs none.
+- On `scatter`, `fly` and `bend` it blurs each dot's or surface's own way ([programs-3d](programs-3d.md)).
+
 ## Liquid: `force`
 
 - `stream(uv)` is the liquid's velocity in scene units a second. In a `step`, `carried(uv)` is your

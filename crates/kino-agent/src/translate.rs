@@ -260,6 +260,7 @@ const NO_SCENE_OPS: &[&str] = &[
     "unwaive_check",
     "add_scene",
     "set_cues",
+    "set_data",
     "add_sequence",
     "deal_deck",
 ];

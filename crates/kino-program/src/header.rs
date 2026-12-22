@@ -1,7 +1,7 @@
 //! The `//!` lines at the top of a program: its settings, inputs and sizes.
 
 use crate::light::{self, Light};
-use crate::{MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_PARAMS, ProgramError};
+use crate::{MAX_DATA, MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_PARAMS, ProgramError};
 
 /// What one setting holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,6 +86,8 @@ impl Bumps {
 pub struct Header {
     pub params: Vec<Param>,
     pub inputs: Vec<Input>,
+    /// The lists of numbers it reads (`//! data bites`).
+    pub data: Vec<String>,
     /// How many dots `scatter` moves.
     pub dots: u32,
     /// Dots start only where the layer is solid, not on an even grid.
@@ -107,6 +109,9 @@ pub struct Header {
     pub bumps: Bumps,
     /// Sun, shadows, focus and shutter.
     pub light: Light,
+    /// How long the shutter of `paint` is open, in degrees of one frame: it is drawn at
+    /// `light.looks` moments of it and averaged.
+    pub open: f32,
     /// Frames kept for `before()` (as many again for `after()`), and the seconds between them.
     pub history: u32,
     pub every: f32,
@@ -150,6 +155,7 @@ impl Default for Header {
         Self {
             params: Vec::new(),
             inputs: Vec::new(),
+            data: Vec::new(),
             dots: 40_000,
             ink: false,
             units: None,
@@ -169,6 +175,7 @@ impl Default for Header {
                 friction: 0.5,
             },
             light: Light::default(),
+            open: 0.0,
             history: 16,
             every: 1.0 / 30.0,
             sharp: false,
@@ -189,7 +196,7 @@ impl Default for Header {
 }
 
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
-                     input <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
+                     input <name> · data <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                       solid <0..1> · solid on <input> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                       history <n> every <seconds> sharp · lens <units> · blend add · \
@@ -221,7 +228,7 @@ pub fn read_color(text: &str) -> Option<[f32; 4]> {
     Some(out)
 }
 
-fn whole(
+pub(crate) fn whole(
     line: u32,
     what: &str,
     text: Option<&str>,
@@ -338,6 +345,15 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                 out.inputs.push(Input {
                     name: name.to_string(),
                 });
+            }
+            "data" => {
+                let name = words.next().filter(|n| is_name(n)).ok_or_else(|| {
+                    ProgramError::at(line, "a list reads `//! data bites`: one short name")
+                })?;
+                // Written twice it is still one list.
+                if !out.data.iter().any(|d| d == name) {
+                    out.data.push(name.to_string());
+                }
             }
             "dots" => {
                 let count = words.next();
@@ -490,6 +506,12 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
         return Err(ProgramError::new(format!(
             "{} inputs; a program reads at most {MAX_INPUTS} other layers",
             out.inputs.len()
+        )));
+    }
+    if out.data.len() > MAX_DATA {
+        return Err(ProgramError::new(format!(
+            "{} lists; a program reads at most {MAX_DATA}",
+            out.data.len()
         )));
     }
     Ok(out)
