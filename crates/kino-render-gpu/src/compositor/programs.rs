@@ -13,6 +13,7 @@ use std::time::Instant;
 mod rock;
 
 use kino_anim::ProgramCall;
+use kino_geom::camera::camera_lens;
 use kino_program::{
     Edge, FROM_SHOT, Header, ParamKind, Program, TO_SHOT, Units, binding, is_shot_input,
 };
@@ -1390,6 +1391,17 @@ pub(super) fn run(
             slot.as_ref(),
         );
         store(p).tell_distance(ctx, enc, &made)?;
+        if let Some(lens) = camera_lens(&camera, f64::from(p.scene_h)) {
+            let linear = frame.misc[2] > 0.5;
+            store(p).through_lens(
+                device,
+                enc,
+                &made,
+                lens,
+                (frame.misc[1], rays[1], linear),
+                out,
+            );
+        }
         p.world = Some(Rc::new(made));
         return Ok(());
     }

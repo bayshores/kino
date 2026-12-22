@@ -77,6 +77,40 @@ fn a_camera_sees_a_drawn_place_where_it_sees_a_layer() {
 }
 
 #[test]
+fn a_lens_blurs_a_drawn_place_by_distance_as_much_as_it_blurs_a_layer() {
+    // A wall that ends in the middle of the frame, and nothing beside it.
+    let seen = |wall: Layer, focus: f64| {
+        let mut doc = room([0.0; 5], vec![wall]);
+        let camera = &mut doc.scenes[0].layers[0].camera;
+        let lens = camera.as_mut().expect("the camera");
+        (lens.focus_distance, lens.aperture_fstop, lens.dof_strength) = (focus, 1.4, 1.0);
+        picture(&doc)
+    };
+    let layer = |z: f64| card("board", "#ffffff", [-2000.0, -2000.0, z, 2160.0, 4000.0]);
+    let drawn = |z: f64| {
+        place(&format!(
+            "{PLAIN}fn skin(p: vec3f, n: vec3f) -> vec4f {{ return vec4f(1.0, 1.0, 1.0, 0.0); }}\n\
+             fn sky(dir: vec3f) -> vec4f {{ return vec4f(0.0, 0.0, 0.0, 1.0); }}\n\
+             fn solid(p: vec3f) -> f32 {{ return block(p - vec3f(-840.0, 90.0, {z:.1}), vec3f(1000.0, 2000.0, 0.5), 0.0); }}"
+        ))
+    };
+    let soft = |frame: &[u8]| {
+        let gray = |x: &u32| (26..230).contains(&at(frame, *x, 90)[0]);
+        (0..320).filter(gray).count()
+    };
+    for (z, focus) in [(0.0, 300.0), (300.0, 0.0)] {
+        let (flat, deep) = (soft(&seen(layer(z), focus)), soft(&seen(drawn(z), focus)));
+        assert!(flat > 6, "the layer is blurred: {flat}");
+        assert!(
+            deep.abs_diff(flat) * 3 <= flat,
+            "z {z}: {deep} against {flat}"
+        );
+    }
+    let sharp = soft(&seen(drawn(300.0), 300.0));
+    assert!(sharp <= 2, "in focus: {sharp}");
+}
+
+#[test]
 fn what_is_nearer_in_a_place_hides_a_layer_and_a_flat_title_stays_on_top() {
     // One ball in front of the board and one behind it.
     let balls = format!(

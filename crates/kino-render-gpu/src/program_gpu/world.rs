@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use kino_geom::camera::{CAMERA_MOST_BLUR_PX, Lens};
 use wgpu::util::DeviceExt;
 
 use super::{ProgramFrame, ProgramStore, ProgramViews, STATE_FORMAT, Slot, color_pass};
@@ -65,7 +66,7 @@ pub(crate) struct World {
 }
 
 /// How many pictures between passes are kept for the next frame.
-const SPARE: usize = 4;
+const SPARE: usize = 6;
 
 /// What `fs_hide` of world_passes.wgsl reads.
 #[repr(C)]
@@ -79,6 +80,20 @@ struct HideFrame {
     size: [f32; 4],
 }
 
+/// What world_lens.wgsl reads.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LensFrame {
+    looking: Looking,
+    /// The distance in focus, how much is blurred that is out of focus by its own distance, the
+    /// nearest distance that counts and the most blur, in scene pixels.
+    lens: [f32; 4],
+    /// The canvas in pixels, pixels for one scene pixel, and a turn for the samples.
+    size: [f32; 4],
+    /// 1 when the pictures hold linear light.
+    how: [f32; 4],
+}
+
 pub(super) struct WorldStore {
     pub bgl: wgpu::BindGroupLayout,
     pub layout: wgpu::PipelineLayout,
@@ -87,6 +102,8 @@ pub(super) struct WorldStore {
     /// Pictures between passes; one that nobody else holds is free.
     spare: Vec<Arc<wgpu::Texture>>,
     hide: Option<(wgpu::TextureFormat, [wgpu::RenderPipeline; 2])>,
+    /// The two passes of the camera's lens.
+    lens: Option<(wgpu::TextureFormat, [wgpu::RenderPipeline; 2])>,
     /// Set by whoever wants to know how far away the next place is in the middle of the frame.
     pub measure: Option<Measure>,
 }
@@ -145,6 +162,7 @@ impl WorldStore {
             hide_bgl,
             spare: Vec::new(),
             hide: None,
+            lens: None,
             measure: None,
         }
     }
@@ -171,6 +189,31 @@ impl WorldStore {
                 view(1, ground),
                 view(2, drawn),
                 view(3, cards),
+            ],
+        })
+    }
+
+    /// What a pass over a finished place reads: how far away the place is, and a picture.
+    fn bind_two(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &wgpu::Buffer,
+        [depth, picture]: [&wgpu::TextureView; 2],
+    ) -> wgpu::BindGroup {
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world-two-bg"),
+            layout: &self.hide_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                view(1, depth),
+                view(2, picture),
             ],
         })
     }
@@ -387,6 +430,60 @@ impl ProgramStore {
         }
     }
 
+    /// Blurs the finished place in `out` by how far each pixel of it is from the distance the
+    /// camera is focused on.
+    pub(crate) fn through_lens(
+        &mut self,
+        device: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        world: &World,
+        lens: Lens,
+        // Pixels for one scene pixel, a turn for the samples, and whether light is linear here.
+        (scale, turn, linear): (f32, f32, bool),
+        out: &RenderTarget,
+    ) {
+        let format = out.texture.format();
+        let store = &mut self.world;
+        if store.lens.as_ref().is_none_or(|(made, _)| *made != format) {
+            let made = lens_pipes(device, &store.hide_layout, format);
+            store.lens = Some((format, made));
+        }
+        let size = [out.width, out.height, 1];
+        let sharp = store.picture(device, size, format);
+        let soft = store.picture(device, size, format);
+        let Some((_, [spread, calm])) = &store.lens else {
+            return;
+        };
+        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("world-lens-frame"),
+            contents: bytemuck::bytes_of(&LensFrame {
+                looking: world.looking,
+                lens: [lens.focus, lens.spread, lens.nearest, CAMERA_MOST_BLUR_PX]
+                    .map(|v| v as f32),
+                size: [out.width as f32, out.height as f32, scale, turn],
+                how: [f32::from(u8::from(linear)), 0.0, 0.0, 0.0],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let seen = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
+        let (depth, sharp_view, soft_view) = (seen(&world.depth), seen(&sharp), seen(&soft));
+        enc.copy_texture_to_texture(
+            out.texture.as_image_copy(),
+            sharp.as_image_copy(),
+            sharp.size(),
+        );
+        for (pipe, from, to) in [
+            (spread, &sharp_view, &soft_view),
+            (calm, &soft_view, &out.view),
+        ] {
+            let bind = store.bind_two(device, &uniforms, [&depth, from]);
+            let mut pass = color_pass(enc, to, None);
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     /// Draws `layer`, alone in a picture of the frame's size, over `dest`: in the light and the haze
     /// the place has at that plane.
     pub(crate) fn put_into(
@@ -454,7 +551,8 @@ impl ProgramStore {
         let format = dest.texture.format();
         let store = &mut self.world;
         if store.hide.as_ref().is_none_or(|(made, _)| *made != format) {
-            store.hide = Some((format, hide_pipes(device, &store.hide_layout, format)));
+            let made = hide_pipes(device, &store.hide_layout, format);
+            store.hide = Some((format, made));
         }
         let Some((_, pipes)) = &store.hide else {
             return;
@@ -470,24 +568,7 @@ impl ProgramStore {
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world-hide-bg"),
-            layout: &store.hide_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&kept.view),
-                },
-            ],
-        });
+        let bind = store.bind_two(device, &uniforms, [&depth, &kept.view]);
         let mut pass = over_pass(enc, &dest.view, "world-hide");
         pass.set_bind_group(0, &bind, &[]);
         for pipe in pipes {
@@ -495,6 +576,20 @@ impl ProgramStore {
             pass.draw(0..3, 0..1);
         }
     }
+}
+
+/// Every pixel gathers what spreads over it, then the grain that leaves is averaged away.
+fn lens_pipes(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+) -> [wgpu::RenderPipeline; 2] {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("world-lens"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("world_lens.wgsl").into()),
+    });
+    ["fs_lens", "fs_calm"]
+        .map(|entry| pipe(device, &shader, layout, ["vs_lens", entry], format.into()))
 }
 
 /// First the layer is taken away where it is hidden, then what was there before comes back.
