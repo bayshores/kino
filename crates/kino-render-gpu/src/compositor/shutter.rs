@@ -10,6 +10,91 @@ use super::*;
 /// only known to its program.
 const DRAWN_REACH: f64 = 48.0;
 
+/// How often the search for a cut halves the time that is left: to a 512th of a frame.
+const CUT_SEARCH: usize = 8;
+
+/// The scene at `at`, or as near to it as the shot that `base` is of still runs: up to the moment
+/// something begins, ends, is shown or hidden, or jumps.
+pub(super) fn until_cut(
+    base: &RenderTree,
+    at: f64,
+    tree: impl Fn(f64) -> Result<RenderTree, RenderError>,
+) -> Result<RenderTree, RenderError> {
+    let shot = on_in(base);
+    let end = tree(at)?;
+    if same_shot(&shot, &end) {
+        return Ok(end);
+    }
+    let mut last = None;
+    let (mut same, mut other) = (base.time, at);
+    for _ in 0..CUT_SEARCH {
+        let middle = tree((same + other) * 0.5)?;
+        if same_shot(&shot, &middle) {
+            same = middle.time;
+            last = Some(middle);
+        } else {
+            other = middle.time;
+        }
+    }
+    Ok(last.unwrap_or_else(|| base.clone()))
+}
+
+/// What changes in a layer (or a camera) only by a cut or a jump.
+#[derive(PartialEq)]
+struct On<'a> {
+    visible: bool,
+    /// Its clip plays: a program may read a layer that does not show.
+    plays: bool,
+    steps: Option<&'a str>,
+    effects: Vec<&'a str>,
+    mask: Option<(&'a str, bool)>,
+}
+
+fn on_in(tree: &RenderTree) -> HashMap<&str, On<'_>> {
+    fn eye(camera: &RenderCamera) -> (&str, On<'_>) {
+        let on = On {
+            visible: true,
+            plays: false,
+            steps: camera.steps.as_deref(),
+            effects: Vec::new(),
+            mask: None,
+        };
+        (&camera.id, on)
+    }
+    fn add<'a>(nodes: &'a [RenderNode], out: &mut HashMap<&'a str, On<'a>>) {
+        for node in nodes {
+            // Nobody sees a sound.
+            if matches!(node.kind, RenderNodeKind::Audio) {
+                continue;
+            }
+            let mask = node.mask.as_ref().map(|mask| &mask.mask_node);
+            let on = On {
+                visible: node.visible,
+                plays: (node.media.as_ref()).is_some_and(|media| media.frame.visible),
+                steps: node.steps(),
+                effects: (node.effects.iter())
+                    .map(|fx| fx.operation_id.as_str())
+                    .collect(),
+                mask: mask.map(|mask| (mask.id.as_str(), mask.visible)),
+            };
+            out.insert(&node.id, on);
+            out.extend(node.lens.as_ref().map(eye));
+            add(&node.children, out);
+        }
+    }
+    let mut out = HashMap::new();
+    add(&tree.nodes, &mut out);
+    out.extend(tree.camera.as_ref().map(eye));
+    out
+}
+
+fn same_shot(shot: &HashMap<&str, On<'_>>, tree: &RenderTree) -> bool {
+    let now = on_in(tree);
+    // A tree leaves out some layers that do not show.
+    (shot.iter()).all(|(id, on)| now.get(id).map_or(!on.visible, |then| then == on))
+        && (now.iter()).all(|(id, on)| shot.contains_key(id) || !on.visible)
+}
+
 /// The camera of a scene and the size of its frame.
 type Eye = (Option<CameraState>, [f64; 2]);
 

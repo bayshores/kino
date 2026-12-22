@@ -1057,6 +1057,10 @@ fn spawn_pipe_with_fallback(
     }
 }
 
+/// Raise it when the same scene is drawn differently, so that no kept piece of a draft shows the old
+/// drawing.
+const DRAWING: u32 = 2;
+
 fn stable_scene_fingerprint(
     doc: &kino_schema::Document,
     scene: &kino_schema::Scene,
@@ -1074,7 +1078,7 @@ fn stable_scene_fingerprint(
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    for b in format!("{width}x{height}@{fps:.4}").as_bytes() {
+    for b in format!("{width}x{height}@{fps:.4}#{DRAWING}").as_bytes() {
         hash ^= *b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }

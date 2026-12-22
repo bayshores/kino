@@ -46,7 +46,8 @@ render wrote, unchanged since, is replaced. Any other file there asks the person
   draws as many samples as the fastest move in the picture (a floor under a camera too) needs
   for the copies to sit at most 8 px apart (2 to 32), so a fast move smears evenly;
   `motionSamples:2..16` fixes the count (2 shows a fast move as two copies). Each sample is one
-  more draw of the frame: where a fly-over takes 32, `motionSamples:8` takes a quarter of the time. Footage keeps the picture of the frame's own time, as `look` shows it. The dashboard, its cached
+  more draw of the frame: where a fly-over takes 32, `motionSamples:8` takes a quarter of the time. Footage keeps the picture of the frame's own time, as `look` shows it. The shutter stops at a cut: where a layer,
+  a scene or a program's clip starts or ends, each frame shows only its own side. The dashboard, its cached
   playback and `look` show a preview of the blur; a final png shows the real one:
 
 ```json

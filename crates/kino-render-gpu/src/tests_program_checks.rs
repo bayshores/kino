@@ -538,6 +538,19 @@ fn a_program_whose_loops_run_out_of_turns_is_named() {
         "{}",
         cut[0].message
     );
+
+    let short = |stride: f64| {
+        let ground = with_program(
+            backdrop("#803020"),
+            1.0,
+            &crate::tests_worlds::posts(stride),
+        );
+        findings(&film(vec![ground], 1.0), &["program_slow"])
+            .into_iter()
+            .filter(|one| one.message.contains("runs out of steps"))
+            .count()
+    };
+    assert_eq!((short(1.0), short(0.1)), (0, 1), "a drawn place's rays");
 }
 
 /// A film one program draws: two pictures of the same lightness, cut at 1 s, printing a hidden

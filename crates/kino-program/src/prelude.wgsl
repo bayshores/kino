@@ -728,6 +728,11 @@ fn band(i: i32) -> f32 { k_band = true; let n = clamp(i, 0, 7); return k_u.bands
 fn spot(id: f32) -> vec2f { return k_spot(id); }
 //# uv_of
 fn uv_of(pos: vec3f) -> vec2f { return pos.xy / size + 0.5; }
+//# on_canvas
+// A place of this layer in scene pixels, as layers are placed: (0, 0) is the canvas's corner.
+fn on_canvas(uv: vec2f) -> vec2f { return k_canvas(uv) * k_scene(); }
+//# from_canvas
+fn from_canvas(p: vec2f) -> vec2f { return k_local(p / k_scene()); }
 //# flat_at
 fn flat_at(uv: vec2f) -> vec3f { return k_flat(uv); }
 //# turn

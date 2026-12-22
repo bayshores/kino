@@ -49,6 +49,8 @@ use crate::presets::{discrete_progress, preset_values};
 pub const MAX_ANIMATION_GROUP_DEPTH: usize = 8;
 /// Tolerance for Hide/Show visibility boundaries.
 pub const VISIBILITY_TIME_TOLERANCE: f64 = 1e-3;
+/// Where an evaluated layer says which step its stepped moves are on.
+pub(crate) const STEPS_AT: &str = "_stepsAt";
 /// Low-pass filter constants.
 pub const LOWPASS_MIN: f64 = 20.0;
 pub const LOWPASS_OPEN: f64 = 20_000.0;
@@ -2523,25 +2525,19 @@ fn apply_operations(
         };
 
         if step_ease_is_steps {
-            let prev = target
-                .get("_stepsAt")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let prev = target.get(STEPS_AT).and_then(|v| v.as_str()).unwrap_or("");
             let idx_prefix = step_idx.map(|i| format!("{i}/")).unwrap_or_default();
             target.insert(
-                "_stepsAt".to_string(),
+                STEPS_AT.to_string(),
                 Value::String(format!("{prev}{}:{idx_prefix}{eased};", anim.id)),
             );
         }
         if let Some(off) = offsets {
             let jumps = behavior_jumps(Some(off), local, duration);
             if !jumps.is_empty() {
-                let prev = target
-                    .get("_stepsAt")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let prev = target.get(STEPS_AT).and_then(|v| v.as_str()).unwrap_or("");
                 target.insert(
-                    "_stepsAt".to_string(),
+                    STEPS_AT.to_string(),
                     Value::String(format!("{prev}{}:{jumps};", anim.id)),
                 );
             }

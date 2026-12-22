@@ -99,20 +99,28 @@ fn k_start() {
     k_sun = k_sun_now();
     k_bounce = 0;
 }
+// The turns a ray gets for the rest of its way when its own are used up, and whether one needed them.
+const K_LONG_TURNS: i32 = 96;
+var<private> k_short: bool;
 // How far along the ray something solid is, below 0 when nothing is. `wide` is how much a miss
 // may be for each unit gone.
 fn k_march(from_at: vec3f, dir: vec3f, first: f32, most: f32, turns: i32, wide: f32) -> f32 {
     var t = first;
-    var near = 0.0;
-    for (var i = 0; i < turns; i++) {
-        near = k_ahead_of(from_at, dir, t);
+    var grows = 0.0;
+    for (var i = 0; i < turns + K_LONG_TURNS; i++) {
+        let near = k_ahead_of(from_at, dir, t);
         let close = max(t, 1.0) * wide;
         if (near < close) { return max(t + min(near, 0.0), first * 0.5); }
-        t += k_step(near * K_STRIDE, close);
+        if (i == turns) {
+            // The rest of the way goes in steps that grow with the distance, so that every ray ends
+            // on something or in the sky.
+            k_short = true;
+            grows = pow(most / max(t, 1.0), 1.0 / f32(K_LONG_TURNS)) - 1.0;
+        }
+        t += max(k_step(near * K_STRIDE, close), max(t, 1.0) * grows);
         if (t > most) { return -1.0; }
     }
-    // It ran out of turns sliding along something: that is what the pixel shows.
-    return select(-1.0, t, near < max(t, 1.0) * wide * 12.0);
+    return -1.0;
 }
 // The same, ending right on the surface: at a low angle a march stops well short of it, and what
 // `skin` reads there would be off.
@@ -251,7 +259,9 @@ fn k_sky_on(n: vec3f) -> vec3f {
 }
 fn k_meet(p: vec3f, n0: vec3f, dir: vec3f, far: f32) -> Spot {
     // A side that looks away from the eye is a wrinkle of `solid`, not a side.
-    let n = normalize(n0 - dir * max(dot(n0, dir), 0.0) * 1.001);
+    let turned = n0 - dir * max(dot(n0, dir), 0.0) * 1.001;
+    // Where `solid` is the same all around there is no side to see: it looks back at the eye.
+    let n = select(-dir, turned / max(length(turned), 1e-9), dot(turned, turned) > 1e-12);
     let off = p + n * (k_wide_at(far) * 1.5 + 0.4);
     let own = skin(p, n);
     var s: Spot;
@@ -342,6 +352,7 @@ fn fs_world_ray(@builtin(position) at: vec4f) -> @location(0) vec4f {
     k_pix = at.xy;
     let dir = k_ray(at.xy);
     let t = k_eye_meets(dir);
+    if (K_SHOW_CUT && k_short) { return vec4f(9.0, 0.0, 0.0, t); }
     if (t <= 0.0) { return vec4f(0.0, 0.0, 0.0, -1.0); }
     return vec4f(k_normal_at(k_world.eye.xyz + dir * t, k_wide_at(t)), t);
 }
@@ -349,7 +360,9 @@ fn fs_world_ray(@builtin(position) at: vec4f) -> @location(0) vec4f {
 fn fs_world(@builtin(position) at: vec4f) -> @location(0) vec4f {
     k_start();
     k_pix = at.xy;
-    let c = k_view(k_ray(at.xy), textureLoad(k_ground, vec2i(at.xy), 0));
+    let met = textureLoad(k_ground, vec2i(at.xy), 0);
+    if (K_SHOW_CUT && met.x > 2.0) { return vec4f(1.0, 1.0, 0.0, 1.0); }
+    let c = k_view(k_ray(at.xy), met);
     if (K_SHOW_CUT && k_spent > K_MOST_WORK) { return vec4f(1.0, 0.0, 1.0, 1.0); }
     return k_write(c);
 }

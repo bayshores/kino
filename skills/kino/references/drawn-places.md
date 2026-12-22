@@ -64,8 +64,10 @@ Everything else of a program works: `param`, inputs, `pulse`, `state(uv)` of its
 - `every(p, vec3f(900.0, 0.0, 900.0))` repeats a thing for ever; `cell_of(p, gap)` numbers the cells, so
   `hash(id.xz)` makes each different. Keep each thing smaller than its cell.
 - Hills, waves, bark: add `noise3(p * 0.01) * 30.0` or `sin` to the distance. Turn a part of `p` with `rot(angle) * p.xz`.
-- A thing that is bent, stretched or bumpy is nearer than it says. Holes or torn edges mean the steps are too
-  long: multiply the distance by 0.6, or write `//! stride 0.6`.
+- A thing that is bent, stretched or bumpy is nearer than it says. Torn edges and holes in that thing mean the
+  steps are too long: multiply its own distance by 0.6. `//! stride 0.6` (0.1 to 1, 0.9 when not given) does it
+  to everything, but a ray has 260 steps: short ones may be used up before a far thing, and kino then goes on in long
+  steps that miss thin things. `check` says when that shows; raise `stride` to 1 or shorten `//! far` then.
 
 ## Light, distance and drawing styles
 

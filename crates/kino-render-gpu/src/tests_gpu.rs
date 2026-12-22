@@ -427,6 +427,84 @@ fn a_wide_blur_is_as_wide_as_the_layer_asks() {
     }
 }
 
+/// Every picture of a film whose shots meet at 0.5 s, while a bar crosses the lower part of both.
+fn pictures_around_a_cut(shots: Vec<kino_schema::Layer>) -> Vec<(f64, Vec<u8>)> {
+    let mut scene = create_scene_with_id("cut");
+    scene.width = 320.0;
+    scene.height = 40.0;
+    scene.duration = 1.0;
+    let mut bar = create_layer_with_id(LayerType::Rectangle, "bar");
+    [bar.x, bar.y, bar.width, bar.height] = [0.0, 20.0, 20.0, 20.0];
+    bar.fill = Paint::solid("#ffffff");
+    bar.animations = vec![
+        serde_json::from_value(json!({ "kind": "custom", "id": "mv", "name": "mv",
+            "start": 0.0, "duration": 1.0, "easing": "linear",
+            "from": { "x": -300.0 }, "to": { "x": 600.0 } }))
+        .expect("a move"),
+    ];
+    scene.layers = shots;
+    scene.layers.push(bar);
+    let doc = doc_with_scene(scene);
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let mut out = Vec::new();
+    for samples in [0, 8] {
+        let blurred = RenderFrameOptions {
+            shutter_angle: Some(180.0),
+            shutter_samples: samples,
+            ..RenderFrameOptions::default()
+        };
+        for frame in 12..19 {
+            let t = f64::from(frame) / 30.0;
+            let picture = comp.render_frame_rgba(&doc, "cut", t, &blurred, None);
+            out.push((t, picture.expect("a picture")));
+        }
+    }
+    out
+}
+
+#[test]
+fn an_open_shutter_never_mixes_two_shots_at_a_cut() {
+    let shot = |id: &str, fill: &str, step: serde_json::Value| {
+        let mut layer = create_layer_with_id(LayerType::Rectangle, id);
+        [layer.x, layer.y, layer.width, layer.height] = [0.0, 0.0, 320.0, 40.0];
+        layer.fill = Paint::solid(fill);
+        layer.animations = vec![serde_json::from_value(step).expect("a step")];
+        layer
+    };
+    let turn = |kind: &str| json!({ "kind": kind, "id": kind, "name": kind, "start": 0.5 });
+    let jump = json!({ "kind": "custom", "id": "j", "name": "j", "start": 0.0, "duration": 1.0,
+        "easing": "steps", "intensity": 2, "from": { "x": 0.0 }, "to": { "x": 640.0 } });
+    let films = [
+        // One layer ends and the next begins; one layer jumps away from in front of the other.
+        vec![
+            shot("red", "#ff0000", turn("hide")),
+            shot("blue", "#0000ff", turn("show")),
+        ],
+        vec![
+            shot(
+                "blue",
+                "#0000ff",
+                json!({ "kind": "show", "id": "s", "name": "s", "start": 0.0 }),
+            ),
+            shot("red", "#ff0000", jump),
+        ],
+    ];
+    for film in films {
+        for (t, picture) in pictures_around_a_cut(film) {
+            let want = if t < 0.499 { [255, 0, 0] } else { [0, 0, 255] };
+            for x in 0..320 {
+                let px = pixel_at(&picture, 320, x, 10);
+                assert_eq!(px[..3], want, "at {t} s, x {x}");
+            }
+            // What moves in the same frame is still blurred.
+            let soft = (0..320)
+                .filter(|x| (30..225).contains(&pixel_at(&picture, 320, *x, 30)[1]))
+                .count();
+            assert!(soft >= 8, "at {t} s the bar has {soft} half-lit pixels");
+        }
+    }
+}
+
 #[test]
 fn test_gpu_motion_blur_smears_only_a_moving_frame() {
     // A white bar crosses 300 px in 0.25 s (40 px a frame at 30 fps), then stands still.

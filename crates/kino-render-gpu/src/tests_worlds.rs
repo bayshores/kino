@@ -298,3 +298,44 @@ fn the_ground_of_a_drawn_place_is_found_under_the_camera_and_not_on_the_roof() {
     let y = comp.ground_under(&hill, "s", &id, 0.5, [160.0, 40.0], None);
     assert!((y.expect("measures").expect("ground") - 40.0).abs() < 0.5);
 }
+
+/// Posts on a wide floor, with steps this long. Far from everything `solid` is the same all around,
+/// as where a cell of `every` says no more than that nothing is near.
+pub(crate) fn posts(stride: f64) -> String {
+    format!(
+        "//! far 9000\n//! stride {stride}\n{PLAIN}\
+         fn sky(d: vec3f) -> vec4f {{ return vec4f(0.0, 0.0, 1.0, 1.0); }}\n\
+         fn skin(p: vec3f, n: vec3f) -> vec4f {{ return vec4f(1.0, 0.0, 0.0, 0.0); }}\n\
+         fn solid(p: vec3f) -> f32 {{ let q = every(p, vec3f(300.0, 0.0, 300.0)); return min(min(170.0 - p.y, 45.0), post(q - vec3f(0.0, 120.0, 0.0), 12.0, 60.0)); }}"
+    )
+}
+
+#[test]
+fn a_ray_that_runs_out_of_steps_still_ends_on_the_ground_or_in_the_sky() {
+    let seen = |stride| {
+        picture(&room(
+            [0.0, -30.0, 0.0, 0.0, 0.0],
+            vec![place(&posts(stride))],
+        ))
+    };
+    let (long, short) = (seen(1.0), seen(0.2));
+    let ground = |frame: &[u8]| {
+        frame
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 128)
+            .count()
+    };
+    let pairs = long.as_chunks::<4>().0.iter().zip(short.as_chunks::<4>().0);
+    let off = pairs.filter(|(a, b)| a[0].abs_diff(b[0]) > 100).count();
+    assert!(ground(&long) > 10_000, "{}", ground(&long));
+    let black = short
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[0].max(p[2]) < 60)
+        .count();
+    assert_eq!(black, 0, "neither ground nor sky");
+    assert!(off < 600, "{off} of {} pixels differ", ground(&long));
+}

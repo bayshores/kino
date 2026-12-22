@@ -120,6 +120,33 @@ fn a_program_paints_reads_other_layers_and_the_shape() {
         "its corner is empty"
     );
 
+    // Far wider than the canvas and moved aside: another layer still shows where it stands, and a
+    // point given in scene pixels is found there.
+    let mut wide = stage(
+        "//! input words\nfn paint(uv: vec2f) -> vec4f { let c = on_canvas(uv); let mark = f32(all(abs(c - vec2f(100.0, 90.0)) < vec2f(4.0))); let cross = f32(length((uv - from_canvas(vec2f(160.0, 30.0))) * size) < 4.0); return over(words(uv), vec4f(mark, cross, 0.0, 1.0)); }",
+        &[("words", "dot")],
+    );
+    let layer = &mut wide.scenes[0].layers[1];
+    [layer.x, layer.y, layer.width, layer.height] = [-57.0, -20.0, 434.0, 260.0];
+    let frame = draw(&mut comp, &wide, 1.0).expect("draws");
+    for (x, y, color) in [
+        (250, 80, [0, 0, 255]),
+        (223, 80, [0, 0, 255]),
+        (216, 80, [0, 0, 0]),
+        (277, 80, [0, 0, 255]),
+        (284, 80, [0, 0, 0]),
+        (100, 90, [255, 0, 0]),
+        (107, 90, [0, 0, 0]),
+        (160, 30, [0, 255, 0]),
+        (160, 37, [0, 0, 0]),
+    ] {
+        assert!(
+            near(at(&frame, x, y), color),
+            "{x} {y}: {:?}",
+            at(&frame, x, y)
+        );
+    }
+
     let ring = stage(
         "//! spill\nfn paint(uv: vec2f) -> vec4f { let d = edge(uv); return vec4f(0.0, 1.0, 0.0, select(0.0, 1.0, d > 10.0 && d < 20.0)); }",
         &[],
