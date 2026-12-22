@@ -1469,7 +1469,7 @@ fn render_focal_canvas(
         ))
 }
 
-/// Cross-fading focal headline in bundled `Plus Jakarta Sans` (`fonts.display`).
+/// Cross-fading focal headline in the interface face (`fonts.display`).
 fn render_headline_fade(
     id: &'static str,
     headline: String,

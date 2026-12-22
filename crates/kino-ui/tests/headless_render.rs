@@ -112,6 +112,10 @@ fn main() {
         kino_ui::capture_wordmark_qa_pngs(&out_dir);
         return;
     }
+    if let Some(dir) = std::env::var_os("KINO_LETTERING_QA_DIR") {
+        kino_ui::lettering::capture_lettering_qa_pngs(&PathBuf::from(dir));
+        return;
+    }
     if std::env::var_os("KINO_MODEL_SWARM_RECORDER_QA").is_some() {
         capture_model_swarm_recorder_qa_pngs();
         return;
