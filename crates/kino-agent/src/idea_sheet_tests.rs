@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use super::*;
 use crate::{AgentService, CallerContext, ServiceConfig, ToolVerb};
 
@@ -12,6 +10,21 @@ fn angles_share_nothing_and_differ_for_each_project_and_sheet() {
     assert_eq!(four, angles("project-a", 0, 4));
     assert_ne!(four, angles("project-b", 0, 4));
     assert_ne!(four, angles("project-a", 1, 4));
+
+    // Rows on the obvious film's ground, or on each other's, are named; the rest are not.
+    let rows = [
+        ("V1", "a typed note on cream paper"),
+        ("V2", "a wool blanket, knitted"),
+        ("V3", "blankets on a line outside"),
+    ]
+    .map(|(code, on)| (code.to_string(), on.to_string()));
+    let said = shared("lamplit paper, the notes type themselves on", &rows);
+    assert!(
+        said.contains("V1 is on the obvious film's own ground (note, paper)"),
+        "{said}"
+    );
+    assert!(said.contains("V2 and V3 share blanket"), "{said}");
+    assert_eq!(shared("a phone on a desk", &rows[..2]), "");
 }
 
 /// The agent path: after the brief `next:` asks for ideas, the sheet draws them on an empty
@@ -63,6 +76,7 @@ async fn ideas_are_compared_before_the_plan_then_shown_and_built() {
     assert_eq!(listed.len(), 3, "{}", sheet.text);
     assert_eq!(listed[2]["label"], "it only stands", "a still one is last");
     assert!(sheet.text.contains("nearly still"), "{}", sheet.text);
+    assert!(sheet.text.contains("Not said: obvious"), "{}", sheet.text);
     assert!(sheet.text.contains("empty: blank"), "{}", sheet.text);
     assert_eq!(listed[0]["times"].as_array().map(Vec::len), Some(5));
     let layers = async || {

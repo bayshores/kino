@@ -10,9 +10,14 @@ Contents: Sketch several · Before you build · The story · The ideas · Copy �
 
 ## Sketch several, on real frames
 
-`look {mode:"variants", ideas:[{name, ops}]}` draws 2 to 8 ideas, each as a small edit on its own
+`look {mode:"variants", obvious, ideas:[{name, on, ops}]}` draws 2 to 8 ideas, each as a small edit on its own
 copy of the project (an empty one is fine); nothing is saved. `next:` asks for it after the brief.
 
+- `obvious` comes first: the film ten other agents would make from this brief. Its surface, its first
+  second, how the words arrive ("a lit phone on a desk; a note types itself; the letters scatter").
+  You will think of it first, so leave all three behind, not only the ending.
+- `on` says what each idea is made of and where. The sheet names rows on the obvious film's ground, and
+  rows that share theirs: four things done to one sheet of paper is one idea.
 - An idea is something that **happens** to this subject, not a style: "the bell's first note shakes
   the rust off the word", not "gritty kinetic type". If the name fits another video, drop it.
 - Each gets another cause, material, viewpoint and use of time. Four versions of letters breaking

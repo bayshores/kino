@@ -1,4 +1,4 @@
-//! `look {mode:"variants", ideas:[{name, ops}]}`: whole ideas side by side before anything is
+//! `look {mode:"variants", obvious, ideas:[{name, on, ops}]}`: whole ideas side by side before anything is
 //! planned. Each idea is a small edit (its words or footage, and the program that moves them)
 //! applied to its own copy of the project and drawn at five moments, so a first idea is compared
 //! with others while changing it still costs nothing.
@@ -7,7 +7,13 @@
 //! an idea and `notes {action:"tries", ideas:["V1","V3"]}` shows some to the person as clips.
 //! `next:` leads here after the brief, with angles dealt for this project: each idea starts from
 //! another cause, view, time and part for the words, so no two start from the same habit.
+//!
+//! `obvious` is the film most agents would make from the same brief, written down first. Asked for
+//! one idea, an agent gives the likeliest one, and so does the next agent; asked for the likeliest
+//! one by name, it can leave it. The sheet names the rows whose surface and place (`on`) are the
+//! obvious film's, or another row's.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -120,6 +126,56 @@ pub(crate) fn angles(project_id: &str, dealt: u64, count: usize) -> Vec<String> 
         .collect()
 }
 
+/// Words that say how or where, not what a thing is made of.
+const PLAIN: [&str; 34] = [
+    "about", "above", "across", "against", "around", "behind", "below", "black", "close", "color",
+    "comes", "dark", "every", "filling", "fills", "first", "frame", "from", "full", "into",
+    "letter", "light", "line", "made", "name", "over", "screen", "second", "seen", "text", "that",
+    "them", "with", "word",
+];
+
+/// The things a line names, one form each ("notes" and "note" are the same thing).
+fn things(line: &str) -> BTreeSet<String> {
+    line.to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .map(|word| word.strip_suffix('s').unwrap_or(word))
+        .filter(|word| word.chars().count() > 3 && !PLAIN.contains(word))
+        .map(str::to_string)
+        .collect()
+}
+
+/// What rows share with the obvious film, and with each other, in words. Empty when nothing is
+/// shared or nothing was said.
+fn shared(obvious: &str, rows: &[(String, String)]) -> String {
+    let common =
+        |a: &str, b: &str| -> Vec<String> { things(a).intersection(&things(b)).cloned().collect() };
+    let mut said = Vec::new();
+    for (code, on) in rows {
+        let both = common(obvious, on);
+        if !both.is_empty() {
+            let both = both.join(", ");
+            said.push(format!(
+                "{code} is on the obvious film's own ground ({both})"
+            ));
+        }
+    }
+    for (i, (code, on)) in rows.iter().enumerate() {
+        for (other, there) in &rows[i + 1..] {
+            let both = common(on, there);
+            if !both.is_empty() {
+                said.push(format!("{code} and {other} share {}", both.join(", ")));
+            }
+        }
+    }
+    if said.is_empty() {
+        return String::new();
+    }
+    format!(
+        " {}. Move those to another surface or place, or leave them.",
+        said.join("; ")
+    )
+}
+
 /// The look call that asks for a sheet of ideas.
 pub(crate) fn sketch_call(project_id: &str) -> Value {
     let ideas: Vec<Value> = angles(project_id, 0, IDEAS_ASKED)
@@ -127,11 +183,29 @@ pub(crate) fn sketch_call(project_id: &str) -> Value {
         .map(|angle| {
             json!({
                 "name": format!("<what the subject does here, in one line: {angle}>"),
+                "on": "<what it is made of and where it is: nothing the obvious film has>",
                 "ops": ["<add_layer: the words or footage>", "<add_animation effect:\"program\" with its code>"],
             })
         })
         .collect();
-    json!({ "tool": "look", "input": { "mode": "variants", "ideas": ideas } })
+    let obvious = "<first, the film most agents would make from this brief: its surface, its first second, how the words arrive>";
+    json!({ "tool": "look", "input": { "mode": "variants", "obvious": obvious, "ideas": ideas } })
+}
+
+/// After a whole film was built in one go on an empty project, with nothing beside it: the sheet
+/// that would show whether it is the first idea or the best one.
+pub(crate) fn compare_built(
+    state: &kino_store::AgentState,
+    before: &Document,
+    after: &Document,
+) -> Option<Value> {
+    let empty = before.scenes.iter().all(|s| s.layers.is_empty());
+    let programs = program_prints::used_in(after).len();
+    if !empty || programs == 0 || state.extra.contains_key("ideas") {
+        return None;
+    }
+    let from_sheet = after.board.is_some();
+    (!from_sheet).then(|| sketch_call(&after.id))
 }
 
 /// The step before the plan while no ideas were compared: `None` once a sheet was drawn, or the
@@ -168,6 +242,8 @@ pub(crate) fn show_call(state: &kino_store::AgentState) -> Option<Value> {
 
 struct Idea {
     name: String,
+    /// What it is made of and where, in the agent's words.
+    on: String,
     ops: Vec<Value>,
     doc: Arc<Document>,
     times: Vec<f64>,
@@ -184,6 +260,7 @@ struct Job {
     refused: Vec<(String, String)>,
     past: Vec<program_prints::Past>,
     asked_edge: Option<u32>,
+    obvious: String,
 }
 
 fn scene_of<'a>(doc: &'a Document, id: &str) -> Option<&'a Scene> {
@@ -215,7 +292,7 @@ fn moments(doc: &Document, scene: &Scene, before: &Document) -> Vec<f64> {
         .collect()
 }
 
-/// `look {mode:"variants", ideas:[{name, ops}], scene?, width?}`.
+/// `look {mode:"variants", obvious?, ideas:[{name, on?, ops}], scene?, width?}`.
 pub(crate) async fn look_ideas(
     svc: &AgentService,
     caller: &CallerContext,
@@ -253,6 +330,7 @@ pub(crate) async fn look_ideas(
                 let times = moments(&made, drawn, &doc);
                 ideas.push(Idea {
                     name,
+                    on: one["on"].as_str().unwrap_or_default().trim().to_string(),
                     ops: ops.clone(),
                     doc: Arc::new(made),
                     times,
@@ -273,6 +351,7 @@ pub(crate) async fn look_ideas(
         refused,
         past: program_prints::past(&house),
         asked_edge: (input["width"].as_f64()).map(|w| w.clamp(120.0, 480.0) as u32),
+        obvious: input["obvious"].as_str().unwrap_or_default().to_string(),
     };
     let mut answer = tokio::task::spawn_blocking(move || job.run())
         .await
@@ -341,7 +420,7 @@ impl Job {
         let (columns, w, h) = sheet_plan(kept.len(), MOMENTS.len(), aspect, edge);
         let mut tiles = Vec::new();
         let (mut listed, mut words) = (Vec::new(), Vec::new());
-        let mut tries = Vec::new();
+        let (mut tries, mut grounds) = (Vec::new(), Vec::new());
         for (n, i) in order.iter().enumerate() {
             let (idea, drawn, moves) = &kept[*i];
             let code = format!("V{}", n + 1);
@@ -356,6 +435,7 @@ impl Job {
                 line.push_str(&format!(" ({past})"));
             }
             words.push(line);
+            grounds.push((code.clone(), idea.on.clone()));
             listed.push(json!({ "variant": code, "label": idea.name, "times": idea.times, "moves": moves, "seen": seen[*i] }));
             tries.push(KeptTry {
                 variant: code,
@@ -390,6 +470,10 @@ impl Job {
         );
         if !self.refused.is_empty() {
             text.push_str(&format!(" {}", self.refused_words()));
+        }
+        text.push_str(&shared(&self.obvious, &grounds));
+        if self.obvious.trim().is_empty() {
+            text.push_str(" Not said: obvious, the film most agents would make from this brief. Write it down and see which rows are that film.");
         }
         text.push_str(
             " Look at each row and say what a viewer would tell a friend about it; drop the rows with no answer, and those that could belong to any video. Sketch again (this shows new angles) or take one further before you plan.",
