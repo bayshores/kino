@@ -710,6 +710,16 @@ impl RefResolver {
             .collect()
     }
 
+    /// The layers whose name or ID a wildcard names (`named`), in order: those still there, the
+    /// ones made earlier in this batch among them.
+    pub fn layers_named(&self, named: impl Fn(&str) -> bool) -> Vec<String> {
+        self.all_ids(RefKind::Layer)
+            .into_iter()
+            .filter(|id| !self.gone_with.contains(id))
+            .filter(|id| named(id) || self.layer_name(id).is_some_and(&named))
+            .collect()
+    }
+
     /// Whether a layer that is still there has this exact name.
     pub fn layer_name_taken(&self, name: &str) -> bool {
         self.layers

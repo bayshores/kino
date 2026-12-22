@@ -1,6 +1,6 @@
 //! Pluggable `FrameProvider` trait and all 16 pixel-based quality rule analyzers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use kino_anim::media_frame_state;
@@ -773,10 +773,12 @@ pub fn check_contrast(
     }
 
     let mut runs_of: HashMap<&str, Vec<crate::types::SampleRun>> = HashMap::new();
-    let mut wanted: HashMap<&str, Vec<usize>> = HashMap::new();
+    // In a set order, so the same scene is always read at the same moments.
+    let mut wanted: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let last_shown = view.last_shown(ctx.output_fps);
     for &item in &texts {
         let readable: Vec<bool> = (0..view.times.len())
-            .map(|i| view.readable_at(item, i))
+            .map(|i| i <= last_shown && view.readable_at(item, i))
             .collect();
         let alphas: Vec<f64> = (0..view.times.len())
             .map(|i| {
@@ -1332,7 +1334,10 @@ fn clear_stretches(moments: &[usize], reads: &[usize]) -> impl Iterator<Item = (
 /// Tiny pictures say where to look; [`FLASH_FINE`] is wide enough for moving texture to average out.
 pub(crate) const FLASH_WIDTH: u32 = 96;
 pub(crate) const FLASH_FINE: u32 = 384;
-const FLASH_FRAMES: usize = 90;
+/// Frames read where the layers' own numbers point to flashing: 40 s at 30 fps.
+const FLASH_FRAMES: usize = 1200;
+/// Layers left out one by one to find the one that flashes.
+const FLASH_SUSPECTS: usize = 8;
 const FLASH_STEP: f64 = 0.1;
 /// Layers under this share of the frame are too small to flash dangerously.
 const FLASH_AREA: f64 = 0.028;
@@ -1380,23 +1385,13 @@ pub fn luminance_transitions(values: &[f64]) -> Vec<usize> {
     found
 }
 
-fn most_in_one_second(indexes: &[usize], fps: f64) -> usize {
-    let mut best = 0usize;
-    let span = fps;
-    for first in 0..indexes.len() {
-        let mut last = first;
-        while last + 1 < indexes.len() && (indexes[last + 1] - indexes[first]) as f64 <= span {
-            last += 1;
-        }
-        best = best.max(last - first + 1);
-    }
-    best
-}
-
 /// One stretch where the picture flashes, in seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlashSpan {
-    pub item_id: String,
+    /// The layer that flashes, or the shots whose quick cuts do, in order.
+    pub item_ids: Vec<String>,
+    /// Several layers make it by cutting from one to the next.
+    pub cuts: bool,
     pub from: f64,
     pub to: f64,
     /// Where its worst second starts.
@@ -1431,6 +1426,8 @@ impl FlashSpan {
 
 /// Spans named in one finding; the rest are counted.
 const FLASH_SPANS: usize = 12;
+/// Shots named for one span of quick cuts.
+const FLASH_NAMED: usize = 6;
 
 /// Every flashing span of the scene in one finding, so one round of fixes can end them all.
 fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
@@ -1440,23 +1437,37 @@ fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
             .cmp(&b.worst)
             .then_with(|| a.share.total_cmp(&b.share))
     })?;
+    let made_by = |span: &FlashSpan| {
+        let name = |id: &String| {
+            (view.item_by_id(id)).map_or_else(|| id.clone(), |item| item.name.clone())
+        };
+        let named: Vec<String> = (span.item_ids.iter().take(FLASH_NAMED))
+            .map(|id| format!("\"{}\"", name(id)))
+            .collect();
+        let more = match span.item_ids.len().saturating_sub(FLASH_NAMED) {
+            0 => String::new(),
+            more => format!(" +{more}"),
+        };
+        match named.as_slice() {
+            [one] => one.clone(),
+            _ if span.cuts => format!("quick cuts between {}{more}", named.join(", ")),
+            _ => format!("{}{more} together", named.join(", ")),
+        }
+    };
     let message = if rest.is_empty() {
         format!(
-            "The picture flashes {} times a second over {}; more than 3 a second can trigger seizures.",
+            "The picture flashes {} times a second over {}, made by {}; more than 3 a second can trigger seizures.",
             first.worst,
-            first.told(view)
+            first.told(view),
+            made_by(first)
         )
     } else {
-        let name = |id: &str| {
-            view.item_by_id(id)
-                .map_or_else(|| id.to_string(), |item| item.name.clone())
-        };
         let mut told: Vec<String> = spans
             .iter()
             .take(FLASH_SPANS)
             .map(|s| {
                 let (from, to) = (sec(s.from), sec(s.to));
-                format!("{from}-{to} s \"{}\" {} times", name(&s.item_id), s.worst)
+                format!("{from}-{to} s {} {} times", made_by(s), s.worst)
             })
             .collect();
         if spans.len() > FLASH_SPANS {
@@ -1470,9 +1481,9 @@ fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
         )
     };
     let mut items: Vec<String> = Vec::new();
-    for span in spans {
-        if !items.contains(&span.item_id) {
-            items.push(span.item_id.clone());
+    for id in spans.iter().flat_map(|span| &span.item_ids) {
+        if !items.contains(id) {
+            items.push(id.clone());
         }
     }
     let end = spans.iter().map(|s| s.to).fold(first.to, f64::max);
@@ -1485,7 +1496,7 @@ fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
             ),
         )
         .with_fix(FixSpec::hint(
-            "Slow the flicker to 3 or fewer changes a second, make the flashing area smaller, or lower the brightness change.",
+            "Slow the flicker or the cuts to 3 or fewer flashes a second, make the flashing area smaller, or bring the shots' brightness closer.",
         ));
     // Several layers: the finding is the scene's, and a waiver on the scene or on each covers it.
     finding = if items.len() == 1 {
@@ -1513,12 +1524,21 @@ pub fn check_flashing(
     flash_finding(view, &spans).into_iter().collect()
 }
 
-/// Flashing the layers' own numbers point to: opacity and flicker that change too fast.
-fn data_flashing(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<FlashSpan> {
-    let frame_a = view.frame_area();
-    let mut windows: Vec<(usize, usize, String)> = Vec::new();
-    let mut merged: BTreeMap<usize, String> = BTreeMap::new();
+/// A layer whose own timing can make the picture flash.
+struct Flicker<'a> {
+    item: &'a ViewItem,
+    /// The samples it comes, goes or changes strength at.
+    changes: Vec<usize>,
+}
 
+/// Where layers change often enough to flash, in samples: every stretch with more than twice
+/// [`MAX_FLASHES`] changes in a second, whichever layers make them, and every flickering one.
+fn flash_windows<'a>(view: &'a CheckView) -> (Vec<(usize, usize)>, Vec<Flicker<'a>>) {
+    let frame_a = view.frame_area();
+    let end = view.times.len().saturating_sub(1);
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    let mut changes: BTreeSet<usize> = BTreeSet::new();
+    let mut flickers = Vec::new();
     for item in &view.items {
         if item.is_mask || item.kind == "group" {
             continue;
@@ -1528,94 +1548,89 @@ fn data_flashing(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<Fl
                 && area(box_at(item, idx)) * view.inside_share(box_at(item, idx))
                     >= FLASH_AREA * frame_a
         };
-        if !(0..view.times.len()).any(big) {
-            continue;
-        }
-        if !matches!(item.kind.as_str(), "video" | "image") {
-            let masked_op: Vec<f64> = (0..view.times.len())
-                .map(|i| {
-                    if big(i) {
-                        item.samples.opacity[i] as f64
-                    } else {
-                        0.0
-                    }
-                })
+        let shown: Vec<f64> = (0..view.times.len())
+            .map(|i| {
+                if big(i) {
+                    f64::from(item.samples.opacity[i])
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut own = luminance_transitions(&shown);
+        changes.extend(&own);
+        if let Some(hz) = &item.samples.flicker_hz {
+            let fast: Vec<usize> = (0..view.times.len())
+                .filter(|&i| hz[i] as usize > MAX_FLASHES && shown[i] > 0.0)
                 .collect();
-            for idx in luminance_transitions(&masked_op) {
-                merged.entry(idx).or_insert_with(|| item.id.clone());
+            for run in fast.chunk_by(|a, b| b - a == 1) {
+                windows.push((run[0].saturating_sub(1), run[run.len() - 1]));
             }
+            own.extend(&fast);
         }
-        if let (Some(fhz), Some(fstr)) = (&item.samples.flicker_hz, &item.samples.flicker) {
-            let tw: Vec<usize> = (0..view.times.len())
-                .filter(|&i| fhz[i] as usize > MAX_FLASHES && big(i))
-                .collect();
-            if !tw.is_empty() {
-                let peak = *tw
-                    .iter()
-                    .max_by(|&&a, &&b| fstr[a].total_cmp(&fstr[b]))
-                    .unwrap();
-                let fps_i = view.fps.round() as usize;
-                let from = peak.saturating_sub(fps_i / 2).max(tw[0]);
-                let to = (from + fps_i).min(*tw.last().unwrap());
-                windows.push((from, to, item.id.clone()));
-            }
-        }
-        let op_series: Vec<f64> = item.samples.opacity.iter().map(|&v| v as f64).collect();
-        let changes = luminance_transitions(&op_series);
-        if most_in_one_second(&changes, view.fps) > 2 * MAX_FLASHES {
-            windows.push((
-                changes[0].saturating_sub(1),
-                (*changes.last().unwrap() + 1).min(view.times.len().saturating_sub(1)),
-                item.id.clone(),
-            ));
+        if !own.is_empty() {
+            flickers.push(Flicker { item, changes: own });
         }
     }
-
-    let change_keys: Vec<usize> = merged.keys().copied().collect();
-    let mut i = 0;
-    while i + 2 * MAX_FLASHES < change_keys.len() {
-        let last = i + 2 * MAX_FLASHES;
-        if (change_keys[last] - change_keys[i]) as f64 <= view.fps {
-            let mut end = last;
-            while end + 1 < change_keys.len()
-                && (change_keys[end + 1] - change_keys[i]) as f64 <= view.fps
-            {
-                end += 1;
-            }
-            let from = change_keys[i].saturating_sub(1);
-            let to = (change_keys[end] + 1).min(view.times.len().saturating_sub(1));
-            if !windows.iter().any(|w| w.0 <= from && w.1 >= to) {
-                windows.push((from, to, merged[&change_keys[i]].clone()));
-            }
-            i = end + 1;
-        } else {
-            i += 1;
+    let changes: Vec<usize> = changes.into_iter().collect();
+    for run in changes.windows(2 * MAX_FLASHES + 1) {
+        let last = run[run.len() - 1];
+        if (last - run[0]) as f64 <= view.fps {
+            windows.push((run[0].saturating_sub(1), (last + 1).min(end)));
         }
     }
-
-    windows.sort_by_key(|window| window.0);
-    let (w, h) = scaled_dims(view, FLASH_FINE);
-    let req = RenderFrameRequest {
-        width: w,
-        height: h,
-        ..RenderFrameRequest::default()
-    };
-    let mut spans: Vec<FlashSpan> = Vec::new();
-    for (from, to, item_id) in windows {
-        let indexes = from..=to.min(from + FLASH_FRAMES - 1);
-        let (start, end) = (view.times[from], view.times[*indexes.end()]);
-        if spans.iter().any(|s| s.from <= start && s.to >= end) {
-            continue;
+    windows.sort_unstable();
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in windows {
+        match joined.last_mut().filter(|last| from <= last.1 + 1) {
+            Some(last) => last.1 = last.1.max(to),
+            None => joined.push((from, to)),
         }
-        let frames: Vec<(usize, Cells)> = indexes
+    }
+    (joined, flickers)
+}
+
+/// Flashing the layers' own numbers point to: opacity, flicker and cuts that change too fast.
+/// Whether it flashes, and which layer makes it, is read from the pictures.
+fn data_flashing(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<FlashSpan> {
+    let (windows, flickers) = flash_windows(view);
+    let (width, height) = scaled_dims(view, FLASH_FINE);
+    let light = |indexes: std::ops::RangeInclusive<usize>, hide: &[String]| {
+        let req = RenderFrameRequest {
+            width,
+            height,
+            hide: hide.to_vec(),
+            ..RenderFrameRequest::default()
+        };
+        indexes
             .filter_map(|idx| {
                 let frame = provider.render_once(&view.scene_id, view.times[idx], &req);
                 frame.ok().map(|frame| (idx, Cells::of(&frame)))
             })
-            .collect();
-        for found in flashes_in(&frames, view.fps) {
+            .collect::<Vec<_>>()
+    };
+    let mut spans: Vec<FlashSpan> = Vec::new();
+    let mut room = FLASH_FRAMES;
+    for (from, to) in windows {
+        if room == 0 {
+            break;
+        }
+        let to = to.min(from + room - 1);
+        room -= to + 1 - from;
+        for found in flashes_in(&light(from..=to, &[]), view.fps) {
+            let near = found.second.saturating_sub(1)..=(found.second + view.fps as usize).min(to);
+            let left = |hide: &ViewItem| {
+                flashes_in(
+                    &light(near.clone(), std::slice::from_ref(&hide.id)),
+                    view.fps,
+                )
+                .iter()
+                .map(|flash| flash.share)
+                .fold(0.0, f64::max)
+            };
             spans.push(FlashSpan {
-                item_id: item_id.clone(),
+                cuts: true,
+                item_ids: flashing_layers(view, &flickers, near.clone(), found.share, &left),
                 from: view.times[found.from.saturating_sub(1)],
                 to: view.times[found.to],
                 second: view.times[found.second.saturating_sub(1)],
@@ -1628,6 +1643,58 @@ fn data_flashing(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<Fl
     spans
 }
 
+/// The layers that flash in the samples `near`: the one without which most of it is gone
+/// (`left` gives the share that still flashes), else the shots that cut in it.
+fn flashing_layers(
+    view: &CheckView,
+    flickers: &[Flicker<'_>],
+    near: std::ops::RangeInclusive<usize>,
+    share: f64,
+    left: &dyn Fn(&ViewItem) -> f64,
+) -> Vec<String> {
+    let changes = |item: &ViewItem| {
+        (flickers.iter().filter(|flicker| flicker.item.id == item.id))
+            .flat_map(|flicker| &flicker.changes)
+            .filter(|at| near.contains(at))
+            .count()
+    };
+    let seen = |item: &ViewItem| {
+        (near.clone())
+            .filter(|&at| {
+                item.samples.opacity[at] > 0.05
+                    && view.frame_share(view.visible_box_at(item, at)) > 0.0
+                    && !covered_at(view, item, at)
+            })
+            .count()
+    };
+    let mut here: Vec<(&ViewItem, usize, usize)> = (view.items.iter())
+        .filter(|item| !item.is_mask && item.kind != "group" && item.kind != "audio")
+        .map(|item| (item, changes(item), seen(item)))
+        .filter(|(_, _, seen)| *seen > 0)
+        .collect();
+    // Those that change the most themselves first: one of them is nearly always it. A shot that
+    // is up for a part of it only takes its own cuts with it, which says nothing.
+    here.sort_by_key(|(item, changes, _)| (std::cmp::Reverse(*changes), std::cmp::Reverse(item.z)));
+    let half = near.clone().count() / 2;
+    let alone = (here.iter())
+        .filter(|(_, changes, seen)| *changes > 2 * MAX_FLASHES || *seen > half)
+        .take(FLASH_SUSPECTS)
+        .find(|(item, _, _)| left(item) <= share / 2.0);
+    if let Some((item, _, _)) = alone {
+        return vec![item.id.clone()];
+    }
+    let mut cut: Vec<&ViewItem> = (here.iter())
+        .filter(|(_, changes, _)| *changes > 0)
+        .map(|(item, _, _)| *item)
+        .collect();
+    let first = |item: &ViewItem| near.clone().find(|&at| item.samples.opacity[at] > 0.05);
+    cut.sort_by_key(|item| first(item));
+    if cut.is_empty() {
+        cut.extend(here.first().map(|(item, _, _)| *item));
+    }
+    cut.into_iter().map(|item| item.id.clone()).collect()
+}
+
 // ============================================================================
 // 3. luma_jump
 // ============================================================================
@@ -1636,6 +1703,8 @@ const MOTION_WIDTH: u32 = 64;
 const STEP_LEVELS: f64 = 12.0;
 const STEP_SPAN: f64 = 0.2;
 const DIP_LEVELS: f64 = 8.0;
+/// A picture at most this bright (0-255) is black, with a small light left on at most.
+const BLACK_LEVELS: f64 = 12.0;
 const LARGE_SHARE: f64 = 0.08;
 const POP_CHANGE: f64 = 0.5;
 const POP_TIME: f64 = 0.1;
@@ -1804,6 +1873,18 @@ pub fn check_luma_jump(
         }
     }
 
+    // A last cut to black: from `from` to the film's last frame the picture is dark.
+    let stays_dark = |from: f64| {
+        let last = (view.duration * fps).round() as i64 - 1;
+        let first = ((from * fps).round() as i64).min(last);
+        (first..=last)
+            .step_by((fps / 10.0).ceil() as usize)
+            .chain([last])
+            .all(|k| {
+                let frame = provider.render_with_options(&view.scene_id, k as f64 / fps, &req);
+                frame.is_ok_and(|frame| brightness(&frame, None) <= BLACK_LEVELS)
+            })
+    };
     let mut findings = Vec::new();
     let mut flagged: Vec<(f64, f64)> = Vec::new();
     let tolerance = 1.0 / view.fps + 1.0 / fps;
@@ -1907,6 +1988,9 @@ pub fn check_luma_jump(
                     .iter()
                     .any(|&c| c >= points[j].0 - tolerance && c <= points[i].0 + tolerance)
                 {
+                    continue;
+                }
+                if step < 0.0 && stays_dark(points[i].0) {
                     continue;
                 }
                 let times: Vec<f64> = points.iter().map(|p| p.0).collect();

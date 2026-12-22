@@ -102,7 +102,7 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 - `program_slow`: over 100 ms of GPU time a frame, or its loops ran out of turns and part of the picture is cut
   short. `//! show cut` in the code paints those pixels magenta: fewer or cheaper turns, or leave early. (Yellow: a drawn place ran out of steps.)
 - `flashing`: more than 3 flashes a second where one patch of at least 2.8% of the frame turns brighter and
-  darker together, and stops when the program is off. The worst second and the place are given. Moving grain,
+  darker together, a fifth or more of that change is the program's, and it stops when the program is off. The worst second and the place are given. Moving grain,
   rain or knit is no flash.
 - Motion, a filled frame and recolored text count as drawn: a moving program ends `held_static`,
   one that fills 20% of the frame with more than a flat color ends `void_text_monologue`, and

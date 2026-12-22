@@ -170,6 +170,14 @@ pub(crate) fn once_for_copies(view: &CheckView, findings: &mut Vec<Finding>) {
     });
 }
 
+/// The rules about two layers in one place, whose doubtful findings need the drawn picture.
+pub const SEEN_RULES: &[&str] = &[
+    "overlap",
+    "text_ghost",
+    "covered_layer",
+    "overlay_covers_subject",
+];
+
 /// Whether a finding stands. One about two layers in one place is looked at in the drawn picture
 /// when a program or an opaque layer has a say in it, and left out when it cannot be. A fix that
 /// was worked out from the project alone is never applied by itself to such a layer.

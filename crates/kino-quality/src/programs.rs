@@ -14,7 +14,7 @@ use kino_schema::{Animation, Document, LayerType, Scene};
 
 use crate::check_view::{CheckView, CheckViewOptions, ViewItem, create_check_view};
 use crate::drawn_cuts::{MOST_FILLED, cuts_in, drawn_at, missing};
-use crate::flashing::{Cells, Flashes, flashes_in};
+use crate::flashing::{Cells, Flashes, flashes_in, swing};
 use crate::kept_pictures::{Kept, KeptPictures, PictureShelf};
 use crate::pixels::{
     FLASH_FINE, FLASH_WIDTH, FlashSpan, FrameProvider, RenderFrameRequest, RgbaFrame, scaled_dims,
@@ -33,8 +33,11 @@ const CHANGED_PIXELS: usize = 4;
 const KEPT_WHOLE: usize = 48;
 /// Moments tried after the first three before a program is said to change nothing.
 const MORE_MOMENTS: usize = 9;
-/// Tiny frames drawn at the output rate: 20 s at 30 fps. A longer span is read in windows.
-const MOST_FRAMES: usize = 600;
+/// Tiny frames drawn at the output rate: a minute at 30 fps. A longer span is read in windows, and
+/// what flashes between them is not found.
+const MOST_FRAMES: usize = 1800;
+/// The share of a flashing place's changes of light that is a program's own when it goes with it.
+const OWN_SWING: f64 = 0.2;
 /// Seconds in one of those windows: a second to count flashes in, and room for its edges.
 const WINDOW_SECONDS: f64 = 1.2;
 /// Width of the pictures the letters a program prints are measured in.
@@ -1249,7 +1252,7 @@ fn flashes_of(
         }
     }
     // What a viewer sees; the rest only finds who makes it.
-    let finished = stretches.clone();
+    let finished = frames.clone();
     let view = probe.view;
     let id = |effect: &ViewEffect| effect.animation_id.clone().unwrap_or_default();
     let on = |effect: &ViewEffect, tick: usize| {
@@ -1274,6 +1277,13 @@ fn flashes_of(
             .filter(|t| near.contains(t))
             .collect();
         let half = worst.share / 2.0;
+        let whole: Vec<(usize, Cells)> = (frames.iter())
+            .filter(|f| near.contains(&f.0))
+            .cloned()
+            .collect();
+        let most_swing = swing(&whole, worst.place) * (1.0 - OWN_SWING);
+        // How much still flashes, and whether a real part of the brightness holds still. An area
+        // just over the limit falls under it with anything left out, so the first is not enough.
         let mut without = |more: &[&ViewEffect]| {
             let skip: Vec<String> = out
                 .iter()
@@ -1284,12 +1294,11 @@ fn flashes_of(
             for &tick in &ticks {
                 drawn.push((tick, probe.light(tick as f64 / rate, FLASH_FINE, &skip)?));
             }
-            Some(
-                flashes_in(&drawn, rate)
-                    .iter()
-                    .map(|f| f.share)
-                    .fold(0.0, f64::max),
-            )
+            let left = (flashes_in(&drawn, rate).iter())
+                .map(|f| f.share)
+                .fold(0.0, f64::max);
+            let swings = swing(&drawn, worst.place);
+            Some((left <= half && swings <= most_swing, swings))
         };
         let mut here: Vec<&ViewEffect> = effects
             .iter()
@@ -1298,21 +1307,58 @@ fn flashes_of(
             .collect();
         // Those on at the peak first: one of them is nearly always it.
         here.sort_by_key(|e| !on(e, worst.peak));
-        let mut cause: Option<(&ViewEffect, f64)> = None;
+        let mut cause: Option<(&ViewEffect, bool, f64)> = None;
         for &effect in &here {
-            let left = without(&[effect]).unwrap_or(1.0);
-            if cause.is_none_or(|(_, least)| left < least) {
-                cause = Some((effect, left));
+            let Some((ends, left)) = without(&[effect]) else {
+                continue;
+            };
+            if ends || cause.is_none_or(|(_, _, least)| left < least) {
+                cause = Some((effect, ends, left));
             }
-            if left <= half {
+            if ends {
                 break;
             }
         }
         // Footage or cuts that flash by themselves are not a program's doing; two programs that
         // flash in the same place are.
-        let made = cause
-            .filter(|(_, left)| *left <= half || without(&here).is_some_and(|left| left <= half));
-        let Some((cause, _)) = made else {
+        let mut all = Vec::new();
+        let mut made = (cause.filter(|(_, ends, _)| *ends)).map(|(effect, ..)| effect);
+        if made.is_none()
+            && here.len() > 1
+            && let Some((true, still)) = without(&here)
+        {
+            // The one that swings the light most with every other left out, when that is much.
+            let mut most = swing(&whole, worst.place) * OWN_SWING;
+            for (at, &effect) in here.iter().enumerate() {
+                let others = [&here[..at], &here[at + 1..]].concat();
+                let own = without(&others).map_or(0.0, |(_, swings)| swings - still);
+                if own >= most {
+                    (made, most) = (Some(effect), own);
+                }
+            }
+            if made.is_none() {
+                all.clone_from(&here);
+            }
+        }
+        if !all.is_empty() {
+            // None of them alone: the shots they draw flash as they follow each other.
+            all.retain(|e| (worst.from..=worst.to).any(|tick| on(e, tick)));
+            all.sort_by_key(|e| (worst.from..=worst.to).find(|&tick| on(e, tick)));
+            let mut item_ids: Vec<String> = all.iter().map(|e| e.item_id.clone()).collect();
+            item_ids.dedup();
+            let time = |tick: usize| tick.saturating_sub(1) as f64 / rate;
+            spans.push(FlashSpan {
+                item_ids,
+                cuts: false,
+                from: time(worst.from),
+                to: worst.to as f64 / rate,
+                second: time(worst.second),
+                worst: worst.worst,
+                share: worst.share,
+                place: worst.place,
+            });
+        }
+        let Some(cause) = made else {
             frames.retain(|(tick, _)| !near.contains(tick));
             stretches = flashes_in(&frames, rate);
             continue;
@@ -1333,10 +1379,6 @@ fn flashes_of(
         }
         let left = flashes_in(&frames, rate);
         for was in stretches.iter().filter(|_| seen) {
-            let in_film = |f: &&Flashes| f.from <= was.to && f.to >= was.from;
-            let Some(shown) = finished.iter().filter(in_film).max_by_key(|f| f.worst) else {
-                continue;
-            };
             // The part of the stretch it is on for: other programs may carry on with it.
             let own: Vec<usize> = frames
                 .iter()
@@ -1346,6 +1388,12 @@ fn flashes_of(
             let (Some(&from), Some(&to)) = (own.first(), own.last()) else {
                 continue;
             };
+            let there: Vec<(usize, Cells)> = (finished.iter())
+                .filter(|f| (from.saturating_sub(1)..=to).contains(&f.0))
+                .cloned()
+                .collect();
+            let shown = flashes_in(&there, rate);
+            let shown = (shown.iter().max_by_key(|f| f.worst)).unwrap_or(was);
             let still = left
                 .iter()
                 .filter(|now| now.from <= to && now.to >= from)
@@ -1353,7 +1401,8 @@ fn flashes_of(
                 .fold(0.0, f64::max);
             if was.peak == worst.peak || still <= was.share / 2.0 {
                 spans.push(FlashSpan {
-                    item_id: cause.item_id.clone(),
+                    item_ids: vec![cause.item_id.clone()],
+                    cuts: false,
                     from: from.saturating_sub(1) as f64 / rate,
                     to: to as f64 / rate,
                     second: shown.second.saturating_sub(1) as f64 / rate,

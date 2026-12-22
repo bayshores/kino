@@ -2086,7 +2086,7 @@ async fn plan_render(
                 },
             )
             .await?
-            .map(check_failed);
+            .map(|words| check_failed(words, gate_fps));
         }
         if let Some(refusal) = refusal {
             return open_gates(svc, &project_id, rev, &doc, caller, still, refusal)
@@ -2403,7 +2403,14 @@ async fn ask_the_person(
     Ok(None)
 }
 
-fn check_failed(words: String) -> ToolResponse {
+/// `gate_fps`: the render's own rate when it is not the project's, which a check then has to name
+/// to read the same frames.
+fn check_failed(mut words: String, gate_fps: Option<f64>) -> ToolResponse {
+    if let Some(fps) = gate_fps {
+        words.push_str(&format!(
+            "\nRead at this render's {fps} fps: check {{\"fps\":{fps}}} reads the same frames."
+        ));
+    }
     ToolResponse::error("check_failed", words).with_next(
         "check {fix:\"auto\"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.",
     )
@@ -2445,7 +2452,7 @@ async fn slow_gates(
     )
     .await?
     {
-        let refused = check_failed(words);
+        let refused = check_failed(words, gate_fps);
         return open_gates(svc, project_id, rev, doc, caller, still, refused)
             .await
             .map(Err);
@@ -2474,7 +2481,9 @@ async fn slow_gates(
             .flatten()
         };
         if let Some(cached) = cached {
-            let findings = kino_quality::rules::perception::check_perception(&cached.facts);
+            // A blank frame is the check's to judge, waivers and all: it was read just above.
+            let mut findings = kino_quality::rules::perception::check_perception(&cached.facts);
+            findings.retain(|f| f.rule != kino_quality::rules::perception::BLANK_RULE);
             let blocking: Vec<_> = findings
                 .iter()
                 .filter(|f| matches!(f.severity, kino_quality::Severity::Error))

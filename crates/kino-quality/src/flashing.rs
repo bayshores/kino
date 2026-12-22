@@ -246,6 +246,33 @@ pub(crate) fn flashes_in(frames: &[(usize, Cells)], rate: f64) -> Vec<Flashes> {
     out
 }
 
+/// How much the light goes up and down inside `place` (shares of the picture): every change of
+/// each patch in it, added up. Fine texture that moves averages out, as in [`flashes_in`].
+pub(crate) fn swing(frames: &[(usize, Cells)], place: [f64; 4]) -> f64 {
+    let Some((_, first)) = frames.first() else {
+        return 0.0;
+    };
+    let (cols, rows) = (first.cols, first.rows);
+    let at = |share: f64, all: usize| (share * all as f64).round() as usize;
+    let (left, top) = (at(place[0], cols), at(place[1], rows));
+    let (right, bottom) = (at(place[2], cols), at(place[3], rows));
+    let size = (
+        PATCH.0.min(right.saturating_sub(left)),
+        PATCH.1.min(bottom.saturating_sub(top)),
+    );
+    let light: Vec<Sums> = (frames.iter())
+        .map(|(_, frame)| Sums::of(cols, rows, |cell| f64::from(frame.light[cell])))
+        .collect();
+    (corners(right - left, bottom - top, size))
+        .map(|(x, y)| (left + x, top + y))
+        .map(|corner| {
+            (light.windows(2))
+                .map(|two| (two[1].block(corner, size) - two[0].block(corner, size)).abs())
+                .sum::<f64>()
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +303,16 @@ mod tests {
         // Halves that trade places flash too: brightness moves, the mean of the whole does not.
         let halves = read(|tick, x, _| u8::from(on(tick) == (x < 256)) * 255);
         assert_eq!(halves.len(), 1);
+        // A strobe swings all of its place, and a still picture none of it.
+        let swings = |blinks: bool| {
+            let frame = |tick: usize| {
+                let gray = u8::from(blinks && on(tick)) * 255;
+                Cells::of(&RgbaFrame::solid(512, 288, [gray, gray, gray, 255]))
+            };
+            let frames: Vec<(usize, Cells)> = (0..30).map(|tick| (tick, frame(tick))).collect();
+            swing(&frames, [0.25, 0.0, 0.75, 1.0])
+        };
+        assert!(swings(true) > 100.0 && swings(false) == 0.0);
 
         // Black and white stitches of 3 px sliding sideways: each pixel turns 10 times a second.
         let wool = |tick: usize, x: usize, y: usize| {

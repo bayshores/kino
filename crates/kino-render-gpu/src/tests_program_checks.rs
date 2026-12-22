@@ -485,6 +485,18 @@ fn every_flashing_span_is_in_one_finding() {
         assert!(found[0].message.contains(name), "{found:?}");
     }
     assert_eq!(found[0].item_ids, ["back", "card"]);
+
+    // A small light blinks along and tips the area over the limit: the big one is what to fix.
+    let cell = W / 48.0;
+    let mut layers = vec![backdrop("#000000")];
+    for (name, top, rows) in [("ember", 11.0, 1.0), ("lamp", 6.0, 5.0)] {
+        let place = [6.0, top, 8.0, rows].map(|cells: f64| cells * cell);
+        let light = shape(LayerType::Rectangle, name, place, "#ffffff");
+        layers.push(with_program(light, 3.0, &strobe(0.5)));
+    }
+    let found = findings(&film(layers, 3.0), &["flashing"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("made by \"lamp\""), "{found:?}");
 }
 
 #[test]
