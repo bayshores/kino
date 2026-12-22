@@ -156,6 +156,12 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
     if let Some(units) = header.units {
         check_text(units, header.copies, layer)?;
     }
+    if header.depth && !matches!(layer.layer_type, LayerType::Video | LayerType::Image) {
+        return Err(problem(format!(
+            "depth(uv) is how far away things in a clip or a picture are, and {} is neither; put the program on the clip, or leave depth out.",
+            layer.name
+        )));
+    }
     check_shots(effect, &header, layer, layers)?;
     for input in &header.inputs {
         let Some(id) = effect.inputs.get(&input.name) else {

@@ -7,9 +7,10 @@ fn vs_full(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
 @fragment
 fn fs_paint(@builtin(position) at: vec4f) -> @location(0) vec4f {
     k_begin();
-    let uv = k_local(at.xy * k_u.res.zw);
+    let c_at = at.xy * k_u.res.zw;
+    let uv = k_local(c_at);
     let c = paint(uv);
-    return k_write(c) * k_cover(uv);
+    return k_write(c) * k_cover(uv, c_at);
 }
 //@ step
 @fragment

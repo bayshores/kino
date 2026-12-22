@@ -4,6 +4,7 @@
 //! A state always counts its steps from the program's own start, never from the frame before, so
 //! any frame renders the same whether it is reached by playing or by jumping to it.
 
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -14,7 +15,7 @@ use kino_program::{FROM_SHOT, Header, ParamKind, TO_SHOT, binding, is_shot_input
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
-    LetterJob, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, draw_full, draw_solid,
+    LetterJob, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Warp, draw_full, draw_solid,
 };
 use crate::raster_cache::raster_grid;
 
@@ -60,46 +61,93 @@ fn no_ids() -> &'static HashSet<&'static str> {
     NONE.get_or_init(HashSet::new)
 }
 
-/// Where a layer's box sits on the canvas: its corner, its two edges and the way back.
+/// Where a layer's box sits on the canvas: from its uv to the canvas (0..1) and back, and its two
+/// edges as they are at its middle.
 struct Placed {
-    corner: [f32; 2],
+    to_canvas: Warp,
+    to_local: Warp,
     axes: [f32; 4],
-    undo: [f32; 4],
+    /// It is turned edge-on or scaled to nothing, so none of it shows.
+    flat: bool,
 }
 
 fn place(node: &RenderNode, p: &NodePassCtx<'_>) -> Placed {
     let mvp = build_node_box_mvp(node, p.scene_w, p.scene_h, p.camera.as_ref());
-    let at = |u: f32, v: f32| {
-        let c = |row: usize| mvp[0][row] * u + mvp[1][row] * v + mvp[3][row];
-        let w = c(3).abs().max(1e-6);
-        [c(0) / w * 0.5 + 0.5, 0.5 - c(1) / w * 0.5]
+    // The columns of the way to the canvas: along u, along v, and the corner.
+    let column = |i: usize| {
+        let c = mvp[i].map(f64::from);
+        [(c[0] + c[3]) * 0.5, (c[3] - c[1]) * 0.5, c[3]]
     };
-    let (o, r, d) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
-    let axes = [r[0] - o[0], r[1] - o[1], d[0] - o[0], d[1] - o[1]];
-    let area = axes[0] * axes[3] - axes[1] * axes[2];
-    let undo = if area.abs() < 1e-9 {
-        [0.0; 4]
-    } else {
+    let (mut u, mut v, mut o) = (column(0), column(1), column(3));
+    let middle = (u[2] + v[2]) * 0.5 + o[2];
+    let middle = if middle.abs() < 1e-9 { 1e-9 } else { middle };
+    for part in [&mut u, &mut v, &mut o] {
+        *part = part.map(|x| x / middle);
+    }
+    let cross = |a: [f64; 3], b: [f64; 3]| {
         [
-            axes[3] / area,
-            -axes[1] / area,
-            -axes[2] / area,
-            axes[0] / area,
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
         ]
     };
+    let area = (0..3).map(|i| u[i] * cross(v, o)[i]).sum::<f64>();
+    let flat = area.abs() < 1e-9;
+    let rows = [cross(v, o), cross(o, u), cross(u, v)];
+    let warp = |at: &dyn Fn(usize, usize) -> f64| -> Warp {
+        let cell = |col, row| if row < 3 { at(col, row) as f32 } else { 0.0 };
+        std::array::from_fn(|col| std::array::from_fn(|row| cell(col, row)))
+    };
+    let edge = |e: [f64; 3], i: usize| (e[i] - ((u[i] + v[i]) * 0.5 + o[i]) * e[2]) as f32;
     Placed {
-        corner: o,
-        axes,
-        undo,
+        to_canvas: warp(&|col, row| [u, v, o][col][row]),
+        to_local: warp(&|col, row| if flat { 0.0 } else { rows[row][col] / area }),
+        axes: [edge(u, 0), edge(u, 1), edge(v, 0), edge(v, 1)],
+        flat,
     }
 }
 
+const SAME: Warp = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
 /// The whole canvas, which is what a transition's `uv` covers.
 const CANVAS: Placed = Placed {
-    corner: [0.0; 2],
+    to_canvas: SAME,
+    to_local: SAME,
     axes: [1.0, 0.0, 0.0, 1.0],
-    undo: [1.0, 0.0, 0.0, 1.0],
+    flat: false,
 };
+
+/// A layer of an earlier or later tree, standing where the copy being drawn stands: inside a
+/// repeated group the tree holds it once, and each copy moves it.
+fn find_here<'t>(
+    nodes: &'t [RenderNode],
+    id: &str,
+    copies: &[(String, usize)],
+) -> Option<Cow<'t, RenderNode>> {
+    nodes.iter().find_map(|node| {
+        if node.id == id {
+            return Some(Cow::Borrowed(node));
+        }
+        let copy = copies
+            .iter()
+            .find(|(group, _)| *group == node.id)
+            .and_then(|(_, i)| Some(repeater_for_node(node)?.copies.get(*i)?.matrix));
+        let Some(copy) = copy else {
+            return find_here(&node.children, id, copies);
+        };
+        let child = node
+            .children
+            .iter()
+            .find(|c| c.id == id || find_node_by_id(&c.children, id).is_some())?;
+        let moved = retransform_node_subtree(child, node.transform.world_matrix.multiply(copy));
+        let found = find_here(std::slice::from_ref(&moved), id, copies)?;
+        Some(Cow::Owned(found.into_owned()))
+    })
+}
 
 fn is_change(call: &ProgramCall) -> bool {
     call.inputs.contains_key(FROM_SHOT)
@@ -143,19 +191,19 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
         Some(known) => known,
         None => {
             let mut hash = DefaultHasher::new();
-            if let Some((doc, scene_id)) = p.doc_ctx {
+            if let Some((doc, _)) = p.doc_ctx {
+                // Components live in scenes of their own, so all of them count.
                 for scene in &doc.scenes {
-                    // Components live in scenes of their own, so all of them count.
-                    if doc.scenes.len() == 1 || scene.id == scene_id || !doc.extra.is_empty() {
-                        serde_json::to_string(scene)
-                            .unwrap_or_default()
-                            .hash(&mut hash);
-                    }
+                    serde_json::to_string(scene)
+                        .unwrap_or_default()
+                        .hash(&mut hash);
                 }
                 serde_json::to_string(&doc.extra)
                     .unwrap_or_default()
                     .hash(&mut hash);
             }
+            // A font that arrives later changes the text already drawn.
+            p.fonts.version().hash(&mut hash);
             p.opts.design.hash(&mut hash);
             p.opts.skip_effects.hash(&mut hash);
             (p.out_w, p.out_h).hash(&mut hash);
@@ -166,6 +214,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
     };
     let mut hash = DefaultHasher::new();
     (scene, kind, &node.id, &fx.operation_id).hash(&mut hash);
+    (p.program_depth, &p.copies).hash(&mut hash);
     hash.finish()
 }
 
@@ -325,13 +374,14 @@ fn input_layer<'t>(
     call: &ProgramCall,
     name: &str,
     tree: Option<&'t RenderTree>,
-) -> Result<&'t RenderNode, RenderError> {
+    copies: &[(String, usize)],
+) -> Result<Cow<'t, RenderNode>, RenderError> {
     let id = call
         .inputs
         .get(name)
         .ok_or_else(|| problem(node, format!("no layer is given for its input `{name}`")))?;
     let tree = tree.ok_or_else(|| problem(node, "its other layers need the whole document"))?;
-    find_node_by_id(&tree.nodes, id)
+    find_here(&tree.nodes, id, copies)
         .ok_or_else(|| problem(node, format!("the layer for its input `{name}` is gone")))
 }
 
@@ -351,15 +401,15 @@ fn read_inputs(
         if !shown && moves & (2 << i) == 0 {
             continue;
         }
-        let found = input_layer(node, call, &input.name, tree)?;
+        let found = input_layer(node, call, &input.name, tree, &p.copies)?;
         let kept = p.camera;
         p.camera = tree.and_then(|t| t.camera.as_ref()).map(|c| c.state);
-        let at = place(found, p);
+        let at = place(&found, p);
         p.camera = kept;
-        frame.in_corner[i] = [at.corner[0], at.corner[1], 0.0, 0.0];
-        frame.in_axes[i] = at.axes;
+        frame.in_canvas[i] = at.to_canvas;
+        frame.in_local[i] = at.to_local;
         if let Some(tree) = tree.filter(|_| shown) {
-            views.inputs[i] = Some(draw_layer(p, enc, tree, found, None)?.view);
+            views.inputs[i] = Some(draw_layer(p, enc, tree, &found, None)?.view);
         }
     }
     Ok(())
@@ -415,9 +465,10 @@ fn frame_of(
     node.id.hash(&mut hash);
     ProgramFrame {
         res: [w, h, 1.0 / w, 1.0 / h],
-        corner: [at.corner[0], at.corner[1], size[0], size[1]],
+        size: [size[0], size[1], 0.0, 0.0],
         axes: at.axes,
-        undo: at.undo,
+        to_canvas: at.to_canvas,
+        to_local: at.to_local,
         clock: [
             seconds as f32,
             (seconds / call.duration.max(1e-6)).clamp(0.0, 1.0) as f32,
@@ -449,8 +500,8 @@ fn frame_of(
         pulse: [0.0; 4],
         bands: [[0.0; 4]; 2],
         past: [0.0; 4],
-        in_corner: [[0.0, 0.0, 0.0, 0.0]; 4],
-        in_axes: [[1.0, 0.0, 0.0, 1.0]; 4],
+        in_canvas: [SAME; 4],
+        in_local: [SAME; 4],
         params,
     }
 }
@@ -473,7 +524,6 @@ fn read_shape(
             .external
             .and_then(|e| e.depth_frame(Some(&node.id), p.time))
             .or_else(|| p.depth_frames.get(&Some(node.id.clone())).cloned())
-            .or_else(|| p.depth_frames.get(&None).cloned())
             .ok_or_else(|| problem(node, "depth() needs a depth map of this clip first"))?;
         views.depth = Some(
             upload_depth_tex(&ctx.device, &ctx.queue, &map)
@@ -507,6 +557,7 @@ fn read_moves(
     let key = state_key(p, node, fx, 2);
     let mut kept = store(p).flows(device).take(key);
     let missing = moves & !kept.have(tick);
+    let missed = p.raster_cache.missing;
     for at in [tick - 1, tick] {
         let mut tree = None;
         for source in (0..sources).filter(|s| missing & (1 << s) != 0) {
@@ -521,17 +572,21 @@ fn read_moves(
                     return Err(problem(node, "`flow` needs the whole document"));
                 }
                 (None, _) => None,
-                (Some(tree), 0) => find_node_by_id(&tree.nodes, &node.id)
+                (Some(tree), 0) => find_here(&tree.nodes, &node.id, &p.copies)
                     .filter(|then| then.visible)
                     .map(|then| (tree, then, Some(fx.operation_id.as_str()))),
                 (Some(tree), _) => {
                     let name = &header.inputs[source as usize - 1].name;
-                    Some((tree, input_layer(node, call, name, Some(tree))?, None))
+                    Some((
+                        tree,
+                        input_layer(node, call, name, Some(tree), &p.copies)?,
+                        None,
+                    ))
                 }
             };
             let picture = match found {
                 Some((tree, then, upto)) => {
-                    let layer = draw_layer(p, enc, tree, then, upto)?;
+                    let layer = draw_layer(p, enc, tree, &then, upto)?;
                     let flows = store(p).flows(device);
                     Some(flows.shrink(device, enc, &layer, scene, linear))
                 }
@@ -545,7 +600,9 @@ fn read_moves(
         flows.measure(device, enc, &mut kept, (source, sources), tick, scene);
     }
     let view = kept.view(tick);
-    flows.put(key, kept);
+    if p.raster_cache.missing == missed {
+        store(p).flows(device).put(key, kept);
+    }
     Ok(view)
 }
 
@@ -577,12 +634,15 @@ fn run_steps(
     } else {
         call.start
     };
+    let mut sent = None;
+    let missed = p.raster_cache.missing;
     for tick in first..=target {
         let seconds = tick as f64 / rate;
         let tree = tree_at(p, (began + seconds).max(0.0))?
             .ok_or_else(|| problem(node, "`step` needs the whole document"))?;
         let gone = || problem(node, "its layer is gone at an earlier time");
-        let then = find_node_by_id(&tree.nodes, &node.id).ok_or_else(gone)?;
+        let then = find_here(&tree.nodes, &node.id, &p.copies).ok_or_else(gone)?;
+        let then = then.as_ref();
         let fx_then = then
             .effects
             .iter()
@@ -652,16 +712,23 @@ fn run_steps(
             }
         }
         sim.tick = tick;
-        if tick % (rate.round() as i64).max(1) == 0 {
-            store(p).keep_copy(&ctx.device, enc, &mut sim);
-        }
+        let second = (rate.round() as i64).max(1);
+        store(p).keep_copy(&ctx.device, enc, &mut sim, second);
         if (tick - first + 1) % STEPS_PER_SUBMIT == 0 {
             let next = ctx
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("kino-program-steps"),
                 });
-            ctx.queue
+            // Wait for the steps before these, so a long catch-up never piles up in memory.
+            if let Some(before) = sent.take() {
+                let _ = ctx.device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(before),
+                    timeout: None,
+                });
+            }
+            sent = ctx
+                .queue
                 .submit(Some(std::mem::replace(enc, next).finish()));
         }
     }
@@ -669,7 +736,10 @@ fn run_steps(
         sim.now.view.clone(),
         sim.now2.as_ref().map(|t| t.view.clone()),
     );
-    store(p).put_sim(key, sim);
+    // A clip that was not ready would stay wrong in the state for good.
+    if p.raster_cache.missing == missed {
+        store(p).put_sim(key, sim);
+    }
     Ok(views)
 }
 
@@ -688,6 +758,7 @@ fn read_past(
     let (ctx, format) = (p.ctx, p.pool.format);
     let size = [p.out_w, p.out_h, count as u32];
     let mut past = store(p).take_past(&ctx.device, key, size, format);
+    let mut stale = Vec::new();
     for tick in (newest - count + 1)..=newest {
         let slot = tick.rem_euclid(count) as usize;
         if past.ticks[slot] == tick {
@@ -697,8 +768,9 @@ fn read_past(
         let time = (tick as f64 * every).max(0.0);
         let tree =
             tree_at(p, time)?.ok_or_else(|| problem(node, "`before` needs the whole document"))?;
-        let frame = match find_node_by_id(&tree.nodes, &node.id) {
-            Some(then) => Some(draw_own(p, enc, &tree, then, (fx, call))?),
+        let missed = p.raster_cache.missing;
+        let frame = match find_here(&tree.nodes, &node.id, &p.copies) {
+            Some(then) => Some(draw_own(p, enc, &tree, &then, (fx, call))?),
             None => None,
         };
         let (device, queue) = (&ctx.device, &ctx.queue);
@@ -712,9 +784,16 @@ fn read_past(
             frame.as_ref(),
             format,
         );
+        if p.raster_cache.missing != missed {
+            stale.push(slot);
+        }
     }
     let age = (p.time - newest as f64 * every).max(0.0) as f32;
     let head = newest.rem_euclid(count) as f32;
+    // A clip that was not ready is drawn again next time.
+    for slot in stale {
+        past.ticks[slot] = i64::MIN;
+    }
     Ok((store(p).put_past(key, past), [age, head, 0.0, 0.0]))
 }
 
@@ -836,6 +915,10 @@ pub(super) fn run(
         )?;
     }
 
+    if !is_change(call) && place(node, p).flat {
+        clear_rt(enc, out);
+        return Ok(());
+    }
     views.flow = read_moves(p, enc, node, (fx, call), header, moves, p.time)?;
 
     if let Some(paint) = &ready.paint {

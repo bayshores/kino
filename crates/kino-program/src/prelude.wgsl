@@ -4,12 +4,13 @@
 struct KinoFrame {
     // output width, height, 1/width, 1/height (pixels)
     res: vec4f,
-    // the layer's top left corner on the canvas (0..1), and its width and height in scene units
-    corner: vec4f,
-    // its top edge and its left edge as canvas steps (0..1), so a turned layer keeps its own uv
+    // the layer's width and height in scene units
+    box: vec4f,
+    // its top edge and its left edge as canvas steps (0..1), as they are at its middle
     axes: vec4f,
-    // the way back from a canvas step to uv
-    undo: vec4f,
+    // from uv to the canvas (0..1) and back, with perspective: a tilted layer keeps its own uv
+    to_canvas: mat3x3f,
+    to_local: mat3x3f,
     // seconds since the program started, progress 0..1, its length in seconds, step number
     clock: vec4f,
     // seed, output pixels per scene unit, 1 in a linear HDR scene, copies
@@ -26,9 +27,9 @@ struct KinoFrame {
     bands: array<vec4f, 2>,
     // seconds since the newest kept frame, which slot holds it; a liquid's seconds a step, drag
     past: vec4f,
-    // each input's own corner and edges on the canvas
-    in_corner: array<vec4f, 4>,
-    in_axes: array<vec4f, 4>,
+    // the same for each input
+    in_canvas: array<mat3x3f, 4>,
+    in_local: array<mat3x3f, 4>,
     params: array<vec4f, 32>,
 }
 
@@ -117,7 +118,7 @@ fn k_begin() {
     duration = k_u.clock.z;
     frame = k_u.clock.w;
     seed = k_u.misc.x;
-    size = k_u.corner.zw;
+    size = k_u.box.xy;
     aspect = size.x / size.y;
     cell = k_u.field.xy / max(vec2f(length(k_u.axes.xy), length(k_u.axes.zw)), vec2f(1e-6));
     bass = k_u.sound.x;
@@ -134,18 +135,22 @@ fn k_begin() {
     k_params();
 }
 
-fn k_canvas(uv: vec2f) -> vec2f { return k_u.corner.xy + k_u.axes.xy * uv.x + k_u.axes.zw * uv.y; }
-fn k_local(c: vec2f) -> vec2f { let d = c - k_u.corner.xy; return k_u.undo.xy * d.x + k_u.undo.zw * d.y; }
-fn k_canvas_in(i: i32, uv: vec2f) -> vec2f { return k_u.in_corner[i].xy + k_u.in_axes[i].xy * uv.x + k_u.in_axes[i].zw * uv.y; }
+// A place through a perspective; what lies behind the viewer lands far outside.
+fn k_through(m: mat3x3f, at: vec2f) -> vec2f {
+    let h = m * vec3f(at, 1.0);
+    if (h.z <= 1e-5) { return vec2f(-1e3); }
+    return h.xy / h.z;
+}
+fn k_canvas(uv: vec2f) -> vec2f { return k_through(k_u.to_canvas, uv); }
+fn k_local(c: vec2f) -> vec2f { return k_through(k_u.to_local, c); }
+fn k_canvas_in(i: i32, uv: vec2f) -> vec2f { return k_through(k_u.in_canvas[i], uv); }
 // Motion at a place on the canvas, as uv of this layer's box, or of input i's box.
 fn k_moved(n: i32, c: vec2f) -> vec2f { return textureSampleLevel(k_flow, k_samp, clamp(c, vec2f(0.0), vec2f(1.0)), n, 0.0).xy; }
-fn k_moved_here(n: i32, c: vec2f) -> vec2f { let d = k_moved(n, c); return k_u.undo.xy * d.x + k_u.undo.zw * d.y; }
+fn k_moved_here(n: i32, c: vec2f) -> vec2f { return k_local(c + k_moved(n, c)) - k_local(c); }
 fn k_moved_in(i: i32, uv: vec2f) -> vec2f {
-    let d = k_moved(i + 1, k_canvas_in(i, uv));
-    let e = k_u.in_axes[i];
-    let area = e.x * e.w - e.y * e.z;
-    if (abs(area) < 1e-9) { return vec2f(0.0); }
-    return vec2f(d.x * e.w - d.y * e.z, d.y * e.x - d.x * e.y) / area;
+    let c = k_canvas_in(i, uv);
+    let back = k_u.in_local[i];
+    return k_through(back, c + k_moved(i + 1, c)) - k_through(back, c);
 }
 fn k_inside(c: vec2f) -> f32 { return select(0.0, 1.0, all(c >= vec2f(0.0)) && all(c <= vec2f(1.0))); }
 
@@ -298,9 +303,8 @@ fn k_turn(v: vec3f, a: vec3f) -> vec3f {
 fn k_project(p: vec3f) -> vec4f {
     let lens = k_u.shape.z;
     let w = (lens - p.z) / lens;
-    let middle = k_canvas(vec2f(0.5)) * 2.0 - 1.0;
-    let off = (k_u.axes.xy * (p.x / size.x) + k_u.axes.zw * (p.y / size.y)) * 2.0;
-    return vec4f(middle.x * w + off.x, -(middle.y * w + off.y), (w - 0.02) * 1.0008, w);
+    let c = k_u.to_canvas * vec3f(p.xy / size + 0.5 * w, w);
+    return vec4f(2.0 * c.x - c.z, c.z - 2.0 * c.y, (c.z - 0.02) * 1.0008, c.z);
 }
 fn k_past_at(ago: f32, uv: vec2f) -> vec4f {
     let c = k_canvas(uv);

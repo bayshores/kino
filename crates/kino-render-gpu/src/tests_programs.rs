@@ -647,3 +647,73 @@ fn a_transition_with_a_state_is_the_same_however_a_frame_is_reached() {
     assert!(again == jumped, "so does going back first");
     assert!(back != jumped);
 }
+
+/// How far two pictures are apart, as the average step of a color channel.
+fn apart(a: &[u8], b: &[u8]) -> f64 {
+    let sum: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum();
+    sum as f64 / a.len() as f64
+}
+
+#[test]
+fn a_tilted_layer_keeps_its_whole_shape_under_a_program() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    for angle in [-60.0, 60.0] {
+        for code in [
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+            "fn step(uv: vec2f) -> vec4f { return layer(uv); } fn paint(uv: vec2f) -> vec4f { return state(uv); }",
+            "//! dots 4000\nfn scatter(d: Dot) -> Dot { return d; }",
+            "fn bend(uv: vec2f) -> vec3f { return vec3f((uv - 0.5) * size, 0.0); }",
+        ] {
+            let mut doc = stage(code, &[]);
+            let card = &mut doc.scenes[0].layers[1];
+            (card.rotate_y, card.perspective) = (Some(angle), Some(160.0));
+            let with = draw(&mut comp, &doc, 0.5).expect("draws");
+            doc.scenes[0].layers[1].animations.clear();
+            let without = draw(&mut comp, &doc, 0.5).expect("draws");
+            let off = apart(&with, &without);
+            assert!(off < 0.6, "{angle} {code}: {off}");
+        }
+    }
+}
+
+#[test]
+fn every_copy_of_a_repeated_group_keeps_its_own_past() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    for code in [
+        "fn step(uv: vec2f) -> vec4f { return layer(uv); } fn paint(uv: vec2f) -> vec4f { return state(uv); }",
+        "fn paint(uv: vec2f) -> vec4f { return before(0.2, uv); }",
+    ] {
+        let mut doc = stage(code, &[]);
+        let mut group = create_layer_with_id(LayerType::Group, "row");
+        [group.x, group.y, group.width, group.height] = [0.0, 0.0, 320.0, 180.0];
+        group.extra.extend(
+            [("repeatCopies", 2.0), ("repeatX", 0.0), ("repeatY", 45.0)]
+                .map(|(name, value)| (name.to_string(), serde_json::json!(value))),
+        );
+        let scene = &mut doc.scenes[0];
+        [scene.layers[1].y, scene.layers[1].height] = [30.0, 30.0];
+        scene.layers[1].parent_id = Some("row".to_string());
+        scene.layers.insert(1, group);
+        let frame = draw(&mut comp, &doc, 0.5).expect("draws");
+        for y in [45, 90] {
+            assert!(near(at(&frame, 100, y), [255, 0, 0]), "{code} at {y}");
+        }
+    }
+}
+
+#[test]
+fn a_layer_scaled_to_nothing_shows_nothing() {
+    let mut doc = stage(
+        "//! spill\nfn paint(uv: vec2f) -> vec4f { return vec4f(1.0); }",
+        &[],
+    );
+    let card = &mut doc.scenes[0].layers[1];
+    (card.scale_x, card.scale_y) = (0.0, 0.0);
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let frame = draw(&mut comp, &doc, 0.5).expect("draws");
+    assert!(near(at(&frame, 10, 10), [0, 0, 0]));
+}

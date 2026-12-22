@@ -85,6 +85,8 @@ pub struct Header {
     pub spill: bool,
     /// It draws the change between two shots (`//! transition`, or it names a shot).
     pub shots: bool,
+    /// It reads `depth`, which only a clip or a picture has.
+    pub depth: bool,
 }
 
 impl Default for Header {
@@ -109,6 +111,7 @@ impl Default for Header {
             keep: false,
             spill: false,
             shots: false,
+            depth: false,
         }
     }
 }

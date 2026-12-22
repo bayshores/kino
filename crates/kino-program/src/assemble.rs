@@ -372,11 +372,18 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
     let _ = writeln!(source, "const K_SHOTS: bool = {};", header.shots);
     let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
-    source.push_str("fn k_cover(uv: vec2f) -> f32 { ");
+    source.push_str("fn k_cover(uv: vec2f, c: vec2f) -> f32 {\n");
     source.push_str(if header.spill {
-        "return 1.0; }\n"
+        "    return 1.0;\n}\n"
     } else {
-        "let d = (0.5 - abs(uv - 0.5)) * vec2f(length(k_u.axes.xy * k_u.res.xy), length(k_u.axes.zw * k_u.res.xy)) + 0.5; return clamp(d.x, 0.0, 1.0) * clamp(d.y, 0.0, 1.0); }\n"
+        // How much uv changes over one pixel here, across and down.
+        "    let m = k_u.to_local;
+    let depth = max((m * vec3f(c, 1.0)).z, 1e-5);
+    let x = (m[0].xy - uv * m[0].z) * k_u.res.z / depth;
+    let y = (m[1].xy - uv * m[1].z) * k_u.res.w / depth;
+    let pixel = max(vec2f(length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), vec2f(1e-9));
+    let d = clamp((0.5 - abs(uv - 0.5)) / pixel + 0.5, vec2f(0.0), vec2f(1.0));
+    return d.x * d.y;\n}\n"
     });
     let before = source.matches('\n').count() as u32;
     source.push_str(&rename_steps(code));
@@ -497,6 +504,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             )));
         }
     }
+    header.depth = (step_reads | draw_reads) & (1 << binding::DEPTH) != 0;
     Ok(Program {
         has_step: has_step || has_force,
         has_step2,

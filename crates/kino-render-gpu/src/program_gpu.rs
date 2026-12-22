@@ -24,9 +24,12 @@ use crate::gpu_context::{RenderTarget, block_on_simple};
 const KEPT_PROGRAMS: usize = 64;
 /// Bytes of simulation states kept per compositor, oldest out first.
 const KEPT_STATE_BYTES: u64 = 384 * 1024 * 1024;
-/// Rings of earlier frames kept, and the most bytes one takes: longer ones hold smaller frames.
-const KEPT_PASTS: usize = 3;
+/// Bytes of earlier frames kept per compositor, and the most one ring of them takes: longer ones
+/// hold smaller frames.
+const KEPT_PASTS_BYTES: u64 = 1024 * 1024 * 1024;
 const KEPT_PAST_BYTES: u64 = 256 * 1024 * 1024;
+/// The last ticks kept of a state that another program reads a little behind.
+const RECENT_TICKS: i64 = 4;
 /// Samples per pixel for dots and bent surfaces.
 const SAMPLES: u32 = 4;
 /// Smaller copies made of a layer a bent surface shows.
@@ -39,14 +42,18 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bindings that hold several pictures: the earlier frames, and each picture's motion.
 const ARRAYS: [u32; 2] = [8, 14];
 
+/// A place through a perspective, as WGSL lays a `mat3x3f` out: three columns of four.
+pub(crate) type Warp = [[f32; 4]; 3];
+
 /// Mirrors `KinoFrame` in kino-program's prelude.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Pod, Zeroable)]
 pub(crate) struct ProgramFrame {
     pub res: [f32; 4],
-    pub corner: [f32; 4],
+    pub size: [f32; 4],
     pub axes: [f32; 4],
-    pub undo: [f32; 4],
+    pub to_canvas: Warp,
+    pub to_local: Warp,
     pub clock: [f32; 4],
     pub misc: [f32; 4],
     pub shape: [f32; 4],
@@ -55,8 +62,8 @@ pub(crate) struct ProgramFrame {
     pub pulse: [f32; 4],
     pub bands: [[f32; 4]; 2],
     pub past: [f32; 4],
-    pub in_corner: [[f32; 4]; 4],
-    pub in_axes: [[f32; 4]; 4],
+    pub in_canvas: [Warp; 4],
+    pub in_local: [Warp; 4],
     pub params: [[f32; 4]; kino_program::MAX_PARAMS],
 }
 
@@ -100,6 +107,9 @@ pub(crate) struct Sim {
     /// The last tick that ran; -1 before the first.
     pub tick: i64,
     kept: BTreeMap<i64, (RenderTarget, Option<RenderTarget>)>,
+    /// It was asked for an earlier tick, so another program reads it a little behind: the last
+    /// ticks are kept too.
+    looks_back: bool,
     used: u64,
 }
 
@@ -750,8 +760,13 @@ impl ProgramStore {
             ..Default::default()
         });
         self.pasts.push((key, past));
-        if self.pasts.len() > KEPT_PASTS {
-            self.pasts.remove(0);
+        let bytes = |past: &Past| {
+            let pixel = past.texture.format().block_copy_size(None).unwrap_or(8);
+            past.size.iter().map(|v| u64::from(*v)).product::<u64>() * u64::from(pixel)
+        };
+        let mut total: u64 = self.pasts.iter().map(|(_, p)| bytes(p)).sum();
+        while total > KEPT_PASTS_BYTES && self.pasts.len() > 1 {
+            total -= bytes(&self.pasts.remove(0).1);
         }
         view
     }
@@ -775,9 +790,11 @@ impl ProgramStore {
             spare2: two.then(|| make("program-state2-b")),
             tick: -1,
             kept: BTreeMap::new(),
+            looks_back: false,
             used: 0,
         });
         if sim.tick > tick {
+            sim.looks_back = true;
             if let Some((at, (first, second))) = sim.kept.range(..=tick).next_back() {
                 copy(enc, first, &sim.now);
                 if let (Some(from), Some(to)) = (second, &sim.now2) {
@@ -794,16 +811,22 @@ impl ProgramStore {
         sim
     }
 
-    /// Keeps a copy of the state at this tick for later jumps back.
+    /// Keeps a copy of the state for later jumps back: every `second` ticks, and the last few of
+    /// a state that is read a little behind.
     pub(crate) fn keep_copy(
         &self,
         device: &wgpu::Device,
         enc: &mut wgpu::CommandEncoder,
         sim: &mut Sim,
+        second: i64,
     ) {
-        if sim.kept.contains_key(&sim.tick) {
+        let whole = sim.tick % second == 0;
+        if !(whole || sim.looks_back) || sim.kept.contains_key(&sim.tick) {
             return;
         }
+        let old = sim.tick - RECENT_TICKS;
+        sim.kept
+            .retain(|tick, _| *tick % second == 0 || *tick > old);
         let duplicate = |enc: &mut wgpu::CommandEncoder, from: &RenderTarget| {
             let to = RenderTarget::new(
                 device,

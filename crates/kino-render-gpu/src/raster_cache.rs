@@ -339,6 +339,8 @@ pub struct RasterCache {
     max_bytes: usize,
     pub hits: u64,
     pub misses: u64,
+    /// Clips, pictures and scripts that had no frame to give when they were drawn.
+    pub missing: u64,
 }
 
 impl RasterCache {
@@ -350,6 +352,7 @@ impl RasterCache {
             max_bytes: max_bytes.max(1024 * 1024),
             hits: 0,
             misses: 0,
+            missing: 0,
         }
     }
 
@@ -420,6 +423,16 @@ impl RasterCache {
     ) -> Result<&CachedLayerTexture, RenderError> {
         // Resolve any external RGBA source first so its content_hash participates in cache keying.
         let ext_frame = fetch_external_frame(node, raster_scale, external, time);
+        if ext_frame.is_none()
+            && matches!(
+                node.kind,
+                RenderNodeKind::Video { .. }
+                    | RenderNodeKind::Image { .. }
+                    | RenderNodeKind::Script { .. }
+            )
+        {
+            self.missing += 1;
+        }
         // Traced line art: the drawing its clip shows now. Only the drawing's tag goes into the
         // key, so a held drawing (on twos) is a cache hit and its path is read only on a miss.
         let drawing = node

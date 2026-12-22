@@ -893,6 +893,7 @@ impl GpuCompositor {
                 !hidden.contains(id) && solo_allow.as_ref().is_none_or(|allow| allow.contains(id))
             }),
             asked_for: false,
+            copies: Vec::new(),
             tree_now: None,
         };
 
@@ -1297,6 +1298,8 @@ struct NodePassCtx<'a> {
     taken: Rc<HashSet<String>>,
     /// The next layer is drawn because a program asked for it, even when it is taken.
     asked_for: bool,
+    /// Which copy of each repeated group around it is being drawn: the group and the copy's number.
+    copies: Vec<(String, usize)>,
     /// The scene at this frame's time, sampled when a program first reads other layers.
     tree_now: Option<Rc<RenderTree>>,
 }
@@ -1519,10 +1522,11 @@ fn render_node_into(
                 p.pool.format,
                 "kino-group-repeat-copy",
             );
-            for copy in &rep.copies {
+            for (number, copy) in rep.copies.iter().enumerate() {
                 if copy.opacity <= 0.0005 {
                     continue;
                 }
+                p.copies.push((node.id.clone(), number));
                 let copy_world = node.transform.world_matrix.multiply(copy.matrix);
                 let target_for_copy = if copy.opacity < 0.999 {
                     clear_rt(enc, &copy_rt_tmp);
@@ -1534,6 +1538,7 @@ fn render_node_into(
                     let shifted = retransform_node_subtree(child, copy_world);
                     render_node_into(p, enc, &shifted, target_for_copy, child_clip)?;
                 }
+                p.copies.pop();
                 if copy.opacity < 0.999 {
                     composite_quad(
                         p.ctx,
