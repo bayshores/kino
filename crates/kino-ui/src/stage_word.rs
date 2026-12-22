@@ -7,6 +7,7 @@ use gpui::{Div, div, prelude::*, px};
 
 use crate::drawer::{film_has_stage, status_word};
 use crate::lettering::{Ink, Word, render_word, word_height};
+use crate::light_field::{Mood, shown_mood};
 use crate::state::{AppScreen, AppState, OverlayState, StageMode};
 
 /// How long a word is on the stage before it fades: 1.2 s to draw itself in, then a breath.
@@ -22,6 +23,8 @@ const WORD_AGAIN: Duration = Duration::from_secs(300);
 pub struct WordsSaid {
     project: Option<String>,
     now: Option<Word>,
+    /// An agent worked, or a film was saved, since the project was opened.
+    worked: bool,
     said: Vec<(Word, Instant)>,
 }
 
@@ -37,29 +40,43 @@ impl WordsSaid {
     }
 
     /// The word to play now, when what goes on has just become something else. Opening a project
-    /// plays nothing.
+    /// plays nothing, also while its video and chat still load: how work ended is news only after
+    /// work was seen.
     pub fn step(&mut self, state: &AppState, now: Instant) -> Option<Word> {
         let word = status_word(state).0;
+        let works = is_work(shown_mood(state));
         if self.project.as_ref() != Some(&state.project.id) {
             *self = Self {
                 project: Some(state.project.id.clone()),
                 now: Some(word),
+                worked: works,
                 said: Vec::new(),
             };
             return None;
         }
+        self.worked |= works;
         if self.now == Some(word) {
             return None;
         }
         self.now = Some(word);
         self.said
             .retain(|(_, at)| now.saturating_duration_since(*at) < WORD_AGAIN);
-        if !Self::may_show(state) || self.said.iter().any(|(said, _)| *said == word) {
+        if !self.worked || !Self::may_show(state) || self.said.iter().any(|(said, _)| *said == word)
+        {
             return None;
         }
         self.said.push((word, now));
         Some(word)
     }
+}
+
+/// Whether something is being made right now. Home and Settings are not work, though they have a
+/// word too.
+fn is_work(mood: Mood) -> bool {
+    matches!(
+        mood,
+        Mood::Draft | Mood::Cut | Mood::Team | Mood::Mix | Mood::Save
+    )
 }
 
 /// `word` over the middle of a stage of `w` x `h`, `t` of the way in. Its shade has no edge.
@@ -110,14 +127,24 @@ mod tests {
             state.shown_mood = Some(mood);
             words.step(state, start + Duration::from_secs(secs))
         };
-        use crate::light_field::Mood;
-        assert_eq!(step(&mut state, Mood::Draft, 0), None);
+        assert_eq!(step(&mut state, Mood::Home, 0), None);
+        assert_eq!(step(&mut state, Mood::Wait, 0), None);
+        assert_eq!(step(&mut state, Mood::Done, 0), None, "the video loaded");
         assert_eq!(step(&mut state, Mood::Cut, 1), Some(Word::CuttingItUp));
         assert_eq!(step(&mut state, Mood::Cut, 2), None);
         assert_eq!(step(&mut state, Mood::Mix, 3), Some(Word::MixingItUp));
         assert_eq!(step(&mut state, Mood::Cut, 4), None, "said a moment ago");
         assert_eq!(step(&mut state, Mood::Mix, 400), Some(Word::MixingItUp));
+        let done = step(&mut state, Mood::Done, 401);
+        assert_eq!(done, Some(Word::WatchThis));
         state.playing = true;
         assert_eq!(step(&mut state, Mood::Cut, 900), None, "the film plays");
+        // Opened from Home while its agent already cuts: the end of that work is news.
+        state.playing = false;
+        state.project.id = "another".into();
+        assert_eq!(step(&mut state, Mood::Home, 1000), None);
+        assert_eq!(step(&mut state, Mood::Cut, 1001), None);
+        let done = step(&mut state, Mood::Done, 1002);
+        assert_eq!(done, Some(Word::WatchThis));
     }
 }
