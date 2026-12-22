@@ -1467,12 +1467,25 @@ async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse
         false
     };
 
+    let mut over = None;
     let snapshot = render_jobs::change(svc, job_id, |job| {
+        // A job that is done stays what it became: its file is there.
+        let status = job.get("status").and_then(Value::as_str).unwrap_or("over");
+        if !matches!(status, "queued" | "running") {
+            over = Some(status.to_string());
+            return;
+        }
         job.insert("status".to_string(), json!("cancelled"));
         job.insert("cancelledAt".to_string(), json!(Utc::now().to_rfc3339()));
     })
     .await
     .ok_or_else(|| AgentError::NotFound(format!("Render job \"{job_id}\" not found.")))?;
+    if let Some(status) = over {
+        return Ok(ToolResponse::ok(
+            json!({ "job": snapshot, "signalledActive": false }),
+            format!("Render job {job_id} is already {status}; nothing to cancel."),
+        ));
+    }
 
     let event = json!({ "type": "render_cancelled", "jobId": job_id });
     svc.emit_event(event.clone());
@@ -3711,6 +3724,19 @@ mod tests {
             "unexpected text: {}",
             resp.text
         );
+        // A finished job stays finished when it is canceled.
+        svc.render_jobs().write().await.insert(
+            "R-done".to_string(),
+            json!({ "id": "R-done", "status": "completed" }),
+        );
+        let resp = handle_render(
+            &svc,
+            &json!({ "action": "cancel", "job": "R-done" }),
+            &CallerContext::for_channel("test"),
+        )
+        .await
+        .expect("cancel response");
+        assert_eq!(resp.data["job"]["status"], "completed", "{}", resp.text);
         let _ = std::fs::remove_dir_all(root);
     }
 }

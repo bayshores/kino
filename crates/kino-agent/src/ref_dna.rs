@@ -2582,7 +2582,9 @@ pub(crate) fn format_versus_dna_deltas(
     if purpose.words {
         lines.push(type_line);
     }
-    if (edit_cuts_per_10s - ref_cuts_per_10s).abs() >= 2.0 || edit_shots.len() <= 2 {
+    let has_footage = crate::ref_purpose::has_footage(doc);
+    if has_footage && ((edit_cuts_per_10s - ref_cuts_per_10s).abs() >= 2.0 || edit_shots.len() <= 2)
+    {
         ops.push(format!(
             "compose {{from:\"dna\", ref:\"{}\"}}",
             primary.ref_id
@@ -2641,16 +2643,13 @@ pub(crate) fn format_versus_dna_deltas(
         lines.push(lock);
     }
 
-    // Always list all 4 ready 1-call transfer ops concisely so agents can act in 1 step.
-    if ops.is_empty() {
-        ops.push(format!(
-            "compose {{from:\"dna\", ref:\"{}\"}}",
-            primary.ref_id
-        ));
-    }
     let compose = format!("compose {{from:\"dna\", ref:\"{}\"}}", primary.ref_id);
     let ready_ops: Vec<String> = [
-        (purpose.pacing || purpose.structure, compose.as_str()),
+        (
+            // It assembles footage: a drawn film has none to assemble.
+            has_footage && (purpose.pacing || purpose.structure),
+            compose.as_str(),
+        ),
         (purpose.color, "color_match {to:\"dna\", optics:true}"),
         (purpose.words, "set_font {from:\"dna\"}"),
         (purpose.sound, "place_sounds {from:\"dna\"}"),
@@ -2659,7 +2658,9 @@ pub(crate) fn format_versus_dna_deltas(
     .filter(|(wanted, _)| *wanted)
     .map(|(_, op)| op.to_string())
     .collect();
-    lines.push(format!("  transfer ops: {}", ready_ops.join(" | ")));
+    if !ready_ops.is_empty() {
+        lines.push(format!("  transfer ops: {}", ready_ops.join(" | ")));
+    }
 
     let data = json!({
         "refId": primary.ref_id,
@@ -2981,15 +2982,22 @@ mod tests {
         assert!(summary_json.get("shots").is_none());
         assert!(summary_text.contains("compose {from:\"dna\""));
 
-        // Structural look versus DNA deltas report pacing, Oklab palette, and all 4 1-call ops.
-        let doc = kino_schema::create_document();
-        let (delta_lines, delta_json) = format_versus_dna_deltas(
-            &doc,
-            &[],
-            std::slice::from_ref(&frames_a[0].1),
-            std::slice::from_ref(&dna_b),
-            Purpose::ALL,
-        );
+        // Structural look versus DNA deltas report pacing, Oklab palette, and all 4 1-call ops;
+        // with no footage there is nothing to compose.
+        let mut doc = kino_schema::create_document();
+        let deltas = |doc: &Document| {
+            format_versus_dna_deltas(
+                doc,
+                &[],
+                std::slice::from_ref(&frames_a[0].1),
+                std::slice::from_ref(&dna_b),
+                Purpose::ALL,
+            )
+        };
+        assert!(!deltas(&doc).0.join("\n").contains("compose {"));
+        let clip = kino_schema::create_layer(kino_schema::LayerType::Video);
+        doc.scenes[0].layers.push(clip);
+        let (delta_lines, delta_json) = deltas(&doc);
         let joined = delta_lines.join("\n");
         assert!(joined.contains("oklab palette:"), "{joined}");
         assert!(joined.contains("compose {from:\"dna\""), "{joined}");

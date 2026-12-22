@@ -48,11 +48,13 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
             Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
                 obj.insert("duration".to_string(), json!(t.duration));
                 obj.insert("easing".to_string(), t.easing.to_value());
+                obj.insert("from".to_string(), json!(t.from));
+                obj.insert("to".to_string(), json!(t.to));
                 if let Some(p) = &t.preset {
                     obj.insert("preset".to_string(), json!(p));
                 }
                 if let Some(keys) = &t.keys {
-                    obj.insert("keyframeCount".to_string(), json!(keys.len()));
+                    obj.insert("keys".to_string(), json!(keys));
                 }
             }
             Animation::Effect(e) => {
@@ -61,7 +63,7 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
                 obj.insert("to".to_string(), json!(e.to));
                 if let Some(code) = &e.code {
                     // The pieces of code it uses are read once, with inspect {targets:["code"]}.
-                    obj.insert("code".to_string(), json!(kino_program::own_code(code)));
+                    obj.insert("program".to_string(), json!(kino_program::own_code(code)));
                     obj.insert("inputs".to_string(), json!(e.inputs));
                     if !e.data.is_empty() {
                         obj.insert("data".to_string(), json!(e.data));

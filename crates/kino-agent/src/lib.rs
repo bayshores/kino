@@ -1127,6 +1127,9 @@ mod tests {
         assert!(ins.ok);
         assert_eq!(ins.data["layer"]["name"], "Hero Title");
         assert_eq!(ins.data["at"], 0.5);
+        let fade = &ins.data["layer"]["animations"][0];
+        assert_eq!(fade["code"], "A1", "{}", ins.data);
+        assert!(fade["from"].is_object() && fade["to"].is_object(), "{fade}");
 
         // 3b. inspect target forms: filtered cues beside a name (a comma inside [...] stays),
         // selectors, globs, and the original's refusals.
