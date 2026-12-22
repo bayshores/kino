@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations};
 use kino_schema::{Document, Layer, LayerType, Scene};
@@ -114,6 +114,7 @@ pub(crate) async fn apply(
         op.get(key)
             .filter(|v| !v.is_null())
             .or_else(|| before.and_then(|kept| kept.get(key)))
+            .filter(|v| !v.is_null())
             .cloned()
     };
     let code = given("code")
@@ -413,15 +414,9 @@ async fn watched(
     }
     let text = serde_json::to_string(&(&doc.scenes, &hide, at, dur)).unwrap_or_default();
     let key = format!("{:x}", Sha256::digest(text));
-    let lock = |work: &dyn Fn(&mut Vec<(String, Vec<Seen>)>) -> Option<Vec<Seen>>| {
-        WATCHED.lock().ok().and_then(|mut list| work(&mut list))
-    };
-    if let Some(seen) = lock(&|list| {
-        (list.iter())
-            .find(|(k, _)| *k == key)
-            .map(|(_, s)| s.clone())
-    }) {
-        return Ok(seen);
+    let kept = || WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, seen)) = kept().iter().find(|(k, _)| *k == key) {
+        return Ok(seen.clone());
     }
     let media = StageMedia::new(svc.media());
     let seen = tokio::task::spawn_blocking(move || {
@@ -434,13 +429,12 @@ async fn watched(
     })
     .await
     .map_err(|e| format!("watch stopped: {e}"))??;
-    lock(&|list| {
-        if list.len() >= WATCHED_KEPT {
-            list.remove(0);
-        }
-        list.push((key.clone(), seen.clone()));
-        None
-    });
+    let mut list = kept();
+    if list.len() >= WATCHED_KEPT {
+        list.remove(0);
+    }
+    list.push((key, seen.clone()));
+    drop(list);
     Ok(seen)
 }
 

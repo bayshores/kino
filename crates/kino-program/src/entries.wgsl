@@ -81,9 +81,9 @@ fn k_no_thinner(d0: Dot, i: u32) -> Dot {
     var d = d0;
     let wide = max(abs(d.stretch) * k_u.misc.y / max(k_project(d.pos).w, 0.02), vec2f(1e-4));
     let drawn = max(wide, vec2f(1.0));
-    let share = wide.x * wide.y / (drawn.x * drawn.y);
-    if (share >= 1.0) { return d; }
-    d.stretch *= drawn / wide;
+    if (all(wide >= vec2f(1.0))) { return d; }
+    let share = mix(1.0, wide.x * wide.y / (drawn.x * drawn.y), k_rounding(d.round));
+    d.stretch *= mix(vec2f(1.0), drawn / wide, k_rounding(d.round));
     let faint = share * d.fade * 24.0;
     d.fade = select(share * d.fade, step(k_hash(vec2f(f32(i), copy + 0.5)), faint) / 24.0, faint < 1.0);
     return d;
@@ -322,13 +322,15 @@ fn k_new_dot(i: u32) -> Dot {
     d.fade = 1.0;
     return d;
 }
+// A tile that turns round loses its corners little by little, so a picture does not jump as it breaks up.
+fn k_rounding(round: f32) -> f32 { return clamp(round * 5.0, 0.0, 1.0); }
 // How much of a dot covers `q` (-0.5..0.5 across it): square, round or a glow.
 fn k_dot_shape(q: vec2f, round: f32, soft_by: f32) -> f32 {
     let r = length(q) * 2.0;
     if (round > 1.5) { return exp(-4.5 * r * r) * smoothstep(1.0, 0.8, r); }
     if (round <= 0.0) { return 1.0; }
     let edge_at = mix(1.4143, 1.0, clamp(round, 0.0, 1.0));
-    return 1.0 - smoothstep(edge_at - clamp(soft_by, 0.02, 0.5), edge_at, r);
+    return 1.0 - smoothstep(edge_at - clamp(soft_by, 0.02, 0.5), edge_at, r) * k_rounding(round);
 }
 @fragment
 fn fs_dots_solid(in: KDotOut) -> @location(0) vec4f {

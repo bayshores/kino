@@ -192,6 +192,22 @@ fn a_small_copy_of_fine_dots_is_as_bright_as_the_picture() {
         let (full, small) = (light(1280, 720), light(64, 36));
         assert!((small / full - 1.0).abs() < 0.15, "{size}: {full} {small}");
     }
+    // Tiles that begin to turn round still cover their picture: a tenth of the way in (0.02), at most
+    // about a tenth of the light is gone, not the two thirds that small round dots lose.
+    let mut light = |round: f32| {
+        let code = format!(
+            "//! dots 60000\nfn scatter(d0: Dot) -> Dot {{ var d = d0; d.round = {round:.2}; d.image = 0.0; d.color = vec4f(1.0); return d; }}"
+        );
+        let frame = draw(&mut comp, &stage(&code, &[]), 1.0).expect("draws");
+        (frame.as_chunks::<4>().0.iter())
+            .map(|p| f64::from(p[1]))
+            .sum::<f64>()
+    };
+    let (square, begun, round) = (light(0.0), light(0.02), light(1.0));
+    assert!(
+        begun > square * 0.85 && round < square * 0.5,
+        "{square} {begun} {round}"
+    );
 }
 
 #[test]

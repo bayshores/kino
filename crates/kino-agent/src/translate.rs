@@ -159,6 +159,13 @@ fn non_bool_text_alias_error(
     None
 }
 
+/// A fix is filled in only for a word that was probably meant: most letters are the same.
+fn looks_like(bad: &str, good: &str) -> bool {
+    let (bad, good) = (bad.to_ascii_lowercase(), good.to_ascii_lowercase());
+    let longest = bad.len().max(good.len());
+    bad.contains(&good) || good.contains(&bad) || strsim::osa_distance(&bad, &good) * 2 <= longest
+}
+
 /// Build a `properties` rename patch `{ properties: { bad: null, good: val } }` when both the
 /// unknown property name and a closest real property name are known.
 fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Option<Value> {
@@ -183,7 +190,7 @@ fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Op
         return None;
     }
     let orig = props.get(&bad)?.clone();
-    if !value_compatible_with_property(good, &orig) {
+    if !looks_like(&bad, good) || !value_compatible_with_property(good, &orig) {
         return None;
     }
     let mut inner = Map::new();
@@ -201,7 +208,7 @@ fn op_field_rename_fix(
     let good = suggestions.first()?;
     let bad = unknown_op_fields(op_type, op).into_iter().next()?;
     let orig = op.get(&bad)?.clone();
-    if !value_compatible_with_property(good, &orig) {
+    if !looks_like(&bad, good) || !value_compatible_with_property(good, &orig) {
         return None;
     }
     let mut patch = Map::new();
@@ -1808,13 +1815,16 @@ fn translate_one_op(
                 } else {
                     format!(" Did you mean {}?", near.join(", "))
                 };
-                let suggested_fix = near.first().and_then(|good| {
-                    let orig = obj.get(&k)?.clone();
-                    let mut patch = Map::new();
-                    patch.insert(k.clone(), Value::Null);
-                    patch.insert(good.clone(), orig);
-                    Some(Value::Object(patch))
-                });
+                let suggested_fix =
+                    near.first()
+                        .filter(|good| looks_like(&k, good))
+                        .and_then(|good| {
+                            let orig = obj.get(&k)?.clone();
+                            let mut patch = Map::new();
+                            patch.insert(k.clone(), Value::Null);
+                            patch.insert(good.clone(), orig);
+                            Some(Value::Object(patch))
+                        });
                 return Err(TranslationError {
                     index: raw_idx,
                     op_type: Some(op_type.clone()),
@@ -2545,9 +2555,14 @@ mod tests {
             property_rename_fix(&bool_props, &["role".to_string()]),
             None
         );
+        // Nor into a real boolean whose name is nothing like the word that was sent.
+        let visible = ["visible".to_string()];
+        assert_eq!(property_rename_fix(&bool_props, &visible), None);
+        let mut near_props = Map::new();
+        near_props.insert("visble".into(), json!(true));
         assert_eq!(
-            property_rename_fix(&bool_props, &["visible".to_string()]),
-            Some(json!({ "properties": { "bol": null, "visible": true } }))
+            property_rename_fix(&near_props, &visible),
+            Some(json!({ "properties": { "visble": null, "visible": true } }))
         );
 
         // Non-boolean bold/italic must be refused cleanly, never left dead or suggested as rename target.
