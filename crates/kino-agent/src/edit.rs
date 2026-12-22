@@ -2018,6 +2018,11 @@ pub async fn handle_edit(
             fin_next.to_string()
         } else if new_blocking > 0 || after_errors > 0 {
             "check {\"fix\":\"auto\"}".to_string()
+        } else if (normalized_raw_ops.iter())
+            .all(|op| matches!(op["op"].as_str(), Some("make_sound" | "place_sounds")))
+        {
+            // Only sound changed: the picture of the sound shows where it fell.
+            "look {\"mode\":\"audio\"}".to_string()
         } else if let Some(moment) = (final_doc.scenes.iter())
             .find_map(|scene| crate::moment::plain_moment(final_doc, scene, &state, &new_codes))
         {
@@ -2316,6 +2321,7 @@ mod tests {
 
     #[tokio::test]
     async fn edit_collects_batch_errors_emits_prefilled_retry_and_self_sufficient_receipt() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-edit-ux-{}", uuid::Uuid::new_v4()));
         let store = std::sync::Arc::new(kino_store::Store::open(&dir).expect("store"));
         let mut doc = kino_schema::create_document();

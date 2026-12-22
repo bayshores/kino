@@ -139,6 +139,7 @@ mod sound_library;
 mod sound_map;
 mod sound_rank;
 mod sound_search;
+mod sound_sheet;
 mod soundtrack_finder;
 mod speech_measure;
 mod stabilize_op;
@@ -9031,6 +9032,12 @@ done
             assert!(sound.text.contains("\nmix check: passed"), "{}", sound.text);
             assert!(sound.data["images"][0]["data"].is_string());
         }
+        let silent = look(json!({ "mode": "audio" })).await.expect("no sound");
+        assert!(
+            silent.text.starts_with("nothing sounds here"),
+            "{}",
+            silent.text
+        );
         let lines = look(json!({ "mode": "motion", "ref": "lines" }))
             .await
             .expect("lines heard");

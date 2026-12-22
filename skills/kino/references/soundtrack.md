@@ -98,8 +98,10 @@ A video of 10 s or more with no song under it is never silent by accident:
 - Search found nothing: `waive_check {code:"no_music", target:"*", reason}`. The person asked
   for silence: add `quote` (their words). Your own waiver never skips measuring found songs.
 
-## Hear the mix in numbers
+## See the mix, and hear it in numbers
 
+`look {mode:"audio", from?, to?, layer?}` draws it: frames, every pitch of the mix under them, a row for
+each layer, and in words the cuts nothing starts on. Does it fill, thin out and stop where the story does?
 `look {mode:"motion", ref:"sound"}` (the CLI also takes `mode:"sound"`) measures the mix (nothing
 is played): short-term loudness every 0.5 s (`st:`), each beat's level, each spoken line in LU over
 the music (under 6 is flagged; 8 to 10 is good), the songs' sections and the ducking dips, one graph.

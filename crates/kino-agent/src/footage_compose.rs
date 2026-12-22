@@ -5294,6 +5294,7 @@ mod tests {
 
     #[tokio::test]
     async fn hypothesis_b_end_to_end_dna_transfer_diverges_with_zero_hard_defects() {
+        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{
             AccentDna, ActDna, ActRole, CameraCurveDna, CameraMoveKind, ColorSpace, GradeDna,
@@ -6110,6 +6111,7 @@ mod tests {
     #[tokio::test]
     async fn notes_try_auto_synthesizes_three_executable_contrasting_sketches_with_zero_hard_defects()
      {
+        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 
@@ -6297,6 +6299,7 @@ mod tests {
 
     #[tokio::test]
     async fn notes_try_kind_sound_returns_three_contrasting_non_game_auditions() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = TempDir::new("p4-sound-audition");
         let store = Arc::new(kino_store::Store::open(dir.path()).expect("store"));
         let mut cfg = crate::ServiceConfig::new(dir.path());
@@ -6403,6 +6406,7 @@ mod tests {
 
     #[tokio::test]
     async fn ten_consecutive_saas_briefs_diverge_across_house_memory_with_zero_hard_defects() {
+        let _perf = crate::tests::perf_gate().read().await;
         use kino_quality::{CheckContext, CheckOptions, Severity, check_scene};
         use kino_schema::{ColorSpace, LayerType};
 

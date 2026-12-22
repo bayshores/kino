@@ -746,7 +746,7 @@ fn shown(picture: &[Seen], at: f64) -> String {
 
 /// Where a new sound starts, as (10 ms tick, how hard it hits): by what rises in the spectrum, so
 /// a drum is found while the one before it still rings.
-fn sharp_starts(samples: &[f32], hz: usize) -> Vec<(usize, f32)> {
+pub(crate) fn sharp_starts(samples: &[f32], hz: usize) -> Vec<(usize, f32)> {
     use kino_audio_plan::beats::{find_onsets, onset_strength, weigh_onsets};
     // Silence before it, so a hit on the first sample is a rise too.
     let lead = hz / 5;
@@ -1001,9 +1001,21 @@ mod tests {
             "dur": 0.4, "params": { "high": 440 }, "code": code }))
         .await;
         assert!(said.contains("sound \"ping\""), "{said}");
+        assert!(said.contains("next: look {\"mode\":\"audio\"}"), "{said}");
         assert_eq!(layers.len(), 1);
         let first = &layers[0];
         assert_eq!((first.media_start, first.media_duration), (0.5, 0.4));
+
+        // The sound is drawn at its place, with the frames over it.
+        let look = json!({ "project": project, "mode": "audio", "to": 2 });
+        let caller = CallerContext::for_channel("test");
+        let drawn = (svc.call(ToolVerb::Look, look, caller).await).expect("look");
+        assert!(
+            drawn.text.contains("1 sharp starts: 0.5 s"),
+            "{}",
+            drawn.text
+        );
+        assert!(drawn.data["images"][0]["data"].is_string());
 
         // The code and the place stay; the file is a new one.
         let (_, layers) =

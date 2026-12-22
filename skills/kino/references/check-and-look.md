@@ -22,7 +22,7 @@ Contents: Check · Looking · Review before final · Building in order
 - `flashing` lists every flashing span of the scene in one line (times, layer, flashes a second). `luma_jump`: a program that switches half the picture or more in one frame is a cut.
 - With sound in the scene, `check` adds a `mix:` line: each place the mix passes the master
   limiter at loudness `"off"` (time, dB over, layers, xN to clear it), then what the default
-  `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6).
+  `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6). `look {mode:"audio"}` draws the sound under its frames.
 - `check` and `look` review print `bare background @T s` (time, frames, color, brightness, closing call) where background shows between shots or at scene ends (fades or text cards excluded).
 - `bare strip`: full-frame picture leaves an edge uncovered for its shot (gives edge, px, scale or x/y fix). Facts never block.
 - Counts line (`status`, receipts, `check`): `err, warn`, open finding names, `N waived` + waived names, plus `· N warn stop(s) a final render (rule xN)`.

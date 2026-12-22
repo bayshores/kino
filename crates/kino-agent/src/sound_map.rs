@@ -248,7 +248,7 @@ pub(crate) fn line_levels(map: &SoundMap) -> Vec<LineLevel> {
         .collect()
 }
 
-fn is_sound_layer(layer: &Layer) -> bool {
+pub(crate) fn is_sound_layer(layer: &Layer) -> bool {
     matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
 }
 
@@ -896,6 +896,26 @@ fn music_block(svc: &AgentService, scene: &Scene) -> String {
     format!("\n{}", block.join("\n"))
 }
 
+/// When the picture changes shot, from the quality model (no render).
+pub(crate) fn shot_changes(svc: &AgentService, doc: &Document, scene: &Scene) -> Vec<f64> {
+    let media = StageMedia::new(svc.media());
+    let mut fonts = kino_text::FontRegistry::with_bundled();
+    media.register_fonts(&mut fonts, doc);
+    let options = kino_quality::check_view::CheckViewOptions {
+        fonts: Some(&fonts),
+        fps: None,
+        reuse: true,
+    };
+    kino_quality::check_view::create_check_view(doc, &scene.id, &options)
+        .map(|view| {
+            kino_quality::techniques::plate_changes(&view)
+                .into_iter()
+                .map(|change| change.at)
+                .collect::<Vec<f64>>()
+        })
+        .unwrap_or_default()
+}
+
 /// `look {mode:"sound"}` and `look {mode:"motion", ref:"sound"}` (`soundLook`): the map's text and
 /// graph, then the songs' music maps and joins. Reads the project, never writes it.
 #[allow(clippy::too_many_arguments)]
@@ -928,23 +948,7 @@ pub(crate) async fn look_sound(
                 })
         })
         .collect();
-    // The shot changes, from the quality model (no render).
-    let media = StageMedia::new(svc.media());
-    let mut fonts = kino_text::FontRegistry::with_bundled();
-    media.register_fonts(&mut fonts, doc);
-    let options = kino_quality::check_view::CheckViewOptions {
-        fonts: Some(&fonts),
-        fps: None,
-        reuse: true,
-    };
-    let cuts = kino_quality::check_view::create_check_view(doc, &scene.id, &options)
-        .map(|view| {
-            kino_quality::techniques::plate_changes(&view)
-                .into_iter()
-                .map(|change| change.at)
-                .collect::<Vec<f64>>()
-        })
-        .unwrap_or_default();
+    let cuts = shot_changes(svc, doc, scene);
     let duration = scene.duration;
     let mut edges: Vec<f64> = Vec::new();
     for layer in &scene.layers {

@@ -1476,6 +1476,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_workspace_next_uses_create_and_valid_json() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-empty-{}", uuid::Uuid::new_v4()));
         let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("open svc");
         let resp = handle_status(&svc, &json!({}), &CallerContext::for_channel("test"))
@@ -1614,6 +1615,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_with_video_media_routes_to_compose_footage() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1724,6 +1726,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_scene_next_includes_all_three_imported_project_videos() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-3vid-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
@@ -1867,6 +1870,7 @@ mod tests {
 
     #[tokio::test]
     async fn pre_action_status_cheat_sheet_includes_all_clips_spans_contrast_and_stays_compact() {
+        let _perf = crate::tests::perf_gate().read().await;
         let dir = std::env::temp_dir().join(format!("kino-status-sheet-{}", uuid::Uuid::new_v4()));
         let store = Arc::new(kino_store::Store::open(&dir).expect("open store"));
         let mut doc = create_document();
