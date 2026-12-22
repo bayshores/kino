@@ -878,6 +878,12 @@ pub fn apply_project_update(
             "shutterAngle" => {
                 document.shutter_angle = normalize_shutter_angle(Some(value))?;
             }
+            "duration" => {
+                return Err(OpsError::Operation(
+                    "The length belongs to a scene: update_scene {scene, properties:{duration}} (seconds)."
+                        .to_string(),
+                ));
+            }
             other => {
                 return Err(OpsError::Operation(format!(
                     "update_project can change name, videoType, rhythm, fps, shutterAngle; not {other}."

@@ -68,7 +68,7 @@ fn shot_picks(kind: &str) -> Vec<Pick> {
             "type",
             "logo-settle",
             "agent-launch@50.4",
-            "a quiet end",
+            "as a quiet end",
         )],
         "change" => vec![
             pick("transition", "whip", "calendar-launch@19.95", ""),

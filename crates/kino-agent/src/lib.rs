@@ -3290,6 +3290,13 @@ mod tests {
             Some(json!({ "lufs": -20.0, "why": "median of 1 saved reference (r1 -20)" }))
         );
         assert_eq!(crate::try_clips::asked_loudness(&[]), None);
+        // References saved after the film was built leave its level alone.
+        let mut late = state.clone();
+        late.extra.insert(
+            "firstBuild".into(),
+            json!({ "rev": 1, "saved": [], "studied": [] }),
+        );
+        assert!(crate::references::saved_loudness(&svc.config().data_dir, &late).is_empty());
         // Without one, the round levels to its loudest sketch, inside -30 to -6 LUFS.
         let loudest = crate::try_clips::loudest_level;
         assert_eq!(loudest(&[Some(-19.0), None, Some(-15.3)]), Some(-15.3));
@@ -8098,7 +8105,7 @@ done
             (refused.code.as_str(), refused.message.as_str()),
             (
                 "move_needed",
-                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). A film meant to be plain says why on one of them instead (move {none:\"<3 words or more>\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
+                "board refused: no designed move on the hook or payoff (shots 1, 3). Give one of shots 1, 3 a move of its own {kind, own:\"<what happens, made of what>\"} (built as a GPU program), or a designed one {kind, name, ref} (library {topic:\"moves\"}), then ask again; every other shot can stay a plain cut (move {none:\"cut\"}). A film meant to be plain says why on one of them instead (move {none:\"<3 words or more>\"}). Fits: shot 1 (hook, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25); shot 3 (payoff, last shot): type logo-settle as a quiet end (agent-launch@50.4) or transition whip (calendar-launch@19.95)."
             )
         );
         // A written reason to stay plain is a choice made, as a documentary makes it.
