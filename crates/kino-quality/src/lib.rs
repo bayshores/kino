@@ -4,6 +4,7 @@
 pub mod auto_fix;
 pub mod catalog;
 pub mod check_view;
+mod drawn_cuts;
 mod flashing;
 pub mod flow;
 pub mod made_share;
@@ -40,7 +41,8 @@ pub use pixels::{
     slab_share,
 };
 pub use programs::{
-    ProbeStore, ProgramCost, ProgramFacts, ProgramReport, ProgramTime, has_program,
+    ProbeStore, ProgramCost, ProgramFacts, ProgramReport, ProgramTime, drawn_cuts, has_program,
+    printed_texts,
 };
 pub use signatures::{
     LayoutMoment, LayoutShape, LayoutSignature, MIN_SHOTS, SIGNATURE_VERSION, STRUCTURE_VERSION,

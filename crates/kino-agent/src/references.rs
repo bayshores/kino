@@ -2239,12 +2239,19 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         files.insert(shot.media.clone(), file);
     }
     // The drift, range and skeleton gap lines, read before the rows' frames.
-    let above = reference_lines(svc, project_id, rev, &doc, state, &records).await?;
+    let first = doc.scenes.iter().find(|scene| !scene.is_component);
+    let cuts = match first {
+        Some(scene) => crate::check::drawn_cuts_for(svc, &doc, scene).await,
+        None => Vec::new(),
+    };
+    let above = reference_lines(svc, project_id, rev, &doc, &cuts, state, &records).await?;
     let seen_labels = saved.seen.clone();
     let media = StageMedia::new(svc.media());
     let pid = project_id.to_string();
     let dir = data_dir.clone();
     let versus_doc = Arc::clone(&doc);
+    let drawn_cuts = cuts.clone();
+    let programs = first.is_some_and(|scene| kino_quality::has_program(&doc, scene));
     let plan = tokio::task::spawn_blocking(move || -> Result<VersusPlan, AgentError> {
         let scene_refs: Vec<&Scene> = scenes.iter().collect();
         let refs: Vec<VersusRef> = refs
@@ -2280,13 +2287,22 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                 if !shot.cue.is_finite() || shot.dur.is_nan() || shot.dur <= 0.0 {
                     continue;
                 }
-                moments.push(Moment {
-                    start: shot.cue,
-                    end: shot.cue + shot.dur,
-                    at: round2(shot.cue + shot.dur / 2.0),
-                    shot: Some(index + 1),
-                });
-                kinds.insert(index + 1, board_shot_kind(board, index, &file_of));
+                // One moment for each picture its programs draw.
+                for (start, end) in
+                    crate::skeleton::cut_at(shot.cue, shot.cue + shot.dur, &drawn_cuts)
+                {
+                    moments.push(Moment {
+                        start,
+                        end,
+                        at: round2((start + end) / 2.0),
+                        shot: Some(index + 1),
+                    });
+                }
+                // A shot without media is type on a card, unless a program draws it: then its
+                // pixels say.
+                if shot.media != "none" || !programs {
+                    kinds.insert(index + 1, board_shot_kind(board, index, &file_of));
+                }
             }
             let pin_of = |shot: Option<usize>| pins.iter().find(|pin| Some(pin.shot) == shot);
             // One row for each pinned moment (the first shot that pins it).
@@ -2320,7 +2336,9 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                     _ => row.moment.at,
                 };
                 let kind = row.moment.shot.and_then(|shot| kinds.get(&shot).copied());
-                let pin = if row.extra {
+                // A pin is on the first picture of its shot.
+                let first = moments.iter().find(|m| m.shot == row.moment.shot);
+                let pin = if row.extra || first.is_none_or(|m| m.start < row.moment.start) {
                     None
                 } else {
                     pin_of(row.moment.shot).cloned()
@@ -2415,7 +2433,14 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                     .collect()
             })
             .collect();
-        let soft = soft_accent_lines(&mine, &theirs);
+        let glows = (versus_doc.scenes.iter())
+            .flat_map(|scene| &scene.layers)
+            .flat_map(|layer| kino_anim::animation_tree_entries(&layer.animations, true, false))
+            .flatten()
+            .any(|entry| {
+                matches!(&entry.animation, kino_schema::Animation::Effect(e) if e.effect == "glow")
+            });
+        let soft = soft_accent_lines(&mine, &theirs, glows);
         let seen: Vec<Option<String>> = pairs
             .iter()
             .map(|pair| {
@@ -2630,7 +2655,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         })
         .collect();
     let (dna_lines, dna_deltas) =
-        crate::ref_dna::format_versus_dna_deltas(&doc, &edit_tiles, &ref_dnas);
+        crate::ref_dna::format_versus_dna_deltas(&doc, &cuts, &edit_tiles, &ref_dnas);
     if !dna_lines.is_empty() {
         lines.extend(dna_lines);
     }
@@ -2663,6 +2688,7 @@ async fn reference_lines(
     project_id: &str,
     rev: u64,
     doc: &Arc<Document>,
+    drawn_cuts: &[f64],
     state: &AgentState,
     records: &[(String, Option<RefRecord>)],
 ) -> Result<Vec<String>, AgentError> {
@@ -2741,7 +2767,7 @@ async fn reference_lines(
             "inside your {measured} references in brightness, contrast, dark share, text per 10 s, voice."
         ));
     }
-    let ours = crate::skeleton::edit_shots(doc);
+    let ours = crate::skeleton::edit_shots(doc, drawn_cuts);
     for (id, record) in records.iter().take(SKELETON_REFS) {
         let Some(record) = record else {
             continue;
@@ -2982,8 +3008,8 @@ fn versus_seen(state: &AgentState, rev: u64) -> bool {
 
 /// The final render's reference gate, run last as the original does: no saved reference on a
 /// scene of 5 s or more refuses `reference_needed`; saved but this revision not yet seen beside
-/// them runs look versus inside the call and returns its lines for the receipt. The person's own
-/// calls, stills, cut-short renders and a `reference` waiver skip it.
+/// them runs look versus inside the call and says where the picture is: what differs, and what
+/// would bring it nearer, is said only when look versus is asked for. The person's own calls, stills, cut-short renders and a `reference` waiver skip it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reference_gate(
     svc: &AgentService,
@@ -3059,8 +3085,8 @@ pub(crate) async fn reference_gate(
         Ok(answer) => {
             record_versus(svc, project_id, rev).await?;
             Ok(Ok(format!(
-                "\nkino ran look versus for rev {rev} (the reference gate):\n{}",
-                answer.text
+                "\nrev {rev} beside your saved references: {}. look {{mode:\"versus\"}} says what differs.",
+                answer.data["path"].as_str().unwrap_or_default()
             )))
         }
         Err(error) => Ok(Err(ToolResponse::error(

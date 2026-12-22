@@ -964,6 +964,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         compile(&still_code(code))?;
     }
     header.depth = (stepped.bits | drawn.bits) & (1 << binding::DEPTH) != 0;
+    header.see_through = header.shots
+        || drawn.bits & (1 << binding::BEHIND) != 0
+        || ((has_scatter || has_bend) && !header.keep);
     // Held still, it does not move with the music either.
     header.hears_sound = !header.only_still && uses(&module, &info, &SOUND);
     header.hears_beat = !header.only_still && uses(&module, &info, &BEAT);

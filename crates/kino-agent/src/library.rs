@@ -1493,10 +1493,66 @@ fn op_examples() -> &'static BTreeMap<String, Value> {
     })
 }
 
+/// The ops that take a field called `name`, for one who knows what to set but not the op that sets
+/// it ("rhythm", "set_rhythm"). None for a field many ops have: it tells nothing. A value or a
+/// word of a row's note is no field.
+pub(crate) fn ops_with_field(name: &str) -> Vec<&'static str> {
+    let name = name.strip_prefix("set_").unwrap_or(name);
+    let has = |fields: &str| {
+        fields
+            .split(['{', ','])
+            .flat_map(|part| part.split(" | "))
+            .filter_map(|part| part.split(['?', ':', '}']).next())
+            .any(|field| field.trim() == name)
+    };
+    let mut found = Vec::new();
+    for (op, (fields, _)) in op_rows() {
+        if has(fields.trim_start_matches(op.as_str())) {
+            found.push(op.as_str());
+        }
+    }
+    if found.len() > 3 { Vec::new() } else { found }
+}
+
+/// " Ops named like it: make_sound, place_sounds." for a field that is a word of other ops' names:
+/// one of them may be what was meant. "" without one.
+pub(crate) fn ops_named_like(name: &str) -> String {
+    let one = |word: &str| word.strip_suffix('s').unwrap_or(word).to_string();
+    let name = one(name.strip_prefix("set_").unwrap_or(name));
+    let alike: Vec<String> = all_known_ops()
+        .into_iter()
+        .filter(|op| op.split('_').any(|part| one(part) == name))
+        .take(6)
+        .collect();
+    if alike.is_empty() {
+        String::new()
+    } else {
+        format!(" Ops named like it: {}.", alike.join(", "))
+    }
+}
+
 fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     let all_ops = all_known_ops();
     if let Some(wanted) = name {
         let Some(matched) = known_op(wanted) else {
+            let setters = ops_with_field(wanted);
+            if let Some(first) = setters.first() {
+                let field = wanted.strip_prefix("set_").unwrap_or(wanted);
+                let mut text = format!("{field} is a field, set by:");
+                for op in &setters {
+                    text.push_str(&format!("\n{}", op_rows()[*op].0));
+                    if let Some(example) = op_examples().get(*op) {
+                        text.push_str(&format!("\n  edit {}", json!({ "ops": [example] })));
+                    }
+                }
+                let alike = ops_named_like(wanted);
+                if !alike.is_empty() {
+                    text.push_str(&format!("\n{}", alike.trim_start()));
+                }
+                let data = json!({ "topic": "op", "field": field, "ops": setters });
+                return Ok(ToolResponse::ok(data, text)
+                    .with_next(format!("library {{topic:\"op\", name:\"{first}\"}}")));
+            }
             let near = closest(wanted, &all_ops, 3);
             let hint = if near.is_empty() {
                 String::new()
@@ -1903,6 +1959,18 @@ mod tests {
         // Another word for an op answers with the op, and a row's note comes along.
         let other = topic_op(Some("set_text"), "").expect("op");
         assert_eq!(other.data["name"], json!("update_layer"));
+        // A field's name, or a made-up op for it, answers with the ops that set it.
+        for word in ["rhythm", "set_rhythm"] {
+            let rhythm = topic_op(Some(word), "").expect("a field").text;
+            for call in ["\"rhythm\":true", "\"rhythm\":{\"bpm\":120"] {
+                assert!(rhythm.contains(call), "{rhythm}");
+            }
+        }
+        assert!(topic_op(Some("layer"), "").is_err());
+        // A word of a row's prose is no field, and an op with the word in its name is shown too.
+        assert!(topic_op(Some("caption"), "").is_err());
+        let sound = topic_op(Some("sound"), "").expect("a field").text;
+        assert!(sound.contains("Ops named like it: make_sound"), "{sound}");
         let fade = topic_op(Some("add_animation"), "").expect("op").text;
         assert!(
             fade.contains("spring?") && fade.contains("easing?"),

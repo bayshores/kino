@@ -4,7 +4,7 @@
 
 use crate::check_view::{CheckView, ViewItem, is_text, overlap_area};
 use crate::pixels::{CachedFrameProvider, RenderFrameRequest, RgbaFrame, scaled_dims};
-use crate::programs::{over, touching};
+use crate::programs::{over, see_through, touching};
 use crate::types::{Finding, FixSpec, Rect};
 
 /// Width of the pictures the layers are looked for in.
@@ -27,6 +27,7 @@ pub(crate) fn buried(view: &CheckView, item: &ViewItem, index: usize) -> bool {
             && f64::from(top.samples.opacity[index]) * top.paint_alpha.unwrap_or(1.0) >= 0.9
             && view.frame_share(view.visible_box_at(top, index)) >= 0.95
             && !chain.iter().any(|up| up.id == top.id)
+            && !see_through(view, top, index)
     })
 }
 
@@ -139,6 +140,27 @@ pub(crate) fn stands(
             || buried(view, item, from)
         {
             return false;
+        }
+    }
+    // Whether a program's picture hides what is under it only the drawn frame can say.
+    if matches!(
+        finding.rule.as_str(),
+        "covered_layer" | "overlay_covers_subject"
+    ) && let Some(other) = named(&finding.other_id)
+    {
+        let (top, under) = if item.z > other.z {
+            (item, other)
+        } else {
+            (other, item)
+        };
+        let mut moments = vec![usize::midpoint(from, to), from, to];
+        moments.dedup();
+        if moments.iter().any(|&index| over(view, top, index)) {
+            return provider.is_some_and(|provider| {
+                !moments
+                    .iter()
+                    .any(|&index| shows_at(view, provider, under, index).is_some())
+            });
         }
     }
     let placed = matches!(

@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use kino_anim::{PROGRAM_EFFECT, animation_tree_entries};
 use kino_schema::{Animation, Document, LayerType, Scene};
 
-use crate::check_view::{CheckView, ViewItem};
+use crate::check_view::{CheckView, CheckViewOptions, ViewItem, create_check_view};
+use crate::drawn_cuts::{MOST_FILLED, cuts_in, drawn_at, missing};
 use crate::flashing::{Cells, Flashes, flashes_in};
 use crate::pixels::{
     FLASH_FINE, FLASH_WIDTH, FlashSpan, FrameProvider, RenderFrameRequest, RgbaFrame, scaled_dims,
@@ -38,7 +39,7 @@ const WINDOW_SECONDS: f64 = 1.2;
 /// Seconds between two frames compared for motion (`script_motion.rs` says why 0.45).
 const MOTION_STEP: f64 = 0.45;
 /// `script_frames`' bar for a changed picture: 0.5% of the pixels, moved over 24 levels.
-const MOVED_LEVELS: u8 = 24;
+pub(crate) const MOVED_LEVELS: u8 = 24;
 const MOVED_SHARE: f64 = 0.005;
 /// Width at which a flash seen in smaller pictures has to show too: texture finer than their pixels
 /// flickers in them and not in the film.
@@ -101,16 +102,35 @@ pub struct ProgramReport {
     pub moving: Vec<(f64, f64)>,
     /// Every stretch with more flashes a second than allowed, gone when the programs are off.
     pub flashes: Vec<FlashSpan>,
+    /// Where the drawn picture becomes another one and no other layer's timing says so, in seconds.
+    pub cuts: Vec<f64>,
     /// Why some pictures could not be drawn, for a reason other than a program's own error.
     pub unchecked: Option<String>,
     /// Seconds a program is on, and how many of them were read at the output rate.
     pub seconds: (f64, f64),
 }
 
-/// Kept reports: the newest [`ProbeStore::MOST`], the oldest out first.
+/// Kept reports, and the cuts alone for those who ask no more: the newest [`ProbeStore::MOST`] of
+/// each, the oldest out first.
 #[derive(Default)]
 pub struct ProbeStore {
     kept: Mutex<Vec<(u64, Arc<ProgramReport>)>>,
+    cuts: Mutex<Vec<(u64, Vec<f64>)>>,
+}
+
+fn kept_at<T: Clone>(list: &Mutex<Vec<(u64, T)>>, key: u64) -> Option<T> {
+    let kept = list.lock().ok()?;
+    let found = kept.iter().find(|(at, _)| *at == key);
+    found.map(|(_, value)| value.clone())
+}
+
+fn keep_at<T>(list: &Mutex<Vec<(u64, T)>>, key: u64, value: T) {
+    if let Ok(mut kept) = list.lock() {
+        kept.retain(|(at, _)| *at != key);
+        kept.push((key, value));
+        let over = kept.len().saturating_sub(ProbeStore::MOST);
+        kept.drain(..over);
+    }
 }
 
 impl ProbeStore {
@@ -119,22 +139,7 @@ impl ProbeStore {
     pub const fn new() -> Self {
         Self {
             kept: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn get(&self, key: u64) -> Option<Arc<ProgramReport>> {
-        let kept = self.kept.lock().ok()?;
-        kept.iter()
-            .find(|(at, _)| *at == key)
-            .map(|(_, report)| Arc::clone(report))
-    }
-
-    fn keep(&self, key: u64, report: &Arc<ProgramReport>) {
-        if let Ok(mut kept) = self.kept.lock() {
-            kept.retain(|(at, _)| *at != key);
-            kept.push((key, Arc::clone(report)));
-            let over = kept.len().saturating_sub(Self::MOST);
-            kept.drain(..over);
+            cuts: Mutex::new(Vec::new()),
         }
     }
 }
@@ -184,13 +189,51 @@ pub(crate) fn inputs_of(scene: &Scene) -> Vec<(String, String)> {
     found
 }
 
+/// Each layer whose program draws lettering, beside the text it draws: a text it reads, alone or in
+/// a group, or one that a layer it reads draws.
+pub fn printed_texts(scene: &Scene) -> Vec<(String, String)> {
+    let inputs = inputs_of(scene);
+    let mut found = Vec::new();
+    for reader in inputs
+        .iter()
+        .map(|(reader, _)| reader)
+        .collect::<BTreeSet<_>>()
+    {
+        let mut open = vec![reader.as_str()];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = open.pop() {
+            for (_, read) in inputs.iter().filter(|(by, _)| by == id) {
+                let parts = (scene.layers.iter())
+                    .filter(|one| one.id == *read || one.parent_id.as_ref() == Some(read));
+                for part in parts.filter(|part| seen.insert(part.id.as_str())) {
+                    if part.layer_type == LayerType::Text && !part.text.trim().is_empty() {
+                        found.push((reader.clone(), part.id.clone()));
+                    }
+                    open.push(&part.id);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The share of the picture a program changes near a time: its compared moment nearest to it.
+pub(crate) fn changes_near(view: &CheckView, effect: &ViewEffect, time: f64) -> Option<f64> {
+    let report = view.programs.as_ref()?;
+    let facts = (report.programs.iter())
+        .find(|facts| Some(&facts.animation_id) == effect.animation_id.as_ref())?;
+    let nearest =
+        (facts.moments.iter()).min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))?;
+    Some(nearest.1)
+}
+
 /// Whether the program is on the picture at a time (its first and last frames may hold).
 fn on_at(effect: &ViewEffect, time: f64) -> bool {
     (effect.hold_before || time >= effect.start) && (effect.hold_after || time < effect.end)
 }
 
 /// Whether a program on `item` itself is on at a sample.
-fn on_item(view: &CheckView, item: &ViewItem, index: usize) -> bool {
+pub(crate) fn on_item(view: &CheckView, item: &ViewItem, index: usize) -> bool {
     effects_of(view).any(|effect| effect.item_id == item.id && on_at(effect, view.times[index]))
 }
 
@@ -232,6 +275,19 @@ pub fn fills_at(view: &CheckView, index: usize, share: f64) -> bool {
             .min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))
             .is_some_and(|moment| moment.2 >= share)
     })
+}
+
+/// Whether a program on `item` or on a group it is in shows what lies under it at a sample, so the
+/// layer hides nothing for certain, however solid its box is.
+pub(crate) fn see_through(view: &CheckView, item: &ViewItem, index: usize) -> bool {
+    let mut open = effects_of(view)
+        .filter(|effect| effect.see_through && on_at(effect, view.times[index]))
+        .peekable();
+    if open.peek().is_none() {
+        return false;
+    }
+    let chain = view.chain_of(item);
+    open.any(|effect| chain.iter().any(|up| up.id == effect.item_id))
 }
 
 /// Whether a program on `item` or on a group it is in is on at a sample.
@@ -291,7 +347,39 @@ struct Probe<'a> {
     whole: Vec<(u64, RgbaFrame)>,
 }
 
-impl Probe<'_> {
+impl<'a> Probe<'a> {
+    fn new(view: &'a CheckView, provider: &'a dyn FrameProvider, effects: &[&ViewEffect]) -> Self {
+        let programs = effects.iter().map(|effect| ProgramFacts {
+            item_id: effect.item_id.clone(),
+            animation_id: effect.animation_id.clone().unwrap_or_default(),
+            name: effect.name.clone().unwrap_or_default(),
+            ..ProgramFacts::default()
+        });
+        Self {
+            view,
+            provider,
+            programs: programs.collect(),
+            broken: Vec::new(),
+            unchecked: None,
+            times: Vec::new(),
+            whole: Vec::new(),
+        }
+    }
+
+    /// Tiny frames of the whole scene, in order, up to the first that cannot be drawn.
+    fn draw_ticks(&mut self, ticks: BTreeSet<usize>, rate: f64) -> Vec<(usize, RgbaFrame)> {
+        let mut frames = Vec::with_capacity(ticks.len());
+        for tick in ticks {
+            if self.unchecked.is_some() {
+                break;
+            }
+            if let Some(frame) = self.draw(tick as f64 / rate, FLASH_WIDTH, &[]) {
+                frames.push((tick, frame));
+            }
+        }
+        frames
+    }
+
     fn draw(&mut self, time: f64, width: u32, without: &[String]) -> Option<RgbaFrame> {
         self.draw_showing(time, width, without, &[])
     }
@@ -428,7 +516,7 @@ fn confirm(probe: &mut Probe<'_>, at: usize, cost: &mut ProgramCost) {
     }
 }
 
-fn apart(a: &RgbaFrame, b: &RgbaFrame, levels: u8) -> Vec<usize> {
+pub(crate) fn apart(a: &RgbaFrame, b: &RgbaFrame, levels: u8) -> Vec<usize> {
     a.pixels
         .as_chunks::<4>()
         .0
@@ -491,26 +579,8 @@ fn ticks_of(on: &[usize], rate: f64) -> (BTreeSet<usize>, usize) {
     (ticks, read.min(on.len()))
 }
 
-/// Measures the programs of `view`, or `None` when it has none. `rate` is the output's frame rate.
-fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> ProgramReport {
-    let effects: Vec<&ViewEffect> = effects_of(view).collect();
-    let mut probe = Probe {
-        view,
-        provider,
-        programs: effects
-            .iter()
-            .map(|effect| ProgramFacts {
-                item_id: effect.item_id.clone(),
-                animation_id: effect.animation_id.clone().unwrap_or_default(),
-                name: effect.name.clone().unwrap_or_default(),
-                ..ProgramFacts::default()
-            })
-            .collect(),
-        broken: Vec::new(),
-        unchecked: None,
-        times: Vec::new(),
-        whole: Vec::new(),
-    };
+/// The samples each program is on at.
+fn spans_of(view: &CheckView, effects: &[&ViewEffect]) -> Vec<Vec<usize>> {
     // A hidden layer's program still counts while another program reads it, so a program with no
     // visible moment is tried whenever it is on.
     let shown = |effect: &ViewEffect, index: usize| {
@@ -519,7 +589,7 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
                 .item_by_id(&effect.item_id)
                 .is_some_and(|item| item.samples.opacity[index] > 0.02)
     };
-    let spans: Vec<Vec<usize>> = effects
+    effects
         .iter()
         .map(|effect| {
             let all = 0..view.times.len();
@@ -530,27 +600,100 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
                 seen
             }
         })
-        .collect();
+        .collect()
+}
 
-    // 1. Tiny frames at the output rate.
+/// The output frames any program is on at.
+fn frames_on(view: &CheckView, spans: &[Vec<usize>], rate: f64) -> Vec<usize> {
     let count = (view.duration * rate).round().max(1.0) as usize;
     let mut wanted = vec![false; view.times.len()];
     for &index in spans.iter().flatten() {
         wanted[index] = true;
     }
-    let on: Vec<usize> = (0..count)
+    (0..count)
         .filter(|&tick| wanted[view.frame_at(tick as f64 / rate)])
-        .collect();
-    let (ticks, read) = ticks_of(&on, rate);
-    let mut frames: Vec<(usize, RgbaFrame)> = Vec::with_capacity(ticks.len());
-    for tick in ticks {
-        if probe.unchecked.is_some() {
+        .collect()
+}
+
+/// The cuts among `frames` and the frames between them it takes to tell, and whether those were
+/// more than [`MOST_FILLED`]: then some cuts are missing.
+fn cuts_among(probe: &mut Probe<'_>, frames: &[(usize, RgbaFrame)], rate: f64) -> (Vec<f64>, bool) {
+    let mut all = frames.to_vec();
+    loop {
+        let room = MOST_FILLED.saturating_sub(all.len() - frames.len());
+        let missing = missing(probe.view, &all, rate, room);
+        let drawn = probe.draw_ticks(missing, rate);
+        if drawn.is_empty() {
             break;
         }
-        if let Some(frame) = probe.draw(tick as f64 / rate, FLASH_WIDTH, &[]) {
-            frames.push((tick, frame));
-        }
+        all.extend(drawn);
+        all.sort_by_key(|frame| frame.0);
     }
+    let ran_out = all.len() - frames.len() >= MOST_FILLED;
+    (cuts_in(probe.view, &all, rate), ran_out)
+}
+
+/// Where the picture of a scene with programs becomes another one inside a layer, in seconds: for
+/// an answer that counts shots and needs nothing else of the programs. Taken from what is kept,
+/// else read from tiny frames, one each [`MOTION_STEP`] and all of them where the picture changes. A
+/// long fast montage changes everywhere: it is read from the frames a check draws.
+pub fn drawn_cuts(
+    document: &Document,
+    scene: &Scene,
+    provider: &dyn FrameProvider,
+    rate: f64,
+    store: &ProbeStore,
+) -> Vec<f64> {
+    if !has_program(document, scene) {
+        return Vec::new();
+    }
+    let key = key_of(document, &scene.id, rate, None);
+    if let Some(cuts) = kept_at(&store.cuts, key) {
+        return cuts;
+    }
+    let options = CheckViewOptions {
+        fps: None,
+        reuse: true,
+        fonts: None,
+    };
+    let Ok(view) = create_check_view(document, &scene.id, &options) else {
+        return Vec::new();
+    };
+    let effects: Vec<&ViewEffect> = effects_of(&view).collect();
+    let mut probe = Probe::new(&view, provider, &effects);
+    let drawn = drawn_at(&view);
+    let mut on = frames_on(&view, &spans_of(&view, &effects), rate);
+    on.retain(|&tick| drawn[view.frame_at(tick as f64 / rate)]);
+    let step = ((MOTION_STEP * rate).round() as usize).max(1);
+    let thin = on.len().div_ceil(step * MOST_FRAMES).max(1);
+    let ticks = on
+        .iter()
+        .copied()
+        .step_by(step * thin)
+        .chain(on.last().copied());
+    let frames = probe.draw_ticks(ticks.collect(), rate);
+    let (mut cuts, ran_out) = cuts_among(&mut probe, &frames, rate);
+    if ran_out {
+        let frames = probe.draw_ticks(ticks_of(&on, rate).0, rate);
+        cuts = cuts_among(&mut probe, &frames, rate).0;
+    }
+    if probe.unchecked.is_none() && probe.broken.is_empty() {
+        keep_at(&store.cuts, key, cuts.clone());
+    }
+    cuts
+}
+
+/// Measures the programs of `view`. `rate` is the output's frame rate.
+fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> ProgramReport {
+    let effects: Vec<&ViewEffect> = effects_of(view).collect();
+    let mut probe = Probe::new(view, provider, &effects);
+    let spans = spans_of(view, &effects);
+
+    // 1. Tiny frames at the output rate.
+    let on = frames_on(view, &spans, rate);
+    let (ticks, read) = ticks_of(&on, rate);
+    let frames = probe.draw_ticks(ticks, rate);
+    let cuts = cuts_among(&mut probe, &frames, rate).0;
 
     // 2. Each program on and off.
     for (at, span) in spans.iter().enumerate() {
@@ -596,6 +739,7 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
         programs: probe.programs,
         moving,
         flashes,
+        cuts,
         unchecked: probe.unchecked,
         seconds: (on.len() as f64 / rate, read as f64 / rate),
     }
@@ -722,6 +866,8 @@ fn flashes_of(
             stretches = flashes_in(&frames, rate);
         }
     }
+    // What a viewer sees; the rest only finds who makes it.
+    let finished = stretches.clone();
     let view = probe.view;
     let id = |effect: &ViewEffect| effect.animation_id.clone().unwrap_or_default();
     let on = |effect: &ViewEffect, tick: usize| {
@@ -790,6 +936,14 @@ fn flashes_of(
             stretches = flashes_in(&frames, rate);
             continue;
         };
+        // With another program left out, this one may flash where the finished picture hides it.
+        let seen = out.is_empty()
+            || [worst.from, worst.peak, worst.to].into_iter().any(|tick| {
+                let time = tick as f64 / rate;
+                let without = probe.draw(time, FLASH_FINE, &[id(cause)]);
+                (probe.draw(time, FLASH_FINE, &[]).zip(without))
+                    .is_some_and(|(a, b)| apart(&a, &b, CHANGED_LEVELS).len() >= CHANGED_PIXELS)
+            });
         out.push(id(cause));
         for (tick, frame) in frames.iter_mut().filter(|f| on(cause, f.0)) {
             if let Some(drawn) = probe.draw(*tick as f64 / rate, FLASH_FINE, &out) {
@@ -797,7 +951,11 @@ fn flashes_of(
             }
         }
         let left = flashes_in(&frames, rate);
-        for was in &stretches {
+        for was in stretches.iter().filter(|_| seen) {
+            let in_film = |f: &&Flashes| f.from <= was.to && f.to >= was.from;
+            let Some(shown) = finished.iter().filter(in_film).max_by_key(|f| f.worst) else {
+                continue;
+            };
             // The part of the stretch it is on for: other programs may carry on with it.
             let own: Vec<usize> = frames
                 .iter()
@@ -817,10 +975,10 @@ fn flashes_of(
                     item_id: cause.item_id.clone(),
                     from: from.saturating_sub(1) as f64 / rate,
                     to: to as f64 / rate,
-                    second: was.second.saturating_sub(1) as f64 / rate,
-                    worst: was.worst,
-                    share: was.share,
-                    place: was.place,
+                    second: shown.second.saturating_sub(1) as f64 / rate,
+                    worst: shown.worst,
+                    share: shown.share,
+                    place: shown.place,
                 });
             }
         }
@@ -832,10 +990,10 @@ fn flashes_of(
 
 /// Names a report by all that decides it: the scene (its programs' code is in it), the other
 /// scenes when components may draw them, the document's other fields, and both frame rates.
-fn key_of(document: &Document, view: &CheckView, rate: f64) -> u64 {
+fn key_of(document: &Document, scene_id: &str, rate: f64, fps: Option<f64>) -> u64 {
     let mut hash = DefaultHasher::new();
     for scene in &document.scenes {
-        if scene.id == view.scene_id || !document.extra.is_empty() {
+        if scene.id == scene_id || !document.extra.is_empty() {
             serde_json::to_string(scene)
                 .unwrap_or_default()
                 .hash(&mut hash);
@@ -844,7 +1002,7 @@ fn key_of(document: &Document, view: &CheckView, rate: f64) -> u64 {
     serde_json::to_string(&(&document.extra, &document.data_lists))
         .unwrap_or_default()
         .hash(&mut hash);
-    (view.scene_id.as_str(), rate.to_bits(), view.fps.to_bits()).hash(&mut hash);
+    (scene_id, rate.to_bits(), fps.map(f64::to_bits)).hash(&mut hash);
     hash.finish()
 }
 
@@ -862,8 +1020,9 @@ pub fn probe_programs(
     }
     // Drawn from here on: motion no longer assumes that an undrawn program moves.
     view.programs = Some(Arc::default());
-    let key = key_of(document, view, rate);
-    let report = store.and_then(|store| store.get(key)).unwrap_or_else(|| {
+    let key = key_of(document, &view.scene_id, rate, Some(view.fps));
+    let kept = store.and_then(|store| kept_at(&store.kept, key));
+    let report = kept.unwrap_or_else(|| {
         let report = Arc::new(measure(view, provider, rate));
         // A failure may come from something outside the scene (a depth map not made yet), so it is
         // asked again.
@@ -872,7 +1031,12 @@ pub fn probe_programs(
         if let Some(store) = store
             && !failed
         {
-            store.keep(key, &report);
+            keep_at(&store.kept, key, Arc::clone(&report));
+            let key = key_of(document, &view.scene_id, rate, None);
+            // Review named its moments by the cuts it read: they stay.
+            if kept_at(&store.cuts, key).is_none() {
+                keep_at(&store.cuts, key, report.cuts.clone());
+            }
         }
         report
     });

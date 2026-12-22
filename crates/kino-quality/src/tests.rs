@@ -694,6 +694,14 @@ fn pixel_luma_jump_and_frozen_picture_and_dark_under_title_and_busy() {
     )
     .unwrap();
     assert!(rep_j.findings.iter().any(|f| f.rule == "luma_jump"));
+    // A finding names frames the video has: its last one is a frame before its end.
+    let last = scene_j.duration - 1.0 / ctx_j.output_fps;
+    for finding in &rep_j.findings {
+        assert!(
+            finding.until.or(finding.at) <= Some(last + 1e-6),
+            "{finding:?}"
+        );
+    }
 
     let busy = FnFrameProvider {
         func: |_sid, _t, w, h| Ok(checkerboard_frame(w, h)),
@@ -4776,10 +4784,21 @@ fn made_effects_get_no_music_advice() {
             ..CheckOptions::default()
         };
         let report = check_scene(&doc, &scene, &opts, &CheckContext::new()).unwrap();
-        report.findings.len()
+        report.findings
     };
-    assert_eq!(one(None), 0);
-    assert_eq!(one(Some(kino_schema::LayerRole::Music)), 2);
+    assert!(one(None).is_empty());
+    let music = one(Some(kino_schema::LayerRole::Music));
+    assert_eq!(music.len(), 2);
+    // The finding names the call that sets the rhythm, ready to send.
+    let rhythm = music.iter().find(|f| f.rule == "no_rhythm");
+    let Some(Some(FixSpec::Hint { text, .. })) = rhythm.map(|f| &f.fix) else {
+        panic!("no hint: {rhythm:?}");
+    };
+    let call = "{op:\"detect_beats\", layer:\"Paper and crickets\", rhythm:true}";
+    assert!(
+        text.contains(call) && text.contains("update_project"),
+        "{text}"
+    );
 }
 
 #[test]

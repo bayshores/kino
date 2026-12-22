@@ -1693,10 +1693,12 @@ pub fn check_luma_jump(
 
     for (from, to, tag, item_id) in windows {
         let k_start = (from * fps - 1e-6).ceil().max(0.0) as i64;
-        let k_end = (to * fps + 1e-6).floor() as i64;
+        // The film's last frame shows one frame before its end.
+        let last = (view.duration * fps).round() as i64 - 1;
+        let k_end = ((to * fps + 1e-6).floor() as i64).min(last);
         let mut points: Vec<(f64, f64)> = Vec::new();
         for k in k_start..=k_end {
-            let t = (k as f64 / fps).min(view.duration);
+            let t = k as f64 / fps;
             if let Ok(frame) = provider.render_with_options(&view.scene_id, t, &req) {
                 points.push((t, brightness(&frame, None)));
             }
@@ -2249,6 +2251,7 @@ fn lies_under<'a>(view: &'a CheckView, facts: &ProgramFacts) -> Option<&'a ViewI
                 );
                 let below = intersection(below, view.frame_rect());
                 top.samples.opacity[index] > 0.99
+                    && !crate::programs::see_through(view, top, index)
                     && overlap_area(above, below) >= below.area() * 0.99
             })
     };

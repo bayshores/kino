@@ -2148,9 +2148,21 @@ pub fn scene_lengths(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> 
 /// `no_rhythm`: a rhythm is declared when there is music.
 pub fn no_rhythm(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let music = |layer: &Layer| super::audio::plays_music(view, ctx, layer);
-    if !view.audio || view.rhythm.is_some() || !view.audio_layers.iter().any(music) {
+    if !view.audio || view.rhythm.is_some() {
         return Vec::new();
     }
+    let Some(song) = view.audio_layers.iter().find(|layer| music(layer)) else {
+        return Vec::new();
+    };
+    // The song as an op can name it: by its name when no other layer has it.
+    let named = (view.scene.layers.iter())
+        .filter(|layer| layer.name == song.name)
+        .count();
+    let song = if named == 1 && !song.name.trim().is_empty() {
+        &song.name
+    } else {
+        &song.id
+    };
     vec![
         Finding::new(
             "no_rhythm",
@@ -2161,9 +2173,10 @@ pub fn no_rhythm(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             ),
         )
         .with_measured("none", "a declared beat")
-        .with_fix(FixSpec::hint(
-            "Set the project's rhythm {bpm, offset} to the music's tempo and first beat.",
-        )),
+        .with_fix(FixSpec::hint(format!(
+            "edit {{ops:[{{op:\"detect_beats\", layer:{}, rhythm:true}}]}} finds the tempo and the first beat and sets them; edit {{ops:[{{op:\"update_project\", properties:{{rhythm:{{bpm:120, offset:0}}}}}}]}} sets numbers you know.",
+            Value::from(song.as_str())
+        ))),
     ]
 }
 

@@ -198,6 +198,31 @@ fn a_program_that_names_a_shot_is_a_transition() {
 }
 
 #[test]
+fn a_program_says_whether_what_is_under_it_can_show() {
+    for (code, wanted) in [
+        (
+            "fn far(uv: vec2f) -> vec4f { return soft_behind(uv, 4.0); }\nfn paint(uv: vec2f) -> vec4f { return far(uv); }",
+            true,
+        ),
+        (
+            "fn paint(uv: vec2f) -> vec4f { return mix(from_shot(uv), to_shot(uv), progress); }",
+            true,
+        ),
+        ("fn scatter(d: Dot) -> Dot { return d; }", true),
+        (
+            "//! keep layer\nfn scatter(d: Dot) -> Dot { return d; }",
+            false,
+        ),
+        (
+            "// not behind(uv)\nfn paint(uv: vec2f) -> vec4f { return vec4f(uv, 0.0, 1.0); }",
+            false,
+        ),
+    ] {
+        assert_eq!(compile(code).unwrap().header.see_through, wanted, "{code}");
+    }
+}
+
+#[test]
 fn an_endless_loop_is_given_an_end() {
     let program = compile("fn paint(uv: vec2f) -> vec4f { var a = 0.0; loop { a += 1.0; if (a < 0.0) { break; } } while (true) { a += 1.0; } return vec4f(a); }").unwrap();
     let counters = program

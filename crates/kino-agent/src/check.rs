@@ -589,6 +589,35 @@ fn ends_likeness_for(
 /// the oldest out first).
 static PROGRAM_PROBES: kino_quality::ProbeStore = kino_quality::ProbeStore::new();
 
+/// Where the programs of `scene` draw another picture (`kino_quality::drawn_cuts`): kept, else read
+/// now. Empty without a program or a GPU.
+pub(crate) fn drawn_cuts(svc: &AgentService, doc: &Document, scene: &Scene) -> Vec<f64> {
+    if !kino_quality::has_program(doc, scene) {
+        return Vec::new();
+    }
+    let media = Arc::new(StageMedia::new(svc.media()));
+    let rate = doc.fps.map_or(30.0, |fps| fps.as_f64());
+    crate::shot_fix_ops::on_big_stack(|| {
+        let Ok(compositor) = media.compositor(doc) else {
+            return Vec::new();
+        };
+        let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
+            .with_external(Arc::clone(&media) as _);
+        kino_quality::drawn_cuts(doc, scene, &provider, rate, &PROGRAM_PROBES)
+    })
+}
+
+/// [`drawn_cuts`] for an async answer.
+pub(crate) async fn drawn_cuts_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Vec<f64> {
+    if !kino_quality::has_program(doc, scene) {
+        return Vec::new();
+    }
+    let (svc, doc, scene) = (svc.clone(), doc.clone(), scene.clone());
+    tokio::task::spawn_blocking(move || drawn_cuts(&svc, &doc, &scene))
+        .await
+        .unwrap_or_default()
+}
+
 pub(crate) fn run_reports(
     doc: &Document,
     scene_id: Option<&str>,

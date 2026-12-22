@@ -24,6 +24,7 @@ use kino_text::{
 use rayon::prelude::*;
 use serde_json::Value;
 
+use crate::drawn_cuts::with_drawn;
 use crate::programs::ProgramReport;
 use crate::types::{
     DoodleFrom, DrawnInfo, FontFacts, ItemSamples, ItemShadow, ItemSource, ItemStroke,
@@ -161,6 +162,8 @@ pub struct CheckView {
     pub audio: bool,
     /// The layers GPU programs read as pictures: (the layer with the program, the layer it reads).
     pub program_inputs: Vec<(String, String)>,
+    /// The texts among them, however many programs pass them on: (the layer with the program, the text).
+    pub program_texts: Vec<(String, String)>,
     pub items: Vec<ViewItem>,
     pub tweens: Vec<ViewTween>,
     pub effects: Vec<ViewEffect>,
@@ -2541,6 +2544,9 @@ pub fn create_check_view(
                     loops: (e.code.as_deref()).is_some_and(|code| {
                         ["for", "while", "loop"].iter().any(|w| code.contains(w))
                     }),
+                    see_through: (e.code.as_deref()).is_some_and(|code| {
+                        kino_program::check(code).is_ok_and(|header| header.see_through)
+                    }),
                 });
             }
 
@@ -2981,6 +2987,7 @@ pub fn create_check_view(
         sources: document.sources.clone(),
         audio_layers,
         program_inputs: crate::programs::inputs_of(source),
+        program_texts: crate::programs::printed_texts(source),
         video_type: document.video_type,
         rhythm: document.rhythm.clone(),
         background: if expanded.background_enabled {
@@ -3713,7 +3720,9 @@ impl CheckView {
             }
             previous = current;
         }
-        found.into_iter().map(|i| self.times[i]).collect()
+        let mut cuts = found.into_iter().map(|i| self.times[i]).collect();
+        with_drawn(self, &mut cuts, 0.5);
+        cuts
     }
 
     pub fn sections(&self) -> Vec<SceneSection> {
@@ -3743,6 +3752,7 @@ impl CheckView {
                 starts.push(t);
             }
         }
+        with_drawn(self, &mut starts, 1.0);
         starts
             .iter()
             .enumerate()

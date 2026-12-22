@@ -296,6 +296,8 @@ pub struct ViewEffect {
     pub to: BTreeMap<String, Value>,
     /// Whether its code has a loop that could run out of turns.
     pub loops: bool,
+    /// Whether it is a program that shows what lies under its layer.
+    pub see_through: bool,
 }
 
 /// Wiggle or oscillate behavior span recorded on the CheckView.
