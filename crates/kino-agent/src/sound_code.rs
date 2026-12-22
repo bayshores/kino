@@ -771,7 +771,11 @@ fn course(samples: &[f32], at: f64) -> String {
     let top = levels.iter().copied().fold(-90.0, f32::max);
     let mut hits = sharp_starts(samples, HZ);
     // The quiet ones (a tail, a hat under the drums) are left out.
-    hits.retain(|(i, _)| levels[*i..levels.len().min(*i + 4)].iter().any(|l| *l > top - 24.0));
+    hits.retain(|(i, _)| {
+        levels[*i..levels.len().min(*i + 4)]
+            .iter()
+            .any(|l| *l > top - 24.0)
+    });
     let many = hits.len();
     hits.sort_by(|a, b| b.1.total_cmp(&a.1));
     hits.truncate(12);

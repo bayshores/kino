@@ -2821,16 +2821,19 @@ mod tests {
     fn out_is_a_folder_unless_it_names_a_file() {
         let mp4 = ExportOutputFormat::Mp4;
         let file = |out: &str| output_file(PathBuf::from(out), mp4, "Last Light");
-        assert_eq!(file("/tmp/x/out"), PathBuf::from("/tmp/x/out/last-light.mp4"));
-        assert_eq!(file("/tmp/x/out/"), PathBuf::from("/tmp/x/out/last-light.mp4"));
+        assert_eq!(
+            file("/tmp/x/out"),
+            PathBuf::from("/tmp/x/out/last-light.mp4")
+        );
+        assert_eq!(
+            file("/tmp/x/out/"),
+            PathBuf::from("/tmp/x/out/last-light.mp4")
+        );
         assert_eq!(file("/tmp/x/cut.mov"), PathBuf::from("/tmp/x/cut.mov"));
         // An existing folder is a folder, whatever its name looks like.
         let dir = std::env::temp_dir().join(format!("kino-out-{}.v2", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("mkdir");
-        assert_eq!(
-            output_file(dir.clone(), mp4, ""),
-            dir.join("video.mp4")
-        );
+        assert_eq!(output_file(dir.clone(), mp4, ""), dir.join("video.mp4"));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             output_file(

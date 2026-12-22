@@ -1290,7 +1290,14 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         None => None,
     };
     // Frames outside the range are empty: written as they are, never looked at.
-    let blank = vec![0u8; if job.output == Output::Matte { w * h } else { w * h * 4 }];
+    let blank = vec![
+        0u8;
+        if job.output == Output::Matte {
+            w * h
+        } else {
+            w * h * 4
+        }
+    ];
     let write_blank = |to: &mut Option<std::process::ChildStdin>, frames: usize| {
         let Some(to) = to.as_mut() else { return Ok(()) };
         (0..frames).try_for_each(|_| {
@@ -3333,7 +3340,13 @@ mod tests {
         // A white 24 px square that moves 4 px a frame, 3 s at 10 fps.
         let made = ffmpeg()
             .args(["-y", "-f", "lavfi", "-i", "color=c=black:s=160x90:r=10:d=3"])
-            .args(["-f", "lavfi", "-i", "color=c=white:s=24x24:r=10:d=3", "-filter_complex"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=white:s=24x24:r=10:d=3",
+                "-filter_complex",
+            ])
             .args(["overlay=x=4*n:y=30", "-pix_fmt", "yuv420p"])
             .arg(&clip)
             .status();
@@ -3394,11 +3407,19 @@ mod tests {
             decoded.expect("decode").stdout
         };
         let (cut, source) = (grays(&out), grays(dir.join("in.mp4").as_path()));
-        assert_eq!((cut.len(), source.len()), (160 * 90 * 30, 160 * 90 * 30), "the clip's length");
-        let left_of = |file: &[u8], n: usize| (0..160).find(|x| file[n * 160 * 90 + 42 * 160 + x] > 128);
+        assert_eq!(
+            (cut.len(), source.len()),
+            (160 * 90 * 30, 160 * 90 * 30),
+            "the clip's length"
+        );
+        let left_of =
+            |file: &[u8], n: usize| (0..160).find(|x| file[n * 160 * 90 + 42 * 160 + x] > 128);
         let left = |n: usize| left_of(&cut, n);
         for n in [10, 13, 16] {
-            let (got, was) = (left(n).expect("the square"), left_of(&source, n).expect("it"));
+            let (got, was) = (
+                left(n).expect("the square"),
+                left_of(&source, n).expect("it"),
+            );
             assert!(got.abs_diff(was) <= 2, "frame {n}: {got} for {was}");
         }
         assert_eq!((left(3), left(25)), (None, None));

@@ -11310,7 +11310,12 @@ done
             .iter()
             .flat_map(|layer| &layer.animations)
             .map(|a| serde_json::to_value(a).unwrap())
-            .map(|a| (a["name"].as_str().unwrap().to_string(), a["duration"].as_f64().unwrap()))
+            .map(|a| {
+                (
+                    a["name"].as_str().unwrap().to_string(),
+                    a["duration"].as_f64().unwrap(),
+                )
+            })
             .collect();
         assert_eq!(
             programs,
