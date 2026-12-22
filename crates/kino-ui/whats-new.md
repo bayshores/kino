@@ -8,6 +8,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-22
 
 - Steer reaches your agent without restarting it.
+- kino fetches its own sound model: no Homebrew.
 
 ## 2026-12-21
 

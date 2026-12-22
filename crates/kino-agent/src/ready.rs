@@ -789,7 +789,7 @@ fn probe_ml_models(data_dir: &Path, workspace_root: Option<&Path>) -> MlModelsPr
         || (siglip_flat.vision_model.is_file() && siglip_flat.text_model.is_file());
     let fix_hint = if dylib.is_none() {
         Some(
-            "ONNX Runtime library (libonnxruntime) was not found. Local CLAP/SigLIP/DPDFNet models stay optional until libonnxruntime is installed."
+            "ONNX Runtime, which runs the local sound and picture models, is not here yet. kino fetches it (37 MB) with the first make_sound."
                 .to_string(),
         )
     } else {
