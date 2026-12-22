@@ -111,6 +111,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 
 - `rename_project {name}`
 - `update_project {properties: {name?, videoType?, rhythm?, fps?, shutterAngle?}}`
+- `set_code {name, code: "<WGSL functions>" | null}` (a piece programs share with a line `//! use <name>`: [data-lists](data-lists.md))
 - `set_data {name, rows: [[1 to 4 numbers], ...] | null}` (a table programs and sounds read: [data-lists](data-lists.md))
 - `waive_check {code, target, reason} (target: the name or code check printed, a scene, a list or a glob; "*" is disallowed for objective sync/craft rules: off_beat, repetitive_motion, monotone_caption_layout, fake_ui_mockup, void_text_monologue, held_static, crop_no_subject, hook_readable)`
 - `unwaive_check {code, target}`
@@ -142,7 +143,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `deblock_upscaled {layer? | layers?, ratio?, scene?, remove?}`
 - `split_image {layer, boxes:[{name, rect:[x, y, w, h]}]}`
 - `source {name, text}`
-- `board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move: {kind, own:"<what happens, made of what>"} | {kind, name, ref} | {none:"cut"}, why, speed?, lift?, drop?, alts?, id?}], calls?, open?} or {snap:"beats"}` (a scene with nothing built yet takes the length of a longer board)
+- `board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move: {kind: drawn|type|transition|camera|ui, own:"<what happens, made of what>"} | {kind, name, ref} | {none:"cut"}, why, speed?, lift?, drop?, alts?, id?}], calls?, open?} or {snap:"beats"}` (a scene with nothing built yet takes the length of a longer board)
 - `split_layer {layer, at} or {layer, from, to}`
 - `trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?} or {layer, lines:true, detail?, frameRate?, name?}`
 - `use_piece {piece,scene?,at?:s,x?,y?,name?}`

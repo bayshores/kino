@@ -128,7 +128,8 @@ fn save_rows(document: &mut Document, value: &mut Value, reads: bool) -> Result<
 /// `code` with a `//! data` line for each list in `data` it does not declare, after its own lines
 /// so those keep their numbers.
 pub fn with_data_lines(code: &str, data: &BTreeMap<String, String>) -> String {
-    let mut out = code.to_string();
+    let (own, pieces) = code.split_at(kino_program::own_code(code).len());
+    let mut out = own.to_string();
     for name in data.keys() {
         let said = |line: &str| {
             let words = line.trim().strip_prefix("//!").map(str::split_whitespace);
@@ -138,5 +139,6 @@ pub fn with_data_lines(code: &str, data: &BTreeMap<String, String>) -> String {
             out.push_str(&format!("\n//! data {name}"));
         }
     }
+    out.push_str(pieces);
     out
 }

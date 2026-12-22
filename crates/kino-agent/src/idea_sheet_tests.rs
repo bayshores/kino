@@ -51,6 +51,55 @@ fn angles_share_nothing_and_differ_for_each_project_and_sheet() {
     assert_eq!(drawn(obvious, &["paper"; 8], &asked, "s").len(), 4);
 }
 
+/// A sketch in a long scene is seen over its own seconds, and an idea chance did not draw stands
+/// beside the obvious film with what the two share.
+#[test]
+fn a_sketch_is_seen_while_it_plays_and_a_favorite_stands_beside_the_obvious() {
+    let before = kino_schema::create_document();
+    let sketch = |duration: f64, code: &str| {
+        let mut doc = before.clone();
+        doc.scenes[0].duration = 20.0;
+        let mut layer = kino_schema::create_layer_with_id(kino_schema::LayerType::Rectangle, "a");
+        let effect = json!({ "id": "p", "name": "drawn", "kind": "effect", "easing": "linear", "effect": "program", "start": 0.0, "duration": duration, "code": code });
+        layer.animations = vec![serde_json::from_value(effect).expect("an effect")];
+        doc.scenes[0].layers = vec![layer];
+        doc
+    };
+    let last = |doc: &Document, seconds| moments(doc, &doc.scenes[0], &before, seconds)[4];
+    assert!(last(&sketch(4.0, "x"), None) < 4.0);
+    assert!(last(&sketch(20.0, "x"), None) < 4.0, "no length of its own");
+    assert!(last(&sketch(20.0, "layer(uv * progress)"), None) > 18.0);
+    let ten = last(&sketch(20.0, "x"), Some(10.0));
+    assert!((9.0..10.0).contains(&ten), "{ten}");
+
+    let draw = json!({ "rows": ["a moth's appetite eats the note", "a queue of coats", "salt on a road"], "drawn": [2, 3] });
+    let row = |code: &str, name: &str| (code.to_string(), name.to_string());
+    let obvious = "a moth flies to a lamp";
+    let said = beside_the_obvious(
+        &draw,
+        obvious,
+        &[
+            row("V1", "a queue of coats"),
+            row("V2", "a moth's appetite eats the note"),
+        ],
+        "Moth",
+        &BTreeSet::new(),
+    );
+    assert!(said.contains("Chance drew 2, 3 of your 3."), "{said}");
+    assert!(said.contains("obvious: a moth flies to a lamp"), "{said}");
+    assert!(
+        said.contains("V2 (the first you wrote, not drawn)"),
+        "{said}"
+    );
+    assert!(
+        said.contains("moth, the product's own name as a picture"),
+        "{said}"
+    );
+    assert!(!said.contains("V1"), "a drawn one is not listed: {said}");
+    let only_drawn = [row("V1", "a queue of coats")];
+    assert!(beside_the_obvious(&draw, obvious, &only_drawn, "Moth", &BTreeSet::new()).is_empty());
+}
+
 /// The agent path: after the brief `next:` asks for ideas, the sheet draws them on an empty
 /// project and saves nothing, they are shown to the person as sketches, and one is built.
 #[tokio::test]

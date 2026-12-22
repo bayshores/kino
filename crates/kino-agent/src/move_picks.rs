@@ -370,6 +370,7 @@ fn kind_text(kind: BoardMoveKind) -> &'static str {
         BoardMoveKind::Transition => "transition",
         BoardMoveKind::Camera => "camera",
         BoardMoveKind::Ui => "ui",
+        BoardMoveKind::Drawn => "drawn",
     }
 }
 
@@ -582,7 +583,7 @@ pub(crate) fn moves_needed(
     let s = if keys.len() == 1 { "" } else { "s" };
     Some((
         format!(
-            "no designed move on the {named} (shot{s} {}). Give {which} a move of its own {{kind, own:\"<what happens, made of what>\"}} (built as a GPU program), or a designed one {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). A film meant to be plain says why on one of them instead (move {{none:\"<3 words or more>\"}}). Fits: {}.",
+            "no designed move on the {named} (shot{s} {}). Give {which} a move of its own {{kind:\"drawn\", own:\"<what happens, made of what>\"}} (built as a GPU program), or a designed one {{kind, name, ref}} (library {{topic:\"moves\"}}), then ask again; every other shot can stay a plain cut (move {{none:\"cut\"}}). A film meant to be plain says why on one of them instead (move {{none:\"<3 words or more>\"}}). Fits: {}.",
             numbers.join(", "),
             each.join("; ")
         ),

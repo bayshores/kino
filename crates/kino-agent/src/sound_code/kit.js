@@ -55,7 +55,10 @@ const smooth = (seconds, value = 0) => { const k = 1 - exp(-1 / (SR * max(second
 
 // A struck, scraped or blown body: modes([[hz, seconds, amount], ...]) rings at those pitches,
 // each dying away (60 dB) in its seconds. Feed it a click, a noise burst or a recording.
-const modes = (list) => {
+// A long blow on its own pitch builds up far above the blow; `level` says how high its loudest
+// moment comes out. Without it the ring stays as it is, unless the whole sound then goes over 1.
+let __rings = [], __turn = [];
+const modes = (list, level) => {
   const rows = list.filter((m) => m[0] > 0 && m[0] < SR * 0.49), n = rows.length;
   const c = new Float64Array(n), r2 = new Float64Array(n), g = new Float64Array(n);
   const y1 = new Float64Array(n), y2 = new Float64Array(n);
@@ -63,10 +66,14 @@ const modes = (list) => {
     const r = exp(-6.908 / (max(seconds, 1e-3) * SR)), w = TAU * hz / SR;
     c[i] = 2 * r * cos(w); r2[i] = r * r; g[i] = amount * sin(w);
   });
+  const ring = { level, most: rows.reduce((m, row) => max(m, abs(row[2] ?? 1)), 0), fed: 0, top: 0 };
+  const turn = __turn[__rings.push(ring) - 1] ?? 1;
   return (x) => {
     let out = 0;
     for (let i = 0; i < n; i += 1) { const y = g[i] * x + c[i] * y1[i] - r2[i] * y2[i]; y2[i] = y1[i]; y1[i] = y; out += y; }
-    return out;
+    if (x > ring.fed) ring.fed = x; else if (-x > ring.fed) ring.fed = -x;
+    if (out > ring.top) ring.top = out; else if (-out > ring.top) ring.top = -out;
+    return out * turn;
   };
 };
 // A plucked string or a pipe: string(lowest hz) gives s(x, hz, seconds, bright).

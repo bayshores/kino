@@ -158,6 +158,8 @@ pub enum BoardMoveKind {
     Transition,
     Camera,
     Ui,
+    /// An event drawn by a program: only a move of its own (`own`) can be one.
+    Drawn,
 }
 
 /// Designed move or explicit plain-cut reason (`{none: "<reason>"}`).
@@ -515,11 +517,17 @@ fn normalize_board_move(value: &Value, path: &str, move_ref_re: &Regex) -> Resul
             fields.join(", ")
         ));
     }
-    let kind = obj
-        .get("kind")
-        .and_then(Value::as_str)
-        .filter(|k| matches!(*k, "type" | "transition" | "camera" | "ui"))
-        .ok_or_else(|| format!("{path}.kind is type, transition, camera or ui."))?;
+    let kind = match obj.get("kind").map(|kind| kind.as_str().unwrap_or("")) {
+        None if own => "drawn",
+        Some("drawn") if own => "drawn",
+        Some(kind @ ("type" | "transition" | "camera" | "ui")) => kind,
+        _ if own => {
+            return Err(format!(
+                "{path}.kind is drawn, type, transition, camera or ui."
+            ));
+        }
+        _ => return Err(format!("{path}.kind is type, transition, camera or ui.")),
+    };
     if own {
         let words = require_trimmed_text(obj.get("own"), &format!("{path}.own"), BOARD_MAX_OWN)?;
         return Ok(serde_json::json!({ "kind": kind, "own": words }));

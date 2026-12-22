@@ -1,7 +1,7 @@
 //! The `//!` lines at the top of a program: its settings, inputs and sizes.
 
 use crate::light::{self, Light};
-use crate::{MAX_DATA, MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_PARAMS, ProgramError};
+use crate::{MAX_DATA, MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_PARAMS, ProgramError, pieces};
 
 /// What one setting holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,7 +196,7 @@ impl Default for Header {
 }
 
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
-                     input <name> · data <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
+                     input <name> · data <name> · use <piece> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                       solid <0..1> · solid on <input> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                       history <n> every <seconds> sharp · lens <units> · blend add · \
@@ -311,6 +311,7 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
     let mut out = Header::default();
     let (mut floor, mut walls) = (None, None);
     let (mut solid, mut lands_on) = (None, None);
+    let (mut used, mut carried) = (Vec::new(), Vec::new());
     for (index, raw) in code.lines().enumerate() {
         let line = index as u32 + 1;
         let Some(text) = raw.trim_start().strip_prefix("//!") else {
@@ -322,9 +323,15 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
         let mut words = rest.split_whitespace();
         match word {
             "" => {}
+            "use" => pieces::read_use(line, words, &mut used)?,
+            "piece" => carried.push(rest.trim()),
             "param" => {
                 let param = read_param(line, rest)?;
                 if out.params.iter().any(|p| p.name == param.name) {
+                    // A piece may ask for what the program already declares.
+                    if !carried.is_empty() {
+                        continue;
+                    }
                     return Err(ProgramError::at(
                         line,
                         format!("`{}` is declared twice", param.name),
@@ -337,6 +344,9 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                     ProgramError::at(line, "an input reads `//! input other`: one short name")
                 })?;
                 if out.inputs.iter().any(|i| i.name == name) {
+                    if !carried.is_empty() {
+                        continue;
+                    }
                     return Err(ProgramError::at(
                         line,
                         format!("`{name}` is declared twice"),
@@ -455,6 +465,14 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                 ));
             }
         }
+    }
+    if let Some((line, name)) = used.iter().find(|(_, name)| !carried.contains(&&**name)) {
+        return Err(ProgramError::at(
+            *line,
+            format!(
+                "there is no piece of code named {name}; set_code {{name: \"{name}\", code: \"<WGSL>\"}} saves it"
+            ),
+        ));
     }
     if let Some((line, name)) = lands_on {
         let input = out.inputs.iter().position(|i| i.name == name);

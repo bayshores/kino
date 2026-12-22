@@ -57,6 +57,7 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 `//! rate 60` · `//! steps 4` (runs per tick) · `//! scale 0.5` (state size against the scene) ·
 `//! history 24 every 0.04` (frames kept for `before` and `after`) · `//! lens 1500` (camera distance: small is wide) ·
 `//! data bites` (a [list of rows](data-lists.md): `bites(i)`, `bites_at(t)`; do not paste tables of numbers) ·
+`//! use ink` (functions [several programs share](data-lists.md), saved once with `set_code`) ·
 `//! shutter 0.5` ([motion blur](programs-more.md) inside `paint`) · `//! blend add` · `//! keep layer` (the layer stays under its dots) · `//! spill` ·
 `//! sun`, `shadow`, `ball`, `focus`: light and lens for 3D, see [programs-3d](programs-3d.md)
 

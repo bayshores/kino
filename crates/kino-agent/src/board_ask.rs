@@ -2244,7 +2244,7 @@ mod tests {
         let (message, keys) =
             crate::move_picks::moves_needed(&shots, &names, Some(&spine)).expect("refused");
         assert_eq!(keys, [1, 3, 4, 5]);
-        assert!(message.starts_with("no designed move on the hook, reveal or payoff (shots 1, 3, 4, 5). Give one of shots 1, 3, 4, 5 a move of its own {kind, own"));
+        assert!(message.starts_with("no designed move on the hook, reveal or payoff (shots 1, 3, 4, 5). Give one of shots 1, 3, 4, 5 a move of its own {kind:\"drawn\", own"));
         assert!(message.ends_with("Fits: shot 1 (hook, phone footage): transition carry into the screen (app-launch@16.4) or transition zoom-through (phone-film@7.27); shot 3 (reveal, name): type assemble (suite-ad@23.3) or type decode (agent-launch@29.73); shots 4-5 (payoff, footage): camera window-punch-in (phone-film@3.13) or camera frame reframe (agent-launch@11.25)."));
         let line = |layer: &str, text: &str, from: f64, heard: bool| {
             (layer.to_string(), text.to_string(), from, heard)

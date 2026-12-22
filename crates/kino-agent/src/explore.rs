@@ -837,7 +837,12 @@ pub(crate) async fn look_programs(
         scene,
         layer,
         fresh_seed(project_id, &layer.id, &sheets),
-        &|wanted| parent(wanted, &sheets, current.as_ref(), &layer_name),
+        &|wanted| {
+            let mut from = parent(wanted, &sheets, current.as_ref(), &layer_name)?;
+            // What grows from it is a text of its own, which names none of the project's pieces.
+            from.code = kino_ops::whole_code(&doc, &from.code);
+            Ok(from)
+        },
     )
     .map_err(bad)?;
     if let Some(current) = &current {

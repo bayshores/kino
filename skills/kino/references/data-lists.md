@@ -1,4 +1,6 @@
-# Data lists: one table that the picture and the sound both read
+# Data lists and shared code: written once, read by many
+
+## One table that the picture and the sound both read
 
 Hits, bites, sparks, the path of a light: write the events once, as a named list of rows, and let any
 [program](programs.md) and any [make_sound](sound-code.md) read it. Do not paste the numbers into the code.
@@ -19,12 +21,12 @@ Hits, bites, sparks, the path of a light: write the events once, as a named list
 - `data` also works on `transition {name:"program"}`, a compose beat's `program` and `transition`, the
   `programs` of `look {mode:"variants"}`, and `update_animation {properties:{data}}`.
 
-## In a program
+### In a program
 
 `bites(i)` is row `i` as a vec4f (missing numbers are 0), `bites_len()` how many rows there are, and
 `bites_at(t)` the row at time `t`, mixed between the two rows around it (before the first and after the
-last it holds). `AT + time` is the second of the scene. In code used without `data`, the header line
-`//! data bites` does the same.
+last it holds). `AT + time` is the second of the scene; `AT` is there in every program, with a list
+or without. In code used without `data`, the header line `//! data bites` does the same.
 
 ```wgsl
 //! data bites
@@ -43,7 +45,7 @@ fn paint(uv: vec2f) -> vec4f {
 Every pixel walks the whole list. With thousands of rows, start at the ones that matter now, or draw
 them once into a `step` picture.
 
-## In a sound
+### In a sound
 
 `bites` is an array of rows and `bites_at(t)` the mixed row. `AT + t` is the second of the scene:
 
@@ -57,7 +59,7 @@ function sample(t) {
 }
 ```
 
-## A path: a moving light, or something followed in a clip
+### A path: a moving light, or something followed in a clip
 
 A table of `[time, x, y]` and one call is a path. `track` ([cutout](cutout.md)) makes one from footage: its
 name reads like a list, with rows `[scene second, center x, center y, width]` in scene pixels.
@@ -77,3 +79,20 @@ fn paint(uv: vec2f) -> vec4f {
   return layer(uv) + vec4f(1.0, 0.8, 0.5, 0.0) * exp(-near * near) * 0.6;
 }
 ```
+
+## Code that several programs share
+
+Helpers of yours (a brush, a paper, the ink colors) are saved once as a piece and pulled in by one line:
+
+```json
+{"op":"set_code","name":"ink","code":"fn ink(uv: vec2f) -> vec3f { return mix(vec3f(0.07), vec3f(0.2), fbm(uv * 60.0)); }"}
+{"op":"add_animation","layer":"plate","effect":"program","code":"//! use ink\nfn paint(uv: vec2f) -> vec4f { return vec4f(ink(uv), layer(uv).a); }"}
+```
+
+- `set_code` with the same name changes every program that uses it, and the receipt names their layers.
+  `code:null` removes a piece nothing uses. Up to 24 pieces a project.
+- A piece may hold functions, constants, `//! param` lines and `//! use <other piece>`. A setting the
+  program declares too keeps the program's line. Each program has its own copy: names never clash
+  between two layers.
+- A mistake names its place: `piece ink, line 2: ...`. `inspect {targets:["code"]}` lists the pieces,
+  `["code:ink"]` prints one. Copied layers, saved pieces and exports bring their code along.

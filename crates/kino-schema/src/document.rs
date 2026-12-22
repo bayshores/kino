@@ -445,6 +445,10 @@ pub struct Document {
     /// Named lists of numbers that programs and sounds read (`set_data`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_lists: Option<BTreeMap<String, Vec<Vec<f64>>>>,
+    /// Named pieces of code that programs share (`set_code`, `//! use ink`). Every program carries
+    /// the text of those it uses, so it draws without looking here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_pieces: Option<BTreeMap<String, String>>,
     /// Preserves any unknown or future document fields across Node <-> Rust round-trips.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -508,6 +512,7 @@ pub fn create_document() -> Document {
         board: None,
         sources: None,
         data_lists: None,
+        code_pieces: None,
         extra: BTreeMap::new(),
     }
 }
