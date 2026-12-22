@@ -10,6 +10,7 @@ Which crate and folder does what, for a first code change. For how the layers co
 | `crates/kino-schema/` | Plain-data project format, validation, normalization, legacy migrations, Stage Theme metadata, and settings schema |
 | `crates/kino-geom/` | 2D and 3D transforms, bezier paths, shape primitives, paint gradients, SVG import, bounding boxes, and seeded randomness |
 | `crates/kino-text/` | Font registry, Rustybuzz/Skrifa text shaping, Unicode BiDi, line layout, glyph outlines, counters, and text-change schedules |
+| `crates/kino-program/` | Agent-written GPU programs: reads their settings, adds the shared WGSL functions, bounds their loops, and reports mistakes by line |
 | `crates/kino-anim/` | Easing curves, animation presets, layer evaluation at any time, effects catalog, behaviors, linked components, and render trees |
 | `crates/kino-audio-plan/` | Music beat grids, section maps, speech alignment, caption timing, audio ducking, sound placement, and mix plans |
 | `crates/kino-ops/` | Document edit engine: applying scene, layer, animation, grouping, masking, component, SVG, clipboard, and bulk CSV operations |

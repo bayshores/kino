@@ -1575,10 +1575,15 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             cap_guide_text(GUIDE_RECORDING_MD, GUIDE_MAX_CHARS),
             "project {\"action\":\"record\",\"options\":{\"step\":\"windows\"}}",
         ),
+        "programs" | "program" => (
+            "programs",
+            PROGRAMS_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+        ),
         _ => (
             "workflow",
             format!(
-                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: direction, framing, recording.\nOther reference docs in skills/kino/references/: {}.",
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), direction, framing, recording.\nOther reference docs in skills/kino/references/: {}.",
                 OTHER_REFERENCE_GUIDES.join(", ")
             ),
             "library {\"topic\":\"guide\",\"name\":\"direction\"}",
@@ -1588,7 +1593,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["direction", "framing", "recording"],
+            "available": ["programs", "direction", "framing", "recording"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),
@@ -1687,11 +1692,9 @@ mod tests {
 
         let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
         assert_eq!(unknown.data["name"], json!("workflow"));
-        assert!(
-            unknown
-                .text
-                .contains("Embedded guides: direction, framing, recording.")
-        );
+        assert!(unknown.text.contains(
+            "Embedded guides: programs (write your own GPU effects), direction, framing, recording."
+        ));
         assert_single_json_next(unknown.next.as_deref());
     }
 
