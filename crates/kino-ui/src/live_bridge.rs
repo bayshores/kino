@@ -691,6 +691,8 @@ pub enum LiveEvent {
     },
     /// A render wrote its file: the card with open, show in Finder, size and length.
     RenderDone(crate::state::RenderDoneCard),
+    /// A render did not save, and why.
+    RenderFailed(crate::state::RenderFailedCard),
     ErrorFlash(String),
     /// The updater moved on (a check ended, a download percent, an error).
     UpdateChanged(AppUpdaterState),
@@ -1955,6 +1957,7 @@ pub fn build_clean_empty_state(
         folders: Vec::new(),
         render_open_when_done: false,
         render_done: None,
+        render_failed: None,
         pointed_range: None,
         pointed_items: Vec::new(),
         pointed_spot: None,
@@ -2771,6 +2774,15 @@ fn forward_render_event(
                 queue,
                 notify,
                 LiveEvent::ErrorFlash(format!("Render failed: {err}")),
+            );
+            let project = event.get("projectId").and_then(Value::as_str);
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RenderFailed(crate::state::RenderFailedCard::new(
+                    project.unwrap_or(""),
+                    err,
+                )),
             );
         }
         "render_cancelled" => {
@@ -9072,6 +9084,24 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_render_leaves_a_card_with_its_reason() {
+        use crate::state::RenderFailReason;
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, _keep) = broadcast::channel(4);
+        let reason = |error: &str| {
+            let event = json!({ "type": "render_failed", "projectId": "p1", "error": error });
+            forward_render_event(&event, &queue, &notify);
+            match queue.lock().expect("queue").pop_back() {
+                Some(LiveEvent::RenderFailed(card)) if card.project_id == "p1" => card.reason,
+                other => panic!("no failed card: {other:?}"),
+            }
+        };
+        let full = "write /x.mp4: No space left on device (os error 28)";
+        assert_eq!(reason(full), RenderFailReason::DiskFull);
+        assert_eq!(reason("the encoder stopped early"), RenderFailReason::Other);
+    }
 
     #[test]
     fn a_waiting_stop_shows_a_short_headline_not_the_agents_ask() {
