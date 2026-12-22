@@ -5,14 +5,16 @@
 //! `backgroundBlur`, `glass`, all 68 effects + 7 presets, 3D LUTs, scene finish/dither/letterbox,
 //! multi-sample shutter blur, and zero-copy macOS NV12 IOSurface output.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use kino_anim::{
-    EffectKind, EvaluatedEffect, RenderMediaState, RenderNode, RenderNodeKind, RenderTree,
-    RenderTreeOptions, build_render_tree,
+    EffectKind, EvaluatedEffect, ReadyScene, RenderMediaState, RenderNode, RenderNodeKind,
+    RenderTree, RenderTreeOptions,
 };
 use kino_geom::camera::{
     CameraState, camera_blur_at, camera_focal_distance, camera_point_depth, camera_view_projection,
@@ -63,35 +65,87 @@ const SHUTTER_SAMPLE_SPACING_PX: f64 = 8.0;
 /// The most samples an automatic count takes: 32 draws of a frame.
 const MOST_AUTO_SAMPLES: u32 = 32;
 
-/// The scene's render tree at one shutter moment. Preserves full text shaping and per-unit
-/// kinetic typography so shutter samples keep exact alignment, case, italic, variable axes,
-/// kerning, inline style ranges, and moving per-unit text.
-fn sample_tree(
-    doc: &Document,
-    scene_id: &str,
-    time: f64,
-    opts: &RenderFrameOptions,
-    fonts: &FontRegistry,
-    shape_text: bool,
-) -> Result<RenderTree, RenderError> {
-    let tree_opts = RenderTreeOptions {
+fn tree_opts<'a>(opts: &RenderFrameOptions, fonts: &'a FontRegistry) -> RenderTreeOptions<'a> {
+    RenderTreeOptions {
         design: opts.design,
         include_finish: opts.include_finish,
         fonts: Some(fonts),
-        shape_text,
-    };
-    let mut tree = build_render_tree(doc, scene_id, time, &tree_opts)
+        shape_text: true,
+    }
+}
+
+/// The scene a frame shows. What is the same at every moment of it is worked out once: a frame with
+/// an open shutter asks for its tree up to 34 times.
+struct Shot<'a> {
+    doc: &'a Document,
+    scene_id: &'a str,
+    ready: ReadyScene,
+    /// A number for the whole document, for what programs keep from frame to frame.
+    hash: OnceCell<u64>,
+}
+
+impl<'a> Shot<'a> {
+    fn of(
+        doc: &'a Document,
+        scene_id: &'a str,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<Self, RenderError> {
+        let ready = ReadyScene::of(doc, scene_id, &tree_opts(opts, fonts), false)
+            .map_err(|e| RenderError::Render(e.to_string()))?;
+        Ok(Self {
+            doc,
+            scene_id,
+            ready,
+            hash: OnceCell::new(),
+        })
+    }
+
+    /// The scene's render tree at one moment.
+    fn tree(
+        &self,
+        time: f64,
+        opts: &RenderFrameOptions,
+        fonts: &FontRegistry,
+    ) -> Result<RenderTree, RenderError> {
+        let mut tree = (self
+            .ready
+            .picture(time, 1.0 / opts.fps.max(1.0), &tree_opts(opts, fonts)))
         .map_err(|e| RenderError::Render(e.to_string()))?;
-    if !opts.skip_effects.is_empty() {
-        drop_effects(&mut tree.nodes, &opts.skip_effects);
+        if !opts.skip_effects.is_empty() {
+            drop_effects(&mut tree.nodes, &opts.skip_effects);
+        }
+        if !opts.blank_text.is_empty() {
+            blank_text(&mut tree.nodes, &opts.blank_text);
+        }
+        if !opts.show_cut.is_empty() {
+            show_cut(&mut tree.nodes, &opts.show_cut);
+        }
+        Ok(tree)
     }
-    if !opts.blank_text.is_empty() {
-        blank_text(&mut tree.nodes, &opts.blank_text);
+
+    fn hash(&self) -> u64 {
+        *self.hash.get_or_init(|| {
+            let mut hash = DefaultHasher::new();
+            let mut add = |part: serde_json::Result<String>| {
+                part.unwrap_or_default().hash(&mut hash);
+            };
+            let doc = self.doc;
+            // Components live in scenes of their own, so all of them count.
+            for scene in &doc.scenes {
+                add(serde_json::to_string(scene));
+            }
+            add(serde_json::to_string(&doc.extra));
+            // The beats a step may have moved to.
+            add(serde_json::to_string(&(
+                &doc.rhythm,
+                &doc.cues,
+                &doc.data_lists,
+                doc.board.as_ref().map(|b| &b.music),
+            )));
+            hash.finish()
+        })
     }
-    if !opts.show_cut.is_empty() {
-        show_cut(&mut tree.nodes, &opts.show_cut);
-    }
-    Ok(tree)
 }
 
 /// Leaves the letters of these texts undrawn. Their boxes and effects stay, so a program on one
@@ -582,7 +636,8 @@ impl GpuCompositor {
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<(u32, u32, bool), RenderError> {
         self.raster_cache.start_frame();
-        let base_tree = sample_tree(doc, scene_id, time, opts, &self.fonts, true)?;
+        let shot = Shot::of(doc, scene_id, opts, &self.fonts)?;
+        let base_tree = shot.tree(time, opts, &self.fonts)?;
         let color_space = doc
             .scenes
             .iter()
@@ -610,9 +665,6 @@ impl GpuCompositor {
             180.0
         };
         let window_s = (angle / 360.0) / fps;
-        let tree_at = |fonts: &FontRegistry, t: f64, shape_text: bool| {
-            sample_tree(doc, scene_id, t, opts, fonts, shape_text)
-        };
         let samples = if opts.shutter_samples == 0 {
             if shutter_deg > 1.0 && !opts.design {
                 // Only a frame that moves is drawn more than once: the reach of the fastest move
@@ -621,8 +673,8 @@ impl GpuCompositor {
                 let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
                 let reach = if close > open {
                     shutter::shutter_reach(
-                        &tree_at(&self.fonts, open, true)?,
-                        &tree_at(&self.fonts, close, true)?,
+                        &shot.tree(open, opts, &self.fonts)?,
+                        &shot.tree(close, opts, &self.fonts)?,
                     )
                 } else {
                     0.0
@@ -642,15 +694,7 @@ impl GpuCompositor {
 
         self.shutter_share = (samples > 1).then(|| window_s / f64::from(samples));
         if samples <= 1 {
-            self.render_single_tree(
-                &base_tree,
-                w,
-                h,
-                opts,
-                external,
-                Some((doc, scene_id)),
-                true,
-            )?;
+            self.render_single_tree(&base_tree, w, h, opts, external, Some(&shot), true)?;
             return Ok((w, h, false));
         }
 
@@ -670,7 +714,7 @@ impl GpuCompositor {
         for s in 0..samples {
             let frac = (s as f64 + 0.5) / samples as f64 - 0.5;
             let sample_t = (time + frac * window_s).clamp(0.0, base_tree.duration.max(0.0));
-            let mut tree = tree_at(&self.fonts, sample_t, true)?;
+            let mut tree = shot.tree(sample_t, opts, &self.fonts)?;
             hold_media(&mut tree.nodes, &held);
             self.render_single_tree(
                 &tree,
@@ -678,7 +722,7 @@ impl GpuCompositor {
                 h,
                 opts,
                 external,
-                Some((doc, scene_id)),
+                Some(&shot),
                 run_per_sample_finish,
             )?;
 
@@ -873,7 +917,7 @@ impl GpuCompositor {
         height: u32,
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
-        doc_ctx: Option<(&Document, &str)>,
+        shot: Option<&Shot<'_>>,
         run_finish: bool,
     ) -> Result<(), RenderError> {
         let color_space = self
@@ -958,7 +1002,7 @@ impl GpuCompositor {
             looked: None,
             world: None,
             cards: None,
-            doc_ctx,
+            shot,
             opts,
             in_echo_sample: false,
             scene_w,
@@ -1370,7 +1414,7 @@ struct NodePassCtx<'a> {
     world: Option<Rc<World>>,
     /// What stands in the place that is drawn next.
     cards: Option<Rc<Cards>>,
-    doc_ctx: Option<(&'a Document, &'a str)>,
+    shot: Option<&'a Shot<'a>>,
     opts: &'a RenderFrameOptions,
     in_echo_sample: bool,
     scene_w: f32,
@@ -2652,7 +2696,7 @@ fn apply_post_stack(
                     .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
                     .view
                     .clone();
-                if let Some((doc, scene_id)) = p.doc_ctx {
+                if let Some(shot) = p.shot {
                     // Real multi-frame temporal echo trail buffer honoring count & every_s
                     let mut trail_a = RenderTarget::new(
                         &p.ctx.device,
@@ -2679,8 +2723,7 @@ fn apply_post_stack(
                             continue;
                         }
                         let sample_t = past_t.max(0.0);
-                        let past_tree =
-                            sample_tree(doc, scene_id, sample_t, p.opts, p.fonts, true)?;
+                        let past_tree = shot.tree(sample_t, p.opts, p.fonts)?;
                         let Some(found) = find_node_by_id(&past_tree.nodes, &node.id) else {
                             continue;
                         };

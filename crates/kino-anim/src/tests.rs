@@ -895,6 +895,20 @@ fn render_tree_covers_components_masks_tilt_wipes_finish_and_bounds() {
     doc.scenes = vec![scene];
 
     let tree = build_render_tree(&doc, "s1", 0.5, &RenderTreeOptions::render_default()).unwrap();
+
+    // For drawing, a layer that does not show within a moment is left out and the rest is as it was.
+    let opts = RenderTreeOptions::render_default();
+    let ready = ReadyScene::of(&doc, "s1", &opts, false).unwrap();
+    let drawn = ready.picture(0.7, 0.1, &opts).unwrap().nodes;
+    let mut whole = ready.tree(0.7, &opts).unwrap().nodes;
+    assert_eq!(whole.iter().filter(|n| n.id == "ghost1").count(), 1);
+    whole.retain(|n| n.id != "ghost1");
+    assert_eq!(json!(drawn), json!(whole));
+    let edge = ready.picture(0.55, 0.1, &opts).unwrap().nodes;
+    assert!(
+        edge.iter().any(|n| n.id == "ghost1"),
+        "it was there just now"
+    );
     assert_eq!(tree.width, 1920.0);
     assert_eq!(tree.height, 1080.0);
     assert!(tree.letterbox_bar_px > 100.0);

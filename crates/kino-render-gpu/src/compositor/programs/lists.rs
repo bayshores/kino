@@ -17,12 +17,13 @@ pub(super) fn read_lists(
     }
     let mut rows = vec![[0.0_f32; 4]; header.data.len() + header.boxes.len()];
     for (i, name) in header.data.iter().enumerate() {
-        let (doc, scene) = p
-            .doc_ctx
+        let shot = p
+            .shot
             .ok_or_else(|| problem(node, "its lists need the whole document"))?;
         let list = call.data.get(name).unwrap_or(name);
-        let found = doc
-            .data_rows(scene, list)
+        let found = shot
+            .doc
+            .data_rows(shot.scene_id, list)
             .ok_or_else(|| problem(node, format!("there is no list \"{list}\" in this project")))?;
         let first = rows.len();
         rows.extend(found.iter().map(|row| {

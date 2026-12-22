@@ -109,9 +109,9 @@ pub use presets::{
     preset_values_for_frame, resolve_preset, shown_opacity,
 };
 pub use render_tree::{
-    RenderAudioTrack, RenderCamera, RenderLineArt, RenderMask, RenderMediaState, RenderNode,
-    RenderNodeKind, RenderReveal, RenderTextData, RenderTextUnit, RenderTransform, RenderTree,
-    RenderTreeOptions, TextPartOf, build_render_tree, build_render_tree_for_scene,
+    ReadyScene, RenderAudioTrack, RenderCamera, RenderLineArt, RenderMask, RenderMediaState,
+    RenderNode, RenderNodeKind, RenderReveal, RenderTextData, RenderTextUnit, RenderTransform,
+    RenderTree, RenderTreeOptions, TextPartOf, build_render_tree, build_render_tree_for_scene,
     build_render_tree_for_scene_with_reduced_motion, build_render_tree_with_reduced_motion,
     is_nested_scene, nested_camera, scene_camera,
 };

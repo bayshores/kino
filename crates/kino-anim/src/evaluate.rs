@@ -294,7 +294,11 @@ pub fn ordered_visibility_operations(animations: &[Animation]) -> Vec<OrderedVis
 
 /// Returns whether Hide/Show operations leave a layer visible at `time`.
 pub fn visible_by_operations(animations: &[Animation], time: f64) -> bool {
-    let ops = ordered_visibility_operations(animations);
+    shown_by(&ordered_visibility_operations(animations), time)
+}
+
+/// The same with the operations already in order.
+pub(crate) fn shown_by(ops: &[OrderedVisibilityOp], time: f64) -> bool {
     if ops.is_empty() {
         return true;
     }

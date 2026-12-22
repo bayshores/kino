@@ -267,26 +267,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
         Some(known) => known,
         None => {
             let mut hash = DefaultHasher::new();
-            if let Some((doc, _)) = p.doc_ctx {
-                // Components live in scenes of their own, so all of them count.
-                for scene in &doc.scenes {
-                    serde_json::to_string(scene)
-                        .unwrap_or_default()
-                        .hash(&mut hash);
-                }
-                serde_json::to_string(&doc.extra)
-                    .unwrap_or_default()
-                    .hash(&mut hash);
-                // The beats a step may have moved to.
-                serde_json::to_string(&(
-                    &doc.rhythm,
-                    &doc.cues,
-                    &doc.data_lists,
-                    doc.board.as_ref().map(|b| &b.music),
-                ))
-                .unwrap_or_default()
-                .hash(&mut hash);
-            }
+            p.shot.map(Shot::hash).hash(&mut hash);
             // A font that arrives later changes the text already drawn.
             p.fonts.version().hash(&mut hash);
             p.opts.design.hash(&mut hash);
@@ -301,7 +282,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
     (scene, kind, &node.id, &fx.operation_id).hash(&mut hash);
     let change = fx.program.as_ref().is_some_and(|call| is_change(call));
     for changed in [&p.opts.skip_effects, &p.opts.show_cut] {
-        let doc = p.doc_ctx.map(|(doc, _)| doc).filter(|_| !change);
+        let doc = p.shot.map(|shot| shot.doc).filter(|_| !change);
         effects_reaching(doc, &node.id, changed).hash(&mut hash);
     }
     (p.program_depth, &p.copies).hash(&mut hash);
@@ -374,10 +355,8 @@ pub(crate) fn effects_reaching<'a>(
 }
 
 fn tree_at(p: &NodePassCtx<'_>, time: f64) -> Result<Option<Tree>, RenderError> {
-    let Some((doc, scene_id)) = p.doc_ctx else {
-        return Ok(None);
-    };
-    sample_tree(doc, scene_id, time, p.opts, p.fonts, true).map(|t| Some(Rc::new(t)))
+    let tree = p.shot.map(|shot| shot.tree(time, p.opts, p.fonts));
+    Ok(tree.transpose()?.map(Rc::new))
 }
 
 /// The scene as it is now, sampled once for a frame.
@@ -714,7 +693,7 @@ fn frame_of(
     node.id.hash(&mut hash);
     // `p.time` is the tick's own time inside `step`, so a state hears each tick's music.
     let music = (header.hears())
-        .then(|| p.external?.music(p.doc_ctx?.1, p.time))
+        .then(|| p.external?.music(p.shot?.scene_id, p.time))
         .flatten()
         .unwrap_or(MusicFrame::REST);
     let began = if is_change(call) {

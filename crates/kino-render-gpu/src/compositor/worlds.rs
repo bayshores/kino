@@ -268,7 +268,7 @@ impl GpuCompositor {
             include_finish: false,
             ..Default::default()
         };
-        sample_tree(doc, scene_id, time, &opts, &self.fonts, true)
+        Shot::of(doc, scene_id, &opts, &self.fonts)?.tree(time, &opts, &self.fonts)
     }
 
     /// How far it is to what the middle of the picture shows.

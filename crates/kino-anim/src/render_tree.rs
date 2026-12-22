@@ -4,6 +4,7 @@
 //! and letterbox plates, evaluates animations and effects, resolves paint order, masks, clips,
 //! wipes, 2D + 4x4 tilt transforms, media frame states, text layout hooks, and world bounding boxes.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use kino_geom::bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box};
@@ -37,17 +38,18 @@ use crate::AnimError;
 use crate::components::{ExpandComponentsOptions, expand_components};
 use crate::effects::{EvaluatedEffect, effects_at};
 use crate::evaluate::{
-    EvalContext, RevealState, UnitGroupPosition, WipeEdges, WipeField, background_paint_at,
-    evaluate_layer, flatten_animations, highpass_at, letterbox_bar, lowpass_at, mask_style,
-    mask_switched_off, normalize_reveal_value, resolve_initial_animations, speed_at,
-    text_loop_unit, volume_at, wipe_edges, wipe_field, with_scene_finish,
+    EvalContext, OrderedVisibilityOp, RevealState, UnitGroupPosition, WipeEdges, WipeField,
+    background_paint_at, enabled_animations, evaluate_layer, flatten_animations, highpass_at,
+    letterbox_bar, lowpass_at, mask_style, mask_switched_off, normalize_reveal_value,
+    ordered_visibility_operations, resolve_initial_animations, shown_by, speed_at, text_loop_unit,
+    volume_at, wipe_edges, wipe_field, with_scene_finish,
 };
 use crate::playback::{
     MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
     media_shown, media_sound_time, resolve_playback,
 };
 use crate::still::hold_programs;
-use crate::unseen::take_marks;
+use crate::unseen::{Read, take_marks};
 
 /// Options controlling `build_render_tree`.
 #[derive(Default)]
@@ -653,6 +655,8 @@ fn evaluate_media_for(
 struct TreeBuildCtx<'a> {
     /// Hidden layers that a program reads: in the tree, not on screen.
     unseen: &'a HashSet<String>,
+    /// Layers left out because nothing shows or reads them now, by index.
+    asleep: &'a [bool],
     items: &'a [TreeItem<'a>],
     scene: &'a Scene,
     time: f64,
@@ -2042,6 +2046,10 @@ fn build_shown(
             output.push(target_node);
             continue;
         }
+        if bctx.asleep.get(idx) == Some(&true) {
+            i += 1;
+            continue;
+        }
         output.push(build_node(
             idx,
             bctx,
@@ -2210,17 +2218,179 @@ pub fn build_render_tree_with_reduced_motion(
             "time must be a finite number".to_string(),
         ));
     }
-    let expanded = expand_components(
-        document,
-        scene_id,
-        &ExpandComponentsOptions {
-            selected_id: None,
-            fresh_ids: false,
-            camera: true,
-            fonts: opts.fonts,
-        },
-    )?;
-    build_render_tree_for_scene_with_reduced_motion(&expanded, time, opts, reduced_motion)
+    let ready = ReadyScene::of(document, scene_id, opts, reduced_motion)?;
+    ready.tree(time, opts)
+}
+
+/// A scene with everything done that is the same at every moment: components put in, the finish
+/// laid on. Make one to build the trees of many moments.
+pub struct ReadyScene {
+    drawn: Scene,
+    unseen: HashSet<String>,
+    reduced_motion: bool,
+    /// For each layer when it shows, or nothing for one that is in every picture.
+    naps: OnceCell<Vec<Option<Nap>>>,
+}
+
+/// What decides when a layer that can be left out of a picture shows.
+struct Nap {
+    ops: Vec<OrderedVisibilityOp>,
+    /// Letters with times of their own can stay after the layer hides.
+    letters: bool,
+}
+
+impl ReadyScene {
+    pub fn of(
+        document: &Document,
+        scene_id: &str,
+        opts: &RenderTreeOptions<'_>,
+        reduced_motion: bool,
+    ) -> Result<Self, AnimError> {
+        let expanded = expand_components(
+            document,
+            scene_id,
+            &ExpandComponentsOptions {
+                selected_id: None,
+                fresh_ids: false,
+                camera: true,
+                fonts: opts.fonts,
+            },
+        )?;
+        Ok(Self::of_expanded(expanded, opts, reduced_motion))
+    }
+
+    fn of_expanded(scene: Scene, opts: &RenderTreeOptions<'_>, reduced_motion: bool) -> Self {
+        let mut drawn = if !opts.design && opts.include_finish {
+            with_scene_finish(&scene)
+        } else {
+            scene
+        };
+        if reduced_motion {
+            for layer in &mut drawn.layers {
+                hold_programs(&mut layer.animations);
+            }
+        }
+        let unseen = take_marks(&mut drawn.layers);
+        Self {
+            drawn,
+            unseen,
+            reduced_motion,
+            naps: OnceCell::new(),
+        }
+    }
+
+    /// The layers with nothing in them that no program and no mask needs: a picture can do without
+    /// them while they do not show.
+    fn naps(&self) -> &[Option<Nap>] {
+        self.naps.get_or_init(|| {
+            let layers = &self.drawn.layers;
+            let by_id: HashMap<&str, &Layer> = layers.iter().map(|l| (l.id.as_str(), l)).collect();
+            let read = Read::of(layers, &by_id);
+            let parents: HashSet<&str> = layers
+                .iter()
+                .filter_map(|l| l.parent_id.as_deref())
+                .collect();
+            let nap = |layer: &Layer| {
+                if layer.is_mask
+                    || parents.contains(layer.id.as_str())
+                    || read.needs(layer, &by_id)
+                    || self.unseen.contains(&layer.id)
+                {
+                    return None;
+                }
+                let own = enabled_animations(&layer.animations).ok()?;
+                // A program can read its own layer at any other time.
+                let programs = own
+                    .iter()
+                    .any(|a| matches!(a, Animation::Effect(fx) if fx.code.is_some()));
+                (!programs).then(|| Nap {
+                    ops: ordered_visibility_operations(&own),
+                    letters: layer.layer_type == LayerType::Text,
+                })
+            };
+            layers.iter().map(nap).collect()
+        })
+    }
+
+    /// The scene at `time` for drawing: without the layers that do not show within `near` seconds
+    /// of it. In a film of many shots that is nearly all of them.
+    pub fn picture(
+        &self,
+        time: f64,
+        near: f64,
+        opts: &RenderTreeOptions<'_>,
+    ) -> Result<RenderTree, AnimError> {
+        if opts.design {
+            return self.tree(time, opts);
+        }
+        let end = Some(self.drawn.duration);
+        let sleeps = |(layer, nap): (&Layer, &Option<Nap>)| {
+            nap.as_ref().is_some_and(|nap| {
+                ![time, time - near, time + near].into_iter().any(|at| {
+                    let playback = resolve_playback(layer, at);
+                    playback.visible
+                        && (nap.letters
+                            || media_shown(layer, playback.time, end)
+                                && shown_by(&nap.ops, playback.time))
+                })
+            })
+        };
+        let asleep: Vec<bool> = (self.drawn.layers.iter().zip(self.naps()))
+            .map(sleeps)
+            .collect();
+        self.build(time, opts, &asleep)
+    }
+
+    /// The scene at `time`. `opts` are the ones it was made ready with.
+    pub fn tree(&self, time: f64, opts: &RenderTreeOptions<'_>) -> Result<RenderTree, AnimError> {
+        self.build(time, opts, &[])
+    }
+
+    fn build(
+        &self,
+        time: f64,
+        opts: &RenderTreeOptions<'_>,
+        asleep: &[bool],
+    ) -> Result<RenderTree, AnimError> {
+        let (drawn, reduced_motion) = (&self.drawn, self.reduced_motion);
+        let background = background_paint_at(drawn, time, opts.design)?;
+        let (items, roots) = build_layer_hierarchy(&drawn.layers)?;
+        let mut audio_tracks = Vec::new();
+        let bctx = TreeBuildCtx {
+            unseen: &self.unseen,
+            asleep,
+            items: &items,
+            scene: drawn,
+            time,
+            opts,
+            reduced_motion,
+        };
+        let camera = evaluate_scene_camera(drawn, time, opts, reduced_motion)?;
+        let nodes = build_siblings(
+            &roots,
+            &bctx,
+            Affine2D::IDENTITY,
+            0.0,
+            None,
+            &mut audio_tracks,
+        )?;
+        Ok(RenderTree {
+            scene_id: drawn.id.clone(),
+            scene_name: drawn.name.clone(),
+            time,
+            width: drawn.width,
+            height: drawn.height,
+            duration: drawn.duration,
+            background,
+            finish: drawn.finish.clone(),
+            letterbox_ratio: drawn.letterbox,
+            letterbox_bar_px: letterbox_bar(drawn.width, drawn.height, drawn.letterbox),
+            shutter_angle: drawn.shutter_angle,
+            camera,
+            nodes,
+            audio_tracks,
+        })
+    }
 }
 
 /// Builds a `RenderTree` directly from an already-expanded `Scene`.
@@ -2240,53 +2410,5 @@ pub fn build_render_tree_for_scene_with_reduced_motion(
     opts: &RenderTreeOptions<'_>,
     reduced_motion: bool,
 ) -> Result<RenderTree, AnimError> {
-    let mut drawn = if !opts.design && opts.include_finish {
-        with_scene_finish(scene)
-    } else {
-        scene.clone()
-    };
-    if reduced_motion {
-        for layer in &mut drawn.layers {
-            hold_programs(&mut layer.animations);
-        }
-    }
-    let unseen = take_marks(&mut drawn.layers);
-    let background = background_paint_at(&drawn, time, opts.design)?;
-    let (items, roots) = build_layer_hierarchy(&drawn.layers)?;
-    let mut audio_tracks = Vec::new();
-    let bctx = TreeBuildCtx {
-        unseen: &unseen,
-        items: &items,
-        scene: &drawn,
-        time,
-        opts,
-        reduced_motion,
-    };
-    let camera = evaluate_scene_camera(&drawn, time, opts, reduced_motion)?;
-    let nodes = build_siblings(
-        &roots,
-        &bctx,
-        Affine2D::IDENTITY,
-        0.0,
-        None,
-        &mut audio_tracks,
-    )?;
-    let bar_px = letterbox_bar(drawn.width, drawn.height, drawn.letterbox);
-
-    Ok(RenderTree {
-        scene_id: drawn.id,
-        scene_name: drawn.name,
-        time,
-        width: drawn.width,
-        height: drawn.height,
-        duration: drawn.duration,
-        background,
-        finish: drawn.finish,
-        letterbox_ratio: drawn.letterbox,
-        letterbox_bar_px: bar_px,
-        shutter_angle: drawn.shutter_angle,
-        camera,
-        nodes,
-        audio_tracks,
-    })
+    ReadyScene::of_expanded(scene.clone(), opts, reduced_motion).tree(time, opts)
 }

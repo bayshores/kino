@@ -80,9 +80,9 @@ pub(super) fn read_past(
 
     // After the scene there is nothing to see but its last frame.
     let ends = p
-        .doc_ctx
+        .shot
         .filter(|_| times.ahead != 0)
-        .and_then(|(doc, id)| doc.scenes.iter().find(|scene| scene.id == id))
+        .and_then(|shot| (shot.doc.scenes.iter()).find(|scene| scene.id == shot.scene_id))
         .map_or(f64::INFINITY, |scene| {
             (scene.duration - BEFORE_END).max(0.0)
         });
