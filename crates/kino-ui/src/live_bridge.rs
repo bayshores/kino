@@ -19,7 +19,7 @@ use kino_agent::connections::{ConnectOutcome, ConnectionManager, Connections};
 use kino_agent::media_import::import_for_project;
 use kino_agent::provider_models::{BinaryKey, ModelCache, ask_models, now_secs};
 use kino_agent::providers::{
-    ChatStreamEvent, McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode,
+    ChatStreamEvent, McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, restart_note,
     run_provider_turn,
 };
 use kino_agent::ready::resolve_login_path;
@@ -2669,6 +2669,7 @@ async fn launch_swarm_on_project(
                     }
                 },
                 cancel_rx,
+                &mut tokio::sync::mpsc::unbounded_channel().1,
             )
             .await;
             match outcome {
@@ -4625,20 +4626,23 @@ async fn send_chat_message_live(
         Err(err) => return Err(format!("Could not load chat thread: {err}")),
     };
 
-    // When steering an active turn, cancel it cleanly first and reload the thread so we pick up
-    // the latest provider session ID before launching the replacement turn.
-    if steer {
-        let _ = service.chat().cancel_run(service, &thread.id);
-        if let Ok(Some(fresh)) = service.chat().load_thread(&thread.id) {
-            thread = fresh;
-        }
-    }
-
     let display_text = match (range, frame_time) {
         (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
         (None, Some(t)) => format!("[{}] {}", format_short_time(t), text),
         (None, None) => text.to_string(),
     };
+
+    // Steering hands the note to the working agent, which keeps its place. An app that cannot
+    // listen mid-turn is stopped, and its chat starts again with the note.
+    let heard = steer && service.chat().tell_running_agent(&thread.id, &display_text);
+    let mut stopped = false;
+    if steer && !heard {
+        stopped = matches!(service.chat().cancel_run(service, &thread.id), Ok(true));
+        if let Ok(Some(fresh)) = service.chat().load_thread(&thread.id) {
+            thread = fresh;
+        }
+    }
+
     let project_rev = service
         .store()
         .get_project_readonly(project_id)
@@ -4678,8 +4682,19 @@ async fn send_chat_message_live(
         })
         .await;
 
+    if heard {
+        let label = thread.routing.target_provider.unwrap_or(provider).label();
+        let flash = format!("{label} has your note and keeps working.");
+        return Ok((flash, AgentStart::Started(label.to_string())));
+    }
+
     // 4. Start the agent app's turn on this note, when it can run here.
-    let start = start_agent_run(service, rt, &thread, &display_text).await?;
+    let prompt = if stopped {
+        restart_note(&display_text)
+    } else {
+        display_text
+    };
+    let start = start_agent_run(service, rt, &thread, &prompt).await?;
     let flash = match (&start, frame_time, steer) {
         (AgentStart::Started(label), _, true) => format!("Steering {label} now."),
         (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
@@ -4770,6 +4785,9 @@ fn start_agent_run<'a>(
             .chat()
             .start_run_tracked(service, &thread.id)
             .map_err(|e| format!("Could not start agent turn: {e}"))?;
+        let mut notes = service
+            .chat()
+            .open_notes(&thread.id, run_id, target_provider);
 
         let chat_dir = service
             .config()
@@ -4842,6 +4860,7 @@ fn start_agent_run<'a>(
                     }
                 },
                 cancel_rx,
+                &mut notes,
             )
             .await;
             match outcome {
@@ -4877,6 +4896,20 @@ fn start_agent_run<'a>(
                         Some(&err.to_string()),
                     );
                 }
+            }
+            // A note that arrived just as the turn ended was not read: it gets the next turn.
+            notes.close();
+            let mut missed = Vec::new();
+            while let Ok(text) = notes.try_recv() {
+                missed.push(text);
+            }
+            if ended_cleanly
+                && !missed.is_empty()
+                && !svc_bg.chat().is_running(&thread_id)
+                && let Ok(Some(thread)) = svc_bg.chat().load_thread(&thread_id)
+            {
+                let _ = start_agent_run(&svc_bg, &rt_bg, &thread, &missed.join("\n\n")).await;
+                return;
             }
             // Auto-drain the next queued prompt only after a clean, uncancelled completion.
             if ended_cleanly
@@ -10584,7 +10617,7 @@ mod tests {
             .expect("create thread");
 
         // Start an active run so QueueChat holds prompts instead of sending immediately.
-        let (_run1, mut cancel1) = service
+        let _run0 = service
             .chat()
             .start_run_tracked(&service, &thread.id)
             .expect("start run 1");
@@ -10643,6 +10676,42 @@ mod tests {
         let (snap_after_remove, _) = build_workspace_snapshot(&service).await;
         assert_eq!(snap_after_remove.queued_messages.len(), 1);
 
+        // An agent that can listen mid-turn gets the note and keeps running.
+        let (run_live, mut cancel_live) = service
+            .chat()
+            .start_run_tracked(&service, &thread.id)
+            .expect("start live run");
+        let mut notes = service
+            .chat()
+            .open_notes(&thread.id, run_live, ProviderKind::Agy);
+        handle_ui_command(
+            &service,
+            &rt,
+            UiCommand::SteerChat {
+                text: "warmer light".to_string(),
+                frame_time: None,
+                range: None,
+                spot: None,
+            },
+            &mut bridge_state,
+            &queue,
+            &notify,
+        )
+        .await;
+        assert_eq!(notes.try_recv().as_deref(), Ok("warmer light"));
+        assert!(!*cancel_live.borrow_and_update());
+        assert!(service.chat().is_active_run(&thread.id, run_live));
+        // A note for another app is not handed to this one.
+        assert!(
+            !service
+                .chat()
+                .tell_running_agent(&thread.id, "@codex take over")
+        );
+        let (_run1, mut cancel1) = service
+            .chat()
+            .start_run_tracked(&service, &thread.id)
+            .expect("start run without an ear");
+
         // Steer immediately cancels run 1, appends to chat + inbox with steer=true, and keeps queue intact.
         handle_ui_command(
             &service,
@@ -10660,8 +10729,8 @@ mod tests {
         .await;
         assert!(*cancel1.borrow_and_update());
         let agent_st = service.agent_state().read(&pid).await.unwrap();
-        assert_eq!(agent_st.inbox.len(), 1);
-        assert_eq!(agent_st.inbox[0]["steer"], json!(true));
+        assert_eq!(agent_st.inbox.len(), 2);
+        assert_eq!(agent_st.inbox[1]["steer"], json!(true));
         let (snap_after_steer, _) = build_workspace_snapshot(&service).await;
         assert_eq!(snap_after_steer.queued_messages.len(), 1);
         assert!(

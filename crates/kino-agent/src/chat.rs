@@ -12,12 +12,12 @@ use kino_store::{ensure_private_dir, write_atomic};
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::AgentService;
 use crate::crew::fallback_agent_name;
-use crate::providers::{ChatStreamEvent, ProviderKind};
+use crate::providers::{ChatStreamEvent, NoteReceiver, ProviderKind};
 use crate::types::AgentError;
 
 /// Maximum messages persisted per chat thread.
@@ -402,12 +402,14 @@ pub fn resolve_routing(text: &str, default_provider: ProviderKind) -> MentionRou
 #[derive(Debug, Clone)]
 pub struct RunCancelHandle {
     tx: watch::Sender<bool>,
+    /// The running app and its ear for live notes, when it can hear the person mid-turn.
+    notes: Option<(ProviderKind, mpsc::UnboundedSender<String>)>,
 }
 
 impl RunCancelHandle {
     pub fn new() -> (Self, watch::Receiver<bool>) {
         let (tx, rx) = watch::channel(false);
-        (Self { tx }, rx)
+        (Self { tx, notes: None }, rx)
     }
 
     /// Signal cancellation to any active provider turn listening on the receiver.
@@ -870,6 +872,36 @@ impl ChatManager {
         Ok((run_id, rx))
     }
 
+    /// Open the way for live notes into run `run_id`, which works in `app`.
+    pub fn open_notes(&self, chat_id: &str, run_id: u64, app: ProviderKind) -> NoteReceiver {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut cancels = self
+            .active_cancels
+            .write()
+            .expect("active cancels lock poisoned");
+        if app.hears_live_notes()
+            && let Some((id, handle)) = cancels.get_mut(chat_id)
+            && *id == run_id
+        {
+            handle.notes = Some((app, tx));
+        }
+        rx
+    }
+
+    /// Hand `text` to the agent working on `chat_id` without stopping it. False when nothing runs,
+    /// the app cannot listen mid-turn, or the note names another app.
+    pub fn tell_running_agent(&self, chat_id: &str, text: &str) -> bool {
+        let cancels = self
+            .active_cancels
+            .read()
+            .expect("active cancels lock poisoned");
+        let Some((app, tx)) = cancels.get(chat_id).and_then(|(_, h)| h.notes.as_ref()) else {
+            return false;
+        };
+        resolve_routing(text, *app).target_provider == Some(*app)
+            && tx.send(text.to_string()).is_ok()
+    }
+
     /// Return whether `run_id` is still the current active run for `chat_id`.
     pub fn is_active_run(&self, chat_id: &str, run_id: u64) -> bool {
         let cancels = self
@@ -1172,6 +1204,8 @@ impl ChatManager {
                     self.save_thread(&thread)?;
                     self.cache_thread(thread);
                 }
+                // The app is open: nothing is starting any more.
+                self.mark_thinking(svc, chat_id)?;
             }
             ChatStreamEvent::Words { text } => {
                 self.push_stream_chunk(svc, chat_id, text)?;
