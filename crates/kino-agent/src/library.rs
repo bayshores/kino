@@ -1492,13 +1492,16 @@ fn op_examples() -> &'static BTreeMap<String, Value> {
 }
 
 /// The ops that take a field called `name`, for one who knows what to set but not the op that sets
-/// it ("rhythm", "set_rhythm"). None for a field many ops have: it tells nothing.
+/// it ("rhythm", "set_rhythm"). None for a field many ops have: it tells nothing. A value or a
+/// word of a row's note is no field.
 pub(crate) fn ops_with_field(name: &str) -> Vec<&'static str> {
     let name = name.strip_prefix("set_").unwrap_or(name);
     let has = |fields: &str| {
         fields
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == name)
+            .split(['{', ','])
+            .flat_map(|part| part.split(" | "))
+            .filter_map(|part| part.split(['?', ':', '}']).next())
+            .any(|field| field.trim() == name)
     };
     let mut found = Vec::new();
     for (op, (fields, _)) in op_rows() {
@@ -1507,6 +1510,23 @@ pub(crate) fn ops_with_field(name: &str) -> Vec<&'static str> {
         }
     }
     if found.len() > 3 { Vec::new() } else { found }
+}
+
+/// " Ops named like it: make_sound, place_sounds." for a field that is a word of other ops' names:
+/// one of them may be what was meant. "" without one.
+pub(crate) fn ops_named_like(name: &str) -> String {
+    let one = |word: &str| word.strip_suffix('s').unwrap_or(word).to_string();
+    let name = one(name.strip_prefix("set_").unwrap_or(name));
+    let alike: Vec<String> = all_known_ops()
+        .into_iter()
+        .filter(|op| op.split('_').any(|part| one(part) == name))
+        .take(6)
+        .collect();
+    if alike.is_empty() {
+        String::new()
+    } else {
+        format!(" Ops named like it: {}.", alike.join(", "))
+    }
 }
 
 fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
@@ -1522,6 +1542,10 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
                     if let Some(example) = op_examples().get(*op) {
                         text.push_str(&format!("\n  edit {}", json!({ "ops": [example] })));
                     }
+                }
+                let alike = ops_named_like(wanted);
+                if !alike.is_empty() {
+                    text.push_str(&format!("\n{}", alike.trim_start()));
                 }
                 let data = json!({ "topic": "op", "field": field, "ops": setters });
                 return Ok(ToolResponse::ok(data, text)
@@ -1931,6 +1955,10 @@ mod tests {
             }
         }
         assert!(topic_op(Some("layer"), "").is_err());
+        // A word of a row's prose is no field, and an op with the word in its name is shown too.
+        assert!(topic_op(Some("caption"), "").is_err());
+        let sound = topic_op(Some("sound"), "").expect("a field").text;
+        assert!(sound.contains("Ops named like it: make_sound"), "{sound}");
         let fade = topic_op(Some("add_animation"), "").expect("op").text;
         assert!(
             fade.contains("spring?") && fade.contains("easing?"),

@@ -507,10 +507,13 @@ fn credit_of(path: &Path) -> String {
 }
 
 /// Whether a layer's saved song shape counts: what the layer says it is, else any file but a
-/// library effect or a made sound (any long sound can have a shape).
+/// library effect or a made sound, on any layer that plays its file (any long sound can have a
+/// shape).
 fn may_be_song(layer: &Layer, path: &Path) -> bool {
     kino_audio_plan::common::told_music(layer).unwrap_or_else(|| {
-        !kino_audio_plan::common::made_sound(layer) && !credit_of(path).starts_with("sfx:")
+        let credit = credit_of(path);
+        !kino_audio_plan::common::made_sound(layer)
+            && !(credit.starts_with("sfx:") || credit.starts_with("made:"))
     })
 }
 

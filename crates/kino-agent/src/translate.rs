@@ -1779,8 +1779,9 @@ fn translate_one_op(
         let fix = if !setters.is_empty() {
             let field = op_type.strip_prefix("set_").unwrap_or(&op_type);
             Some(format!(
-                "{field} is a field of {}: library {{topic:\"op\", name:\"{field}\"}} shows the calls.",
-                setters.join(" and ")
+                "{field} is a field of {}: library {{topic:\"op\", name:\"{field}\"}} shows the calls.{}",
+                setters.join(" and "),
+                crate::library::ops_named_like(field)
             ))
         } else if near.is_empty() {
             Some("Check `library {\"topic\":\"op\"}` for valid operation names.".to_string())
