@@ -29,7 +29,7 @@ use crate::model_files::{MODEL_MIME, RIVE_MIME};
 use crate::types::AgentError;
 
 /// File endings kino imports, and the type each is kept as.
-const MEDIA_TYPES: [(&str, &str); 22] = [
+const MEDIA_TYPES: [(&str, &str); 23] = [
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
@@ -39,6 +39,8 @@ const MEDIA_TYPES: [(&str, &str); 22] = [
     ("mp4", "video/mp4"),
     ("webm", "video/webm"),
     ("mov", "video/quicktime"),
+    // Theora in Ogg: converted to MP4 on the way in (from_ogg_video).
+    ("ogv", "video/ogg"),
     ("m4v", "video/x-m4v"),
     ("mp3", "audio/mpeg"),
     ("wav", "audio/wav"),
@@ -127,7 +129,7 @@ pub fn media_signature_matches(mime: &str, header: &[u8]) -> bool {
         "video/webm" | "audio/webm" => at(0, 4) == [0x1a, 0x45, 0xdf, 0xa3],
         "audio/mpeg" => at(0, 3) == b"ID3" || mpeg_sync(0xe0, 0xe0),
         "audio/wav" | "audio/x-wav" => at(0, 4) == b"RIFF" && at(8, 12) == b"WAVE",
-        "audio/ogg" => at(0, 4) == b"OggS",
+        "audio/ogg" | "video/ogg" => at(0, 4) == b"OggS",
         "audio/flac" => at(0, 4) == b"fLaC",
         "audio/aac" => mpeg_sync(0xf6, 0xf0) || at(0, 4) == b"ADIF" || at(4, 8) == b"ftyp",
         _ => false,
@@ -256,6 +258,7 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     let way = match &probe {
         Some(probe) if too_large => smaller_copy(&name, facts.len(), kind, probe)?,
         Some(probe) if matches!(ending, "mov" | "m4v") => into_playable(&name, probe)?,
+        Some(_) if ending == "ogv" => from_ogg_video(),
         _ => Way::AsIs,
     };
     let (ending, mime) = match &way {
@@ -510,6 +513,20 @@ fn into_playable(name: &str, probe: &MediaProbe) -> Result<Way, AgentError> {
         mime: "video/mp4",
         note: None,
     })
+}
+
+/// An .ogv picture (Theora) becomes an H.264 MP4.
+fn from_ogg_video() -> Way {
+    Way::Convert {
+        args: words(
+            "-map 0:v:0 -map 0:a:0? -map_metadata 0 -vf scale=trunc(iw/2)*2:trunc(ih/2)*2 \
+             -c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k \
+             -movflags +faststart -f mp4",
+        ),
+        ending: "mp4",
+        mime: "video/mp4",
+        note: Some("converted to mp4".to_string()),
+    }
 }
 
 /// A clip or sound over the limit comes in as a smaller copy that fits.
@@ -919,6 +936,22 @@ mod tests {
             crate::audio_peaks::keep_peaks(&FfmpegPipeConfig::default().ffmpeg_path, &file, true);
         assert!(again.available);
         assert_eq!(fs::metadata(&sidecar).unwrap().modified().unwrap(), written);
+        // An .ogv (Theora) comes in as an MP4.
+        let ogv = root.join("tone.ogv");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&clip)
+            .args(["-c:v", "libtheora", "-c:a", "libvorbis"])
+            .arg(&ogv)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            let made = import_media_file(&library, &ogv, None, None).await.unwrap();
+            assert_eq!(made.record.mime.as_deref(), Some("video/mp4"));
+            assert_eq!(made.note.as_deref(), Some("converted to mp4"));
+        } else {
+            println!("skipped: this ffmpeg writes no Theora");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

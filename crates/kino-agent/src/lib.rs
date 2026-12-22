@@ -24,6 +24,7 @@ pub mod check;
 pub mod check_facts;
 mod clip_sounds;
 mod color_match;
+mod commons;
 pub mod connections;
 mod controls;
 pub mod crew;
@@ -3810,6 +3811,13 @@ mod tests {
                 .expect("door");
             std::fs::read(&path).expect("door bytes")
         };
+        // The same stub as Wikimedia Commons: one recording, and a busy answer.
+        let commons = json!({ "query": { "pages": { "9": { "pageid": 9, "index": 1,
+            "title": "File:Harbor foghorn.wav", "videoinfo": [{ "duration": 0.5, "size": 100,
+                "mime": "audio/wav", "url": format!("{base}/files/door.wav"),
+                "descriptionurl": "https://commons.wikimedia.org/wiki/File:Harbor_foghorn.wav",
+                "extmetadata": { "LicenseShortName": { "value": "CC0" },
+                    "Artist": { "value": "<b>Cy</b>" } } }] } } } });
         let seen = heads.clone();
         let server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3828,7 +3836,19 @@ mod tests {
                 let head = String::from_utf8_lossy(&head).to_lowercase();
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 seen.lock().expect("heads").push(head);
-                let (kind, body) = if path.starts_with("/v1/audio/?") {
+                if path.contains("busy") {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 429 Too Many Requests\r\nretry-after: 75\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await;
+                    continue;
+                }
+                let (kind, body) = if path.starts_with("/w/api.php?") {
+                    if path.contains("web") {
+                        ("text/html", b"<html>".to_vec())
+                    } else {
+                        ("application/json", commons.to_string().into_bytes())
+                    }
+                } else if path.starts_with("/v1/audio/?") {
                     ("application/json", listing.to_string().into_bytes())
                 } else if path == format!("/v1/audio/{id}/") {
                     ("application/json", record.to_string().into_bytes())
@@ -3881,7 +3901,48 @@ mod tests {
             brought.text
         );
         crate::sound_search::stub_api(None);
+        crate::commons::stub_api(Some(format!("{base}/w/api.php")));
+        let ask = |search: &str| {
+            library(json!({ "topic": "sounds", "name": "commons", "search": search }))
+        };
+        let found = ask("foghorn").await.expect("commons search");
+        assert!(
+            found
+                .text
+                .ends_with("\ncommons:9 \"Harbor foghorn\" 0:01 1 MB, CC0, Cy"),
+            "{}",
+            found.text
+        );
+        assert_eq!(
+            found.next.as_deref(),
+            Some(r#"project {"action":"import","file":"commons:9"}"#)
+        );
+        let brought = Box::pin(svc.call(
+            ToolVerb::Project,
+            json!({ "action": "import", "file": "commons:9" }),
+            caller.clone(),
+        ))
+        .await
+        .expect("commons import");
+        assert_eq!(
+            brought.data["media"]["credit"]["creator"], "Cy",
+            "{}",
+            brought.text
+        );
+        for (search, said) in [
+            ("busy", "asked kino to wait 75 s (HTTP 429)"),
+            ("web", "sent a web page instead of data"),
+        ] {
+            let refused = ask(search).await.expect("answer");
+            assert!(
+                !refused.ok && refused.text.contains(said),
+                "{}",
+                refused.text
+            );
+        }
+        crate::commons::stub_api(None);
         server.abort();
+        heads.lock().expect("heads").truncate(3);
         // Each request named kino and asked for nothing about the person.
         let heads = heads.lock().expect("heads").clone();
         assert!(

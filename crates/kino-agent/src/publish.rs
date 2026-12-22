@@ -30,6 +30,9 @@ pub struct Sources {
     pub fonts: Vec<String>,
     /// The media src each source plays from, at the same index as `sources`.
     pub srcs: Vec<String>,
+    /// Names of played files with no recorded credit: whose they are and their license are
+    /// not known.
+    pub unknown: Vec<String>,
 }
 
 fn text(value: Option<&Value>) -> String {
@@ -73,7 +76,8 @@ pub fn classify(item: &MediaRecord) -> (&'static str, Option<&'static str>) {
     let license = text(credit.get("license"));
     let lower = license.to_ascii_lowercase();
     let source = text(credit.get("source"));
-    if lower.contains("made by kino") {
+    // make_sound's own sounds say they were made here.
+    if lower.contains("made by kino") || (source == "kino" && lower == "made in this project") {
         return ("made", None);
     }
     if source == "kino edit kit" {
@@ -118,13 +122,62 @@ pub fn classify(item: &MediaRecord) -> (&'static str, Option<&'static str>) {
         let nc = has_word(&lower, "nc")
             || lower.contains("noncommercial")
             || lower.contains("non-commercial");
-        return ("ccby", nc.then_some("non-commercial"));
+        return (
+            "ccby",
+            nc.then_some("non-commercial")
+                .or_else(|| music_detail(credit)),
+        );
     }
     if source == "kino library" {
         let sfx = text(credit.get("id")).starts_with("sfx:");
         return (if sfx { "cc0" } else { "other" }, None);
     }
-    ("other", None)
+    ("other", music_detail(credit))
+}
+
+/// "music" for a credit from a music library: only that is credited as "Music:".
+fn music_detail(credit: &Value) -> Option<&'static str> {
+    let id = text(credit.get("id"));
+    let from = format!(
+        "{} {}",
+        text(credit.get("source")),
+        text(credit.get("page"))
+    );
+    let known = id.starts_with("music:")
+        || id.starts_with("archive:")
+        || from.contains("jamendo")
+        || from.contains("ccmixter");
+    known.then_some("music")
+}
+
+/// The call that records who made a file and its license.
+pub(crate) fn record_credit_call(name: &str) -> String {
+    crate::footage_finder::call_text(
+        "project",
+        &[
+            ("action", serde_json::json!("manage")),
+            (
+                "options",
+                serde_json::json!({ "resource": "media", "action": "credit", "id": name,
+                    "credit": { "title": "...", "creator": "...", "license": "..." } }),
+            ),
+        ],
+    )
+}
+
+/// "License unknown ...": the files with no recorded credit, and the call that records one.
+pub(crate) fn unknown_words(names: &[String]) -> Option<String> {
+    let first = names.first()?;
+    let shown: Vec<String> = names.iter().take(8).map(|n| format!("\"{n}\"")).collect();
+    let more = match names.len() - shown.len() {
+        0 => String::new(),
+        n => format!(" (+{n} more)"),
+    };
+    Some(format!(
+        "License unknown (none recorded): {}{more}. Record each: {}",
+        shown.join(", "),
+        record_credit_call(first)
+    ))
 }
 
 fn tenths(seconds: f64) -> f64 {
@@ -177,6 +230,7 @@ pub fn sources_of(
     }
 
     let mut sources = Vec::new();
+    let mut unknown = Vec::new();
     for item in media {
         let src = src_of(item);
         let Some(&used) = uses.get(&src) else {
@@ -202,6 +256,9 @@ pub fn sources_of(
             }
         }
         let (kind, detail) = classify(item);
+        if kind == "own" && !item.extra.contains_key("renderCredits") {
+            unknown.push(item.name.clone().unwrap_or_else(|| item.id.clone()));
+        }
         if kind == "own" || kind == "made" {
             continue;
         }
@@ -234,6 +291,7 @@ pub fn sources_of(
         sources,
         fonts: fonts.into_iter().collect(),
         srcs,
+        unknown,
     }
 }
 
@@ -325,16 +383,18 @@ pub fn credits_text(facts: &Sources) -> String {
     }
     let mut lines = Vec::new();
     lines.extend(of(facts, &["song"]).map(|e| line("Song", e)));
-    lines.extend(of(facts, &["ccby", "other"]).map(|e| {
-        let label = if !e.audio {
+    let label = |e: &RenderCredit| {
+        if !e.audio {
             "Clip"
-        } else if e.seconds > SOUND_SECONDS {
+        } else if e.detail.as_deref() == Some("music") {
             "Music"
+        } else if e.seconds > SOUND_SECONDS {
+            "Audio"
         } else {
             "Sound"
-        };
-        line(label, e)
-    }));
+        }
+    };
+    lines.extend(of(facts, &["ccby", "other"]).map(|e| line(label(e), e)));
     lines.extend(of(facts, &["studio", "fan"]).map(|e| line("Clip", e)));
     let mut effects: Vec<&str> = Vec::new();
     for e in of(facts, &["sfx"]) {
@@ -359,6 +419,24 @@ pub fn credits_text(facts: &Sources) -> String {
     if !facts.fonts.is_empty() {
         lines.push(format!("Fonts: {} (SIL OFL)", facts.fonts.join(", ")));
     }
+    lines.extend(unknown_words(&facts.unknown));
+    // CC0 needs no credit: listed all the same, after the ones that do.
+    lines.extend(of(facts, &["cc0"]).map(|e| {
+        let creator = if e.creator.is_empty() {
+            String::new()
+        } else {
+            format!(" by {}", e.creator)
+        };
+        let license = if e.license.is_empty() {
+            "CC0"
+        } else {
+            &e.license
+        };
+        let link = link(e);
+        format!("{}: \"{}\"{creator}, {license} {link}", label(e), e.title)
+            .trim_end()
+            .to_string()
+    }));
     if lines.is_empty() {
         return "No third-party sources.\n".to_string();
     }
@@ -1166,6 +1244,20 @@ mod tests {
             ),
             record("mine", "video/mp4", json!({})),
         ];
+        // A make_sound sound is made here; a CC0 recording is listed and is not "Music:".
+        for (credit, kind) in [
+            (
+                json!({ "source": "kino", "license": "made in this project" }),
+                "made",
+            ),
+            (
+                json!({ "source": "commons", "license": "CC0", "id": "commons:9" }),
+                "cc0",
+            ),
+        ] {
+            let item = record("s", "audio/wav", json!({ "credit": credit }));
+            assert_eq!(classify(&item).0, kind);
+        }
         let facts = sources_of(&doc, &media, &[doc.scenes[0].id.as_str()], None);
         let kinds: Vec<_> = facts
             .sources
@@ -1176,7 +1268,10 @@ mod tests {
         assert_eq!(
             credits_text(&facts),
             "Song: \"Night Drive\" (Some Band - Topic) https://example.com/v\n\
-             Clip: \"Pier\" by A. Person, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\n"
+             Clip: \"Pier\" by A. Person, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\n\
+             License unknown (none recorded): \"mine.file\". Record each: project \
+             {\"action\":\"manage\",\"options\":{\"resource\":\"media\",\"action\":\"credit\",\
+             \"id\":\"mine.file\",\"credit\":{\"title\":\"...\",\"creator\":\"...\",\"license\":\"...\"}}}\n"
         );
         // A stretch with no sound in it credits only the pictures.
         let mut quiet = doc.clone();
@@ -1218,6 +1313,7 @@ mod tests {
             ],
             fonts: vec!["Inter".into()],
             srcs: vec!["/api/media/song".into(), "/api/media/trailer".into()],
+            unknown: Vec::new(),
         };
         let layer_of = |src: &str| match src {
             "/api/media/trailer" => Some("Trailer clip".to_string()),

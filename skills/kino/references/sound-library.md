@@ -8,6 +8,8 @@ kino ships CC0 sound effects and CC BY music (Kevin MacLeod) as its built-in lib
 - `project {action:"import", file:"sfx:<id>"}` adds it with its credit (CC0 needs none in the video, but the sound stop names it).
 - Openverse only with web search on in Settings: `library {topic:"sounds", name:"openverse", search:"phone vibrate on a table"}` lists `openverse:<id>` sounds of 10 s or less with their license; import one the same way. 20 searches a minute. With a Freesound key in Settings, `freesound:<id>` sounds join the list.
 
+- Real recordings (waves, foghorn, wind) from Wikimedia Commons: `library {topic:"sounds", name:"commons", search:"foghorn"}` lists `commons:<id>` files with length, size, license and author; import one the same way (its credit is recorded). One or two plain English words work best.
+
 ## Music
 
 - Ask first: when `look_sound` says nothing about music (`library music` says so), ask for a mood or their own song before you pick; their file always wins.

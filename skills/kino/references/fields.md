@@ -74,8 +74,8 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 ## Scenes
 
-- `add_scene {properties: {id?, name, width, height, duration, background, colorSpace?: srgb|linear-hdr, layers?, ...}}`
-- `update_scene {scene?, properties: {…, colorSpace?: srgb|linear-hdr}}`
+- `add_scene {properties: {id?, name, width: 1 to 65536 px, height: 1 to 65536 px, duration: seconds, background: "#RRGGBB", colorSpace?: srgb|linear-hdr, layers?, ...}}`
+- `update_scene {scene?, properties: {name?, width?: 1 to 65536 px, height?: 1 to 65536 px, duration?: seconds, background?: "#RRGGBB", backgroundEnabled?: bool, finish?: true|false|{grain?, blackLift?, halation?, vignette?, soften?, haze?: each 0 to 1}, letterbox?: 1.2 to 6 or false, shutterAngle?: 0 to 360 degrees, rests?: [{at, until}], drift?, colorSpace?: srgb|linear-hdr}}`
 - `duplicate_scene {scene}`
 - `delete_scene {scene}`
 - `retime {scene, duration} or {scene, snap:"song", from, to, reach?}`
