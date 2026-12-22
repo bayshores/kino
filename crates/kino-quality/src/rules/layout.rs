@@ -363,7 +363,8 @@ pub fn overlap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-/// `safe_zone`: text, logo, and CTA stay inside the safe zone while at rest.
+/// `safe_zone`: text, logo, and CTA stay inside the safe zone while at rest. What a camera goes by
+/// leaves the picture on purpose.
 pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     let (safe, zone_source) = safe_rect(view);
@@ -375,6 +376,7 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let judged = |idx: usize| -> bool {
             at_full_opacity(item, idx)
                 && !view.moving_at(item, view.times[idx], None)
+                && view.passing_at(item, idx).is_none()
                 && view.inside_share(box_at(item, idx)) > 0.0
         };
         let outside = |idx: usize| -> bool {
@@ -391,6 +393,11 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
         let Some(run) = longest_run(&spans) else {
             continue;
         };
+        // The last frames of a camera that slows down past it are no rest.
+        let passed = run.from > 0 && view.passing_at(item, run.from - 1).is_some();
+        if passed && (run.length as f64) < 0.5 * view.fps {
+            continue;
+        }
 
         let union_of = |pred: &dyn Fn(usize) -> bool| -> Rect {
             let mut x0 = f64::INFINITY;

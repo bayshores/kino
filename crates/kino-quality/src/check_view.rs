@@ -8,7 +8,7 @@ use kino_anim::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EffectKind, EvalContext, ExpandComponentsOptions,
     PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
     evaluate_layer, expand_components, is_animation_enabled, is_nested_scene, loops, mask_style,
-    media_frame_state, nested_camera, resolve_playback, runs_on, scene_camera, total_unit_delay,
+    media_shown, nested_camera, resolve_playback, runs_on, scene_camera, total_unit_delay,
     unit_delay, visible_by_operations,
 };
 use kino_geom::camera::{CameraState, camera_dof_blur_px};
@@ -1314,10 +1314,15 @@ fn change_windows(layer: &Layer, flat: &[AnimationTreeEntry]) -> Option<Vec<Chan
     Some(windows)
 }
 
-fn still_key(layer: &Layer, windows: Option<&[ChangeWindow]>, time: f64) -> Option<u64> {
+fn still_key(
+    layer: &Layer,
+    windows: Option<&[ChangeWindow]>,
+    time: f64,
+    scene_end: f64,
+) -> Option<u64> {
     let windows = windows?;
     let clock = resolve_playback(layer, time);
-    let media_vis = media_frame_state(layer, clock.time).visible;
+    let media_vis = media_shown(layer, clock.time, Some(scene_end));
     let mut key: u64 = ((clock.visible as u64) << 1) | (media_vis as u64);
     for (idx, w) in windows.iter().enumerate() {
         if clock.time >= w.from && clock.time <= w.to {
@@ -1384,10 +1389,10 @@ fn can_fast_eval(layer: &Layer) -> bool {
     true
 }
 
-fn eval_simple_layer(layer: &Layer, time: f64) -> Layer {
+fn eval_simple_layer(layer: &Layer, time: f64, scene_end: f64) -> Layer {
     let mut out = layer.clone();
     let clock = resolve_playback(layer, time);
-    let media_vis = media_frame_state(layer, clock.time).visible;
+    let media_vis = media_shown(layer, clock.time, Some(scene_end));
     out.visible = layer.visible
         && clock.visible
         && media_vis
@@ -1480,6 +1485,7 @@ fn eval_simple_layer(layer: &Layer, time: f64) -> Layer {
 fn eval_local_state(
     layer: &Layer,
     time: f64,
+    scene_end: f64,
     fonts: Option<&FontRegistry>,
     fast: bool,
     has_smear: bool,
@@ -1488,12 +1494,13 @@ fn eval_local_state(
     line_sets: &mut Vec<(String, Vec<TextLineInfo>)>,
 ) -> LocalEval {
     let mut state = if fast {
-        eval_simple_layer(layer, time)
+        eval_simple_layer(layer, time, scene_end)
     } else {
         let eval_ctx = EvalContext {
             unit_index: 0,
             unit_count: 1,
             fonts,
+            scene_end: Some(scene_end),
             ..EvalContext::default()
         };
         evaluate_layer(layer, time, &eval_ctx).unwrap_or_else(|_| {
@@ -1635,6 +1642,7 @@ fn eval_local_state(
                 unit_index: u_idx,
                 unit_count,
                 fonts,
+                scene_end: Some(scene_end),
                 ..EvalContext::default()
             };
             let Ok(mut u_state) = evaluate_layer(layer, time, &u_ctx) else {
@@ -2069,7 +2077,7 @@ pub fn create_check_view(
                 let mut still_cache: HashMap<u64, LocalEval> = HashMap::new();
                 let mut evals = Vec::with_capacity(count);
                 for &t in &times {
-                    if let Some(sk) = still_key(layer, windows.as_deref(), t) {
+                    if let Some(sk) = still_key(layer, windows.as_deref(), t, duration) {
                         if let Some(cached) = still_cache.get(&sk) {
                             evals.push(cached.clone());
                             continue;
@@ -2077,6 +2085,7 @@ pub fn create_check_view(
                         let val = eval_local_state(
                             layer,
                             t,
+                            duration,
                             fonts_opt,
                             fast,
                             has_smear,
@@ -2090,6 +2099,7 @@ pub fn create_check_view(
                         evals.push(eval_local_state(
                             layer,
                             t,
+                            duration,
                             fonts_opt,
                             fast,
                             has_smear,
@@ -3381,6 +3391,12 @@ pub fn is_link_text(item: &ViewItem) -> bool {
     false
 }
 
+/// A layer in a place slower than this (frame widths a second) stands still in the picture.
+const CAMERA_AT_REST: f64 = 0.05;
+/// The fastest a word may cross the picture and be read by an eye that goes along with it, in frame
+/// widths a second: about 30 degrees a second on a screen 40 degrees wide.
+const EYE_FOLLOWS: f64 = 0.75;
+
 impl CheckView {
     #[inline]
     pub fn frame_rect(&self) -> Rect {
@@ -3676,6 +3692,45 @@ impl CheckView {
         drawn >= body * 0.5 && own_vec[index] as f64 >= 0.9 * max_own
     }
 
+    /// Whether a layer that stands still in a place goes by because the camera does: how fast its
+    /// fastest edge crosses the picture then, in frame widths a second.
+    pub fn passing_at(&self, item: &ViewItem, index: usize) -> Option<f64> {
+        if !item.in_room || self.moving_at(item, self.times[index], None) {
+            return None;
+        }
+        let shown = |i: &usize| item.samples.opacity[*i] > 0.05;
+        let a = Some(index.saturating_sub(1)).filter(shown).unwrap_or(index);
+        let b = Some(index + 1).filter(|b| *b < self.times.len() && shown(b));
+        let b = b.unwrap_or(index);
+        if a == b {
+            return None;
+        }
+        let (from, to) = (box_at(item, a), box_at(item, b));
+        let edges = [
+            to.x0 - from.x0,
+            to.x1 - from.x1,
+            to.y0 - from.y0,
+            to.y1 - from.y1,
+        ];
+        let most = edges
+            .into_iter()
+            .fold(0.0, |most: f64, by| most.max(by.abs()));
+        let speed = most / (self.times[b] - self.times[a]) / self.width.max(1.0);
+        (speed > CAMERA_AT_REST).then_some(speed)
+    }
+
+    /// [`CheckView::readable_at`], or on a wall the camera goes by: such words grow and slide with
+    /// the wall, and the eye goes along.
+    pub fn read_at(&self, item: &ViewItem, index: usize) -> bool {
+        let Some(speed) = self.passing_at(item, index) else {
+            return self.readable_at(item, index);
+        };
+        at_full_opacity(item, index)
+            && item.samples.blur[index] <= 2.0
+            && speed <= EYE_FOLLOWS
+            && self.shown_share(item, index) >= 0.9
+    }
+
     pub fn readable_at(&self, item: &ViewItem, index: usize) -> bool {
         at_full_opacity(item, index)
             && item.samples.blur[index] <= 2.0
@@ -3686,12 +3741,26 @@ impl CheckView {
     }
 
     pub fn readable_runs(&self, item: &ViewItem, text_index: Option<i16>) -> Vec<SampleRun> {
+        self.runs_of(item, text_index, Self::readable_at)
+    }
+
+    /// The stretches [`CheckView::read_at`] holds for.
+    pub fn read_runs(&self, item: &ViewItem, text_index: Option<i16>) -> Vec<SampleRun> {
+        self.runs_of(item, text_index, Self::read_at)
+    }
+
+    fn runs_of(
+        &self,
+        item: &ViewItem,
+        text_index: Option<i16>,
+        holds: fn(&Self, &ViewItem, usize) -> bool,
+    ) -> Vec<SampleRun> {
         runs(self.times.len(), |i| {
             let ti_ok = match (text_index, &item.samples.text_index) {
                 (Some(want), Some(arr)) => arr[i] == want,
                 _ => true,
             };
-            ti_ok && self.readable_at(item, i)
+            ti_ok && holds(self, item, i)
         })
     }
 
@@ -3700,15 +3769,6 @@ impl CheckView {
             .iter()
             .filter(|i| is_text(i) && !is_decor(i) && !i.is_mask && max_opacity(i) >= 0.3)
             .collect()
-    }
-
-    /// Whether a program's printed words are on the picture at a sample.
-    pub(crate) fn print_shown(&self, print: &crate::programs::ProgramPrint, index: usize) -> bool {
-        self.items.iter().any(|item| {
-            item.id == print.program
-                && item.samples.opacity.get(index).is_some_and(|o| *o >= 0.5)
-                && crate::programs::on_item(self, item, index)
-        })
     }
 
     pub fn drawn_size(&self, item: &ViewItem) -> f64 {

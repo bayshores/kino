@@ -21,6 +21,7 @@ use kino_audio_plan::sfx::{
     family_of_sound, is_editorial_sfx_allowed, is_game_pack_sfx_id, is_game_pack_sfx_source,
     kind_words, pick_for_hit, plan_sound_pass, themes_called_for, transient_of, visible_actions,
 };
+use kino_audio_plan::shown_with_groups;
 use kino_ml::catalogs::{SoundEffectEntry, SoundLibraryCatalog};
 use kino_schema::{Document, Layer, LayerType, Scene};
 use kino_store::{MediaRecord, parse_media_source};
@@ -1835,7 +1836,7 @@ pub(crate) fn resolve_dna_sfx_targets(
 fn scene_cut_times(scene: &Scene) -> Vec<f64> {
     let mut cuts: Vec<f64> = Vec::new();
     for layer in &scene.layers {
-        if layer.layer_type != LayerType::Video {
+        if layer.layer_type != LayerType::Video || !shown_with_groups(&scene.layers, layer) {
             continue;
         }
         let start = layer

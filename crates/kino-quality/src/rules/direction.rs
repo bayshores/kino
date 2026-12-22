@@ -8,7 +8,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, fill_colors_at, hex_rgba, intersection, longest_run,
     luminance, paint_colors, runs,
 };
-use crate::programs::fills_at;
+use crate::programs::{fills_at, letters_near};
 use crate::signatures::{
     layout_distance, layout_moments, same_structure, same_type, structure_alike,
     structure_signature, type_alike, type_signature,
@@ -1112,7 +1112,8 @@ pub fn check_hook_readable(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
                 && it.samples.blur[i] < 4.0
                 && view.frame_share(box_at(it, i)) >= 0.30
         });
-        has_big_type || has_clear_pic || fills_at(view, i, 0.30)
+        let printed = letters_near(view, view.times[i]).unwrap_or(0.0) * view.height;
+        has_big_type || has_clear_pic || printed >= min_type || fills_at(view, i, 0.30)
     });
     let good_dur = longest_run(&good_runs)
         .map(|r| run_times(view, r).2)

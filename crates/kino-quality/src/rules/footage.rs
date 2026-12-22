@@ -475,7 +475,8 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
     out
 }
 
-/// `source_cut`: info fact when a video layer spans an internal cut in its source file.
+/// `source_cut`: info fact when a video layer spans an internal cut in its source file. A clip that
+/// is off, or in a group that is, shows no picture of its own.
 pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if ctx.source_shots.is_empty() {
         return Vec::new();
@@ -491,6 +492,10 @@ pub fn check_source_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
         let Some(shots) = ctx.source_shots.get(src) else {
             continue;
         };
+        let off = |up: &&ViewItem| view.layer_of(&up.id).is_some_and(|layer| !layer.visible);
+        if view.chain_of(item).iter().any(off) {
+            continue;
+        }
         let Some(layer) = view.layer_of(&item.id) else {
             continue;
         };

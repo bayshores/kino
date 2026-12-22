@@ -669,7 +669,8 @@ pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Ve
     spans
 }
 
-/// True when the layer and every group around it have `visible == true`.
+/// True when the layer and every group around it have `visible == true`. A clip that is not only
+/// feeds a program: its start and end are no cut of the film.
 pub fn shown_with_groups(layers: &[Layer], layer: &Layer) -> bool {
     layer_chain(layers, layer).iter().all(|item| item.visible)
 }

@@ -279,6 +279,44 @@ fn playback_speed_integral_reverse_and_framerate_match_node_oracle() {
     approx(file_seconds_played(&vid, 1.5), 1.5, 1e-9);
 }
 
+/// 20 + 0.4 is a little more than 20.4, and frame 612 of a 30 fps film is at 20.4.
+#[test]
+fn clips_and_switches_that_meet_never_share_a_frame() {
+    let clip = |id: &str, start: f64, length: f64| {
+        let mut clip = create_layer_with_id(LayerType::Video, id);
+        clip.src = "/api/media/a.mp4".into();
+        clip.media_start = start;
+        clip.media_duration = length;
+        clip.media_source_duration = 60.0;
+        clip.media_freeze = MediaFreeze::None;
+        clip
+    };
+    let switched = |id: &str, kind: &str, at: f64| {
+        let mut card = create_layer_with_id(LayerType::Rectangle, id);
+        card.animations =
+            serde_json::from_value(json!([{"id": id, "name": id, "kind": kind, "start": at}]))
+                .unwrap();
+        card
+    };
+    let mut scene = create_scene_with_id("s1");
+    scene.duration = 21.0;
+    scene.layers = vec![
+        clip("first", 20.0, 0.4),
+        clip("next", 20.4, 0.6),
+        switched("before", "hide", 20.0 + 0.4),
+        switched("after", "show", 20.4),
+    ];
+    let shown = |time: f64| -> Vec<String> {
+        let states = evaluate_scene(&scene, time).unwrap();
+        let on = states.layers.iter().filter(|state| state.visible);
+        on.map(|state| state.id.clone()).collect()
+    };
+    assert_eq!(shown(611.0 / 30.0), ["first", "before"]);
+    assert_eq!(shown(612.0 / 30.0), ["next", "after"]);
+    // Nothing comes after the end of the scene, so what ends there stays.
+    assert_eq!(shown(21.0), ["next", "after"]);
+}
+
 #[test]
 fn clip_time_keys_choose_the_shown_file_second_and_leave_the_sound_alone() {
     let mut clip = create_layer_with_id(LayerType::Video, "v1");

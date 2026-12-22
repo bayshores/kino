@@ -12029,7 +12029,7 @@ done
         assert!(!text.contains("is waived 6 times"), "{text}");
         assert!(text.contains("\ntechniques: "), "{text}");
         assert!(
-            text.contains("\nreturns: shot Clip 1 (file 0s) at 0 3 ×2 · first 1 s and last frame share: shot Clip 1 (file 0s)\nmade: 0% of the time, 0% of the frame area (151 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte)\n"),
+            text.contains("\nreturns: shot Clip 1 (file 0s) at 0 3 ×2 · first 1 s and last frame share: shot Clip 1 (file 0s)\nmade: 0% of the time, 0% of the frame area (150 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte)\n"),
             "{text}"
         );
         if lines.len() > 8 {

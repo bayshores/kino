@@ -41,7 +41,7 @@ use crate::behavior::{
 };
 use crate::easing::{easing_at_or_linear, solve_spring, spring_progress};
 use crate::playback::{
-    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_frame_state, resolve_playback,
+    MAX_MEDIA_SPEED, MAX_VOLUME, layer_to_text_style, media_shown, resolve_playback,
 };
 use crate::presets::{discrete_progress, preset_values};
 
@@ -1696,6 +1696,8 @@ pub struct EvalContext<'a> {
     pub unit_groups: Option<HashMap<TextUnit, UnitGroupPosition>>,
     pub text_unit_bounds: Option<HashMap<TextUnit, kino_geom::BoundingBox>>,
     pub fonts: Option<&'a FontRegistry>,
+    /// Where the scene ends, when known: see `media_shown`.
+    pub scene_end: Option<f64>,
 }
 
 impl<'a> EvalContext<'a> {
@@ -1707,6 +1709,7 @@ impl<'a> EvalContext<'a> {
             unit_groups: None,
             text_unit_bounds: None,
             fonts: None,
+            scene_end: None,
         }
     }
 }
@@ -3023,7 +3026,7 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
 
     let enabled = enabled_animations(&styled.animations)?;
     let visible = playback.visible
-        && media_frame_state(&styled, clock).visible
+        && media_shown(&styled, clock, ctx.scene_end)
         && visible_by_operations(&enabled, clock);
     target.insert("visible".to_string(), Value::Bool(visible));
 
@@ -3633,6 +3636,7 @@ pub fn evaluate_scene_with_reduced_motion(
             unit_groups: None,
             text_unit_bounds: None,
             fonts: None,
+            scene_end: Some(scene.duration),
         };
         let mut state = evaluate_layer(layer, time, &ctx)?;
         apply_scene_drift(&mut state, scene, unit_index, time, reduced_motion);

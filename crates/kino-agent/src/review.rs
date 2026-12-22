@@ -18,7 +18,7 @@ use kino_anim::{
     EvalContext, ExpandComponentsOptions, animation_tree_entries, evaluate_layer, evaluate_scene,
     expand_components, media_playback_range,
 };
-use kino_audio_plan::scene_times;
+use kino_audio_plan::{scene_times, shown_with_groups};
 use kino_ops::world_matrix_of;
 use kino_quality::check_view::{CheckViewOptions, create_check_view};
 use kino_quality::{DrawnPace, Finding, Severity, has_text_changes, shown_text_at};
@@ -211,7 +211,7 @@ pub(crate) fn scene_shots(
     let duration = scene.duration;
     let mut points = drawn_cuts.to_vec();
     for layer in &scene.layers {
-        if layer.layer_type != LayerType::Video || !layer.visible {
+        if layer.layer_type != LayerType::Video || !shown_with_groups(&scene.layers, layer) {
             continue;
         }
         let Some(range) = media_playback_range(layer, duration) else {

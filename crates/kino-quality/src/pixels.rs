@@ -12,7 +12,7 @@ use crate::check_view::{
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
 use crate::flashing::{Cells, flashes_in};
-use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, touching};
+use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, letters_near, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
 use crate::types::{
     CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ReferenceSpec,
@@ -3334,15 +3334,18 @@ const BIG_TEXT: f64 = 0.035;
 /// The render's own text measures, from the scene's samples (one per sample time): the share of
 /// samples with text on screen, with big type (a reading text at least BIG_TEXT of the height,
 /// its font size times its scale, with 2 or more letters or digits), and its text entrances (each
-/// reading text's way in; word by word when its words come in one after another).
+/// reading text's way in; word by word when its words come in one after another). Words a program
+/// prints count at the size the picture shows them; when that is not known the shares are left out.
 fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
     let texts = view.reading_texts();
     let samples = view.times.len().max(1) as f64;
     let shown = |t: &ViewItem, i: usize| t.samples.opacity.get(i).is_some_and(|o| *o >= 0.5);
+    let printed = |i: usize| letters_near(view, view.times[i]);
+    let known = view.program_prints.is_empty() || printed(0).is_some();
     let text_frames = (0..view.times.len())
         .filter(|&i| {
             texts.iter().any(|t| shown(t, i))
-                || (view.program_prints.iter()).any(|print| view.print_shown(print, i))
+                || printed(i).is_some_and(|size| size >= READABLE_TEXT)
         })
         .count();
     let big_min = BIG_TEXT * view.height;
@@ -3354,9 +3357,7 @@ fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
                 shown(t, i)
                     && readable(t.text.as_deref().unwrap_or(""))
                     && t.font_size.unwrap_or(0.0) * scale >= big_min
-            }) || (view.program_prints.iter()).any(|print| {
-                print.size >= big_min && readable(&print.words) && view.print_shown(print, i)
-            })
+            }) || printed(i).is_some_and(|size| size >= BIG_TEXT)
         })
         .count();
     let ids: HashSet<&str> = texts.iter().map(|t| t.id.as_str()).collect();
@@ -3375,8 +3376,8 @@ fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
         }
     }
     ReferenceFingerprint {
-        text_share: Some(text_frames as f64 / samples),
-        big_share: Some(big_frames as f64 / samples),
+        text_share: known.then_some(text_frames as f64 / samples),
+        big_share: known.then_some(big_frames as f64 / samples),
         entrances: Some(TextEntrances {
             total: entered.len() + view.program_prints.len(),
             words: entered.iter().filter(|(_, words)| *words).count(),
@@ -3444,8 +3445,7 @@ fn measure_render_motion(
             item.samples.opacity.get(index).is_some_and(|o| *o >= 0.5)
                 && letters.chars().filter(|c| c.is_alphanumeric()).count() >= 2
                 && item.font_size.unwrap_or(0.0) * scale >= readable_min
-        }) || (view.program_prints.iter())
-            .any(|print| print.size >= readable_min && view.print_shown(print, index))
+        }) || letters_near(view, t).is_some_and(|size| size >= READABLE_TEXT)
     };
     let mut text_only = 0usize;
     for &(a, b) in &pairs {
