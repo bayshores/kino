@@ -235,8 +235,8 @@ pub fn studied_refs(data_dir: &Path, state: &AgentState, limit: usize) -> Vec<St
             let key = saved.keys.iter().find(|(_, v)| *v == id).map(|(k, _)| k);
             let title = record
                 .as_ref()
-                .map(|r| r.title.trim().to_string())
-                .filter(|t| !t.is_empty())
+                .filter(|r| !r.title.trim().is_empty())
+                .map(|r| crate::ref_names::short_name(&r.title, &r.channel))
                 .or_else(|| key.cloned())
                 .unwrap_or_else(|| id.clone());
             StudiedRef {
@@ -1859,13 +1859,15 @@ pub(crate) async fn look_reference(
             .iter()
             .map(|id| {
                 let record = read_record(&data_dir, id);
-                let title = record.as_ref().map_or(id.as_str(), |r| r.title.as_str());
+                let title = record.as_ref().map_or(format!("\"{id}\""), |r| {
+                    crate::ref_names::name_by(&r.title, &r.channel)
+                });
                 let take = saved
                     .takes
                     .get(id)
                     .map(|t| format!(" · takes: {t}"))
                     .unwrap_or_default();
-                format!("{id} \"{title}\" · {}{take}", numbers_line(record.as_ref()))
+                format!("{id} {title} · {}{take}", numbers_line(record.as_ref()))
             })
             .collect();
         return Ok(ToolResponse::ok(

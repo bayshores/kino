@@ -1351,7 +1351,7 @@ const SEARCH_FILES_MOST: usize = 200;
 const SEARCH_BYTES_MOST: u64 = 10 * 1024 * 1024;
 
 /// The kept answer's file for a search key (`<data>/footage/cache/<sha256 of the key>.json`).
-fn search_cache_file(data_dir: &Path, key: &str) -> PathBuf {
+pub(crate) fn search_cache_file(data_dir: &Path, key: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
     data_dir
         .join("footage")
@@ -1365,13 +1365,16 @@ fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_millis() as f64)
 }
 
-/// A kept search answer still fresh, or `None`.
+/// What a kept answer says while it is still fresh, or `None`.
+pub(crate) fn kept_answer(file: &Path) -> Option<Value> {
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let fresh = now_ms() - number(saved.get("at"))? < SEARCH_KEEP.as_millis() as f64;
+    fresh.then(|| saved["results"].take())
+}
+
+/// A kept YouTube search still fresh, or `None`.
 fn read_search(file: &Path) -> Option<Found> {
-    let saved: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    if now_ms() - number(saved.get("at"))? >= SEARCH_KEEP.as_millis() as f64 {
-        return None;
-    }
-    let results = &saved["results"];
+    let results = kept_answer(file)?;
     let candidates = results["candidates"].as_array()?.clone();
     let dropped = results["dropped"]
         .as_array()
@@ -1389,17 +1392,14 @@ fn read_search(file: &Path) -> Option<Found> {
 
 /// Keeps a search answer: written under its own temporary name, then renamed, so two searches at
 /// once never read a half-written file; the folder stays within its limits.
-fn keep_search(file: &Path, found: &Found) {
+pub(crate) fn keep_answer(file: &Path, results: &Value) {
     let Some(folder) = file.parent() else {
         return;
     };
     if std::fs::create_dir_all(folder).is_err() {
         return;
     }
-    let saved = json!({ "at": now_ms() as u64, "results": {
-        "words": found.words, "tried": found.tried, "candidates": found.candidates,
-        "dropped": found.dropped.0.iter().map(|(r, n)| json!([r, n])).collect::<Vec<_>>(),
-    } });
+    let saved = json!({ "at": now_ms() as u64, "results": results });
     let part = file.with_extension(format!("{}.tmp", std::process::id()));
     if serde_json::to_vec(&saved)
         .ok()
@@ -1410,6 +1410,14 @@ fn keep_search(file: &Path, found: &Found) {
     } else {
         let _ = std::fs::remove_file(&part);
     }
+}
+
+fn keep_search(file: &Path, found: &Found) {
+    let results = json!({
+        "words": found.words, "tried": found.tried, "candidates": found.candidates,
+        "dropped": found.dropped.0.iter().map(|(r, n)| json!([r, n])).collect::<Vec<_>>(),
+    });
+    keep_answer(file, &results);
 }
 
 async fn list(svc: &AgentService, project_id: &str) -> Result<ToolResponse, AgentError> {

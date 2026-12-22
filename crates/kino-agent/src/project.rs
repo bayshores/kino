@@ -744,6 +744,11 @@ async fn import_media(
         let project_id = resolve_project_id(svc, input, caller).ok();
         return crate::commons::import(svc, file, project_id).await;
     }
+    // A film of the Internet Archive (archive:<item>), as a footage search lists it.
+    if crate::open_films::is_file(file) {
+        let project_id = resolve_project_id(svc, input, caller).ok();
+        return crate::open_films::import(svc, file, project_id).await;
+    }
     if file.starts_with("http://") || file.starts_with("https://") {
         return Err(AgentError::InvalidInput(format!(
             "kino does not download from \"{file}\": of web addresses it imports only Wikimedia Commons files. Download it, then give its full path."

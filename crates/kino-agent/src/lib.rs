@@ -114,6 +114,7 @@ pub mod needs;
 pub mod nobody;
 pub mod notes;
 mod op_fields;
+mod open_films;
 mod order;
 mod origin;
 pub mod pieces;
@@ -133,7 +134,9 @@ pub mod ready;
 pub mod recorder;
 pub mod ref_dna;
 mod ref_fetch;
+mod ref_fit;
 mod ref_heard;
+mod ref_names;
 mod ref_purpose;
 mod ref_replay;
 mod ref_said;
@@ -4112,7 +4115,7 @@ mod tests {
                 "descriptionurl": "https://commons.wikimedia.org/wiki/File:Harbor_foghorn.wav",
                 "extmetadata": { "LicenseShortName": { "value": "CC0" },
                     "Artist": { "value": "<b>Cy</b>" } } }] } } } });
-        // A clip with a small picture, found once the search was too busy twice.
+        // A clip with a small picture, found on the second try of a busy search.
         let clips = json!({ "query": { "pages": { "8": { "pageid": 8, "index": 1,
             "title": "File:Harbor.webm", "videoinfo": [{ "duration": 9, "size": 100,
                 "mime": "video/webm", "width": 640, "height": 360,
@@ -4131,7 +4134,7 @@ mod tests {
         let seen = heads.clone();
         let server = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut crowded = 2;
+            let mut crowded = 1;
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
@@ -4266,6 +4269,19 @@ mod tests {
             "{}",
             clips.text
         );
+        // The second try asks for fewer files, and a full answer is kept: no new request.
+        ask("foghorn").await.expect("kept answer");
+        let asked = |words: &str| -> Vec<String> {
+            let heads = heads.lock().expect("heads");
+            let found = heads.iter().filter(|h| h.contains(words)).cloned();
+            found.collect()
+        };
+        let tries = asked("filetype%3avideo+harbor");
+        assert!(
+            tries.len() == 2 && tries[1].contains("gsrlimit=8&"),
+            "{tries:?}"
+        );
+        assert_eq!(asked("filetype%3aaudio+foghorn").len(), 1);
         // Its small picture, drawn on one sheet and kept for the next search.
         let sheet = &clips.data["images"][0];
         let drawn = image::open(sheet["path"].as_str().expect("path")).expect("sheet");
@@ -9294,8 +9310,7 @@ done
             })
             .collect();
         let page = ws.dir.join("page.json");
-        let described =
-            json!({ "id": "dQw4w9WgXcQ", "title": "Never", "duration": 200.0, "heatmap": heatmap });
+        let described = json!({ "id": "dQw4w9WgXcQ", "title": "Never", "channel": "Rick", "duration": 200.0, "heatmap": heatmap });
         std::fs::write(&page, described.to_string()).expect("page");
         let script = format!(
             "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --dump-json ]; then echo page >> '{log}'; cat '{}'; exit 0; fi\ndone\necho run >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\n",
@@ -9308,6 +9323,9 @@ done
         let saved = call(ToolVerb::Library, save).await.expect("save");
         assert!(saved.data["strips"].as_u64() >= Some(1), "{}", saved.text);
         assert!(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4").is_file());
+        // No search found it first, so its name and maker come from its page.
+        let named = crate::references::read_record(&ws.dir, id).expect("record");
+        assert_eq!((&*named.title, &*named.channel), ("Never", "Rick"));
         // The scan keeps its dark share (darkShare): the blue half is dark, the red half is not.
         let look = crate::references::read_record(&ws.dir, id).and_then(|r| r.look);
         let dark = look.and_then(|look| look.dark_share).expect("dark share");
@@ -9343,7 +9361,8 @@ done
             again.text
         );
         let runs = std::fs::read_to_string(&log).expect("log");
-        assert_eq!(runs.lines().count(), 1, "downloaded once");
+        let downloads = runs.lines().filter(|l| *l == "run").count();
+        assert_eq!(downloads, 1, "downloaded once");
         let lent = call(ToolVerb::Edit, borrow).await.expect("edit");
         assert!(
             lent.ok && lent.text.contains("borrow_rhythm from yt:dQw4w9WgXcQ"),
@@ -9402,8 +9421,8 @@ done
         let runs = std::fs::read_to_string(&log).expect("log");
         assert_eq!(
             runs.lines().filter(|l| *l == "page").count(),
-            1,
-            "asked once"
+            2,
+            "asked once for its name, once for the graph"
         );
         let entry = &crate::inspire::list_cached_refs(&ws.dir)[0];
         assert!(entry["replayAt"].is_string() && entry["replay"]["values"].as_array().is_some());
@@ -9417,6 +9436,17 @@ done
         let kept = crate::references::saved_refs(&state);
         assert_eq!(kept.saved, [id, "yt:aqz-KE-bpKQ"]);
         assert!(kept.takes["yt:aqz-KE-bpKQ"].ends_with("big block letters"));
+        // The plain list names what this video saved, each with its maker.
+        let list = call(ToolVerb::Library, json!({ "topic": "inspire" }))
+            .await
+            .expect("list");
+        let saved = list.text.split("saved for this video:").nth(1);
+        let saved = saved.unwrap_or_default().lines().skip(1).take(2);
+        assert!(
+            saved.clone().count() == 2 && saved.clone().all(|line| line.contains("\" by ")),
+            "{}",
+            list.text
+        );
     }
 
     /// inspire {kind:"sounds"} asks yt-dlp (a stub here) for 20 "<words> sound effect" results,

@@ -1,6 +1,6 @@
 # Footage: finding clips the person did not send
 
-Read when the person wants supplementary clips. kino searches Wikimedia Commons by default (needs Settings web search), scans shots and imports picks. Pass `source:"youtube"` (optional yt-dlp) or scan `yt:<id>` only when asked for external clips. Their own clips lead.
+Read when the person wants supplementary clips. kino searches Wikimedia Commons by default, scans shots and imports picks. Pass `source:"youtube"` (optional yt-dlp) or scan `yt:<id>` only when asked for external clips. Their own clips lead.
 
 ## Three calls
 
@@ -10,7 +10,7 @@ Read when the person wants supplementary clips. kino searches Wikimedia Commons 
 {"tool":"project","action":"import","file":"F1","options":{"shots":[1,2]}}
 ```
 
-Commons answers one line per clip (`commons:<id>`, title, length, size, license, author); `project {action:"import", file:"commons:<id>"}` adds it at 1080p or less with its credit (a Commons file page or file link works too; `.ogv` becomes MP4). Files Commons marks AI-made are left out. Both searches come with one picture of the results, each tile marked with its code: look before you import or scan.
+Commons answers one line per clip (`commons:<id>`, title, length, size, license, author); `project {action:"import", file:"commons:<id>"}` adds it at 1080p or less with its credit (a Commons file page or file link works too; `.ogv` becomes MP4). Files Commons marks AI-made are left out. While Commons is busy, films of the Internet Archive are listed instead. A search that says animated, cartoon or 3D lists open animated films first (`archive:<item>`, whole films, CC BY, credit kept): the place to get a character to cut out (cutout guide). Both searches come with one picture of the results, each tile marked with its code: look before you import or scan.
 
 1. `search`: Wikimedia Commons by default, or `source:"youtube"` when asked (up to 10 videos, `F1`, `F2`...). Edits, reactions, reviews, live and members-only drop; likely edits list last. `want` is saved.
 2. `scan` (`"top"`, `"F2"` or `"yt:<id>"`): downloads a 360p copy of the parts worth seeing (8 min; its most replayed parts and the chapters your words name; `from`/`to` one stretch; `whole:true` up to 30 min), then lists the 12 best shots. A long scan answers `Not finished: 5:00 of 14:48 measured` with the shots so far: send the call again, it goes on from there. Saved shots rank against the newest `want`.

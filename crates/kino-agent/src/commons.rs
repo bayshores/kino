@@ -6,8 +6,11 @@
 //!   again, downloads it (never more than 1080p, nor more than the import limit: Commons offers
 //!   smaller transcodes) and adds it to the media library with its author and license as its credit.
 //! - A refused request (HTTP 429 or 5xx, a web page instead of data, an API error) is said
-//!   plainly. A busy answer is tried again after a growing wait ([`WAITS`]), or after the wait
+//!   plainly. A busy file is asked for again after a growing wait ([`WAITS`]), or after the wait
 //!   Commons asks for when that is at most [`SHORT_WAIT_SECONDS`].
+//! - A busy search is asked once more, for fewer files, while the Internet Archive
+//!   (`open_films.rs`) is searched, so an answer comes in seconds. A full answer is kept for a day.
+//! - `songs(words)`: music for `library {topic:"soundtrack"}`, which needs no Settings switch.
 //! - No personal details: the requests carry kino's own agent name and the search words only.
 
 use std::sync::Mutex;
@@ -26,6 +29,12 @@ const SHORT_WAIT_SECONDS: u64 = 10;
 const WAITS: [u64; 4] = [1, 2, 4, 6];
 /// The most one request waits in all.
 const WAIT_IN_ALL: u64 = 20;
+/// The wait before a busy search is asked once more, when Commons names none.
+const SEARCH_WAIT: u64 = 2;
+/// Clips asked for (the most a search lists, and some more, as some are left out), and the files
+/// a second try asks for.
+const CLIPS_ASKED: usize = 21;
+const FEWER_ASKED: usize = 8;
 /// A test waits no real seconds.
 const SECOND: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 /// The width of a clip's small picture (one of the sizes Commons keeps ready).
@@ -97,7 +106,7 @@ struct CommonsFile {
 }
 
 /// An HTML field (`Artist`) as plain words.
-fn plain(html: &str) -> String {
+pub(crate) fn plain(html: &str) -> String {
     let mut out = String::new();
     let mut tag = false;
     for c in html.chars() {
@@ -199,7 +208,7 @@ fn downloads(info: &Value, audio: bool, limit: u64) -> Vec<Download> {
 }
 
 /// The most bytes one import takes: the person's setting, within what kino keeps.
-fn import_limit(svc: &AgentService) -> u64 {
+pub(crate) fn import_limit(svc: &AgentService) -> u64 {
     let megabytes = svc.dashboard_state().settings().limits.import_megabytes;
     (megabytes * 1024 * 1024).min(crate::media_import::MAX_CLIP_BYTES)
 }
@@ -317,6 +326,13 @@ async fn get_once(url: &str, longest: Duration) -> Result<reqwest::Response, Tro
             format!("Wikimedia Commons could not be reached ({e})."),
         ))
     };
+    // A test asks its own stub only.
+    if cfg!(test) && !url.starts_with("http://127.0.0.1") {
+        return Err(Trouble::No(Refused(
+            "failed",
+            "Wikimedia Commons is not asked in tests.".to_string(),
+        )));
+    }
     let client = reqwest::Client::builder()
         .timeout(longest)
         .user_agent(USER_AGENT)
@@ -359,13 +375,71 @@ async fn get(url: &str, longest: Duration) -> Result<reqwest::Response, Refused>
     patiently(|| get_once(url, longest)).await
 }
 
-/// One API question's answer as data.
-async fn ask(pairs: &[(&str, &str)]) -> Result<Value, Refused> {
+fn question(pairs: &[(&str, &str)]) -> Result<url::Url, Refused> {
     let mut url = url::Url::parse(&api())
         .map_err(|e| Refused("failed", format!("Bad Commons address ({e}).")))?;
     url.query_pairs_mut()
         .extend_pairs(PROPS.iter().chain(pairs));
+    Ok(url)
+}
+
+/// One API question's answer as data.
+async fn ask(pairs: &[(&str, &str)]) -> Result<Value, Refused> {
+    let url = question(pairs)?;
     patiently(|| ask_once(url.as_str())).await
+}
+
+/// One try of a search for at most `count` files.
+async fn search_once(words: &str, audio: bool, count: usize) -> Result<Value, Trouble> {
+    let asked = format!("filetype:{} {words}", if audio { "audio" } else { "video" });
+    let count = count.to_string();
+    let mut pairs = vec![
+        ("generator", "search"),
+        ("gsrnamespace", "6"),
+        ("gsrlimit", count.as_str()),
+        ("gsrsearch", asked.as_str()),
+    ];
+    if !audio {
+        pairs.push(("viurlwidth", THUMB_WIDTH));
+    }
+    ask_once(question(&pairs).map_err(Trouble::No)?.as_str()).await
+}
+
+/// A search's answer. When Commons is busy it is asked once more, for fewer files, while
+/// `meanwhile` (another source) already runs; that one is not run when Commons answers at once.
+async fn searched<T: Default>(
+    svc: &AgentService,
+    words: &str,
+    audio: bool,
+    meanwhile: impl Future<Output = T>,
+) -> (Result<Value, Refused>, T) {
+    let kind = if audio { "audio" } else { "video" };
+    let key = format!("commons\n{kind}\n{}", words.to_lowercase());
+    let file = crate::footage_finder::search_cache_file(&svc.config().data_dir, &key);
+    if let Some(kept) = crate::footage_finder::kept_answer(&file) {
+        return (Ok(kept), T::default());
+    }
+    let most = if audio { SOUNDS_ASKED } else { CLIPS_ASKED };
+    let (why, after) = match search_once(words, audio, most).await {
+        Ok(body) => {
+            crate::footage_finder::keep_answer(&file, &body);
+            return (Ok(body), T::default());
+        }
+        Err(Trouble::No(why)) => return (Err(why), meanwhile.await),
+        Err(Trouble::Busy(why, after)) => (why, after),
+    };
+    let wait = after.unwrap_or(SEARCH_WAIT);
+    if wait > SHORT_WAIT_SECONDS {
+        return (Err(why), meanwhile.await);
+    }
+    let again = async {
+        tokio::time::sleep(SECOND * wait as u32).await;
+        match search_once(words, audio, FEWER_ASKED).await {
+            Ok(body) => Ok(body),
+            Err(Trouble::Busy(why, _) | Trouble::No(why)) => Err(why),
+        }
+    };
+    tokio::join!(again, meanwhile)
 }
 
 async fn ask_once(url: &str) -> Result<Value, Trouble> {
@@ -395,7 +469,7 @@ async fn ask_once(url: &str) -> Result<Value, Trouble> {
         return Err(Trouble::Busy(
             Refused(
                 "rate_limited",
-                "Wikimedia Commons search stayed too busy after several tries. Make the same call in a minute.".to_string(),
+                "Wikimedia Commons search is too busy (kino asked more than once). Make the same call in a minute.".to_string(),
             ),
             None,
         ));
@@ -442,7 +516,7 @@ fn sound_fit(file: &CommonsFile, words: &[String], wanted: Option<f64>) -> (bool
     )
 }
 
-fn clock(seconds: f64) -> String {
+pub(crate) fn clock(seconds: f64) -> String {
     let whole = seconds.round().max(1.0) as u64;
     format!("{}:{:02}", whole / 60, whole % 60)
 }
@@ -463,14 +537,77 @@ fn line_of(file: &CommonsFile) -> String {
     )
 }
 
-fn import_call(id: u64) -> String {
+fn import_call(code: &str) -> String {
     crate::footage_finder::call_text(
         "project",
-        &[
-            ("action", json!("import")),
-            ("file", json!(format!("commons:{id}"))),
-        ],
+        &[("action", json!("import")), ("file", json!(code))],
     )
+}
+
+/// Whether a Commons sound is a song kino can use as one: long enough, not read aloud, not one
+/// instrument's sample.
+fn is_song(file: &CommonsFile, categories: &str) -> bool {
+    const SPOKEN: [&str; 8] = [
+        "spoken",
+        "pronunciation",
+        "speech",
+        "interview",
+        "podcast",
+        "audiobook",
+        "voice recording",
+        "librivox",
+    ];
+    let said = format!("{} {categories}", file.title).to_lowercase();
+    (30.0..=900.0).contains(&file.seconds)
+        && !file.spoken_word
+        && !SPOKEN.iter().any(|word| said.contains(word))
+}
+
+/// Songs for `library {topic:"soundtrack"}`, in Commons's own order, as its candidates.
+pub(crate) async fn songs(
+    svc: &AgentService,
+    words: &str,
+    limit: u64,
+    most: usize,
+) -> Result<Vec<Value>, String> {
+    if crate::inspire::is_offline(svc) && api() == API {
+        return Err("kino is offline.".to_string());
+    }
+    let (body, ()) = searched(svc, words, true, async {}).await;
+    let body = body.map_err(|Refused(_, why)| why)?;
+    let mut found = Vec::new();
+    for page in pages_of(&body) {
+        let categories = page
+            .pointer("/videoinfo/0/extmetadata/Categories/value")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let Ok(file) = file_of(page, true, limit) else {
+            continue;
+        };
+        if !is_song(&file, categories) {
+            continue;
+        }
+        found.push(json!({
+            "id": format!("commons:{}", file.page_id), "source": "commons", "use": "licensed",
+            "title": file.title, "creator": file.author, "seconds": file.seconds.round(),
+            "provider": "Wikimedia Commons", "page": file.page, "url": file.url,
+            "filetype": file.ending, "license": file.license, "licenseUrl": file.license_url,
+            "credit": format!("\"{}\" by {}, {} ({})", file.title, file.author, file.license, file.page),
+        }));
+        if found.len() == most {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Whether kino may download this address as a Commons file (a test's stub too).
+pub(crate) fn is_stub(url: &str) -> bool {
+    api() != API
+        && match (url::Url::parse(url), url::Url::parse(&api())) {
+            (Ok(a), Ok(b)) => a.host() == b.host() && a.port() == b.port(),
+            _ => false,
+        }
 }
 
 /// `library {topic:"footage", search}` (clips) and `library {topic:"sounds", name:"commons",
@@ -497,21 +634,29 @@ pub(crate) async fn search(
     }
     let limit = crate::footage_finder::number(input.get("limit").or_else(|| input.get("count")))
         .map_or(6, |n| n.clamp(1.0, 15.0) as usize);
-    let asked = format!("filetype:{} {words}", if audio { "audio" } else { "video" });
-    // More than asked for: some are left out.
-    let wanted = if audio { SOUNDS_ASKED } else { limit + 6 }.to_string();
-    let mut question = vec![
-        ("generator", "search"),
-        ("gsrnamespace", "6"),
-        ("gsrlimit", wanted.as_str()),
-        ("gsrsearch", asked.as_str()),
-    ];
-    if !audio {
-        question.push(("viurlwidth", THUMB_WIDTH));
-    }
-    let body = match ask(&question).await {
-        Ok(body) => body,
-        Err(Refused(code, message)) => return Ok(ToolResponse::error(code, message)),
+    // A search for an animated character asks for open films as well; any search takes the
+    // Internet Archive's films while Commons is busy.
+    let animated = !audio && crate::open_films::wants_animation(&words);
+    let other = async {
+        match audio || animated {
+            true => Vec::new(),
+            false => crate::open_films::search(svc, &words, false).await,
+        }
+    };
+    let open = async {
+        match animated {
+            true => crate::open_films::search(svc, &words, true).await,
+            false => Vec::new(),
+        }
+    };
+    let ((body, instead), open) = tokio::join!(searched(svc, &words, audio, other), open);
+    let films = if animated { open } else { instead };
+    let (body, trouble) = match body {
+        Ok(body) => (body, None),
+        Err(Refused(code, message)) if films.is_empty() => {
+            return Ok(ToolResponse::error(code, message));
+        }
+        Err(Refused(_, message)) => (Value::Null, Some(message)),
     };
     let import_limit = import_limit(svc);
     let mut ai = 0;
@@ -538,7 +683,7 @@ pub(crate) async fn search(
         0 => String::new(),
         n => format!(" {n} AI-made left out."),
     };
-    if files.is_empty() {
+    if files.is_empty() && films.is_empty() {
         let text = format!(
             "No usable Commons {what} for \"{words}\".{left_out} Commons matches file names and descriptions: try one or two plain English words."
         );
@@ -547,33 +692,44 @@ pub(crate) async fn search(
             text,
         ));
     }
-    let mut lines = vec![format!(
-        "{} Wikimedia Commons {what}(s) for \"{words}\".{left_out} Import one by its code (at most 1080p; author and license are kept as its credit):",
-        files.len()
-    )];
-    lines.extend(files.iter().map(line_of));
-    let results: Vec<Value> = files
-        .iter()
-        .map(|f| {
-            json!({ "id": format!("commons:{}", f.page_id), "title": f.title,
-                "seconds": f.seconds, "width": f.width, "height": f.height,
-                "license": f.license, "author": f.author, "page": f.page })
-        })
-        .collect();
+    let mut lines = Vec::new();
+    let mut results = Vec::new();
+    let mut pictures = Vec::new();
+    if !films.is_empty() {
+        lines.push(crate::open_films::heading(films.len(), animated));
+        for film in &films {
+            lines.push(film.line());
+            results.push(film.data());
+            pictures.push(film.picture());
+        }
+    }
+    match trouble {
+        Some(why) => lines.push(why),
+        None if files.is_empty() => lines.push(format!(
+            "No usable Wikimedia Commons {what} for \"{words}\".{left_out}"
+        )),
+        None => lines.push(format!(
+            "{} Wikimedia Commons {what}(s) for \"{words}\".{left_out} Import one by its code (at most 1080p; author and license are kept as its credit):",
+            files.len()
+        )),
+    }
+    for file in files {
+        let code = format!("commons:{}", file.page_id);
+        lines.push(line_of(&file));
+        results.push(json!({ "id": code, "title": file.title,
+            "seconds": file.seconds, "width": file.width, "height": file.height,
+            "license": file.license, "author": file.author, "page": file.page }));
+        pictures.extend(file.thumb.map(|thumb| crate::found_sheet::Found {
+            code,
+            pictures: vec![thumb],
+        }));
+    }
+    let first = results[0]["id"].as_str().unwrap_or_default().to_string();
     let mut answer = ToolResponse::ok(
         json!({ "topic": topic, "query": words, "results": results }),
         lines.join("\n"),
     )
-    .with_next(import_call(files[0].page_id));
-    let pictures = files
-        .into_iter()
-        .filter_map(|file| {
-            Some(crate::found_sheet::Found {
-                code: format!("commons:{}", file.page_id),
-                pictures: vec![file.thumb?],
-            })
-        })
-        .collect::<Vec<_>>();
+    .with_next(import_call(&first));
     if !pictures.is_empty() {
         crate::found_sheet::attach(svc, input, &mut answer, pictures).await;
     }
