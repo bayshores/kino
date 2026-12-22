@@ -8,6 +8,7 @@ use thiserror::Error;
 
 pub mod a11y;
 pub mod fonts;
+pub mod haptics;
 pub mod helpers;
 pub mod media_keys;
 pub mod notify;
@@ -55,6 +56,7 @@ pub use a11y::{
     post_voiceover_announcement, read_display_accessibility, sync_gpui_reduce_motion,
 };
 pub use fonts::{DashboardFonts, LoadedFontsReport, register_bundled_fonts, register_font_bytes};
+pub use haptics::{Tap, disable_taps, set_taps_wanted, tap};
 pub use helpers::{
     CancellationToken, CutoutHelper, FramesHelper, FramesProcessRequest, HelperDiscovery,
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,

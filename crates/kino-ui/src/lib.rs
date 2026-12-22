@@ -3,6 +3,7 @@
 //! Architecture: 1 Morphing Stage ("Your video") + 1 Slim 3-View Drawer + 2 Secondary Screens
 //! (`Projects`, `Settings`) + Lightweight Utility Overlays + `KinoWorkspaceView`.
 
+pub mod cinema;
 pub mod components;
 pub mod decision;
 pub mod desk;

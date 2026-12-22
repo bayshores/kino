@@ -109,6 +109,7 @@ fn run_cli(args: &[String]) {
 fn run_snapshot(opts: SnapshotOptions) {
     kino_platform::notify::disable_notifications();
     kino_platform::disable_media_keys();
+    kino_platform::disable_taps();
     if let Some(script_path) = &opts.drive {
         return run_drive(&opts, script_path);
     }
