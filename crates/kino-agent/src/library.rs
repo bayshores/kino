@@ -1764,7 +1764,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             DATA_LISTS_MD.trim_end().to_string(),
             "edit {\"ops\":[{\"op\":\"set_data\",\"name\":\"<list>\",\"rows\":[[0.5,300,80]]}]}",
         ),
-        "places" | "place" | "add_side" | "stand" => (
+        "places" | "place" | "add_side" | "stand" | "fly_to" => (
             "places",
             PLACES_MD.trim_end().to_string(),
             "edit {\"ops\":[{\"op\":\"add_layer\",\"layerType\":\"camera\",\"name\":\"eye\"},{\"op\":\"add_side\",\"side\":\"floor\",\"name\":\"ground\"},{\"op\":\"stand\",\"layer\":\"<cut-out>\",\"on\":\"ground\"}]}",

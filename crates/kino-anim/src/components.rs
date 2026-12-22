@@ -1069,8 +1069,9 @@ fn materialize_instance(
     next_reference_stack.push(source_scene.id.clone());
 
     for (index, source_layer) in source_layers.iter().enumerate() {
-        // Nested component sub-scenes never inject a camera rig into their parent scene.
-        if source_layer.layer_type == LayerType::Camera {
+        // Its camera looks only at what is inside (`RenderNode::lens`); layers that are saved into
+        // the scene around it never bring one.
+        if source_layer.layer_type == LayerType::Camera && ctx.fresh_ids {
             continue;
         }
         let path = format!("{wrapper_path}/{}", source_layer.id);

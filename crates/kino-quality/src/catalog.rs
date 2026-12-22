@@ -1767,6 +1767,7 @@ pub fn run_quality(
         all_findings.extend(crate::rules::perception::check_perception(perception));
     }
 
+    crate::seen::once_for_copies(view, &mut all_findings);
     all_findings.retain_mut(|found| crate::seen::stands(view, cached.as_ref(), found));
 
     // Merge document-level and context-level waivers

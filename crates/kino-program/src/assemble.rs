@@ -949,17 +949,26 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     source.push_str(if header.spill {
         "    return 1.0;\n}\n"
     } else {
-        // How much uv changes over one pixel here, across and down.
+        // Each edge is a straight line on the canvas, and how far off it this pixel is follows from
+        // the numbers of the line. Slopes of `uv` would not do: they run away near the horizon.
         "    let m = k_u.to_local;
-    let depth = (m * vec3f(c, 1.0)).z;
+    let at = m * vec3f(c, 1.0);
     // Past its horizon a floor would be behind the eye.
-    if (depth <= 1e-6) { return 0.0; }
-    let x = (m[0].xy - uv * m[0].z) * k_u.res.z / depth;
-    let y = (m[1].xy - uv * m[1].z) * k_u.res.w / depth;
-    let pixel = max(vec2f(length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), vec2f(1e-9));
+    if (at.z <= 1e-6) { return 0.0; }
+    let low = k_u.reach.xy;
+    let high = 1.0 + low;
+    let ax = m[0] * k_u.res.z;
+    let ay = m[1] * k_u.res.w;
+    let low_x = ax.xy + low * ax.z;
+    let low_y = ay.xy + low * ay.z;
+    let high_x = high * ax.z - ax.xy;
+    let high_y = high * ay.z - ay.xy;
+    let low_step = max(sqrt(low_x * low_x + low_y * low_y), vec2f(1e-9));
+    let high_step = max(sqrt(high_x * high_x + high_y * high_y), vec2f(1e-9));
+    let inside = min((at.xy + low * at.z) / low_step, (high * at.z - at.xy) / high_step);
     // A side of a place reaches half a pixel on, or what is behind shines through where two meet.
     let over = select(0.5, 1.0, abs(m[0].z) + abs(m[1].z) > 1e-5);
-    let d = clamp((0.5 + k_u.reach.xy - abs(uv - 0.5)) / pixel + over, vec2f(0.0), vec2f(1.0));
+    let d = clamp(inside + over, vec2f(0.0), vec2f(1.0));
     return d.x * d.y;\n}\n"
     });
     let before = source.matches('\n').count() as u32;

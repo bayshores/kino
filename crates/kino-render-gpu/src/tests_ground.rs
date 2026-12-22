@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kino_anim::create_program_animation;
+use kino_anim::{create_component_instance, create_program_animation};
 use kino_schema::{
     Animation, CameraSpec, Layer, LayerType, Paint, Scene, StandSpec, create_document,
     create_layer_with_id, create_scene_with_id,
@@ -32,20 +32,32 @@ fn floor() -> Layer {
     floor
 }
 
-fn draw(layers: Vec<Layer>) -> impl Fn(u32, u32) -> [u8; 3] {
-    let mut camera = create_layer_with_id(LayerType::Camera, "eye");
+/// A scene of `layers` seen by a camera.
+fn room(id: &str, background: &str, [width, height]: [f64; 2], layers: Vec<Layer>) -> Scene {
+    let mut camera = create_layer_with_id(LayerType::Camera, format!("{id}-eye"));
     (camera.x, camera.y) = (0.0, 0.0);
     camera.camera = Some(CameraSpec {
         fov_deg: 50.0,
         ..CameraSpec::default()
     });
-    let mut scene: Scene = create_scene_with_id("room");
-    (scene.width, scene.height, scene.duration) = (f64::from(W), f64::from(H), 2.0);
-    scene.background = Paint::solid("#0000ff");
+    let mut scene: Scene = create_scene_with_id(id);
+    (scene.width, scene.height, scene.duration) = (width, height, 2.0);
+    scene.background = Paint::solid(background);
     scene.layers = vec![camera];
     scene.layers.extend(layers);
+    scene
+}
+
+fn draw(layers: Vec<Layer>) -> impl Fn(u32, u32) -> [u8; 3] {
+    let size = [f64::from(W), f64::from(H)];
+    draw_scenes(vec![room("room", "#0000ff", size, layers)])
+}
+
+/// The first of the scenes, half a second in.
+fn draw_scenes(scenes: Vec<Scene>) -> impl Fn(u32, u32) -> [u8; 3] {
+    let id = scenes[0].id.clone();
     let mut doc = create_document();
-    doc.scenes = vec![scene];
+    doc.scenes = scenes;
     let options = RenderFrameOptions {
         width: Some(W),
         height: Some(H),
@@ -55,7 +67,7 @@ fn draw(layers: Vec<Layer>) -> impl Fn(u32, u32) -> [u8; 3] {
     };
     let mut gpu = GpuCompositor::new().expect("a GPU");
     let frame = gpu
-        .render_frame_rgba(&doc, "room", 0.5, &options, None)
+        .render_frame_rgba(&doc, &id, 0.5, &options, None)
         .expect("a frame");
     move |x, y| {
         let at = ((y * W + x) * 4) as usize;
@@ -129,6 +141,8 @@ fn a_figure_on_a_floor_leaves_its_shadow_and_reflection_there_and_a_title_ignore
     painted.animations = vec![Animation::Effect(made.expect("settings"))];
     let seen = draw(vec![painted]);
     assert_eq!((seen(40, 150), seen(40, 20)), ([0, 255, 0], [0, 0, 255]));
+    let sky: Vec<u32> = (80..91).filter(|y| seen(40, *y) != [0, 0, 255]).collect();
+    assert!(sky.is_empty(), "and leaves no line there: {sky:?}");
 
     // Far off, one pixel holds several of its stripes: it shows their middle gray, not whichever
     // stripe lies under the middle of the pixel.
@@ -171,4 +185,32 @@ fn a_figure_on_a_floor_leaves_its_shadow_and_reflection_there_and_a_title_ignore
         side.animations = vec![Animation::Effect(made.expect("settings"))];
     }
     assert_eq!(gaps(&sides), [], "drawn sides");
+}
+
+#[test]
+fn a_scene_with_a_camera_keeps_it_inside_another_scene() {
+    // Twice as far from its eye as it was drawn for, a square as tall as the scene is half as tall.
+    let focal = 200.0 / 2.0 / 25.0_f64.to_radians().tan();
+    let square = card("square", "#ff0000", [0.0, 50.0, focal, 100.0, 100.0]);
+    let mut inner = room("inner", "#ffffff", [100.0, 200.0], vec![square]);
+    inner.is_component = true;
+    let mut screen = create_component_instance(&inner, "screen", 0.0).expect("an instance");
+    (screen.x, screen.y) = (0.0, 0.0);
+    (screen.anchor, screen.scale_x, screen.scale_y) = (Some([0.0, 0.0]), 0.5, 0.5);
+
+    // Laid flat, 50 x 100 px in a scene without a camera.
+    let mut plain = room("plain", "#0000ff", [320.0, 180.0], vec![screen.clone()]);
+    plain.layers.remove(0);
+    let seen = draw_scenes(vec![plain, inner.clone()]);
+    assert_eq!(seen(25, 50), [255, 0, 0], "the square is in the middle");
+    assert_eq!(seen(25, 30), [255, 255, 255], "and half as tall");
+    assert_eq!((seen(8, 50), seen(60, 50)), ([255, 255, 255], [0, 0, 255]));
+
+    // On a wall that leans, both cameras count: the wall is narrower, and as tall in its middle.
+    (screen.x, screen.y, screen.rotate_y) = (135.0, 40.0, Some(60.0));
+    let host = room("host", "#0000ff", [320.0, 180.0], vec![screen]);
+    let seen = draw_scenes(vec![host, inner]);
+    assert_eq!(seen(160, 90), [255, 0, 0]);
+    assert_eq!(seen(160, 70), [255, 255, 255]);
+    assert_eq!((seen(140, 90), seen(180, 90)), ([0, 0, 255], [0, 0, 255]));
 }

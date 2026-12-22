@@ -7,8 +7,9 @@ use std::sync::Arc;
 use kino_anim::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EffectKind, EvalContext, ExpandComponentsOptions,
     PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
-    evaluate_layer, expand_components, is_animation_enabled, loops, mask_style, media_frame_state,
-    resolve_playback, runs_on, scene_camera, total_unit_delay, unit_delay, visible_by_operations,
+    evaluate_layer, expand_components, is_animation_enabled, is_nested_scene, loops, mask_style,
+    media_frame_state, nested_camera, resolve_playback, runs_on, scene_camera, total_unit_delay,
+    unit_delay, visible_by_operations,
 };
 use kino_geom::camera::{CameraState, camera_dof_blur_px};
 use kino_geom::room::{seen_by, turn_in_room};
@@ -1891,9 +1892,13 @@ pub fn create_check_view(
 
     let expand_opts = ExpandComponentsOptions {
         fonts: options.fonts,
+        camera: true,
         ..ExpandComponentsOptions::default()
     };
-    let expanded = expand_components(document, scene_id, &expand_opts)?;
+    let mut expanded = expand_components(document, scene_id, &expand_opts)?;
+    let (eyes, seen): (Vec<Layer>, Vec<Layer>) =
+        (expanded.layers.into_iter()).partition(|l| l.layer_type == LayerType::Camera);
+    expanded.layers = seen;
     let visual_layers: Vec<&Layer> = expanded
         .layers
         .iter()
@@ -2125,10 +2130,28 @@ pub fn create_check_view(
     let cameras: Vec<Option<CameraState>> = (times.iter())
         .map(|t| scene_camera(rig?, *t, fonts_opt).ok().flatten())
         .collect();
+    // A nested scene with a camera of its own is a place inside this one: the camera at each time.
+    let lenses: Vec<Option<Vec<Option<CameraState>>>> = (ordered_layers.iter())
+        .map(|layer| {
+            let own = || (eyes.iter()).filter(|e| e.parent_id.as_deref() == Some(&layer.id));
+            if !is_nested_scene(layer) || own().next().is_none() {
+                return None;
+            }
+            let size = (layer.width, layer.height);
+            let at = |t: &f64| nested_camera(own(), size, *t, fonts_opt).ok().flatten();
+            Some(times.iter().map(at).collect())
+        })
+        .collect();
+    // Whether a camera moves the layer, and the nested place it is in.
     let mut in_room = Vec::with_capacity(ordered_layers.len());
+    let mut place_of: Vec<Option<usize>> = Vec::with_capacity(ordered_layers.len());
     for (z, layer) in ordered_layers.iter().enumerate() {
-        let parent: bool = parent_indices[z].is_none_or(|pz| in_room[pz]);
-        in_room.push(parent && !layer.flat && layer.id != BACKGROUND_OWNER_ID);
+        let place = parent_indices[z].filter(|pz| lenses[*pz].is_some());
+        let around: bool = parent_indices[z].is_none_or(|pz| place.is_some() || in_room[pz]);
+        let behind = layer.extra.get("componentBackground") == Some(&Value::Bool(true));
+        let behind = layer.id == BACKGROUND_OWNER_ID || (place.is_some() && behind);
+        in_room.push(around && !layer.flat && !behind);
+        place_of.push(place.or_else(|| parent_indices[z].and_then(|pz| place_of[pz])));
     }
 
     // Phase 3: Parallelize world-transform & opacity propagation across timestamps using `rayon`.
@@ -2158,10 +2181,14 @@ pub fn create_check_view(
 
             for z in 0..num_items {
                 let local = &per_layer_local[z].1[t_idx];
-                let (p_mat, p_alpha, p_blur) = match parent_indices[z] {
-                    Some(pz) => (matrices[pz], alphas[pz], blurs[pz]),
-                    None => (Affine2D::IDENTITY, 1.0, 0.0),
+                let lens = |z: usize| lenses[z].as_ref().and_then(|at| at[t_idx].as_ref());
+                let (p_mat, p_depth) = match parent_indices[z] {
+                    Some(pz) if lens(pz).is_none() => (matrices[pz], depths[pz]),
+                    // What is in a place is laid out in the place's own scene.
+                    _ => (Affine2D::IDENTITY, 0.0),
                 };
+                let (p_alpha, p_blur) =
+                    parent_indices[z].map_or((1.0, 0.0), |pz| (alphas[pz], blurs[pz]));
                 let world_mat = p_mat.multiply(local.local_matrix);
                 let alpha = if local.visible && p_alpha > 0.0 {
                     p_alpha * local.local_alpha
@@ -2178,7 +2205,7 @@ pub fn create_check_view(
                     None => world_corners(&world_mat, local.local_box),
                 };
                 let mut wb = box_of(&corners);
-                depths[z] = local.z + parent_indices[z].map_or(0.0, |pz| depths[pz]);
+                depths[z] = local.z + p_depth;
                 let m = world_mat.0;
                 let pm = p_mat.0;
                 let p_scale = (pm[0] * pm[3] - pm[1] * pm[2]).abs().sqrt();
@@ -2195,19 +2222,49 @@ pub fn create_check_view(
                     alpha
                 };
                 let (mut scale, mut blur) = (scale, blur);
-                if let Some(camera) = cameras[t_idx].as_ref().filter(|_| in_room[z]) {
-                    let middle = world_mat.transform_point(local.width * 0.5, local.height * 0.5);
-                    let size = (expanded.width, expanded.height);
-                    let middle = [middle.x, middle.y];
-                    let tilt = local.tilt.as_ref();
-                    match through_camera(camera, size, corners, middle, depths[z], tilt) {
-                        Some((rect, larger, slant, lens)) => {
-                            (wb, turn) = (rect, slant);
-                            scale *= larger;
-                            blur = blur * larger + lens;
-                        }
-                        None => drawn_opacity = 0.0,
+                // Through the camera of the place it is in, then of the place that one is in, and
+                // last through the scene's own.
+                let (mut at, mut corners) = (z, corners);
+                loop {
+                    let (mut place, mut moved) = (place_of[at], in_room[at]);
+                    // A place whose camera is off is a plain group.
+                    while let Some(off) = place.filter(|pz| lens(*pz).is_none()) {
+                        moved &= in_room[off];
+                        place = place_of[off];
                     }
+                    let (camera, size) = match place {
+                        Some(pz) => (
+                            lens(pz),
+                            (ordered_layers[pz].width, ordered_layers[pz].height),
+                        ),
+                        None => (cameras[t_idx].as_ref(), (expanded.width, expanded.height)),
+                    };
+                    if let Some(camera) = camera.filter(|_| moved) {
+                        let state = &per_layer_local[at].1[t_idx];
+                        let middle =
+                            matrices[at].transform_point(state.width * 0.5, state.height * 0.5);
+                        let (middle, tilt) = ([middle.x, middle.y], state.tilt.as_ref());
+                        match through_camera(camera, size, corners, middle, depths[at], tilt) {
+                            Some((rect, larger, slant, soft)) => {
+                                (wb, turn) = (rect, slant);
+                                scale *= larger;
+                                blur = blur * larger + soft;
+                            }
+                            None => {
+                                drawn_opacity = 0.0;
+                                break;
+                            }
+                        }
+                    }
+                    // Its picture lies on the box of the place's layer.
+                    let Some(pz) = place else { break };
+                    let m = matrices[pz].0;
+                    let size = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+                    corners = world_corners(&matrices[pz], wb);
+                    wb = box_of(&corners);
+                    (scale, blur) = (scale * size, blur * size);
+                    turn += m[1].atan2(m[0]);
+                    at = pz;
                 }
 
                 out.push(WorldSample {
@@ -2267,7 +2324,10 @@ pub fn create_check_view(
         let painted =
             is_media || fill.as_ref().is_some_and(|f| fill_alpha(f, false) > 0.05) || sw > 0.0;
         // In a room, what hides what goes by depth, and a turned floor fills only part of its box.
-        let by_depth = in_room[z] && cameras.iter().any(Option::is_some);
+        let seen_at =
+            |z: usize| in_room[z] && (place_of[z].is_some() || cameras.iter().any(Option::is_some));
+        // The background of a place lies on the place's own layer.
+        let by_depth = seen_at(z) || (!in_room[z] && place_of[z].is_some_and(seen_at));
         let opaque = !by_depth
             && ((is_media && !keyed) || fill.as_ref().is_some_and(|f| fill_alpha(f, true) >= 0.5));
         let paint_alpha = if !is_media {

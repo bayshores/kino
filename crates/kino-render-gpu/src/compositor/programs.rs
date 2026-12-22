@@ -153,7 +153,7 @@ fn find_here<'t>(
             .iter()
             .find(|(group, _)| *group == node.id)
             .and_then(|(_, i)| Some(repeater_for_node(node)?.copies.get(*i)?.matrix));
-        let Some(copy) = copy else {
+        let Some(copy) = copy.filter(|_| node.lens.is_none()) else {
             return find_here(&node.children, id, copies);
         };
         let child = node
@@ -199,7 +199,12 @@ pub(super) fn taken_layers(
 /// The camera of a scene at another time, which sees it laid the same way as now: a shadow is of
 /// what its layer reads, too.
 fn camera_of(p: &NodePassCtx<'_>, tree: Option<&RenderTree>) -> Option<CameraState> {
-    let mut camera = tree?.camera.as_ref()?.state;
+    let tree = tree?;
+    let camera = match &p.inside {
+        Some(id) => find_node_by_id(&tree.nodes, id)?.lens.as_ref(),
+        None => tree.camera.as_ref(),
+    };
+    let mut camera = camera?.state;
     camera.laid = p.camera.and_then(|now| now.laid);
     Some(camera)
 }
@@ -576,6 +581,7 @@ fn draw_close(
             taken: p.taken.clone(),
             copies: p.copies.clone(),
             tree_now: p.tree_now.clone(),
+            inside: p.inside.clone(),
             ..*p
         };
         draw_layer(&mut close, enc, tree, found, None)

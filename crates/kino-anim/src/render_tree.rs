@@ -10,7 +10,7 @@ use kino_geom::bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box
 use kino_geom::camera::{CameraState, camera_with_handheld};
 use kino_geom::matrix::{Affine2D, LayerTransform, Point, layer_matrix};
 use kino_geom::modifiers::{RepeaterConfig, repeat_bounds};
-use kino_geom::room::{Card, turn_in_room};
+use kino_geom::room::{Card, camera_turn, turn_in_room};
 use kino_geom::tilt::{
     DEFAULT_PERSPECTIVE, Mat4, TiltState, has_tilt, tilt_matrix4_around_pivot, tilt_pivot,
     tilted_bounds,
@@ -290,6 +290,11 @@ pub struct RenderNode {
     /// The scene's camera leaves it and everything in it alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flat: bool,
+    /// The camera of the nested scene this group stands for. What is in the group is then drawn
+    /// through it into a picture of its own, in the nested scene's coordinates, and that picture
+    /// lies on the group's box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<RenderCamera>,
 }
 
 impl RenderNode {
@@ -1614,7 +1619,19 @@ fn build_node(
         });
     }
 
-    let children = if !items[idx].children.is_empty() {
+    let lens = if is_nested_scene(layer) {
+        let inside = items[idx].children.iter().map(|&i| items[i].layer);
+        let size = (node_tf.width, node_tf.height);
+        evaluate_camera(inside, size, time, opts, bctx.reduced_motion)?
+    } else {
+        None
+    };
+    let (inner_world, inner_z) = if lens.is_some() {
+        (Affine2D::IDENTITY, 0.0)
+    } else {
+        (world_matrix, world_z)
+    };
+    let mut children = if !items[idx].children.is_empty() {
         let mask_group = if state.is_mask_group {
             Some(layer)
         } else {
@@ -1623,14 +1640,21 @@ fn build_node(
         build_siblings(
             &items[idx].children,
             bctx,
-            world_matrix,
-            world_z,
+            inner_world,
+            inner_z,
             mask_group,
             audio_tracks,
         )?
     } else {
         Vec::new()
     };
+    // The nested scene's background lies behind its place, wherever the camera looks.
+    if lens.is_some()
+        && let Some(back) = (children.iter_mut())
+            .find(|c| c.extra.get("componentBackground") == Some(&Value::Bool(true)))
+    {
+        back.lay_flat();
+    }
 
     let kind = match state.layer_type {
         LayerType::Rectangle => RenderNodeKind::Rectangle {
@@ -1742,7 +1766,7 @@ fn build_node(
             transform.tilt_state.as_ref(),
             node_tf.x,
             node_tf.y,
-            &children,
+            if lens.is_some() { &[] } else { &children },
         )
     };
 
@@ -1792,6 +1816,7 @@ fn build_node(
         depth_cut,
         stand,
         flat: false,
+        lens,
     };
     if layer.flat {
         node.lay_flat();
@@ -1971,6 +1996,7 @@ fn build_shown(
                 depth_cut: None,
                 stand: None,
                 flat: group_layer.flat,
+                lens: None,
             };
             below.push(wrapper);
             return Ok(below);
@@ -2018,9 +2044,31 @@ fn build_shown(
     Ok(output)
 }
 
-/// Evaluates the active `LayerType::Camera` rig in `scene` at `time`, if one is visible.
+/// Whether the layer came out of a nested scene.
+fn in_component(layer: &Layer) -> bool {
+    layer.extra.contains_key("componentOwnerId")
+}
+
+/// Whether the expanded layer is the group that a nested scene became.
+pub fn is_nested_scene(layer: &Layer) -> bool {
+    layer.extra.contains_key("componentSourceSceneId")
+}
+
+/// Evaluates the scene's own active `LayerType::Camera` rig at `time`, if one is visible.
 fn evaluate_scene_camera(
     scene: &Scene,
+    time: f64,
+    opts: &RenderTreeOptions<'_>,
+    reduced_motion: bool,
+) -> Result<Option<RenderCamera>, AnimError> {
+    let own = scene.layers.iter().filter(|l| !in_component(l));
+    evaluate_camera(own, (scene.width, scene.height), time, opts, reduced_motion)
+}
+
+/// The first camera of `layers` that shows at `time`, looking at a scene of `width` x `height`.
+fn evaluate_camera<'l>(
+    layers: impl Iterator<Item = &'l Layer>,
+    (width, height): (f64, f64),
     time: f64,
     opts: &RenderTreeOptions<'_>,
     reduced_motion: bool,
@@ -2033,7 +2081,7 @@ fn evaluate_scene_camera(
         text_unit_bounds: None,
         fonts: opts.fonts,
     };
-    for layer in &scene.layers {
+    for layer in layers {
         if layer.layer_type != LayerType::Camera || !layer.visible {
             continue;
         }
@@ -2046,6 +2094,11 @@ fn evaluate_scene_camera(
             continue;
         }
         let spec = evaluated.camera.unwrap_or_default();
+        let [pan, tilt, roll] = camera_turn(&TiltState {
+            rotate_x: evaluated.rotate_x.unwrap_or(0.0),
+            rotate_y: evaluated.rotate_y.unwrap_or(0.0),
+            ..TiltState::default()
+        });
         let mut cam_state = CameraState {
             x: if evaluated.x.is_finite() {
                 evaluated.x
@@ -2062,9 +2115,10 @@ fn evaluate_scene_camera(
             } else {
                 0.0
             },
-            pan_deg: spec.pan_deg,
-            tilt_deg: spec.tilt_deg,
+            pan_deg: spec.pan_deg + pan,
+            tilt_deg: spec.tilt_deg + tilt,
             roll_deg: spec.roll_deg
+                + roll
                 + if evaluated.rotation.is_finite() {
                     evaluated.rotation
                 } else {
@@ -2080,7 +2134,7 @@ fn evaluate_scene_camera(
             laid: None,
         };
         if !opts.design && !reduced_motion && cam_state.handheld_shake > 0.0 {
-            cam_state = camera_with_handheld(cam_state, time, scene.width, scene.height);
+            cam_state = camera_with_handheld(cam_state, time, width, height);
         }
         return Ok(Some(RenderCamera {
             id: evaluated.id,
@@ -2101,6 +2155,20 @@ pub fn scene_camera(
         ..RenderTreeOptions::render_default()
     };
     Ok(evaluate_scene_camera(scene, time, &opts, false)?.map(|camera| camera.state))
+}
+
+/// The same for a nested scene of `size`, whose expanded `layers` have the camera among them.
+pub fn nested_camera<'l>(
+    layers: impl Iterator<Item = &'l Layer>,
+    size: (f64, f64),
+    time: f64,
+    fonts: Option<&FontRegistry>,
+) -> Result<Option<CameraState>, AnimError> {
+    let opts = RenderTreeOptions {
+        fonts,
+        ..RenderTreeOptions::render_default()
+    };
+    Ok(evaluate_camera(layers, size, time, &opts, false)?.map(|camera| camera.state))
 }
 
 /// Builds the complete renderer-agnostic `RenderTree` display list for `scene_id` at `time`.

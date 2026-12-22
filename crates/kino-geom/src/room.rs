@@ -105,6 +105,75 @@ pub fn eye_of(cam: &CameraState, scene_w: f64, scene_h: f64) -> Vec3 {
     ]
 }
 
+/// Pan, tilt and roll in degrees of a camera whose picture has `right` and `down` for its axes.
+fn turned_to(right: Vec3, down: Vec3) -> [f64; 3] {
+    let ahead = cross(right, down);
+    let tilt = (-ahead[1]).clamp(-1.0, 1.0).asin();
+    let pan = if ahead[0].hypot(ahead[2]) < 1e-9 {
+        0.0
+    } else {
+        ahead[0].atan2(ahead[2])
+    };
+    let level = [pan.cos(), 0.0, -pan.sin()];
+    let roll = dot(right, cross(ahead, level)).atan2(dot(right, level));
+    [pan, tilt, roll].map(f64::to_degrees)
+}
+
+/// Pan, tilt and roll of a camera turned with `rotateX` and `rotateY` like a card: it looks
+/// straight at a card that is turned the same.
+pub fn camera_turn(tilt: &TiltState) -> [f64; 3] {
+    let turn = turn_in_room(tilt);
+    turned_to(through(&turn, 1.0, 0.0), through(&turn, 0.0, 1.0))
+}
+
+/// `cam` moved and turned until it looks straight at the card, from the side it is on now. At
+/// `fill` 1 the card just covers the frame, or with `whole` just fits into it; at 0.5 it is half
+/// as large.
+pub fn face_on(
+    cam: &CameraState,
+    [scene_w, scene_h]: [f64; 2],
+    card: &Card,
+    whole: bool,
+    fill: f64,
+) -> CameraState {
+    let eye = eye_of(cam, scene_w, scene_h);
+    let at = |x: f64, y: f64| through(&card.model, x, y);
+    let o = at(0.0, 0.0);
+    let (across, along) = (sub(at(card.width, 0.0), o), sub(at(0.0, card.height), o));
+    let (mut right, mut down) = (unit(across), unit(along));
+    let middle = card.middle();
+    if dot(cross(right, down), sub(middle, eye)) < 0.0 {
+        // Its back, or a card drawn as in a mirror: the way round that is nearer upright.
+        if right[0] >= down[1] {
+            down = down.map(|v| -v);
+        } else {
+            right = right.map(|v| -v);
+        }
+    }
+    let focal = camera_focal_distance(scene_h, cam.fov_deg);
+    let long = |v: Vec3| dot(v, v).sqrt();
+    let shares = [long(across) / scene_w, long(along) / scene_h];
+    let share = if whole {
+        shares[0].max(shares[1])
+    } else {
+        shares[0].min(shares[1])
+    };
+    let away = focal * share / fill.max(1e-3);
+    let ahead = cross(right, down);
+    let [pan, tilt, roll] = turned_to(right, down);
+    // The short way round from where it looks now.
+    let near = |to: f64, from: f64| to - 360.0 * ((to - from) / 360.0).round();
+    CameraState {
+        x: middle[0] - ahead[0] * away - scene_w * 0.5,
+        y: middle[1] - ahead[1] * away - scene_h * 0.5,
+        z: middle[2] - ahead[2] * away + focal,
+        pan_deg: near(pan, cam.pan_deg),
+        tilt_deg: tilt,
+        roll_deg: near(roll, cam.roll_deg),
+        ..*cam
+    }
+}
+
 /// What the camera shows of a flat shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Seen {
@@ -288,6 +357,67 @@ mod tests {
     }
 
     const EYE: Vec3 = [500.0, 300.0, -1000.0];
+
+    #[test]
+    fn a_camera_faces_a_card_however_it_is_turned() {
+        let size = [1920.0, 1080.0];
+        let cam = |x: f64, y: f64| CameraState {
+            x,
+            y,
+            fov_deg: 40.0,
+            ..CameraState::default()
+        };
+        let turned = |rotate_x: f64, rotate_y: f64| TiltState {
+            rotate_x,
+            rotate_y,
+            ..TiltState::default()
+        };
+        for (rx, ry) in [
+            (0.0, 0.0),
+            (0.0, 50.0),
+            (-30.0, -70.0),
+            (35.0, 60.0),
+            (90.0, 0.0),
+        ] {
+            let card = Card {
+                model: Mat4::translate(700.0, 2000.0, 3000.0)
+                    .multiply(turn_in_room(&turned(rx, ry)))
+                    .multiply(Mat4::translate(-960.0, -540.0, 0.0)),
+                width: 1920.0,
+                height: 1080.0,
+            };
+            let there = face_on(&cam(0.0, 0.0), size, &card, false, 1.0);
+            let seen = seen_by(&there, 1920.0, 1080.0, &card.corners()).expect("in front");
+            for (got, want) in seen.outline.iter().zip([
+                [0.0, 0.0],
+                [1920.0, 0.0],
+                [1920.0, 1080.0],
+                [0.0, 1080.0],
+            ]) {
+                assert!(
+                    (got[0] - want[0]).hypot(got[1] - want[1]) < 1e-6,
+                    "{rx} {ry}: {seen:?}"
+                );
+            }
+            let turn = camera_turn(&turned(rx, ry));
+            let got = [there.pan_deg, there.tilt_deg, there.roll_deg];
+            assert!(
+                (0..3).all(|k| (turn[k] - got[k]).abs() < 1e-6),
+                "{turn:?} {got:?}"
+            );
+        }
+        // A ceiling is faced from under it, and a wide word at half the frame stays whole.
+        let ceiling = card(0.0, -900.0, 2000.0, [1000.0, 200.0], 90.0);
+        let there = face_on(&cam(0.0, 0.0), size, &ceiling, true, 0.5);
+        assert!(
+            there.tilt_deg > 89.9 && there.y > -540.0 - 900.0,
+            "{there:?}"
+        );
+        let seen = seen_by(&there, 1920.0, 1080.0, &ceiling.corners()).expect("in front");
+        let across = seen.outline.iter().map(|p| p[0]);
+        let wide = across.clone().fold(f64::MIN, f64::max) - across.fold(f64::MAX, f64::min);
+        assert!((wide - 960.0).abs() < 1e-6, "{seen:?}");
+    }
 
     #[test]
     fn a_floor_is_seen_up_to_its_horizon_and_a_card_behind_the_eye_is_not() {

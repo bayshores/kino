@@ -1359,6 +1359,7 @@ pub fn composition_bounds(frames: &[Vec<RenderNode>]) -> CompositionBounds {
 
     fn visit(
         nodes: &[RenderNode],
+        around: Affine2D,
         min_x: &mut f64,
         min_y: &mut f64,
         max_x: &mut f64,
@@ -1380,7 +1381,8 @@ pub fn composition_bounds(frames: &[Vec<RenderNode>]) -> CompositionBounds {
             let top = local.y - outset;
             let right = local.x + local.width + outset;
             let bottom = local.y + local.height + outset;
-            let [a, b, c, d, e, f] = node.transform.world_matrix.0;
+            let world = around.multiply(node.transform.world_matrix);
+            let [a, b, c, d, e, f] = world.0;
             for [x, y] in [[left, top], [right, top], [right, bottom], [left, bottom]] {
                 let tx = a * x + c * y + e;
                 let ty = b * x + d * y + f;
@@ -1391,12 +1393,21 @@ pub fn composition_bounds(frames: &[Vec<RenderNode>]) -> CompositionBounds {
                     *max_y = max_y.max(ty);
                 }
             }
-            visit(&node.children, min_x, min_y, max_x, max_y);
+            // What is in a nested scene with a camera is laid out in that scene.
+            let around = if node.lens.is_some() { world } else { around };
+            visit(&node.children, around, min_x, min_y, max_x, max_y);
         }
     }
 
     for frame_nodes in frames {
-        visit(frame_nodes, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+        visit(
+            frame_nodes,
+            Affine2D::IDENTITY,
+            &mut min_x,
+            &mut min_y,
+            &mut max_x,
+            &mut max_y,
+        );
     }
     if !min_x.is_finite() {
         CompositionBounds {

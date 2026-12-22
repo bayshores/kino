@@ -1,10 +1,11 @@
 //! `add_side` and `stand`: a place built from layers. `add_side` lays a floor, a wall or a ceiling
 //! into the scene's depth; `stand` puts a figure on one with its feet on the ground, so nobody has
-//! to work out where a turned layer goes. A camera layer looks at the result.
+//! to work out where a turned layer goes. A camera layer looks at the result, and `fly_to` takes it
+//! to one of them until that fills the frame.
 
 use kino_geom::camera::{CAMERA_DEFAULT_FOV_DEG, camera_focal_distance, camera_project_point};
-use kino_geom::room::turn_in_room;
-use kino_geom::tilt::TiltState;
+use kino_geom::room::{Card, face_on, turn_in_room};
+use kino_geom::tilt::{Mat4, TiltState};
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::check_view::ink_box;
 use kino_schema::{Animation, Document, Layer, LayerType, Scene};
@@ -15,7 +16,7 @@ use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{label, round};
 
-pub const STAGE_OP_TYPES: &[&str] = &["add_side", "stand"];
+pub const STAGE_OP_TYPES: &[&str] = &["add_side", "stand", "fly_to"];
 
 const SIDES: &[&str] = &["floor", "ceiling", "back", "left", "right"];
 /// What `add_side` reads itself; anything else it is given goes to the rectangle it makes.
@@ -43,6 +44,10 @@ const STAND_FIELDS: &[&str] = &[
     "mirror",
     "mirrorBlur",
 ];
+const FLY_FIELDS: &[&str] = &[
+    "op", "type", "layer", "layerId", "scene", "sceneId", "camera", "start", "duration", "fill",
+    "whole", "easing", "name",
+];
 /// A ground this steep or steeper is a wall: nothing stands on it.
 const STEEPEST: f64 = 0.35;
 /// How close to its clip's edge a subject counts as cut off by it.
@@ -55,6 +60,9 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         }
         "stand" => {
             "stand {layer, on?, at?:[x, z], tall?, turn?, shadow?:0.45, color?, soft?:0.12, fall?:[0.4, -0.5], mirror?:0, mirrorBlur?:0}: puts a layer's feet (a cut-out's subject, a word's ink, a shape's bottom) on a floor made with add_side. at is where on the floor, tall its height in scene pixels (true to size at z 0, smaller farther off), turn degrees. on names the ground when there are several. It drops a shadow: fall is how far that reaches per pixel of height, to the right and (minus: back, away from the eye) along the floor; soft how much it blurs with height. mirror is how much of a reflection the floor shows. The receipt says where the feet land on the screen."
+        }
+        "fly_to" => {
+            "fly_to {layer, start?:0, duration?:1, fill?:1, whole?, easing?, camera?}: moves and turns the scene's camera layer until it looks straight at that layer, however the layer is turned. At fill 1 the layer just covers the frame, so a cut to the nested scene that plays on it does not show; fill 0.5 is half as large. whole:true keeps all of it in the frame (words do). It starts from where the camera is at start; duration 0 puts the camera there."
         }
         _ => return None,
     })
@@ -102,11 +110,13 @@ pub fn with_its_layer(raw: &Value, resolver: &RefResolver) -> Option<[Value; 2]>
     Some([Value::Object(layer), Value::Object(place)])
 }
 
-/// Resolves the ground that `stand` names.
+/// Resolves the ground that `stand` names and the camera that `fly_to` moves.
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &RefResolver) -> Result<(), String> {
-    if let Some(on) = obj.get("on").and_then(Value::as_str) {
-        let id = resolver.resolve(on, RefKind::Layer);
-        obj.insert("on".into(), json!(id.map_err(|e| e.message)?));
+    for key in ["on", "camera"] {
+        if let Some(named) = obj.get(key).and_then(Value::as_str) {
+            let id = resolver.resolve(named, RefKind::Layer);
+            obj.insert(key.into(), json!(id.map_err(|e| e.message)?));
+        }
     }
     Ok(())
 }
@@ -274,18 +284,17 @@ fn edit(doc: &Document, op: Value, fonts: Option<&FontRegistry>) -> Result<Docum
     Ok(applied.document)
 }
 
+fn animates(layer: &Layer, channel: &str) -> bool {
+    layer.animations.iter().any(|a| match a {
+        Animation::In(a) | Animation::Out(a) | Animation::Custom(a) => a.to.contains_key(channel),
+        _ => false,
+    })
+}
+
 /// Says which of a layer's animations go on moving what was just placed.
 fn moved_by_animations(layer: &Layer) -> Option<String> {
-    let animated = |channel: &str| {
-        layer.animations.iter().any(|a| match a {
-            Animation::In(a) | Animation::Out(a) | Animation::Custom(a) => {
-                a.to.contains_key(channel)
-            }
-            _ => false,
-        })
-    };
     let mut named = vec!["x", "y", "z", "scaleX", "scaleY"];
-    named.retain(|channel| animated(channel));
+    named.retain(|channel| animates(layer, channel));
     (!named.is_empty()).then(|| {
         format!(
             "{} still animates {}: those values count, not the new place",
@@ -298,6 +307,7 @@ fn moved_by_animations(layer: &Layer) -> Option<String> {
 pub fn apply(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
     match op.get("type").and_then(Value::as_str) {
         Some("stand") => stand(doc, op, fonts),
+        Some("fly_to") => fly_to(doc, op, fonts),
         _ => add_side(doc, op, fonts),
     }
 }
@@ -533,6 +543,159 @@ fn stand(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Rea
     })
 }
 
+/// The layer's box in its scene at `time`, or only its ink for words.
+fn card_at(
+    doc: &Document,
+    scene: &Scene,
+    layer: &Layer,
+    time: f64,
+    fonts: Option<&FontRegistry>,
+) -> Result<Card, String> {
+    let opts = kino_anim::RenderTreeOptions {
+        fonts,
+        ..kino_anim::RenderTreeOptions::render_default()
+    };
+    let tree = kino_anim::build_render_tree(doc, &scene.id, time, &opts);
+    let tree = tree.map_err(|e| e.to_string())?;
+    let mut open: Vec<&kino_anim::RenderNode> = tree.nodes.iter().collect();
+    while let Some(node) = open.pop() {
+        if node.id != layer.id {
+            open.extend(&node.children);
+            continue;
+        }
+        let mut card = node.card();
+        let ink = (layer.layer_type == LayerType::Text).then(|| ink_box(layer, fonts));
+        if let Some(ink) = ink
+            .flatten()
+            .filter(|r| r.width() > 1.0 && r.height() > 1.0)
+        {
+            card.model = card.model.multiply(Mat4::translate(ink.x0, ink.y0, 0.0));
+            (card.width, card.height) = (ink.width(), ink.height());
+        }
+        return Ok(card);
+    }
+    Err(format!(
+        "{} is not on screen at {} s, when the camera gets there.",
+        label(layer),
+        round(time, 2)
+    ))
+}
+
+fn fly_to(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
+    let mut given = op.as_object().into_iter().flatten().map(|(key, _)| key);
+    if let Some(key) = given.find(|k| !FLY_FIELDS.contains(&k.as_str())) {
+        return Err(format!(
+            "fly_to has no field \"{key}\". Its own: layer, start, duration, fill, whole, easing, camera."
+        ));
+    }
+    let (scene, _) = looked_at(doc, op)?;
+    let find = |id: Option<&str>| scene.layers.iter().find(|l| Some(l.id.as_str()) == id);
+    let layer = find(op.get("layerId").and_then(Value::as_str));
+    let layer = layer.ok_or("fly_to needs layer, the one to fly to, in the camera's scene.")?;
+    if matches!(layer.layer_type, LayerType::Audio | LayerType::Camera) {
+        return Err(format!("{} is not a layer that is drawn.", label(layer)));
+    }
+    let start = number(op, "start")?.unwrap_or(0.0).max(0.0);
+    let duration = number(op, "duration")?.unwrap_or(1.0).max(0.0);
+    let fill = number(op, "fill")?.unwrap_or(1.0);
+    if !(0.01..=100.0).contains(&fill) {
+        return Err("fill is how much of the frame the layer takes: 1 covers it, 0.5 half.".into());
+    }
+    let words = layer.layer_type == LayerType::Text;
+    let whole = op.get("whole").and_then(Value::as_bool).unwrap_or(words);
+    // Unshaken: the hand's shake comes on top of the move.
+    let mut still = scene.clone();
+    for camera in still.layers.iter_mut().filter_map(|l| l.camera.as_mut()) {
+        camera.handheld_shake = 0.0;
+    }
+    let end = (start + duration).min((scene.duration - 0.001).max(0.0));
+    let camera_at = |time: f64| {
+        kino_anim::scene_camera(&still, time, fonts)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("No camera is on at {} s.", round(time, 2)))
+    };
+    let on = |time: f64| {
+        still.layers.iter().find(|l| {
+            l.layer_type == LayerType::Camera
+                && kino_anim::playback::shown_range(l, scene.duration)
+                    .is_some_and(|(from, to)| from <= time && time <= to)
+        })
+    };
+    let named = op.get("camera").and_then(Value::as_str);
+    let camera = if named.is_some() {
+        find(named)
+    } else {
+        on(end)
+    };
+    let camera = camera.filter(|l| l.layer_type == LayerType::Camera);
+    let camera = camera.ok_or_else(|| format!("No camera layer is on at {} s.", round(end, 2)))?;
+    let from = camera_at(start.min(end))?;
+    let card = card_at(doc, scene, layer, end, fonts)?;
+    // The lens it has when it gets there decides how far away it stops.
+    let to = face_on(
+        &kino_geom::camera::CameraState {
+            fov_deg: camera_at(end)?.fov_deg,
+            ..from
+        },
+        [scene.width, scene.height],
+        &card,
+        whole,
+        fill,
+    );
+    let pose = |cam: &kino_geom::camera::CameraState| {
+        let mut pose = json!({
+            "x": round(cam.x, 3), "y": round(cam.y, 3), "z": round(cam.z, 3),
+            "panDeg": round(cam.pan_deg, 4), "tiltDeg": round(cam.tilt_deg, 4),
+            "rollDeg": round(cam.roll_deg, 4),
+        });
+        // The pose is all of its turn, so what it was turned with otherwise ends here.
+        for (key, had) in [
+            ("rotateX", camera.rotate_x.unwrap_or(0.0) != 0.0),
+            ("rotateY", camera.rotate_y.unwrap_or(0.0) != 0.0),
+            ("rotation", camera.rotation != 0.0),
+        ] {
+            if had || animates(camera, key) {
+                pose[key] = json!(0);
+            }
+        }
+        pose
+    };
+    let change = if duration > 0.0 {
+        json!({ "type": "add_animation", "sceneId": scene.id, "layerId": camera.id, "animation": {
+            "kind": "custom", "name": op.get("name").cloned().unwrap_or_else(|| json!(format!("Fly to {}", layer.name))),
+            "start": start, "duration": duration, "from": pose(&from), "to": pose(&to),
+            "easing": op.get("easing").cloned().unwrap_or_else(|| json!("ease-in-out")),
+        }})
+    } else {
+        let mut props = pose(&to);
+        let mut lens = serde_json::to_value(camera.camera.unwrap_or_default()).unwrap_or_default();
+        for key in ["panDeg", "tiltDeg", "rollDeg"] {
+            lens[key] = props[key].take();
+            props.as_object_mut().map(|p| p.remove(key));
+        }
+        props["camera"] = lens;
+        json!({ "type": "update_layer", "sceneId": scene.id, "layerId": camera.id, "properties": props })
+    };
+    let mut notes = vec![format!(
+        "{} faces {} from {} s: x {}, y {}, z {}, panDeg {}, tiltDeg {}",
+        label(camera),
+        label(layer),
+        round(start + duration, 2),
+        to.x.round(),
+        to.y.round(),
+        to.z.round(),
+        round(to.pan_deg, 1),
+        round(to.tilt_deg, 1),
+    )];
+    if duration <= 0.0 {
+        notes.extend(moved_by_animations(camera));
+    }
+    Ok(Reached {
+        document: edit(doc, change, fonts)?,
+        notes,
+    })
+}
+
 /// Where the feet are in the picture when the layer comes on, and how tall it looks there.
 fn on_screen(
     scene: &Scene,
@@ -635,6 +798,30 @@ mod tests {
             (2.0, Some(90.0), 900.0)
         );
         assert_eq!(seen(&wall, [0.5, 1.0]), [100.0, 800.0]);
+
+        // The camera ends straight in front of what hangs on the wall, and starts where it was.
+        let mut hung = doc.clone();
+        let at = hung.scenes[0].layers.iter().position(|l| l.id == "figure");
+        hung.scenes[0].layers[at.expect("the figure")] = wall.clone();
+        let op = json!({ "type": "fly_to", "sceneId": scene, "layerId": "figure", "start": 0.5 });
+        let flown = apply(&hung, &op, None).expect("it flies").document;
+        let camera_at = |time| {
+            kino_anim::scene_camera(&flown.scenes[0], time, None)
+                .expect("no error")
+                .expect("on")
+        };
+        let (from, there) = (camera_at(0.2), camera_at(2.0));
+        assert_eq!((from.x, from.z, from.pan_deg), (0.0, 0.0, 0.0));
+        assert!((there.pan_deg + 90.0).abs() < 1e-6, "{there:?}");
+        let screen = |across: f64, down: f64| {
+            let (x, y) = (wall.x + 200.0, wall.y + 100.0);
+            let z = wall.z + across * 400.0;
+            let (w, h) = (hung.scenes[0].width, hung.scenes[0].height);
+            camera_project_point(&there, w, h, x, y + down * 200.0, z).expect("in front")
+        };
+        let (top, low) = (screen(0.0, -1.0), screen(0.0, 1.0));
+        let high = hung.scenes[0].height.max(hung.scenes[0].width * 0.5);
+        assert!((low.y - top.y - high).abs() < 0.1, "{top:?} {low:?}");
 
         // A side of its own is a layer like any other, then put in place.
         let raw =

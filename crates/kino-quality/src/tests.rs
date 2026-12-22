@@ -4989,4 +4989,55 @@ fn a_layer_in_a_place_is_judged_where_the_camera_shows_it() {
         fixes.iter().all(|fix| !fix.auto),
         "no canvas place helps it: {fixes:?}"
     );
+
+    // Used inside another scene at half its size, it is where its own camera shows it there.
+    let mut boxes = |half: bool| {
+        let (mut camera, mut inner) = (camera.clone(), scene.clone());
+        camera.x = -700.0;
+        inner.id = "inner".to_string();
+        inner.is_component = true;
+        inner.layers = vec![camera, word.clone()];
+        let mut host = scene.clone();
+        let mut screen = kino_anim::create_component_instance(&inner, "screen", 0.0).unwrap();
+        (screen.anchor, screen.x, screen.y) = (Some([0.0, 0.0]), 0.0, 0.0);
+        if half {
+            (screen.x, screen.y, screen.scale_x, screen.scale_y) = (100.0, 50.0, 0.5, 0.5);
+        }
+        host.layers = vec![screen];
+        doc.scenes = vec![host, inner];
+        let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+        let item = view
+            .items
+            .iter()
+            .find(|item| item.name == word.name)
+            .unwrap();
+        assert!(item.in_room);
+        (item.samples.x0[30], item.samples.y1[30])
+    };
+    let (whole, half) = (boxes(false), boxes(true));
+    assert!(whole.0 > 600.0, "its camera counts: {whole:?}");
+    assert!((half.0 - (100.0 + whole.0 / 2.0)).abs() < 0.1, "{half:?}");
+    assert!((half.1 - (50.0 + whole.1 / 2.0)).abs() < 0.1, "{half:?}");
+
+    // Three copies of a scene are one word to change.
+    let mut inner = scene.clone();
+    (inner.id, inner.is_component) = ("inner".to_string(), true);
+    inner.layers = vec![word.clone()];
+    let mut host = scene.clone();
+    host.layers = (0..3)
+        .map(|i| {
+            let mut copy =
+                kino_anim::create_component_instance(&inner, format!("copy{i}"), 0.0).unwrap();
+            (copy.anchor, copy.x, copy.y) = (Some([0.0, 0.0]), 0.0, 200.0 * f64::from(i));
+            copy
+        })
+        .collect();
+    doc.scenes = vec![host.clone(), inner];
+    let found = check_scene(&doc, &host, &options, &CheckContext::new()).unwrap();
+    let words: Vec<&str> = (found.findings.iter())
+        .filter(|f| f.rule == "safe_zone")
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(words[0].ends_with("in 2 more of its copies."), "{words:?}");
 }

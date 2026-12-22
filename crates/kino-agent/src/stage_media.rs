@@ -627,11 +627,9 @@ impl StageMedia {
         if let Some(rgba) = opened.small.get(&(file.clone(), need), wanted) {
             return Ok((need, rgba));
         }
-        let fits = |clip: &OpenClip| {
-            clip.layer_id == layer_id
-                && clip.file == *file
-                && big_enough(clip.size, need, facts.size)
-        };
+        // Whichever layer it was started for: copies of a clip show the same frame, and a decoder
+        // each would be more than may stay open, so all of them would start again on every frame.
+        let fits = |clip: &OpenClip| clip.file == *file && big_enough(clip.size, need, facts.size);
         let ahead = (facts.fps * READ_AHEAD_SECONDS) as usize;
         // The decoder that has the frame, else the one with the fewest frames left to it.
         let left = |clip: &OpenClip| {
@@ -654,18 +652,19 @@ impl StageMedia {
                 let stepped_back = opened
                     .clips
                     .iter()
-                    .any(|c| fits(c) && wanted < c.asked && c.asked - wanted <= room);
+                    .filter(|c| c.layer_id == layer_id && fits(c))
+                    .any(|c| wanted < c.asked && c.asked - wanted <= room);
                 let start = wanted.saturating_sub(if stepped_back { room - 1 } else { 0 });
                 // A program may read a clip at two moments, now and later: the decoder last used
                 // stays beside the new one, or the two would start again on every frame.
                 let last = opened
                     .clips
                     .iter()
-                    .filter(|c| fits(c))
+                    .filter(|c| c.layer_id == layer_id && fits(c))
                     .map(|c| c.used)
                     .max();
                 opened.clips.retain(|c| {
-                    let stays = c.layer_id != layer_id || (fits(c) && Some(c.used) == last);
+                    let stays = c.layer_id != layer_id || Some(c.used) == last;
                     stays && c.used.elapsed() < IDLE_CLIP
                 });
                 while opened.clips.len() >= MAX_OPEN_CLIPS {
@@ -1474,6 +1473,11 @@ pub(crate) mod tests {
             }
             if side == 64 {
                 media.clip_frame("other", &src, 2.0, (side, side)).unwrap();
+            }
+            // Copies of the clip show the frame that is there.
+            for copy in 0..12 {
+                let name = format!("copy {copy}");
+                media.clip_frame(&name, &src, 3.0, (side, side)).unwrap();
             }
             let (started, read) = media.opened().decoded;
             assert_eq!(

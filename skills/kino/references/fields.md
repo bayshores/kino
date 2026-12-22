@@ -138,6 +138,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `stabilize {scene?, layer, smooth?, zoom?}`
 - `add_side {scene?, side: floor|ceiling|back|left|right, at?, near?, far?, width?, tall?, bottom?, x?, layer?, name?, start?, duration?, …properties}` (one side of a place a camera layer looks into; `layer` lays a text or picture there: [places](places.md))
 - `stand {scene?, layer, on?, at?: [x, z], tall?, turn?, shadow?:0.45, color?, soft?:0.12, fall?: [0.4, -0.5], mirror?:0, mirrorBlur?:0}` (a figure's feet on that floor, with its shadow and reflection)
+- `fly_to {scene?, layer, start?:0, duration?:1, fill?:1, whole?, easing?, camera?}` (the camera layer ends straight in front of that layer, however it is turned: [places](places.md))
 - `depth {scene?, layer}` (how far away things are in a clip or picture: [inside-a-shot](inside-a-shot.md))
 - `format {name, slots:{…}, aspect?, scene?, id?, seed?}`
 - `frame {layer, rect:[x, y, w, h], at, to?, cut?, dur?}`

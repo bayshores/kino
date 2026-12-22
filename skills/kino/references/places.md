@@ -22,7 +22,7 @@ Each shot can have its own place and its own camera, timed with `start` and `dur
 {"op":"cut_out","layer":"clip","name":"runner"}
 {"op":"update_layer","layer":"clip","properties":{"visible":false}}
 {"op":"stand","layer":"runner","on":"ground","at":[960,300],"tall":700}
-{"op":"add_animation","layer":"eye","start":0,"duration":2,"from":{"x":-300,"z":-500,"rotateY":10},"to":{"x":120,"z":600,"rotateY":-6},"easing":"ease-out"}
+{"op":"add_animation","layer":"eye","start":0,"duration":2,"from":{"x":-300,"z":-500,"panDeg":10},"to":{"x":120,"z":600,"panDeg":-6},"easing":"ease-out"}
 ```
 
 ## Where things are
@@ -31,7 +31,10 @@ Each shot can have its own place and its own camera, timed with `start` and `dur
   front of `z` 0 by its focal distance: 935 px at 60 degrees for a 1080 px high scene, 2436 at 25.
 - `near` of a side should lie behind the eye's farthest place back, or its edge comes into view when
   the camera backs off. `far` ends at a back wall, or far enough that its end is a thin line.
-- The camera's `x`, `y`, `z` move the eye; `rotateY` looks left and right, `rotateX` up and down.
+- The camera's `x`, `y`, `z` move the eye. It turns where it is: `panDeg` more than 0 looks right,
+  `tiltDeg` up, `rollDeg` leans. `rotateX` and `rotateY` turn it like a layer turned the same.
+- `fly_to {layer, start, duration}` works all of that out: the camera ends straight in front of that
+  layer, however it is turned, with the layer filling the frame (`fill` 0.5: half as large).
 - What is drawn over what follows from where things stand. In one plane the later layer is on top.
 - Give a title `flat:true` to keep it on the picture, not in the place.
 
@@ -54,6 +57,22 @@ backdrop. Put it 2 px off the side it lies on.
 - `mirror` 0.2 is a polished floor, 0.6 still water; `mirrorBlur` softens it with height.
 - `stand` sets where the feet are now. An animation of the figure's own `x`, `y`, `z` or `scale` moves them.
 - A figure lit for noon looks pasted into night: grade it with the place (`color_match`, a program).
+
+## A place inside a place
+
+A scene with a camera keeps it when you use it in another scene. A whole moving street can play on
+a wall, in a window, a phone or a letter-sized card, still in perspective, while the outer camera
+moves past it or into it.
+
+```json
+{"op":"create_component","scene":"street"}
+{"op":"insert_component","scene":"gallery","component":"street","properties":{"name":"screen","componentStart":0.5,"x":-600,"y":0,"z":900,"rotateY":60}}
+```
+
+- Fly into it: `fly_to {layer:"screen", start:1, duration:1.5}`, then cut to that scene at the same
+  moment of its time. The two pictures are the same, so the cut does not show. The other way round,
+  start in the scene and back out of its screen: `fly_to` with `duration` 0, then a move away.
+- `componentStart` differs per copy: five screens can show five moments of one shot.
 
 Look at the first, middle and last moment of every camera move: edges of the place, feet, and
 whether a figure fills the lens by accident.

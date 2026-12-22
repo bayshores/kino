@@ -181,6 +181,8 @@ pub(crate) struct ProgramStore {
     pub watch: Watch,
     /// The working pictures of the last input drawn finer than the canvas (`//! input words x3`).
     pub close: Option<Box<TargetPool>>,
+    /// The targets a nested scene of another shape than the frame is drawn in.
+    pub place: Option<Box<TargetPool>>,
     /// Made when a program first reads motion.
     flows: Option<FlowStore>,
     /// Made when a program first asks for light, focus or shutter.
@@ -402,6 +404,7 @@ impl ProgramStore {
             fluid: None,
             watch: Watch::new(device),
             close: None,
+            place: None,
             flows: None,
             stage: None,
             ground: None,

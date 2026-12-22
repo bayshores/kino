@@ -992,6 +992,7 @@ impl GpuCompositor {
             pool,
             color_space,
             camera: tree.camera.as_ref().map(|c| c.state),
+            inside: None,
             doc_ctx,
             opts,
             in_echo_sample: false,
@@ -1396,6 +1397,8 @@ struct NodePassCtx<'a> {
     pool: &'a TargetPool,
     color_space: ColorSpace,
     camera: Option<CameraState>,
+    /// The nested scene whose own camera is looking now.
+    inside: Option<String>,
     doc_ctx: Option<(&'a Document, &'a str)>,
     opts: &'a RenderFrameOptions,
     in_echo_sample: bool,
@@ -1583,6 +1586,8 @@ fn render_node_into(
             clip_content: true,
             ..
         } = node.kind
+            // The picture of a nested place ends at its box by itself.
+            && (node.lens.is_none() || radius > 0.0 || corner_radii.is_some())
         {
             let needs_projected_clip = clip.active
                 || p.camera.is_some()
@@ -1629,6 +1634,11 @@ fn render_node_into(
             || (!is_normal_blend(&node.blend_mode)
                 && (!node.children.is_empty() || repeater.is_some()));
 
+        let place = match node.lens.as_ref() {
+            Some(lens) => Some(draw_place(p, enc, node, lens.state)?),
+            None => None,
+        };
+
         if let Some(rep) = repeater {
             let iso_a = RenderTarget::new(
                 &p.ctx.device,
@@ -1657,12 +1667,24 @@ fn render_node_into(
                 } else {
                     &iso_a
                 };
-                let shifted: Vec<RenderNode> = node
-                    .children
-                    .iter()
-                    .map(|child| retransform_node_subtree(child, copy_world))
-                    .collect();
-                render_node_list(p, enc, &shifted, target_for_copy, child_clip)?;
+                if let Some(place) = &place {
+                    lay_place(
+                        p,
+                        enc,
+                        node,
+                        place,
+                        copy.matrix,
+                        target_for_copy,
+                        child_clip,
+                    );
+                } else {
+                    let shifted: Vec<RenderNode> = node
+                        .children
+                        .iter()
+                        .map(|child| retransform_node_subtree(child, copy_world))
+                        .collect();
+                    render_node_list(p, enc, &shifted, target_for_copy, child_clip)?;
+                }
                 p.copies.pop();
                 if copy.opacity < 0.999 {
                     composite_quad(
@@ -1715,7 +1737,11 @@ fn render_node_into(
         }
 
         if !needs_group_iso {
-            render_node_list(p, enc, &node.children, dest, child_clip)?;
+            if let Some(place) = &place {
+                lay_place(p, enc, node, place, Affine2D::IDENTITY, dest, child_clip);
+            } else {
+                render_node_list(p, enc, &node.children, dest, child_clip)?;
+            }
             return Ok(());
         }
 
@@ -1729,7 +1755,11 @@ fn render_node_into(
             "kino-group-iso",
         );
         clear_rt(enc, &iso_a);
-        render_node_list(p, enc, &node.children, &iso_a, child_clip)?;
+        if let Some(place) = &place {
+            lay_place(p, enc, node, place, Affine2D::IDENTITY, &iso_a, child_clip);
+        } else {
+            render_node_list(p, enc, &node.children, &iso_a, child_clip)?;
+        }
         let clipped = if let Some((rad, cr)) = projected_clip_radii {
             apply_projected_group_clip(p, enc, node, &iso_a, rad, cr)?
         } else {
@@ -3852,6 +3882,205 @@ fn repeater_for_node(node: &RenderNode) -> Option<RepeaterResult> {
         start_opacity: num("repeatStartOpacity", 1.0),
         end_opacity,
     })
+}
+
+/// The picture of a nested scene that its own camera took, before it is laid on its layer.
+struct Place {
+    picture: RenderTarget,
+    size: [u32; 2],
+}
+
+/// What a nested scene's own camera sees: a picture in the shape of that scene, large enough to
+/// fill the frame.
+fn draw_place(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    lens: CameraState,
+) -> Result<Place, RenderError> {
+    let (scene_w, scene_h) = (
+        node.transform.width.max(1.0),
+        node.transform.height.max(1.0),
+    );
+    let (frame_w, frame_h) = (f64::from(p.out_w), f64::from(p.out_h));
+    let side = f64::from(p.ctx.device.limits().max_texture_dimension_2d);
+    // A shape far from the frame's gets no more than twice the frame's pixels.
+    let scale = (frame_w / scene_w)
+        .max(frame_h / scene_h)
+        .min((2.0 * frame_w * frame_h / (scene_w * scene_h)).sqrt())
+        .min(side / scene_w.max(scene_h));
+    let pixels = |length: f64| (length * scale).round().max(1.0) as u32;
+    let size = [pixels(scene_w), pixels(scene_h)];
+    let [out_w, out_h] = size;
+    let picture = RenderTarget::new(&p.ctx.device, out_w, out_h, p.pool.format, "kino-place");
+    clear_rt(enc, &picture);
+    let own_pool = if size == [p.out_w, p.out_h] {
+        None
+    } else {
+        let kept = programs::store(p).place.take();
+        let kept = kept.filter(|pool| {
+            (pool.width, pool.height, pool.color_space) == (out_w, out_h, p.color_space)
+        });
+        Some(kept.unwrap_or_else(|| {
+            Box::new(TargetPool::new(&p.ctx.device, out_w, out_h, p.color_space))
+        }))
+    };
+    let mut inside = NodePassCtx {
+        raster_cache: &mut *p.raster_cache,
+        lut_cache: &mut *p.lut_cache,
+        programs: &mut *p.programs,
+        pool: own_pool.as_deref().unwrap_or(p.pool),
+        out_w,
+        out_h,
+        scene_w: scene_w as f32,
+        scene_h: scene_h as f32,
+        raster_scale: (scale as f32).clamp(0.1, 4.0),
+        camera: Some(lens),
+        inside: Some(node.id.clone()),
+        // A program in it keeps its state at this size apart.
+        scene_hash: p.scene_hash.filter(|_| own_pool.is_none()),
+        taken: p.taken.clone(),
+        copies: p.copies.clone(),
+        tree_now: p.tree_now.clone(),
+        ..*p
+    };
+    let drawn = render_node_list(
+        &mut inside,
+        enc,
+        &node.children,
+        &picture,
+        ClipRegion::default(),
+    );
+    if own_pool.is_some() {
+        programs::store(p).place = own_pool;
+    }
+    drawn.map(|()| Place { picture, size })
+}
+
+/// The empty border around a leaning place, in pixels of its picture.
+const PLACE_PAD: u32 = 2;
+
+/// Lays the picture of a nested place on the box of its layer.
+fn lay_place(
+    p: &NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    place: &Place,
+    copy: Affine2D,
+    dest: &RenderTarget,
+    mut clip: ClipRegion,
+) {
+    let (width, height) = (
+        node.transform.width.max(1.0),
+        node.transform.height.max(1.0),
+    );
+    let on_canvas =
+        |quad: [f64; 4]| quad_mvp(node, copy, quad, (p.scene_w, p.scene_h), p.camera.as_ref());
+    let lay = |enc: &mut wgpu::CommandEncoder,
+               from: &RenderTarget,
+               to: &RenderTarget,
+               mvp: [[f32; 4]; 4],
+               clip: ClipRegion,
+               [w, h]: [u32; 2]| {
+        composite_quad(
+            p.ctx,
+            enc,
+            &from.view,
+            to,
+            &p.pool.alt,
+            mvp,
+            1.0,
+            "normal",
+            None,
+            clip,
+            true,
+            false,
+            p.color_space,
+            w,
+            h,
+        );
+    };
+    let mvp = on_canvas([0.0, 0.0, width, height]);
+    let shown = shown_edges(&mvp, [p.out_w as f32, p.out_h as f32]);
+    // Shown far smaller than it was drawn, it is halved first, so no detail in it flickers.
+    let mut size = place.size;
+    let mut smaller: Option<RenderTarget> = None;
+    loop {
+        let half: [u32; 2] = std::array::from_fn(|i| {
+            if shown[i] <= size[i] as f32 * 0.5 && size[i] > 8 {
+                size[i].div_ceil(2)
+            } else {
+                size[i]
+            }
+        });
+        if half == size {
+            break;
+        }
+        let to = RenderTarget::new(&p.ctx.device, half[0], half[1], p.pool.format, "kino-place");
+        clear_rt(enc, &to);
+        let from = smaller.as_ref().unwrap_or(&place.picture);
+        lay(
+            enc,
+            from,
+            &to,
+            fullscreen_quad_mvp(),
+            ClipRegion::default(),
+            half,
+        );
+        (smaller, size) = (Some(to), half);
+    }
+    let leans = mvp[0][3].abs() + mvp[1][3].abs() > 1e-5;
+    if !leans {
+        let from = smaller.as_ref().unwrap_or(&place.picture);
+        lay(enc, from, dest, mvp, clip, [p.out_w, p.out_h]);
+        return;
+    }
+    // Room around it for a smooth edge.
+    let wide = size.map(|s| s + 2 * PLACE_PAD);
+    let framed = RenderTarget::new(&p.ctx.device, wide[0], wide[1], p.pool.format, "kino-place");
+    clear_rt(enc, &framed);
+    let mut inset = fullscreen_quad_mvp();
+    for row in &mut inset {
+        row[0] *= size[0] as f32 / wide[0] as f32;
+        row[1] *= size[1] as f32 / wide[1] as f32;
+    }
+    let from = smaller.as_ref().unwrap_or(&place.picture);
+    lay(enc, from, &framed, inset, ClipRegion::default(), wide);
+    let pad = f64::from(PLACE_PAD);
+    let (pad_x, pad_y) = (
+        pad * width / f64::from(size[0]),
+        pad * height / f64::from(size[1]),
+    );
+    clip.border = wide.map(|s| PLACE_PAD as f32 / s as f32);
+    let quad = [-pad_x, -pad_y, width + 2.0 * pad_x, height + 2.0 * pad_y];
+    lay(
+        enc,
+        &framed,
+        dest,
+        on_canvas(quad),
+        clip,
+        [p.out_w, p.out_h],
+    );
+}
+
+/// How many pixels long the longer of a quad's two sides is on the canvas, across and down. One
+/// that reaches behind the eye is as large as can be.
+fn shown_edges(mvp: &[[f32; 4]; 4], [out_w, out_h]: [f32; 2]) -> [f32; 2] {
+    let corner = |u: f32, v: f32| {
+        let at = |i: usize| mvp[0][i] * u + mvp[1][i] * v + mvp[3][i];
+        (at(3) > 1e-4).then(|| [at(0) / at(3) * out_w * 0.5, at(1) / at(3) * out_h * 0.5])
+    };
+    let corners = [
+        corner(0.0, 0.0),
+        corner(1.0, 0.0),
+        corner(0.0, 1.0),
+        corner(1.0, 1.0),
+    ];
+    let [Some(a), Some(b), Some(c), Some(d)] = corners else {
+        return [f32::MAX; 2];
+    };
+    let long = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+    [long(a, b).max(long(c, d)), long(a, c).max(long(b, d))]
 }
 
 fn retransform_node_subtree(node: &RenderNode, parent_world: Affine2D) -> RenderNode {

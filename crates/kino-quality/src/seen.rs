@@ -2,6 +2,8 @@
 //! the project. A program can move, bend or eat a layer, and an opaque layer can hide it, so a
 //! finding that rests on where two layers sit is looked at in the drawn frame first.
 
+use std::collections::HashMap;
+
 use crate::check_view::{CheckView, ViewItem, is_text, overlap_area};
 use crate::pixels::{CachedFrameProvider, RenderFrameRequest, RgbaFrame, scaled_dims};
 use crate::programs::{over, see_through, touching};
@@ -122,6 +124,52 @@ fn places(fix: Option<&FixSpec>) -> bool {
     )
 }
 
+/// Leaves one finding where copies of a scene inside this one all have it: it is one layer to
+/// change, and looking at each copy in the drawn picture would take the time of many scenes.
+pub(crate) fn once_for_copies(view: &CheckView, findings: &mut Vec<Finding>) {
+    // The layer it was made from, and the copy it is in.
+    let made_from = |id: &Option<String>| {
+        let source = &view.item_by_id(id.as_deref()?)?.source;
+        let path = source.component_path.as_deref()?;
+        let layer = (source.scene_id.as_str(), source.layer_id.as_str());
+        Some((layer, (source.instance_id.as_deref(), path)))
+    };
+    let mut copies: HashMap<_, Vec<_>> = HashMap::new();
+    let mut of = Vec::with_capacity(findings.len());
+    for finding in findings.iter() {
+        let own = made_from(&finding.item_id).map(|(layer, copy)| {
+            let other = made_from(&finding.other_id).map(|(layer, _)| layer);
+            let other = other.or(finding.other_id.as_deref().map(|id| ("", id)));
+            let key = (finding.rule.as_str(), finding.part.as_deref(), layer, other);
+            let seen = copies.entry(key).or_default();
+            let nth = seen.iter().position(|known| *known == copy);
+            let nth = nth.unwrap_or_else(|| {
+                seen.push(copy);
+                seen.len() - 1
+            });
+            (key, nth)
+        });
+        of.push(own);
+    }
+    let told: Vec<Option<usize>> = (of.iter())
+        .map(|own| {
+            own.map_or(Some(0), |(key, nth)| {
+                (nth == 0).then(|| copies[&key].len() - 1)
+            })
+        })
+        .collect();
+    let mut told = told.into_iter();
+    findings.retain_mut(|finding| {
+        let Some(more) = told.next().flatten() else {
+            return false;
+        };
+        if more > 0 {
+            finding.message += &format!(" The same in {more} more of its copies.");
+        }
+        true
+    });
+}
+
 /// Whether a finding stands. One about two layers in one place is looked at in the drawn picture
 /// when a program or an opaque layer has a say in it, and left out when it cannot be. A fix that
 /// was worked out from the project alone is never applied by itself to such a layer.
@@ -138,9 +186,16 @@ pub(crate) fn stands(
         // A camera that passes a layer crops, grows and pans it on purpose, and what stands in
         // front there is a matter of depth.
         let passing = ["judder", "crop_no_subject", "lone_zoom", "narrow_window"];
-        let depth = named(&finding.other_id).is_some_and(|other| other.in_room);
+        let other = named(&finding.other_id).filter(|other| other.in_room);
+        // A nested place shows as much as its camera sees, and one place stands before another.
+        let framed = other.is_some_and(|other| {
+            let place = |item: &ViewItem| item.source.instance_id.clone();
+            let around = view.chain_of(item).iter().any(|up| up.id == other.id);
+            around || (place(item).is_some() && place(item) != place(other))
+        });
         if passing.contains(&finding.rule.as_str())
-            || (depth && finding.rule == "overlay_covers_subject")
+            || (other.is_some() && finding.rule == "overlay_covers_subject")
+            || (framed && finding.rule == "overlap")
         {
             return false;
         }

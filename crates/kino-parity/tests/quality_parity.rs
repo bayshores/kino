@@ -281,6 +281,10 @@ fn quality_golden_scenes_findings_signatures_and_techniques_parity() {
         let mut node_findings = entry["findings"].clone();
         let list = node_findings.as_array_mut().expect("findings list");
         list.retain(|found| found["rule"] != "no_rhythm");
+        // It also says of each copy of one component what kino now says once.
+        if name == "component-override" {
+            list.dedup_by(|a, b| a["rule"] == "duration_band" && a == b);
+        }
         let node_findings = &node_findings;
         if let Err(err) = assert_json_approx_eq(
             node_findings,

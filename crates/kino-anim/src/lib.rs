@@ -113,6 +113,6 @@ pub use render_tree::{
     RenderNodeKind, RenderReveal, RenderTextData, RenderTextUnit, RenderTransform, RenderTree,
     RenderTreeOptions, TextPartOf, build_render_tree, build_render_tree_for_scene,
     build_render_tree_for_scene_with_reduced_motion, build_render_tree_with_reduced_motion,
-    scene_camera,
+    is_nested_scene, nested_camera, scene_camera,
 };
 pub use still::is_reduced;
