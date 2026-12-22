@@ -240,7 +240,9 @@ fn is_song(path: &Path, audio: &StereoAudio, analyze: bool) -> bool {
     let credit = sidecar(".json")
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|v| v["credit"]["id"].as_str().map(str::to_string));
-    if credit.is_some_and(|id| id.starts_with("sfx:")) {
+    let credit = credit.unwrap_or_default();
+    let short = audio.duration_seconds() < crate::timeline_ops::MADE_SONG_SECONDS;
+    if credit.starts_with("sfx:") || (credit.starts_with("made:") && short) {
         return false;
     }
     let steady = |bpm: Option<f64>, confidence: f64| {
@@ -351,7 +353,9 @@ pub(crate) fn auto_lead(
         let from = track.offset_seconds + (track.start_seconds.max(start) - track.start_seconds);
         let to = from + played * track.speed.abs().max(0.01);
         let key = path.display().to_string();
-        if is_song(&path, &track.audio, layer.layer_type == LayerType::Audio) {
+        let song = kino_audio_plan::common::told_music(layer)
+            .unwrap_or_else(|| is_song(&path, &track.audio, layer.layer_type == LayerType::Audio));
+        if song {
             let lufs = span_lufs(&track.audio, from, to);
             match songs.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, song)) => {

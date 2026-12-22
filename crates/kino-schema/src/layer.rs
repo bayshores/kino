@@ -244,6 +244,10 @@ pub enum LayerRole {
     Decor,
     Background,
     Ui,
+    /// A sound that is the film's music.
+    Music,
+    /// A sound that is an effect, foley or ambience.
+    Sfx,
 }
 
 /// Per-range text style overrides.

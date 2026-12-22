@@ -9,8 +9,8 @@ use kino_anim::{
     volume_at,
 };
 use kino_schema::{
-    AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerType, MediaFreeze,
-    Scene, TimedAnimation, VisibilityAnimation, create_layer,
+    AnimatedValues, Animation, Cue, CueKind, Document, EasingSpec, Layer, LayerRole, LayerType,
+    MediaFreeze, Scene, TimedAnimation, VisibilityAnimation, create_layer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -991,7 +991,50 @@ pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
     worst
 }
 
-/// Whether `layer` is a music/bed layer in `scene`.
+/// Words in a sound layer's name that say what it is.
+const MUSIC_WORDS: [&str; 9] = [
+    "music",
+    "song",
+    "soundtrack",
+    "bgm",
+    "instrumental",
+    "score",
+    "tune",
+    "theme",
+    "melody",
+];
+const EFFECT_WORDS: [&str; 7] = [
+    "sfx", "foley", "ambience", "ambient", "atmos", "effect", "effects",
+];
+
+/// Whether a sound layer says it is music (`Some(true)`) or an effect (`Some(false)`): by its
+/// role `music` or `sfx`, else by a word in its name.
+pub fn told_music(layer: &Layer) -> Option<bool> {
+    match layer.role {
+        Some(LayerRole::Music) => return Some(true),
+        Some(LayerRole::Sfx) => return Some(false),
+        _ => {}
+    }
+    let named = |words: &[&str]| {
+        layer
+            .name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| words.iter().any(|word| part.eq_ignore_ascii_case(word)))
+    };
+    if named(&MUSIC_WORDS) {
+        return Some(true);
+    }
+    named(&EFFECT_WORDS).then_some(false)
+}
+
+/// Whether a layer's role says it is an effect, so nobody is listened for in it.
+pub fn only_effects(layer: &Layer) -> bool {
+    layer.role == Some(LayerRole::Sfx)
+}
+
+/// Whether `layer` is music in `scene`, the one answer every rule and report uses: what the layer
+/// says ([`told_music`]), else `is_music` (its file has a steady beat, or is a found song), else a
+/// long sound without words. A sound written by make_sound needs one of the first two.
 pub fn is_music_layer(
     layer: &Layer,
     scene: &Scene,
@@ -1001,10 +1044,13 @@ pub fn is_music_layer(
     if layer.layer_type != LayerType::Audio || layer.src.is_empty() || !layer_enabled(layer) {
         return false;
     }
+    if let Some(told) = told_music(layer) {
+        return told;
+    }
     if is_music == Some(true) {
         return true;
     }
-    if has_words {
+    if has_words || layer.extra.contains_key("soundCode") {
         return false;
     }
     media_playback_range(layer, scene.duration)

@@ -468,13 +468,15 @@ pub(crate) async fn rest_windows(
     .flatten()
 }
 
-/// Whether a layer is a voice: a saved transcript on a file that is not music.
+/// Whether a layer is a voice: a saved transcript with words on a file that is not music.
 fn is_voice(svc: &AgentService, doc: &Document, brief: Option<&Value>, layer: &Layer) -> bool {
     let Some(file) = crate::audio_measure::library_file(svc, layer) else {
         return false;
     };
-    crate::timeline_ops::music_beats(&file).is_none()
-        && crate::transcripts::saved(&file, doc, brief, &layer.src, false).is_some()
+    !kino_audio_plan::common::only_effects(layer)
+        && crate::timeline_ops::music_beats(&file).is_none()
+        && crate::transcripts::saved(&file, doc, brief, &layer.src, false)
+            .is_some_and(|t| t.has_speech())
 }
 
 /// The ids of a scene's songs and beds, from their saved sound kinds (`bedOf`: a beat found, or a
@@ -496,7 +498,7 @@ pub(crate) fn bed_ids(
         let song = crate::timeline_ops::music_beats(&file).is_some();
         let has_words = !song
             && crate::transcripts::saved(&file, doc, brief, &layer.src, false)
-                .is_some_and(|t| !t.words.is_empty());
+                .is_some_and(|t| t.has_speech());
         if kino_audio_plan::common::is_music_layer(layer, scene, song.then_some(true), has_words) {
             beds.push(layer.id.clone());
         }

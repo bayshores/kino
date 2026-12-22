@@ -166,6 +166,15 @@ fn has_volume_fade_out(layer: &Layer, end: f64) -> bool {
     })
 }
 
+/// Whether a sound layer is the scene's music, by all that check heard of it.
+pub(crate) fn plays_music(view: &CheckView, ctx: &CheckContext<'_>, layer: &Layer) -> bool {
+    let heard = find_speech_entry(ctx, &layer.id);
+    let has_words = heard
+        .and_then(|entry| entry.transcript.as_ref())
+        .is_some_and(|t| t.has_speech());
+    is_music_layer(layer, &view.scene, heard.map(|e| e.music), has_words)
+}
+
 /// `speech_cut`: heard voice clip starts or stops inside a word or mid-sentence.
 pub fn check_speech_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -185,7 +194,7 @@ pub fn check_speech_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
         let r_start = range.offset;
         let r_end = range.offset + range.duration;
         let (start, end) = layer_span(layer, view.duration);
-        for w in &transcript.words {
+        for w in transcript.said() {
             if w.start < r_start - 0.02 && w.end > r_start + 0.02 {
                 let new_offset = sec((w.start - 0.03).max(0.0));
                 let delta = (r_start - new_offset).max(0.0);
@@ -336,7 +345,8 @@ pub fn check_speech_captions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         if is_layer_muted(layer) {
             continue;
         }
-        let spoken = speech_words(&view.scene, &[layer], transcript);
+        let mut spoken = speech_words(&view.scene, &[layer], transcript);
+        spoken.retain(|word| !word.unclear);
         if spoken.is_empty() {
             continue;
         }
@@ -444,7 +454,7 @@ pub fn check_speech_unplayed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         let Some(transcript) = entry.transcript.as_ref() else {
             continue;
         };
-        if transcript.words.len() < 3 {
+        if transcript.said().count() < 3 {
             continue;
         }
         let Some(layer) = layer_by_id(view, &entry.layer_id) else {
@@ -456,8 +466,7 @@ pub fn check_speech_unplayed(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             break;
         } else if best_muted.is_none() {
             let line: String = transcript
-                .words
-                .iter()
+                .said()
                 .take(8)
                 .map(|w| w.text.as_str())
                 .collect::<Vec<_>>()
@@ -581,14 +590,14 @@ pub fn check_speech_fragment(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             continue;
         };
         let r_start = range.offset;
-        let words = &tr.words;
+        let words: Vec<_> = tr.said().collect();
         let Some(idx) = words.iter().position(|w| w.start >= r_start - 0.05) else {
             continue;
         };
         if idx == 0 {
             continue;
         }
-        let prev = &words[idx - 1];
+        let prev = words[idx - 1];
         if prev.text.ends_with('.') || prev.text.ends_with('!') || prev.text.ends_with('?') {
             continue;
         }
@@ -680,11 +689,11 @@ pub fn check_mute_word(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 }
 
 /// `music_stall`: loud music runs >=2.5s with no cut and no clip at full strength over 40% of frame.
-pub fn check_music_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+pub fn check_music_stall(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let has_music = view
         .audio_layers
         .iter()
-        .any(|l| l.visible && l.volume >= 0.3 && is_music_layer(l, &view.scene, None, false));
+        .any(|l| l.visible && l.volume >= 0.3 && plays_music(view, ctx, l));
     if !has_music || view.duration < 2.5 {
         return Vec::new();
     }
@@ -693,11 +702,7 @@ pub fn check_music_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
         let t = view.times[i];
         let music_playing = view.audio_layers.iter().any(|l| {
             let (s, e) = layer_span(l, view.duration);
-            l.visible
-                && l.volume >= 0.3
-                && is_music_layer(l, &view.scene, None, false)
-                && t >= s
-                && t <= e
+            l.visible && l.volume >= 0.3 && plays_music(view, ctx, l) && t >= s && t <= e
         });
         if !music_playing {
             return false;
@@ -708,7 +713,7 @@ pub fn check_music_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
                 && it.samples.opacity[i] >= 0.9
                 && view.frame_share(box_at(it, i)) >= 0.40
         });
-        !near_cut && !full_clip
+        !near_cut && !full_clip && !crate::programs::fills_at(view, i, 0.40)
     });
     if let Some(r) = longest_run(&run_list) {
         let (start, end, dur) = run_times(view, r);
@@ -1136,7 +1141,7 @@ pub fn check_music_turn(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     let music_layers: Vec<&Layer> = view
         .audio_layers
         .iter()
-        .filter(|l| l.visible && is_music_layer(l, &view.scene, None, false))
+        .filter(|l| l.visible && plays_music(view, ctx, l))
         .collect();
     if music_layers.is_empty() || style.spine.is_empty() {
         return Vec::new();
@@ -1182,8 +1187,7 @@ pub fn check_music_turn(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
 pub fn check_music_hard_stop(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for layer in &view.audio_layers {
-        if !layer.visible || layer.volume < 0.08 || !is_music_layer(layer, &view.scene, None, false)
-        {
+        if !layer.visible || layer.volume < 0.08 || !plays_music(view, ctx, layer) {
             continue;
         }
         let (_, end) = layer_span(layer, view.duration);
@@ -1312,7 +1316,7 @@ pub fn check_voice_level_spread(view: &CheckView, ctx: &CheckContext<'_>) -> Vec
         let Some(tr) = entry.transcript.as_ref() else {
             continue;
         };
-        if tr.words.is_empty() {
+        if !tr.has_speech() {
             continue;
         }
         let Some(layer) = layer_by_id(view, &entry.layer_id) else {
@@ -1365,7 +1369,7 @@ pub fn check_voice_level_spread(view: &CheckView, ctx: &CheckContext<'_>) -> Vec
 pub fn check_end_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for layer in &view.audio_layers {
-        if !layer.visible || !is_music_layer(layer, &view.scene, None, false) {
+        if !layer.visible || !plays_music(view, ctx, layer) {
             continue;
         }
         let (_, end) = layer_span(layer, view.duration);
@@ -1416,9 +1420,9 @@ pub fn check_no_music(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
         }
         let is_voice = find_speech_entry(ctx, &l.id)
             .and_then(|e| e.transcript.as_ref())
-            .map(|t| !t.words.is_empty())
+            .map(|t| t.has_speech())
             .unwrap_or(false);
-        if is_music_layer(l, &view.scene, None, is_voice) {
+        if plays_music(view, ctx, l) {
             return true;
         }
         if is_voice {
@@ -1458,9 +1462,9 @@ pub fn check_sfx_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Find
             }
             let is_voice = find_speech_entry(ctx, &l.id)
                 .and_then(|e| e.transcript.as_ref())
-                .map(|t| !t.words.is_empty())
+                .map(|t| t.has_speech())
                 .unwrap_or(false);
-            if is_voice || is_music_layer(l, &view.scene, None, is_voice) {
+            if is_voice || plays_music(view, ctx, l) {
                 return false;
             }
             let (s, e) = layer_span(l, view.duration);
@@ -1538,7 +1542,7 @@ pub fn check_silent_edit(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
     let has_music = view
         .audio_layers
         .iter()
-        .any(|l| !is_layer_muted(l) && is_music_layer(l, &view.scene, None, false));
+        .any(|l| !is_layer_muted(l) && plays_music(view, ctx, l));
     if !has_music {
         return Vec::new();
     }
@@ -1548,9 +1552,9 @@ pub fn check_silent_edit(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
         }
         let is_voice = find_speech_entry(ctx, &l.id)
             .and_then(|e| e.transcript.as_ref())
-            .map(|t| !t.words.is_empty())
+            .map(|t| t.has_speech())
             .unwrap_or(false);
-        if is_voice || is_music_layer(l, &view.scene, None, is_voice) {
+        if is_voice || plays_music(view, ctx, l) {
             return false;
         }
         let (s, e) = layer_span(l, view.duration);

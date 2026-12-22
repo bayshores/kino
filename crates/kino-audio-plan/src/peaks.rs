@@ -231,9 +231,9 @@ pub fn place_text(place: &LimiterPlace) -> String {
 /// does to it. `limit` places are named; `tail` follows them when some are left out.
 pub fn describe_mix_peaks(mix: &MixPeaks, limit: usize, tail: &str, label: &str) -> String {
     let limited = match (mix.limited_lufs, mix.integrated_lufs) {
-        (Some(limited), Some(_)) if limited.is_finite() => format!(
-            " (after the limiter {limited} LUFS, the file's level at \"off\" unless encoding pushes peaks over -1 dBTP: the render then turns the sound down to fit and its receipt says by how much)"
-        ),
+        (Some(limited), Some(_)) if limited.is_finite() => {
+            format!(" (after the limiter {limited} LUFS, the file's level at \"off\")")
+        }
         _ => String::new(),
     };
     let level = format!(

@@ -748,7 +748,7 @@ fn gather(
         let song = crate::timeline_ops::music_beats(&file).is_some();
         let has_words = !song
             && crate::transcripts::saved(&file, doc, brief, &layer.src, false)
-                .is_some_and(|t| !t.words.is_empty());
+                .is_some_and(|t| t.has_speech());
         let music =
             kino_audio_plan::common::is_music_layer(layer, scene, song.then_some(true), has_words);
         if !music {

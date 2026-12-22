@@ -496,17 +496,42 @@ const SHAPES_KEPT: usize = 32;
 type ShapeKey = (PathBuf, u64, Option<std::time::SystemTime>);
 static SHAPES: std::sync::Mutex<Vec<(ShapeKey, Option<Value>)>> = std::sync::Mutex::new(Vec::new());
 
+/// A sound make_sound wrote is a song only when its steady beat lasts this long.
+pub(crate) const MADE_SONG_SECONDS: f64 = 8.0;
+
+/// The credit id in a file's media record, or "" without one.
+fn credit_of(path: &Path) -> String {
+    sidecar(path, ".json")
+        .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Whether a layer's saved song shape counts: what the layer says it is, else any file but a
+/// library effect or a made sound without a beat of its own (any long sound can have a shape).
+fn may_be_song(layer: &Layer, path: &Path) -> bool {
+    kino_audio_plan::common::told_music(layer).unwrap_or_else(|| {
+        let credit = credit_of(path);
+        !(credit.starts_with("sfx:") || credit.starts_with("made:")) || music_beats(path).is_some()
+    })
+}
+
 /// Reads a file's saved `.beats` sidecar when the file is a song: not a
 /// sound effect, and a steady beat (a tempo kino is sure of) or a found song (a music or YouTube
 /// song search result measured as a song). The media record (`<file>.json`) is read once.
 pub(crate) fn music_beats(path: &Path) -> Option<Value> {
-    let credit = sidecar(path, ".json")
-        .and_then(|record| record["credit"]["id"].as_str().map(str::to_string))
-        .unwrap_or_default();
+    let credit = credit_of(path);
     if credit.starts_with("sfx:") {
         return None;
     }
     let beats = sidecar(path, ".beats")?;
+    // A few steady taps (knitting needles, a clock) are not a song.
+    if credit.starts_with("made:")
+        && beats["duration"]
+            .as_f64()
+            .is_some_and(|d| d < MADE_SONG_SECONDS)
+    {
+        return None;
+    }
     let bpm = beats["bpm"].as_f64().is_some_and(|b| b > 0.0);
     let steady = bpm && beats["confidence"].as_f64().unwrap_or(1.0) >= SONG_CONFIDENCE;
     let found = bpm
@@ -562,6 +587,9 @@ pub(crate) fn scene_song<'a>(
         let Some(path) = file_of(layer) else {
             continue;
         };
+        if !may_be_song(layer, &path) {
+            continue;
+        }
         if let Some(shape) = saved_song_shape(&path) {
             return Some(SceneSong {
                 layer,
@@ -572,6 +600,7 @@ pub(crate) fn scene_song<'a>(
     }
     let (layer, beats) = audio
         .iter()
+        .filter(|layer| kino_audio_plan::common::told_music(layer) != Some(false))
         .find_map(|layer| Some((*layer, music_beats(&file_of(layer)?)?)))?;
     Some(SceneSong {
         layer,

@@ -67,7 +67,7 @@ pub use dsp::{
     CUT_MICRO_FADE_SECONDS, DRUM_DROPOUT_FADE_SECONDS, ExternalStemBuffers, LevelLine, MixerConfig,
     MixerTrack, SmoothedBiquad, StereoBiquad, TruePeakLimiter, VoiceCleanupChain,
     apply_true_peak_guard, db_to_linear, drum_dropout_envelope, equal_power_fade_in,
-    equal_power_fade_out, linear_to_db, pan_gains,
+    equal_power_fade_out, hold_encoded_peaks, linear_to_db, pan_gains,
 };
 pub use export::{
     ExportAudioCodec, ExportStats, FfmpegAudioExportOptions, WavSampleFormat,

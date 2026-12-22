@@ -927,7 +927,7 @@ pub async fn handle_look(
         input,
     ) {
         Some((src, muted)) => {
-            let sound = Box::pin(clip_sound_line(svc, &doc, state.brief.as_ref(), &src)).await;
+            let sound = sound_in_time(svc, &doc, state.brief.as_ref(), src).await;
             Some((sound, muted))
         }
         None => None,
@@ -1230,6 +1230,30 @@ fn source_clip(
         .as_deref()
         .is_some_and(|m| m.starts_with("video/"));
     record.src.clone().filter(|_| video).map(|src| (src, false))
+}
+
+/// The longest a look waits for whisper to hear a clip for the first time.
+const HEARD_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// `clip_sound_line`, without holding the pictures back: a clip still being heard is read on in
+/// the background, and a later look has its words.
+async fn sound_in_time(
+    svc: &AgentService,
+    doc: &Arc<Document>,
+    brief: Option<&Value>,
+    src: String,
+) -> (Vec<kino_audio_plan::speech::ClipLine>, String) {
+    let (svc, doc, brief) = (svc.clone(), Arc::clone(doc), brief.cloned());
+    let work = crate::background::spawn(async move {
+        Box::pin(clip_sound_line(&svc, &doc, brief.as_ref(), &src)).await
+    });
+    match tokio::time::timeout(crate::background::patience(HEARD_WITHIN), work).await {
+        Ok(heard) => heard.unwrap_or_default(),
+        Err(_) => (
+            Vec::new(),
+            "still being listened to; look again for its words".to_string(),
+        ),
+    }
 }
 
 /// What a video file says and how loud it is, as look source writes it (clipSoundLine): the

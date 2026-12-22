@@ -637,7 +637,9 @@ fn semantic_stagger_priority(layer: &Layer) -> u8 {
             kino_schema::LayerRole::Caption | kino_schema::LayerRole::Label => 4,
             kino_schema::LayerRole::Decor
             | kino_schema::LayerRole::Background
-            | kino_schema::LayerRole::Ui => 5,
+            | kino_schema::LayerRole::Ui
+            | kino_schema::LayerRole::Music
+            | kino_schema::LayerRole::Sfx => 5,
         };
     }
     if let Some(role) = layer.extra.get("role").and_then(Value::as_str) {

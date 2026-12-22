@@ -90,6 +90,13 @@ fn a_broken_a_dead_and_a_strobing_program_are_each_found() {
     assert_eq!(strobe.len(), 1, "{strobe:?}");
     assert_eq!(strobe[0].rule, "flashing");
 
+    // Stitches of 3 px, dark and light at random, that the camera drifts over: every small patch of
+    // the picture changes many times a second and the picture as a whole never flashes.
+    let knit = one(
+        "fn paint(uv: vec2f) -> vec4f { let p = floor((uv * vec2f(640.0, 360.0) + time * 40.0) / 3.0); return vec4f(vec3f(step(0.5, fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453))), 1.0); }",
+    );
+    assert!(knit.is_empty(), "{knit:?}");
+
     // No depth map is made for a plain shape: the program compiles and then cannot run.
     let broken = one("fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(depth(uv)), 1.0); }");
     assert_eq!(broken.len(), 1, "{broken:?}");
@@ -194,6 +201,42 @@ fn a_hidden_layer_a_program_reads_is_not_on_screen_for_a_check() {
         .filter(|f| f.item_id.as_deref() != Some("title"))
         .collect();
     assert!(ink.is_empty(), "{ink:?}");
+}
+
+#[test]
+fn two_texts_overlap_only_where_the_picture_shows_both() {
+    let codes = ["overlap", "contrast"];
+    let one = |low: Layer, cover: Option<Layer>| {
+        let mut layers = vec![backdrop("#101010"), low];
+        layers.extend(cover);
+        layers.push(text("top", "Second line", 140.0, 64.0, "#ffffff"));
+        findings(&film(layers, 3.0), &codes)
+    };
+    let low = || text("low", "First line", 130.0, 64.0, "#ffffff");
+    let tint = "fn paint(uv: vec2f) -> vec4f { return vec4f(1.0, 0.8, 0.5, 1.0) * layer(uv).a; }";
+    let eat = "fn paint(uv: vec2f) -> vec4f { return layer(uv) * step(time, -1.0); }";
+    let both = one(with_program(low(), 3.0, tint), None);
+    assert!(both.iter().any(|f| f.rule == "overlap"), "{both:?}");
+    let eaten = one(with_program(low(), 3.0, eat), None);
+    assert!(eaten.iter().all(|f| f.rule != "overlap"), "{eaten:?}");
+    // Under a page that fills the frame there is nothing to overlap or to read.
+    let page = shape(LayerType::Rectangle, "page", [0.0, 0.0, W, H], "#141414");
+    let dark = text("low", "First line", 130.0, 64.0, "#1a1a1a");
+    let hidden = one(dark, Some(page));
+    assert!(hidden.is_empty(), "{hidden:?}");
+}
+
+#[test]
+fn a_film_one_program_draws_has_a_picture() {
+    let codes = ["story_stall", "hook_readable", "static_scene"];
+    let one = |code: &str| {
+        let film = film(vec![with_program(backdrop("#101010"), 12.0, code)], 12.0);
+        findings(&film, &codes)
+    };
+    let drawn = one(DRIFT);
+    assert!(drawn.is_empty(), "{drawn:?}");
+    let flat = one("fn paint(uv: vec2f) -> vec4f { return vec4f(0.1, 0.1, 0.1, 1.0); }");
+    assert!(flat.iter().any(|f| f.rule == "story_stall"), "{flat:?}");
 }
 
 #[test]

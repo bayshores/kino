@@ -411,7 +411,9 @@ fn saved_speech_of(
         let Some(file) = library_file(svc, layer) else {
             continue;
         };
-        if crate::timeline_ops::music_beats(&file).is_some() {
+        if kino_audio_plan::common::only_effects(layer)
+            || crate::timeline_ops::music_beats(&file).is_some()
+        {
             continue;
         }
         if let Some(transcript) = crate::transcripts::saved(&file, doc, brief, &layer.src, false)
