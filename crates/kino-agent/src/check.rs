@@ -1896,8 +1896,11 @@ pub async fn handle_check(
             ran_any = true;
             vision_any |= cached.facts.vision_ran;
             siglip_any |= cached.facts.siglip_ran;
+            // The check itself has judged blank frames.
+            let mut found = kino_quality::rules::perception::check_perception(&cached.facts);
+            found.retain(|f| f.rule != kino_quality::rules::perception::BLANK_RULE);
             report.add_findings(
-                kino_quality::rules::perception::check_perception(&cached.facts),
+                found,
                 scene,
                 doc.check_waivers.as_deref().unwrap_or_default(),
                 real_edit,
@@ -1989,6 +1992,11 @@ pub async fn handle_check(
         started.elapsed().as_millis()
     )];
     if let Some(note) = &pixel_note {
+        lines.push(format!("note: {note}"));
+    }
+    if !options.pixels
+        && let Some(note) = kino_quality::unseen_without_pixels(rule_filter.as_deref())
+    {
         lines.push(format!("note: {note}"));
     }
     // A rule waived over and over is likely kino's mistake, not taste; a waiver nothing is left to

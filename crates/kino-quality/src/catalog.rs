@@ -1675,6 +1675,40 @@ fn run_spec(
     (found, local_notes)
 }
 
+/// What a check without pixels leaves out of the rules it was asked for (all when `None`), in
+/// words; `None` when it leaves out nothing.
+pub fn unseen_without_pixels(codes: Option<&[String]>) -> Option<String> {
+    let asked = |code: &str, ask_only: bool| match codes {
+        Some(codes) => codes.iter().any(|c| c == code),
+        None => !ask_only,
+    };
+    let mut left: Vec<&str> = (RULES.iter())
+        .filter(|rule| rule.needs_pixels && asked(rule.code, rule.ask_only))
+        .map(|rule| rule.code)
+        .collect();
+    let blank = crate::rules::perception::BLANK_RULE;
+    left.extend(asked(blank, false).then_some(blank));
+    let pairs: Vec<&str> = (crate::seen::SEEN_RULES.iter().copied())
+        .filter(|code| asked(code, false))
+        .collect();
+    let mut told = Vec::new();
+    if !left.is_empty() {
+        told.push(format!("not looked at: {}", left.join(", ")));
+    }
+    if !pairs.is_empty() {
+        told.push(format!(
+            "{} under a program or an opaque layer not judged",
+            pairs.join(", ")
+        ));
+    }
+    (!told.is_empty()).then(|| {
+        format!(
+            "without pixels, {}. A final render checks them.",
+            told.join("; ")
+        )
+    })
+}
+
 /// Run quality checks against a pre-built `CheckView`.
 pub fn run_quality(
     view: &CheckView,
@@ -1765,6 +1799,11 @@ pub fn run_quality(
     }
     if let Some(perception) = ctx.perception.as_ref() {
         all_findings.extend(crate::rules::perception::check_perception(perception));
+    } else if let Some(provider) = cached.as_ref().filter(|_| {
+        let blank = crate::rules::perception::BLANK_RULE;
+        use_pixels && (options.codes.as_ref()).is_none_or(|codes| codes.iter().any(|c| c == blank))
+    }) {
+        all_findings.extend(crate::rules::perception::check_blank_frames(view, provider));
     }
 
     crate::seen::once_for_copies(view, &mut all_findings);

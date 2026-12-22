@@ -3,6 +3,10 @@
 //! No Layer-3 crates (`kino-ml`, `kino-platform`) are imported here; Layer 4 collects pixel,
 //! Apple Vision OCR/saliency/face, and optional local SigLIP facts and passes them in.
 
+use crate::check_view::{CheckView, ViewItem, is_text};
+use crate::pixels::{
+    CachedFrameProvider, RenderFrameRequest, brightness, luma_spread, scaled_dims,
+};
 use crate::types::{Finding, FramePerception, OcrBox, PerceptionFacts, Severity, quote_text};
 
 /// Minimum normalized intersection-over-focal-area before an overlay is flagged over a face.
@@ -20,6 +24,80 @@ const OCR_MATCH_MIN: f64 = 0.50;
 const OCR_TRUNCATE_RATIO: f64 = 0.65;
 /// Minimum expected normalized length before checking truncation.
 const OCR_TRUNCATE_MIN_LEN: usize = 8;
+
+/// The code of a frame that is blank while layers should show.
+pub const BLANK_RULE: &str = "perception_blank_frame";
+/// A picture whose light varies less than this (0-1) is one flat tone.
+pub const FLAT_SPREAD: f64 = 0.015;
+/// A picture this long flat (s) on either side of a moment is not a blink or a dip.
+const BLANK_HOLD: f64 = 0.5;
+/// Width of the frames a blank picture is looked for in.
+const BLANK_WIDTH: u32 = 160;
+
+/// The moments of a scene looked at for what a whole frame shows.
+pub fn checkpoints(duration: f64) -> Vec<f64> {
+    if duration <= 0.1 {
+        return vec![0.0];
+    }
+    let shares: &[f64] = if duration < 1.5 {
+        &[0.5]
+    } else {
+        &[0.15, 0.40, 0.65, 0.85]
+    };
+    (shares.iter())
+        .map(|share| (duration * share * 100.0).round() / 100.0)
+        .collect()
+}
+
+/// The first moment the drawn picture is one flat tone while layers should show. A blink or a
+/// dip that ends within half a second is planned, and so is a color laid over everything.
+pub fn check_blank_frames(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<Finding> {
+    let (width, height) = scaled_dims(view, BLANK_WIDTH);
+    let request = RenderFrameRequest {
+        width,
+        height,
+        ..RenderFrameRequest::default()
+    };
+    // The brightness and its spread (0-1), when the picture is flat.
+    let flat = |time: f64| {
+        let frame = provider.render_with_options(&view.scene_id, time, &request);
+        let frame = frame.ok()?;
+        let mean = brightness(&frame, None);
+        let spread = luma_spread(&frame, None, mean) / 255.0;
+        (spread < FLAT_SPREAD).then_some((mean / 255.0, spread))
+    };
+    let last = view.times.len().saturating_sub(2);
+    let on = |item: &ViewItem, index: usize| {
+        item.samples.opacity[index] >= 0.5
+            && item.painted
+            && !item.is_mask
+            && !matches!(item.kind.as_str(), "group" | "audio" | "camera")
+    };
+    let fills = |item: &ViewItem, index: usize| {
+        !is_text(item)
+            && !matches!(item.kind.as_str(), "video" | "image")
+            && view.frame_share(view.visible_box_at(item, index)) >= 0.95
+    };
+    let blank = checkpoints(view.duration).into_iter().find_map(|time| {
+        let index = view.frame_at(time);
+        let expected = view.items.iter().any(|item| {
+            on(item, index)
+                && !fills(item, index)
+                && view.frame_share(view.visible_box_at(item, index)) > 0.0
+                && !crate::seen::buried(view, item, index)
+        });
+        let (light, spread) = expected.then(|| flat(time)).flatten()?;
+        let around = [time - BLANK_HOLD, time + BLANK_HOLD];
+        let stays = around
+            .into_iter()
+            .all(|at| flat(at.clamp(0.0, view.times[last])).is_some());
+        stays.then_some((time, light, spread))
+    });
+    blank
+        .map(|(time, light, spread)| blank_finding(time, light, spread))
+        .into_iter()
+        .collect()
+}
 
 /// Evaluate all pure Layer-1 perception checks against pre-measured [`PerceptionFacts`].
 pub fn check_perception(facts: &PerceptionFacts) -> Vec<Finding> {
@@ -60,7 +138,7 @@ pub fn check_perception(facts: &PerceptionFacts) -> Vec<Finding> {
 fn check_blank_or_corrupt(frame: &FramePerception) -> Option<Finding> {
     if frame.corrupt {
         let mut f = Finding::new(
-            "perception_blank_frame",
+            BLANK_RULE,
             Severity::Error,
             format!(
                 "Rendered frame at {:.2}s looks corrupt or unreadable.",
@@ -73,24 +151,28 @@ fn check_blank_or_corrupt(frame: &FramePerception) -> Option<Finding> {
         return Some(f);
     }
     if frame.blank_or_flat && frame.expected_content {
-        let mut f = Finding::new(
-            "perception_blank_frame",
-            Severity::Error,
-            format!(
-                "Rendered frame at {:.2}s is blank or flat (luma {:.2}, spread {:.3}) even though layers should be visible.",
-                frame.time, frame.luma_mean, frame.luma_spread
-            ),
-        );
-        f.at = Some(frame.time);
-        f.measured = Some(format!(
-            "luma {:.2}, spread {:.3}",
-            frame.luma_mean, frame.luma_spread
+        return Some(blank_finding(
+            frame.time,
+            frame.luma_mean,
+            frame.luma_spread,
         ));
-        f.required = Some("visible non-flat pixels".to_string());
-        f.final_gate = true;
-        return Some(f);
     }
     None
+}
+
+fn blank_finding(time: f64, light: f64, spread: f64) -> Finding {
+    let mut finding = Finding::new(
+        BLANK_RULE,
+        Severity::Error,
+        format!(
+            "Rendered frame at {time:.2}s is blank or flat (luma {light:.2}, spread {spread:.3}) even though layers should be visible.",
+        ),
+    );
+    finding.at = Some(time);
+    finding.measured = Some(format!("luma {light:.2}, spread {spread:.3}"));
+    finding.required = Some("visible non-flat pixels".to_string());
+    finding.final_gate = true;
+    finding
 }
 
 fn normalize_alnum(text: &str) -> String {

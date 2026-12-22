@@ -1485,7 +1485,6 @@ const MAX_PERCEPTION_CACHE: usize = 32;
 const PERCEPTION_DISK_MAX_FILES: usize = 32;
 const PERCEPTION_DISK_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const PERCEPTION_MAX_LONG_EDGE: u32 = 640;
-const PERCEPTION_FLAT_SPREAD: f64 = 0.015;
 const PERCEPTION_VISUAL_VEC_MAX_CHARS: usize = 4096;
 
 /// Cached Tier-3 local perception result for one `(project_id, rev, scene_id)`.
@@ -1691,20 +1690,6 @@ pub(crate) fn latest_cached_perception(
         }
     }
     best
-}
-
-fn checkpoints_for_scene(duration: f64) -> Vec<f64> {
-    let dur = duration.max(0.0);
-    if dur <= 0.1 {
-        return vec![0.0];
-    }
-    if dur < 1.5 {
-        return vec![(dur * 0.5 * 100.0).round() / 100.0];
-    }
-    [0.15, 0.40, 0.65, 0.85]
-        .iter()
-        .map(|f| (dur * f * 100.0).round() / 100.0)
-        .collect()
 }
 
 fn expected_layers_at(
@@ -1961,7 +1946,7 @@ pub(crate) fn measure_and_cache_perception(
         },
     )
     .ok()?;
-    let times = checkpoints_for_scene(scene.duration);
+    let times = kino_quality::rules::perception::checkpoints(scene.duration);
     let (w, h, _) = kino_render_gpu::look::tile_size(
         scene.width.max(2.0),
         scene.height.max(2.0),
@@ -2042,7 +2027,7 @@ pub(crate) fn measure_and_cache_perception(
         };
         let (expected_content, expected_text, expected_overlays) =
             expected_layers_at(&view, scene, *t);
-        let blank_or_flat = corrupt || luma_spread < PERCEPTION_FLAT_SPREAD;
+        let blank_or_flat = corrupt || luma_spread < kino_quality::rules::perception::FLAT_SPREAD;
         let ans = vision_answers
             .as_ref()
             .and_then(|list| list.iter().find(|a| a.i == idx));

@@ -502,6 +502,16 @@ fn pixel_contrast_catches_dark_text_on_dark_frame_and_passes_white() {
         rep.findings.iter().any(|f| f.rule == "contrast"),
         "expected contrast finding on dark-on-dark"
     );
+    // The scene's end is one frame past its last one: nobody sees what is behind the text there.
+    let ends_dark = FnFrameProvider {
+        func: |_sid, t, w, h| {
+            let v = if t > 2.0 - 0.5 / 30.0 { 22 } else { 240 };
+            Ok(solid_frame(w, h, v, v, v, 255))
+        },
+    };
+    let ctx_end = CheckContext::new().with_frame_provider(&ends_dark);
+    let rep = check_scene(&doc, &scene, &opts, &ctx_end).unwrap();
+    assert!(rep.findings.is_empty(), "{:?}", rep.findings);
 
     scene.layers[0].fill = Paint::solid("#ffffff");
     doc.scenes = vec![scene.clone()];
@@ -562,6 +572,195 @@ fn pixel_flashing_detects_strobe_over_3hz() {
             .iter()
             .any(|f| f.rule == "flashing" && f.severity == Severity::Error),
         "expected flashing error"
+    );
+}
+
+#[test]
+fn a_count_is_read_by_its_last_number_and_words_stay_in_their_shot() {
+    let (mut doc, scene) = make_doc_and_scene(6.0);
+    let mut check = |layers: Vec<Layer>, code: &str| {
+        let mut scene = scene.clone();
+        scene.layers = layers;
+        doc.scenes = vec![scene.clone()];
+        let options = CheckOptions {
+            codes: Some(vec![code.to_string()]),
+            sample_fps: Some(30.0),
+            ..CheckOptions::data_only()
+        };
+        let report = check_scene(&doc, &scene, &options, &CheckContext::new()).unwrap();
+        report.findings
+    };
+    let count = |words: [&str; 5], last_end: f64| -> Vec<Layer> {
+        let step = |(k, text): (usize, &&str)| {
+            let from = 1.0 + k as f64 * 0.3;
+            let to = if k == 4 { last_end } else { from + 0.3 };
+            make_text_layer(&format!("h{k}"), text, 800.0, 500.0, 90.0, from, to, 6.0)
+        };
+        words.iter().enumerate().map(step).collect()
+    };
+    let hours = ["11 pm", "12 am", "1 am", "2 am", "3 am"];
+    let words = ["go", "now", "on", "up", "in"];
+    for code in ["reading_time", "monotone_caption_layout"] {
+        assert!(check(count(hours, 4.0), code).is_empty(), "{code}");
+        assert!(!check(count(words, 4.0), code).is_empty(), "{code}");
+    }
+    let last = check(count(hours, 2.5), "reading_time");
+    assert_eq!(last.len(), 1, "{last:?}");
+    assert_eq!(last[0].item_id.as_deref(), Some("h4"));
+
+    // Four words short of time: the picture behind them decides which way they may grow.
+    let mut fix = |shot: (f64, f64)| {
+        let title = make_text_layer(
+            "title",
+            "The night is long tonight",
+            300.0,
+            500.0,
+            90.0,
+            2.0,
+            3.0,
+            6.0,
+        );
+        let mut photo = create_layer(LayerType::Image);
+        (photo.id, photo.width, photo.height) = ("photo".to_string(), 1920.0, 1080.0);
+        photo.animations = make_show_hide("photo", shot.0, shot.1, 6.0);
+        let found = check(vec![photo, title], "reading_time");
+        assert_eq!(found.len(), 1, "{found:?}");
+        match found[0].fix.clone() {
+            Some(FixSpec::Tween {
+                tween_id,
+                properties,
+                auto: true,
+                ..
+            }) => Some((tween_id, properties["start"].as_f64().unwrap())),
+            _ => None,
+        }
+    };
+    let (later, at) = fix((0.0, 6.0)).unwrap();
+    assert!(later.contains("title_hide1") && at > 3.1, "{later} {at}");
+    let (earlier, at) = fix((0.0, 3.0)).unwrap();
+    assert!(earlier.contains("title_show") && at < 1.9, "{earlier} {at}");
+    assert_eq!(fix((2.0, 3.0)), None);
+}
+
+/// Draws a gray of `level(time, hidden layers)`.
+struct HideStage<F: Fn(f64, &[String]) -> u8 + Send + Sync>(F);
+
+impl<F: Fn(f64, &[String]) -> u8 + Send + Sync> FrameProvider for HideStage<F> {
+    fn render_rgba(&self, _: &str, _: f64, _: u32, _: u32) -> Result<RgbaFrame, QualityError> {
+        unreachable!("the rules pass options")
+    }
+
+    fn render_rgba_with_options(
+        &self,
+        _: &str,
+        time: f64,
+        req: &crate::pixels::RenderFrameRequest,
+    ) -> Result<RgbaFrame, QualityError> {
+        let v = (self.0)(time, &req.hide);
+        Ok(solid_frame(req.width, req.height, v, v, v, 255))
+    }
+}
+
+#[test]
+fn flashing_lists_every_place_and_the_layer_that_makes_it() {
+    let (mut doc, mut scene) = make_doc_and_scene(12.0);
+    let full = |id: &str, kind: LayerType, from: f64, to: f64| {
+        let mut layer = create_layer(kind);
+        (layer.id, layer.name) = (id.to_string(), id.to_string());
+        (layer.width, layer.height) = (1920.0, 1080.0);
+        layer.animations = make_show_hide(id, from, to, 12.0);
+        layer
+    };
+    // Dim lights that blink with the strobe and change the picture by nothing to speak of.
+    let blinks = |id: &str, from: f64| {
+        let mut layer = full(id, LayerType::Rectangle, 0.0, 12.0);
+        for k in 0..12 {
+            let (at, on) = (from + f64::from(k) * 0.1, f64::from(k % 2));
+            let name = format!("{id}{k}");
+            let blink = make_timed_anim(&name, "opacity", on, 1.0 - on, at, at + 0.03, "linear");
+            layer.animations.push(blink);
+        }
+        layer
+    };
+    scene.layers = vec![blinks("ember", 0.95), blinks("strobe", 1.0)];
+    let shots: Vec<String> = (0..12).map(|k| format!("shot{k}")).collect();
+    for (k, id) in shots.iter().enumerate() {
+        let at = 8.0 + k as f64 * 0.1;
+        scene.layers.push(full(id, LayerType::Image, at, at + 0.1));
+    }
+    doc.scenes = vec![scene.clone()];
+    let provider = HideStage(|time: f64, hidden: &[String]| {
+        let gone = |id: &str| hidden.iter().any(|name| name == id);
+        let turn = |from: f64| ((time - from) * 10.0 + 1e-6).floor() as i64;
+        if (1.0..2.2).contains(&time) && turn(1.0) % 2 == 0 && !gone("strobe") {
+            250
+        } else if (8.0..9.2).contains(&time) && !gone(&format!("shot{}", turn(8.0))) {
+            if turn(8.0) % 2 == 0 { 250 } else { 5 }
+        } else if gone("ember") {
+            5
+        } else {
+            8
+        }
+    });
+    let options = CheckOptions {
+        codes: Some(vec!["flashing".to_string()]),
+        sample_fps: Some(30.0),
+        ..CheckOptions::full()
+    };
+    let ctx = CheckContext::new().with_frame_provider(&provider);
+    let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+    let [found] = report.findings.as_slice() else {
+        panic!("{:?}", report.findings);
+    };
+    let told = &found.message;
+    assert!(told.contains("in 2 spans"), "{told}");
+    assert!(told.contains("s \"strobe\" 5 times"), "{told}");
+    assert!(told.contains("quick cuts between \"shot"), "{told}");
+    assert!(!found.item_ids.contains(&"ember".to_string()), "{found:?}");
+}
+
+#[test]
+fn a_check_finds_a_blank_picture_and_leaves_a_blink() {
+    let (mut doc, mut scene) = make_doc_and_scene(10.0);
+    let mut card = create_layer(LayerType::Rectangle);
+    (card.id, card.width, card.height) = ("card".to_string(), 400.0, 300.0);
+    scene.layers = vec![card];
+    doc.scenes = vec![scene.clone()];
+    // A lit card, gone from 3.8 s until `back`; one of the moments looked at is 4 s.
+    let found = |back: f64, codes: Option<Vec<String>>, pixels: bool| {
+        let draw = FnFrameProvider {
+            func: move |_sid, time, w, h| {
+                let mut frame = solid_frame(w, h, 0, 0, 0, 255);
+                if time < 3.8 || time >= back {
+                    let half = frame.pixels.len() / 2;
+                    frame.pixels[..half].fill(255);
+                }
+                Ok(frame)
+            },
+        };
+        let options = CheckOptions {
+            codes,
+            pixels,
+            ..CheckOptions::full()
+        };
+        let ctx = CheckContext::new().with_frame_provider(&draw);
+        let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+        let blank = (report.findings.iter()).find(|f| f.rule == "perception_blank_frame");
+        blank.and_then(|finding| finding.at)
+    };
+    let only = |code: &str| Some(vec![code.to_string()]);
+    assert_eq!(found(4.2, None, true), None, "a blink");
+    assert_eq!(found(8.0, None, true), Some(6.5));
+    assert_eq!(found(8.0, only("perception_blank_frame"), true), Some(6.5));
+    assert_eq!(found(8.0, only("contrast"), true), None);
+    // Without pixels it is not looked at, and the check says so.
+    assert_eq!(found(8.0, None, false), None);
+    let unseen = crate::unseen_without_pixels(None).unwrap();
+    assert!(unseen.contains("flashing") && unseen.contains("perception_blank_frame"));
+    assert!(unseen.contains("overlap"), "{unseen}");
+    assert_eq!(
+        crate::unseen_without_pixels(only("safe_zone").as_deref()),
+        None
     );
 }
 
@@ -1316,6 +1515,28 @@ fn data_rules_and_auto_fix_op_generation() {
         soft[0].contains("2.50x") && soft[0].contains("1 more layer"),
         "{soft:?}"
     );
+    assert!(soft[0].contains("figure"), "every layer: {soft:?}");
+    let safe = rep.findings.iter().find(|f| f.rule == "safe_zone").unwrap();
+    let edges = &safe.message;
+    assert!(
+        edges.contains("px past the left edge and") && edges.contains("px past the top edge"),
+        "{edges}"
+    );
+    // The same soft picture for a flash cut is over before anyone sees it.
+    scene_up.layers.truncate(1);
+    let mut soft_for = |seconds: f64| {
+        scene_up.layers[0].animations = make_show_hide("lowres", 2.0, 2.0 + seconds, 6.0);
+        let options = CheckOptions {
+            codes: Some(vec!["soft_upscale".to_string()]),
+            sample_fps: Some(30.0),
+            ..CheckOptions::data_only()
+        };
+        let mut film = doc.clone();
+        film.scenes = vec![scene_up.clone()];
+        let report = check_scene(&film, &scene_up, &options, &ctx_up).unwrap();
+        report.findings.len()
+    };
+    assert_eq!((soft_for(0.086), soft_for(1.0)), (0, 1));
     doc.scenes = vec![scene.clone()];
 
     assert!(
@@ -5393,6 +5614,27 @@ fn one_place_after_another_is_no_flash_and_its_wall_no_sliver() {
     let flashed = jumps(true);
     assert_eq!(flashed.len(), 1, "{flashed:?}");
     assert_eq!(flashed[0].item_id.as_deref(), Some("flash"));
+
+    // A last cut to black ends the film; the same black with a picture after it is a jump.
+    let black_from = |lit_again: f64| {
+        let mut ending = scene.clone();
+        let mut lid = wall("lid", 2.6, lit_again);
+        lid.fill = Paint::solid("#000000");
+        ending.layers = vec![one.clone(), two.clone(), lid];
+        let mut film = doc.clone();
+        film.scenes = vec![ending.clone()];
+        let provider = FnFrameProvider {
+            func: move |_sid, t, w, h| {
+                let dark = t > 2.599 && t < lit_again - 0.001;
+                let level = if dark { 2 } else { 200 };
+                Ok(solid_frame(w, h, level, level, level, 255))
+            },
+        };
+        let context = CheckContext::new().with_frame_provider(&provider);
+        let report = check_scene(&film, &ending, &options("luma_jump"), &context).unwrap();
+        report.findings.len()
+    };
+    assert_eq!((black_from(3.0), black_from(2.9)), (0, 1));
 
     // A narrow wall stays at the edge as the camera pans off it; the same slide of its own is late.
     let mut slivers = |own: bool| {

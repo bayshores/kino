@@ -113,14 +113,19 @@ fn on_its_clip(view: &CheckView, item: &ViewItem, idx: usize) -> bool {
     .all(|off| off.abs() < 2.0)
 }
 
+/// A size shown for less than this is over before anyone sees it is soft (s).
+const SOFT_SEEN: f64 = 0.2;
+/// Layers of one file a finding names after the worst; the rest are counted.
+const SOFT_NAMED: usize = 8;
+
 /// `soft_upscale`: image or video drawn at >2x output pixels per file pixel (error) or >1.3x
-/// (warn), where it shows in the frame. A film too small for the frame is one fact, so its worst
-/// layer is named with how many more there are, cut-outs of it among them.
+/// (warn), where it shows in the frame for long enough to see. A film too small for the frame is one
+/// fact, so its layers are named together, the worst first, cut-outs of it among them.
 pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if ctx.media_sizes.is_empty() {
         return Vec::new();
     }
-    let mut films: BTreeMap<&str, (f64, usize, &ViewItem, Vec<String>)> = BTreeMap::new();
+    let mut films: BTreeMap<&str, Vec<(f64, usize, &ViewItem)>> = BTreeMap::new();
     for item in &view.items {
         // A clip with a cut-out of its own over it is judged, and the cut-out on it is that clip.
         let clip_of_a_part = !view.in_mask(item)
@@ -140,13 +145,9 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         let fit = object_fit_of(view.layer_of(&item.id));
         let mut worst = 0.0_f64;
         let mut worst_idx = 0usize;
-        // What the camera flies past is huge for a moment nobody can study: only a size it keeps
-        // for a while counts there.
-        let kept = if item.in_room {
-            (0.3 * view.fps).round() as usize
-        } else {
-            0
-        };
+        // A flash cut, or what the camera flies past, is large for a moment nobody can study: only
+        // a size it keeps for a while counts.
+        let kept = (if item.in_room { 0.3 } else { SOFT_SEEN } * view.fps).round() as usize;
         let mut lately = std::collections::VecDeque::with_capacity(kept + 1);
         for (i, &op) in item.samples.opacity.iter().enumerate() {
             if op < 0.25 || has_heavy_blur(view, item, i) {
@@ -183,30 +184,42 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         }
         if worst > 1.3 {
             let film = ctx.cutouts.get(src).map_or(src, String::as_str);
-            let entry = films
+            films
                 .entry(film)
-                .or_insert((worst, worst_idx, item, Vec::new()));
-            entry.3.push(item.id.clone());
-            if worst > entry.0 {
-                (entry.0, entry.1, entry.2) = (worst, worst_idx, item);
-            }
+                .or_default()
+                .push((worst, worst_idx, item));
         }
     }
 
     films
         .into_values()
-        .map(|(ratio, idx, item, layers)| {
-            let more = match layers.len() - 1 {
+        .map(|mut shots| {
+            shots.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let layers: Vec<String> = shots.iter().map(|shot| shot.2.id.clone()).collect();
+            let at = |idx: usize| view.times.get(idx).copied().unwrap_or(0.0);
+            let (ratio, idx, item) = shots[0];
+            let rest = &shots[1..];
+            let mut more = match rest.len() {
                 0 => String::new(),
-                1 => ", and 1 more layer of that file is over 1.3x".to_string(),
-                n => format!(", and {n} more layers of that file are over 1.3x"),
+                1 => ", and 1 more layer of that file is over 1.3x: ".to_string(),
+                n => format!(", and {n} more layers of that file are over 1.3x: "),
             };
+            let named: Vec<String> = (rest.iter().take(SOFT_NAMED))
+                .map(|(ratio, idx, item)| {
+                    let name = ctx.format_item_name(Some(&item.name));
+                    format!("{name} {ratio:.2}x at {:.2}s", at(*idx))
+                })
+                .collect();
+            more.push_str(&named.join(", "));
+            if rest.len() > SOFT_NAMED {
+                more.push_str(&format!(", +{}", rest.len() - SOFT_NAMED));
+            }
             let sev = if ratio > 2.0 {
                 Severity::Error
             } else {
                 Severity::Warn
             };
-            let t = view.times.get(idx).copied().unwrap_or(0.0);
+            let t = at(idx);
             let finding = Finding::new(
                 "soft_upscale",
                 sev,

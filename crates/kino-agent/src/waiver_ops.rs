@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::AgentService;
 use crate::check::AUDIO_CRAFT_RULES;
 use crate::font_help::GLYPHS_RULE;
-use crate::inspect_lists::{Picked, glob, glob_matches};
+use crate::inspect_lists::glob;
 use crate::refs::{RefKind, RefResolver, ref_name};
 
 type Refused = (String, Vec<String>);
@@ -58,7 +58,7 @@ pub(crate) fn name_targets(
     };
     let mut ids: Vec<String> = Vec::new();
     for target in &typed {
-        match target_ids(doc, resolver, target) {
+        match target_ids(resolver, target) {
             Ok(found) => ids.extend(found),
             // A waiver for something that is gone can still be dropped by the name it has.
             Err(_) if op_type == "unwaive_check" && saved(target) => {}
@@ -132,11 +132,7 @@ pub(crate) fn carry_waivers(
 }
 
 /// The IDs one typed target stands for.
-fn target_ids(
-    doc: &Document,
-    resolver: &RefResolver,
-    target: &str,
-) -> Result<Vec<String>, Refused> {
+fn target_ids(resolver: &RefResolver, target: &str) -> Result<Vec<String>, Refused> {
     // A pattern of wildcards alone ("**", "?*") names everything, as "*" does.
     let everything = target.contains('*') && target.chars().all(|c| "*?.-_".contains(c));
     if everything || target.eq_ignore_ascii_case("all") {
@@ -158,18 +154,16 @@ fn target_ids(
     if target == BACKGROUND_OWNER_ID || target.contains('/') {
         return Ok(vec![target.to_string()]);
     }
-    let picked = glob_matches(doc, target);
-    let scenes = picked.is_some().then(|| {
-        let named = glob(target);
-        (doc.scenes.iter())
-            .filter(move |scene| named(&scene.name) || named(&scene.id))
-            .map(|scene| scene.id.clone())
-    });
-    let layers = picked.iter().flatten().filter_map(|picked| match picked {
-        Picked::Layer(_, layer) => Some(layer.id.clone()),
-        _ => None,
-    });
-    let globbed: Vec<String> = layers.chain(scenes.into_iter().flatten()).collect();
+    if !target.contains(['*', '?']) {
+        return Err((problem.message, problem.suggestions));
+    }
+    // A pattern names what is there now: layers this edit made before it, and names with spaces.
+    let named = glob(target);
+    let scenes = (resolver.scenes().into_iter())
+        .filter(|(id, name)| named(id) || named(name))
+        .map(|(id, _)| id.to_string());
+    let mut globbed = resolver.layers_named(&named);
+    globbed.extend(scenes);
     if globbed.is_empty() {
         return Err((problem.message, problem.suggestions));
     }
@@ -224,7 +218,9 @@ pub(crate) fn idle_waivers(
                 .collect()
         });
         let data_rule = match kino_quality::rule_of(code) {
-            Some(rule) => !rule.needs_pixels && !rule.final_only,
+            Some(rule) => {
+                !(rule.needs_pixels || rule.final_only || kino_quality::SEEN_RULES.contains(&code))
+            }
             None => AUDIO_CRAFT_RULES.contains(&code) || code == GLYPHS_RULE,
         };
         if !data_rule && reports.iter().any(|(_, full)| full.is_none()) {
@@ -358,6 +354,17 @@ mod tests {
         for everything in ["all", "*", "**", "?*"] {
             assert_eq!(ids(json!(everything)), Ok(json!(["*"])));
         }
+        // Layers this edit made before the waiver, and names with a space, are named too.
+        let mut batch = RefResolver::new(&doc, &codes);
+        batch.declare_layer("id-c", "scene-one", "w 5");
+        batch.mark_removed(RefKind::Layer, "id-a");
+        for (pattern, found) in [("w*", vec!["id-b", "id-c"]), ("w ?", vec!["id-c"])] {
+            assert_eq!(
+                target_ids(&batch, pattern),
+                Ok(found.iter().map(|id| id.to_string()).collect())
+            );
+        }
+        assert!(target_ids(&batch, "x*").is_err());
         let mut many = Map::new();
         many.insert("code".to_string(), json!("reading_time"));
         many.insert("targets".to_string(), json!(["w4", "s1"]));

@@ -12,14 +12,14 @@ use serde_json::json;
 
 use crate::check_view::{
     CheckView, ViewItem, area, at_full_opacity, box_at, characters_of, hex_rgba, intersection,
-    is_gradient, longest_run, luminance, max_opacity, overlap_area, paint_colors, recommended_hold,
-    round_box, runs, sec, words_of,
+    is_gradient, is_text, longest_run, luminance, max_opacity, overlap_area, paint_colors,
+    recommended_hold, round_box, runs, sec, words_of,
 };
 use crate::rules::layout::safe_rect;
 use crate::techniques::covered_at;
 use crate::types::{
     CheckContext, Finding, FixSpec, Rect, ReferenceSpec, SampleRun, SeenRefMoment, Severity,
-    quote_text,
+    ViewTween, quote_text,
 };
 
 const CHARS_PER_SEC: f64 = 20.0;
@@ -92,15 +92,41 @@ pub(crate) fn seconds_to_read(words: &str) -> f64 {
     (characters_of(words) as f64 / CHARS_PER_SEC).max(MIN_READ_SEC)
 }
 
+/// Whether the picture `item` is read over changes between two moments: something large, or
+/// another text in its place, comes or goes. Words kept on past that say nothing about it.
+fn moves_on(view: &CheckView, item: &ViewItem, from: f64, to: f64) -> bool {
+    let (first, last) = (view.frame_at(from), view.frame_at(to));
+    let place = |at: usize| box_at(item, at);
+    let up = (0..view.times.len())
+        .max_by(|&a, &b| item.samples.opacity[a].total_cmp(&item.samples.opacity[b]));
+    let own = place(up.unwrap_or(first));
+    (view.items.iter())
+        .filter(|other| other.id != item.id && !other.is_mask && other.kind != "group")
+        .any(|other| {
+            let on = |at: usize| other.samples.opacity[at] >= 0.3;
+            (first + 1..=last)
+                .filter(|&at| on(at) != on(at - 1))
+                .any(|at| {
+                    let there = view.visible_box_at(other, if on(at) { at } else { at - 1 });
+                    if is_text(other) {
+                        on(at) && overlap_area(own, there) > 0.0
+                    } else {
+                        view.frame_share(there) >= 0.5
+                    }
+                })
+        })
+}
+
 /// `reading_time`: each text readable for `max(characters / 20, 20 frames)`.
 pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let counts = crate::counting::Counts::of(view);
     for item in view.reading_texts() {
         if item.role.as_deref() == Some("ui") {
             continue;
         }
         for (text, text_idx) in strings_of(item) {
-            if text.trim().is_empty() {
+            if text.trim().is_empty() || counts.runs_past(item, text_idx) {
                 continue;
             }
             let chars = characters_of(&text);
@@ -160,58 +186,67 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 FixSpec::hint(format!(
                     "Keep the camera on it {short}s longer: go by slower, start farther away or turn to it, or make it larger there."
                 ))
-            } else if let Some(ex) = exit.filter(|ex| ex.end + short <= view.duration + 1e-6) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(ex.start + short)));
-                FixSpec::Tween {
-                    tween_id: ex.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("starts the exit {short}s later")),
-                }
-            } else if let Some(en) = entrance.filter(|en| en.start - short >= 0.0) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(en.start - short)));
-                FixSpec::Tween {
-                    tween_id: en.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("starts the entrance {short}s earlier")),
-                }
-            } else if let Some(hide_tw) = tweens.iter().copied().find(|tw| {
-                tw.kind == "hide"
-                    && tw.start >= read_start
-                    && tw.start + short <= view.duration + 1e-6
-            }) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(hide_tw.start + short)));
-                FixSpec::Tween {
-                    tween_id: hide_tw.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("hides the text {short}s later")),
-                }
-            } else if let Some(show_tw) = tweens.iter().copied().rfind(|tw| {
-                tw.kind == "show"
-                    && tw.start <= read_start + 2.0 / view.fps
-                    && tw.start - short >= 0.0
-            }) {
-                let mut props = BTreeMap::new();
-                props.insert("start".to_string(), json!(sec(show_tw.start - short)));
-                FixSpec::Tween {
-                    tween_id: show_tw.id.clone(),
-                    item_id: item.id.clone(),
-                    properties: props,
-                    auto: true,
-                    why: Some(format!("shows the text {short}s earlier")),
-                }
             } else {
-                FixSpec::hint(format!(
-                    "Show it {short}s longer: start its entrance earlier, its exit later, or make the scene longer."
-                ))
+                // Its words stay inside their layer's time and over the picture they came with.
+                let own =
+                    |kind: &'static str| tweens.iter().copied().filter(move |tw| tw.kind == kind);
+                let later = |tw: &&ViewTween| {
+                    let held = own("hide").any(|hide| {
+                        hide.id != tw.id
+                            && hide.start >= tw.start
+                            && tw.end + short > hide.start + 1e-6
+                    });
+                    tw.end + short <= view.duration + 1e-6
+                        && !held
+                        && !moves_on(view, item, tw.start.min(read_end), tw.end + short)
+                };
+                let earlier = |tw: &&ViewTween| {
+                    let held = own("show").any(|show| {
+                        show.id != tw.id
+                            && show.start <= tw.start
+                            && tw.start - short < show.start - 1e-6
+                    });
+                    tw.start - short >= 0.0
+                        && !held
+                        && !moves_on(view, item, tw.start - short, tw.start)
+                };
+                let shown_by = own("show").rfind(|tw| tw.start <= read_start + 2.0 / view.fps);
+                let ways = [
+                    (exit.filter(later), short, "starts the exit", "later"),
+                    (
+                        entrance.filter(earlier),
+                        -short,
+                        "starts the entrance",
+                        "earlier",
+                    ),
+                    (
+                        own("hide").find(|tw| tw.start >= read_start).filter(later),
+                        short,
+                        "hides the text",
+                        "later",
+                    ),
+                    (
+                        shown_by.filter(earlier),
+                        -short,
+                        "shows the text",
+                        "earlier",
+                    ),
+                ];
+                let way = ways.into_iter().find_map(|(tw, by, what, when)| {
+                    Some((tw?, by, format!("{what} {short}s {when}")))
+                });
+                match way {
+                    Some((tw, by, why)) => FixSpec::Tween {
+                        tween_id: tw.id.clone(),
+                        item_id: item.id.clone(),
+                        properties: [("start".to_string(), json!(sec(tw.start + by)))].into(),
+                        auto: true,
+                        why: Some(why),
+                    },
+                    None => FixSpec::hint(format!(
+                        "It needs {short}s more, and its layer or its shot has no room for that: say it in fewer words, or give it and the picture behind it more time."
+                    )),
+                }
             };
 
             let mut f = Finding::new(
@@ -321,13 +356,14 @@ pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
 /// `hold`: text held for its Clearcast recommended time.
 pub fn hold(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let counts = crate::counting::Counts::of(view);
     for item in view.reading_texts() {
         if matches!(item.role.as_deref(), Some("logo" | "caption" | "ui")) {
             continue;
         }
         for (text, text_idx) in strings_of(item) {
             let wc = words_of(&text).len();
-            if wc == 0 {
+            if wc == 0 || counts.runs_past(item, text_idx) {
                 continue;
             }
             let shown = longest_run(&runs(view.times.len(), |idx| {

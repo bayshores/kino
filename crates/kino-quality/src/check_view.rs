@@ -3470,6 +3470,13 @@ impl CheckView {
             .clamp(0.0, (self.times.len() - 1) as f64) as usize
     }
 
+    /// The last sample a frame of the film shows. The scene's end is one frame past it.
+    pub fn last_shown(&self, output_fps: f64) -> usize {
+        let fps = output_fps.max(1.0);
+        let last = ((self.duration * fps).round() - 1.0).max(0.0) / fps;
+        ((last * self.fps + 1e-6).floor() as usize).min(self.times.len().saturating_sub(1))
+    }
+
     pub fn item_by_id(&self, id: &str) -> Option<&ViewItem> {
         self.by_id.get(id).map(|&idx| &self.items[idx])
     }

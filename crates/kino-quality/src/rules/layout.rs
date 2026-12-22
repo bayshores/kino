@@ -450,9 +450,16 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 safe_h.round() as i32
             ))
         } else if !together {
-            FixSpec::hint(
-                "Its places at rest span more than the safe zone; shorten its move or make it smaller.",
-            )
+            let over = |span: f64, room: f64| (span - room).round().max(0.0) as i32;
+            let (wide, tall) = (over(all.width(), safe_w), over(all.height(), safe_h));
+            let by = match (wide, tall) {
+                (wide, 0) => format!("{wide} px wider"),
+                (0, tall) => format!("{tall} px taller"),
+                _ => format!("{wide} px wider and {tall} px taller"),
+            };
+            FixSpec::hint(format!(
+                "Its places at rest are {by} together than the safe zone; shorten its move or make it smaller.",
+            ))
         } else {
             FixSpec::Move {
                 item_id: item.id.clone(),
@@ -463,13 +470,25 @@ pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             }
         };
 
+        let past = [
+            ("left", safe.x0 - out_box.x0),
+            ("top", safe.y0 - out_box.y0),
+            ("right", out_box.x1 - safe.x1),
+            ("bottom", out_box.y1 - safe.y1),
+        ];
+        let past: Vec<String> = (past.iter())
+            .filter(|(_, by)| *by > 0.5)
+            .map(|(side, by)| format!("{} px past the {side} edge", by.ceil() as i32))
+            .collect();
+
         findings.push(
             Finding::new(
                 "safe_zone",
                 persistence_severity(run),
                 format!(
-                    "{} is outside the safe zone ({zone_source}) from {}s to {}s, so a TV or app may cut or cover it.",
+                    "{} goes {} of the safe zone ({zone_source}) from {}s to {}s, so a TV or app may cut or cover it.",
                     ctx.format_item_name(Some(&item.name)),
+                    past.join(" and "),
                     sec(view.times[run.from]),
                     sec(view.times[run.to])
                 ),
@@ -1778,9 +1797,12 @@ pub fn monotone_caption_layout(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec
         .count();
     let ignore_marked_subtitles = marked_short_count >= 10 || speech_timed.len() >= 10;
 
+    // The numbers of a count are one title, its last one.
+    let counts = crate::counting::Counts::of(view);
     let mut entries: Vec<SequentialTextEntry<'_>> = raw_entries
         .into_iter()
         .filter(|(_, marked, _)| !(ignore_marked_subtitles && *marked))
+        .filter(|(entry, _, _)| !counts.runs_past(entry.item, None))
         .map(|(entry, _, _)| entry)
         .collect();
 

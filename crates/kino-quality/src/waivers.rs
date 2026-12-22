@@ -7,6 +7,7 @@ use kino_schema::{CheckWaiver, Scene};
 
 use crate::catalog::{RuleSpec, blocks_final, rule_of};
 use crate::check_view::CheckView;
+use crate::seen::SEEN_RULES;
 use crate::types::{CheckReport, Finding, Severity, SeverityCounts};
 
 /// Maximum hold length (seconds) waived by a drawn-hold waiver.
@@ -247,7 +248,8 @@ pub fn stale_waivers(
             let Some(rule): Option<&RuleSpec> = rule_of(&waiver.code) else {
                 return false;
             };
-            !rule.ask_only && (pixels_ran || !rule.needs_pixels)
+            let drawn = rule.needs_pixels || SEEN_RULES.contains(&rule.code);
+            !rule.ask_only && (pixels_ran || !drawn)
         })
         .map(|(_, w)| w.clone())
         .collect()
