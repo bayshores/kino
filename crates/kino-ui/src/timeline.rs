@@ -572,14 +572,6 @@ enum LaneHit {
     Block(f64, f64),
 }
 
-fn panel_fill(theme: &KinoTheme) -> Hsla {
-    if crate::theme::matte_look() {
-        theme.well
-    } else {
-        crate::theme::panel_base(theme)
-    }
-}
-
 /// Quiet borderless tonal surface for a timeline lane bed (Film, Layers, Voice, Sound).
 /// Separates lanes through subtle tonal shifts and open space instead of 1px grid hairlines.
 fn lane_track_fill(theme: &KinoTheme) -> Hsla {
@@ -1196,9 +1188,10 @@ where
         )
         .child(overlay_guides)
         .children(marquee_overlay)
-        .when(rows_overflow, |el| {
+        .when(rows_overflow && !crate::theme::matte_look(), |el| {
             // More rows below: the last visible one fades into the panel instead of being cut.
-            let fill = panel_fill(theme);
+            // Over the light there is no one color to fade to.
+            let fill = crate::theme::panel_base(theme);
             el.child(
                 div()
                     .absolute()
@@ -1279,7 +1272,7 @@ where
         .h(px(total_h))
         .flex_shrink_0()
         .rounded(px(crate::theme::panel_radius()))
-        .bg(panel_fill(theme))
+        .bg(crate::theme::panel_base(theme))
         .border_1()
         .border_color(panel_stroke(theme))
         .when(crate::theme::matte_look(), |d| d.border_0())
@@ -3207,7 +3200,7 @@ where
                         .top(px(36.0))
                         .w(px(lock_w))
                         .h(px(14.0))
-                        .bg(panel_fill(theme))
+                        .bg(crate::theme::panel_base(theme))
                         .flex()
                         .items_center()
                         .justify_center()

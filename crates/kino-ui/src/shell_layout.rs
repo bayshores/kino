@@ -224,6 +224,7 @@ impl KinoWorkspaceView {
             new_video_popover_t: 0.0,
             ambient_surface: None,
             frame_size: self.stage_frame_size.clone(),
+            frame_place: self.stage_frame_place.clone(),
             on_event: Some(self.stage_event_handler()),
         }
     }
@@ -244,6 +245,7 @@ impl KinoWorkspaceView {
         let margin = Geometry::page_margin_for_width(viewport_w);
         let gap = Geometry::panel_gap_for_width(viewport_w);
         let pad_top = Geometry::BODY_TOP_PAD;
+        self.stage_origin = (margin, Geometry::TOPBAR_H + pad_top);
         let inner_w = (viewport_w - 2.0 * margin).max(400.0);
         let inner_h = (body_h - pad_top - margin).max(260.0);
         let open_timeline_default = Geometry::timeline_height_for_window(viewport_h);
@@ -297,13 +299,14 @@ impl KinoWorkspaceView {
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
         let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
+        let picture = self.stage_picture();
         let stage_el = render_stage_with_options(
             &self.state,
             theme,
             &self.fonts,
             left_col_w,
             stage_h,
-            self.stage_picture(),
+            picture,
             StageOptions {
                 compact_under_stage: false,
                 transport_below_video: false,
@@ -464,6 +467,7 @@ impl KinoWorkspaceView {
         let inner_w = (viewport_w - 2.0 * gutter).max(360.0);
         let inner_h = (body_h - pad_top - gutter).max(260.0);
         let stack_gap = Geometry::panel_gap_for_width(viewport_w);
+        self.stage_origin = (gutter, Geometry::TOPBAR_H + pad_top);
 
         let show_drawer = self.state.drawer_open;
         let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
@@ -531,13 +535,14 @@ impl KinoWorkspaceView {
             self.toast_stage_box = Some((gutter, toast_right, toast_bottom));
             let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
 
+            let picture = self.stage_picture();
             let stage_el = render_stage_with_options(
                 &self.state,
                 theme,
                 &self.fonts,
                 left_col_w,
                 stage_h,
-                self.stage_picture(),
+                picture,
                 StageOptions {
                     compact_under_stage: true,
                     transport_below_video: false,
@@ -687,13 +692,14 @@ impl KinoWorkspaceView {
         self.last_timeline_w = col_w;
 
         self.toast_stage_box = Some((0.0, 0.0, 84.0));
+        let picture = self.stage_picture();
         let stage_el = render_stage_with_options(
             &self.state,
             theme,
             &self.fonts,
             col_w,
             stage_h,
-            self.stage_picture(),
+            picture,
             StageOptions {
                 compact_under_stage: true,
                 transport_below_video: false,
@@ -814,6 +820,7 @@ impl KinoWorkspaceView {
         let reduce_motion = self.state.settings.reduce_motion;
         let gutter = Geometry::page_margin_for_width(viewport_w);
         let col_w = (viewport_w - 2.0 * gutter).max(280.0);
+        self.stage_origin = (gutter, Geometry::TOPBAR_H + 10.0);
         let under_stage_h = TRANSPORT_BELOW_H;
         let natural_frame_h = col_w * (self.state.project.height.max(1) as f32)
             / (self.state.project.width.max(1) as f32);
@@ -851,13 +858,14 @@ impl KinoWorkspaceView {
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
 
         self.toast_stage_box = Some((0.0, 0.0, 84.0));
+        let picture = self.stage_picture();
         let stage_el = render_stage_with_options(
             &self.state,
             theme,
             &self.fonts,
             col_w,
             stage_h,
-            self.stage_picture(),
+            picture,
             StageOptions {
                 compact_under_stage: true,
                 transport_below_video: true,

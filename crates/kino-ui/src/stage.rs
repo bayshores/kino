@@ -155,6 +155,8 @@ pub struct StageOptions {
     pub ambient_surface: Option<AnyElement>,
     /// Told the size the picture is laid out at, so the frame is drawn that sharp.
     pub frame_size: Rc<Cell<(f32, f32)>>,
+    /// Told where the picture's top left corner sits inside the stage.
+    pub frame_place: Rc<Cell<(f32, f32)>>,
     pub on_event: Option<StageEventHandler>,
 }
 
@@ -270,7 +272,7 @@ pub fn render_stage_with_options(
         ),
         StageMode::Decision(_) => {
             let pad = mode_panel_pad(&options);
-            mode_panel(theme, stage_w, stage_h, pad)
+            mode_panel(stage_w, stage_h, pad)
                 .child(render_decision_with_focus(
                     state,
                     theme,
@@ -295,7 +297,7 @@ pub fn render_stage_with_options(
             let ref_h = (inner_h - voice_h).max(180.0);
             let trailing = build_voice_trailing(state, theme, options.on_event.as_ref());
 
-            mode_panel(theme, stage_w, stage_h, pad)
+            mode_panel(stage_w, stage_h, pad)
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -329,7 +331,7 @@ pub fn render_stage_with_options(
             let board_h = (inner_h - voice_h).max(180.0);
             let trailing = build_voice_trailing(state, theme, options.on_event.as_ref());
 
-            mode_panel(theme, stage_w, stage_h, pad)
+            mode_panel(stage_w, stage_h, pad)
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -364,23 +366,13 @@ fn mode_panel_pad(options: &StageOptions) -> f32 {
     }
 }
 
-/// The rounded panel around the decision, reference and storyboard views. It has the size and
-/// corner of the live stage panel, so the page keeps its shape when the stage changes.
-fn mode_panel(theme: &KinoTheme, stage_w: f32, stage_h: f32, pad: f32) -> Div {
-    let dark = theme.mode == ThemeMode::Dark;
+/// Room for the decision, reference and storyboard views, at the live stage's size, so the page
+/// keeps its shape when the stage changes. The light behind the window shows through it.
+fn mode_panel(stage_w: f32, stage_h: f32, pad: f32) -> Div {
     div()
         .w(px(stage_w))
         .h(px(stage_h))
         .flex_shrink_0()
-        .rounded(px(stage_panel_radius()))
-        .bg(crate::theme::panel_base(theme))
-        .border_1()
-        .border_color(if dark {
-            hexa(0xffffff1e)
-        } else {
-            hexa(0x12161f1f)
-        })
-        .when(crate::theme::matte_look(), |d| d.border_0())
         .p(px(pad))
 }
 
@@ -435,22 +427,9 @@ pub fn render_live_stage(
     };
     let dismiss_redo_cb = options.on_event.clone();
 
-    let rim_color = if theme.mode == ThemeMode::Dark {
-        hexa(0xffffff1e)
-    } else {
-        hexa(0x12161f2e)
-    };
-    // The picture reaches the panel's corners only when both shapes match; round it then.
-    let fills_panel = (stage_w - frame_w) < 14.0 && (video_area_h - frame_h) < 14.0;
-    let frame_radius = if matte {
-        10.0
-    } else if fills_panel {
-        stage_panel_radius() - 1.0
-    } else {
-        8.0
-    };
     let frame_x = ((stage_w - frame_w) * 0.5).max(0.0);
     let frame_y = ((video_area_h - frame_h) * 0.5).max(0.0);
+    options.frame_place.set((frame_x, frame_y));
 
     // A video with nothing built yet has nothing to play: no bar, no scrim, until the agent's
     // first edit, when both ease in.
@@ -468,11 +447,7 @@ pub fn render_live_stage(
         .h(px(stage_h))
         .flex_shrink_0()
         .relative()
-        .rounded(px(stage_panel_radius()))
         .overflow_hidden()
-        .when(!matte, |d| {
-            d.bg(hex(0x040508)).border_1().border_color(rim_color)
-        })
         .child(
             div()
                 .absolute()
@@ -486,12 +461,10 @@ pub fn render_live_stage(
                 .when(show_prep, |d| d.opacity(0.0))
                 .child(render_video_canvas(
                     state,
-                    theme,
                     &dark_theme,
                     fonts,
                     frame_w,
                     frame_h,
-                    frame_radius,
                     video_image,
                     options,
                 )),
@@ -732,39 +705,23 @@ fn render_voice_caption(
 #[allow(clippy::too_many_arguments)]
 fn render_video_canvas(
     state: &AppState,
-    app_theme: &KinoTheme,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     frame_w: f32,
     frame_h: f32,
-    radius: f32,
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> Div {
     options.frame_size.set((frame_w, frame_h));
-    let dark = app_theme.mode == ThemeMode::Dark;
     let awaiting_visuals = state.stage_awaiting_visuals();
-    // The first real frame fades in once over the stand-in, which fades out on top of it.
-    // While the video has no visual layers built yet, the desk shows what the agent opens.
+    // There is no frame, box or fill: the picture's edges melt into the light behind the window,
+    // and the first one fades in. While the video has no visual layers built yet, the desk shows
+    // what the agent opens.
     let video_image = video_image.filter(|_| !awaiting_visuals);
-    let has_image = video_image.is_some();
-    let frame_rim = if dark {
-        hexa(0xffffff1a)
-    } else {
-        hexa(0x12161f1f)
-    };
     let mut frame = div()
         .w(px(frame_w))
         .h(px(frame_h))
         .relative()
-        .rounded(px(radius))
-        .border_1()
-        .border_color(frame_rim)
-        .bg(if !has_image && !dark {
-            hex(0xeef1f6)
-        } else {
-            hex(0x07090e)
-        })
         .overflow_hidden()
         .flex()
         .items_center()
@@ -774,27 +731,11 @@ fn render_video_canvas(
         frame = frame.child(
             crate::motion::entrance(
                 "stage-first-frame",
-                img(image)
-                    .size_full()
-                    .rounded(px(radius))
-                    .object_fit(ObjectFit::Contain),
+                img(image).size_full().object_fit(ObjectFit::Contain),
             )
             .rise(0.0),
         );
     }
-    let stand_in = render_waiting_field(radius, app_theme);
-    frame = frame.child(crate::motion::presence(
-        "stage-stand-in",
-        !has_image,
-        move |t| {
-            let stand_in = if has_image {
-                stand_in.absolute().inset_0()
-            } else {
-                stand_in
-            };
-            stand_in.when(t < 1.0, |el| el.opacity(t))
-        },
-    ));
 
     // Guides ease in and out when switched; each is built while hidden so it can leave.
     let grid = render_grid_overlay();
@@ -924,15 +865,6 @@ fn scene_chip(label: String, top: f32, on_event: Option<StageEventHandler>) -> g
                 handler(StageEvent::NextScene);
             }
         })
-}
-
-/// The stage's own flat color, shown until the first frame of the video is drawn.
-fn render_waiting_field(radius: f32, theme: &KinoTheme) -> Div {
-    let dark = theme.mode == ThemeMode::Dark;
-    div()
-        .size_full()
-        .rounded(px(radius))
-        .bg(if dark { hex(0x07090e) } else { hex(0xeef1f6) })
 }
 
 fn render_grid_overlay() -> Div {

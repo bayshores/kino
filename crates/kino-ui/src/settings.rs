@@ -253,7 +253,6 @@ where
     div()
         .size_full()
         .relative()
-        .bg(theme.bg0)
         .text_color(theme.fg0)
         .font_family(fonts.ui_sans.clone())
         .overflow_hidden()

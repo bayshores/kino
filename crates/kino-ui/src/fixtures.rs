@@ -723,6 +723,7 @@ fn ask(s: &mut AppState, kind: DecisionKind, question: &str, options: &[(&str, &
         primary_label: "Pick A".into(),
         secondary_label: None,
         reject_label: Some("Try another".into()),
+        target: Default::default(),
     });
 }
 
@@ -836,6 +837,7 @@ impl FixturePictures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::light_field::{Mood, mood_of};
 
     #[test]
     fn every_fixture_builds_with_clean_words_and_an_unknown_name_is_an_error() {
@@ -844,6 +846,19 @@ mod tests {
             let json = serde_json::to_string(&state).expect("serialize fixture");
             assert!(!json.contains('\u{2014}'), "em dash in {name}");
             assert!(!json.contains(" \u{b7} "), "middle dot in {name}");
+        }
+        for (name, mood) in [
+            ("cutting", Mood::Cut),
+            ("team", Mood::Team),
+            ("mixing", Mood::Mix),
+            ("pick", Mood::Pick),
+            ("waiting", Mood::Wait),
+            ("finished", Mood::Done),
+            ("saving", Mood::Save),
+            ("problem", Mood::Stop),
+            ("playing", Mood::Play),
+        ] {
+            assert_eq!(mood_of(&fixture(name).expect(name)), mood, "{name}");
         }
         let err = fixture("cuting").expect_err("typo");
         assert!(err.contains("\"cuting\"") && err.contains("cutting"));

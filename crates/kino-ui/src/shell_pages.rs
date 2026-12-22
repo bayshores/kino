@@ -186,9 +186,8 @@ impl KinoWorkspaceView {
                     .child(left_el),
             )
             .child(
-                crate::motion::grow_clip(from, t, body)
-                    .fill(theme.bg0)
-                    .rim(theme.fg0.opacity(0.24), crate::motion::lerp(9.0, 0.0, t)),
+                // No fill or rim: the page grows out of the light, which stays one for both.
+                crate::motion::grow_clip(from, t, body),
             )
             .into_any_element()
     }

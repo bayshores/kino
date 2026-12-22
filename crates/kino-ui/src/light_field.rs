@@ -165,10 +165,10 @@ pub fn mood_of(state: &AppState) -> Mood {
 }
 
 fn has_problem(state: &AppState) -> bool {
-    let render_failed = state
-        .status_flash
-        .as_deref()
-        .is_some_and(|t| t.starts_with("Render failed") || t.starts_with("Could not start render"));
+    let render_failed =
+        state.status_flash.as_deref().is_some_and(|t| {
+            t.starts_with("Render failed") || t.starts_with("Could not start render")
+        }) || state.open_render_failed().is_some();
     let team_failed = shown_swarm(state).is_some_and(|workers| {
         workers
             .iter()
@@ -905,6 +905,18 @@ impl LightField {
             self.kept.push(picture);
         }
         self.stack.settle(now, length);
+        if self
+            .stack
+            .top()
+            .is_some_and(|(key, _)| key.light != wanted.light)
+        {
+            // Dark and light change at once: the shell's own wipe is the move, and text in the
+            // new ink must not wait on the old field.
+            self.stack.items.clear();
+            if let Some(at) = self.kept.iter().position(|(key, _)| *key == wanted) {
+                self.stack.push(self.kept[at].clone(), now);
+            }
+        }
         if self.stack.top().is_none_or(|(key, _)| *key != wanted) {
             if let Some(at) = self.kept.iter().position(|(key, _)| *key == wanted) {
                 if !self.stack.full() {

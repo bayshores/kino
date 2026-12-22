@@ -12,7 +12,8 @@ use kino_schema::Document;
 use kino_store::MediaLibrary;
 use tokio::sync::mpsc;
 
-use crate::shell::rgba_to_render_image;
+use crate::light_field::{melt_edges, melt_px, spill_color};
+use crate::shell::{bgra_to_render_image, rgba_to_bgra, rgba_to_render_image};
 use crate::shot_pictures::FreePicture;
 
 /// Heights the stage is drawn at. A few fixed steps, so a panel that glides open does not ask
@@ -32,6 +33,8 @@ pub struct FrameAsk {
     pub scene_index: usize,
     /// Drawn at the project's own size instead of the nearest sharp step (`o`).
     pub full_quality: bool,
+    /// Fades the right and bottom edge, so the frame melts into the light behind the window.
+    pub melt: bool,
     /// The shot card this frame is also a picture for.
     pub shot_picture: Option<FreePicture>,
 }
@@ -50,6 +53,8 @@ pub enum StageFrame {
     Drawn {
         image: Arc<RenderImage>,
         project_id: String,
+        /// The edge color of a frame drawn with melted edges.
+        spill: Option<[u8; 3]>,
     },
     /// The frame just drawn was also kept as a shot card's small picture.
     ShotPictureKept,
@@ -190,17 +195,25 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
             prepared = Some(Arc::clone(&ask.document));
         }
         let mut problems = match draw(compositor, &media, &ask) {
-            Ok(Some(image)) => {
-                let project_id = ask.document.id.clone();
-                let shown = StageFrame::Drawn {
-                    image: Arc::clone(&image),
-                    project_id,
+            Ok(Some((width, height, rgba))) => {
+                let shown = if ask.melt {
+                    melted_picture(width, height, rgba_to_bgra(&rgba))
+                        .map(|(image, spill)| (image, Some(spill)))
+                } else {
+                    rgba_to_render_image(width, height, &rgba).map(|image| (image, None))
                 };
-                if tx.send(shown).is_err() {
+                let sent = shown.map(|(image, spill)| {
+                    tx.send(StageFrame::Drawn {
+                        image,
+                        project_id: ask.document.id.clone(),
+                        spill,
+                    })
+                });
+                if matches!(sent, Some(Err(_))) {
                     return;
                 }
                 if let Some(free) = ask.shot_picture.take()
-                    && keep_shot_picture(library, &ask.document, free, &image)
+                    && keep_shot_picture(library, &ask.document, free, (width, height, &rgba))
                 {
                     let _ = tx.send(StageFrame::ShotPictureKept);
                 }
@@ -219,12 +232,9 @@ fn keep_shot_picture(
     library: &MediaLibrary,
     document: &Arc<Document>,
     free: FreePicture,
-    image: &RenderImage,
+    (width, height, rgba): (u32, u32, &[u8]),
 ) -> bool {
-    let size = image.size(0);
-    let Some(small) = image.as_bytes(0).and_then(|bgra| {
-        crate::shot_pictures::shrink(size.width.0 as u32, size.height.0 as u32, bgra)
-    }) else {
+    let Some(small) = crate::shot_pictures::shrink(width, height, rgba) else {
         return false;
     };
     let key = if free.exact {
@@ -244,11 +254,32 @@ fn tell(tx: &mpsc::UnboundedSender<StageFrame>, told: &mut Vec<String>, now: Vec
     *told = now;
 }
 
+/// A picture whose right and bottom edge fade to nothing, and the color of that edge. `bgra` are
+/// the picture's own bytes.
+pub(crate) fn melted_picture(
+    width: u32,
+    height: u32,
+    mut bgra: Vec<u8>,
+) -> Option<(Arc<RenderImage>, [u8; 3])> {
+    let (w, h) = (width as usize, height as usize);
+    // The color is worked out per channel, so its order is the bytes' order.
+    let [blue, green, red] = spill_color(&bgra, w, h);
+    let edge = melt_px(w);
+    melt_edges(&mut bgra, w, h, true, true, edge, edge);
+    Some((
+        bgra_to_render_image(width, height, bgra)?,
+        [red, green, blue],
+    ))
+}
+
+/// One frame's width, height and RGBA pixels, or `None` when its scene is gone.
+type Pixels = (u32, u32, Vec<u8>);
+
 fn draw(
     compositor: &mut GpuCompositor,
     media: &StageMedia,
     ask: &FrameAsk,
-) -> Result<Option<Arc<RenderImage>>, kino_render_gpu::RenderError> {
+) -> Result<Option<Pixels>, kino_render_gpu::RenderError> {
     let Some(scene) = ask.document.scenes.get(ask.scene_index) else {
         return Ok(None);
     };
@@ -273,7 +304,7 @@ fn draw(
         &options,
         Some(media),
     )?;
-    Ok(rgba_to_render_image(width, height, &rgba))
+    Ok(Some((width, height, rgba)))
 }
 
 #[cfg(test)]
@@ -294,5 +325,18 @@ mod tests {
         assert_eq!(ask_size(1920, 1080, 300.0, true), (1920, 1080));
         assert_eq!(ask_size(3840, 2160, 300.0, true), (3840, 2160));
         assert_eq!(ask_size(1920, 1080, 300.0, false), (640, 360));
+    }
+
+    #[test]
+    fn a_melted_picture_gives_its_edge_color_as_red_green_blue() {
+        let bgra = [0, 32, 64, 255].repeat(320 * 180);
+        let (image, spill) = melted_picture(320, 180, bgra).expect("a picture");
+        assert_eq!(spill, [64, 32, 0]);
+        let bytes = image.as_bytes(0).expect("bytes");
+        assert_eq!(bytes[..4], [0, 32, 64, 255], "the top left corner stays");
+        assert!(
+            bytes[bytes.len() - 1] < 8,
+            "the bottom right corner is gone"
+        );
     }
 }

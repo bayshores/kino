@@ -1231,7 +1231,7 @@ fn render_crafting_stage(
     div()
         .size_full()
         .relative()
-        .bg(pal.surface)
+        .when(!crate::theme::matte_look(), |d| d.bg(pal.surface))
         .overflow_hidden()
         .child(div().absolute().inset_0().child(breathing_fill(
             "desk-focal-breath".into(),
@@ -1395,7 +1395,7 @@ fn render_focal_canvas(
     div()
         .size_full()
         .relative()
-        .bg(pal.surface)
+        .when(!crate::theme::matte_look(), |d| d.bg(pal.surface))
         .overflow_hidden()
         .child(div().absolute().inset_0().child(breathing_fill(
             "desk-focal-breath".into(),

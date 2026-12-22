@@ -225,11 +225,11 @@ pub fn matte_radius(radius: f32, height: f32) -> f32 {
     }
 }
 
-/// Fill of the big panels (stage, timeline, notes): the window color in the matte look, so
-/// regions are told apart by space and one hairline instead of by boxes.
+/// Fill of the big panels (timeline, notes): nothing in the matte look, so the one light behind
+/// the window shows through and regions are told apart by space.
 pub fn panel_base(theme: &KinoTheme) -> Hsla {
     if matte_look() {
-        theme.bg0
+        gpui::transparent_black()
     } else if theme.mode == ThemeMode::Dark {
         hex(0x080a10)
     } else {

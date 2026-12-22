@@ -90,6 +90,11 @@ impl KinoWorkspaceView {
         self.new_video_popover_anim
             .animate_popover(pop_open, Instant::now(), reduce_motion);
         let popover_t = self.new_video_popover_anim.sample(window, reduce_motion);
+        self.vault_anim
+            .animate_vault(self.state.home_vault_open, Instant::now(), reduce_motion);
+        let vault_t = self.vault_anim.sample(window, reduce_motion);
+        // A playing backdrop cannot be drawn half clear, so its still picture fades instead.
+        let ambient = self.current_ambient_surface().filter(|_| vault_t <= 0.01);
         let home_el = if !pop_open
             && popover_t > 0.02
             && self.last_new_video_popover != NewVideoPopover::None
@@ -102,7 +107,7 @@ impl KinoWorkspaceView {
                 &self.fonts,
                 viewport_w,
                 viewport_h,
-                self.current_ambient_surface(),
+                ambient,
                 self.active_field == ActiveTextField::NewVideoPrompt,
                 popover_t,
                 Some(&focus_handler),
@@ -118,16 +123,13 @@ impl KinoWorkspaceView {
                 &self.fonts,
                 viewport_w,
                 viewport_h,
-                self.current_ambient_surface(),
+                ambient,
                 self.active_field == ActiveTextField::NewVideoPrompt,
                 popover_t,
                 Some(&focus_handler),
                 Some(&stage_handler),
             )
         };
-        self.vault_anim
-            .animate_vault(self.state.home_vault_open, Instant::now(), reduce_motion);
-        let vault_t = self.vault_anim.sample(window, reduce_motion);
         if self.state.home_vault_open || vault_t > 0.01 {
             let entity = cx.entity().clone();
             let sheet = render_home_vault_sheet_with_focus(
@@ -152,7 +154,12 @@ impl KinoWorkspaceView {
             return div()
                 .size_full()
                 .relative()
-                .child(home_el)
+                .child(
+                    div()
+                        .size_full()
+                        .opacity((1.0 - vault_t * 1.6).max(0.0))
+                        .child(home_el),
+                )
                 .child(sheet)
                 .into_any_element();
         }
@@ -173,7 +180,21 @@ impl KinoWorkspaceView {
             return render_projects_with_focus(left, theme, &self.fonts, viewport_w, false, ignore)
                 .into_any_element();
         }
-        let home = render_new_video_with_motion(
+        if left.home_vault_open {
+            // The videos page has replaced Home: nothing of Home shows under it.
+            return render_home_vault_sheet_with_focus(
+                left,
+                theme,
+                &self.fonts,
+                viewport_w,
+                viewport_h,
+                1.0,
+                false,
+                ignore,
+            )
+            .into_any_element();
+        }
+        render_new_video_with_motion(
             left,
             theme,
             &self.fonts,
@@ -184,24 +205,6 @@ impl KinoWorkspaceView {
             0.0,
             None,
             None,
-        );
-        if !left.home_vault_open {
-            return home;
-        }
-        div()
-            .size_full()
-            .relative()
-            .child(home)
-            .child(render_home_vault_sheet_with_focus(
-                left,
-                theme,
-                &self.fonts,
-                viewport_w,
-                viewport_h,
-                1.0,
-                false,
-                ignore,
-            ))
-            .into_any_element()
+        )
     }
 }

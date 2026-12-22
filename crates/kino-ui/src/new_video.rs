@@ -236,6 +236,28 @@ pub struct CachedStageThemeAssets {
     pub hero: Option<Arc<RenderImage>>,
 }
 
+/// `poster` with its lower half fading to nothing, so Home's light rises through it. Made once;
+/// one is kept, for the picture Home shows.
+fn faded(poster: &Arc<RenderImage>) -> Option<Arc<RenderImage>> {
+    type Kept = Option<(gpui::ImageId, Arc<RenderImage>)>;
+    static KEPT: Mutex<Kept> = Mutex::new(None);
+    let mut kept = KEPT.lock().ok()?;
+    if let Some((of, image)) = kept.as_ref()
+        && *of == poster.id
+    {
+        return Some(image.clone());
+    }
+    let size = poster.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    let mut bgra = poster.as_bytes(0)?.to_vec();
+    let edge = height as f32 * 0.55;
+    let (w, h) = (width as usize, height as usize);
+    crate::light_field::melt_edges(&mut bgra, w, h, false, true, 0.0, edge);
+    let image = crate::shell::bgra_to_render_image(width, height, bgra)?;
+    *kept = Some((poster.id, image.clone()));
+    Some(image)
+}
+
 fn asset_cache() -> &'static Mutex<HashMap<String, CachedStageThemeAssets>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CachedStageThemeAssets>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -476,24 +498,27 @@ pub fn render_new_video_with_motion(
     let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
     let has_backdrop =
         !is_plain && (assets.poster.is_some() || (allow_motion && ambient_surface.is_some()));
+    let ambient_shows = allow_motion && ambient_surface.is_some();
     let palette = DockPalette::for_stage(has_backdrop, theme);
 
     let pad_x = if width < 680.0 { 16.0 } else { 32.0 };
 
+    // No fill of its own: the light behind the window is Home's background.
     let mut root = div()
         .w(px(width))
         .h(px(height))
         .relative()
-        .bg(if is_plain {
-            theme.stage_plain_bg
-        } else {
-            hex(0x090b10)
-        })
         .overflow_hidden();
 
     // Backdrop layer 1: static `poster.webp` sits underneath so there is zero blank flash
     // before the live video surface decodes its first frame.
-    if !is_plain && let Some(poster) = assets.poster.clone() {
+    // Home's words are light over a picture, so on the light theme the picture stays whole.
+    let dark = theme.mode.is_dark();
+    let still = match &assets.poster {
+        Some(poster) if dark => faded(poster),
+        whole => whole.clone(),
+    };
+    if !is_plain && let Some(poster) = still {
         root = root.child(
             div()
                 .absolute()
@@ -533,19 +558,22 @@ pub fn render_new_video_with_motion(
                     linear_color_stop(hexa(0x05070c00), 1.0),
                 ),
             ))
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(240.0))
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(hexa(0x04060a00), 0.0),
-                        linear_color_stop(hexa(0x04060acc), 1.0),
-                    )),
-            );
+            // Over the light nothing darkens the bottom; a whole picture needs it for the words.
+            .when(!dark || ambient_shows, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(240.0))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(hexa(0x04060a00), 0.0),
+                            linear_color_stop(hexa(0x04060acc), 1.0),
+                        )),
+                )
+            });
     }
 
     let avail_w = (width - pad_x * 2.0).max(300.0);

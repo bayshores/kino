@@ -74,6 +74,8 @@ use crate::topbar::{TopbarEvent, TopbarHoverState, render_topbar_interactive};
 mod home;
 #[path = "shell_layout.rs"]
 mod layout;
+#[path = "shell_light.rs"]
+mod light;
 #[path = "shell_pages.rs"]
 mod pages;
 #[path = "shell_side.rs"]
@@ -243,10 +245,18 @@ pub struct KinoWorkspaceView {
     /// Draws the stage's frames (see `stage_frames`); `None` without an engine behind the window.
     painter: Option<StagePainter>,
     frame_task: Option<Task<()>>,
-    /// The frame asked for last: document count, frame number and drawn size.
-    last_ask: Option<(u64, u64, (u32, u32))>,
+    /// The frame asked for last: document count, frame number, drawn size and melted edges.
+    last_ask: Option<(u64, u64, (u32, u32), bool)>,
     /// Pictures no longer shown, given back to the graphics chip with the next frame.
     retired_images: Vec<Arc<RenderImage>>,
+    /// The soft light behind everything (see `shell_light.rs`).
+    light: crate::light_field::LightField,
+    /// The stage's picture with its edges melted into the light.
+    melted: Option<light::Melted>,
+    /// Where the layout puts the stage's top left corner in the window, and where the picture
+    /// sits inside the stage.
+    stage_origin: (f32, f32),
+    stage_frame_place: Rc<Cell<(f32, f32)>>,
     /// The size the stage last laid the picture out at, and the screen's pixels per point.
     stage_frame_size: Rc<Cell<(f32, f32)>>,
     stage_scale: f32,
@@ -498,6 +508,10 @@ impl KinoWorkspaceView {
             frame_task: None,
             last_ask: None,
             retired_images: Vec::new(),
+            light: crate::light_field::LightField::new(),
+            melted: None,
+            stage_origin: (0.0, 0.0),
+            stage_frame_place: Rc::default(),
             stage_frame_size: Rc::default(),
             stage_scale: 1.0,
             sound: None,
@@ -1477,9 +1491,18 @@ impl KinoWorkspaceView {
 
     fn take_stage_frame(&mut self, frame: StageFrame, cx: &mut Context<Self>) {
         match frame {
-            StageFrame::Drawn { image, project_id } => {
+            StageFrame::Drawn {
+                image,
+                project_id,
+                spill,
+            } => {
                 let shown = self.active_document.as_ref().map(|doc| doc.id.as_str());
                 if shown == Some(project_id.as_str()) {
+                    self.keep_melted(spill.map(|spill| light::Melted {
+                        of: image.id,
+                        image: image.clone(),
+                        spill,
+                    }));
                     self.retired_images.extend(self.video_image.replace(image));
                 }
                 // Each picture takes graphics memory until it is given back.
@@ -1557,7 +1580,8 @@ impl KinoWorkspaceView {
             shown_height,
             full_quality,
         );
-        let ask = (self.document_count, frame as u64, size);
+        let melt = self.state.stage_mode == StageMode::Live;
+        let ask = (self.document_count, frame as u64, size, melt);
         if self.last_ask == Some(ask) {
             return;
         }
@@ -1572,6 +1596,7 @@ impl KinoWorkspaceView {
             shown_height,
             scene_index,
             full_quality,
+            melt,
             shot_picture,
         });
     }
@@ -7153,16 +7178,6 @@ impl KinoWorkspaceView {
     }
 }
 
-impl KinoWorkspaceView {
-    /// The picture for the stage: the video's latest frame, or, until that is drawn, its
-    /// card picture, so an opened video never shows an empty gray frame first.
-    fn stage_picture(&self) -> Option<Arc<RenderImage>> {
-        self.video_image
-            .clone()
-            .or_else(|| crate::projects::cached_poster(&self.state.project.id))
-    }
-}
-
 /// How long the toast takes to arrive: it rises a few points and settles.
 const TOAST_ARRIVE_SECS: f32 = 0.24;
 
@@ -7355,6 +7370,7 @@ impl Render for KinoWorkspaceView {
             .mt(px(body_offset_y))
             .child(raw_body);
         let body = self.grow_page(body, &theme, viewport_w, viewport_h, window);
+        let light = self.light_layer(&theme, (viewport_w, viewport_h), window, cx);
 
         let overlay_entity = cx.entity().clone();
         let active_overlay_el = if !matches!(self.state.overlay, OverlayState::None) {
@@ -7729,6 +7745,7 @@ impl Render for KinoWorkspaceView {
             .text_color(theme.fg0)
             .font_family(self.fonts.ui_sans.clone());
 
+        root = root.child(light);
         if is_new_video {
             root = root
                 .child(body)
@@ -7930,15 +7947,28 @@ struct ThemeWipe {
 
 /// Converts tightly-packed RGBA8 pixel bytes into a GPUI BGRA `RenderImage`.
 pub fn rgba_to_render_image(width: u32, height: u32, rgba: &[u8]) -> Option<Arc<RenderImage>> {
-    let expected = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    if rgba.len() != expected || width == 0 || height == 0 {
-        return None;
-    }
+    bgra_to_render_image(width, height, rgba_to_bgra(rgba))
+}
+
+pub(crate) fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
     let mut bgra = rgba.to_vec();
     for px_chunk in bgra.as_chunks_mut::<4>().0 {
         px_chunk.swap(0, 2);
+    }
+    bgra
+}
+
+/// A picture from its own bytes; `None` when they do not fit the size.
+pub(crate) fn bgra_to_render_image(
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+) -> Option<Arc<RenderImage>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if bgra.len() != expected || expected == 0 {
+        return None;
     }
     let buffer = RgbaImage::from_raw(width, height, bgra)?;
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(buffer)])))

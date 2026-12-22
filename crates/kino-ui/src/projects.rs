@@ -87,7 +87,6 @@ where
     let panel_w = (window_w - margin * 2.0).max(320.0);
     div()
         .size_full()
-        .bg(theme.bg0)
         .pt(px(4.0))
         .px(px(margin))
         .pb(px(24.0))
@@ -253,7 +252,7 @@ fn vault_margin(window_w: f32) -> f32 {
 fn vault_panel(theme: &KinoTheme) -> Div {
     let (fill, rim) = match theme.mode {
         // Matte look: the videos sit on the page itself, with no box around the grid.
-        _ if crate::theme::matte_look() => (theme.bg0, theme.bg0),
+        _ if crate::theme::matte_look() => (gpui::transparent_black(), gpui::transparent_black()),
         ThemeMode::Dark => (hex(0x080b13), hexa(0xffffff30)),
         ThemeMode::Light => (hex(0xf7f9fc), hexa(0x12161f24)),
     };
@@ -314,11 +313,11 @@ where
 
     // High-opacity frosted backdrop scrim tied to `vault_t` so hero SVG & bottom dock fade out
     // completely as the Vault rises (zero ghosting in both Dark and Light modes).
-    // Matte look: the videos take the whole window as a page in the window color, so there
-    // is no boxed sheet, shadow or haze over the photo.
+    // Matte look: the videos take the whole window over the light, with no box, shadow or haze;
+    // the shell fades Home out under them.
     let matte = crate::theme::matte_look();
     let scrim_color = match theme.mode {
-        _ if matte => theme.bg0.opacity(t),
+        _ if matte => gpui::transparent_black(),
         ThemeMode::Dark => hexa(0x05070ce6).opacity(t),
         ThemeMode::Light => hexa(0xe8ecf4eb).opacity(t),
     };

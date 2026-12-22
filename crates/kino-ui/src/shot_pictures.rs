@@ -41,7 +41,9 @@ thread_local! {
 /// The picture for place `slot` (0 to 3, start to end) of a shot, or `None` while there is none:
 /// draw the card without it and fade it in when it comes (the window redraws then).
 pub fn get(shot_id: &str, slot: usize) -> Option<Arc<RenderImage>> {
-    PICTURES.with_borrow(|pictures| pictures.get(shot_id, slot))
+    PICTURES
+        .with_borrow(|pictures| pictures.get(shot_id, slot))
+        .or_else(|| crate::fixtures::fixture_shot_picture(shot_id))
 }
 
 /// `n` pictures evenly spaced through the whole film, in order (at most 48). A place whose shot
@@ -500,15 +502,15 @@ fn moments(document: &Document) -> (Vec<Moment>, usize, f64) {
 }
 
 /// A frame shrunk to a shot picture's size, each pixel the average of the ones it covers.
-/// `bgra` is the stage's own picture; the result is RGBA.
-pub(crate) fn shrink(width: u32, height: u32, bgra: &[u8]) -> Option<RgbaFrameBuffer> {
+/// Both are RGBA.
+pub(crate) fn shrink(width: u32, height: u32, rgba: &[u8]) -> Option<RgbaFrameBuffer> {
     let (small_w, small_h, _) = kino_render_gpu::look::tile_size(
         f64::from(width),
         f64::from(height),
         SHOT_PICTURE_EDGE.min(width.max(height)),
     );
     let (width, height) = (width as usize, height as usize);
-    if bgra.len() != width * height * 4 {
+    if rgba.len() != width * height * 4 {
         return None;
     }
     let (columns, rows) = (small_w as usize, small_h as usize);
@@ -521,7 +523,7 @@ pub(crate) fn shrink(width: u32, height: u32, bgra: &[u8]) -> Option<RgbaFrameBu
             let right = ((column + 1) * width / columns).max(left + 1);
             let mut sum = [0_u32; 4];
             for y in top..bottom {
-                let line = &bgra[(y * width + left) * 4..(y * width + right) * 4];
+                let line = &rgba[(y * width + left) * 4..(y * width + right) * 4];
                 for pixel in line.as_chunks::<4>().0 {
                     for (total, value) in sum.iter_mut().zip(pixel) {
                         *total += u32::from(*value);
@@ -529,8 +531,7 @@ pub(crate) fn shrink(width: u32, height: u32, bgra: &[u8]) -> Option<RgbaFrameBu
                 }
             }
             let count = ((bottom - top) * (right - left)) as u32;
-            let [b, g, r, a] = sum.map(|total| (total / count) as u8);
-            data.extend([r, g, b, a]);
+            data.extend(sum.map(|total| (total / count) as u8));
         }
     }
     RgbaFrameBuffer::new(small_w, small_h, data).ok()

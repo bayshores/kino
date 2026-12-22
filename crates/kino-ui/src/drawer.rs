@@ -289,9 +289,7 @@ where
         } else {
             hexa(0x12161f1f)
         })
-        .when(crate::theme::matte_look(), |d| {
-            d.border_0().border_l_1().border_color(theme.line_soft)
-        })
+        .when(crate::theme::matte_look(), |d| d.border_0())
         .flex()
         .flex_col()
         .overflow_hidden();
