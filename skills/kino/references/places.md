@@ -10,7 +10,8 @@ Each shot can have its own place and its own camera, timed with `start` and `dur
 1. `add_layer` a `camera` for the shot. `fovDeg` 25 is a long lens and flat, 60 wide and deep.
 2. `add_side` the floor, then what else the place has. Two sides can be enough.
 3. A program on each side is its look ([programs](programs.md)): `uv.y` 0 is the far edge of a floor
-   or ceiling, the top of a wall; `uv.x` 0 is the near end of a left or right wall.
+   or ceiling, the top of a wall; `uv.x` 0 is the near end of a left or right wall. Hard edges and
+   far patterns are smoothed for you: write plain `step` and `floor`.
 4. `cut_out` the figure ([cutout](cutout.md)), hide the clip it came from, `stand` the cut-out.
 5. Move the camera, not the figure: `add_animation {layer:"eye", from:{...}, to:{...}}`.
 

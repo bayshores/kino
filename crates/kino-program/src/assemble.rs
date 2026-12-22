@@ -957,7 +957,9 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     let x = (m[0].xy - uv * m[0].z) * k_u.res.z / depth;
     let y = (m[1].xy - uv * m[1].z) * k_u.res.w / depth;
     let pixel = max(vec2f(length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), vec2f(1e-9));
-    let d = clamp((0.5 + k_u.reach.xy - abs(uv - 0.5)) / pixel + 0.5, vec2f(0.0), vec2f(1.0));
+    // A side of a place reaches half a pixel on, or what is behind shines through where two meet.
+    let over = select(0.5, 1.0, abs(m[0].z) + abs(m[1].z) > 1e-5);
+    let d = clamp((0.5 + k_u.reach.xy - abs(uv - 0.5)) / pixel + over, vec2f(0.0), vec2f(1.0));
     return d.x * d.y;\n}\n"
     });
     let before = source.matches('\n').count() as u32;
@@ -1026,6 +1028,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     for (name, body) in blocks(ENTRIES, "//@ ") {
         let wanted = match name {
             "full" => true,
+            "look" => !has_scatter && !has_bend,
             "paint" => !has_scatter && !has_bend && header.open <= 0.0,
             "open" => header.open > 0.0,
             "step" => has_step || has_force,
@@ -1042,7 +1045,8 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             source.push_str(&marked(body, &on));
         }
     }
-    if header.open > 0.0 {
+    let _ = writeln!(source, "const K_SPILL: bool = {};", header.spill);
+    if header.open > 0.0 || !has_scatter && !has_bend {
         source.push_str(&fresh(&bare));
     }
     if light.any() {

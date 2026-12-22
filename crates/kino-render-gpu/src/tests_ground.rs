@@ -129,4 +129,40 @@ fn a_figure_on_a_floor_leaves_its_shadow_and_reflection_there_and_a_title_ignore
     painted.animations = vec![Animation::Effect(made.expect("settings"))];
     let seen = draw(vec![painted]);
     assert_eq!((seen(40, 150), seen(40, 20)), ([0, 255, 0], [0, 0, 255]));
+
+    // Far off, one pixel holds several of its stripes: it shows their middle gray, not whichever
+    // stripe lies under the middle of the pixel.
+    let mut striped = floor();
+    let code =
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(step(0.5, fract(uv.y * 40.0))), 1.0); }";
+    let made =
+        create_program_animation(code, BTreeMap::new(), &striped, 2.0, "fx", &BTreeMap::new());
+    striped.animations = vec![Animation::Effect(made.expect("settings"))];
+    let seen = draw(vec![striped]);
+    let far: Vec<u8> = (95..100).map(|y| seen(160, y)[0]).collect();
+    assert!(far.iter().all(|v| (70..190).contains(v)), "{far:?}");
+    let near: Vec<u8> = (150..180).map(|y| seen(160, y)[0]).collect();
+    assert!(
+        near.iter().any(|v| *v < 10) && near.iter().any(|v| *v > 245),
+        "{near:?}"
+    );
+
+    // Where a drawn floor meets a drawn wall, nothing of what is behind them shines through.
+    let mut ground = floor();
+    ground.x = 60.0;
+    let mut wall = card("wall", "#ffffff", [-1940.0, -70.0, 1000.0, 4000.0, 200.0]);
+    wall.rotate_y = Some(90.0);
+    let mut sides = vec![ground, wall];
+    for side in &mut sides {
+        let code = "fn paint(uv: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }";
+        let made =
+            create_program_animation(code, BTreeMap::new(), side, 2.0, "fx", &BTreeMap::new());
+        side.animations = vec![Animation::Effect(made.expect("settings"))];
+    }
+    let seen = draw(sides);
+    let gaps: Vec<_> = (100..150)
+        .flat_map(|y| (0..130).map(move |x| (x, y)))
+        .filter(|(x, y)| seen(*x, *y)[2] > 8)
+        .collect();
+    assert!(gaps.is_empty(), "{gaps:?}");
 }

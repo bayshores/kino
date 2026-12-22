@@ -3,34 +3,67 @@
 fn vs_full(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
     return vec4f(f32((v << 1u) & 2u) * 2.0 - 1.0, 1.0 - f32(v & 2u) * 2.0, 0.0, 1.0);
 }
+//@ look
+// A side that leans away from the eye shows steps in its hard edges, and far off one pixel holds
+// much of its picture, which flickers. There `paint` is read at several places inside the pixel.
+// Four neighbors take the same number, which keeps slopes (`fwidth`) right.
+fn k_packed(at: vec2f) -> i32 {
+    let m = k_u.to_local;
+    if (abs(m[0].z) + abs(m[1].z) < 1e-5) { return 1; }
+    let c = (floor(at * 0.5) * 2.0 + 1.0) * k_u.res.zw;
+    let depth = (m * vec3f(c, 1.0)).z;
+    if (depth <= 1e-6) { return 1; }
+    let uv = k_local(c);
+    let x = (m[0].xy - uv * m[0].z) * k_u.res.z / depth * k_u.box.xy;
+    let y = (m[1].xy - uv * m[1].z) * k_u.res.w / depth * k_u.box.xy;
+    let units = max(length(x), length(y)) * k_u.misc.y;
+    return i32(clamp(ceil(units / 1.5), 4.0, 8.0));
+}
+// The place of look i of n inside the pixel, spread along both of its sides (the middle, when it is
+// the only one). A pixel on the border does not read past it, where a pattern goes on.
+fn k_spread_in(c: vec2f, i: i32, n: i32) -> vec2f {
+    let one = vec2f((f32(i) + 0.5) / f32(n), fract(f32(i) * 0.618034 + 0.5)) - 0.5;
+    let uv = k_local(c + one * k_u.res.zw);
+    let most = 0.5 + k_u.reach.xy - 1e-5;
+    return select(clamp(uv, 0.5 - most, 0.5 + most), uv, K_SPILL);
+}
 //@ paint
 @fragment
 fn fs_paint(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    k_begin();
     let c_at = at.xy * k_u.res.zw;
-    let uv = k_local(c_at);
-    let c = paint(uv);
+    let looks = k_packed(at.xy);
+    var sum = vec4f(0.0);
+    var done = 0;
+    // Never more than the loops of a pixel may cost together.
+    while (done == 0 || (done < looks && k_spent / u32(done) * u32(done + 1) < K_MOST_WORK)) {
+        k_begin();
+        k_fresh();
+        let uv = k_spread_in(c_at, done, looks);
+        sum += k_write(paint(uv));
+        done += 1;
+    }
     if (K_SHOW_CUT && k_spent > K_MOST_WORK) { return vec4f(1.0, 0.0, 1.0, 1.0); }
-    return k_write(c) * k_cover(uv, c_at);
+    return sum / f32(done) * k_cover(k_local(c_at), c_at);
 }
 //@ open
 @fragment
 fn fs_paint(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let c_at = at.xy * k_u.res.zw;
-    let uv = k_local(c_at);
     let open = k_u.box.z;
     let looks = select(1, K_LOOKS, open > 0.0);
+    let leans = k_packed(at.xy) > 1;
     var sum = vec4f(0.0);
     var done = 0.0;
     for (var i = 0; i < looks; i++) {
         k_slip = ((f32(i) + 0.5) / f32(looks) - 0.5) * open;
         k_begin();
         k_fresh();
+        let uv = k_spread_in(c_at, select(0, i, leans), select(1, looks, leans));
         sum += k_write(paint(uv));
         done += 1.0;
     }
     if (K_SHOW_CUT && k_spent > K_MOST_WORK) { return vec4f(1.0, 0.0, 1.0, 1.0); }
-    return sum / done * k_cover(uv, c_at);
+    return sum / done * k_cover(k_local(c_at), c_at);
 }
 //@ step
 @fragment
