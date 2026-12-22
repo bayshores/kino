@@ -637,6 +637,12 @@ fn plain(said: &str, first_line: usize) -> String {
         }
         None => said.to_string(),
     };
+    if text == "script mount" {
+        text = format!(
+            "the recordings were not loaded after {} s. Take only the parts you use, with from and to",
+            LIMIT_MS / 1000
+        );
+    }
     if text.contains("did not") || text.contains("timed out") || text.contains("too long") {
         text.push_str(
             ". Do less per sample: make filters, modes and rooms once, outside sample(t).",

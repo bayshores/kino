@@ -1199,6 +1199,9 @@ DispatchQueue.global(qos: .userInitiated).async {
       break
     }
     buffer.append(chunk)
+    // A line holds a script's recordings, tens of megabytes in small chunks: looking through all of
+    // it again for every chunk took over 30 s.
+    if chunk.firstIndex(of: 0x0A) == nil { continue }
     while let nlIndex = buffer.firstIndex(of: 0x0A) {
       let lineData = buffer.subdata(in: 0..<nlIndex)
       buffer.removeSubrange(0...nlIndex)

@@ -2180,6 +2180,18 @@ fn extra_rules_overlap_spring_fade_covered_stacked_no_music_signature_missing() 
         hit.contains("stacked_label"),
         "stacked_label should trigger"
     );
+
+    // A program on the card reads the layer below it: that layer is there to be read, not seen.
+    let mut fed = scene.clone();
+    fed.layers[1].animations.push(
+        serde_json::from_value(json!({"id": "p1", "name": "reads it", "kind": "effect", "effect": "program", "easing": "linear", "start": 0, "duration": 1,
+            "code": "//! input card\nfn paint(uv: vec2f) -> vec4f { return card_fit(uv); }",
+            "inputs": {"card": "hidden_card"}}))
+        .unwrap(),
+    );
+    doc.scenes = vec![fed.clone()];
+    let rep = check_scene(&doc, &fed, &CheckOptions::data_only(), &ctx).unwrap();
+    assert!(rep.findings.iter().all(|f| f.rule != "covered_layer"));
     assert!(
         hit.contains("no_music"),
         "no_music should trigger on 12s silent scene"

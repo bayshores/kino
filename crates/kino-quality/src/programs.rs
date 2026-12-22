@@ -167,6 +167,24 @@ pub fn has_program(document: &Document, scene: &Scene) -> bool {
     runs(scene) || (parts && document.scenes.iter().any(runs))
 }
 
+/// Each layer with a program beside each layer that program reads.
+pub(crate) fn inputs_of(scene: &Scene) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for layer in &scene.layers {
+        for entry in animation_tree_entries(&layer.animations, true, false).unwrap_or_default() {
+            if let Animation::Effect(effect) = &entry.animation {
+                found.extend(
+                    effect
+                        .inputs
+                        .values()
+                        .map(|id| (layer.id.clone(), id.clone())),
+                );
+            }
+        }
+    }
+    found
+}
+
 /// Whether the program is on the picture at a time (its first and last frames may hold).
 fn on_at(effect: &ViewEffect, time: f64) -> bool {
     (effect.hold_before || time >= effect.start) && (effect.hold_after || time < effect.end)

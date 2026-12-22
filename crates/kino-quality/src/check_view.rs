@@ -159,6 +159,8 @@ pub struct CheckView {
     pub rhythm: Option<Rhythm>,
     pub background: Option<Paint>,
     pub audio: bool,
+    /// The layers GPU programs read as pictures: (the layer with the program, the layer it reads).
+    pub program_inputs: Vec<(String, String)>,
     pub items: Vec<ViewItem>,
     pub tweens: Vec<ViewTween>,
     pub effects: Vec<ViewEffect>,
@@ -2967,6 +2969,7 @@ pub fn create_check_view(
         clip_links: document.clip_links.clone().unwrap_or_default(),
         sources: document.sources.clone(),
         audio_layers,
+        program_inputs: crate::programs::inputs_of(source),
         video_type: document.video_type,
         rhythm: document.rhythm.clone(),
         background: if expanded.background_enabled {
@@ -3750,6 +3753,18 @@ impl CheckView {
         self.items
             .iter()
             .any(|other| other.cutout_of.as_deref() == Some(item.id.as_str()))
+            || self.only_feeds_a_program(item)
+    }
+
+    /// A program on a layer that fills the frame above this one paints with its picture, so what is
+    /// seen is the program's, not this layer.
+    fn only_feeds_a_program(&self, item: &ViewItem) -> bool {
+        self.program_inputs.iter().any(|(reader, read)| {
+            *read == item.id
+                && self.items.iter().any(|other| {
+                    other.id == *reader && other.z > item.z && self.covers_frame(other)
+                })
+        })
     }
 
     pub fn is_perpetual(&self, item: &ViewItem) -> bool {
