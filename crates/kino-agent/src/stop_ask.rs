@@ -196,6 +196,14 @@ pub(crate) fn checkpoint_step(
         for line in on.critique.iter().flat_map(|(_, lines)| lines) {
             ask.push(format!("- {line}"));
         }
+        if let Some(scene) = doc.scenes.iter().find(|scene| !scene.is_component) {
+            let film = crate::drawn_film::DrawnFilm::of(scene);
+            ask.push(match kind {
+                "rough" | "color" => film.programs_line(),
+                "sound" => film.sounds_line(),
+                _ => String::new(),
+            });
+        }
         if switchable {
             ask.push(checked_line(state, rev, "cropLine"));
             ask.push(checked_line(state, rev, "askLine"));

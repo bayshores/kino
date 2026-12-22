@@ -443,7 +443,10 @@ fn shot_line(entry: &Entry) -> String {
     let flagged = |key: &str| flags.iter().any(|f| f.numbers.contains(&key));
     let mut picture: Vec<String> = Vec::new();
     if !has_media(shot) {
-        picture.push("no footage".to_string());
+        // A shot with a move of its own is told by its move, below.
+        if !matches!(shot.move_spec, Some(BoardMove::Own { .. })) {
+            picture.push("no footage".to_string());
+        }
     } else if *missing {
         picture.push("media missing".to_string());
     } else if let Some(least) = measures.inside.iter().min() {
@@ -458,6 +461,7 @@ fn shot_line(entry: &Entry) -> String {
         }
     }
     let mut parts = vec![picture.join(", ")];
+    parts.retain(|part| !part.is_empty() || has_media(shot));
     if let Some(BoardMove::Designed { name, .. }) = &shot.move_spec
         && most.mv > 0
     {
@@ -1079,6 +1083,8 @@ pub(crate) fn plan_page(
             ),
             note: if missing {
                 "media missing"
+            } else if matches!(shot.move_spec, Some(BoardMove::Own { .. })) {
+                "drawn by kino"
             } else {
                 "no footage"
             }

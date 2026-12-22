@@ -270,6 +270,11 @@ fn key_of(lists: &Lists) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Whether a layer is a sound written in code.
+pub(crate) fn is_made(layer: &Layer) -> bool {
+    layer.extra.contains_key(KEPT)
+}
+
 /// The lists the programs and the made sounds of `scene` read.
 pub(crate) fn lists_read(scene: &Scene) -> BTreeSet<String> {
     let mut lists = kino_ops::lists_read(scene);

@@ -730,9 +730,20 @@ pub(crate) fn seed_from_ask(
         Regex::new(r"(?i)\b(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b").unwrap()
     });
     static NEVER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:^|[.!?\n,;]\s*)(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48}?)(?:[.!?\n,;]|$)")
-            .unwrap()
+        Regex::new(r"(?i)^\s*(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48})$").unwrap()
     });
+    // "no footage", "without photos or video clips": what the film is not made from.
+    static LEFT_OUT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        let kinds = "(?:footage|photos?|images?|clips?|videos?|music|songs?|voiceover|voice|screenshots?|recordings?)";
+        Regex::new(&format!(
+            r"\b(?:no|without|avoid|don't use|do not use|never use)\s+(?:any\s+)?(?:\w+\s+)?{kinds}(?:\s+{kinds})?(?:\s+(?:or|and|nor)\s+(?:\w+\s+)?{kinds})*"
+        ))
+        .unwrap()
+    });
+
+    // "our launch video" is a file; "make a video" is the job.
+    static THEIR_VIDEO_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:my|our|these|those)\s+(?:\w+\s+)?videos?\b").unwrap());
 
     let cleaned = ask.split_whitespace().collect::<Vec<_>>().join(" ");
     let first_sentence = cleaned
@@ -774,24 +785,40 @@ pub(crate) fn seed_from_ask(
         trim_to_limit(hint, TEXT_LIMIT)
     } else {
         let mut parts: Vec<&str> = Vec::new();
+        let used = LEFT_OUT_RE.replace_all(&lower, " ");
+        if THEIR_VIDEO_RE.is_match(&used) {
+            parts.push("video footage");
+        }
         for (kw, label) in [
             ("clip", "video clips"),
             ("footage", "video footage"),
-            ("video", "video footage"),
             ("photo", "photos"),
             ("image", "images"),
             ("screenshot", "screenshots"),
-            ("screen", "screen recordings"),
+            ("screen rec", "screen recordings"),
+            ("screencast", "screen recordings"),
             ("song", "music track"),
             ("music", "music track"),
             ("beat", "music track"),
             ("voice", "voiceover"),
         ] {
-            if lower.contains(kw) && !parts.contains(&label) {
+            if used.contains(kw) && !parts.contains(&label) {
                 parts.push(label);
             }
         }
-        if parts.is_empty() {
+        let left_out: Vec<&str> = (LEFT_OUT_RE.find_iter(&lower))
+            .map(|found| found.as_str())
+            .filter(|found| {
+                (["footage", "photo", "image", "clip", "video", "recording"].iter())
+                    .any(|kind| found.contains(kind))
+            })
+            .collect();
+        if parts.is_empty() && !left_out.is_empty() {
+            trim_to_limit(
+                &format!("made in kino: {}", left_out.join(", ")),
+                TEXT_LIMIT,
+            )
+        } else if parts.is_empty() {
             "project media (clips, stills, or audio)".to_string()
         } else {
             trim_to_limit(&parts.join(", "), TEXT_LIMIT)
@@ -848,10 +875,11 @@ pub(crate) fn seed_from_ask(
         )
     };
 
-    let never = NEVER_RE
-        .captures_iter(&cleaned)
+    let never: Vec<String> = cleaned
+        .split(['.', '!', '?', ',', ';', ':'])
+        .filter_map(|clause| NEVER_RE.captures(clause))
         .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
-        .find(|phrase| {
+        .filter(|phrase| {
             let low = phrase.to_ascii_lowercase();
             !phrase.is_empty()
                 && ![
@@ -868,9 +896,12 @@ pub(crate) fn seed_from_ask(
                 .iter()
                 .any(|filler| low == *filler || low.starts_with(&format!("{filler} ")))
         })
-        .map(|phrase| trim_to_limit(&format!("avoid {phrase}"), TEXT_LIMIT))
-        .filter(|s| s.len() > 6)
-        .unwrap_or_else(|| "none said (no clashing overlays or clutter)".to_string());
+        .collect();
+    let never = if never.is_empty() {
+        "none said (no clashing overlays or clutter)".to_string()
+    } else {
+        trim_to_limit(&format!("avoid {}", never.join(", ")), TEXT_LIMIT)
+    };
 
     let mut plays_line = json!({ "text": plays_text, "by": "guessed" });
     if let Some(shape) = named {
@@ -2891,6 +2922,21 @@ mod tests {
         let brief2 = state2.brief.as_ref().expect("brief2");
         assert_eq!(brief2["fields"]["plays_on"]["named"], "landscape");
         assert!(missing_lines(Some(brief2)).is_empty());
+
+        // What the ask rules out is not what the film is made of, and "a video" is not footage.
+        let ask = "Make a 20 second video that stands on its own. No footage, no photos: you make \
+            every picture and every sound.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let said = |key: &str| {
+            let found = lines.iter().find(|(k, _)| k == key).unwrap();
+            found.1["text"].as_str().unwrap().to_string()
+        };
+        assert_eq!(said("made_from"), "made in kino: no footage, no photos");
+        assert_eq!(said("never"), "avoid footage, photos");
+        let ask = "A 15 s film. No app recording. The name must be on screen by the end.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let made = lines.iter().find(|(k, _)| k == "made_from").unwrap();
+        assert_eq!(made.1["text"], "made in kino: no app recording");
 
         // Conversational "no idea, ..." must not pollute `never`.
         let (conv_lines, _) = seed_from_ask("I have no idea, make a cool trailer", None, None);

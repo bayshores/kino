@@ -803,7 +803,18 @@ pub async fn handle_look(
         return Ok(answer);
     }
     if mode == "motion" {
-        let mut answer = mode_motion(svc, &project_id, rev, &doc, &scene, &codes, &state, input)?;
+        let pace = crate::check::drawn_pace_for(svc, &doc, &scene).await;
+        let mut answer = mode_motion(
+            svc,
+            &project_id,
+            rev,
+            &doc,
+            &scene,
+            &codes,
+            &state,
+            input,
+            pace,
+        )?;
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
@@ -1571,7 +1582,7 @@ fn with_clip_sound(
 }
 
 /// `look {mode:"motion", scene?, from?, to?}` (`motionLook`): how the scene moves, from the
-/// quality model at its sample rate (no rendering): a graph and a text trace, one line a 0.5 s
+/// quality model at its sample rate and what its programs draw: a graph and a text trace, one line a 0.5 s
 /// step, with cuts, beats, cues and check findings marked.
 #[allow(clippy::too_many_arguments)]
 fn mode_motion(
@@ -1583,6 +1594,7 @@ fn mode_motion(
     codes: &AgentCodes,
     state: &AgentState,
     input: &Value,
+    drawn: kino_quality::DrawnPace,
 ) -> Result<ToolResponse, AgentError> {
     let (from, to) = crate::review::stretch(input, scene)?.unwrap_or((0.0, scene.duration));
     let media = StageMedia::new(svc.media());
@@ -1607,6 +1619,7 @@ fn mode_motion(
         (from, to),
         &report.findings,
         codes,
+        drawn,
     );
     let img = crate::motion_trace::motion_graph_image(&trace, &marks, &camera)?;
     let path = cache_picture(&svc.config().data_dir, project_id, "motion", rev, &img)?;

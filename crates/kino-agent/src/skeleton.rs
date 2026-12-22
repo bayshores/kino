@@ -663,6 +663,14 @@ pub(crate) fn cut_at(from: f64, to: f64, drawn_cuts: &[f64]) -> Vec<(f64, f64)> 
     starts.iter().copied().zip(ends).collect()
 }
 
+fn fills_frame(layer: &kino_schema::Layer, scene: &kino_schema::Scene) -> bool {
+    use kino_schema::LayerType;
+    matches!(layer.layer_type, LayerType::Video | LayerType::Image)
+        && layer.visible
+        && layer.width >= scene.width * 0.95
+        && layer.height >= scene.height * 0.95
+}
+
 /// Our edit's shots (`editShots`): the board's shots when there is a board, else the spans
 /// between the starts and ends of the first scene's shown videos and images, cut again where its
 /// programs draw another picture (`drawn_cuts`); each says whether lettering is shown at its middle:
@@ -682,7 +690,19 @@ pub(crate) fn edit_shots(doc: &kino_schema::Document, drawn_cuts: &[f64]) -> Vec
             .shots
             .iter()
             .filter(|shot| shot.dur > 0.0)
-            .map(|shot| (shot.cue, shot.cue + shot.dur))
+            .flat_map(|shot| {
+                // A shot of kino's own can hold many pictures: a new one starts where a video or a
+                // picture that fills the frame starts.
+                let own = shot.media == "none";
+                let mut starts: Vec<f64> = (scene.layers.iter())
+                    .filter(|layer| own && fills_frame(layer, scene))
+                    .filter_map(|layer| kino_anim::shown_range(layer, duration))
+                    .map(|(start, _)| round3(start))
+                    .collect();
+                starts.sort_by(f64::total_cmp);
+                starts.dedup_by(|next, kept| *next - *kept < CUT_APART);
+                cut_at(shot.cue, shot.cue + shot.dur, &starts)
+            })
             .collect(),
         None => {
             let mut edges = vec![0.0, duration];
@@ -840,6 +860,22 @@ mod tests {
         let mut doc = kino_schema::create_document();
         doc.scenes[0].duration = 10.0;
         doc.scenes[0].layers = vec![plate, words];
+        // A shot of kino's own over footage: each clip that fills the frame starts a new picture.
+        let mut film = doc.clone();
+        let own = serde_json::json!({ "rev": 1, "music": "none", "shots": [{ "id": "S1", "cue": 0, "dur": 10,
+            "pacing": "free", "media": "none", "in": "none", "crop": "whole", "subject": "none",
+            "follow": "steady", "text": "none", "sound": "none", "why": "w" }] });
+        film.board = Some(serde_json::from_value(own).expect("a board"));
+        assert_eq!(edit_shots(&film, &[]).len(), 1);
+        for (name, start) in [("b", 3.0), ("a", 0.0), ("c", 6.0)] {
+            let mut clip = create_layer_with_id(LayerType::Video, name);
+            (clip.x, clip.y) = (0.0, 0.0);
+            (clip.width, clip.height) = (film.scenes[0].width, film.scenes[0].height);
+            (clip.media_start, clip.media_duration) = (start, 3.0);
+            film.scenes[0].layers.push(clip);
+        }
+        let lens: Vec<f64> = edit_shots(&film, &[]).iter().map(|s| s.len).collect();
+        assert_eq!(lens, [3.0, 3.0, 4.0]);
         // The cut 0.1 s before the end is the end.
         let shots = edit_shots(&doc, &[4.0, 9.9]);
         let shot = |len| EditShot { len, text: true };

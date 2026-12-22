@@ -164,6 +164,8 @@ pub struct CheckView {
     pub program_inputs: Vec<(String, String)>,
     /// The texts among them, however many programs pass them on: (the layer with the program, the text).
     pub program_texts: Vec<(String, String)>,
+    /// The words programs draw from hidden text layers (`programs.rs`).
+    pub program_prints: Vec<crate::programs::ProgramPrint>,
     pub items: Vec<ViewItem>,
     pub tweens: Vec<ViewTween>,
     pub effects: Vec<ViewEffect>,
@@ -2988,6 +2990,7 @@ pub fn create_check_view(
         audio_layers,
         program_inputs: crate::programs::inputs_of(source),
         program_texts: crate::programs::printed_texts(source),
+        program_prints: crate::programs::program_prints(source),
         video_type: document.video_type,
         rhythm: document.rhythm.clone(),
         background: if expanded.background_enabled {
@@ -3540,6 +3543,15 @@ impl CheckView {
             .iter()
             .filter(|i| is_text(i) && !is_decor(i) && !i.is_mask && max_opacity(i) >= 0.3)
             .collect()
+    }
+
+    /// Whether a program's printed words are on the picture at a sample.
+    pub(crate) fn print_shown(&self, print: &crate::programs::ProgramPrint, index: usize) -> bool {
+        self.items.iter().any(|item| {
+            item.id == print.program
+                && item.samples.opacity.get(index).is_some_and(|o| *o >= 0.5)
+                && crate::programs::on_item(self, item, index)
+        })
     }
 
     pub fn drawn_size(&self, item: &ViewItem) -> f64 {

@@ -21,7 +21,7 @@ use kino_anim::{
 use kino_audio_plan::scene_times;
 use kino_ops::world_matrix_of;
 use kino_quality::check_view::{CheckViewOptions, create_check_view};
-use kino_quality::{Finding, Severity, has_text_changes, shown_text_at};
+use kino_quality::{DrawnPace, Finding, Severity, has_text_changes, shown_text_at};
 use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media};
 use kino_render_gpu::look::{
     LookTile, ReviewEntry, SEAM_EDGE, SEAM_OFFSETS, build_review_thumb, compose_review_pages,
@@ -246,6 +246,7 @@ pub(crate) fn review_events(
     shots: &[(f64, f64)],
     fps: f64,
     (from, to): (f64, f64),
+    pace: &DrawnPace,
     name: impl Fn(&str) -> String,
 ) -> Vec<Moment> {
     let frame = 1.0 / fps.max(1.0);
@@ -391,7 +392,8 @@ pub(crate) fn review_events(
             key: String::new(),
         });
     }
-    // Quiet stretches: one frame per QUIET_STEP seconds in each gap over QUIET_GAP.
+    // One frame per QUIET_STEP seconds in each gap over QUIET_GAP: no layer starts anything there,
+    // so it is a quiet stretch unless a program draws movement in it.
     let mut quiet = Vec::new();
     for pair in merged.windows(2) {
         let gap = pair[1].time - pair[0].time;
@@ -400,10 +402,20 @@ pub(crate) fn review_events(
         }
         let count = (gap / QUIET_STEP).ceil() as usize;
         for step in 1..=count {
+            let time = sec(pair[0].time + gap * step as f64 / (count + 1) as f64);
+            let drawn = (pace.most_changed(time - 0.25, time + 0.25))
+                .filter(|share| DrawnPace::moves(*share));
+            let (words, kind) = match drawn {
+                Some(share) => {
+                    let share = (share * 100.0).round().max(1.0);
+                    (format!("drawn movement, {share}% changes"), "move")
+                }
+                None => ("quiet stretch".into(), "quiet"),
+            };
             quiet.push(Moment {
-                time: sec(pair[0].time + gap * step as f64 / (count + 1) as f64),
-                names: vec!["quiet stretch".into()],
-                kinds: vec!["quiet"],
+                time,
+                names: vec![words],
+                kinds: vec![kind],
                 key: String::new(),
             });
         }
@@ -836,9 +848,10 @@ fn keyed_moments(
     codes: &AgentCodes,
     range: (f64, f64),
     fonts: &FontRegistry,
+    pace: &DrawnPace,
 ) -> Vec<Moment> {
     let fps = doc.fps.map_or(30.0, |r| r.as_f64());
-    let mut moments = review_events(drawn, shots, fps, range, |id| ref_name(id, codes));
+    let mut moments = review_events(drawn, shots, fps, range, pace, |id| ref_name(id, codes));
     let missing = missing_fonts(drawn, fonts);
     for moment in &mut moments {
         moment.key = review_key(
@@ -873,11 +886,11 @@ pub(crate) fn scene_moments(
             files.insert(layer.src.clone(), file_cuts(svc, layer));
         }
     }
-    let programs = crate::check::drawn_cuts(svc, doc, scene);
-    let shots = scene_shots(&drawn, &programs, |layer| {
+    let pace = crate::check::drawn_pace(svc, doc, scene);
+    let shots = scene_shots(&drawn, &pace.cuts, |layer| {
         files.get(&layer.src).cloned().flatten()
     });
-    let moments = keyed_moments(doc, &drawn, &shots, codes, range, fonts);
+    let moments = keyed_moments(doc, &drawn, &shots, codes, range, fonts, &pace);
     (drawn, moments)
 }
 
@@ -1082,6 +1095,7 @@ pub(crate) async fn look_review(look: ReviewLook<'_>) -> Result<ToolResponse, Ag
         codes,
         range.unwrap_or(whole),
         &fonts,
+        &crate::check::drawn_pace_for(svc, &doc, &scene).await,
     );
     let seen = seen_keys(state, &scene.id);
     let fresh: Vec<Moment> = moments
@@ -1635,7 +1649,16 @@ mod tests {
             "duration": 0.5, "easing": "linear", "from": { "opacity": 0 }, "to": { "opacity": 1 } });
         title.animations = vec![serde_json::from_value(fade).expect("an in animation")];
         scene.layers = vec![title];
-        let moments = review_events(&scene, &[(0.0, 12.0)], 30.0, (0.0, 12.0), |id| id.into());
+        let (still, whole) = (DrawnPace::default(), [(0.0, 12.0)]);
+        let moments = review_events(&scene, &whole, 30.0, (0.0, 12.0), &still, |id| id.into());
+        // The same moment is movement when a program draws it there.
+        let drawing = DrawnPace {
+            changed: vec![(4.5, 5.4, 0.34), (5.4, 6.3, 0.0), (8.1, 9.0, 0.001)],
+            ..Default::default()
+        };
+        let busy = review_events(&scene, &whole, 30.0, whole[0], &drawing, |id| id.into());
+        assert_eq!(busy[2].words(), "5.02s drawn movement, 34% changes");
+        assert_eq!(busy[3].words(), "8.49s quiet stretch");
         let words: Vec<String> = moments.iter().map(Moment::words).collect();
         assert_eq!(
             words,

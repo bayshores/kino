@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::AgentService;
 use crate::inspire::{extract_ref_id, list_cached_refs};
+use crate::ref_purpose::{Purpose, has_footage};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -187,6 +188,7 @@ pub(crate) fn saved_loudness(
     saved_refs(state)
         .saved
         .into_iter()
+        .filter(|id| Purpose::saved(state, id, true).sound)
         .filter_map(|id| {
             let record = read_record(data_dir, &id)?;
             let lufs = record
@@ -524,10 +526,10 @@ fn clean_take(text: &str) -> String {
         .to_string()
 }
 
-/// A take with the part of the edit it is about in front (structure, pacing, type, transitions or
-/// sound): kept as it is when it names one, else sorted by its words, structure when none tells.
+/// A take with the part of the edit it is about in front (structure, pacing, type, color,
+/// transitions or sound): kept as it is when it names one, else sorted by its words, structure when none tells.
 fn sorted_take(take: &str) -> String {
-    const PARTS: [(&str, &[&str]); 4] = [
+    const PARTS: [(&str, &[&str]); 5] = [
         (
             "transitions",
             &[
@@ -570,6 +572,13 @@ fn sorted_take(take: &str) -> String {
                 "music", "song", "audio", "sfx", "sounds", "voice", "foley", "silence", "mix",
             ],
         ),
+        (
+            "color",
+            &[
+                "color", "colors", "palette", "grade", "grading", "light", "lighting", "bright",
+                "contrast",
+            ],
+        ),
     ];
     let words: Vec<String> = take
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -591,7 +600,7 @@ pub(crate) fn save_input(ids: &[String]) -> Value {
     json!({
         "topic": "inspire",
         "name": format!("save {}", ids.join(" ")),
-        "take": "<what this edit takes from them: structure, pacing, type, transitions or sound>",
+        "take": "<what this edit takes from them: structure, pacing, type, color, transitions or sound>",
     })
 }
 
@@ -987,8 +996,8 @@ pub(crate) fn auto_label_reference(
 
 fn ocr_cue_at(record: &RefRecord, moment: f64) -> Option<String> {
     let fp = record.fingerprint.as_ref()?;
-    let best_hit = fp
-        .text_hits
+    let hits = crate::ref_text::clear_text(&fp.text_hits);
+    let best_hit = hits
         .iter()
         .filter(|h| !h.text.trim().is_empty() && (h.t - moment).abs() <= 1.2)
         .min_by(|a, b| (a.t - moment).abs().total_cmp(&(b.t - moment).abs()));
@@ -1724,7 +1733,8 @@ fn take_gate(id: &str, key: Option<&str>, take: Option<&str>) -> Result<(), Agen
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
-        _ => "<structure, pacing, type, transitions or sound: what this edit takes>".to_string(),
+        _ => "<structure, pacing, type, color, transitions or sound: what this edit takes>"
+            .to_string(),
     };
     let call = call_text(
         "library",
@@ -2246,6 +2256,11 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     };
     let above = reference_lines(svc, project_id, rev, &doc, &cuts, state, &records).await?;
     let seen_labels = saved.seen.clone();
+    // Softness and accent are light: read only beside references saved for it.
+    let footage = has_footage(&doc);
+    let for_light: Vec<bool> = (saved.saved.iter())
+        .map(|id| Purpose::saved(state, id, footage).color)
+        .collect();
     let media = StageMedia::new(svc.media());
     let pid = project_id.to_string();
     let dir = data_dir.clone();
@@ -2424,9 +2439,9 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             .iter()
             .map(|f| soft_accent(&f.data, f.width as usize, f.height as usize))
             .collect();
-        let theirs: Vec<Vec<_>> = refs
-            .iter()
-            .map(|one| {
+        let theirs: Vec<Vec<_>> = (refs.iter().zip(&for_light))
+            .filter(|(_, light)| **light)
+            .map(|(one, _)| {
                 one.moments
                     .iter()
                     .filter_map(|m| m.stats.map(|s| s.soft))
@@ -2654,8 +2669,15 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
                 .and_then(|r| crate::ref_dna::load_cached_ref_dna_for_record(&data_dir, r))
         })
         .collect();
-    let (dna_lines, dna_deltas) =
-        crate::ref_dna::format_versus_dna_deltas(&doc, &cuts, &edit_tiles, &ref_dnas);
+    let (dna_lines, dna_deltas) = crate::ref_dna::format_versus_dna_deltas(
+        &doc,
+        &cuts,
+        &edit_tiles,
+        &ref_dnas,
+        ref_dnas.first().map_or(Purpose::ALL, |dna| {
+            Purpose::saved(state, &dna.ref_id, has_footage(&doc))
+        }),
+    );
     if !dna_lines.is_empty() {
         lines.extend(dna_lines);
     }
@@ -2692,16 +2714,20 @@ async fn reference_lines(
     state: &AgentState,
     records: &[(String, Option<RefRecord>)],
 ) -> Result<Vec<String>, AgentError> {
-    // The saved references with a measured look (the original's savedFingerprints with a
-    // brightness), from the records this call already read.
-    let measured = records
+    // The saved references with a measure of what they were saved for (check_facts.rs keeps only
+    // those), from the records this call already read.
+    let footage = has_footage(doc);
+    let purposes: Vec<Purpose> = records
         .iter()
         .filter(|(_, record)| {
             record
                 .as_ref()
                 .is_some_and(|r| r.duration > 0.0 && r.look.is_some())
         })
-        .count();
+        .map(|(id, _)| Purpose::saved(state, id, footage))
+        .filter(|purpose| purpose.color || purpose.words || purpose.pacing)
+        .collect();
+    let measured = purposes.len();
     let (job_svc, pid, job_doc, job_state) = (
         svc.clone(),
         project_id.to_string(),
@@ -2763,9 +2789,24 @@ async fn reference_lines(
         }
     }
     if measured >= 2 && range_measured && range.is_empty() {
-        range.push(format!(
-            "inside your {measured} references in brightness, contrast, dark share, text per 10 s, voice."
-        ));
+        let compared: Vec<&str> = [
+            (
+                purposes.iter().filter(|p| p.color).count() >= 2,
+                "brightness, contrast, dark share",
+            ),
+            (purposes.iter().any(|p| p.words), "text per 10 s"),
+            (purposes.iter().any(|p| p.sound), "voice"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, what)| what)
+        .collect();
+        if !compared.is_empty() {
+            range.push(format!(
+                "inside your {measured} references in {}.",
+                compared.join(", ")
+            ));
+        }
     }
     let ours = crate::skeleton::edit_shots(doc, drawn_cuts);
     for (id, record) in records.iter().take(SKELETON_REFS) {
@@ -2795,6 +2836,9 @@ async fn reference_lines(
                     .collect();
                 crate::skeleton::skeleton_text(&skeleton, &reveals, Some(text.share))
             });
+        if !(Purpose::saved(state, id, footage)).cutting() {
+            continue;
+        }
         if let Some(line) = crate::skeleton::skeleton_gap(id, &skeleton, text.as_ref(), &ours) {
             range.push(line);
         }
@@ -3183,6 +3227,7 @@ mod tests {
                 "sound: the foley under the hands",
             ),
             ("pacing: slow holds", "pacing: slow holds"),
+            ("its warm light", "color: its warm light"),
         ] {
             assert_eq!(sorted_take(said), kept);
         }
@@ -3311,11 +3356,13 @@ mod tests {
             fingerprint: Some(crate::ref_text::RefFingerprint {
                 version: 1,
                 seconds: 12.0,
-                text_hits: vec![crate::ref_text::TextHit {
-                    t: 1.0,
-                    text: "BIG TITLE".to_string(),
-                    plain: false,
-                }],
+                text_hits: [1.0, 1.25]
+                    .map(|t| crate::ref_text::TextHit {
+                        t,
+                        text: "BIG TITLE".to_string(),
+                        plain: false,
+                    })
+                    .to_vec(),
                 ..Default::default()
             }),
             dna_stamp: None,
@@ -3412,11 +3459,13 @@ mod tests {
             look: None,
             heard: Some(json!({ "bpm": 124.0, "beatLock": 0.78, "lufs": -14.0 })),
             fingerprint: Some(crate::ref_text::RefFingerprint {
-                text_hits: vec![crate::ref_text::TextHit {
-                    t: 0.7,
-                    text: "Built to ship".to_string(),
-                    plain: true,
-                }],
+                text_hits: [0.7, 0.95]
+                    .map(|t| crate::ref_text::TextHit {
+                        t,
+                        text: "Built to ship".to_string(),
+                        plain: true,
+                    })
+                    .to_vec(),
                 ..Default::default()
             }),
             dna_stamp: None,

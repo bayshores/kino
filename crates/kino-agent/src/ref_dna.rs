@@ -7,7 +7,7 @@
 //! (`ref_heard`) into a versioned [`kino_schema::RefDna`] persisted through
 //! [`kino_store::dna_cache::save_ref_dna`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -25,6 +25,7 @@ use kino_schema::{
 use serde_json::{Value, json};
 
 use crate::ref_heard::MusicSectionSummary;
+use crate::ref_purpose::Purpose;
 use crate::ref_text::{RefText, Sample, VisionExtract, VisionKeyframe, track_text};
 use crate::references::{RefRecord, Strip};
 
@@ -1714,7 +1715,7 @@ fn collect_text_beats(record: Option<&RefRecord>) -> Vec<(f64, String)> {
     };
     let mut seen = std::collections::HashSet::new();
     let mut beats = Vec::new();
-    for hit in &fp.text_hits {
+    for hit in crate::ref_text::clear_text(&fp.text_hits) {
         let clean = hit.text.split_whitespace().collect::<Vec<_>>().join(" ");
         if clean.is_empty() {
             continue;
@@ -2127,7 +2128,7 @@ pub(crate) fn rebuild_ref_dna_from_record(data_dir: &Path, record: &RefRecord) -
     };
     let ref_text = record.fingerprint.as_ref().and_then(|f| f.text.as_ref());
     if let Some(fp) = record.fingerprint.as_ref() {
-        for hit in &fp.text_hits {
+        for hit in crate::ref_text::clear_text(&fp.text_hits) {
             vision.text_samples.push(Sample {
                 t: hit.t,
                 lines: vec![crate::ref_text::Line {
@@ -2182,6 +2183,8 @@ struct EditCameraStats {
     tilts_3d: usize,
     fast_snaps: usize,
     static_holds: usize,
+    /// Clips a program reads, or draws over for most of their time.
+    drawn: usize,
 }
 
 fn inspect_animation_motion(
@@ -2245,9 +2248,60 @@ fn inspect_animation_motion(
     }
 }
 
+/// A program over most of the frame, or on one layer, and when it is on.
+struct Drawing<'a> {
+    layer: &'a kino_schema::Layer,
+    full: bool,
+    from: f64,
+    to: f64,
+}
+
+impl Drawing<'_> {
+    /// Whether it draws `layer` for at least half of the layer's time.
+    fn covers(&self, layer: &kino_schema::Layer, duration: f64) -> bool {
+        if self.layer.id != layer.id && !self.full {
+            return false;
+        }
+        kino_anim::shown_range(layer, duration).is_some_and(|(start, end)| {
+            self.to.min(end) - self.from.max(start) >= (end - start) / 2.0
+        })
+    }
+}
+
+/// The programs of a scene's visible layers, and the ids of the layers they read.
+fn drawing_programs(scene: &kino_schema::Scene) -> (Vec<Drawing<'_>>, HashSet<String>) {
+    let mut found = Vec::new();
+    let mut read = HashSet::new();
+    let frame = scene.width * scene.height;
+    for layer in scene.layers.iter().filter(|layer| layer.visible) {
+        let Some((start, end)) = kino_anim::shown_range(layer, scene.duration) else {
+            continue;
+        };
+        for effect in crate::drawn_film::programs_in(&layer.animations) {
+            read.extend(effect.inputs.values().cloned());
+            let to = if kino_anim::runs_on(&effect) {
+                end
+            } else {
+                effect.start + effect.duration
+            };
+            let media = layer.layer_type == kino_schema::LayerType::Video
+                || layer.layer_type == kino_schema::LayerType::Image;
+            found.push(Drawing {
+                layer,
+                full: !media && layer.width * layer.height >= frame * 0.9,
+                from: effect.start.max(start),
+                to: to.min(end),
+            });
+        }
+    }
+    (found, read)
+}
+
 fn measure_edit_camera_stats(doc: &Document) -> EditCameraStats {
     let mut stats = EditCameraStats::default();
+    let mut programs = 0;
     for scene in doc.scenes.iter().filter(|s| !s.is_component) {
+        let (printed_on, read) = drawing_programs(scene);
         for layer in &scene.layers {
             if !matches!(
                 layer.layer_type,
@@ -2255,6 +2309,12 @@ fn measure_edit_camera_stats(doc: &Document) -> EditCameraStats {
                     | kino_schema::LayerType::Image
                     | kino_schema::LayerType::Component
             ) {
+                continue;
+            }
+            let inside = printed_on.iter().any(|by| by.covers(layer, scene.duration));
+            if !layer.visible {
+                // Off screen unless a program reads it, and then the program moves it.
+                stats.drawn += usize::from(read.contains(&layer.id));
                 continue;
             }
             stats.media_layers += 1;
@@ -2268,10 +2328,16 @@ fn measure_edit_camera_stats(doc: &Document) -> EditCameraStats {
             for anim in &layer.animations {
                 inspect_animation_motion(anim, &mut stats, &mut saw_any);
             }
-            if !saw_any {
+            if !saw_any && (inside || read.contains(&layer.id)) {
+                stats.drawn += 1;
+            } else if !saw_any {
                 stats.static_holds += 1;
             }
         }
+        programs += printed_on.len();
+    }
+    if stats.media_layers == 0 && stats.drawn == 0 {
+        stats.drawn = programs;
     }
     stats
 }
@@ -2339,6 +2405,7 @@ pub(crate) fn format_versus_dna_deltas(
     drawn_cuts: &[f64],
     edit_tiles: &[RgbaFrame],
     ref_dnas: &[RefDna],
+    purpose: Purpose,
 ) -> (Vec<String>, Value) {
     if ref_dnas.is_empty() {
         return (Vec::new(), Value::Null);
@@ -2478,18 +2545,24 @@ pub(crate) fn format_versus_dna_deltas(
         "  hook(0-3.5s): yours {edit_hook_cuts} cuts (cv={edit_cv:.2}) vs theirs {ref_hook_cuts} cuts (cv={ref_cv:.2})"
     ));
     let mut cam_line = format!(
-        "  camera variety: yours slow-zoom={} 3d-tilt={} fast-snap={} static={} (of {} media) vs theirs {}",
+        "  camera variety: yours slow-zoom={} 3d-tilt={} fast-snap={} static={} (of {} media{}) vs theirs {}",
         edit_cam.slow_scale_drags,
         edit_cam.tilts_3d,
         edit_cam.fast_snaps,
         edit_cam.static_holds,
         edit_cam.media_layers,
+        match edit_cam.drawn {
+            0 => String::new(),
+            count => format!(", {count} drawn by programs, their moves not read"),
+        },
         fmt_mix(&ref_cams)
     );
     if zoom_drift_warning {
         cam_line.push_str(" | WARNING: repetitive slow zoom drift");
     }
-    lines.push(cam_line);
+    if purpose.pacing || purpose.structure {
+        lines.push(cam_line);
+    }
     let mut type_line = format!(
         "  typography layout: yours full-bleed={} corner-caption={} (of {} text{}) vs theirs text-card {:.0}% zone={} backdrop={}",
         edit_type.full_bleed_titles,
@@ -2506,7 +2579,9 @@ pub(crate) fn format_versus_dna_deltas(
     if corner_caption_warning {
         type_line.push_str(" | WARNING: monotone corner captions vs reference title cards");
     }
-    lines.push(type_line);
+    if purpose.words {
+        lines.push(type_line);
+    }
     if (edit_cuts_per_10s - ref_cuts_per_10s).abs() >= 2.0 || edit_shots.len() <= 2 {
         ops.push(format!(
             "compose {{from:\"dna\", ref:\"{}\"}}",
@@ -2522,7 +2597,7 @@ pub(crate) fn format_versus_dna_deltas(
         fmt_mix(&ref_trans)
     ));
 
-    lines.push(format!(
+    let palette = format!(
         "  oklab palette: yours {} L={:.2} chroma={:.2} contrast={:.2} vs theirs {} L={:.2} chroma={:.2} contrast={:.2} (dL={:+.2}, dC={:+.2}, dK={:+.2}; optics hal={:.2} grain={:.2})",
         edit_grade.polarity.as_str(),
         edit_grade.midtones.l,
@@ -2537,8 +2612,13 @@ pub(crate) fn format_versus_dna_deltas(
         contrast_delta,
         primary.grade.halation,
         primary.grade.grain
-    ));
-    if l_delta.abs() >= 0.08
+    );
+    if purpose.color {
+        lines.push(palette);
+    }
+    if !purpose.color {
+        // Nothing asks this film for the reference's light.
+    } else if l_delta.abs() >= 0.08
         || chroma_delta.abs() >= 0.04
         || contrast_delta.abs() >= 0.12
         || edit_grade.polarity != primary.grade.polarity
@@ -2546,7 +2626,7 @@ pub(crate) fn format_versus_dna_deltas(
         ops.push("color_match {to:\"dna\", optics:true}".to_string());
     }
 
-    lines.push(format!(
+    let lock = format!(
         "  motion/sound lock: theirs {:.0}bpm beat-lock {:.0}% (phase {:+.0}ms), J/L +{:.0}/-{:.0}ms (yours {} J/L layers of {} media), {} accents",
         primary.sound.bpm,
         primary.sound.beat_lock_ratio * 100.0,
@@ -2556,7 +2636,10 @@ pub(crate) fn format_versus_dna_deltas(
         edit_jl_layers,
         edit_audio_layers,
         primary.sound.accents.len()
-    ));
+    );
+    if purpose.sound {
+        lines.push(lock);
+    }
 
     // Always list all 4 ready 1-call transfer ops concisely so agents can act in 1 step.
     if ops.is_empty() {
@@ -2565,12 +2648,17 @@ pub(crate) fn format_versus_dna_deltas(
             primary.ref_id
         ));
     }
-    let ready_ops = [
-        format!("compose {{from:\"dna\", ref:\"{}\"}}", primary.ref_id),
-        "color_match {to:\"dna\", optics:true}".to_string(),
-        "set_font {from:\"dna\"}".to_string(),
-        "place_sounds {from:\"dna\"}".to_string(),
-    ];
+    let compose = format!("compose {{from:\"dna\", ref:\"{}\"}}", primary.ref_id);
+    let ready_ops: Vec<String> = [
+        (purpose.pacing || purpose.structure, compose.as_str()),
+        (purpose.color, "color_match {to:\"dna\", optics:true}"),
+        (purpose.words, "set_font {from:\"dna\"}"),
+        (purpose.sound, "place_sounds {from:\"dna\"}"),
+    ]
+    .into_iter()
+    .filter(|(wanted, _)| *wanted)
+    .map(|(_, op)| op.to_string())
+    .collect();
     lines.push(format!("  transfer ops: {}", ready_ops.join(" | ")));
 
     let data = json!({
@@ -2594,6 +2682,7 @@ pub(crate) fn format_versus_dna_deltas(
             "tilts3d": edit_cam.tilts_3d,
             "fastSnaps": edit_cam.fast_snaps,
             "staticHolds": edit_cam.static_holds,
+            "drawnByPrograms": edit_cam.drawn,
             "theirsMix": ref_cams,
             "zoomDriftWarning": zoom_drift_warning,
         },
@@ -2899,6 +2988,7 @@ mod tests {
             &[],
             std::slice::from_ref(&frames_a[0].1),
             std::slice::from_ref(&dna_b),
+            Purpose::ALL,
         );
         let joined = delta_lines.join("\n");
         assert!(joined.contains("oklab palette:"), "{joined}");
@@ -3060,6 +3150,11 @@ mod tests {
                     },
                     crate::ref_text::TextHit {
                         t: 8.2,
+                        text: "Built for real motion designers everywhere right now".to_string(),
+                        plain: true,
+                    },
+                    crate::ref_text::TextHit {
+                        t: 8.45,
                         text: "Built for real motion designers everywhere right now".to_string(),
                         plain: true,
                     },
@@ -3232,8 +3327,13 @@ mod tests {
         };
 
         let frame = solid_frame(96, 54, [40, 40, 48]);
-        let (lines, data) =
-            format_versus_dna_deltas(&doc, &[], &[frame], std::slice::from_ref(&ref_dna));
+        let (lines, data) = format_versus_dna_deltas(
+            &doc,
+            &[],
+            &[frame],
+            std::slice::from_ref(&ref_dna),
+            Purpose::ALL,
+        );
         let joined = lines.join("\n");
         assert!(joined.contains("hook(0-3.5s):"), "{joined}");
         assert!(
@@ -3252,7 +3352,14 @@ mod tests {
         if let Some(cap) = doc.scenes[0].layers.last_mut() {
             cap.visible = false;
         }
-        let (_, data) = format_versus_dna_deltas(&doc, &[], &[], &[ref_dna]);
+        let pacing = Purpose::of("pacing: bursts, then a hold", true);
+        let (lines, data) = format_versus_dna_deltas(&doc, &[], &[], &[ref_dna], pacing);
+        let joined = lines.join("\n");
+        assert!(joined.contains("  pacing: yours"), "{joined}");
+        assert!(
+            !joined.contains("oklab") && !joined.contains("color_match"),
+            "a reference saved for its pacing says nothing about light: {joined}"
+        );
         assert_eq!(data["typographyLayout"]["textLayers"], 0);
         assert_eq!(data["typographyLayout"]["cornerCaptionWarning"], false);
     }
