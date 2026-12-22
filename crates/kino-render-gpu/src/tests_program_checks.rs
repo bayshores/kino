@@ -542,8 +542,17 @@ fn a_cut_inside_a_program_counts_as_a_cut_and_its_picture_as_made() {
     let doc = two_pictures();
     let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
     let store = ProbeStore::new();
-    let cuts = kino_quality::drawn_cuts(&doc, &doc.scenes[0], &provider, 30.0, &store, None);
-    assert_eq!(cuts, [1.0]);
+    let pace = kino_quality::drawn_pace(&doc, &doc.scenes[0], &provider, 30.0, &store, None);
+    assert_eq!(pace.cuts, [1.0]);
+    // How much it changes is measured with the cuts: a lot over the cut, next to nothing before.
+    let moves = |from, to| {
+        pace.most_changed(from, to)
+            .map(kino_quality::DrawnPace::moves)
+    };
+    assert_eq!(
+        (moves(0.0, 0.4), moves(0.95, 1.05), moves(5.0, 6.0)),
+        (Some(false), Some(true), None)
+    );
 
     let mut ctx = CheckContext::new().with_frame_provider(&provider);
     ctx.measure_made = true;

@@ -41,6 +41,7 @@ mod depth_file;
 mod depth_op;
 mod direction_lock;
 mod doc_ops;
+mod drawn_film;
 pub mod edit;
 mod explore;
 mod explore_grow;
@@ -127,6 +128,7 @@ pub mod recorder;
 pub mod ref_dna;
 mod ref_fetch;
 mod ref_heard;
+mod ref_purpose;
 mod ref_replay;
 mod ref_said;
 mod ref_text;
@@ -3042,7 +3044,8 @@ mod tests {
         }
         svc.agent_state()
             .update(&pid, |state| {
-                let refs = json!({ "saved": ["r1", "r2"] });
+                let take = "color, type, sound: the whole look";
+                let refs = json!({ "saved": ["r1", "r2"], "takes": { "r1": take, "r2": take } });
                 state.extra.insert("references".into(), refs);
             })
             .await
@@ -10036,7 +10039,7 @@ done
         assert_eq!(references::scene_at(&[&one, &two], 3.5), (1, 1.5));
         assert_eq!(references::scene_at(&[&one, &two], 1.0), (0, 1.0));
         // Rows paired by place and kind of shot: the header counts them, each row
-        // says why its moment; their flat red and blue frames have no edges to compare softness.
+        // says why its moment; a reference saved for its pacing is not compared on its light.
         assert!(
             versus
                 .text
@@ -10046,8 +10049,7 @@ done
             versus.text
         );
         assert!(
-            versus.text.contains("\nsoftness: not compared, ")
-                && versus.text.contains("\naccent: "),
+            !versus.text.contains("\nsoftness: ") && !versus.text.contains("\naccent: "),
             "{}",
             versus.text
         );
@@ -10944,7 +10946,7 @@ done
             svc.call(ToolVerb::Library, input, CallerContext::for_channel("test"))
         };
         let copied = copy(format!("copy {pid}")).await.expect("copy");
-        let take = "library {topic:\"inspire\", name:\"save r1\", take:\"<structure, pacing, type, transitions or sound: what this edit takes>\"}";
+        let take = "library {topic:\"inspire\", name:\"save r1\", take:\"<structure, pacing, type, color, transitions or sound: what this edit takes>\"}";
         assert_eq!(
             copied.text,
             format!(

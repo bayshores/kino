@@ -155,7 +155,7 @@ async fn copy(
                 String::new()
             };
             format!(
-                " Say what this edit takes from {first}{more}: library {{topic:\"inspire\", name:\"save {first}\", take:\"<structure, pacing, type, transitions or sound: what this edit takes>\"}}."
+                " Say what this edit takes from {first}{more}: library {{topic:\"inspire\", name:\"save {first}\", take:\"<structure, pacing, type, color, transitions or sound: what this edit takes>\"}}."
             )
         }
         None => String::new(),

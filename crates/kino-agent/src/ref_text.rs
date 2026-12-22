@@ -958,6 +958,86 @@ pub(crate) fn measure_text_and_vision(
     (print, extract)
 }
 
+/// Whether a word read from a picture reads as a word: letters that can be said, in a case people
+/// write. Stray marks and half-drawn letters come back as "hN" or "lJ4ihnk".
+fn reads_as_word(word: &str) -> bool {
+    let core = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let letters: Vec<char> = (core.chars())
+        .filter(|c| !matches!(c, '\'' | '\u{2019}' | '-' | '.' | '&'))
+        .collect();
+    let bare = (letters.iter().collect::<String>())
+        .trim_matches(|c: char| c.is_numeric())
+        .to_string();
+    let count = bare.chars().count();
+    if !bare.chars().all(char::is_alphabetic) || count == 0 {
+        return false;
+    }
+    if !bare.is_ascii() {
+        return true;
+    }
+    if count < 2 {
+        return false;
+    }
+    let caps = bare.chars().all(|c| c.is_ascii_uppercase());
+    let low = bare.to_ascii_lowercase();
+    let vowel = |c: char| "aeiouy".contains(c);
+    if !low.contains(vowel) {
+        // NBA and CSS, not hnk.
+        return caps && count <= 5;
+    }
+    // A capital inside a word follows two small letters (YouTube) or opens a name (iPhone).
+    let kinds: Vec<bool> = bare.chars().map(|c| c.is_ascii_uppercase()).collect();
+    let cased = caps
+        || (1..kinds.len()).all(|at| {
+            !kinds[at]
+                || (at >= 2 && !kinds[at - 1] && !kinds[at - 2])
+                || (at == 1 && count >= 4 && (low.starts_with('i') || low.starts_with('e')))
+        });
+    let run = low.split(vowel).map(str::len).max().unwrap_or(0);
+    let tail = low.rsplit(vowel).next().unwrap_or("");
+    cased && run <= 5 && !(tail.len() >= 3 && tail.starts_with('h'))
+}
+
+/// The hits with only the words that read as words and were read in more than one frame. Numbers
+/// stay beside such a word.
+pub(crate) fn clear_text(hits: &[TextHit]) -> Vec<TextHit> {
+    let key = |word: &str| {
+        (word.chars().filter(|c| c.is_alphanumeric()))
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for hit in hits {
+        let words: HashSet<String> = hit.text.split_whitespace().map(key).collect();
+        for word in words {
+            *seen.entry(word).or_default() += 1;
+        }
+    }
+    let twice = |word: &str| seen.get(&key(word)).is_some_and(|count| *count >= 2);
+    (hits.iter())
+        .map(|hit| {
+            let words = || hit.text.split_whitespace().filter(|word| twice(word));
+            let small = |word: &str| {
+                let key = key(word);
+                matches!(key.as_str(), "a" | "i")
+                    || (!key.is_empty() && key.chars().all(char::is_numeric))
+            };
+            let text = if words().any(reads_as_word) {
+                words()
+                    .filter(|word| reads_as_word(word) || small(word))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                String::new()
+            };
+            TextHit {
+                text,
+                ..hit.clone()
+            }
+        })
+        .collect()
+}
+
 /// Keep a bounded list of sampled OCR hits (and plain-frame markers) for auto Reel Study labeling.
 fn collect_text_hits(samples: &[Sample], limit: usize) -> Vec<TextHit> {
     if limit == 0 {
@@ -1413,6 +1493,35 @@ mod tests {
 
     /// Text track and reveal counting cases: a title in place, a line typed on, and a
     /// caption that swaps words.
+    #[test]
+    fn only_words_that_read_as_words_and_stay_are_kept() {
+        let hits = |texts: &[&str]| -> Vec<String> {
+            let hits: Vec<TextHit> = (texts.iter().enumerate())
+                .map(|(i, text)| TextHit {
+                    t: i as f64 * 0.25,
+                    text: text.to_string(),
+                    plain: true,
+                })
+                .collect();
+            clear_text(&hits).into_iter().map(|hit| hit.text).collect()
+        };
+        let noise = [
+            "hN", "hN", "hlk", "hlk", "'A hnk", "'A hnk", ".L Thnk", ".L Thnk", ".lJ4ihnk",
+            ".lJ4ihnk", ".hiihlk", ".hiihlk",
+        ];
+        assert_eq!(hits(&noise), [""; 12]);
+        let title = "Made by a friend, 3 YouTube tips";
+        assert_eq!(hits(&["Mxde", title, title]), ["", title, title]);
+        assert_eq!(hits(&["Strengths", "NBA", "NBA"]), ["", "NBA", "NBA"]);
+        assert_eq!(
+            hits(&["\u{6771}\u{4eac}", "\u{6771}\u{4eac}"])
+                .concat()
+                .chars()
+                .count(),
+            4
+        );
+    }
+
     #[test]
     fn text_tracks_and_reveals_count_as_the_original() {
         assert!(same_line("Hello world", "hello worl"));

@@ -703,6 +703,33 @@ fn pixel_luma_jump_and_frozen_picture_and_dark_under_title_and_busy() {
         );
     }
 
+    // The picture opens at 0.6 s and shows the white scene behind it until the panel starts.
+    scene_j.background = Paint::solid("#ffffff");
+    doc_j.scenes = vec![scene_j.clone()];
+    let opening = FnFrameProvider {
+        func: |_sid, t, w, h| {
+            let mut frame = solid_frame(w, h, 90, 90, 90, 255);
+            if (0.59..0.99).contains(&t) {
+                let open = frame.pixels.len() / 4;
+                frame.pixels[..open].fill(255);
+            }
+            Ok(frame)
+        },
+    };
+    let options = CheckOptions {
+        codes: Some(vec!["luma_jump".to_string()]),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let ctx_o = CheckContext::new().with_frame_provider(&opening);
+    let rep_o = check_scene(&doc_j, &scene_j, &options, &ctx_o).unwrap();
+    let hole = (rep_o.findings.iter())
+        .find(|f| f.message.contains("empty background"))
+        .unwrap_or_else(|| panic!("{:?}", rep_o.findings));
+    assert_eq!((hole.at, hole.until), (Some(0.6), Some(1.0)), "{hole:?}");
+    assert!(hole.message.contains("starts only at 1 s"), "{hole:?}");
+
     let busy = FnFrameProvider {
         func: |_sid, _t, w, h| Ok(checkerboard_frame(w, h)),
     };
@@ -832,6 +859,25 @@ fn pixel_script_layer_and_reference_range() {
     assert_eq!(
         drift.measured.as_deref(),
         Some("text on screen 0% (reference 60%); big type on screen 0% (reference 50%)")
+    );
+    // A title a program draws from a hidden text layer is text on screen while the program shows.
+    let mut title = make_text_layer("name", "NIGHT MOTH", 0.0, 0.0, 140.0, 0.0, 2.0, 2.0);
+    title.visible = false;
+    let mut plate = create_layer(LayerType::Rectangle);
+    plate.id = "plate".to_string();
+    let program = json!({"id": "p1", "name": "draws it", "kind": "effect", "effect": "program",
+        "easing": "linear", "start": 0, "duration": 1.2, "inputs": {"ink": "name"},
+        "code": "//! input ink\nfn paint(uv: vec2f) -> vec4f { return ink(uv); }"});
+    plate.animations = make_show_hide("plate", 0.0, 1.2, 2.0);
+    (plate.animations).push(serde_json::from_value(program).unwrap());
+    let (mut drawn_doc, mut drawn) = make_doc_and_scene(2.0);
+    drawn.layers = vec![plate, title];
+    drawn_doc.scenes = vec![drawn.clone()];
+    let rep = check_scene(&drawn_doc, &drawn, &drift_opts, &ctx).unwrap();
+    assert!(
+        rep.findings.iter().all(|f| f.rule != "reference_drift"),
+        "{:?}",
+        rep.findings
     );
     // Its motion rows (textOnly, still, camera, hold), from flow on pairs of frames 1/12 s apart
     // every half second: a reader that sees no motion makes the 2 s scene's 4 pairs all still.

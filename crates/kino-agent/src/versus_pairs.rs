@@ -21,7 +21,7 @@ use regex_lite::Regex;
 /// What each kind is called in a row (KIND_WORDS).
 pub(crate) fn kind_words(kind: &str) -> &'static str {
     match kind {
-        "app" => "app recording",
+        "app" => "app or flat graphics",
         "type" => "type on a plain frame",
         "device" => "phone in hand",
         "end" => "end card",

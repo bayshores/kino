@@ -672,10 +672,12 @@ pub(crate) fn stale_critic_notes(state: &AgentState, scene: &Scene) -> Vec<Strin
 }
 
 /// The direction a critic judges by: the idea, the story spine and style bible, else the brief.
-fn critique_direction(state: &AgentState) -> (Vec<String>, Vec<Value>) {
+/// What the film is made of comes from its document, not from what the brief guessed.
+fn critique_direction(state: &AgentState, scene: &Scene) -> (Vec<String>, Vec<Value>) {
     let style = style_of(state);
     let spine = spine_of(&style);
     let mut lines = idea_lines(&style);
+    lines.push(format!("Made of: {}", crate::drawn_film::made_of(scene)));
     if !spine.is_empty() {
         lines.push("Story spine (each beat's purpose):".to_string());
         for beat in &spine {
@@ -701,7 +703,9 @@ fn critique_direction(state: &AgentState) -> (Vec<String>, Vec<Value>) {
     } else {
         lines.push("Brief (no story spine yet):".to_string());
         let brief = state.brief.clone().unwrap_or(Value::Null);
-        for (key, field) in brief["fields"].as_object().into_iter().flatten().take(8) {
+        let guessed = |key: &str, field: &Value| key == "made_from" && field["by"] != "you";
+        let fields = brief["fields"].as_object().into_iter().flatten();
+        for (key, field) in fields.filter(|(key, field)| !guessed(key, field)).take(8) {
             let value = field["text"].as_str().or_else(|| field.as_str());
             if let Some(value) = value {
                 lines.push(format!("  {key}: {}", clip(value, 200)));
@@ -972,7 +976,7 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
         }
     }
 
-    let (direction, spine) = critique_direction(&state);
+    let (direction, spine) = critique_direction(&state, &scene);
     let open_notes: Vec<&Value> = {
         let open: Vec<&Value> = state
             .notes
@@ -1025,6 +1029,7 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
         fps: None,
         reuse: true,
     };
+    let pace = crate::check::drawn_pace_for(svc, &doc, &scene).await;
     let trace = create_check_view(&doc, &scene.id, &view_options)
         .map(|view| {
             motion_look_text(
@@ -1035,12 +1040,20 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
                 to,
                 &report.findings,
                 &codes,
+                pace.clone(),
             )
         })
         .map_err(|e| {
             AgentError::Internal(format!("the motion trace could not read the scene: {e}"))
         })?;
-    let seams = cut_times(&scene, from, to);
+    let mut seams = cut_times(&scene, from, to);
+    let near = |a: f64, b: f64| (a - b).abs() < 0.1;
+    let inside = |cut: &f64| *cut > from && *cut < to;
+    let inner: Vec<f64> = (pace.cuts.iter().copied())
+        .filter(|cut| inside(cut) && !seams.iter().any(|seam| near(*seam, *cut)))
+        .collect();
+    seams.extend(inner);
+    seams.sort_by(f64::total_cmp);
     let mut moments = critique_times(&finding_times, &spine, duration);
     moments.retain(|(t, _)| in_range(*t));
     moments.truncate(36);

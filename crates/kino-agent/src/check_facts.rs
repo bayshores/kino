@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AgentService;
 use crate::brief::{BriefState, load_brief};
+use crate::ref_purpose::{Purpose, has_footage};
 use crate::stage_media::StageMedia;
 
 /// Brief fields the person's own words are checked against (`request_unmet`).
@@ -341,13 +342,15 @@ fn gather_inner(
     let data_dir = &svc.config().data_dir;
     let saved = crate::references::saved_refs(state);
     facts.seen_refs = seen_refs(&saved);
+    let footage = has_footage(doc);
     for id in saved.saved {
         let Some(record) =
             crate::references::read_record(data_dir, &id).filter(|record| record.duration > 0.0)
         else {
             continue;
         };
-        facts.range_refs.push(range_ref(&id, record));
+        let purpose = Purpose::saved(state, &id, footage);
+        facts.range_refs.push(purpose.only(range_ref(&id, record)));
         facts.saved_ref_ids.push(id);
     }
     // Measures on the render run only when a saved reference has its motion measured.

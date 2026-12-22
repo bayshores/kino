@@ -25,7 +25,7 @@ const LAYER_SHARE: f64 = 0.25;
 type Frames = [(usize, RgbaFrame)];
 
 /// The share of the pixels that differ between two pictures.
-fn changed(a: &RgbaFrame, b: &RgbaFrame) -> f64 {
+pub(crate) fn changed(a: &RgbaFrame, b: &RgbaFrame) -> f64 {
     apart(a, b, MOVED_LEVELS).len() as f64 * 4.0 / a.pixels.len().max(4) as f64
 }
 

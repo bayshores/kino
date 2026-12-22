@@ -43,8 +43,8 @@ pub use pixels::{
     slab_share,
 };
 pub use programs::{
-    ProbeStore, ProgramCost, ProgramFacts, ProgramReport, ProgramTime, drawn_cuts, has_program,
-    printed_texts,
+    DrawnPace, ProbeStore, ProgramCost, ProgramFacts, ProgramReport, ProgramTime, drawn_cuts,
+    drawn_pace, has_program, printed_texts,
 };
 pub use signatures::{
     LayoutMoment, LayoutShape, LayoutSignature, MIN_SHOTS, SIGNATURE_VERSION, STRUCTURE_VERSION,

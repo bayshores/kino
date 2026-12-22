@@ -25,7 +25,8 @@ const RIGHT: u32 = 16;
 const TILES: usize = 10;
 const PITCH_ROWS: u32 = 260;
 const LANE: u32 = 34;
-const MOST_LANES: usize = 10;
+/// Layers on one page.
+const MOST_LANES: usize = 16;
 const LOWEST: f64 = 30.0;
 const HIGHEST: f64 = 16_000.0;
 /// A sound this near a cut (s) is heard as on it.
@@ -297,6 +298,29 @@ fn words(sheet: &Sheet) -> String {
     lines.join("\n")
 }
 
+/// Which page of layers is drawn, and lines that name the layers that are not on it.
+fn lane_page(names: &[String], silent: &[String], asked: Option<u64>) -> (usize, Vec<String>) {
+    let pages = names.len().div_ceil(MOST_LANES).max(1);
+    let page = (asked.unwrap_or(1) as usize).clamp(1, pages);
+    let mut lines = Vec::new();
+    if pages > 1 {
+        let first = (page - 1) * MOST_LANES;
+        let last = names.len().min(first + MOST_LANES);
+        let next = page % pages + 1;
+        let rest = names[..first].iter().chain(&names[last..]);
+        lines.push(format!(
+            "layers {} to {last} of {} are drawn; look {{mode:\"audio\", page:{next}}} draws more. Not on this page: {}",
+            first + 1,
+            names.len(),
+            rest.map(String::as_str).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !silent.is_empty() {
+        lines.push(format!("no sound in these seconds: {}", silent.join(", ")));
+    }
+    (page, lines)
+}
+
 /// Draws the sheet, and says in words what it shows.
 pub(crate) async fn look_audio(
     svc: &AgentService,
@@ -323,7 +347,7 @@ pub(crate) async fn look_audio(
     let media = StageMedia::new(svc.media());
     let library = svc.media().as_ref().clone();
     let (doc, copy) = (doc.clone(), scene.clone());
-    let mut sheet = tokio::task::spawn_blocking(move || {
+    let (mut sheet, silent) = tokio::task::spawn_blocking(move || {
         let scene = &copy;
         let cache = DecodedClipCache::default_budget();
         let bad = |e: String| AgentError::Internal(format!("the sound could not be read: {e}"));
@@ -334,12 +358,15 @@ pub(crate) async fn look_audio(
         .map_err(bad)?;
         let rate = mix.len() as f64 / (span.1 - span.0);
         let mut rows = Vec::new();
+        let mut silent = Vec::new();
         for (id, name) in lanes {
             let samples = heard(&library, &only(scene, |l| l.id == id), &cache, span);
             let samples = samples.map_err(bad)?;
             // A clip with no sound of its own, or none in these seconds, has nothing to draw.
             if samples.iter().any(|v| v.abs() > 0.0005) {
                 rows.push(Lane { name, samples });
+            } else {
+                silent.push(name);
             }
         }
         let half: Vec<f32> = mix
@@ -357,7 +384,7 @@ pub(crate) async fn look_audio(
             .map(|i| span.0 + (span.1 - span.0) * (i as f64 + 0.5) / TILES as f64)
             .collect();
         let (frames, ..) = crate::look::render_times(&media, &doc, scene, &times, 240, false)?;
-        Ok::<_, AgentError>(Sheet {
+        let sheet = Sheet {
             span,
             rate,
             mix,
@@ -367,7 +394,8 @@ pub(crate) async fn look_audio(
                 .collect(),
             cuts,
             frames,
-        })
+        };
+        Ok::<_, AgentError>((sheet, silent))
     })
     .await
     .map_err(|e| AgentError::Internal(format!("the sound worker failed: {e}")))??;
@@ -389,15 +417,20 @@ pub(crate) async fn look_audio(
         ));
     }
     let layers = sheet.lanes.len();
-    sheet.lanes.truncate(MOST_LANES);
+    let names: Vec<String> = sheet.lanes.iter().map(|lane| lane.name.clone()).collect();
+    let (page, left_out) = lane_page(&names, &silent, input["page"].as_u64());
+    let first = (page - 1) * MOST_LANES;
+    sheet.lanes = (sheet.lanes.into_iter())
+        .skip(first)
+        .take(MOST_LANES)
+        .collect();
     let image = draw(&sheet)?;
     let dir = &svc.config().data_dir;
     let path = crate::look::cache_picture(dir, project_id, "audio", rev, &image)?;
     let mut text = format!("{head}\n{}", words(&sheet));
-    if layers > MOST_LANES {
-        text.push_str(&format!(
-            "\n{MOST_LANES} of {layers} layers are drawn: layer:<name> draws one"
-        ));
+    for line in left_out {
+        text.push('\n');
+        text.push_str(&line);
     }
     let starts: Vec<f64> = sheet.starts.iter().map(|(at, _)| *at).collect();
     Ok(ToolResponse::ok(
@@ -433,5 +466,21 @@ mod tests {
         assert!((middle + 9.0).abs() < 1.0, "{low} {middle} {high}");
         assert!(low < -50.0 && high < -50.0, "{low} {high}");
         assert_eq!(silent_cuts(&[1.0, 2.0], &[1.05, 2.2]), [2.0]);
+    }
+
+    #[test]
+    fn every_layer_is_drawn_on_some_page_and_the_others_are_named() {
+        let names: Vec<String> = (1..=18).map(|i| format!("hit {i}")).collect();
+        assert_eq!(lane_page(&names[..12], &[], None), (1, Vec::new()));
+        let (page, lines) = lane_page(&names, &["pad".into()], None);
+        assert_eq!(page, 1);
+        assert_eq!(
+            lines,
+            [
+                "layers 1 to 16 of 18 are drawn; look {mode:\"audio\", page:2} draws more. Not on this page: hit 17, hit 18",
+                "no sound in these seconds: pad"
+            ]
+        );
+        assert!(lane_page(&names, &[], Some(2)).1[0].starts_with("layers 17 to 18 of 18"));
     }
 }

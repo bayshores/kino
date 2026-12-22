@@ -15,8 +15,8 @@ use crate::flashing::{Cells, flashes_in};
 use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
 use crate::types::{
-    CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ScriptIssue,
-    Severity, TextEntrances,
+    CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ReferenceSpec,
+    ScriptIssue, Severity, TextEntrances,
 };
 
 /// Rendered RGBA frame buffer passed to pixel quality analyzers.
@@ -1831,6 +1831,15 @@ pub fn check_luma_jump(
                     .any(|&(a, b)| points[j].0 <= b + 0.1 && points[i].0 >= a - 0.1)
                 {
                     flagged.push((points[j].0, points[i].0));
+                    let hole = item_id.as_deref().and_then(|id| {
+                        let next = view.item_by_id(id)?;
+                        let span = (points[j].0, points[i].0);
+                        hole_before(view, ctx, provider, &req, next, span)
+                    });
+                    if let Some(finding) = hole {
+                        findings.push(finding);
+                        break 'outer;
+                    }
                     let mut f = Finding::new(
                         "luma_jump",
                         Severity::Error,
@@ -1860,6 +1869,93 @@ pub fn check_luma_jump(
         }
     }
     findings
+}
+
+/// A hole shows at least this much of the picture, for no longer than this (s).
+const HOLE_SHARE: f64 = 0.05;
+const HOLE_TIME: f64 = 1.5;
+
+/// The scene's empty background showing for a moment, from when the picture stops covering it
+/// until `next` starts inside `span`. A background that was bare all along is a plain backdrop.
+fn hole_before(
+    view: &CheckView,
+    ctx: &CheckContext<'_>,
+    provider: &CachedFrameProvider<'_>,
+    req: &RenderFrameRequest,
+    next: &ViewItem,
+    (before, after): (f64, f64),
+) -> Option<Finding> {
+    let shown = |index: f64| {
+        let last = next.samples.opacity.len() - 1;
+        next.samples.opacity[(index.max(0.0) as usize).min(last)]
+    };
+    if shown((after * view.fps - 1e-6).ceil()) <= shown((before * view.fps + 1e-6).floor()) {
+        return None;
+    }
+    let colors = paint_colors(view.background.as_ref());
+    let [color] = colors.as_slice() else {
+        return None;
+    };
+    let empty = hex_rgba(color)?;
+    let bare = |t: f64| -> Option<f64> {
+        let frame = provider.render_with_options(&view.scene_id, t, req).ok()?;
+        let count = (0..frame.width * frame.height)
+            .filter(|at| {
+                let pixel = frame.pixel(at % frame.width, at / frame.width);
+                !inks(pixel, empty, INK_LEVELS)
+            })
+            .count();
+        Some(count as f64 / f64::from(frame.width * frame.height))
+    };
+    let (open, closed) = (bare(before)?, bare(after)?);
+    if open - closed < HOLE_SHARE {
+        return None;
+    }
+    let fps = ctx.output_fps.max(1.0);
+    let last = (before * fps).round() as i64;
+    let first = (last - (HOLE_TIME * fps) as i64).max(0);
+    let mut from = None;
+    for k in (first..last).rev() {
+        if bare(k as f64 / fps)? <= closed + HOLE_SHARE / 5.0 {
+            from = Some((k + 1) as f64 / fps);
+            break;
+        }
+    }
+    let from = sec(from?);
+    let show = (view.tweens.iter()).find(|tween| {
+        tween.item_id == next.id
+            && tween.kind == "show"
+            && tween.start > before - 0.1
+            && tween.start <= after + 0.1
+    });
+    let starts = sec(show.map_or(after, |tween| tween.start));
+    let name = ctx.format_item_name(Some(&next.name));
+    let fix = match show {
+        Some(tween) => FixSpec::Tween {
+            tween_id: tween.id.clone(),
+            item_id: next.id.clone(),
+            properties: [("start".to_string(), json!(from))].into(),
+            auto: false,
+            why: Some(format!("starts {name} at {from} s, when the hole opens")),
+        },
+        None => FixSpec::hint(format!("Start {name} at {from} s, when the hole opens.")),
+    };
+    Some(
+        Finding::new(
+            "luma_jump",
+            Severity::Error,
+            format!(
+                "The scene's empty background ({color}) shows through from {from} s: {name} starts only at {starts} s."
+            ),
+        )
+        .with_span(from, starts)
+        .with_measured(
+            format!("{}% of the picture is bare", (open * 100.0).round() as i32),
+            "covered until the next layer starts",
+        )
+        .with_item(next.id.clone())
+        .with_fix(fix),
+    )
 }
 
 /// At least this share of the picture switches in the one frame of a cut.
@@ -3244,18 +3340,22 @@ fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
     let samples = view.times.len().max(1) as f64;
     let shown = |t: &ViewItem, i: usize| t.samples.opacity.get(i).is_some_and(|o| *o >= 0.5);
     let text_frames = (0..view.times.len())
-        .filter(|&i| texts.iter().any(|t| shown(t, i)))
+        .filter(|&i| {
+            texts.iter().any(|t| shown(t, i))
+                || (view.program_prints.iter()).any(|print| view.print_shown(print, i))
+        })
         .count();
     let big_min = BIG_TEXT * view.height;
-    let readable = |t: &ViewItem| {
-        let letters = t.text.as_deref().unwrap_or("");
-        letters.chars().filter(|c| c.is_alphanumeric()).count() >= 2
-    };
+    let readable = |words: &str| words.chars().filter(|c| c.is_alphanumeric()).count() >= 2;
     let big_frames = (0..view.times.len())
         .filter(|&i| {
             texts.iter().any(|t| {
                 let scale = t.samples.scale.get(i).copied().unwrap_or(1.0) as f64;
-                shown(t, i) && readable(t) && t.font_size.unwrap_or(0.0) * scale >= big_min
+                shown(t, i)
+                    && readable(t.text.as_deref().unwrap_or(""))
+                    && t.font_size.unwrap_or(0.0) * scale >= big_min
+            }) || (view.program_prints.iter()).any(|print| {
+                print.size >= big_min && readable(&print.words) && view.print_shown(print, i)
             })
         })
         .count();
@@ -3278,7 +3378,7 @@ fn render_text_print(view: &CheckView) -> ReferenceFingerprint {
         text_share: Some(text_frames as f64 / samples),
         big_share: Some(big_frames as f64 / samples),
         entrances: Some(TextEntrances {
-            total: entered.len(),
+            total: entered.len() + view.program_prints.len(),
             words: entered.iter().filter(|(_, words)| *words).count(),
         }),
         ..ReferenceFingerprint::default()
@@ -3344,7 +3444,8 @@ fn measure_render_motion(
             item.samples.opacity.get(index).is_some_and(|o| *o >= 0.5)
                 && letters.chars().filter(|c| c.is_alphanumeric()).count() >= 2
                 && item.font_size.unwrap_or(0.0) * scale >= readable_min
-        })
+        }) || (view.program_prints.iter())
+            .any(|print| print.size >= readable_min && view.print_shown(print, index))
     };
     let mut text_only = 0usize;
     for &(a, b) in &pairs {
@@ -3499,13 +3600,16 @@ pub fn check_reference_range(
         .iter()
         .filter_map(|r| r.fingerprint.as_ref()?.brightness)
         .collect();
-    if brights.len() < RANGE_REFS || view.duration <= 0.0 {
+    // A reference saved for one part of the film has only the measures of that part.
+    let measured = |r: &&ReferenceSpec| r.fingerprint.is_some();
+    if ctx.range_refs.iter().filter(measured).count() < RANGE_REFS || view.duration <= 0.0 {
         return Vec::new();
     }
+    let looks = brights.len() >= RANGE_REFS;
     let names = ctx
         .range_refs
         .iter()
-        .filter(|r| r.fingerprint.as_ref().and_then(|f| f.brightness).is_some())
+        .filter(measured)
         .map(|r| r.id.as_str())
         .collect::<Vec<_>>()
         .join(", ");
@@ -3519,6 +3623,9 @@ pub fn check_reference_range(
     }
     if times.is_empty() {
         times.push(view.duration * 0.5);
+    }
+    if !looks {
+        times.clear();
     }
 
     let (w, h) = scaled_dims(view, MOTION_WIDTH);
@@ -3553,7 +3660,8 @@ pub fn check_reference_range(
         .collect();
     if !ref_text_rates.is_empty() {
         let near = crate::rules::reference_voice::near;
-        let texts = view.reading_texts().len() as f64 / view.duration * 10.0;
+        let texts = view.reading_texts().len() + view.program_prints.len();
+        let texts = texts as f64 / view.duration * 10.0;
         let low = ref_text_rates.iter().copied().fold(f64::INFINITY, f64::min);
         let high = ref_text_rates
             .iter()

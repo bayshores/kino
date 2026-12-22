@@ -8,7 +8,8 @@ use std::sync::Arc;
 use kino_audio_plan::peaks;
 use kino_ops::{OperationContext, apply_operations};
 use kino_quality::{
-    CheckContext, CheckOptions, CheckReport, Finding, Severity, blocks_final, check_scene,
+    CheckContext, CheckOptions, CheckReport, DrawnPace, Finding, Severity, blocks_final,
+    check_scene,
 };
 use kino_render_gpu::GpuFrameProvider;
 use kino_schema::{CheckWaiver, Document, Scene};
@@ -592,32 +593,37 @@ fn ends_likeness_for(
 /// the oldest out first).
 static PROGRAM_PROBES: kino_quality::ProbeStore = kino_quality::ProbeStore::new();
 
-/// Where the programs of `scene` draw another picture (`kino_quality::drawn_cuts`): kept, else read
-/// now. Empty without a program or a GPU.
-pub(crate) fn drawn_cuts(svc: &AgentService, doc: &Document, scene: &Scene) -> Vec<f64> {
+/// The cuts and the movement the programs of `scene` draw (`kino_quality::drawn_pace`): kept, else
+/// read now. Empty without a program or a GPU.
+pub(crate) fn drawn_pace(svc: &AgentService, doc: &Document, scene: &Scene) -> DrawnPace {
     if !kino_quality::has_program(doc, scene) {
-        return Vec::new();
+        return DrawnPace::default();
     }
     let media = Arc::new(StageMedia::new(svc.media()));
     let rate = doc.fps.map_or(30.0, |fps| fps.as_f64());
     crate::shot_fix_ops::on_big_stack(|| {
         let Ok(compositor) = media.compositor(doc) else {
-            return Vec::new();
+            return DrawnPace::default();
         };
         let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
             .with_external(Arc::clone(&media) as _);
         let shelf = PictureFolder::new(&doc.id, media.library());
-        kino_quality::drawn_cuts(doc, scene, &provider, rate, &PROGRAM_PROBES, Some(&shelf))
+        kino_quality::drawn_pace(doc, scene, &provider, rate, &PROGRAM_PROBES, Some(&shelf))
     })
 }
 
 /// [`drawn_cuts`] for an async answer.
 pub(crate) async fn drawn_cuts_for(svc: &AgentService, doc: &Document, scene: &Scene) -> Vec<f64> {
+    drawn_pace_for(svc, doc, scene).await.cuts
+}
+
+/// [`drawn_pace`] for an async answer.
+pub(crate) async fn drawn_pace_for(svc: &AgentService, doc: &Document, scene: &Scene) -> DrawnPace {
     if !kino_quality::has_program(doc, scene) {
-        return Vec::new();
+        return DrawnPace::default();
     }
     let (svc, doc, scene) = (svc.clone(), doc.clone(), scene.clone());
-    tokio::task::spawn_blocking(move || drawn_cuts(&svc, &doc, &scene))
+    tokio::task::spawn_blocking(move || drawn_pace(&svc, &doc, &scene))
         .await
         .unwrap_or_default()
 }

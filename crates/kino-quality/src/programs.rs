@@ -105,18 +105,20 @@ pub struct ProgramReport {
     pub flashes: Vec<FlashSpan>,
     /// Where the drawn picture becomes another one and no other layer's timing says so, in seconds.
     pub cuts: Vec<f64>,
+    /// How much the picture changes from step to step ([`DrawnPace::changed`]).
+    pub changed: Vec<(f64, f64, f64)>,
     /// Why some pictures could not be drawn, for a reason other than a program's own error.
     pub unchecked: Option<String>,
     /// Seconds a program is on, and how many of them were read at the output rate.
     pub seconds: (f64, f64),
 }
 
-/// Kept reports, and the cuts alone for those who ask no more: the newest [`ProbeStore::MOST`] of
+/// Kept reports, and the pace alone for those who ask no more: the newest [`ProbeStore::MOST`] of
 /// each, the oldest out first.
 #[derive(Default)]
 pub struct ProbeStore {
     kept: Mutex<Vec<(u64, Arc<ProgramReport>)>>,
-    cuts: Mutex<Vec<(u64, Vec<f64>)>>,
+    paces: Mutex<Vec<(u64, DrawnPace)>>,
 }
 
 fn kept_at<T: Clone>(list: &Mutex<Vec<(u64, T)>>, key: u64) -> Option<T> {
@@ -140,7 +142,7 @@ impl ProbeStore {
     pub const fn new() -> Self {
         Self {
             kept: Mutex::new(Vec::new()),
-            cuts: Mutex::new(Vec::new()),
+            paces: Mutex::new(Vec::new()),
         }
     }
 }
@@ -216,6 +218,44 @@ pub fn printed_texts(scene: &Scene) -> Vec<(String, String)> {
         }
     }
     found
+}
+
+/// The words one program draws, from text layers it reads that show no words of their own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramPrint {
+    pub program: String,
+    pub words: String,
+    /// The largest type size among them.
+    pub size: f64,
+}
+
+/// One entry for each program that draws words no visible text layer shows.
+pub(crate) fn program_prints(scene: &Scene) -> Vec<ProgramPrint> {
+    let find = |id: &str| scene.layers.iter().find(|layer| layer.id == id);
+    let hidden = |layer: &kino_schema::Layer| {
+        !layer.visible
+            || (layer.parent_id.as_deref())
+                .and_then(find)
+                .is_some_and(|group| !group.visible)
+    };
+    let mut prints: Vec<ProgramPrint> = Vec::new();
+    for (program, text) in printed_texts(scene) {
+        let Some(layer) = find(&text).filter(|layer| hidden(layer)) else {
+            continue;
+        };
+        match prints.iter_mut().find(|print| print.program == program) {
+            Some(print) => {
+                print.words = format!("{} {}", print.words, layer.text);
+                print.size = print.size.max(layer.font_size);
+            }
+            None => prints.push(ProgramPrint {
+                program,
+                words: layer.text.clone(),
+                size: layer.font_size,
+            }),
+        }
+    }
+    prints
 }
 
 /// The share of the picture a program changes near a time: its compared moment nearest to it.
@@ -693,10 +733,53 @@ fn cuts_among(probe: &mut Probe<'_>, frames: &[(usize, RgbaFrame)], rate: f64) -
     (cuts_in(probe.view, &all, rate), ran_out)
 }
 
-/// Where the picture of a scene with programs becomes another one inside a layer, in seconds: for
-/// an answer that counts shots and needs nothing else of the programs. Taken from what is kept,
-/// else read from tiny frames, one each [`MOTION_STEP`] and all of them where the picture changes. A
-/// long fast montage changes everywhere: it is read from the frames a check draws.
+/// What the picture of a scene with programs does over time, read from tiny frames of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DrawnPace {
+    /// Where it becomes another picture inside a layer, in seconds.
+    pub cuts: Vec<f64>,
+    /// The share of the picture that differs between two moments about [`MOTION_STEP`] apart:
+    /// (from, to, share). No entry where no program draws the picture.
+    pub changed: Vec<(f64, f64, f64)>,
+}
+
+impl DrawnPace {
+    /// The most the picture changes between two moments that touch `from..to`, or `None` when no
+    /// program draws there.
+    pub fn most_changed(&self, from: f64, to: f64) -> Option<f64> {
+        (self.changed.iter())
+            .filter(|(start, end, _)| *start < to && *end > from)
+            .map(|change| change.2)
+            .reduce(f64::max)
+    }
+
+    /// Whether that much is seen as movement.
+    pub fn moves(share: f64) -> bool {
+        share >= MOVED_SHARE
+    }
+}
+
+/// How much the picture changes from one frame to the next that is `step` frames or more later.
+/// Two moments with a stretch between them that was not drawn are not compared.
+fn changes_in(frames: &[(usize, RgbaFrame)], step: usize, rate: f64) -> Vec<(f64, f64, f64)> {
+    let mut found = Vec::new();
+    let mut last: Option<&(usize, RgbaFrame)> = None;
+    for frame in frames {
+        if let Some(before) = last {
+            if frame.0 - before.0 < step.max(1) {
+                continue;
+            }
+            if frame.0 - before.0 <= step * 2 {
+                let share = crate::drawn_cuts::changed(&before.1, &frame.1);
+                found.push((before.0 as f64 / rate, frame.0 as f64 / rate, share));
+            }
+        }
+        last = Some(frame);
+    }
+    found
+}
+
+/// The times of the cuts a program draws ([`drawn_pace`]).
 pub fn drawn_cuts(
     document: &Document,
     scene: &Scene,
@@ -705,12 +788,27 @@ pub fn drawn_cuts(
     store: &ProbeStore,
     shelf: Option<&dyn PictureShelf>,
 ) -> Vec<f64> {
+    drawn_pace(document, scene, provider, rate, store, shelf).cuts
+}
+
+/// The cuts and the movement a scene's programs draw: for an answer that counts shots or says
+/// where the picture moves, and needs nothing else of the programs. Taken from what is kept,
+/// else read from tiny frames, one each [`MOTION_STEP`] and all of them where the picture changes. A
+/// long fast montage changes everywhere: it is read from the frames a check draws.
+pub fn drawn_pace(
+    document: &Document,
+    scene: &Scene,
+    provider: &dyn FrameProvider,
+    rate: f64,
+    store: &ProbeStore,
+    shelf: Option<&dyn PictureShelf>,
+) -> DrawnPace {
     if !has_program(document, scene) {
-        return Vec::new();
+        return DrawnPace::default();
     }
     let key = key_of(document, &scene.id, rate, None);
-    if let Some(cuts) = kept_at(&store.cuts, key) {
-        return cuts;
+    if let Some(pace) = kept_at(&store.paces, key) {
+        return pace;
     }
     let options = CheckViewOptions {
         fps: None,
@@ -718,7 +816,7 @@ pub fn drawn_cuts(
         fonts: None,
     };
     let Ok(view) = create_check_view(document, &scene.id, &options) else {
-        return Vec::new();
+        return DrawnPace::default();
     };
     let effects: Vec<&ViewEffect> = effects_of(&view).collect();
     let kept = shelf.and_then(|shelf| KeptPictures::new(document, &view, shelf));
@@ -734,18 +832,20 @@ pub fn drawn_cuts(
         .step_by(step * thin)
         .chain(on.last().copied());
     let frames = probe.draw_ticks(ticks.collect(), rate);
+    let changed = changes_in(&frames, step * thin, rate);
     let (mut cuts, ran_out) = cuts_among(&mut probe, &frames, rate);
     if ran_out {
         let frames = probe.draw_ticks(ticks_of(&on, rate).0, rate);
         cuts = cuts_among(&mut probe, &frames, rate).0;
     }
+    let pace = DrawnPace { cuts, changed };
     if probe.unchecked.is_none() && probe.broken.is_empty() {
-        keep_at(&store.cuts, key, cuts.clone());
+        keep_at(&store.paces, key, pace.clone());
     }
     if let Some(kept) = probe.kept.take() {
         kept.save();
     }
-    cuts
+    pace
 }
 
 /// Measures the programs of `view`. `rate` is the output's frame rate.
@@ -785,6 +885,7 @@ fn measure(
     // 3. Motion, only where nothing else moves, so it is the program's.
     let mut moving = Vec::new();
     let step = (MOTION_STEP * rate).round() as usize;
+    let changed = changes_in(&frames, step, rate);
     let mut last: Option<(usize, &RgbaFrame)> = None;
     for (tick, frame) in &frames {
         let Some((from, before)) = last else {
@@ -813,6 +914,7 @@ fn measure(
         moving,
         flashes,
         cuts,
+        changed,
         unchecked: probe.unchecked,
         seconds: (on.len() as f64 / rate, read as f64 / rate),
     }
@@ -1105,8 +1207,9 @@ pub fn probe_programs(
             keep_at(&store.kept, key, Arc::clone(&report));
             let key = key_of(document, &view.scene_id, rate, None);
             // Review named its moments by the cuts it read: they stay.
-            if kept_at(&store.cuts, key).is_none() {
-                keep_at(&store.cuts, key, report.cuts.clone());
+            if kept_at(&store.paces, key).is_none() {
+                let (cuts, changed) = (report.cuts.clone(), report.changed.clone());
+                keep_at(&store.paces, key, DrawnPace { cuts, changed });
             }
         }
         report
