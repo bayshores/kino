@@ -2077,7 +2077,8 @@ fn normalize_animation_value(
                         ),
                     ));
                 }
-                if hold {
+                // For a program it means something: it runs on after its duration.
+                if hold && !anim.contains_key("code") {
                     anim.remove("hold");
                 }
             }

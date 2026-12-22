@@ -9,6 +9,7 @@ use kino_anim::{
     speed_animations,
 };
 use kino_blocks::scene::values::{Object, round};
+use kino_program::FROM_SHOT;
 use kino_schema::{Animation, Layer, LayerType, MediaFreeze, Scene, VisibilityAnimation};
 use kino_text::FontRegistry;
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ use super::{
     unknown, update_layers,
 };
 use crate::doc_ops::DocExpansion;
+use crate::moment::taken_over;
 use crate::times::{entrance_window, ids_in_document, resolve_at};
 
 /// The name that asks for one.
@@ -39,6 +41,8 @@ const USUAL_SECONDS: f64 = kino_blocks::scene::compose::PROGRAM_CHANGE;
 const MOST_SECONDS: f64 = 5.0;
 /// A frame at 60 fps is 0.0167 s; times closer than this are the same.
 const SAME: f64 = 1e-3;
+/// A program that ends this close before the change ran to the end of its shot.
+const LAST: f64 = 0.1;
 
 /// The part of the scene the program draws.
 #[derive(Clone, Copy)]
@@ -200,6 +204,19 @@ fn leave(layer: &mut Layer, id: &str, window: Window, notes: &mut Vec<String>) {
     layer
         .animations
         .retain(|a| !exits(a) && !(is_visibility(a) && a.start() >= window.start - SAME));
+    // What a program made of it stays until it is gone; without this it turns plain as it leaves.
+    let shot = layer.clone();
+    for animation in &mut layer.animations {
+        if let Animation::Effect(program) = animation
+            && program.code.is_some()
+            && !program.inputs.contains_key(FROM_SHOT)
+            && program.start < window.end
+            && (window.start - LAST..window.end).contains(&(program.start + program.duration))
+            && !taken_over(&shot, program)
+        {
+            program.extra.insert("hold".into(), json!(true));
+        }
+    }
     let hide = visibility(false, format!("{id}.{}.hide", layer.id), window.end);
     layer.animations.push(hide);
     end_clip(layer, window.end, notes);
@@ -454,6 +471,31 @@ mod tests {
         assert_eq!(leaving.media_duration, 3.2, "to the end of its file");
         assert_eq!(leaving.media_freeze, MediaFreeze::Last);
         assert_eq!(notes.len(), 5, "{notes:?}");
+    }
+
+    #[test]
+    fn a_leaving_layer_keeps_its_last_program_until_the_change_is_over() {
+        let mut word = kino_schema::create_layer(LayerType::Rectangle);
+        for (id, start, duration) in [("early", 0.0, 1.4), ("late", 1.4, 0.6), ("long", 0.5, 0.5)] {
+            let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+            let (inputs, settings) = Default::default();
+            let made = kino_anim::create_program_animation(code, inputs, &word, 4.0, id, &settings);
+            let mut made = made.expect("a program");
+            (made.start, made.duration) = (start, duration);
+            word.animations.push(Animation::Effect(made));
+        }
+        let window = Window {
+            start: 1.5,
+            end: 2.3,
+        };
+        leave(&mut word, "turn", window, &mut Vec::new());
+        let held: Vec<bool> = (word.animations.iter())
+            .filter_map(|a| match a {
+                Animation::Effect(e) => Some(kino_anim::runs_on(e)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(held, [false, true, false]);
     }
 
     #[tokio::test]

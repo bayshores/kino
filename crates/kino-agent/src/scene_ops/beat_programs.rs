@@ -102,6 +102,9 @@ pub(super) fn add(
         effect.duration = round(number("duration").unwrap_or(left).min(left));
         if number("start").is_some() || number("duration").is_some() {
             effect.keep_still = Some(KeepStill::Off);
+        } else {
+            // For the whole beat, so through the change that ends it too.
+            effect.extra.insert("hold".into(), json!(true));
         }
         notes.push(format!(
             "program {} on {}, {}-{} s",

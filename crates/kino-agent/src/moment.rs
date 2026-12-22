@@ -1,10 +1,15 @@
 //! The main moment of a cut: which layer carries it, and whether anything is made for it yet.
 //! While nothing is, `next:` of status and check names trying GPU programs on that layer.
 
-use kino_anim::PROGRAM_EFFECT;
 use kino_anim::evaluate::hidden_ranges;
 use kino_anim::playback::media_playback_range;
-use kino_schema::{Animation, Document, Layer, LayerRole, LayerType, Scene};
+use std::collections::HashMap;
+
+use kino_anim::{PROGRAM_EFFECT, runs_on};
+use kino_program::FROM_SHOT;
+use kino_schema::{
+    Animation, Document, EffectAnimation, KeepStill, Layer, LayerRole, LayerType, Scene,
+};
 use kino_store::{AgentCodes, AgentState};
 use serde_json::json;
 
@@ -12,6 +17,9 @@ use crate::viewer::{signature_ranges, style_of};
 
 /// A layer covering less of the frame than this cannot carry the moment on its own.
 const SMALLEST_SHARE: f64 = 0.02;
+
+/// A layer left plain for less than this many seconds is not worth a line.
+const SHOWS: f64 = 0.1;
 
 /// The moment that still has no move of its own.
 pub(crate) struct PlainMoment {
@@ -68,7 +76,9 @@ fn is_designed(layer: &Layer, from: f64, to: f64) -> bool {
         match animation {
             Animation::Effect(effect) => {
                 let end = effect.start + effect.duration;
-                effect.effect == PROGRAM_EFFECT && effect.start < to && end > from
+                effect.effect == PROGRAM_EFFECT
+                    && effect.start < to
+                    && (end > from || runs_on(effect))
             }
             Animation::Composed(group) => group.animations.iter().any(|a| program(a, from, to)),
             _ => false,
@@ -190,6 +200,65 @@ pub(crate) fn quiet_program(before: &Document, after: &Document) -> Option<Strin
     })
 }
 
+fn programs(layer: &Layer) -> impl Iterator<Item = &EffectAnimation> {
+    layer.animations.iter().filter_map(|a| match a {
+        Animation::Effect(e) if e.code.is_some() => Some(e),
+        _ => None,
+    })
+}
+
+/// Whether another program of `layer` is on when `effect` ends and stays after it: then the first
+/// one was meant to stop there.
+pub(crate) fn taken_over(layer: &Layer, effect: &EffectAnimation) -> bool {
+    let to = effect.start + effect.duration + SHOWS;
+    programs(layer).any(|other| {
+        other.id != effect.id
+            && other.start <= to
+            && (runs_on(other) || other.start + other.duration > to)
+    })
+}
+
+/// The receipt's line for each program an edit added, or gave a new end, that stops while its
+/// layer is still on screen: from there on the layer is drawn as it is without it.
+pub(crate) fn early_ends(before: &Document, after: &Document) -> Vec<String> {
+    let end = |e: &EffectAnimation| (e.start + e.duration, runs_on(e), e.keep_still);
+    let known: HashMap<&str, _> = (before.scenes.iter().flat_map(|s| &s.layers))
+        .flat_map(|l| l.animations.iter())
+        .filter_map(|a| match a {
+            Animation::Effect(e) => Some((e.id.as_str(), end(e))),
+            _ => None,
+        })
+        .collect();
+    let mut notes = Vec::new();
+    for (scene, layer) in (after.scenes.iter()).flat_map(|s| s.layers.iter().map(move |l| (s, l))) {
+        let shown = programs(layer).next().and_then(|_| seen(layer, scene));
+        let Some((_, gone)) = shown else {
+            continue;
+        };
+        for effect in programs(layer) {
+            let to = effect.start + effect.duration;
+            let stops = effect.keep_still == Some(KeepStill::Off)
+                && !runs_on(effect)
+                && !effect.inputs.contains_key(FROM_SHOT)
+                && to < gone - SHOWS
+                && effect.start < gone;
+            if stops
+                && !taken_over(layer, effect)
+                && known.get(effect.id.as_str()) != Some(&end(effect))
+            {
+                notes.push(format!(
+                    "{} ends at {} s, then {} is plain until {} s; hold:true keeps it on",
+                    effect.name,
+                    round(to),
+                    layer.name,
+                    round(gone)
+                ));
+            }
+        }
+    }
+    notes
+}
+
 fn round(seconds: f64) -> f64 {
     (seconds * 100.0).round() / 100.0
 }
@@ -279,6 +348,41 @@ mod tests {
         );
         assert!(quiet_program(&sung, &sung).is_none(), "said before");
         assert!(quiet_program(&before, &sound("own", 0.2, 1.0)).is_none());
+    }
+
+    #[test]
+    fn a_program_that_stops_on_a_layer_still_shown_is_said_once() {
+        let mut scene = create_scene_with_id("film");
+        scene.duration = 6.0;
+        let title = create_layer_with_id(LayerType::Text, "title");
+        let (inputs, settings) = Default::default();
+        let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+        let made = kino_anim::create_program_animation(code, inputs, &title, 6.0, "p", &settings);
+        let mut made = made.expect("a program");
+        (made.name, made.start, made.duration) = ("melt".into(), 1.0, 1.2);
+        made.keep_still = Some(KeepStill::Off);
+        scene.layers.push(title);
+        let mut before = create_document();
+        before.scenes = vec![scene];
+        let with = |programs: &[&EffectAnimation]| {
+            let mut doc = before.clone();
+            let each = programs.iter().map(|p| Animation::Effect((*p).clone()));
+            doc.scenes[0].layers[0].animations = each.collect();
+            doc
+        };
+        let after = with(&[&made]);
+        let said = early_ends(&before, &after);
+        assert_eq!(said.len(), 1);
+        assert!(
+            said[0].starts_with("melt ends at 2.2 s") && said[0].contains("until 6 s"),
+            "{said:?}"
+        );
+        assert!(early_ends(&after, &after).is_empty(), "said before");
+        let mut next = made.clone();
+        (next.id, next.start, next.duration) = ("q".into(), 2.2, 3.8);
+        assert!(early_ends(&before, &with(&[&made, &next])).is_empty());
+        made.extra.insert("hold".into(), json!(true));
+        assert!(early_ends(&before, &with(&[&made])).is_empty());
     }
 
     #[tokio::test]

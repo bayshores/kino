@@ -8,7 +8,7 @@ use kino_anim::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EffectKind, EvalContext, ExpandComponentsOptions,
     PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
     evaluate_layer, expand_components, is_animation_enabled, loops, mask_style, media_frame_state,
-    resolve_playback, total_unit_delay, unit_delay, visible_by_operations,
+    resolve_playback, runs_on, total_unit_delay, unit_delay, visible_by_operations,
 };
 use kino_geom::{Affine2D, LayerTransform, layer_matrix, parse_hex_color};
 use kino_schema::{
@@ -2505,7 +2505,10 @@ pub fn create_check_view(
                 Animation::Counter(c) => finite(c.duration, 0.0).max(0.0),
                 _ => 0.0,
             };
-            let end = start + length;
+            let end = match anim {
+                Animation::Effect(e) if runs_on(e) => (start + length).max(duration),
+                _ => start + length,
+            };
 
             if let Animation::Effect(e) = anim {
                 let kind = definition_of(e).ok().map(|d| d.kind);

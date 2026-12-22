@@ -708,7 +708,8 @@ fn sample_effect(
     time: f64,
 ) -> EvaluatedEffect {
     let dur = operation.duration.max(1e-12);
-    let seconds = (time - operation.start).clamp(0.0, operation.duration);
+    let ran = (time - operation.start).max(0.0);
+    let seconds = ran.min(operation.duration);
     let share = pulse_share(operation.peak, seconds / dur);
     let progress = easing_at_or_linear(Some(&operation.easing), share, operation.intensity);
     let mut parameters = parameters_at(effect, from, &operation.to, progress);
@@ -739,7 +740,7 @@ fn sample_effect(
         effect: effect.key.clone(),
         kind: effect.kind,
         parameters,
-        time: seconds,
+        time: if runs_on(operation) { ran } else { seconds },
         progress,
         program: operation.code.as_ref().map(|code| {
             Box::new(ProgramCall {
@@ -755,6 +756,12 @@ fn sample_effect(
 fn effect_is_released(operation: &EffectAnimation, clock: f64) -> bool {
     let hold_false = operation.extra.get("hold").and_then(|v| v.as_bool()) == Some(false);
     hold_false && clock >= operation.start + operation.duration - RELEASE_TOLERANCE
+}
+
+/// Whether a program stays on after its duration (`hold: true`): its settings keep their last
+/// values and `progress` stays 1, while its clock runs on.
+pub fn runs_on(operation: &EffectAnimation) -> bool {
+    operation.code.is_some() && operation.extra.get("hold") == Some(&Value::Bool(true))
 }
 
 /// Evaluates the active effect stack of `layer` at scene `time`.
@@ -835,6 +842,7 @@ pub fn effects_at(layer: &Layer, time: f64) -> Result<Vec<EvaluatedEffect>, Anim
             }
             if clock >= operation.start + operation.duration
                 && !matches!(hold, KeepStill::End | KeepStill::Both)
+                && !runs_on(&operation)
             {
                 continue;
             }

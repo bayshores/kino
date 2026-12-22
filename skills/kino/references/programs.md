@@ -13,6 +13,8 @@ picture does in this film; do not start from a named effect.
   `animation:"program"` means that layer's; unnamed ones are called `<layer word> program`); `code` swaps the
   program and keeps the settings it still declares. A mistake is refused with its line.
 - `from:{heat:0}` with `params:{heat:4}`, `duration` and `easing` moves a setting over time.
+- A program given a `duration` ends there and the layer is plain again. `hold:true` keeps it on: settings keep
+  their last values, `progress` stays 1 and `time` runs on. The receipt says when one ends early.
 - In `compose`, a beat takes `program:{code, params}` and `transition:{type:"program", code}`; reduced motion
   draws `fn still(uv)` or holds `//! still 0.5` ([programs-more](programs-more.md)).
 - Look at it (`look {mode:"frames"}` over its span) before building on it. Two effects stack in order.
@@ -67,6 +69,10 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
   `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.
+- **To feed words, masks or maps to a program, give it a `visible:false` layer or group as input.** It is never
+  drawn or judged by `check`, and the program reads it whole, with its animations. (`opacity:0` is not needed.)
+- A picture shrunk or seen at a steep angle (perspective words, a tunnel) turns to stripes: with your own
+  `at`, read `layer_wide(at, dpdx(at), dpdy(at))` (inputs: `clip_wide`, `clip_fit_wide`) in `paint`.
 - The music as the scene plays it now: `bass mids treble loud` and `band(0)`..`band(7)` (low to high),
   0..1 against this scene's own loud parts; `hit` jumps to 1 on an onset and is gone in about 0.4 s;
   `beat` and `bar` run 0..1 since the last one; `beats` counts them. In `step` they are the tick's own.

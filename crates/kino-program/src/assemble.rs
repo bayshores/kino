@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
+use naga::valid::{Capabilities, GlobalUse, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
@@ -137,6 +137,21 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
         }
     }
     out
+}
+
+/// Whether a program reads one of these values of kino's. `k_begin` only ever writes them, and a
+/// variable of the program's own with the same name is another one.
+fn uses(module: &naga::Module, info: &ModuleInfo, values: &[&str]) -> bool {
+    let read = |entry: usize| {
+        let used = info.get_entry_point(entry);
+        module.global_variables.iter().any(|(handle, global)| {
+            let name = global.name.as_deref().unwrap_or_default();
+            // `band` is a function, which marks that it ran.
+            values.contains(&name) && used[handle].contains(GlobalUse::READ)
+                || name == "k_band" && values.contains(&"band") && !used[handle].is_empty()
+        })
+    };
+    (0..module.entry_points.len()).any(read)
 }
 
 /// Whether anything but `fly` asks which dots are near.
@@ -587,6 +602,18 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
              fn {name}_fit_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_in({i}, uv); }}",
             n = i + 1
         );
+        for (form, matrix) in [
+            ("", "k_u.to_canvas".to_string()),
+            ("_fit", format!("k_u.in_canvas[{i}]")),
+        ] {
+            let named = format!("{name}{form}_wide");
+            if !taken(&named) {
+                let _ = writeln!(
+                    source,
+                    "fn {named}(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {{ return k_wide(k_in{i}, {matrix}, uv, x, y); }}"
+                );
+            }
+        }
         for (form, at) in [
             ("", "k_canvas(uv)".to_string()),
             ("_fit", format!("k_canvas_in({i}, uv)")),
@@ -796,7 +823,6 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             }
             place(line, plain_words(&text))
         })?;
-    let uses = |list: &[&str]| list.iter().any(|w| words.contains(w) && !has(w));
     let steps = |name: &str| name.starts_with("fs_step") || name == "cs_fly";
     let stepped = reads(&module, &info, steps);
     let drawn = reads(&module, &info, |name| !steps(name));
@@ -829,8 +855,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     }
     header.depth = (stepped.bits | drawn.bits) & (1 << binding::DEPTH) != 0;
     // Held still, it does not move with the music either.
-    header.hears_sound = !header.only_still && uses(&SOUND);
-    header.hears_beat = !header.only_still && uses(&BEAT);
+    header.hears_sound = !header.only_still && uses(&module, &info, &SOUND);
+    header.hears_beat = !header.only_still && uses(&module, &info, &BEAT);
     Ok(Program {
         has_step: has_step || has_force,
         has_step2,

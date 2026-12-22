@@ -12,6 +12,7 @@ pub mod playback;
 pub mod presets;
 pub mod render_tree;
 mod still;
+mod unseen;
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,7 @@ pub use effects::{
     effect_preset_definition, effect_presets, effects, effects_at, is_effect_preset,
     is_unchanged_at_one, normalize_effect_parameters, normalize_effect_preset_parameters,
     normalize_parameters_of, program_definition, relative_setting, relink_inputs, rests_at_zero,
+    runs_on,
 };
 pub use evaluate::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EvalContext, HIGHPASS_MAX, HIGHPASS_MIN,

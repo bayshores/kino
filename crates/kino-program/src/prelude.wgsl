@@ -106,6 +106,8 @@ var<private> k_ink2: bool;
 var<private> k_ink3: bool;
 var<private> k_ink4: bool;
 var<private> k_ink5: bool;
+// And where it asks for one band of the music.
+var<private> k_band: bool;
 // where the surface last read a picture
 var<private> k_seen: vec2f;
 
@@ -222,6 +224,21 @@ fn k_shown(shot: f32, c: vec2f) -> vec4f {
     let a = textureSampleLevel(k_from, k_samp, c, k_lod);
     let b = textureSampleLevel(k_layer, k_samp, c, k_lod);
     return k_read(mix(a, b, shot)) * k_inside(c);
+}
+// The average of a picture over the patch one pixel covers: `c` is its middle and `x` and `y` are
+// how far it reaches across and down. The 16 places are spread along the longer side.
+fn k_wide(t: texture_2d<f32>, m: mat3x3f, uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
+    let turned = dot(y, y) > dot(x, x);
+    let long = select(x, y, turned);
+    let short = select(y, x, turned);
+    var sum = vec4f(0.0);
+    for (var i = 0; i < 16; i++) {
+        let a = (f32(i) + 0.5) / 16.0 - 0.5;
+        let b = fract(f32(i) * 0.61803399 + 0.5) - 0.5;
+        let c = k_through(m, uv + long * a + short * b);
+        sum += textureSampleLevel(t, k_samp, c, 0.0) * k_inside(c);
+    }
+    return k_read(sum / 16.0);
 }
 fn k_soft(t: texture_2d<f32>, uv: vec2f, radius: f32) -> vec4f {
     let reach = radius * k_u.misc.y * k_u.res.zw;
@@ -449,6 +466,8 @@ const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318531;
 //# layer
 fn layer(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(uv)); }
+//# layer_wide
+fn layer_wide(uv: vec2f, x: vec2f, y: vec2f) -> vec4f { return k_wide(k_layer, k_u.to_canvas, uv, x, y); }
 //# layer_mirror
 fn layer_mirror(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(1.0 - abs(1.0 - (uv - 2.0 * floor(uv * 0.5))))); }
 //# layer_wrap
@@ -504,7 +523,7 @@ fn origin(uv: vec2f) -> vec2f { return uv - state(uv).xy; }
 //# wall
 fn wall(uv: vec2f) -> f32 { return 0.0; }
 //# band
-fn band(i: i32) -> f32 { let n = clamp(i, 0, 7); return k_u.bands[n / 4][n % 4]; }
+fn band(i: i32) -> f32 { k_band = true; let n = clamp(i, 0, 7); return k_u.bands[n / 4][n % 4]; }
 //# spot
 fn spot(id: f32) -> vec2f { return k_spot(id); }
 //# uv_of

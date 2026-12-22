@@ -71,8 +71,9 @@ both keep moving under it. Two layers, clips or recipes in one scene, or scenes 
 {"op":"add_sequence","properties":{"name":"Film"},"scenes":["a","b"],"transition":{"type":"program","duration":0.8,"code":"<WGSL>"}}
 ```
 
-- `at` is its middle in seconds (default: the cut). Clips play on through it, or hold their edge
-  frame when the media ends; the answer says which. The same `id` again changes it.
+- `at` is its start in seconds, as for every transition; left out, it is centered on the cut. Clips play
+  on through it, or hold their edge frame when the media ends; the answer says which. A program on the
+  leaving layer stays on until the change is over. The same `id` again changes it.
 - Nothing is forced: write it so `progress` 0 is the old shot and 1 the new one, or it jumps.
 - All forms work. `scatter`: a dot shows shot `d.shot` (0 old, 1 new, between is a mix). `bend`:
   even `copy` numbers show the old shot, odd ones the new. Name a shot, use `d.shot`, or add the

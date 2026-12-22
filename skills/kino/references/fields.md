@@ -59,7 +59,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 ## Animations
 
-- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, start?, duration?, easing?}` ([programs](programs.md))
+- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, start?, duration?, hold?, easing?}` ([programs](programs.md))
 - `update_animation {scene?, layer, animation, properties}`
 - `update_animations {scene?, animationIds, properties}`
 - `delete_animation {scene?, layer, animation, pair?}`
