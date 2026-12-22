@@ -25,7 +25,7 @@
 ,{"op":"create_component_from_layers","layers":["title","card"],"name":"Lower third"}
 ,{"op":"create_mask","layers":["photo"],"maskLayerId":"card","name":"photo in card"}
 ,{"op":"credit","layer":"music","credit":{"title":"Night Drive","maker":"A. Person","license":"CC BY 4.0","link":"https://example.com/night-drive"}}
-,{"op":"cut_out","layer":"clip","output":"subject","behind":"title"}
+,{"op":"cut_out","layer":"clip","output":"subject","behind":"title","drop":[{"point":[55,71],"from":0.8,"to":1.4}]}
 ,{"op":"cut_speech","layer":"voice","pauses":true}
 ,{"op":"deal_deck","count":3,"tags":["type"]}
 ,{"op":"deblock_upscaled","layer":"clip"}

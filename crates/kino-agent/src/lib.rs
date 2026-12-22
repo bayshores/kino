@@ -32,6 +32,7 @@ mod critique;
 mod cut_list;
 mod cutout_clear;
 mod cutout_matte;
+mod cutout_mend;
 mod cutout_op;
 mod cutout_outline;
 mod cutout_pick;
@@ -5076,6 +5077,43 @@ done
             "{}",
             clip.text
         );
+        // drop mends that cut-out in place: same ID, nothing right of 40% is left, and a mark that
+        // found nothing is named.
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let old = layers.iter().find(|l| l.name == "Box-subject");
+        let old = old.expect("Box-subject").clone();
+        let mended = edit(json!([
+            { "op": "cut_out", "layer": "Box", "drop": [[40, 0, 60, 100], { "point": [5, 5], "to": 0.5 }] }
+        ]))
+        .await;
+        assert!(
+            mended.ok
+                && mended.text.contains("replaced the cut-out \"Box-subject\"")
+                && mended.text.contains("drop [5, 5] found no"),
+            "{}",
+            mended.text
+        );
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let now = layers.iter().filter(|l| l.name.starts_with("Box-subject"));
+        let now: Vec<_> = now.collect();
+        assert_eq!((now.len(), &now[0].id, now[0].opacity), (1, &old.id, 0.9));
+        assert_ne!(now[0].src, old.src);
+        let right = |l: &kino_schema::Layer| {
+            let rows = l.extra["subjectPath"].as_array().expect("path").clone();
+            rows.iter()
+                .filter_map(|r| r[3].as_f64())
+                .fold(0.0, f64::max)
+        };
+        assert!(
+            right(now[0]) < right(&old),
+            "{:?}",
+            now[0].extra["subjectPath"]
+        );
+        // An empty list goes back to the cut-out with no marks, kept from before.
+        let back = edit(json!([{ "op": "cut_out", "layer": "Box", "keep": [] }])).await;
+        assert!(back.ok && back.text.contains("cached"), "{}", back.text);
         let again = edit(json!([{ "op": "cut_out", "layer": "Box", "name": "Box again" }])).await;
         assert!(again.ok && again.text.contains("cached"), "{}", again.text);
         // Past the wait (none here, 50 s in the app) the edit answers that the cut-out is still
@@ -5252,6 +5290,14 @@ done
                 "points must be 1 to 8 points",
             ),
             (json!({ "exclude": [[5, 5]] }), "exclude goes with points"),
+            (
+                json!({ "drop": [{ "box": [90, 0, 30, 10] }] }),
+                "drop must be a list of up to 24 places in % of the clip's own picture",
+            ),
+            (
+                json!({ "keep": [[5, 5]], "output": "outline" }),
+                "does not apply to output \"outline\"",
+            ),
             (
                 json!({ "points": [[40, 50]], "engine": "person" }),
                 "points pick among",
