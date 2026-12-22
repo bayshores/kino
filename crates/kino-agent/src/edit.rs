@@ -915,7 +915,13 @@ pub(crate) async fn apply_agent_ops_all(
                     records: &media_records,
                 }
                 .expand(op),
-                None => expand_doc_op(&working_doc, op, font_registry.as_ref()),
+                None => (op_type == "pick_variant")
+                    .then(|| {
+                        let data_dir = &svc.config().data_dir;
+                        crate::explore::picked(data_dir, &working_doc.id, &working_doc, op)
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| expand_doc_op(&working_doc, op, font_registry.as_ref())),
             };
             let applied = expanded.and_then(|e| {
                 apply_operations(&working_doc, &e.operations, &op_ctx)

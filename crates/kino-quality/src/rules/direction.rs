@@ -13,7 +13,7 @@ use crate::signatures::{
     structure_signature, type_alike, type_signature,
 };
 use crate::techniques::techniques_used;
-use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, Severity};
+use crate::types::{CheckContext, Finding, FixSpec, Rect, SampleRun, SeenProgramHow, Severity};
 
 fn normalize_plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -1330,8 +1330,45 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
     out
 }
 
-/// `seen_before`: layout or edit structure repeats another project in house memory (distance <= 0.12).
+/// `seen_before`: layout, edit structure or a GPU program repeats another project in house memory.
 pub fn check_seen_before(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut out = seen_programs(ctx);
+    out.extend(seen_layout(view, ctx));
+    out
+}
+
+/// One finding a program. Other code that only looks close is a remark, not a warning.
+fn seen_programs(ctx: &CheckContext<'_>) -> Vec<Finding> {
+    ctx.seen_programs
+        .iter()
+        .map(|seen| {
+            let severity = match seen.how {
+                SeenProgramHow::LooksClose => Severity::Info,
+                _ => Severity::Warn,
+            };
+            Finding::new(
+                "seen_before",
+                severity,
+                format!(
+                    "The program \"{}\" {} \"{}\" in \"{}\", one of the person's recent videos.",
+                    seen.name,
+                    match seen.how {
+                        SeenProgramHow::LooksClose => seen.how.words().to_string(),
+                        _ => format!("is {}", seen.how.words()),
+                    },
+                    seen.past_name,
+                    seen.project
+                ),
+            )
+            .with_item(seen.layer_id.clone())
+            .with_fix(FixSpec::hint(
+                "Write another one and compare: look {mode:\"variants\", layer, programs:[{code}, ...]}; keep it only when the videos are a series.",
+            ))
+        })
+        .collect()
+}
+
+fn seen_layout(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     if ctx.house.is_empty() {
         return Vec::new();
     }

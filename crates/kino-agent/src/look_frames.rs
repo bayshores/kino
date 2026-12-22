@@ -1039,7 +1039,10 @@ impl<'a> LookAt<'a> {
             })
             .map(|variant| variant.set.clone())
             .ok_or_else(|| {
-                AgentError::NotFound(format!("{} has no variants.", self.name(&self.scene.id)))
+                AgentError::NotFound(format!(
+                    "{} has no variants. To try GPU programs on a layer: look {{mode:\"variants\", layer, programs:[{{code}}, ...]}}.",
+                    self.name(&self.scene.id)
+                ))
             })?;
         let members: Vec<(&Scene, &kino_schema::SceneVariant)> = self
             .doc

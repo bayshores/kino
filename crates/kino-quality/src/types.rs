@@ -1307,6 +1307,38 @@ pub struct PersistentRefText {
     pub box_rect: [f64; 4],
 }
 
+/// How a program of this video repeats one of a recent video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenProgramHow {
+    /// The same code; comments and spacing aside.
+    SameCode,
+    /// The same code with other numbers in it.
+    OtherNumbers,
+    /// Other code that does nearly the same to kino's test card.
+    LooksClose,
+}
+
+impl SeenProgramHow {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::SameCode => "the same code as",
+            Self::OtherNumbers => "the same code with other numbers as",
+            Self::LooksClose => "looks close to",
+        }
+    }
+}
+
+/// A GPU program of this video that a recent video used (`ctx.seen_programs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenProgram {
+    pub scene_id: String,
+    pub layer_id: String,
+    pub name: String,
+    pub how: SeenProgramHow,
+    pub past_name: String,
+    pub project: String,
+}
+
 /// House memory entry from another rendered project (`ctx.house`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1402,6 +1434,8 @@ pub struct CheckContext<'a> {
     pub source_looks: HashMap<String, Vec<f64>>,
     pub song_bands: HashMap<String, SongBandHits>,
     pub house: Vec<HouseMemoryEntry>,
+    /// The GPU programs of the checked scene that recent videos used.
+    pub seen_programs: Vec<SeenProgram>,
     pub reference_signatures: Vec<crate::signatures::LayoutSignature>,
     pub references: Vec<ReferenceSpec>,
     pub range_refs: Vec<ReferenceSpec>,

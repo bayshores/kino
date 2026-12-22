@@ -81,6 +81,30 @@ to learn from.
   `contrast` measures the letters the program draws.
 - `check {pixels:false}` draws nothing, so it says programs were not judged.
 
+## Try many before choosing
+
+`look {mode:"variants", layer, programs:[...]}` draws 2 to 24 tries on the layer's real frames, on one
+sheet beside the layer as it is now, and saves nothing in the project:
+
+```json
+{"mode":"variants","layer":"title","programs":[
+ {"name":"wax","code":"<WGSL>","params":{"heat":[0.5,3]},"count":3},
+ {"name":"smoke","code":"<WGSL>"},
+ {"params":{"push":[0,200],"ink":["#e23b1e","#f0e4d0"]},"count":6}]}
+```
+
+- An entry with `code` is a whole program (`params inputs start duration from easing` as in
+  `add_animation`). Without code it samples the program already on the layer. `[low, high]` is a
+  range, a longer list or colors are choices, `count` is how many tries it makes (6).
+- `anim:"A3"` puts the codes in that program's place instead of on top of it. `times:[0.5,1.5,3]` picks
+  the moments (3 at most); without it kino spreads them over the time the layer is visible.
+- Left out, with the reason: does not compile (with its line), does nothing, blank, a near copy.
+  The rest are V1, V2... with the most different first; one that a recent video used comes last.
+- `edit {op:"pick_variant", variant:"V7"}` puts it on the layer (`sheet:2` for an older sheet; the last 4
+  are kept). Write tries with different materials and forces, not one idea with new numbers.
+- After a final render kino remembers its programs. `check` rule `seen_before` says when one has the
+  code of a recent video's program, or looks close to it.
+
 ## Getting past the obvious one
 
 - Decide what the thing is made of (wax, tape, smoke, paper, wire, light, water) and what forces

@@ -17,10 +17,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use kino_anim::PROGRAM_EFFECT;
 use kino_anim::evaluate::hidden_ranges;
 use kino_anim::playback::{is_gif_layer, media_playback_range, media_sound_time};
 use kino_blocks::footage_plan::js_num;
-use kino_schema::{Animation, Layer, LayerRole, LayerType, Scene};
+use kino_schema::{Animation, EffectAnimation, Layer, LayerRole, LayerType, Scene};
 use serde_json::Value;
 
 const EPS: f64 = 1e-3;
@@ -207,6 +208,17 @@ fn is_grade(name: &str) -> bool {
     GRADE_EFFECTS.contains(&name.to_lowercase().replace('_', "-").as_str())
 }
 
+/// An effect by name. A program is its own kind, told apart by its code: two programs share
+/// nothing but the word.
+fn effect_kind(effect: &EffectAnimation) -> String {
+    match effect.code.as_deref() {
+        Some(code) if effect.effect == PROGRAM_EFFECT => {
+            format!("effect:program:{}", &kino_program::code_id(code)[..6])
+        }
+        _ => format!("effect:{}", effect.effect),
+    }
+}
+
 /// The kinds of one animation: an effect by name, a move or entrance by each family it changes
 /// (`move:size`, `in:fade`); none for a plain Show or Hide or a color grade.
 fn animation_kinds(animation: &Animation) -> Vec<String> {
@@ -215,13 +227,8 @@ fn animation_kinds(animation: &Animation) -> Vec<String> {
         Animation::Effect(effect) => {
             return if is_grade(&effect.effect) {
                 Vec::new()
-            } else if let Some(code) = &effect.code {
-                // Two programs are the same kind only when their code is.
-                let mut hash = std::hash::DefaultHasher::new();
-                std::hash::Hash::hash(code, &mut hash);
-                vec![format!("program:{:016x}", std::hash::Hasher::finish(&hash))]
             } else {
-                vec![format!("effect:{}", effect.effect)]
+                vec![effect_kind(effect)]
             };
         }
         Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {

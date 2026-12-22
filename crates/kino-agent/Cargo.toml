@@ -19,6 +19,7 @@ skrifa = { workspace = true }
 rustybuzz = { workspace = true }
 tiny-skia = { workspace = true }
 kino-quality = { workspace = true }
+kino-program = { workspace = true }
 kino-store = { workspace = true }
 kino-render-gpu = { workspace = true }
 kino-audio = { workspace = true }

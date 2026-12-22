@@ -2625,6 +2625,33 @@ fn variety_names_a_stack_its_declared_motif_and_offers_unused_scanned_shots() {
 }
 
 #[test]
+fn variety_tells_gpu_programs_apart_by_their_code() {
+    let stacks = |codes: [&str; 3]| {
+        let layers = codes.iter().enumerate().map(|(index, code)| {
+            let program = json!({"kind": "effect", "effect": "program", "code": code, "start": 0, "duration": 1});
+            let at = index as f64 * 2.0;
+            variety_clip(&format!("p{index}"), &format!("/api/media/p{index}"), at, 2.0, 0.0, &[program])
+        });
+        let scene = variety_scene(layers.collect());
+        let facts = crate::variety::variety_facts(&scene, &[], &|_| None);
+        facts.stacks.expect("stacks").distinct
+    };
+    let (red, blue) = (
+        "fn paint(uv: vec2f) -> vec4f { return RED; }",
+        "fn paint(uv: vec2f) -> vec4f { return BLUE; }",
+    );
+    assert_eq!(stacks([red, blue, red]), 2);
+    assert_eq!(
+        stacks([
+            red,
+            red,
+            "// again\nfn paint(uv: vec2f) -> vec4f { return RED; }"
+        ]),
+        1
+    );
+}
+
+#[test]
 fn variety_joins_files_cut_from_one_video_and_counts_card_styles() {
     use crate::variety::{Origin, variety_facts, variety_line, variety_narrow};
     let mut layers: Vec<Layer> = ["p", "q", "r", "s", "t", "u"]
