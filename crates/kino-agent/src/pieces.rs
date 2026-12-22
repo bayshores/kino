@@ -222,9 +222,13 @@ pub async fn manage(
             let doc = &entry.document;
             let state = svc.agent_state().read(&project_id).await?;
             let codes = assign_codes(&state.codes, doc, &Default::default());
-            let resolver = RefResolver::new(doc, &codes);
-            let resolve = |raw: &str, kind| resolver.resolve(raw, kind).map_err(|e| bad(e.message));
+            let mut resolver = RefResolver::new(doc, &codes);
             let scene_ref = text("scene");
+            let from = scene_ref
+                .as_deref()
+                .map(|raw| resolver.resolve(raw, RefKind::Scene));
+            resolver.look_in(from.and_then(Result::ok));
+            let resolve = |raw: &str, kind| resolver.resolve(raw, kind).map_err(|e| bad(e.message));
             let (envelope, scene) = if let Some(list) = options.get("layers") {
                 let raws: Vec<&str> = list
                     .as_array()

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use kino_anim::{EvalContext, evaluate_layer, shift_animation};
 use kino_geom::move_layer_by_world_delta;
-use kino_schema::{Animation, Document, Layer, Scene};
+use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use serde_json::{Map, Value, json};
 
 use crate::check_view::{CheckView, ViewItem};
@@ -581,13 +581,44 @@ fn translate_fix(
         FixSpec::Fades { changes, auto } => {
             let mut ops = Vec::new();
             for ch in changes {
-                let Some((scene, layer)) = find_editable_layer(&ch.item_id, view, doc) else {
+                // A sound is drawn nowhere, so it has no item in the view: look in the scene.
+                let sound = || {
+                    let scene = doc.scenes.iter().find(|s| s.id == view.scene.id)?;
+                    let layer = scene.layers.iter().find(|l| l.id == ch.item_id)?;
+                    (layer.layer_type == LayerType::Audio).then_some((scene, layer))
+                };
+                let Some((scene, layer)) =
+                    find_editable_layer(&ch.item_id, view, doc).or_else(sound)
+                else {
                     return (
                         Vec::new(),
                         false,
                         Some("Add a fade animation in the component scene.".to_string()),
                     );
                 };
+                if layer.layer_type == LayerType::Audio && ch.mode == "out" {
+                    // From the level it plays at there, not the layer's own: its volume may move.
+                    let level = round3(kino_anim::volume_at(layer, ch.start));
+                    let mut fade = json!({
+                        "op": "add_animation",
+                        "layerId": layer.id,
+                        "animation": {
+                            "id": free_anim_id(scene, &format!("{}.fade-out", layer.id)),
+                            "kind": "out",
+                            "name": "Fade out",
+                            "start": round3(ch.start),
+                            "duration": round3((ch.end - ch.start).max(0.05)),
+                            "easing": "ease-out",
+                            "from": { "volume": level },
+                            "to": { "volume": 0 }
+                        }
+                    });
+                    if let Some(sid) = scene_field(&scene.id) {
+                        fade["sceneId"] = json!(sid);
+                    }
+                    ops.push(fade);
+                    continue;
+                }
                 let mut fade = json!({
                     "op": "add_animation",
                     "layerId": layer.id,

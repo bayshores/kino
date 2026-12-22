@@ -732,6 +732,20 @@ pub(crate) fn seed_from_ask(
     static NEVER_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^\s*(?:no|don't|do not|avoid|without)\s+([a-z0-9 '-]{2,48})$").unwrap()
     });
+    // After "no" or "don't": the form of the film ("no cut anywhere") or how to work ("no person
+    // is available", "don't ask"), neither of them a thing in the picture or the sound.
+    static NOT_SEEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:(?:a|an|any|single|visible|hard|jump|more|other|the)\s+)*(?:cuts?|cutting|edits?|splices?)",
+            r"(?:\s+(?:anywhere|at all|between|in|inside|during|until|away|to)\b.*)?$",
+            r"|^(?:any\s+|more\s+|follow-up\s+)?(?:questions?|approvals?|confirmations?|permission|need|hurry|deadline|budget|time limit)\b",
+            r"|^(?:ask|wait|install|download|hurry|bother|forget|spend|guess|assume)\b",
+            r"|^stop\s+(?:until|to|and ask|for)\b",
+            r"|\b(?:is|are|will be)\s+(?:available|here|around|online|reachable|there to|needed|required)\b",
+            r"|\b(?:can|will|to)\s+(?:answer|reply|approve|ask|help)\b",
+        ))
+        .unwrap()
+    });
     // "no footage", "without photos or video clips": what the film is not made from.
     static LEFT_OUT_RE: LazyLock<Regex> = LazyLock::new(|| {
         let kinds = "(?:footage|photos?|images?|clips?|videos?|music|songs?|voiceover|voice|screenshots?|recordings?)";
@@ -895,6 +909,7 @@ pub(crate) fn seed_from_ask(
                 ]
                 .iter()
                 .any(|filler| low == *filler || low.starts_with(&format!("{filler} ")))
+                && !NOT_SEEN_RE.is_match(&low)
         })
         .collect();
     let never = if never.is_empty() {
@@ -2944,6 +2959,16 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(conv_never, "none said (no clashing overlays or clutter)");
+
+        // The form of the film and how to work are no bans; what is seen or heard still is.
+        let ask = "A 40 s film in one take. No cut anywhere. No person is available. Don't ask \
+            questions. Without any cuts. No people, no drum loops. Don't start with a logo.";
+        let (lines, _) = seed_from_ask(ask, None, None);
+        let never = lines.iter().find(|(k, _)| k == "never").unwrap();
+        assert_eq!(
+            never.1["text"],
+            "avoid people, drum loops, start with a logo"
+        );
 
         // Unbriefed empty project emits the minimal-intent notes brief ask call (valid JSON).
         let (unbriefed_step, unbriefed_call) = next_move(

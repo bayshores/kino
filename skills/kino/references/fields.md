@@ -113,7 +113,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `update_project {properties: {name?, videoType?, rhythm?, fps?, shutterAngle?}}`
 - `set_code {name, code: "<WGSL functions>" | null}` (a piece programs share with a line `//! use <name>`: [data-lists](data-lists.md))
 - `set_data {name, rows: [[1 to 4 numbers], ...] | null}` (a table programs and sounds read: [data-lists](data-lists.md))
-- `waive_check {code, target, reason} (target: the name or code check printed, a scene, a list or a glob; "*" is disallowed for objective sync/craft rules: off_beat, repetitive_motion, monotone_caption_layout, fake_ui_mockup, void_text_monologue, held_static, crop_no_subject, hook_readable)`
+- `waive_check {code, target | targets, reason} (target: the name or code check printed, or a scene; targets:["L3","room-*"]: several names or name patterns, of layers or scenes, with one reason; "*" is disallowed for objective sync/craft rules: off_beat, repetitive_motion, monotone_caption_layout, fake_ui_mockup, void_text_monologue, held_static, crop_no_subject, hook_readable)`
 - `unwaive_check {code, target}`
 - `copy_layers {fromProject?,fromScene?,layers,scene?,replaceLayers?}`
 - `copy_scene {fromProject?,fromScene,scene?,replace?:false}`

@@ -35,7 +35,7 @@ Contents: Check · Looking · Review before final · Building in order
 - `opacity` 0 under a fade-in warns: `update_layer visible:false`.
 - Errors, and in a real edit warnings except taste ones (they ride on the final's receipt), block final. On purpose:
   `{"op":"waive_check","code":"overlap","target":"*","reason":"meant"}`; `target` is
-  what check printed after the rule: a layer's name or code, or the scene (`s1`); a list or glob waives each match. `quote` (the person's words) and named layers, never `*`:
+  what check printed after the rule: a layer's name or code, or the scene (`s1`); `targets:["L3","room-*"]` waives each layer or scene it matches with one reason. `quote` (the person's words) and named layers, never `*`:
   what viewers see, `crop_no_subject`; whole-scene `held_static`, `text_slides`, `ending_seen`,
   `music_stall` the scene. `head_cut_off`, `narrow_window`, `soft_upscale`: named layers.
   Reason names: `ask_unmet` the origin word; `default_font`, `type_seen` a moment you

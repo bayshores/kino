@@ -501,7 +501,10 @@ pub async fn handle_inspect(
     let doc = &entry.document;
     let state = svc.agent_state().read(&project_id).await?;
     let codes = assign_codes(&state.codes, doc, &Default::default());
-    let resolver = RefResolver::new(doc, &codes);
+    let mut resolver = RefResolver::new(doc, &codes);
+    let in_scene = (input.get("scene").or_else(|| input.get("sceneId"))).and_then(Value::as_str);
+    let in_scene = in_scene.and_then(|raw| resolver.resolve(raw, RefKind::Scene).ok());
+    resolver.look_in(in_scene);
     let requested_fields = extract_string_list(input.get("fields"));
 
     let at_time = input

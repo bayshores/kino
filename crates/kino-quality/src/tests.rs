@@ -5146,4 +5146,69 @@ fn a_song_that_ends_on_kinos_own_ring_does_not_fade_mid_phrase() {
     assert_eq!(found("Ring", 14.4), 0);
     // A long fade is no ring, whatever its name.
     assert_eq!(found("Ring", 12.0), 1);
+
+    // Two pieces of the song: it stops dead at `stop`, one last hit rings out at the end.
+    let ends = |stop: f64, code: &str| {
+        let (mut doc, mut scene) = make_doc_and_scene(15.0);
+        for (id, start, long) in [("main", 0.0, stop), ("hit", 14.0, 1.0)] {
+            let mut song = create_layer(LayerType::Audio);
+            song.id = id.to_string();
+            song.src = "/api/media/song.mp3".to_string();
+            song.role = Some(LayerRole::Music);
+            (song.media_start, song.media_duration) = (start, long);
+            song.media_source_duration = 20.0;
+            if id == "hit" {
+                song.animations = serde_json::from_value(json!([{ "id": "f", "kind": "out",
+                    "name": "let it ring", "start": 14.2, "duration": 0.8, "easing": "quart-out",
+                    "from": { "volume": 1 }, "to": { "volume": 0 } }]))
+                .expect("a ring");
+            }
+            scene.layers.push(song);
+        }
+        doc.scenes = vec![scene.clone()];
+        let opts = CheckOptions {
+            codes: Some(vec![code.to_string()]),
+            ..CheckOptions::data_only()
+        };
+        let report = check_scene(&doc, &scene, &opts, &CheckContext::new()).unwrap();
+        report.findings.len()
+    };
+    assert_eq!(ends(12.5, "end_on_fade"), 0);
+    assert_eq!(ends(12.5, "music_hard_stop"), 0);
+    assert_eq!(ends(14.0, "end_on_fade"), 1);
+}
+
+#[test]
+fn the_fix_for_a_song_that_stops_fades_it_from_the_level_it_plays_at() {
+    // Its own volume is 1 and a move takes it to 0.4, or to silence, before it stops.
+    let song_at = |level: f64| {
+        let (mut doc, mut scene) = make_doc_and_scene(10.0);
+        let mut song = create_layer(LayerType::Audio);
+        song.id = "song".to_string();
+        song.src = "/api/media/song.mp3".to_string();
+        song.role = Some(LayerRole::Music);
+        song.media_duration = 10.0;
+        song.animations = serde_json::from_value(json!([{ "id": "low", "kind": "custom",
+            "name": "low", "start": 5.0, "duration": 0.5, "easing": "linear",
+            "from": { "volume": 1 }, "to": { "volume": level } }]))
+        .expect("a move");
+        scene.layers.push(song);
+        doc.scenes = vec![scene.clone()];
+        (doc, scene)
+    };
+    let opts = CheckOptions {
+        codes: Some(vec!["music_hard_stop".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let (doc, scene) = song_at(0.0);
+    let report = check_scene(&doc, &scene, &opts, &CheckContext::new()).unwrap();
+    assert!(report.findings.is_empty());
+    let (doc, scene) = song_at(0.4);
+    let report = check_scene(&doc, &scene, &opts, &CheckContext::new()).unwrap();
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let finding = &report.findings[0];
+    let fix = fix_ops_for(finding.fix.as_ref().unwrap(), finding, &view, &doc);
+    let op = &fix.ops[0];
+    assert_eq!(op["animation"]["from"]["volume"], 0.4);
+    assert_eq!(op["animation"]["to"]["volume"], 0);
 }

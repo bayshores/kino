@@ -511,8 +511,12 @@ async fn comments(
         let layer = match from.get("layer") {
             Some(Value::Null) => Some(None),
             Some(Value::String(s)) => {
+                let near = scene
+                    .as_ref()
+                    .and_then(Option::as_deref)
+                    .unwrap_or_default();
                 let id = resolver
-                    .resolve(s, RefKind::Layer)
+                    .resolve_near(near, s, RefKind::Layer)
                     .map_err(|e| bad(e.to_string()))?;
                 if scene.is_none() {
                     scene = resolver.scene_of_layer(&id).map(|s| Some(s.to_string()));

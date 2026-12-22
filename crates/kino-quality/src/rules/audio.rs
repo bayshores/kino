@@ -6,7 +6,7 @@ use kino_anim::{media_playback_range, media_sound_time, volume_at};
 use kino_audio_plan::common::{
     audible_ranges, churn_run, is_music_layer, layer_enabled, volume_turns,
 };
-use kino_audio_plan::music::planned_ending;
+use kino_audio_plan::music::{hit_after_silence, planned_ending};
 use kino_audio_plan::speech::{plain_word, speech_words};
 use kino_schema::{Animation, CueKind, Layer, LayerType};
 use serde_json::json;
@@ -1184,7 +1184,19 @@ pub fn check_music_turn(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
     out
 }
 
-/// `music_hard_stop`: song stops while loud with no fade, unless on a cue/beat.
+/// The scene's ending when it is a song stop, a silence and one last hit: when the silence
+/// starts and when the hit does.
+fn stop_and_hit(view: &CheckView, ctx: &CheckContext<'_>) -> Option<(f64, f64)> {
+    let songs: Vec<&Layer> = view
+        .audio_layers
+        .iter()
+        .filter(|layer| layer.visible && plays_music(view, ctx, layer))
+        .collect();
+    hit_after_silence(&view.scene, &songs)
+}
+
+/// `music_hard_stop`: song stops while loud with no fade, unless on a cue/beat or into the
+/// silence before a last hit.
 pub fn check_music_hard_stop(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for layer in &view.audio_layers {
@@ -1195,7 +1207,8 @@ pub fn check_music_hard_stop(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         if end <= 0.3 {
             continue;
         }
-        if has_volume_fade_out(layer, end) {
+        // A fade, or an earlier volume move, left it silent there.
+        if has_volume_fade_out(layer, end) || volume_at(layer, (end - 0.02).max(0.0)) <= 0.05 {
             continue;
         }
         let on_cue = view.cues.iter().any(|c| (c.time - end).abs() <= 0.08);
@@ -1211,6 +1224,9 @@ pub fn check_music_hard_stop(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
             if tail < med - 10.0 {
                 continue;
             }
+        }
+        if stop_and_hit(view, ctx).is_some_and(|(stop, _)| (stop - end).abs() <= 0.1) {
+            continue;
         }
         out.push(
             Finding::new(
@@ -1367,7 +1383,7 @@ pub fn check_voice_level_spread(view: &CheckView, ctx: &CheckContext<'_>) -> Vec
 }
 
 /// `end_on_fade`: video ends on a music fade mid-phrase (>1s before file end, not on a section
-/// cue and not an ending kino's own ops made).
+/// cue, not an ending kino's own ops made and not one last hit after a silence).
 pub fn check_end_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for layer in &view.audio_layers {
@@ -1392,7 +1408,7 @@ pub fn check_end_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             .and_then(|e| e.loudness.as_ref().map(|l| l.duration))
             .unwrap_or(layer.media_source_duration);
         let play_end = media_sound_time(layer, end);
-        if file_dur > 0.0 && file_dur - play_end > 1.0 {
+        if file_dur > 0.0 && file_dur - play_end > 1.0 && stop_and_hit(view, ctx).is_none() {
             out.push(
                 Finding::new(
                     "end_on_fade",

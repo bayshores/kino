@@ -119,5 +119,5 @@
 ,{"op":"use_piece","piece":"My lower third","at":2}
 ,{"op":"use_template","template":"Scene 1","name":"Monday","values":{"headline":"Hi Monday"},"duration":8}
 ,{"op":"variants","scene":"Scene 1","vary":"look"}
-,{"op":"waive_check","code":"contrast","target":"title","reason":"the person asked for a quiet title"}
+,{"op":"waive_check","code":"contrast","targets":["title","subtitle"],"reason":"the person asked for a quiet title"}
 ]

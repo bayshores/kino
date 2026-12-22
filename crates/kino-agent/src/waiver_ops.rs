@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::AgentService;
 use crate::check::AUDIO_CRAFT_RULES;
 use crate::font_help::GLYPHS_RULE;
-use crate::inspect_lists::{Picked, glob_matches};
+use crate::inspect_lists::{Picked, glob, glob_matches};
 use crate::refs::{RefKind, RefResolver, ref_name};
 
 type Refused = (String, Vec<String>);
@@ -23,6 +23,19 @@ pub(crate) fn name_targets(
     op_type: &str,
     op: &mut Map<String, Value>,
 ) -> Result<Option<Value>, Refused> {
+    // `targets` is the same field: one or many, whichever word it came under.
+    if let Some(many) = op.remove("targets") {
+        let mut all = match op.remove("target") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(list)) => list,
+            Some(one) => vec![one],
+        };
+        match many {
+            Value::Array(list) => all.extend(list),
+            one => all.push(one),
+        }
+        op.insert("target".to_string(), Value::Array(all));
+    }
     let typed: Vec<String> = match op.get("target") {
         Some(Value::String(one)) => vec![one.trim().to_string()],
         Some(Value::Array(many)) if many.iter().all(Value::is_string) => many
@@ -71,13 +84,59 @@ pub(crate) fn name_targets(
     Ok(drop_old)
 }
 
+/// A layer deleted and made again under its name keeps its code (`RefResolver::declare_layer`),
+/// and with it the waivers it had, unless it shows another file now. Says which ones moved.
+pub(crate) fn carry_waivers(
+    before: &Document,
+    after: &mut Document,
+    codes: &AgentCodes,
+    reserved: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let src = |doc: &Document, id: &str| {
+        let mut layers = doc.scenes.iter().flat_map(|scene| &scene.layers);
+        layers
+            .find(|layer| layer.id == id)
+            .map(|layer| layer.src.clone())
+    };
+    let mut kept = after.check_waivers.clone().unwrap_or_default();
+    let mut moved: Vec<&str> = Vec::new();
+    for waiver in before.check_waivers.iter().flatten() {
+        let Some(code) = codes.by_id.get(&waiver.target) else {
+            continue;
+        };
+        let Some((id, _)) = reserved.iter().find(|(_, promised)| *promised == code) else {
+            continue;
+        };
+        let was = src(before, &waiver.target);
+        let taken = (kept.iter())
+            .any(|w| w.code == waiver.code && w.target == *id && w.detail == waiver.detail);
+        if src(after, &waiver.target).is_some() || was.is_none() || src(after, id) != was || taken {
+            continue;
+        }
+        let mut waiver = waiver.clone();
+        waiver.target = id.clone();
+        kept.push(waiver);
+        if !moved.contains(&code.as_str()) {
+            moved.push(code);
+        }
+    }
+    if moved.is_empty() {
+        return None;
+    }
+    after.check_waivers = Some(kept);
+    let shown: Vec<&str> = moved.iter().take(MOST_TARGETS).copied().collect();
+    Some(format!("waivers kept on rebuilt {}", shown.join(", ")))
+}
+
 /// The IDs one typed target stands for.
 fn target_ids(
     doc: &Document,
     resolver: &RefResolver,
     target: &str,
 ) -> Result<Vec<String>, Refused> {
-    if target == "*" || target.eq_ignore_ascii_case("all") {
+    // A pattern of wildcards alone ("**", "?*") names everything, as "*" does.
+    let everything = target.contains('*') && target.chars().all(|c| "*?.-_".contains(c));
+    if everything || target.eq_ignore_ascii_case("all") {
         return Ok(vec!["*".to_string()]);
     }
     let problem = match resolver.resolve(target, RefKind::Layer) {
@@ -96,14 +155,18 @@ fn target_ids(
     if target == BACKGROUND_OWNER_ID || target.contains('/') {
         return Ok(vec![target.to_string()]);
     }
-    let globbed: Vec<String> = glob_matches(doc, target)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|picked| match picked {
-            Picked::Layer(_, layer) => Some(layer.id.clone()),
-            _ => None,
-        })
-        .collect();
+    let picked = glob_matches(doc, target);
+    let scenes = picked.is_some().then(|| {
+        let named = glob(target);
+        (doc.scenes.iter())
+            .filter(move |scene| named(&scene.name) || named(&scene.id))
+            .map(|scene| scene.id.clone())
+    });
+    let layers = picked.iter().flatten().filter_map(|picked| match picked {
+        Picked::Layer(_, layer) => Some(layer.id.clone()),
+        _ => None,
+    });
+    let globbed: Vec<String> = layers.chain(scenes.into_iter().flatten()).collect();
     if globbed.is_empty() {
         return Err((problem.message, problem.suggestions));
     }
@@ -273,7 +336,16 @@ mod tests {
             Ok(json!(["id-b", "scene-one"]))
         );
         assert_eq!(ids(json!("w*")), Ok(json!(["id-a", "id-b"])));
-        assert_eq!(ids(json!("all")), Ok(json!(["*"])));
+        assert_eq!(ids(json!("scene-o*")), Ok(json!(["scene-one"])));
+        for everything in ["all", "*", "**", "?*"] {
+            assert_eq!(ids(json!(everything)), Ok(json!(["*"])));
+        }
+        let mut many = Map::new();
+        many.insert("code".to_string(), json!("reading_time"));
+        many.insert("targets".to_string(), json!(["w4", "s1"]));
+        name_targets(&doc, &resolver, "waive_check", &mut many).expect("targets");
+        assert_eq!(many.get("target"), Some(&json!(["id-b", "scene-one"])));
+        assert!(!many.contains_key("targets"));
         assert_eq!(
             ids(json!("s1.background")),
             Ok(json!([BACKGROUND_OWNER_ID]))
