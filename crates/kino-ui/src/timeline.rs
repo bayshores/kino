@@ -15,7 +15,6 @@ use gpui::{
 use crate::cinema;
 use crate::lanes::LaneBlock;
 use crate::motion::mix;
-use crate::shot_pictures::SLOTS;
 use crate::stage_film::{FilmBlocks, film_strip};
 use crate::state::{AppState, LayerKind, StoryboardShot, TimelineLayer, format_short_time};
 use crate::theme::{BundledFonts, KinoTheme, hexa};
@@ -1093,7 +1092,7 @@ fn film_row<F>(
             shot,
             place,
             (shown, picked),
-            |slot| moving.pictures[slot].value_at(now),
+            |slot| (moving.pictures.get(slot)).map_or(0.0, |shown| shown.value_at(now)),
             locked,
             frame,
             shades,
@@ -1170,27 +1169,44 @@ fn film_card(
     let aspect = project.width.max(1) as f32 / project.height.max(1) as f32;
     let tile_w = strip.h * aspect;
     if strip.w >= 2.0 && strip.h >= 12.0 {
-        let first = (-strip.x / tile_w).floor().max(0.0) as usize;
-        for tile in first..first + 64 {
-            let x = strip.x + tile as f32 * tile_w;
-            if x >= strip.x + strip.w || x >= frame.width {
-                break;
+        // A film built as one scene is parted at its cuts, so its pictures start where they do.
+        let mut parts = vec![(0.0, 1.0)];
+        if frame.state.storyboard.len() == 1 {
+            let length = shot.duration_secs.max(0.1);
+            parts = (frame.state.shot_spans().iter())
+                .map(|(from, to)| ((from / length) as f32, (to / length) as f32))
+                .collect();
+        }
+        for (from, to) in parts {
+            let left = strip.x + from * strip.w;
+            // Two pixels between shots, none after the last.
+            let gap = if to < 1.0 { 2.0 } else { 0.0 };
+            let right = strip.x + to * strip.w - gap;
+            if right <= 0.0 || left >= frame.width {
+                continue;
             }
-            let share = ((tile as f32 + 0.5) * tile_w / strip.w).min(0.999);
-            let slot = (share * SLOTS as f32) as usize;
-            if let Some(image) = crate::shot_pictures::get(&shot.id, slot) {
-                // One pixel between pictures, none after the last.
-                let tile_place = Place::new(x, strip.y, tile_w - 1.0, strip.h);
-                let seen_w = (strip.x + strip.w - x).min(tile_w - 1.0);
-                sheet.add(
-                    shown * picture_shown(slot),
-                    Mark::Picture {
-                        place: tile_place,
-                        within: Place::new(x, strip.y, seen_w, strip.h),
-                        radius: 3.0,
-                        image,
-                    },
-                );
+            let first = (-left / tile_w).floor().max(0.0) as usize;
+            for tile in first..first + 64 {
+                let x = left + tile as f32 * tile_w;
+                if x >= right || x >= frame.width {
+                    break;
+                }
+                let middle = (x + tile_w * 0.5).min((x + right) * 0.5);
+                let slot = crate::shot_pictures::place_at(&shot.id, (middle - strip.x) / strip.w);
+                if let Some(image) = crate::shot_pictures::get(&shot.id, slot) {
+                    // One pixel between pictures, none after the last.
+                    let tile_place = Place::new(x, strip.y, tile_w - 1.0, strip.h);
+                    let seen_w = (right - x).min(tile_w - 1.0);
+                    sheet.add(
+                        shown * picture_shown(slot),
+                        Mark::Picture {
+                            place: tile_place,
+                            within: Place::new(x, strip.y, seen_w, strip.h),
+                            radius: 3.0,
+                            image,
+                        },
+                    );
+                }
             }
         }
     }
@@ -1523,7 +1539,9 @@ fn over_rows(
             0.0,
             ink.opacity(0.6 * fade(x)),
         ));
-        if named {
+        // No time runs under the button for new changes (`new_changes_chip`).
+        let covered = state.unread_changes_count > 0 && x > width - 130.0;
+        if named && !covered {
             let words = format_ruler_tick(tick, step);
             let room = 40.0;
             // Centered on its tick, and inside the window at the film's start. A time gives way

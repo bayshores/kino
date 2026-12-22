@@ -117,6 +117,8 @@ const POSTER_MEMORY_LIMIT: usize = 96;
 #[derive(Default)]
 struct PosterMemory {
     entries: HashMap<String, (u64, Option<Arc<RenderImage>>)>,
+    /// How far into the video its picture was taken, 0 to 1.
+    taken_at: HashMap<String, f64>,
     order: VecDeque<String>,
     /// Videos drawn in the last pass whose current revision has no picture yet.
     wanted: Vec<(String, u64)>,
@@ -153,6 +155,11 @@ pub fn poster_on_screen(project: &ProjectMeta) -> Option<Arc<RenderImage>> {
     })
 }
 
+/// How far into the video (0 to 1) its picture was taken, for a video opened from that picture.
+pub(crate) fn picture_share(project_id: &str) -> Option<f64> {
+    POSTERS.with(|m| m.borrow().taken_at.get(project_id).copied())
+}
+
 /// Whether the engine answered that this revision of a video has nothing to show yet.
 pub(crate) fn has_nothing_to_show(project: &ProjectMeta) -> bool {
     POSTERS.with(|m| {
@@ -182,6 +189,10 @@ pub fn store_poster(project_id: &str, rev: u64, path: Option<&Path>) -> Vec<Arc<
     POSTERS.with(|m| {
         let mut memory = m.borrow_mut();
         let mut released = Vec::new();
+        let share = path.and_then(kino_agent::look::list_poster_share);
+        if let Some(share) = share.filter(|_| decoded.is_some()) {
+            memory.taken_at.insert(project_id.to_string(), share);
+        }
         let previous = memory
             .entries
             .remove(project_id)
@@ -198,10 +209,9 @@ pub fn store_poster(project_id: &str, rev: u64, path: Option<&Path>) -> Vec<Arc<
         memory.order.retain(|id| id != project_id);
         memory.order.push_back(project_id.to_string());
         while memory.order.len() > POSTER_MEMORY_LIMIT {
-            if let Some(oldest) = memory.order.pop_front()
-                && let Some((_, Some(image))) = memory.entries.remove(&oldest)
-            {
-                released.push(image);
+            if let Some(oldest) = memory.order.pop_front() {
+                memory.taken_at.remove(&oldest);
+                released.extend(memory.entries.remove(&oldest).and_then(|(_, image)| image));
             }
         }
         released

@@ -1912,6 +1912,9 @@ impl KinoWorkspaceView {
             self.end_playback();
             return;
         }
+        if self.state.playing && self.state.opened_on_picture {
+            self.move_playhead(0.0);
+        }
         self.tell_now_playing();
         if self.state.playing && !self.viewing.running() {
             self.viewing_play();
@@ -3084,6 +3087,7 @@ impl KinoWorkspaceView {
     fn move_playhead(&mut self, secs: f64) {
         let max_t = self.state.project.duration_secs.max(0.0);
         self.state.playhead_secs = secs.clamp(0.0, max_t);
+        self.state.opened_on_picture = false;
         if self.state.playing
             && let Some(sound) = &self.sound
         {
@@ -5049,9 +5053,13 @@ impl KinoWorkspaceView {
                     self.last_ask = None;
                     self.retired_images.extend(self.video_image.take());
                 }
+                self.state.playing = false;
                 if let Some(found) = self.state.projects.iter().find(|p| p.id == id).cloned() {
-                    self.state.project = found;
+                    self.state.show_project(found);
                 }
+                // Space plays the video now; it no longer types in Home's prompt.
+                self.active_field = ActiveTextField::None;
+                self.pending_focus_window = true;
                 self.state.home_vault_open = false;
                 // Home closes the side panel; a video opened from there shows its chat again.
                 if self.state.stage_mode == StageMode::NewVideo {
@@ -5062,8 +5070,6 @@ impl KinoWorkspaceView {
                 self.state.stage_mode = StageMode::Live;
                 self.auto_timeline_applied = false;
                 self.timeline_user_toggled = false;
-                self.state.playhead_secs = 0.0;
-                self.state.playing = false;
                 self.sync_playback_loop(cx);
                 self.sync_ambient_player(cx);
                 self.send_bridge_cmd(UiCommand::OpenProject { project_id: id });

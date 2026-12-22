@@ -22,8 +22,8 @@ use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media, write_still_ima
 use kino_render_gpu::look::{
     CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES, POSTER_SAMPLES,
     POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec, compose_sheet,
-    compose_strip, compose_zoom, even_times, frames_are_empty, middle_times, render_single_frame,
-    tile_size,
+    compose_strip, compose_zoom, even_times, frames_are_empty, measure_poster_stats, middle_times,
+    pick_representative_poster, render_single_frame, tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{
@@ -242,6 +242,54 @@ pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia
 /// made again; the old files leave with the poster cache's size limit.
 const LIST_POSTER_VERSION: u32 = 3;
 
+/// How far into the first scene (0 to 1) a picture made by [`list_poster`] was taken.
+pub fn list_poster_share(picture: &std::path::Path) -> Option<f64> {
+    let (_, sample) = picture.file_stem()?.to_str()?.rsplit_once("-m")?;
+    middle_times(1.0, POSTER_SAMPLES)
+        .get(sample.parse::<usize>().ok()?)
+        .copied()
+}
+
+/// Most cuts [`film_cuts`] gives.
+const FILM_CUTS_LIMIT: usize = 120;
+
+/// Where the footage changes in a video built as one scene, in seconds, without its start and
+/// end. Empty for a video with a storyboard or more scenes: those name their own shots.
+pub fn film_cuts(doc: &Document) -> Vec<f64> {
+    let ([scene], None) = (doc.scenes.as_slice(), &doc.board) else {
+        return Vec::new();
+    };
+    // A small picture on top (a logo, an icon) is no shot of its own.
+    let half = scene.width * scene.height * 0.5;
+    let shots: Vec<_> = kino_quality::variety::footage_shots(scene)
+        .into_iter()
+        .filter(|shot| {
+            let layer = shot.layer;
+            layer.width * layer.scale_x.abs() * layer.height * layer.scale_y.abs() >= half
+        })
+        .collect();
+    let mut cuts: Vec<f64> = shots.iter().map(|shot| shot.at).collect();
+    // Footage that stops with none after it: a title or a drawing takes over there.
+    cuts.extend(shots.iter().map(|shot| shot.end).filter(|end| {
+        !shots
+            .iter()
+            .any(|other| other.at <= end + 0.05 && other.end > end + 0.05)
+    }));
+    cuts.sort_by(f64::total_cmp);
+    let mut last = 0.0;
+    cuts.retain(|cut| {
+        let far = cut - last >= 0.3 && scene.duration - cut >= 0.3;
+        if far {
+            last = *cut;
+        }
+        far
+    });
+    if cuts.len() > FILM_CUTS_LIMIT {
+        cuts.clear();
+    }
+    cuts
+}
+
 /// The picture of a video in the app's videos list: one 320 px JPEG per project revision in
 /// the posters cache (16 MiB, oldest files deleted first). The cached file is returned when
 /// it exists, so only the first request for a revision renders. The render runs on its own
@@ -266,9 +314,13 @@ pub async fn list_poster(
         "list-v{LIST_POSTER_VERSION}-r{}-{project_id}",
         entry.revision
     );
-    let cached = generator.poster_path(&key);
-    if std::fs::metadata(&cached).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        return Ok(Some(cached));
+    // The name ends with which sample was picked (`list_poster_share`).
+    let key_of = move |sample: usize| format!("{key}-m{sample}");
+    let kept = (0..POSTER_SAMPLES)
+        .map(|sample| generator.poster_path(&key_of(sample)))
+        .find(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0));
+    if kept.is_some() {
+        return Ok(kept);
     }
     let doc = Arc::clone(&entry.document);
     let Some(scene) = doc.scenes.first().cloned() else {
@@ -286,9 +338,15 @@ pub async fn list_poster(
                     if frames_are_empty(&frames) {
                         return Ok(None);
                     }
-                    let candidates: Vec<(f64, RgbaFrameBuffer)> =
-                        times.iter().copied().zip(frames).collect();
-                    generator.make_from_frames(&key, &candidates)
+                    let stats = (frames.iter().zip(&times).enumerate())
+                        .map(|(sample, (frame, time))| measure_poster_stats(frame, sample, *time))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let Some(picked) = pick_representative_poster(&stats) else {
+                        return Ok(None);
+                    };
+                    let frame = frames.into_iter().nth(picked.index);
+                    let candidates: Vec<_> = frame.map(|f| (picked.time, f)).into_iter().collect();
+                    generator.make_from_frames(&key_of(picked.index), &candidates)
                 })
                 .map_err(AgentError::from);
             let _ = tx.send(made);
@@ -2382,6 +2440,33 @@ mod tests {
         let c = watch_video_path(root, &format!("{long_prefix}-alpha"), 2, "s1");
         let d = watch_video_path(root, &format!("{long_prefix}-beta"), 2, "s1");
         assert_ne!(c, d);
+    }
+
+    #[test]
+    fn a_one_scene_video_is_cut_where_its_footage_changes() {
+        let clip = |src: &str, at: f64, end: f64, width: f64| {
+            let mut layer = kino_schema::create_layer(LayerType::Video);
+            (layer.src, layer.width, layer.height) = (src.into(), width, width * 0.5625);
+            (layer.media_start, layer.media_duration) = (at, end - at);
+            layer
+        };
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 12.0;
+        doc.scenes[0].layers = vec![
+            clip("a.mp4", 0.0, 4.0, 1920.0),
+            clip("b.mp4", 4.0, 9.0, 1920.0),
+            // A small picture on top is no shot.
+            clip("icon.mp4", 6.0, 7.0, 220.0),
+        ];
+        // The last 3 seconds are a title with no footage.
+        assert_eq!(film_cuts(&doc), [4.0, 9.0]);
+        doc.scenes.push(kino_schema::create_scene());
+        assert!(film_cuts(&doc).is_empty(), "scenes name their own shots");
+        let picture = std::path::Path::new("posters/list-v3-r2-film-m0.jpg");
+        assert_eq!(
+            list_poster_share(picture),
+            Some(middle_times(1.0, POSTER_SAMPLES)[0])
+        );
     }
 
     #[test]

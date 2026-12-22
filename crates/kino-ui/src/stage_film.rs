@@ -68,15 +68,8 @@ impl FilmBlocks {
     pub fn of(state: &AppState, theme: &KinoTheme) -> Self {
         let length = state.project.duration_secs.max(0.1);
         let share = |secs: f64| (secs / length).clamp(0.0, 1.0) as f32;
-        let mut start = 0.0;
-        let mut shots: Vec<(f32, f32)> = state
-            .storyboard
-            .iter()
-            .map(|shot| {
-                let from = start;
-                start += shot.duration_secs.max(0.0);
-                (share(from), share(start))
-            })
+        let mut shots: Vec<(f32, f32)> = (state.shot_spans().into_iter())
+            .map(|(from, to)| (share(from), share(to)))
             .filter(|(from, to)| to > from)
             .collect();
         if shots.is_empty() {

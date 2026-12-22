@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::Window;
 
 use crate::motion::{MotionSpec, SoftValue};
-use crate::shot_pictures::{self, SLOTS};
+use crate::shot_pictures;
 use crate::state::AppState;
 use crate::timeline::{TimelineDragPreview, preview_shot_spans, view_length};
 
@@ -36,7 +36,8 @@ pub struct ShotGlide {
     pub length: SoftValue,
     pub shown: SoftValue,
     pub picked: SoftValue,
-    pub pictures: [SoftValue; SLOTS],
+    /// How far each of its pictures is in view (`shot_pictures::places`).
+    pub pictures: Vec<SoftValue>,
 }
 
 /// What the person or the film is doing to the timeline now.
@@ -112,10 +113,7 @@ impl TimelineGlide {
                     length: SoftValue::new(if first { length } else { 0.0 }, NEW_SHOT),
                     shown: SoftValue::fade(if first { 1.0 } else { 0.0 }, NEW_SHOT),
                     picked: SoftValue::fade(picked, MotionSpec::HOVER),
-                    pictures: std::array::from_fn(|slot| {
-                        let there = shot_pictures::get(&shot.id, slot).is_some();
-                        SoftValue::fade(if there { 1.0 } else { 0.0 }, PICTURE)
-                    }),
+                    pictures: Vec::new(),
                 }
             });
             if held {
@@ -135,6 +133,13 @@ impl TimelineGlide {
                 &mut glide.picked,
             ] {
                 value.sample(window, reduce_motion);
+            }
+            let places = shot_pictures::places(&shot.id);
+            glide.pictures.truncate(places);
+            for slot in glide.pictures.len()..places {
+                let there = shot_pictures::get(&shot.id, slot).is_some();
+                let shown = if there { 1.0 } else { 0.0 };
+                glide.pictures.push(SoftValue::fade(shown, PICTURE));
             }
             for (slot, shown) in glide.pictures.iter_mut().enumerate().filter(|_| seen) {
                 let there = shot_pictures::get(&shot.id, slot).is_some();

@@ -1689,6 +1689,13 @@ pub struct AppState {
     pub decision: Option<DecisionPayload>,
     pub reference: Option<ReferencePayload>,
     pub storyboard: Vec<StoryboardShot>,
+    /// Where the footage changes in a video built as one scene, in seconds.
+    #[serde(default)]
+    pub cuts: Vec<f64>,
+    /// The video opened on the moment its Home picture shows: the first Play starts the film from
+    /// the beginning.
+    #[serde(default)]
+    pub opened_on_picture: bool,
 
     // New Video composer state
     pub new_video_prompt: String,
@@ -2014,18 +2021,87 @@ impl AppState {
         self.locked_beats.iter().any(|t| (*t - secs).abs() <= 0.15)
     }
 
+    /// Start and end of every shot, in film order: the storyboard's, or the stretches between the
+    /// cuts of a video built as one scene.
+    pub fn shot_spans(&self) -> Vec<(f64, f64)> {
+        let mut start = 0.0;
+        let mut next = |end: f64| {
+            let span = (start, end);
+            start = end;
+            span
+        };
+        if let [film] = self.storyboard.as_slice()
+            && !self.cuts.is_empty()
+        {
+            let end = film.duration_secs.max(0.0);
+            let cuts = self.cuts.iter().copied().filter(|cut| *cut < end);
+            return cuts.chain([end]).map(next).collect();
+        }
+        let mut end = 0.0;
+        (self.storyboard.iter())
+            .map(|shot| {
+                end += shot.duration_secs.max(0.0);
+                next(end)
+            })
+            .collect()
+    }
+
     /// Where the shot at `secs` starts and ends; the whole film when it has no shots.
     pub fn shot_span_at(&self, secs: f64) -> (f64, f64) {
-        let mut start = 0.0;
-        for shot in &self.storyboard {
-            let end = start + shot.duration_secs.max(0.0);
-            if secs < end {
-                return (start, end);
-            }
-            start = end;
+        let spans = self.shot_spans();
+        let (start, end) = (spans.iter())
+            .find(|(_, end)| secs < *end)
+            .or(spans.last())
+            .copied()
+            .unwrap_or_default();
+        if secs < end {
+            return (start, end);
         }
-        let last = self.storyboard.last().map_or(start, |s| s.duration_secs);
-        (start - last, self.project.duration_secs.max(start))
+        (start, self.project.duration_secs.max(end))
+    }
+
+    /// Shows `project` before the engine has sent what is in it. Nothing of the video shown until
+    /// now stays, and nothing in this one counts as new.
+    pub fn show_project(&mut self, project: ProjectMeta) {
+        if self.project.id != project.id {
+            self.layers.clear();
+            self.spoken.clear();
+            self.held_parts.clear();
+            self.lanes = Default::default();
+            self.scenes.clear();
+            self.storyboard.clear();
+            self.cuts.clear();
+            self.brief_summary.clear();
+            self.plan_steps.clear();
+            self.live_steps.clear();
+            self.desk.clear();
+            self.plan_progress = None;
+            self.chat_messages.clear();
+            self.queued_messages.clear();
+            self.activity_turns.clear();
+            self.checks.clear();
+            self.stops.clear();
+            self.notes_view = NotesView::default();
+            self.stage_notes.clear();
+            self.reactions.clear();
+            self.viewer_comments.clear();
+            self.media.clear();
+            self.renders.clear();
+            self.decision = None;
+            self.active_scene_index = 0;
+        }
+        self.open_on_picture(&project.id, project.duration_secs);
+        self.project = project;
+        self.reviewed_turn = None;
+        self.followed_rev = self.project.rev;
+        crate::turn_review::mark_seen(self);
+    }
+
+    /// Puts the playhead of a video just opened on the moment its Home picture shows.
+    pub fn open_on_picture(&mut self, project_id: &str, duration_secs: f64) {
+        let share = crate::projects::picture_share(project_id);
+        self.playhead_secs = share.map_or(0.0, |share| share * duration_secs.max(0.0));
+        self.opened_on_picture = self.playhead_secs > 0.0;
     }
 
     /// The locked moment inside the shot at the playhead: that shot counts as locked.
@@ -2036,7 +2112,8 @@ impl AppState {
             end += shot.duration_secs.max(0.2);
             end
         });
-        cuts.chain(self.locked_beats.iter().copied())
+        cuts.chain(self.cuts.iter().copied())
+            .chain(self.locked_beats.iter().copied())
             .chain([0.0])
             .map(|cut| (cut, (cut - secs).abs()))
             .filter(|(_, far)| *far <= reach)
@@ -2138,6 +2215,8 @@ impl AppState {
             decision: None,
             reference: None,
             storyboard: Vec::new(),
+            cuts: Vec::new(),
+            opened_on_picture: false,
             new_video_prompt: String::new(),
             new_video_format: "16:9 1080p".to_string(),
             new_video_aspect: "16:9".to_string(),
@@ -3003,5 +3082,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_one_scene_video_has_the_shots_between_its_cuts() {
+        let mut state = AppState::demo_populated();
+        state.storyboard.truncate(1);
+        state.storyboard[0].duration_secs = 12.0;
+        state.cuts = vec![4.0, 9.0];
+        assert_eq!(state.shot_spans(), [(0.0, 4.0), (4.0, 9.0), (9.0, 12.0)]);
+        assert_eq!(state.shot_span_at(5.0), (4.0, 9.0));
+        assert_eq!(state.cut_near(8.9, 0.2), Some(9.0));
+
+        // Opening another one leaves nothing of this one behind.
+        let mut other = state.project.clone();
+        other.id = "another".into();
+        state.playhead_secs = 5.0;
+        state.show_project(other);
+        assert!(state.layers.is_empty() && state.activity_turns.is_empty());
+        assert!(state.shot_spans().is_empty());
+        assert_eq!((state.unread_changes_count, state.playhead_secs), (0, 0.0));
     }
 }

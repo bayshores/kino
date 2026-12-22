@@ -405,6 +405,7 @@ pub struct WorkspaceSyncPayload {
     pub studying: StudyingView,
     pub renders: Vec<RenderRecord>,
     pub storyboard: Vec<StoryboardShot>,
+    pub cuts: Vec<f64>,
     pub decision: Option<DecisionPayload>,
     pub voice: VoiceState,
     /// The agent app (its name) that was not found for the open video's last note.
@@ -574,6 +575,7 @@ impl WorkspaceSyncPayload {
             state.media = self.media.clone();
             state.renders = self.renders.clone();
             state.storyboard = self.storyboard.clone();
+            state.cuts = self.cuts.clone();
             if !switched_project && !state.storyboard.is_empty() {
                 if !prev_selected_shots.is_empty()
                     && state
@@ -602,7 +604,7 @@ impl WorkspaceSyncPayload {
 
             let max_t = proj.duration_secs.max(0.0);
             if switched_project {
-                state.playhead_secs = 0.0;
+                state.open_on_picture(&proj.id, max_t);
                 state.playing = false;
                 state.active_scene_index = 0;
                 // Opening a video shows nothing as new and does not jump to an old change.
@@ -670,6 +672,7 @@ impl WorkspaceSyncPayload {
             state.media.clear();
             state.renders.clear();
             state.storyboard.clear();
+            state.cuts.clear();
             state.decision = None;
             state.voice = self.voice.clone();
             state.playhead_secs = 0.0;
@@ -1946,6 +1949,8 @@ pub fn build_clean_empty_state(
         decision: None,
         reference: None,
         storyboard: Vec::new(),
+        cuts: Vec::new(),
+        opened_on_picture: false,
         new_video_prompt: String::new(),
         new_video_format: "16:9 1080p".to_string(),
         new_video_aspect: "16:9".to_string(),
@@ -3290,19 +3295,7 @@ async fn handle_ui_command(
                 )
                 .await
             {
-                Ok(resp) => {
-                    let name = resp
-                        .data
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&project_id);
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(
-                        queue,
-                        notify,
-                        LiveEvent::StatusFlash(format!("Opened \"{name}\".")),
-                    );
-                }
+                Ok(_) => emit_full_sync(service, bridge_state, queue, notify).await,
                 Err(err) => {
                     push_event(
                         queue,
@@ -5846,6 +5839,7 @@ async fn build_workspace_snapshot_inner(
     let mut studying = StudyingView::default();
     let mut renders = Vec::new();
     let mut storyboard = Vec::new();
+    let mut cuts = Vec::new();
     let mut decision = None;
     let mut share_links = Vec::new();
     let mut active_render: Option<ActiveRender> = None;
@@ -5876,6 +5870,7 @@ async fn build_workspace_snapshot_inner(
         layers = timeline_layers_from_document(&doc);
         scenes = scenes_from_document(&doc);
         storyboard = storyboard_from_document(&doc);
+        cuts = kino_agent::look::film_cuts(&doc);
 
         let agent_state = service.agent_state().read(&pid).await.unwrap_or_default();
         // The voice lane's sentences: kept transcripts, read once per revision.
@@ -6236,6 +6231,7 @@ async fn build_workspace_snapshot_inner(
         studying,
         renders,
         storyboard,
+        cuts,
         decision,
         agent_missing: missing_agent.filter(|_| !voice.working),
         voice,
@@ -10102,6 +10098,7 @@ mod tests {
             studying: state.studying.clone(),
             renders: state.renders.clone(),
             storyboard: fresh_shots,
+            cuts: Vec::new(),
             decision: None,
             voice: state.voice.clone(),
             agent_missing: None,

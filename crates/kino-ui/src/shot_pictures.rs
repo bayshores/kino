@@ -22,10 +22,12 @@ use kino_schema::Document;
 
 use crate::shell::rgba_to_render_image;
 
-/// Places for a picture on each shot's card, evenly spaced through the shot.
-pub const SLOTS: usize = 4;
+/// Fewest places for a picture on a shot's card, while the video has room for them.
+const SLOTS: usize = 4;
 /// Most shot pictures held at once. A video with many shots gets fewer for each shot.
 const MEMORY_LIMIT: usize = 384;
+/// Length of film one picture stands for in a long shot, while the video has room for them.
+const PICTURE_SECS: f64 = 1.0;
 /// Most pictures in a strip of the whole film.
 const STRIP_LIMIT: usize = 48;
 /// No shot has this id: it names the pictures made only for the strip.
@@ -38,7 +40,20 @@ thread_local! {
     static PICTURES: RefCell<ShotPictures> = RefCell::default();
 }
 
-/// The picture for place `slot` (0 to 3, start to end) of a shot, or `None` while there is none:
+/// How many places for pictures a shot has, start to end.
+pub fn places(shot_id: &str) -> usize {
+    PICTURES.with_borrow(|pictures| pictures.held.get(shot_id).map_or(SLOTS, |s| s.held.len()))
+}
+
+/// The place that stands for the moment `share` (0 to 1) into a shot.
+pub fn place_at(shot_id: &str, share: f32) -> usize {
+    PICTURES.with_borrow(|pictures| match pictures.held.get(shot_id) {
+        Some(shot) => shot.place_at(share),
+        None => (share.clamp(0.0, 0.999) * SLOTS as f32) as usize,
+    })
+}
+
+/// The picture for place `slot` of a shot, or `None` while there is none:
 /// draw the card without it and fade it in when it comes (the window redraws then).
 pub fn get(shot_id: &str, slot: usize) -> Option<Arc<RenderImage>> {
     PICTURES
@@ -81,6 +96,37 @@ struct Held {
     image: Arc<RenderImage>,
     /// The picture's name in the cache; `None` for a stand-in taken near the moment.
     key: Option<String>,
+}
+
+/// The places of one shot and what they hold.
+#[derive(Default)]
+struct HeldShot {
+    /// Where each place ends, as a share of the shot.
+    ends: Vec<f32>,
+    held: Vec<Option<Held>>,
+}
+
+impl HeldShot {
+    fn place_at(&self, share: f32) -> usize {
+        let after = self.ends.partition_point(|end| *end <= share);
+        after.min(self.ends.len().saturating_sub(1))
+    }
+
+    /// Moves the pictures of an older version here, each to the place that has its moment now.
+    /// Gives back those with no place.
+    fn take_from(&mut self, old: HeldShot) -> Vec<Held> {
+        let mut start = 0.0;
+        let mut left = Vec::new();
+        for (end, held) in old.ends.into_iter().zip(old.held) {
+            let place = self.place_at((start + end) / 2.0);
+            start = end;
+            match (self.held.get_mut(place), held) {
+                (Some(free @ None), Some(held)) => *free = Some(held),
+                (_, held) => left.extend(held),
+            }
+        }
+        left
+    }
 }
 
 /// What the background job and the stage thread share with the window.
@@ -210,9 +256,8 @@ pub struct ShotPictures {
     desk: PictureDesk,
     document: Option<Arc<Document>>,
     moments: Vec<Moment>,
-    slots_each: usize,
     total_secs: f64,
-    held: HashMap<String, [Option<Held>; SLOTS]>,
+    held: HashMap<String, HeldShot>,
     strip: Vec<Option<Held>>,
     /// The strip was drawn since the last `plan`.
     strip_asked: bool,
@@ -221,15 +266,15 @@ pub struct ShotPictures {
 
 impl ShotPictures {
     pub fn get(&self, shot_id: &str, slot: usize) -> Option<Arc<RenderImage>> {
-        // With fewer pictures for each shot, neighboring places share one.
-        let slot = slot.min(SLOTS - 1) * self.slots_each / SLOTS;
-        self.held.get(shot_id)?[slot]
-            .as_ref()
-            .map(|held| Arc::clone(&held.image))
+        (self.held.get(shot_id)?.held.get(slot)?.as_ref()).map(|held| Arc::clone(&held.image))
     }
 
     fn held_at(&self, moment: &Moment) -> Option<&Held> {
-        self.held.get(&moment.shot_id)?[moment.slot].as_ref()
+        self.held
+            .get(&moment.shot_id)?
+            .held
+            .get(moment.slot)?
+            .as_ref()
     }
 
     pub fn film_strip(&mut self, n: usize) -> Vec<Option<Arc<RenderImage>>> {
@@ -344,22 +389,24 @@ impl ShotPictures {
             .as_ref()
             .is_none_or(|old| old.id != document.id);
         self.document = Some(Arc::clone(document));
-        (self.moments, self.slots_each, self.total_secs) = moments(document);
+        (self.moments, self.total_secs) = moments(document);
         let mut old = std::mem::take(&mut self.held);
-        if !other_video {
-            for moment in &self.moments {
-                if let Some(slots) = old.remove(&moment.shot_id) {
-                    self.held.insert(moment.shot_id.clone(), slots);
-                }
+        let mut unused = Vec::new();
+        for of_shot in self.moments.chunk_by(|a, b| a.shot_id == b.shot_id) {
+            let (start, end) = (of_shot[0].part.0, of_shot[of_shot.len() - 1].part.1);
+            let share = |at: f64| ((at - start) / (end - start).max(1e-6)) as f32;
+            let mut shot = HeldShot {
+                ends: of_shot.iter().map(|m| share(m.part.1)).collect(),
+                held: of_shot.iter().map(|_| None).collect(),
+            };
+            let id = &of_shot[0].shot_id;
+            if let Some(older) = old.remove(id).filter(|_| !other_video) {
+                unused.extend(shot.take_from(older));
             }
+            self.held.insert(id.clone(), shot);
         }
-        self.release(
-            old.into_values()
-                .flatten()
-                .flatten()
-                .map(|held| held.image)
-                .collect::<Vec<_>>(),
-        );
+        unused.extend(old.into_values().flat_map(|shot| shot.held).flatten());
+        self.release(unused.into_iter().map(|held| held.image));
         if other_video {
             let strip = std::mem::take(&mut self.strip);
             self.release(strip.into_iter().flatten().map(|held| held.image));
@@ -391,11 +438,11 @@ impl ShotPictures {
         } else if made.shot_id == STRIP {
             // A strip place means something else once the film or the strip's length changed.
             current.then(|| self.strip.get_mut(made.slot)).flatten()
-        } else if self.moments.iter().any(|m| m.shot_id == made.shot_id) {
-            let slots = self.held.entry(made.shot_id).or_default();
-            slots.get_mut(made.slot)
         } else {
-            None
+            // A place means another moment once the film changed.
+            (self.held.get_mut(&made.shot_id))
+                .filter(|_| current)
+                .and_then(|shot| shot.held.get_mut(made.slot))
         };
         // A stand-in never takes the place of a picture.
         let (image, key) = (made.image, made.key);
@@ -470,42 +517,57 @@ fn on_a_frame(document: &Document, scene_index: usize, time_secs: f64) -> f64 {
     (time_secs * fps + 1e-3).floor().clamp(0.0, last) / fps
 }
 
-/// The moments to picture in a video, in film order, how many each shot has, and the film's
-/// length. The shots are the timeline's own: the storyboard's, laid over the main scene, or
-/// else one for each scene.
-fn moments(document: &Document) -> (Vec<Moment>, usize, f64) {
+/// The moments to picture in a video, in film order, and the film's length. The shots are the
+/// timeline's own: the storyboard's, laid over the main scene, or else one for each scene. A
+/// video built as one scene has its cuts between the pictures.
+fn moments(document: &Document) -> (Vec<Moment>, f64) {
     let mut shots = crate::live_bridge::storyboard_from_document(document);
-    shots.truncate(MEMORY_LIMIT);
-    let slots = (MEMORY_LIMIT / shots.len().max(1)).clamp(1, SLOTS);
+    let half = MEMORY_LIMIT / 2;
+    shots.truncate(half);
+    let cuts = kino_agent::look::film_cuts(document);
     let main_scene = document.scenes.iter().position(|scene| !scene.is_component);
     let on_board = document.board.is_some();
-    let mut moments = Vec::with_capacity(shots.len() * slots);
+    let film_secs: f64 = shots.iter().map(|shot| shot.duration_secs.max(0.2)).sum();
+    let secs_each = PICTURE_SECS.max(film_secs / half as f64);
+    let fewest = if cuts.is_empty() {
+        (half / shots.len().max(1)).clamp(1, SLOTS)
+    } else {
+        1
+    };
+    let mut moments = Vec::new();
     let mut start = 0.0;
     for (index, shot) in shots.iter().enumerate() {
-        let length = shot.duration_secs.max(0.2);
+        let end = start + shot.duration_secs.max(0.2);
         let scene = if on_board { main_scene } else { Some(index) };
         if let Some(scene_index) = scene
             && scene_index < document.scenes.len()
         {
             let scene_start = if on_board { 0.0 } else { start };
-            let part = length / slots as f64;
-            for slot in 0..slots {
-                let from = start + part * slot as f64;
-                let time = from + part / 2.0 - scene_start;
-                let time_secs = on_a_frame(document, scene_index, time);
-                moments.push(Moment {
-                    shot_id: shot.id.clone(),
-                    slot,
-                    scene_index,
-                    time_secs,
-                    film_secs: scene_start + time_secs,
-                    part: (from, from + part),
-                });
+            let mut slot = 0;
+            let mut from = start;
+            for to in cuts.iter().copied().filter(|cut| *cut < end).chain([end]) {
+                let slots = (((to - from) / secs_each) as usize).max(fewest);
+                let part = (to - from) / slots as f64;
+                for _ in 0..slots {
+                    let time = from + part / 2.0 - scene_start;
+                    let time_secs = on_a_frame(document, scene_index, time);
+                    moments.push(Moment {
+                        shot_id: shot.id.clone(),
+                        slot,
+                        scene_index,
+                        time_secs,
+                        film_secs: scene_start + time_secs,
+                        part: (from, from + part),
+                    });
+                    slot += 1;
+                    from += part;
+                }
+                from = to;
             }
         }
-        start += length;
+        start = end;
     }
-    (moments, slots, start)
+    (moments, start)
 }
 
 /// A frame shrunk to a shot picture's size, each pixel the average of the ones it covers.
@@ -564,6 +626,27 @@ mod tests {
             "version": 1, "id": "film", "name": "Film", "scenes": []
         }))
         .expect("a document")
+    }
+
+    #[test]
+    fn a_picture_moves_to_the_place_that_has_its_moment_after_an_edit() {
+        let picture = |name: &str| {
+            let image = rgba_to_render_image(1, 1, &[0; 4]).expect("an image");
+            let key = Some(name.to_string());
+            Some(Held { image, key })
+        };
+        let old = HeldShot {
+            ends: vec![0.5, 1.0],
+            held: vec![picture("first"), picture("second")],
+        };
+        let mut new = HeldShot {
+            ends: vec![0.2, 0.4, 0.6, 0.8, 1.0],
+            held: (0..5).map(|_| None).collect(),
+        };
+        assert!(new.take_from(old).is_empty());
+        let there = |place: usize| new.held[place].as_ref().and_then(|h| h.key.as_deref());
+        assert_eq!((there(1), there(3)), (Some("first"), Some("second")));
+        assert_eq!((new.place_at(0.0), new.place_at(1.0)), (0, 4));
     }
 
     #[test]

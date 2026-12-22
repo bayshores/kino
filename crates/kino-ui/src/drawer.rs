@@ -584,11 +584,13 @@ fn cut_facts(state: &AppState) -> Option<String> {
     let shots = if state.storyboard.is_empty() {
         state.scenes.len()
     } else {
-        state.storyboard.len()
+        state.shot_spans().len()
     };
-    if shots > 0 {
-        facts.push(count(shots, "shot", "shots"));
+    // The engine has not sent what is in the video yet.
+    if shots == 0 {
+        return None;
     }
+    facts.push(count(shots, "shot", "shots"));
     facts.push(match state.open_check_count() {
         0 => "no problems found".to_string(),
         n => count(n, "thing to fix", "things to fix"),

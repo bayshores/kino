@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-21
 
+- The timeline shows a picture for each second.
 - A video's picture flies from its card and back.
 - Settings tiles open in place; a new recorder page.
 - Home: your projects float; click them for a row.
