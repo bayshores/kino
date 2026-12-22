@@ -77,8 +77,35 @@ pub fn take(
     if let Some(end) = end {
         steps.push(json!({ "name": "Hide", "kind": "hide", "start": round(end) }));
     }
-    fixes.push(format!("{} -> show and hide steps", said.join(", ")));
+    // `start` with `duration` or `end` is how a layer's time is said; only another word is a slip.
+    said.retain(|word| !matches!(*word, "start" | "duration" | "end"));
+    if !said.is_empty() {
+        fixes.push(format!("{} -> show and hide steps", said.join(", ")));
+    }
     steps
+}
+
+/// Takes out the Hide step of each new layer that stays to its scene's end: it hides nothing.
+/// Read once the whole edit is in, for the length the scene has then.
+pub fn drop_end_hides(before: &Document, after: &mut Document) {
+    let old: std::collections::HashSet<&str> = (before.scenes.iter())
+        .flat_map(|scene| scene.layers.iter().map(|layer| layer.id.as_str()))
+        .collect();
+    for scene in &mut after.scenes {
+        let end = scene.duration;
+        for layer in &mut scene.layers {
+            if !old.contains(layer.id.as_str()) {
+                layer.animations.retain(|a| !hides_at(a, end));
+            }
+        }
+    }
+}
+
+/// Whether this is the plain step `take` and `retime` write, at `end`, a scene's last moment.
+fn hides_at(animation: &Animation, end: f64) -> bool {
+    matches!(animation, Animation::Hide(_))
+        && animation.name() == "Hide"
+        && (animation.start() - end).abs() < SAME
 }
 
 /// The op that makes an empty scene long enough for the layer `ops` starts with, when its hide
@@ -257,6 +284,7 @@ pub fn retime(doc: &Document, op: &Value) -> Option<Result<Retimed, String>> {
         {
             next.animations.extend(step("hide", "Hide", end));
         }
+        next.animations.retain(|a| !hides_at(a, scene.duration));
     }
     if next.animations != layer.animations {
         props.insert("animations".into(), json!(next.animations));
@@ -362,12 +390,17 @@ mod tests {
     fn a_layer_takes_the_time_it_is_on_screen() {
         let took = |op: Value| {
             let mut op = op.as_object().cloned().expect("an op");
+            let props_word = op.contains_key("properties");
             let mut props = op
                 .remove("properties")
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
-            let steps = take(&mut op, &mut props, &mut Vec::new());
+            let mut fixes = Vec::new();
+            let steps = take(&mut op, &mut props, &mut fixes);
             assert_eq!(op.len(), 1, "only layerType stays: {op:?}");
+            // The documented words are no slip.
+            let slip = props_word || op["layerType"] == "video";
+            assert_eq!(!fixes.is_empty(), slip, "{fixes:?}");
             (steps, Value::Object(props))
         };
         let at = |steps: &[Value]| -> Vec<(String, f64)> {
@@ -395,6 +428,28 @@ mod tests {
         assert!(steps.is_empty());
         assert_eq!(props, json!({ "mediaStart": 1.0, "mediaDuration": 2.0 }));
         assert!(took(json!({ "layerType": "text" })).0.is_empty());
+    }
+
+    #[test]
+    fn a_new_layer_that_stays_to_the_scene_end_needs_no_hide_step() {
+        let mut before = kino_schema::create_document();
+        before.scenes[0].duration = 6.0;
+        let layer = |id: &str, hide: f64| {
+            let mut layer = kino_schema::create_layer_with_id(LayerType::Text, id);
+            layer.animations = serde_json::from_value(json!([
+                { "kind": "hide", "id": id, "name": "Hide", "start": hide }
+            ]))
+            .expect("a step");
+            layer
+        };
+        before.scenes[0].layers = vec![layer("old", 6.0)];
+        let mut after = before.clone();
+        (after.scenes[0].layers).extend([layer("whole", 6.0), layer("half", 3.0)]);
+        drop_end_hides(&before, &mut after);
+        let steps: Vec<usize> = (after.scenes[0].layers.iter())
+            .map(|layer| layer.animations.len())
+            .collect();
+        assert_eq!(steps, [1, 0, 1]);
     }
 
     #[test]
@@ -452,6 +507,9 @@ mod tests {
             times(&props),
             [row("show", 1.0, 1.0), row("hide", 3.0, 3.0)]
         );
+        // Staying to the scene's end takes no hide step.
+        let (props, _) = asked("water", json!({ "end": 15 })).expect("ok");
+        assert!(times(&props).iter().all(|(kind, ..)| kind != "hide"));
         // A clip has times of its own.
         let (props, _) = asked("clip", json!({ "start": 4, "duration": 2 })).expect("ok");
         assert_eq!(props, json!({ "mediaStart": 4.0, "mediaDuration": 2.0 }));

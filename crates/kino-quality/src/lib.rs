@@ -76,6 +76,6 @@ pub use variety::{
     Origin, VarietyFacts, shots_changed, variety_facts, variety_line, variety_narrow,
 };
 pub use waivers::{
-    DRAWN_HOLD_SECONDS, EITHER_LAYER_WAIVERS, is_drawn_hold_waiver, range_row_of, range_rows_of,
-    stale_waivers, waiver_for, waiver_targets, waivers_for,
+    DRAWN_HOLD_SECONDS, EITHER_LAYER_WAIVERS, WaiverScope, apply_waivers, is_drawn_hold_waiver,
+    range_row_of, range_rows_of, stale_waivers, waiver_for, waiver_targets, waivers_for,
 };

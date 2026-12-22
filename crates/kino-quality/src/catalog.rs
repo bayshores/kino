@@ -8,7 +8,7 @@
 //! - 1 `unlisted` rule (`script_layer_error`)
 //! - 17 `TASTE_RULES` (including the 8 `TASTE_WARNINGS`)
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use kino_schema::{CheckWaiver, Document, Scene};
@@ -30,7 +30,7 @@ use crate::types::{
     AutoFixSuggestion, CheckContext, CheckOptions, CheckReport, Finding, QualityError, Severity,
     SeverityCounts,
 };
-use crate::waivers::{stale_waivers, waivers_for};
+use crate::waivers::{apply_waivers, stale_waivers};
 
 /// Evaluator signature for all 146 non-pixel rules.
 pub type DataRuleFn = fn(&CheckView, &CheckContext<'_>) -> Vec<Finding>;
@@ -1776,21 +1776,8 @@ pub fn run_quality(
     active_waivers.extend_from_slice(document_waivers);
     active_waivers.extend_from_slice(&ctx.waivers);
 
-    let mut used_waiver_indices: HashSet<usize> = HashSet::new();
-    for f in &mut all_findings {
-        let matched = waivers_for(f, view, &active_waivers);
-        if let Some(w) = matched.waiver {
-            f.waived = true;
-            f.waiver_reason = Some(w.reason.clone());
-        }
-        for u in matched.used {
-            if let Some(idx) = active_waivers.iter().position(|cand| std::ptr::eq(cand, u)) {
-                used_waiver_indices.insert(idx);
-            }
-        }
-    }
-
-    let stale = stale_waivers(&active_waivers, &used_waiver_indices, use_pixels);
+    let used_waivers = apply_waivers(&mut all_findings, view, &active_waivers);
+    let stale = stale_waivers(&active_waivers, &used_waivers, use_pixels);
 
     // Sort: errors first, then warnings, then info; tie-break by rule order and time
     let rule_rank = |code: &str| -> usize {

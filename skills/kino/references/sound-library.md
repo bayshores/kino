@@ -31,7 +31,7 @@ Measured facts after `check`'s mix line and the limiter line of `look {mode:"mot
 - A presence line gives the song's out time and its time under half volume, with the layers heard then.
 - `retime {snap:"song", from, to, reach?}` moves each picture cut in the span onto the nearest strong song onset (else beat) within `reach` (default half the median shot); every layer keeps its file time. A cut that would cut a kept line or run a clip past its file stays; the receipt names why.
 - When the song plays under half its own volume for over 40% of its heard time, the mix line says so with a `keep_line` dry-run call listing the ways to keep it up under a line.
-- `end_on_fade` does not fire on a hard stop (0.1 s or less) placed within 0.1 s after a song onset.
+- `end_on_fade` does not fire on a hard stop (0.1 s or less) placed within 0.1 s after a song onset, nor on an ending `check` or `fit_music` built (the Ring echo, or the fitted fade out).
 
 ## Placing sound
 

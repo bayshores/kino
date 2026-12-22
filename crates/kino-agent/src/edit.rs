@@ -1461,6 +1461,7 @@ pub(crate) async fn apply_agent_ops_all(
         Box::pin(crate::glyph_fallback::ensure(svc, &references, fonts)).await;
     }
     block_notes.extend(Box::pin(crate::program_music::notes(svc, doc, &working_doc)).await);
+    crate::layer_span::drop_end_hides(doc, &mut working_doc);
     block_notes.extend(crate::moment::early_ends(doc, &working_doc));
     block_notes.extend(crate::moment::quiet_program(doc, &working_doc));
     Ok(AppliedOps {
@@ -2147,6 +2148,14 @@ pub async fn handle_edit(
     if !translated.fixes.is_empty() {
         summary_parts.push(format!("fixed: {}", translated.fixes.join("; ")));
     }
+    block_notes.extend(crate::waiver_ops::idle_waivers(
+        svc,
+        (&project_id, new_rev),
+        final_doc,
+        &state,
+        &new_codes,
+        &engine_ops_applied,
+    ));
     if !block_notes.is_empty() {
         summary_parts.push(block_notes.join("; "));
     }

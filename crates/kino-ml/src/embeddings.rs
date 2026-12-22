@@ -510,8 +510,10 @@ pub struct ClapEmbedder {
 }
 
 impl ClapEmbedder {
+    /// Runs on the CPU: CoreML is no faster for this model (1.4 to 1.6 s a sound
+    /// either way) and prints "Context leak detected" lines into the caller's stderr.
     pub fn new(onnx: OnnxRuntimeManager, paths: ClapModelPaths) -> Self {
-        let config = onnx.default_config().clone();
+        let config = onnx.default_config().clone().with_coreml(false);
         Self {
             onnx,
             config,
@@ -1177,6 +1179,7 @@ mod tests {
             onnx.clone(),
             ClapModelPaths::from_dir(Path::new("/nonexistent/clap")),
         );
+        assert!(!clap.config.use_coreml, "it prints into the answer");
         assert!(!clap.is_audio_ready());
         assert!(!clap.is_text_ready());
         let err = clap.embed_texts(&["upbeat synth"]).unwrap_err();

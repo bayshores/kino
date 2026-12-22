@@ -19,10 +19,10 @@ use serde_json::{Value, json};
 use crate::AudioPlanError;
 use crate::beats::{BeatAnalysis, CONFIDENT, SongSection, bar_grid, bar_index_at, bar_of};
 use crate::common::{
-    RemoveCuesFilter, anim_duration, anim_touches_volume, churn_run, fit_music_head,
-    is_music_layer, layer_enabled, made_sound, make_cue, make_lowpass_anim, make_speed_anim,
-    make_volume_anim, median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head,
-    split_media_layer_in_place, told_music, with_cues,
+    RemoveCuesFilter, anim_duration, anim_touches_volume, churn_run, fit_music_head, is_effect,
+    is_music_layer, layer_enabled, make_cue, make_lowpass_anim, make_speed_anim, make_volume_anim,
+    median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head,
+    split_media_layer_in_place, with_cues,
 };
 use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
 
@@ -46,6 +46,8 @@ const SILENCE_BARS: usize = 2;
 const LATE_START: f64 = 0.05;
 const TAKE_PHRASE: f64 = 0.25;
 pub const RING_HOLD: f64 = 0.04;
+/// The name of the fade that rings a hit out to the end.
+const RING_NAME: &str = "Ring";
 pub const RING_MIN: f64 = 0.3;
 pub const RING_MAX: f64 = 1.2;
 pub const RING_EASE: &str = "quart-out";
@@ -3402,7 +3404,7 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
         if layer.layer_type != LayerType::Audio
             || layer.src.is_empty()
             || !layer_enabled(layer)
-            || layer.id.starts_with("sfx-")
+            || is_effect(layer)
             || is_move_layer(layer)
             || !maps.contains_key(&layer.src)
             || layer.volume.is_nan()
@@ -3874,10 +3876,20 @@ pub fn ringing_hit<'a>(
 ) -> Option<&'a HitAround> {
     hits.iter().find(|hit| {
         song.animations.iter().any(|a| {
-            a.name() == "Ring"
+            a.name() == RING_NAME
                 && (a.start() - hit.at - RING_HOLD).abs() <= 0.01
                 && (a.start() + anim_duration(a) - duration).abs() <= 0.01
         })
+    })
+}
+
+/// Whether the song ends the way kino's own ops end it: fit_music's fade, or the ring of
+/// [`end_on_hit_ops`], reaching silence at `end`.
+pub fn planned_ending(song: &Layer, end: f64) -> bool {
+    song.animations.iter().any(|a| {
+        let long = anim_duration(a);
+        (a.name() == FIT_NAME_OUT || (a.name() == RING_NAME && long <= RING_MAX))
+            && (a.start() + long - end).abs() <= 0.02
     })
 }
 
@@ -4071,7 +4083,7 @@ pub fn end_on_hit_ops(
         round3(volume_at(&kept, hit.at + RING_HOLD))
     };
     ops.push(format!(
-        r#"{{"op":"add_animation","layer":{layer},"animation":{{"kind":"out","name":"Ring","start":{},"duration":{},"easing":"{RING_EASE}","from":{{"volume":{from}}},"to":{{"volume":0}}}}}}"#,
+        r#"{{"op":"add_animation","layer":{layer},"animation":{{"kind":"out","name":"{RING_NAME}","start":{},"duration":{},"easing":"{RING_EASE}","from":{{"volume":{from}}},"to":{{"volume":0}}}}}}"#,
         round3(hit.at + RING_HOLD),
         round3(end - hit.at - RING_HOLD)
     ));
@@ -4985,7 +4997,7 @@ pub fn song_layer_for<'a>(
             l.layer_type == LayerType::Audio
                 && !l.src.is_empty()
                 && !is_move_layer(l)
-                && !l.id.starts_with("sfx-")
+                && !is_effect(l)
                 && l.volume > 0.0
                 && plays_at(scene, l, at)
         })
@@ -6323,7 +6335,7 @@ fn effects_give_way(scene: &Scene, place: &PeakPlace) -> Option<BTreeMap<String,
     for clip in &place.playing {
         let layer = layer_of(&clip.layer_id)?;
         let peak = linear_from_db(clip.peak_dbfs.filter(|v| v.is_finite())?);
-        if told_music(layer) == Some(false) || (told_music(layer).is_none() && made_sound(layer)) {
+        if is_effect(layer) {
             effects.insert(clip.layer_id.clone(), peak);
         } else if is_music_layer(layer, scene, None, false) {
             music.insert(clip.layer_id.clone(), peak);
