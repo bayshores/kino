@@ -9,6 +9,7 @@
 //! - [`embeddings`]: exact JS-compatible base64 float16 vector codec, CLAP (512-d) and
 //!   SigLIP (768-d) preprocessing, and `ort 2.0` + `tokenizers 0.22` inference wrappers.
 //! - [`catalogs`]: loader and cosine top-K vector search over all 6 bundled JSON catalogs.
+//! - [`inpaint`]: paints the marked part of a picture from what is around it (LaMa).
 //! - [`transcribe`]: async `Transcriber` trait and `WhisperCliTranscriber` wrapping
 //!   `whisper-cli` with Metal acceleration, `--dtw`, silence chunking, onset snapping,
 //!   loop marking, and name-hint prompting, returning `kino_audio_plan::speech`-compatible
@@ -17,6 +18,7 @@
 pub mod catalogs;
 pub mod depth;
 pub mod embeddings;
+pub mod inpaint;
 pub mod onnx;
 pub mod stems;
 pub mod transcribe;

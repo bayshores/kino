@@ -610,6 +610,15 @@ fn pixel_luma_jump_and_frozen_picture_and_dark_under_title_and_busy() {
     };
     let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
     assert!(rep.findings.iter().any(|f| f.rule == "frozen_picture"));
+    // The same clip without its subject may stand still.
+    let mut clean = doc.clone();
+    let clip = clean.scenes[0].layers.iter_mut().find(|l| l.id == "clip1");
+    clip.expect("clip1")
+        .extra
+        .insert("backgroundOf".to_string(), serde_json::json!("clip"));
+    let clean = check_scene(&clean, &clean.scenes[0], &opts, &ctx).unwrap();
+    let still = clean.findings.iter().find(|f| f.rule == "frozen_picture");
+    assert!(still.is_none(), "{still:?}");
     assert!(rep.findings.iter().any(|f| f.rule == "dark_under_title"));
     let dut_finding = rep
         .findings
@@ -3627,14 +3636,16 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
         .expect("overlay_covers_subject auto_fix");
     assert!(sug_ov.auto);
     assert_eq!(sug_ov.ops[0]["op"].as_str(), Some("update_layer"));
-    // The same shot laid over itself shows its subject; slid away, it covers it.
-    // So does the cut-out of another shot of the clip, whose subject stands somewhere else.
+    // The same shot laid over itself shows its subject; slid a bit, its figure hides part of it,
+    // and further away nothing. Another shot's cut-out hides it once its figure walks over it.
     let echoed = |slid: f64, shot: &str| {
         let mut echo = scene_ov.layers[0].clone();
         echo.id = "echo".to_string();
         echo.src = shot.to_string();
         if shot != "/api/media/bg.mp4" {
+            let walk = json!([[0, 0.0, 0.0, 0.2, 0.2], [1, 0.35, 0.25, 0.65, 0.75]]);
             (echo.extra).insert("subjectBox".to_string(), json!([0.0, 0.0, 0.2, 0.2]));
+            echo.extra.insert("subjectPath".to_string(), walk);
         }
         echo.x += slid;
         let mut doc = doc_ov.clone();
@@ -3647,8 +3658,10 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
         found.unwrap().findings.len()
     };
     let (same, other) = ("/api/media/bg.mp4", "/api/media/shot-2.webm");
-    assert_eq!((echoed(0.0, same), echoed(800.0, same)), (0, 1));
-    assert_eq!((echoed(0.0, other), echoed(400.0, other)), (0, 1));
+    let same = [0.0, 250.0, 800.0].map(|slid| echoed(slid, same));
+    assert_eq!(same, [0, 1, 0]);
+    let other = [0.0, 100.0, 900.0].map(|slid| echoed(slid, other));
+    assert_eq!(other, [0, 1, 0]);
 
     // 3. speech_cut -> update_layer mediaOffset/mediaDuration
     let (mut doc_sp, mut scene_sp) = make_doc_and_scene(4.0);

@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use ort::environment::Environment;
 use ort::session::Session;
-use ort::session::builder::GraphOptimizationLevel;
+use ort::session::builder::{AutoDevicePolicy, GraphOptimizationLevel};
 use sha2::{Digest, Sha256};
 
 use crate::MlError;
@@ -391,6 +391,12 @@ impl OnnxRuntimeManager {
             .with_inter_op_spinning(cfg.inter_op_spinning)
             .unwrap_or_else(|e| e.recover());
 
+        if !cfg.use_coreml {
+            // Without this the library adds Core ML by itself.
+            builder = builder
+                .with_auto_device(AutoDevicePolicy::PreferCPU)
+                .unwrap_or_else(|e| e.recover());
+        }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if cfg.use_coreml {
             let mut coreml = ort::ep::CoreML::default();

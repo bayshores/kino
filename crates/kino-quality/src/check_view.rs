@@ -107,6 +107,8 @@ pub struct ViewItem {
     pub move_id: Option<String>,
     pub overlay: bool,
     pub cutout_of: Option<String>,
+    /// The clip this is without its subject (`cut_out {output:"background"}`).
+    pub background_of: Option<String>,
     pub subject_box: Option<[f64; 4]>,
     pub z: usize,
     pub parent_id: Option<String>,
@@ -1885,6 +1887,25 @@ fn unit_spread(layer: &Layer, anim: &TimedAnimation, fonts: Option<&FontRegistry
         .max(0.0)
 }
 
+/// The rows `cut_out` keeps of where its subject is: scene second, left, top, right, bottom in
+/// shares of the layer's box.
+fn subject_path(layer: &Layer) -> Vec<[f64; 5]> {
+    let rows = layer.extra.get("subjectPath");
+    rows.and_then(|rows| serde_json::from_value(rows.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Where the subject is at a time of the scene, straight between the rows of its path.
+fn subject_at(path: &[[f64; 5]], time: f64) -> Option<[f64; 4]> {
+    let after = path.partition_point(|row| row[0] < time);
+    let to = path.get(after).or(path.last())?;
+    let from = &path[after.saturating_sub(1)];
+    let share = ((time - from[0]) / (to[0] - from[0]).max(1e-6)).clamp(0.0, 1.0);
+    Some(std::array::from_fn(|i| {
+        from[i + 1] + (to[i + 1] - from[i + 1]) * share
+    }))
+}
+
 /// Builds the unified `CheckView` for `scene_id` in `document`, expanding linked components,
 /// evaluating layers in parallel with `rayon`, and caching unchanged intervals via `stillKey`.
 pub fn create_check_view(
@@ -2412,6 +2433,9 @@ pub fn create_check_view(
             .get("cutoutOf")
             .and_then(Value::as_str)
             .map(String::from);
+        let background_of = (layer.extra.get("backgroundOf"))
+            .and_then(Value::as_str)
+            .map(String::from);
         // `cut_out` writes it in shares of the layer's box: left, top, right, bottom.
         let subject_box = layer.extra.get("subjectBox").and_then(|v| {
             let a = v.as_array()?;
@@ -2432,8 +2456,10 @@ pub fn create_check_view(
                 let mut sy0 = Vec::with_capacity(count);
                 let mut sx1 = Vec::with_capacity(count);
                 let mut sy1 = Vec::with_capacity(count);
-                for frame_samples in world_by_time.iter().take(count) {
+                let path = subject_path(layer);
+                for (frame_samples, time) in world_by_time.iter().zip(&times).take(count) {
                     let ws = frame_samples[z];
+                    let sb = subject_at(&path, *time).unwrap_or(sb);
                     let w = ws.x1 - ws.x0;
                     let h = ws.y1 - ws.y0;
                     sx0.push(ws.x0 + w * sb[0] as f32);
@@ -2516,6 +2542,7 @@ pub fn create_check_view(
             move_id: layer.move_ref.as_ref().map(|m| m.instance.clone()),
             overlay: layer.move_ref.as_ref().is_some_and(|m| m.part == "overlay"),
             cutout_of,
+            background_of,
             subject_box,
             z,
             parent_id: layer

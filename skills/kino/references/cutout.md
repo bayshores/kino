@@ -3,7 +3,7 @@
 ## Subject cut-out
 
 - `cut_out` finds the subject of a video or image layer on this Mac (Apple Vision; nothing is uploaded) and adds a soundless copy right above it (or above `above`) that stays exactly over it, named `<layer>-<output>` or `name`. Every field, default and receipt field: `library {topic:"rules", name:"cutout"}`.
-- `output`: `"subject"` (default), `"silhouette"` (its shape in `color`), `"outline"` (a path on its edge) or `"matte"` (for `create_mask`). `grow` and `feather` widen and soften the shape. `points:[[x,y]]` (% of the clip's own picture, look `mode:"source"`) keeps only the objects under them, `exclude` drops one; the receipt's `picked` `lost`/`weak` spans say where it slipped.
+- `output`: `"subject"` (default), `"silhouette"` (its shape in `color`), `"outline"` (a path on its edge) `"matte"` (for `create_mask`) or `"background"` (the clip without its subject). `grow` and `feather` widen and soften the shape. `points:[[x,y]]` (% of the clip's own picture, look `mode:"source"`) keeps only the objects under them, `exclude` drops one; the receipt's `picked` `lost`/`weak` spans say where it slipped.
 - All outputs share one cleaned edge (`refine`, `fillHoles`, `openEdges`; a clip's edge drops still background near it); a frame where Vision lost the subject takes the nearest good shape.
 - Small holes are closed, real openings stay open and scraps of the background are dropped. The receipt says what was `mended` and what `may look wrong`, with seconds and [x, y] in %: look there, then mend it in place: `cut_out {layer:"clip", drop:[{point:[55,71], from:0.8, to:1.4}], keep:[[30,20,10,12]]}` (a point takes the piece or hole there, a box all in it; send every mark again each time).
 - Keep the `"subject"` engine for a silhouette or a dark figure: `"person"` can leave the body half see-through, and the receipt's `note` says so. `cut_out {layer, engine:"person"|"subject"}` on a layer with a cut-out of the other engine replaces it in the same call (same place, ID and name); the receipt's `cutout.replaced` says so.
@@ -57,6 +57,19 @@ Blur the clip under its subject, or put a backdrop between them (the clip stays 
 {"op":"add_layer","layerType":"rectangle","name":"backdrop","properties":{"x":0,"y":0,"width":1920,"height":1080,"fill":"#14213d"}}
 {"op":"cut_out","layer":"guest","above":"backdrop"}
 ```
+
+### Free the subject from its shot
+
+`output:"background"` fills what the subject hid: from the other frames of the shot where they show it, and the rest is painted once by a local model and carried along (the first use fetches 208 MB). About 10 to 20 s for a 3 s clip at 1080p. With the subject cut out over it, the subject can grow, lean, leave late, repeat or fly through a word while its world stays whole:
+
+```json
+{"op":"add_layer","layerType":"video","name":"jump","properties":{"src":"/api/media/<jump>.mp4","x":0,"y":0,"width":1920,"height":1080}}
+{"op":"cut_out","layer":"jump","output":"background"}
+{"op":"cut_out","layer":"jump","name":"jumper"}
+{"op":"add_animation","layer":"jumper","animation":{"kind":"custom","start":0.4,"duration":0.5,"easing":"ease-in-out","from":{"scaleX":1,"scaleY":1},"to":{"scaleX":1.6,"scaleY":1.6}}}
+```
+
+The receipt says how much is real background and where the fill may show: look there. A shadow stays unless `keep` takes it: `keep:[{box:[x, y, w, h]}]`. Best on drawn or steady shots where the subject moves; a subject that fills the picture leaves only paint.
 
 ### A matte for masks
 

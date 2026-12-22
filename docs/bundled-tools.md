@@ -104,3 +104,6 @@ Intel Mac build of this version. `KINO_NO_OUTSIDE=1` stops every download here.
 - **SigLIP** (`google/siglip-base-patch16-224`, weights Apache-2.0) from
   `Xenova/siglip-base-patch16-224`, downloaded once on first use into `<data>/models/hf` for
   reference look embeddings. Set `KINO_LOOK_DOWNLOAD=0` to skip downloading.
+- **LaMa** (`advimman/lama`, weights Apache-2.0) from `Carve/LaMa-ONNX` (208 MB), downloaded once on
+  first use into `<data>/models/hf` to paint what no frame shows behind a subject
+  (`cut_out {output:"background"}`). Set `KINO_PAINT_DOWNLOAD=0` to skip downloading.

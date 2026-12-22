@@ -90,6 +90,7 @@ regex-lite = "0.1"
 regex = "1"
 thiserror = "2"
 rayon = "1"
+memmap2 = "0.9"
 sha2 = "0.10"
 subtle = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }

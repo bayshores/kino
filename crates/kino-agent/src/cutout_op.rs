@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 
 use crate::AgentService;
+use crate::clean_background::{self, Backdrop};
 use crate::cutout_matte::{
     DEFAULT_OPEN_EDGES, EdgeRefiner, HOLE_SHARE, HeldFrame, Holder, PLATE_FRAMES, PLATE_SIDE,
     Plate, PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, fill_holes, finish_matte,
@@ -36,6 +37,7 @@ use crate::cutout_matte::{
 };
 use crate::cutout_mend::{Area, Keyed, Mark, Mender, SLIP, Seen};
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
+use crate::local_models::NotYet;
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{cache_key, cutout_helper, file_stamp, library_file, probe_video, prune};
@@ -66,7 +68,8 @@ const MOVE_DROPS: &[&str] = &["glow", "tritone", "duotone"];
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
-const OUTPUTS: &[&str] = &["subject", "silhouette", "matte", "outline"];
+const BACKGROUND_OF: &str = "backgroundOf";
+const OUTPUTS: &[&str] = &["subject", "background", "silhouette", "matte", "outline"];
 const ENGINES: &[&str] = &["auto", "subject", "person", "color"];
 const FIELDS: &[&str] = &[
     "type",
@@ -107,7 +110,7 @@ const FIELDS: &[&str] = &[
 ];
 
 pub fn help() -> &'static str {
-    "cut_out {layer, output?:\"subject\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only the objects under them (exclude drops some; time: file seconds where they were pointed), followed through the clip. keep and drop mend the cut-out by hand: lists of [x%,y%], [x%,y%,w%,h%] or {point|box, from?, to?} (scene seconds); sent again on the same layer they replace its cut-out, and Vision is not asked again. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
+    "cut_out {layer, output?:\"subject\"|\"background\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, background is the clip without its subject (what other frames of the shot show there, and paint where none does; keep boxes take a shadow away too), silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only the objects under them (exclude drops some; time: file seconds where they were pointed), followed through the clip. keep and drop mend the cut-out by hand: lists of [x%,y%], [x%,y%,w%,h%] or {point|box, from?, to?} (scene seconds); sent again on the same layer they replace its cut-out, and Vision is not asked again. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
 }
 
 /// at, until (scene seconds or "cue:<name>", resolved in apply) and dur (`cutOutSpan`).
@@ -320,7 +323,8 @@ fn with_span(doc: &mut Document, scene_id: &str, layer_id: &str, span: [f64; 2])
 
 /// An older cut-out of the layer that this one replaces (`replacedCutOut`): a copy of the same
 /// layer and output, not made for a move, under the same parent, and either keep or drop are
-/// given (that cut-out mended) or an engine is (not "auto") and it was made with another one.
+/// given (that cut-out mended) or an engine is (not "auto") and it was made with another one. A
+/// second background over the same span replaces the first, which would hide it.
 /// Never an outline.
 struct Replaced {
     id: String,
@@ -341,7 +345,9 @@ fn replaced_cut_out(
         .and_then(Value::as_str)
         .filter(|e| *e != "auto");
     let mended = op.get("keep").is_some() || op.get("drop").is_some();
-    if (engine.is_none() && !mended) || output == Output::Outline {
+    let spanned = ["at", "dur", "until"].iter().any(|k| op.get(k).is_some());
+    let again = output == Output::Background && !spanned;
+    if (engine.is_none() && !mended && !again) || output == Output::Outline {
         return None;
     }
     let text = |l: &Layer, key: &str| l.extra.get(key).and_then(Value::as_str).map(str::to_string);
@@ -350,10 +356,12 @@ fn replaced_cut_out(
         let made_for = old.extra.get("cutoutFor").is_some_and(|v| {
             !(v.is_null() || v == &json!(false) || v == &json!("") || v == &json!(0))
         });
-        (text(old, "cutoutOf").as_deref() == Some(layer.id.as_str())
+        (text(old, output.clip_field()).as_deref() == Some(layer.id.as_str())
             && !made_for
             && text(old, "cutoutOutput").as_deref().unwrap_or("subject") == output.name()
-            && (mended || Some(made_with.as_str()) != engine)
+            && (mended
+                || engine.is_some_and(|engine| engine != made_with)
+                || again && visibility_points(old) == visibility_points(layer))
             && old.parent_id == layer.parent_id)
             .then(|| Replaced {
                 id: old.id.clone(),
@@ -548,7 +556,7 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         .to_string();
     if !OUTPUTS.contains(&output.as_str()) {
         return Err(format!(
-            "output must be \"subject\", \"silhouette\", \"matte\" or \"outline\", not {}.",
+            "output must be \"subject\", \"background\", \"silhouette\", \"matte\" or \"outline\", not {}.",
             obj["output"]
         ));
     }
@@ -616,6 +624,15 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
             if obj.contains_key(field) {
                 return Err(format!(
                     "{field} does not apply to output \"outline\": it traces the matte's own edge (refine and fillHoles clean that edge first)."
+                ));
+            }
+        }
+    }
+    if output == "background" {
+        for field in ["feather", "openEdges", "edge", "forMove"] {
+            if obj.contains_key(field) {
+                return Err(format!(
+                    "{field} does not apply to output \"background\": it fills all the subject covers (grow takes more around it, keep a box such as its shadow)."
                 ));
             }
         }
@@ -791,6 +808,8 @@ fn analysis_size(width: u32, height: u32) -> (usize, usize) {
 #[derive(Clone, Copy, PartialEq)]
 enum Output {
     Subject,
+    /// The clip without its subject (`clean_background`).
+    Background,
     Silhouette,
     Matte,
     /// The matte's edge, traced here every `step` frames (no file is made).
@@ -800,6 +819,7 @@ enum Output {
 impl Output {
     fn named(name: Option<&str>) -> Self {
         match name {
+            Some("background") => Self::Background,
             Some("silhouette") => Self::Silhouette,
             Some("matte") => Self::Matte,
             Some("outline") => Self::Outline,
@@ -810,9 +830,19 @@ impl Output {
     fn name(self) -> &'static str {
         match self {
             Self::Subject => "subject",
+            Self::Background => "background",
             Self::Silhouette => "silhouette",
             Self::Matte => "matte",
             Self::Outline => "outline",
+        }
+    }
+
+    /// The copy's field that names its clip. A background is a whole picture, not a subject: it
+    /// has its own, so nothing that looks for a cut-out takes it for one.
+    fn clip_field(self) -> &'static str {
+        match self {
+            Self::Background => BACKGROUND_OF,
+            _ => "cutoutOf",
         }
     }
 }
@@ -857,6 +887,8 @@ struct Job {
     marks: Vec<Mark>,
     /// Where Vision's mattes of this clip are kept.
     kept_mattes: Option<KeptMattes>,
+    /// Background: the data folder whose model paints what no frame shows, or why none does.
+    painter: Result<PathBuf, String>,
     /// Frames Vision has given back so far (the still-running answer's share done).
     progress: Arc<AtomicUsize>,
 }
@@ -878,6 +910,8 @@ struct Made {
     picked: Option<Value>,
     /// What was mended and what may still look wrong (`repairs_facts`).
     repairs: Value,
+    /// Background: how the subject's place was filled (`filled_facts`).
+    filled: Value,
     soft: f64,
     /// Every 4th frame of the file: its index, the subject's box and its shape [cover, straight].
     boxes: Vec<BoxRow>,
@@ -1692,6 +1726,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         left: Vec::new(),
         picked: None,
         repairs: Value::Null,
+        filled: Value::Null,
         soft: 0.0,
         boxes: Vec::new(),
         outline: Vec::new(),
@@ -1732,6 +1767,14 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let mut holder: Holder<Vec<u8>> = new_holder();
     let mut frame_out = Vec::with_capacity(w * h * 4);
     let mut emitted = 0usize;
+    // A background's frames wait until their shot is over: any of them may show what another hides.
+    let left_out: Vec<(usize, usize)> = (shots.iter().filter(|shot| !shot.shows))
+        .map(|shot| (shot.from, shot.end))
+        .collect();
+    let mut backdrop = (job.output == Output::Background).then(|| {
+        let painter = clean_background::painter(job.painter.clone());
+        Backdrop::new(w, h, job.target.with_extension("frames"), painter)
+    });
     let mut yuv = Vec::new();
     // Holes and loose pieces are mended once the edge was keyed, a few frames later than it.
     let marks = job.marks.iter().map(|mark| Mark {
@@ -1782,11 +1825,18 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         };
         mender.push(keyed, picture)
     };
-    let mut emit = |matte: Vec<u8>,
-                    mut picture: Vec<u8>,
+    let mut emit = |frame: Option<(Vec<u8>, Vec<u8>)>,
                     refiner: &mut Option<EdgeRefiner>,
                     made: &mut Made|
      -> Result<(), String> {
+        // None: the shot is over.
+        let Some((matte, mut picture)) = frame else {
+            return match (backdrop.as_mut(), to_encoder.as_mut()) {
+                (Some(backdrop), Some(to)) => backdrop.shot_ends(to),
+                _ => Ok(()),
+            };
+        };
+        let index = emitted;
         if is_empty(&matte) {
             made.blank += 1;
         }
@@ -1824,6 +1874,16 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
                 finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges)
             }
         };
+        if let (Some(backdrop), Some(to)) = (backdrop.as_mut(), to_encoder.as_mut()) {
+            return if left_out
+                .iter()
+                .any(|(from, end)| (*from..*end).contains(&index))
+            {
+                backdrop.skip(to)
+            } else {
+                backdrop.push(&picture, &finished, to)
+            };
+        }
         frame_out.clear();
         match job.output {
             Output::Matte => frame_out.extend(
@@ -1842,7 +1902,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
                     frame_out.extend([job.color[0], job.color[1], job.color[2], *m]);
                 }
             }
-            Output::Outline => {}
+            Output::Background | Output::Outline => {}
         }
         match to_encoder.as_mut() {
             Some(to) => to
@@ -1873,9 +1933,12 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             (steadier, holder) = (Steadier::new(w, h), new_holder());
         }
         for held in held.into_iter().map(Some).chain(over.then_some(None)) {
-            for (m, p) in mend(held, refiner) {
-                emit(m, p, refiner, made)?;
+            for frame in mend(held, refiner) {
+                emit(Some(frame), refiner, made)?;
             }
+        }
+        if over {
+            emit(None, refiner, made)?;
         }
         Ok(())
     };
@@ -1965,6 +2028,9 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     }
     drop(pass);
     drop(emit);
+    if let Some(backdrop) = backdrop {
+        made.filled = clean_background::facts(&backdrop.filled, first, job.fps);
+    }
     // The shots without the figure are said as such, not as frames it was lost in.
     made.empty = made.empty.saturating_sub(left);
     made.blank = made.blank.saturating_sub(left);
@@ -2473,6 +2539,12 @@ fn behind_note(
 }
 
 /// `cut_out` (`cutOut`): makes or reuses the cut-out file, then adds the copy layer.
+/// The top one of a clip's copies without its subject.
+fn background_of<'a>(scene: &'a kino_schema::Scene, clip: &str) -> Option<&'a str> {
+    let of = |l: &&Layer| l.extra.get(BACKGROUND_OF).and_then(Value::as_str) == Some(clip);
+    scene.layers.iter().rfind(of).map(|l| l.id.as_str())
+}
+
 pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, String> {
     if op.get("engine").and_then(Value::as_str) == Some("color") {
         return crate::cutout_clear::apply(svc, doc, op).await;
@@ -2643,6 +2715,8 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         Some(Value::String(s)) if s == "fade" => open_default,
         Some(Value::String(s)) if s == "extend" => -open_default,
         _ if output == Output::Subject => -open_default,
+        // The subject is taken out up to the picture's edge.
+        _ if output == Output::Background => 0.0,
         _ => open_default,
     };
     let refine = match op.get("refine") {
@@ -2959,7 +3033,8 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     {
         let mut value = serde_json::to_value(&*copy).map_err(|e| e.to_string())?;
         let obj = value.as_object_mut().ok_or("The copy is not a layer.")?;
-        obj.insert("cutoutOf".into(), json!(layer_id));
+        obj.remove(BACKGROUND_OF);
+        obj.insert(output.clip_field().into(), json!(layer_id));
         obj.insert("cutoutEngine".into(), json!(engine));
         obj.insert("cutoutOutput".into(), json!(output.name()));
         // A layer that was itself a copy brought its own; a whole clip never needs more.
@@ -3011,9 +3086,14 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         json!({ "type": "replace_media", "sceneId": scene_id, "layerId": copy_id, "mediaId": new_media.id }),
         json!({ "type": "update_layer", "sceneId": scene_id, "layerId": copy_id, "properties": properties }),
     ];
+    // Above the clip's own background, which would hide it.
+    let base = (output != Output::Background)
+        .then(|| background_of(scene, layer_id))
+        .flatten();
+    let reference = reference.or(base.filter(|_| replaced.is_none()));
     if let Some(reference) = reference {
         if behind {
-            steps.push(json!({ "type": "move_layers", "sceneId": scene_id, "layerIds": [reference], "position": "above", "referenceId": layer_id }));
+            steps.push(json!({ "type": "move_layers", "sceneId": scene_id, "layerIds": [reference], "position": "above", "referenceId": base.unwrap_or(layer_id) }));
         }
         steps.push(json!({ "type": "move_layers", "sceneId": scene_id, "layerIds": [copy_id], "position": "above", "referenceId": reference }));
     }
@@ -3056,13 +3136,25 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             note.push_str(
                 "; it can leave this shot and stand in a place you draw, with a camera moving through: library {topic:\"guide\", name:\"places\"}, or name:\"drawn-places\" for one solid place with sun and haze",
             );
+            if base.is_none() {
+                note.push_str(&format!(
+                    "; cut_out {{layer:\"{name}\", output:\"background\"}} gives the shot without it, so the two can move, change size and change time apart"
+                ));
+            }
         }
     }
     if let Some(old) = &replaced {
         note.push_str(&format!(
-            "; replaced the cut-out \"{}\" made with the {} engine by this {engine} one (same place, ID and name{}){}",
+            "; replaced the cut-out \"{}\"{} (same place, ID and name{}){}",
             old.name,
-            old.engine,
+            if old.engine == engine {
+                String::new()
+            } else {
+                format!(
+                    " made with the {} engine by this {engine} one",
+                    old.engine
+                )
+            },
             if kept_span {
                 ", and its own Show and Hide"
             } else {
@@ -3122,16 +3214,24 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     let held = facts["held"].as_u64().unwrap_or(0);
     if held > 0 {
         note.push_str(&format!(
-            "; Vision lost the {looked} in {held} frame{}: the cut-out holds the nearest found shape there",
-            if held == 1 { "" } else { "s" }
+            "; Vision lost the {looked} in {held} frame{}: {} there",
+            if held == 1 { "" } else { "s" },
+            match output {
+                Output::Background => "the nearest found shape is taken out",
+                _ => "the cut-out holds the nearest found shape",
+            }
         ));
     }
     // The frames the file still shows nothing in (a longer gap is the subject gone).
     let blank = facts["blank"].as_u64().unwrap_or(empty);
     if blank > 0 {
         let (at, found) = gaps_words(subject_gaps(&samples).as_ref());
+        let there = match output {
+            Output::Background => "the picture is left as it is there",
+            _ => "the layer is empty there",
+        };
         note.push_str(&format!(
-            "; no {looked} was found in {blank} of {frames} frames{at}; the layer is empty there{found}"
+            "; no {looked} was found in {blank} of {frames} frames{at}; {there}{found}"
         ));
     }
     let copy = (next.scenes.iter())
@@ -3147,6 +3247,17 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         note.push_str(&picked_note(picked, copy));
     }
     note.push_str(&repairs_note(&facts["repairs"], copy));
+    if output == Output::Background {
+        note.push_str(&clean_background::note(
+            &facts["filled"],
+            &cutout_name,
+            &name,
+            |second| match copy.filter(|_| video) {
+                Some(copy) => kino_anim::playback::media_scene_time(copy, second),
+                None => Some(0.0),
+            },
+        ));
+    }
     Ok(Reached {
         document: next,
         notes: vec![note],
@@ -3317,13 +3428,32 @@ async fn cut(
         true => cache_key(settings),
         false => cache_key(&json!([settings, cuts])),
     };
-    if let Some((facts, record)) = kept_cut_out(svc, &cache_dir, &key, range) {
-        return Cut::Ready(facts, record.map(Box::new), true);
+    // A background made while its model was missing is made again once the model is here.
+    let kept = kept_cut_out(svc, &cache_dir, &key, range);
+    if let Some((facts, record)) = &kept
+        && !facts["filled"]["unpainted"].is_string()
+    {
+        return Cut::Ready(facts.clone(), record.clone().map(Box::new), true);
     }
     let key = match range {
         Some((first, end)) => format!("{key}-{first}-{end}"),
         None => key,
     };
+    let mut painter = Err(String::new());
+    if settings["output"] == "background" {
+        painter = match crate::local_models::ready(&clean_background::PAINTER, svc.config()).await {
+            Ok(()) => Ok(svc.config().data_dir.clone()),
+            Err(NotYet::Fetching(mb)) => {
+                return Cut::Failed(format!(
+                    "Kino is fetching the model that paints what no frame shows ({mb} MB, once): send the same call again in a minute."
+                ));
+            }
+            Err(NotYet::Off(why) | NotYet::Failed(why)) => match kept {
+                Some((facts, record)) => return Cut::Ready(facts, record.map(Box::new), true),
+                None => Err(why),
+            },
+        };
+    }
     let number = |name: &str| settings[name].as_f64().unwrap_or(0.0);
     let points = |value: &Value| -> Vec<[f64; 2]> {
         serde_json::from_value(value.clone()).unwrap_or_default()
@@ -3372,6 +3502,7 @@ async fn cut(
             }),
             marks: kept_marks(&settings["marks"]),
             kept_mattes: Some(KeptMattes::new(svc, settings, source, range)),
+            painter,
             progress: Arc::new(AtomicUsize::new(0)),
         },
         check_drawn: edge == "auto" && source.video,
@@ -3450,7 +3581,7 @@ fn subject_marks(
         .iter()
         .filter_map(|s| s.found.map(|b| (s.time, b)))
         .collect();
-    let subject = (output != Output::Matte && !shown.is_empty())
+    let subject = (!matches!(output, Output::Matte | Output::Background) && !shown.is_empty())
         .then(|| subject_report(layer, &shown, scene));
     (samples, subject)
 }
@@ -3602,7 +3733,7 @@ async fn cut_longer(
     }
     let scene = &doc.scenes[s];
     let copy = &scene.layers[l];
-    let clip = copy.extra.get("cutoutOf").and_then(Value::as_str);
+    let clip = copy.extra.get(output.clip_field()).and_then(Value::as_str);
     let clip = scene.layers.iter().find(|l| Some(l.id.as_str()) == clip);
     let clip = clip.map_or("", |clip| label(clip));
     Ok(cuts_note(&facts, clip, Some(copy), scene.duration))
@@ -3865,6 +3996,9 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
     }
     if output != Output::Outline {
         facts["repairs"] = made.repairs.clone();
+    }
+    if output == Output::Background {
+        facts["filled"] = made.filled.clone();
     }
     if let Some((first, end)) = job.range {
         facts["range"] = json!([first, end]);
@@ -4539,6 +4673,7 @@ mod tests {
             points: 8,
             pick: None,
             marks: Vec::new(),
+            painter: Err(String::new()),
             kept_mattes: None,
             progress: progress.clone(),
         };

@@ -23,6 +23,7 @@ mod camera_op;
 pub mod chat;
 pub mod check;
 pub mod check_facts;
+mod clean_background;
 mod clip_sounds;
 mod color_match;
 mod commons;
@@ -5342,6 +5343,43 @@ done
             "{}",
             quiet.text
         );
+        // The picture and the clip without their subject: navy where the red square was, in a
+        // copy right above the layer, and the subject goes on top of that.
+        let cleaned = edit(json!([
+            { "op": "cut_out", "layer": "Card", "output": "background" },
+            { "op": "cut_out", "layer": "Late", "output": "background" },
+        ]))
+        .await;
+        assert!(
+            cleaned.ok && cleaned.text.contains("\"Late-background\" hides \"Late\""),
+            "{}",
+            cleaned.text
+        );
+        let entry = svc.store().get_project(clips).await.expect("read");
+        let layers = entry.expect("project").document.scenes[0].layers.clone();
+        let place = |name: &str| layers.iter().position(|l| l.name == name).expect("layer");
+        // Asked for again it takes the first one's place, which would hide it.
+        let again =
+            edit(json!([{ "op": "cut_out", "layer": "Card", "output": "background" }])).await;
+        assert!(
+            again.ok
+                && (again.text).contains("replaced the cut-out \"Card-background\" (same place"),
+            "{}",
+            again.text
+        );
+        assert_eq!(place("Late-background"), place("Late") + 1);
+        assert_eq!(place("Late-subject"), place("Late") + 2);
+        for name in ["Card-background", "Late-background"] {
+            let (_, file) = crate::track_op::library_file(svc, &layers[place(name)]).expect("file");
+            let seen = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&file)
+                .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                .output()
+                .expect("ffmpeg");
+            let square = &seen.stdout[(90 * 320 + 130) * 3..][..3];
+            assert!(square[0] < 60 && square[2] > 60, "{name}: {square:?}");
+        }
         // points keep the object under them (followed through the clip); a point on the navy
         // background finds none, and points must be in % of the picture.
         let picked = edit(json!([

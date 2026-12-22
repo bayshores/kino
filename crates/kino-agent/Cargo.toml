@@ -47,3 +47,6 @@ zip = { workspace = true }
 # depth files: each frame of a clip's depth is packed on its own (depth_file.rs).
 flate2 = { workspace = true }
 half = "2"
+# Filling the hole a figure leaves works on many pixels at once (clean_background.rs).
+rayon = { workspace = true }
+memmap2 = { workspace = true }

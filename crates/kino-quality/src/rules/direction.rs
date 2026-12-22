@@ -1251,7 +1251,17 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                 {
                     return false;
                 }
-                area(intersection(sb, ob)) / sa > 0.30
+                // A cut-out hides only what its own figure is over.
+                let hides = match &ov.samples.subject {
+                    Some(own) if ov.cutout_of.is_some() => Rect::new(
+                        own.x0[i] as f64,
+                        own.y0[i] as f64,
+                        own.x1[i] as f64,
+                        own.y1[i] as f64,
+                    ),
+                    _ => ob,
+                };
+                area(intersection(sb, hides)) / sa > 0.30
             });
             if let Some(r) = longest_run(&cov_runs) {
                 let (start, end, dur) = run_times(view, r);

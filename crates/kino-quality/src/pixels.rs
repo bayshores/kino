@@ -2126,7 +2126,8 @@ pub fn check_frozen_picture(
 
     let mut findings = Vec::new();
     for item in &view.items {
-        if item.kind != "video" || item.is_mask {
+        // A clip without its subject stands still when its camera does.
+        if item.kind != "video" || item.is_mask || item.background_of.is_some() {
             continue;
         }
         let watched_runs = runs(view.times.len(), |idx| {

@@ -3640,6 +3640,8 @@ dependencies = [
  "kino-text",
  "libc",
  "lru",
+ "memmap2",
+ "rayon",
  "regex",
  "regex-lite",
  "reqwest",

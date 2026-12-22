@@ -2150,9 +2150,8 @@ pub fn follow_clip_timing(scene: &mut Scene, before: &Layer, after: &Layer) {
     let scene_duration = scene.duration;
     let after_id = after.id.clone();
     for layer in &mut scene.layers {
-        if layer.extra.get("cutoutOf").and_then(Value::as_str) != Some(after_id.as_str())
-            || layer.id == after_id
-        {
+        let of = |key: &str| layer.extra.get(key).and_then(Value::as_str) == Some(&after_id);
+        if !(of("cutoutOf") || of("backgroundOf")) || layer.id == after_id {
             continue;
         }
         if layer.layer_type == LayerType::Path {
