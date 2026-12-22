@@ -54,7 +54,7 @@ Name every pin you moved in the rest.
 
 ## Walk
 
-One cycle is eight poses. A foot takes these steps, `by` in % of the box, for a figure that faces
+One cycle is eight poses (two legs: the next part). A foot takes these steps, `by` in % of the box, for a figure that faces
 right and fills a third of the box: `[3,0] [1.8,0] [0.6,0] [-0.6,0] [-1.8,0] [-3,0] [-1.2,-3.2]
 [1.9,-2.8]`. Six on the ground at even steps, two in the air.
 
@@ -75,6 +75,26 @@ is (`inspect` tells its x, which `stand` changed), with linear easing:
 ```json
 {"op":"add_animation","layer":"Llama","start":5.4,"duration":4.6,"easing":"linear","from":{"x":-136},"to":{"x":644}}
 ```
+
+## Walk on two legs
+
+For a figure that faces right. Pin hip, knee, ankle, toe, shoulder, elbow and hand; both knees `bend`
+"right", the way it walks. `R` is a quarter of the leg's length in % of the box's width; `x` counts
+from under the hip. Give the ankle a place, `{"at":[hip x + x, drawn y + y],"turn":t}`, not `by`.
+
+| pose | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| ankle x, in R | 1 | 0.5 | 0 | -0.5 | -0.82 | -0.55 | 0.1 | 0.8 |
+| ankle y, in % | 0 | 0 | 0 | 0 | -0.6 | -4 | -3.5 | -1.6 |
+| ankle turn | -12 | 0 | 0 | 0 | 20 | 38 | 14 | -8 |
+| shoulder turn | 15 | 12 | 3 | -8 | -15 | -12 | -3 | 8 |
+| hip `by` y, in % | 0.9 | 1.2 | 0.4 | 0.1 | 0.9 | 1.2 | 0.4 | 0.1 |
+
+- The other leg and arm take the column four poses later. The elbow turns a third of its shoulder.
+- Facing left: `x` and every turn change sign, the knees bend "left", the layer moves left.
+- Turns count from the drawing: take an arm drawn forward back by that angle in every pose.
+- Layer speed = **0.5 x R / 100 x drawn box width / (cycle / 8)**. A calm cycle is 1.1 s.
+- Take a still with the legs apart: a far thigh the picture hides leaves an open shin when it goes ahead.
 
 ## Then look
 

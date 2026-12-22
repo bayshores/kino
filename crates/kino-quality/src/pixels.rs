@@ -1656,6 +1656,42 @@ fn swaps_at_once(view: &CheckView, change: &crate::techniques::ShotTransition) -
         && shown(&change.item_id, after) >= 0.95
 }
 
+/// When one drawn place gives way to the next: most of what stood in a place is gone in one frame
+/// and something else stands there. The next place has its own colors, as after any cut.
+fn place_changes(view: &CheckView) -> Vec<f64> {
+    let standing = |idx: usize| -> Vec<usize> {
+        let stands = |i: &usize| {
+            let item = &view.items[*i];
+            item.in_room && !item.is_mask && item.samples.opacity[idx] >= 0.5
+        };
+        (0..view.items.len()).filter(stands).collect()
+    };
+    let mut before = standing(0);
+    let mut found = Vec::new();
+    for (idx, time) in view.times.iter().enumerate().skip(1) {
+        let now = standing(idx);
+        if now != before {
+            let kept = before.iter().filter(|i| now.contains(i)).count();
+            if !before.is_empty() && kept < now.len() && 5 * kept <= 2 * before.len() {
+                found.push(*time);
+            }
+            before = now;
+        }
+    }
+    found
+}
+
+/// Where a brightness step is looked for: near a transition (with its name, if it has one), or
+/// only across the moments layers pop on or off, as the camera or another layer may change the
+/// light around them.
+struct JumpWindow {
+    from: f64,
+    to: f64,
+    tag: Option<&'static str>,
+    item: String,
+    pops: Vec<(f64, f64)>,
+}
+
 pub fn check_luma_jump(
     view: &CheckView,
     ctx: &CheckContext<'_>,
@@ -1669,18 +1705,23 @@ pub fn check_luma_jump(
         ..RenderFrameRequest::default()
     };
     let trans = transitions(view);
-    let mut windows: Vec<(f64, f64, Option<&str>, Option<String>)> = Vec::new();
+    let mut windows: Vec<JumpWindow> = Vec::new();
+    let in_room = |id: &str| view.item_by_id(id).is_some_and(|item| item.in_room);
 
     for tr in &trans {
-        if matches!(tr.tag, Some("fade-black" | "flash" | "cut")) {
+        // Between two places the camera makes the transition: what pops there is looked at below.
+        if matches!(tr.tag, Some("fade-black" | "flash" | "cut"))
+            || (tr.tag.is_none() && in_room(&tr.from) && in_room(&tr.item_id))
+        {
             continue;
         }
-        windows.push((
-            (tr.at - 0.45).max(0.0),
-            (tr.at + 0.25).min(view.duration),
-            tr.tag,
-            Some(tr.item_id.clone()),
-        ));
+        windows.push(JumpWindow {
+            from: (tr.at - 0.45).max(0.0),
+            to: (tr.at + 0.25).min(view.duration),
+            tag: tr.tag,
+            item: tr.item_id.clone(),
+            pops: Vec::new(),
+        });
     }
 
     // Popping non-text layers off a cut
@@ -1694,6 +1735,7 @@ pub fn check_luma_jump(
                 .filter(|t| t.tag == Some("cut") || swaps_at_once(view, t))
                 .map(|t| t.at),
         )
+        .chain(place_changes(view))
         .collect();
     let flashes: Vec<f64> = techniques_used(view)
         .get("flash")
@@ -1731,11 +1773,33 @@ pub fn check_luma_jump(
             }
             let from = (t - 0.1).max(0.0);
             let to = (t + 0.1).min(view.duration);
-            if !windows
-                .iter()
-                .any(|w| (w.0 - from).abs() < 0.1 && (w.1 - to).abs() < 0.1)
+            // The frames it pops in: from the last at its old opacity to the first at its new one.
+            let same = |a: usize, b: usize| (op[a] - op[b]).abs() < 0.02;
+            let start = (before..idx)
+                .rev()
+                .find(|i| same(*i, before))
+                .unwrap_or(before);
+            let end = (start + 1..idx).find(|i| same(*i, idx)).unwrap_or(idx);
+            let pop = (view.times[start], view.times[end]);
+            match windows
+                .iter_mut()
+                .find(|w| (w.from - from).abs() < 0.1 && (w.to - to).abs() < 0.1)
             {
-                windows.push((from, to, None, Some(item.id.clone())));
+                // A transition's window is read whole.
+                Some(near) if near.pops.is_empty() => {}
+                Some(near) => {
+                    if !near.pops.contains(&pop) {
+                        near.pops.push(pop);
+                        near.to = near.to.max(to);
+                    }
+                }
+                None => windows.push(JumpWindow {
+                    from,
+                    to,
+                    tag: None,
+                    item: item.id.clone(),
+                    pops: vec![pop],
+                }),
             }
         }
     }
@@ -1745,7 +1809,14 @@ pub fn check_luma_jump(
     let tolerance = 1.0 / view.fps + 1.0 / fps;
     let programs = crate::programs::ids(view);
 
-    for (from, to, tag, item_id) in windows {
+    for window in windows {
+        let JumpWindow {
+            from,
+            to,
+            tag,
+            item,
+            pops,
+        } = window;
         let k_start = (from * fps - 1e-6).ceil().max(0.0) as i64;
         // The film's last frame shows one frame before its end.
         let last = (view.duration * fps).round() as i64 - 1;
@@ -1795,9 +1866,7 @@ pub fn check_luma_jump(
                         format!("within {DIP_LEVELS} levels past either end"),
                     )
                     .with_fix(FixSpec::hint("Keep both shots lit through the transition or make it a planned fade_black or flash."));
-                    if let Some(id) = item_id {
-                        f = f.with_item(id);
-                    }
+                    f = f.with_item(item);
                     findings.push(f);
                 }
                 continue;
@@ -1813,6 +1882,26 @@ pub fn check_luma_jump(
                 let step = points[i].1 - points[j].1;
                 if step.abs() <= STEP_LEVELS {
                     continue;
+                }
+                // Exactly a pop's frames: the last before it and the first after it.
+                let across = |(start, end): &(f64, f64)| {
+                    let next = 1.0 / fps - 1e-6;
+                    let (a, b) = (points[j].0, points[i].0);
+                    a <= start + 1e-6 && a + next > *start && b >= end - 1e-6 && b - next < *end
+                };
+                if !pops.is_empty() && !pops.iter().any(across) {
+                    continue;
+                }
+                // A camera that flies into the light goes on at its pace over the pop: what the
+                // picture changes by just before it and just after it is not the pop's.
+                if !pops.is_empty() && j > 0 && i + 1 < points.len() {
+                    let way = step.signum();
+                    let before = way * (points[j].1 - points[j - 1].1);
+                    let after = way * (points[i + 1].1 - points[i].1);
+                    let pace = before.min(after).max(0.0) * (i - j) as f64;
+                    if step.abs() - pace <= STEP_LEVELS {
+                        continue;
+                    }
                 }
                 if cut_times
                     .iter()
@@ -1831,8 +1920,7 @@ pub fn check_luma_jump(
                     .any(|&(a, b)| points[j].0 <= b + 0.1 && points[i].0 >= a - 0.1)
                 {
                     flagged.push((points[j].0, points[i].0));
-                    let hole = item_id.as_deref().and_then(|id| {
-                        let next = view.item_by_id(id)?;
+                    let hole = view.item_by_id(&item).and_then(|next| {
                         let span = (points[j].0, points[i].0);
                         hole_before(view, ctx, provider, &req, next, span)
                     });
@@ -1859,9 +1947,7 @@ pub fn check_luma_jump(
                     .with_fix(FixSpec::hint(
                         "Fade the layer over 0.3 s or more instead of popping it, or change brightness on a cut.",
                     ));
-                    if let Some(id) = &item_id {
-                        f = f.with_item(id);
-                    }
+                    f = f.with_item(item);
                     findings.push(f);
                 }
                 break 'outer;

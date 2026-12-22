@@ -2412,6 +2412,7 @@ pub fn create_check_view(
             .get("cutoutOf")
             .and_then(Value::as_str)
             .map(String::from);
+        // `cut_out` writes it in shares of the layer's box: left, top, right, bottom.
         let subject_box = layer.extra.get("subjectBox").and_then(|v| {
             let a = v.as_array()?;
             if a.len() == 4 {
@@ -2437,8 +2438,8 @@ pub fn create_check_view(
                     let h = ws.y1 - ws.y0;
                     sx0.push(ws.x0 + w * sb[0] as f32);
                     sy0.push(ws.y0 + h * sb[1] as f32);
-                    sx1.push(ws.x0 + w * (sb[0] + sb[2]) as f32);
-                    sy1.push(ws.y0 + h * (sb[1] + sb[3]) as f32);
+                    sx1.push(ws.x0 + w * sb[2] as f32);
+                    sy1.push(ws.y0 + h * sb[3] as f32);
                 }
                 Some(SubjectSamples {
                     x0: sx0,

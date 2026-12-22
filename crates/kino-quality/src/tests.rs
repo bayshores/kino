@@ -3598,7 +3598,7 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
     bg.media_duration = 3.0;
     bg.extra.insert("cutoutOf".to_string(), json!("bg-source"));
     bg.extra
-        .insert("subjectBox".to_string(), json!([0.35, 0.25, 0.30, 0.50]));
+        .insert("subjectBox".to_string(), json!([0.35, 0.25, 0.65, 0.75]));
     let mut badge = create_layer(LayerType::Rectangle);
     badge.id = "badge".to_string();
     badge.name = "Badge".to_string();
@@ -3628,9 +3628,14 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
     assert!(sug_ov.auto);
     assert_eq!(sug_ov.ops[0]["op"].as_str(), Some("update_layer"));
     // The same shot laid over itself shows its subject; slid away, it covers it.
-    let echoed = |slid: f64| {
+    // So does the cut-out of another shot of the clip, whose subject stands somewhere else.
+    let echoed = |slid: f64, shot: &str| {
         let mut echo = scene_ov.layers[0].clone();
         echo.id = "echo".to_string();
+        echo.src = shot.to_string();
+        if shot != "/api/media/bg.mp4" {
+            (echo.extra).insert("subjectBox".to_string(), json!([0.0, 0.0, 0.2, 0.2]));
+        }
         echo.x += slid;
         let mut doc = doc_ov.clone();
         doc.scenes[0].layers[1] = echo;
@@ -3641,7 +3646,9 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
         let found = check_scene(&doc, &doc.scenes[0], &options, &CheckContext::new());
         found.unwrap().findings.len()
     };
-    assert_eq!((echoed(0.0), echoed(800.0)), (0, 1));
+    let (same, other) = ("/api/media/bg.mp4", "/api/media/shot-2.webm");
+    assert_eq!((echoed(0.0, same), echoed(800.0, same)), (0, 1));
+    assert_eq!((echoed(0.0, other), echoed(400.0, other)), (0, 1));
 
     // 3. speech_cut -> update_layer mediaOffset/mediaDuration
     let (mut doc_sp, mut scene_sp) = make_doc_and_scene(4.0);
@@ -3705,7 +3712,7 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
     clip.extra
         .insert("cutoutOf".to_string(), json!("clip-source"));
     clip.extra
-        .insert("subjectBox".to_string(), json!([0.0, 0.2, 0.35, 0.5]));
+        .insert("subjectBox".to_string(), json!([0.0, 0.2, 0.35, 0.7]));
     scene_cr.layers = vec![clip];
     doc_cr.scenes = vec![scene_cr.clone()];
     let mut ctx_cr = CheckContext::new();
@@ -3745,6 +3752,13 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
     };
     let on_clip = check_scene(&doc_cr, &doc_cr.scenes[0], &options, &ctx_cr).unwrap();
     assert!(on_clip.auto_fixes.is_empty(), "{:?}", on_clip.auto_fixes);
+    // The box is two corners: a subject that ends at 90% of the picture is all in the frame.
+    let clip = &mut doc_cr.scenes[0].layers[1];
+    clip.extra
+        .insert("subjectBox".to_string(), json!([0.45, 0.2, 0.9, 0.7]));
+    doc_cr.scenes[0].layers.remove(0);
+    let inside = check_scene(&doc_cr, &doc_cr.scenes[0], &options, &ctx_cr).unwrap();
+    assert!(inside.findings.is_empty(), "{:?}", inside.findings);
 
     // 5. off_beat: 50ms near-miss snaps auto:true onto beat grid; 110ms stays auto:false.
     let run_off_beat = |start_t: f64| {
@@ -5234,4 +5248,92 @@ fn the_fix_for_a_song_that_stops_fades_it_from_the_level_it_plays_at() {
     let op = &fix.ops[0];
     assert_eq!(op["animation"]["from"]["volume"], 0.4);
     assert_eq!(op["animation"]["to"]["volume"], 0);
+}
+
+#[test]
+fn one_place_after_another_is_no_flash_and_its_wall_no_sliver() {
+    let (mut doc, mut scene) = make_doc_and_scene(3.0);
+    let mut camera = create_layer(LayerType::Camera);
+    camera.id = "camera".to_string();
+    camera.camera = Some(kino_schema::CameraSpec::default());
+    let wall = |id: &str, from: f64, to: f64| {
+        let mut wall = create_layer(LayerType::Rectangle);
+        (wall.id, wall.name) = (id.to_string(), id.to_string());
+        (wall.x, wall.y, wall.width, wall.height) = (0.0, 0.0, 1920.0, 1080.0);
+        wall.animations = make_show_hide(id, from, to, 3.0);
+        wall
+    };
+    let mut flash = wall("flash", 2.0, 2.0 + 2.0 / 30.0);
+    flash.fill = Paint::solid("#ffffff");
+    // The camera flies into the light, past a wall that comes in on the way; then the next place
+    // is bright.
+    let light = |lit: bool| FnFrameProvider {
+        func: move |_sid, t, w, h| {
+            let level = match t {
+                t if lit && (1.999..2.06).contains(&t) => 250,
+                t if t < 0.499 => 40,
+                t if t < 0.999 => 40 + (420.0 * (t - 0.49)).min(150.0) as u8,
+                _ => 200,
+            };
+            Ok(solid_frame(w, h, level, level, level, 255))
+        },
+    };
+    let options = |code: &str| CheckOptions {
+        codes: Some(vec![code.to_string()]),
+        pixels: true,
+        sample_fps: Some(30.0),
+        reuse_still: true,
+    };
+    let (one, two) = (wall("one", 0.0, 1.0), wall("two", 1.0, 3.0));
+    let door = wall("door", 0.7, 1.0);
+    let mut jumps = |lit: bool| {
+        scene.layers = vec![camera.clone(), one.clone(), door.clone(), two.clone()];
+        scene.layers.extend(lit.then(|| flash.clone()));
+        doc.scenes = vec![scene.clone()];
+        let provider = light(lit);
+        let context = CheckContext::new().with_frame_provider(&provider);
+        check_scene(&doc, &scene, &options("luma_jump"), &context)
+            .unwrap()
+            .findings
+    };
+    let handed_over = jumps(false);
+    assert!(handed_over.is_empty(), "{handed_over:?}");
+    let flashed = jumps(true);
+    assert_eq!(flashed.len(), 1, "{flashed:?}");
+    assert_eq!(flashed[0].item_id.as_deref(), Some("flash"));
+
+    // A narrow wall stays at the edge as the camera pans off it; the same slide of its own is late.
+    let mut slivers = |own: bool| {
+        let (mut camera, mut side) = (camera.clone(), wall("side", 0.0, 3.0));
+        side.width = 400.0;
+        side.animations.clear();
+        let slide = |to: f64| {
+            json!({"id": "slide", "name": "", "kind": "custom", "start": 0, "duration": 1,
+                "easing": "linear", "unit": "layer", "stagger": 0, "from": {"x": 0}, "to": {"x": to}})
+        };
+        let (mover, to) = match own {
+            true => (&mut side, -345.0),
+            false => (&mut camera, 345.0),
+        };
+        mover
+            .animations
+            .push(serde_json::from_value(slide(to)).unwrap());
+        // It creeps on, as a late exit does.
+        let mut creep = slide(to * 1.03);
+        creep["id"] = json!("creep");
+        creep["start"] = json!(1);
+        creep["duration"] = json!(2);
+        creep["from"]["x"] = json!(to);
+        mover
+            .animations
+            .push(serde_json::from_value(creep).unwrap());
+        scene.layers = vec![camera, side];
+        doc.scenes = vec![scene.clone()];
+        check_scene(&doc, &scene, &options("edge_linger"), &CheckContext::new())
+            .unwrap()
+            .findings
+    };
+    let stands = slivers(false);
+    assert!(stands.is_empty(), "{stands:?}");
+    assert_eq!(slivers(true).len(), 1);
 }

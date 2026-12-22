@@ -1389,6 +1389,7 @@ pub fn check_lone_zoom(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 }
 
 /// `edge_linger`: moving painted layer seen >=50% in frame at some time lingers as a sliver (<25% of it & <15% frame) for >=0.3s at <0.25 width/s.
+/// What stands still in a drawn place is at the edge because the camera goes by: no slide of its own.
 pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for item in &view.items {
@@ -1410,10 +1411,13 @@ pub fn check_edge_linger(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
                 return false;
             }
             let vis_share = view.shown_share(item, i);
-            if vis_share >= 0.15 {
+            if vis_share >= 0.15 || view.frame_share(view.visible_box_at(item, i)) >= 0.15 {
                 return false;
             }
-            view.speed_at(item, i) < view.width * 0.25
+            if item.in_room && !view.moving_at(item, view.times[i], None) {
+                return false;
+            }
+            view.speed_at(item, i) < 0.25
         });
         if let Some(r) = longest_run(&run_list) {
             let (start, end, dur) = run_times(view, r);
