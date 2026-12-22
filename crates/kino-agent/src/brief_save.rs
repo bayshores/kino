@@ -2556,10 +2556,7 @@ pub(crate) fn pre_action_cheat_sheet(
         ));
     } else {
         lines.push(format!(
-            "  direction: {} ({} open, {} close) | palette {} ({}) bg {} fg {} accent {} (contrast {contrast:.1}:1)",
-            novel.narrative_form,
-            novel.opening_device,
-            novel.ending_device,
+            "  direction: yours, from the ideas you sketch | if the material gives no colors: {} ({}) bg {} fg {} accent {} (contrast {contrast:.1}:1)",
             novel.palette.name,
             novel.palette.polarity,
             novel.palette.bg_hex,
@@ -2569,8 +2566,8 @@ pub(crate) fn pre_action_cheat_sheet(
     }
 
     lines.push(format!(
-        "  type: display '{}' {disp_min}-{disp_max}px, body '{}' {body_min}-{body_max}px (reveal: {})",
-        novel.display_font, novel.body_font, novel.dominant_reveal
+        "  type: display '{}' {disp_min}-{disp_max}px, body '{}' {body_min}-{body_max}px",
+        novel.display_font, novel.body_font
     ));
 
     if let Some(song) = song {
@@ -2601,7 +2598,7 @@ pub(crate) fn pre_action_cheat_sheet(
             .to_string(),
     );
     lines.push(
-        "  craft: drive from saved RefDna (compose {from:\"dna\"}) + real screens/footage; product trailers need 3-act clarity: Act 1 hook + name, Act 2 3 feature chapters (full-frame kinetic type + 1 clear screen each), Act 3 beat-locked climax + clean end card."
+        "  craft: the moment people remember is a program you write (effect:\"program\"); cut real screens/footage from saved RefDna (compose {from:\"dna\"}); product trailers need 3-act clarity: Act 1 hook + name, Act 2 3 feature chapters (full-frame kinetic type + 1 clear screen each), Act 3 beat-locked climax + clean end card."
             .to_string(),
     );
 
@@ -2613,7 +2610,10 @@ pub(crate) fn pre_action_cheat_sheet(
             "notes {\"action\":\"tries\",\"kind\":\"sketch\",\"auto\":true}".to_string()
         }
     });
-    lines.push(format!("  ready next: {ready_next}"));
+    // A long call (the idea sheet's) is in the answer's own `next:`, whole.
+    if ready_next.len() <= 400 {
+        lines.push(format!("  ready next: {ready_next}"));
+    }
 
     let mut out = lines.join("\n");
     if out.len() > BRIEF_CHEAT_SHEET_MAX_CHARS {
@@ -3317,7 +3317,10 @@ mod tests {
         assert!(text.contains("repetitive_motion"), "{text}");
         assert!(text.contains("monotone_caption_layout"), "{text}");
         assert!(text.contains("3-act clarity"), "{text}");
-        assert!(text.contains("ready next:"), "{text}");
+        assert!(
+            !text.contains("ready next:"),
+            "the long ideas call is only in next: {text}"
+        );
         // Must steer away from dark polarity and Sporting Grotesque from prev house entry.
         assert!(
             !text.contains("display 'Sporting Grotesque'"),
