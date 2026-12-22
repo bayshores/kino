@@ -169,6 +169,138 @@ fn text_a_program_recolors_is_measured_as_drawn() {
 }
 
 #[test]
+fn words_a_program_moves_are_judged_where_it_draws_them_and_while_they_read() {
+    let one = |ground: &str, fill: &str, body: &str| {
+        let code = format!("fn paint(uv: vec2f) -> vec4f {{ {body} }}");
+        let words = text("words", "Made by hand", 130.0, 64.0, fill);
+        let doc = film(vec![backdrop(ground), with_program(words, 3.0, &code)], 3.0);
+        findings(&doc, &["contrast"])
+    };
+    let (bone, black, ink) = ("#e8dfcf", "#050505", "#141414");
+    for (what, ground, fill, body) in [
+        (
+            "bent and moved",
+            bone,
+            ink,
+            "return layer(uv + vec2f(0.03 * sin(uv.y * 9.0 + time * 3.0), 0.2 * sin(time * 2.0)));",
+        ),
+        (
+            "squashed",
+            bone,
+            ink,
+            "return layer(vec2f(uv.x, (uv.y - 0.5) * (2.5 + sin(time)) + 0.5));",
+        ),
+        (
+            "made red on black",
+            black,
+            black,
+            "return vec4f(0.9, 0.1, 0.05, 1.0) * layer(uv).a;",
+        ),
+        (
+            "on a field of the program's own",
+            black,
+            black,
+            "return vec4f(mix(vec3f(0.9, 0.3, 0.1), vec3f(0.0), layer(uv).a), 1.0);",
+        ),
+        (
+            "not drawn yet for half of the time",
+            bone,
+            ink,
+            "return layer(uv) * step(1.5, time);",
+        ),
+        (
+            "gone and back, a little too short to read at once",
+            bone,
+            ink,
+            "return layer(uv) * step(fract(time), 0.4);",
+        ),
+    ] {
+        let found = one(ground, fill, body);
+        assert!(found.is_empty(), "{what}: {found:?}");
+    }
+    for (what, body) in [
+        ("never drawn", "return layer(uv) * 0.0;"),
+        (
+            "there for a tenth of a second",
+            "return layer(uv) * step(abs(time - 1.5), 0.05);",
+        ),
+        (
+            "blinking for a tenth of a second at a time",
+            "return layer(uv) * step(fract(time * 2.0), 0.2);",
+        ),
+        (
+            "bone on bone",
+            "return vec4f(0.9, 0.86, 0.8, 1.0) * layer(uv + vec2f(0.02, 0.1)).a;",
+        ),
+    ] {
+        let found = one(bone, ink, body);
+        assert_eq!(found.len(), 1, "{what}: {found:?}");
+    }
+}
+
+#[test]
+fn a_program_that_switches_the_picture_in_one_frame_makes_a_cut() {
+    // A card pops in at 1 s; what the program behind it does in that frame decides.
+    let one = |code: &str| {
+        let mut card = shape(
+            LayerType::Rectangle,
+            "card",
+            [40.0, 40.0, 480.0, 280.0],
+            "#e0e0e0",
+        );
+        for (kind, at) in [("hide", 0.0), ("show", 1.0)] {
+            let made = serde_json::json!({
+                "kind": kind, "id": format!("card-{kind}"), "name": "", "start": at, "enabled": true
+            });
+            card.animations
+                .push(serde_json::from_value(made).expect("reads"));
+        }
+        let doc = film(
+            vec![with_program(backdrop("#803020"), 2.0, code), card],
+            2.0,
+        );
+        findings(&doc, &["luma_jump"])
+    };
+    let cut = one(
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(0.05 + 0.6 * step(0.99, time)), 1.0); }",
+    );
+    assert!(cut.is_empty(), "{cut:?}");
+    let pop = one("fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(0.05 + 0.02 * time), 1.0); }");
+    assert_eq!(pop.len(), 1, "{pop:?}");
+}
+
+#[test]
+fn every_flashing_span_is_in_one_finding() {
+    let strobe = |from: f64| {
+        format!(
+            "fn paint(uv: vec2f) -> vec4f {{ let on = step({from:?}, time) * step(time, {:?}); return vec4f(vec3f(on * step(0.5, fract(time * 6.0))), 1.0); }}",
+            from + 1.2
+        )
+    };
+    let card = shape(
+        LayerType::Rectangle,
+        "card",
+        [0.0, 0.0, 400.0, H],
+        "#ffffff",
+    );
+    let doc = film(
+        vec![
+            with_program(backdrop("#803020"), 6.0, &strobe(0.5)),
+            with_program(card, 6.0, &strobe(4.0)),
+        ],
+        6.0,
+    );
+    // The card covers most of the back, whose rest is still a third of the frame.
+    let found = findings(&doc, &["flashing"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("2 spans"), "{found:?}");
+    for name in ["\"back\"", "\"card\""] {
+        assert!(found[0].message.contains(name), "{found:?}");
+    }
+    assert_eq!(found[0].item_ids, ["back", "card"]);
+}
+
+#[test]
 fn text_over_a_picture_a_program_draws_is_no_void() {
     let one = |code: &str| {
         let mut layers = vec![with_program(backdrop("#000000"), 12.0, code)];

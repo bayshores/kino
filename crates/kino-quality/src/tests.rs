@@ -4713,3 +4713,29 @@ fn a_programs_answers_are_kept_and_a_check_without_pixels_says_it_did_not_look()
     assert!(crate::has_program(&doc, &doc.scenes[0]));
     assert!(report.findings.iter().all(|f| f.rule != "held_static"));
 }
+
+#[test]
+fn only_what_flashes_in_the_same_second_counts_as_flashing_together() {
+    // Two strips of 2% of the picture each, dark and light in turn every 4 frames of 30 a second.
+    let spans = |right_from: usize| {
+        let frames: Vec<RgbaFrame> = (0..72usize)
+            .map(|tick| {
+                let mut frame = RgbaFrame::solid(100, 10, [0, 0, 0, 255]);
+                for (x, from) in [(10, 0), (11, 0), (80, right_from), (81, right_from)] {
+                    let on = (from..from + 33).contains(&tick) && (tick - from) / 4 % 2 == 1;
+                    for y in 0..10 {
+                        let at = (y * 100 + x) * 4;
+                        frame.pixels[at..at + 3].fill(if on { 255 } else { 0 });
+                    }
+                }
+                frame
+            })
+            .collect();
+        let timed: Vec<(usize, &RgbaFrame)> = frames.iter().enumerate().collect();
+        crate::pixels::flashes_in(&timed, 30.0)
+    };
+    assert_eq!(spans(36).len(), 0, "one after the other");
+    let together = spans(0);
+    assert_eq!(together.len(), 1);
+    assert_eq!((together[0].worst, together[0].from), (4, 4));
+}

@@ -14,8 +14,7 @@ use kino_schema::{Animation, Document, LayerType, Scene};
 
 use crate::check_view::{CheckView, ViewItem};
 use crate::pixels::{
-    FLASH_AREA, FLASH_WIDTH, FrameProvider, MAX_FLASHES, RenderFrameRequest, RgbaFrame,
-    measure_flashes, scaled_dims,
+    FLASH_WIDTH, FlashSpan, FrameProvider, RenderFrameRequest, RgbaFrame, flashes_in, scaled_dims,
 };
 use crate::rules::motion::still_motion_at;
 use crate::types::{QualityError, ViewEffect};
@@ -85,23 +84,14 @@ impl ProgramFacts {
     }
 }
 
-/// More flashes a second than allowed, gone when the program is off.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProgramFlash {
-    pub item_id: String,
-    pub from: f64,
-    pub to: f64,
-    pub worst: usize,
-    pub share: f64,
-}
-
 /// Every answer about one scene's programs.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProgramReport {
     pub programs: Vec<ProgramFacts>,
     /// Stretches where the picture moved while nothing but a program could be moving it.
     pub moving: Vec<(f64, f64)>,
-    pub flash: Option<ProgramFlash>,
+    /// Every stretch with more flashes a second than allowed, gone when the programs are off.
+    pub flashes: Vec<FlashSpan>,
     /// Why some pictures could not be drawn, for a reason other than a program's own error.
     pub unchecked: Option<String>,
     /// Seconds a program is on, and how many of them were read at the output rate.
@@ -550,11 +540,11 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
         }
     }
 
-    let flash = flash_of(&mut probe, &effects, &frames, rate);
+    let flashes = flashes_of(&mut probe, &effects, &frames, rate);
     ProgramReport {
         programs: probe.programs,
         moving,
-        flash,
+        flashes,
         unchecked: probe.unchecked,
         seconds: (on.len() as f64 / rate, read as f64 / rate),
     }
@@ -619,76 +609,123 @@ fn compare(
     }
 }
 
-/// The worst flashing in the tiny frames, when it stops with the programs off.
-fn flash_of(
+/// Every flashing stretch the programs make, each with the layer to fix. The program that makes the
+/// worst of it is named and left out, and what still flashes is measured again, so that one answer
+/// holds all of them.
+fn flashes_of(
     probe: &mut Probe<'_>,
     effects: &[&ViewEffect],
     frames: &[(usize, RgbaFrame)],
     rate: f64,
-) -> Option<ProgramFlash> {
-    // Two seconds at a time, a second apart: long enough to hold any one second whole.
-    let second = (rate.round() as usize).max(1);
-    let (first, last) = (frames.first()?.0, frames.last()?.0);
-    let mut worst: Option<(usize, f64, usize, usize)> = None;
-    let mut from = first;
-    while from <= last {
-        let part = part_of(frames, from, from + 2 * second);
-        let (flashes, share) = measure_flashes(&part, rate);
-        if flashes > MAX_FLASHES
-            && share >= FLASH_AREA
-            && worst.is_none_or(|w| (share, flashes) > (w.1, w.0))
-        {
-            worst = Some((flashes, share, from, from + 2 * second));
-        }
-        from += second;
-    }
-    let (worst, share, from, to) = worst?;
-    let ticks: Vec<usize> = part_of(frames, from, to).iter().map(|(t, _)| *t).collect();
-    let (start, end) = (*ticks.first()? as f64 / rate, *ticks.last()? as f64 / rate);
-    let mut calm = |without: &[String]| {
-        let mut drawn = Vec::with_capacity(ticks.len());
-        for &tick in &ticks {
-            drawn.push((tick, probe.draw(tick as f64 / rate, FLASH_WIDTH, without)?));
-        }
-        let part: Vec<(usize, &RgbaFrame)> = drawn.iter().map(|(t, f)| (*t, f)).collect();
-        let (flashes, share) = measure_flashes(&part, rate);
-        Some(flashes <= MAX_FLASHES || share < FLASH_AREA)
+) -> Vec<FlashSpan> {
+    let measured = |frames: &[(usize, RgbaFrame)]| {
+        let frames: Vec<(usize, &RgbaFrame)> = frames.iter().map(|(t, f)| (*t, f)).collect();
+        flashes_in(&frames, rate)
     };
-    let here: Vec<&ViewEffect> = effects
-        .iter()
-        .copied()
-        .filter(|effect| on_at(effect, start) || on_at(effect, end))
-        .collect();
-    let id = |effect: &ViewEffect| effect.animation_id.clone().unwrap_or_default();
-    let every: Vec<String> = here.iter().map(|effect| id(effect)).collect();
-    // Footage or a fade that flashes by itself is not the program's doing.
-    if calm(&every) == Some(false) {
-        return None;
+    let mut stretches = measured(frames);
+    if stretches.is_empty() {
+        return Vec::new();
     }
-    let mut cause = here.first().copied()?;
-    if here.len() > 1 {
+    let view = probe.view;
+    let second = rate.ceil() as usize;
+    let id = |effect: &ViewEffect| effect.animation_id.clone().unwrap_or_default();
+    let on = |effect: &ViewEffect, tick: usize| {
+        let time = tick as f64 / rate;
+        on_at(effect, time)
+            && view
+                .item_by_id(&effect.item_id)
+                .is_some_and(|item| item.samples.opacity[view.frame_at(time)] > 0.02)
+    };
+    let mut frames = frames.to_vec();
+    let mut out: Vec<String> = Vec::new();
+    let mut spans = Vec::new();
+    // Each turn leaves out one more program, or the frames around a peak that is not theirs.
+    for _ in 0..effects.len() * 2 {
+        let Some(worst) = stretches.iter().max_by(|a, b| a.share.total_cmp(&b.share)) else {
+            break;
+        };
+        // A second on either side of the peak holds every flash that counts there.
+        let near = worst.peak.saturating_sub(second)..=worst.peak + second;
+        let ticks: Vec<usize> = frames
+            .iter()
+            .map(|f| f.0)
+            .filter(|t| near.contains(t))
+            .collect();
+        let half = worst.share / 2.0;
+        let mut without = |more: &[&ViewEffect]| {
+            let skip: Vec<String> = out
+                .iter()
+                .cloned()
+                .chain(more.iter().map(|e| id(e)))
+                .collect();
+            let mut drawn = Vec::with_capacity(ticks.len());
+            for &tick in &ticks {
+                drawn.push((tick, probe.draw(tick as f64 / rate, FLASH_WIDTH, &skip)?));
+            }
+            Some(measured(&drawn).iter().map(|f| f.share).fold(0.0, f64::max))
+        };
+        let mut here: Vec<&ViewEffect> = effects
+            .iter()
+            .copied()
+            .filter(|e| !out.contains(&id(e)) && ticks.iter().any(|&tick| on(e, tick)))
+            .collect();
+        // Those on at the peak first: one of them is nearly always it.
+        here.sort_by_key(|e| !on(e, worst.peak));
+        let mut cause: Option<(&ViewEffect, f64)> = None;
         for &effect in &here {
-            if calm(&[id(effect)]) == Some(true) {
-                cause = effect;
+            let left = without(&[effect]).unwrap_or(1.0);
+            if cause.is_none_or(|(_, least)| left < least) {
+                cause = Some((effect, left));
+            }
+            if left <= half {
                 break;
             }
         }
+        // Footage or cuts that flash by themselves are not a program's doing; two programs that
+        // flash in the same place are.
+        let made = cause
+            .filter(|(_, left)| *left <= half || without(&here).is_some_and(|left| left <= half));
+        let Some((cause, _)) = made else {
+            frames.retain(|(tick, _)| !near.contains(tick));
+            stretches = measured(&frames);
+            continue;
+        };
+        out.push(id(cause));
+        for (tick, frame) in frames.iter_mut().filter(|f| on(cause, f.0)) {
+            if let Some(drawn) = probe.draw(*tick as f64 / rate, FLASH_WIDTH, &out) {
+                *frame = drawn;
+            }
+        }
+        let left = measured(&frames);
+        for was in &stretches {
+            // The part of the stretch it is on for: other programs may carry on with it.
+            let own: Vec<usize> = frames
+                .iter()
+                .map(|f| f.0)
+                .filter(|&tick| (was.from..=was.to).contains(&tick) && on(cause, tick))
+                .collect();
+            let (Some(&from), Some(&to)) = (own.first(), own.last()) else {
+                continue;
+            };
+            let still = left
+                .iter()
+                .filter(|now| now.from <= to && now.to >= from)
+                .map(|now| now.share)
+                .fold(0.0, f64::max);
+            if was.peak == worst.peak || still <= was.share / 2.0 {
+                spans.push(FlashSpan {
+                    item_id: cause.item_id.clone(),
+                    from: from.saturating_sub(1) as f64 / rate,
+                    to: to as f64 / rate,
+                    worst: was.worst,
+                    share: was.share,
+                });
+            }
+        }
+        stretches = left;
     }
-    Some(ProgramFlash {
-        item_id: cause.item_id.clone(),
-        from: start,
-        to: end,
-        worst,
-        share,
-    })
-}
-
-fn part_of(frames: &[(usize, RgbaFrame)], from: usize, to: usize) -> Vec<(usize, &RgbaFrame)> {
-    frames
-        .iter()
-        .filter(|(tick, _)| (from..to).contains(tick))
-        .map(|(tick, frame)| (*tick, frame))
-        .collect()
+    spans.sort_by(|a, b| a.from.total_cmp(&b.from));
+    spans
 }
 
 /// Names a report by all that decides it: the scene (its programs' code is in it), the other

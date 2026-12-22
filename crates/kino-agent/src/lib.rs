@@ -168,6 +168,7 @@ mod viewer;
 mod voice_cache;
 pub mod voice_lane;
 mod voice_op;
+mod waiver_ops;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};

@@ -1745,6 +1745,26 @@ fn translate_one_op(
         return Ok(out_ops);
     }
 
+    if op_type == "waive_check" || op_type == "unwaive_check" {
+        let before = crate::waiver_ops::name_targets(doc, resolver, &op_type, &mut obj).map_err(
+            |(message, suggestions)| TranslationError {
+                index: raw_idx,
+                op_type: Some(op_type.clone()),
+                suggested_fix: suggestions.first().map(|near| json!({ "target": near })),
+                message,
+                fix_hint: Some(
+                    "target is what check printed after the rule: a layer's name or code, a scene, or \"*\"."
+                        .to_string(),
+                ),
+                suggestions,
+                example: None,
+            },
+        )?;
+        out_ops.extend(before);
+        out_ops.push(Value::Object(obj));
+        return Ok(out_ops);
+    }
+
     // Lift top-level scene properties on `add_scene` / `update_scene`.
     if op_type == "add_scene" || op_type == "update_scene" {
         let mut props = obj

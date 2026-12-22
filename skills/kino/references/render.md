@@ -84,7 +84,8 @@ the file itself. The `kino` command resolves a relative path or `~`.
   (docs/running.md says how).
 - File checks cover dimensions, frames, duration, codec, audio-stream offset and sound peak
   where supported. A master limiter keeps exported sound at or under -1 dBTP true peak,
-  measured after AAC or Opus encoding. Before it, every mp4, webm or mov (drafts too) brings the
+  measured after AAC or Opus encoding: when encoding pushed a peak over, the render turns the
+  sound down once to fit (the video is not encoded again) and `wait` says by how much. Before it, every mp4, webm or mov (drafts too) brings the
   whole mix (after ducking) to a loudness target: options:{loudness} auto (default: the median
   LUFS of the saved references measured with it, each named in the receipt; with none, a song-led
   mix keeps the song's own LUFS when over -14, else -14), a number from -30 to -6 LUFS
