@@ -952,7 +952,11 @@ pub fn check_restraint(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
     let video_items: Vec<&ViewItem> = view.items.iter().filter(|i| i.kind == "video").collect();
     for &item in &video_items {
         // A cut-out or a clean background has its clip's shape: only the clip is told.
-        if item.cutout_of.is_some() || item.background_of.is_some() {
+        let cut = item
+            .src
+            .as_ref()
+            .is_some_and(|src| ctx.cutouts.contains_key(src));
+        if cut || item.cutout_of.is_some() || item.background_of.is_some() {
             continue;
         }
         if video_items

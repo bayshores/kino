@@ -16,6 +16,7 @@ pub mod script_motion;
 mod seen;
 pub mod signatures;
 pub mod techniques;
+mod tidy;
 pub mod types;
 pub mod variety;
 pub mod waivers;

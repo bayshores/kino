@@ -1769,6 +1769,7 @@ pub fn run_quality(
 
     crate::seen::once_for_copies(view, &mut all_findings);
     all_findings.retain_mut(|found| crate::seen::stands(view, cached.as_ref(), found));
+    all_findings.iter_mut().for_each(crate::tidy::finding);
 
     // Merge document-level and context-level waivers
     let mut active_waivers: Vec<CheckWaiver> =
@@ -1828,7 +1829,8 @@ pub fn run_quality(
         .iter()
         .filter_map(|f| {
             let fix = f.fix.as_ref()?;
-            let sug = fix_ops_for(fix, f, view, &fallback_doc);
+            let mut sug = fix_ops_for(fix, f, view, &fallback_doc);
+            crate::tidy::suggestion(&mut sug);
             if sug.ops.is_empty() && sug.hint.is_none() {
                 None
             } else {

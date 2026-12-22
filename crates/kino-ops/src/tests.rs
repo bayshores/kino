@@ -2219,6 +2219,17 @@ fn frame_shot_accepts_image_and_video_with_focus_and_no_blur_card() {
         y_top > y_bot,
         "expected top focus y ({y_top}) > bottom focus y ({y_bot})"
     );
+
+    // What `mark_subject` keeps for the stretch the clip plays draws the crop to it.
+    let mut clip = create_layer_with_id(LayerType::Video, "clip");
+    clip.src = "/api/media/wide.mp4".to_string();
+    (clip.media_offset, clip.media_duration) = (2.0, 1.0);
+    let marks =
+        json!([{ "at": 2.5, "box": [2, 20, 18, 60] }, { "at": 9.0, "box": [80, 20, 18, 60] }]);
+    let marks = json!({ "src": clip.src, "boxes": marks });
+    clip.extra.insert("subjectBoxes".to_string(), marks);
+    let shot = frame_shot(&scene, &clip, 1920.0, 804.0, &taken).expect("video frame_shot");
+    assert_eq!(shot.patch["x"].as_f64(), Some(0.0), "{:?}", shot.patch);
 }
 
 #[test]
@@ -2671,6 +2682,23 @@ fn add_and_update_layer_wire_jl_cut_audio_fx_and_auto_tail_fade() {
         "expected auto tail fade-out on first-pass audio bed: {:?}",
         bgm.animations
     );
+    // It starts from the level the song has there, so a song silenced before the end stays silent.
+    let level = |song: &Layer, time: f64| kino_anim::volume_at(song, time);
+    assert!((level(bgm, 7.7) - 0.7).abs() < 1e-6 && level(bgm, 7.9) < 0.7);
+    let mut silenced = bgm.clone();
+    let down = json!({
+        "id": "down", "name": "down", "kind": "custom", "start": 5.0, "duration": 0.3,
+        "easing": "linear", "from": { "volume": 0.7 }, "to": { "volume": 0.0 }
+    });
+    let down: Animation = serde_json::from_value(down).expect("a volume move");
+    silenced.animations.push(down);
+    for time in [5.5, 7.74, 7.76, 7.85, 7.99] {
+        assert!(
+            level(&silenced, time) < 1e-6,
+            "{time}: {}",
+            level(&silenced, time)
+        );
+    }
 
     // 2. update_layer modifies J/L-cut and clears audioFx with null.
     let upd = apply_operations(

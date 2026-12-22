@@ -2723,34 +2723,32 @@ pub fn extract_focus_anchor(layer: &Layer) -> Option<(f64, f64)> {
             return Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
         }
     }
-    if let Some(boxes) = layer.extra.get("subjectBoxes").and_then(Value::as_array) {
-        for entry in boxes {
-            let Some(obj) = entry.as_object() else {
-                continue;
-            };
-            let x = obj.get("x").and_then(Value::as_f64);
-            let y = obj.get("y").and_then(Value::as_f64);
-            let w = obj
-                .get("w")
-                .or_else(|| obj.get("width"))
-                .and_then(Value::as_f64);
-            let h = obj
-                .get("h")
-                .or_else(|| obj.get("height"))
-                .and_then(Value::as_f64);
-            if let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h)
-                && x.is_finite()
-                && y.is_finite()
-                && w.is_finite()
-                && h.is_finite()
-                && w > 0.0
-                && h > 0.0
-            {
-                return Some(((x + w * 0.5).clamp(0.0, 1.0), (y + h * 0.5).clamp(0.0, 1.0)));
-            }
-        }
+    // `mark_subject` keeps boxes in % of the picture at seconds of the file: the middle of what the
+    // boxes of the stretch this layer plays hold together.
+    let set = layer.extra.get("subjectBoxes")?;
+    if set["src"].as_str() != Some(&layer.src) {
+        return None;
     }
-    None
+    let [from, to] = [0.0, layer.media_duration]
+        .map(|into| media_frame_state(layer, layer.media_start + into).source_time);
+    let mut held: Option<[f64; 4]> = None;
+    for entry in set["boxes"].as_array()? {
+        let [x, y, w, h] = [0, 1, 2, 3].map(|side| entry["box"][side].as_f64());
+        let (Some(at), Some(x), Some(y), Some(w), Some(h)) = (entry["at"].as_f64(), x, y, w, h)
+        else {
+            continue;
+        };
+        if layer.layer_type == LayerType::Video && !(from - 0.25..=to + 0.25).contains(&at) {
+            continue;
+        }
+        let [x0, y0, x1, y1] = held.unwrap_or([x, y, x + w, y + h]);
+        held = Some([x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h)]);
+    }
+    let [x0, y0, x1, y1] = held?;
+    Some((
+        ((x0 + x1) / 200.0).clamp(0.0, 1.0),
+        ((y0 + y1) / 200.0).clamp(0.0, 1.0),
+    ))
 }
 
 /// Layout a video or image layer as a full-frame focal cover inside the scene frame.

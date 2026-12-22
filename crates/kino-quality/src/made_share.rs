@@ -6,9 +6,10 @@
 //! that is not a caption, drawn shapes and paths (not a letterbox bar, not the background), every
 //! layer a move placed, a cut-out on a new plate (its own clip hidden under it) or with a look on
 //! it, particles and drawn overlays, footage shown only through lettering (a matte), and what a GPU
-//! program draws on a shape: as much of the frame as the program changes, under type while it prints
-//! lettering. Imported footage and found clips never count, whatever they show, nor does a program
-//! on one of them (a look); a caption and its pill count under caption.
+//! program draws on a shape: as much of the frame as the program changes. Words a program prints
+//! from a hidden text count as type while the drawn picture shows them, on a clip too. Imported
+//! footage and found clips never count, whatever they show, nor does a program on one of them that
+//! prints no words (a look); a caption and its pill count under caption.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use kino_anim::PROGRAM_EFFECT;
 
 use crate::check_view::{CheckView, ViewItem, area, intersection};
-use crate::programs::changes_near;
+use crate::programs::{changes_near, prints_at};
 use crate::types::{CheckContext, Rect, ReferenceSpec, ViewEffect};
 
 /// An item at this opacity or more is shown.
@@ -89,6 +90,9 @@ pub struct MadeShare {
     pub caption_area: f64,
     /// Whether thin ink (particles, drawn lines, a look on a cut-out) was weighed by a guess.
     pub guessed: bool,
+    /// Whether the check drew no program, so the words one prints count while the program is on.
+    #[serde(default)]
+    pub undrawn: bool,
     /// The saved references with labeled moments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<ReferenceMade>,
@@ -180,14 +184,17 @@ fn turned_box(rect: Rect, turn: f64) -> Option<(f64, f64, f64, f64, f64, f64)> {
 }
 
 /// How solidly the programs on a shape cover its box with what they draw, and whether that is a
-/// guess because they draw over other pictures; None when they draw nothing there.
+/// guess because they draw over other pictures; None when they draw nothing there, or only a look on
+/// a layer that has a picture of its own.
 fn drawn_by_program(
     view: &CheckView,
     item: &ViewItem,
     live: &[&ViewEffect],
     index: usize,
+    prints: bool,
 ) -> Option<(f64, bool)> {
-    if matches!(item.kind.as_str(), "text" | "video" | "image" | "group") {
+    let look = matches!(item.kind.as_str(), "video" | "image" | "group");
+    if item.kind == "text" || (look && !prints) {
         return None;
     }
     let boxed = view.frame_share(view.visible_box_at(item, index));
@@ -210,7 +217,7 @@ fn drawn_by_program(
         .any(|read| read.kind == "video" || read.kind == "image");
     if weight <= 0.0 {
         None
-    } else if borrows || reads_footage {
+    } else if look || borrows || reads_footage {
         Some((weight * SPARSE_INK, true))
     } else {
         Some((weight, false))
@@ -303,9 +310,11 @@ pub fn made_time(view: &CheckView) -> MadeShare {
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some((weight, guess)) = drawn_by_program(view, item, &live, index) {
-                let prints = view.program_texts.iter().any(|(by, _)| *by == item.id);
-                has[usize::from(!prints)] = true;
+            let prints = prints_at(view, item, time);
+            if let Some((weight, guess)) = drawn_by_program(view, item, &live, index, prints) {
+                has[0] |= prints;
+                // Words over other pictures are all it draws there; else the picture is its own too.
+                has[1] |= !(prints && guess);
                 paint(&mut made, view, shown, weight, 0.0);
                 guessed |= guess;
                 continue;
@@ -393,6 +402,7 @@ pub fn made_time(view: &CheckView) -> MadeShare {
     out.caption_time = caption_frames as f64 / all;
     out.caption_area = caption_area / all;
     out.guessed = guessed;
+    out.undrawn = view.programs.is_none() && !view.program_prints.is_empty();
     out
 }
 
@@ -468,10 +478,10 @@ pub fn made_line(own: &MadeShare) -> String {
         "made: {} of the time, {} of the frame area{} ({} frames at {} fps; footage and found clips never count; {by_time})",
         pct(own.time),
         pct(own.area),
-        if own.guessed {
-            " (thin ink at a guessed quarter of its box)"
-        } else {
-            ""
+        match (own.guessed, own.undrawn) {
+            (_, true) => " (programs not drawn: a full check says when their words show)",
+            (true, false) => " (thin ink at a guessed quarter of its box)",
+            (false, false) => "",
         },
         own.frames,
         own.fps,

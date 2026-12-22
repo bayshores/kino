@@ -61,10 +61,10 @@ pub struct BriefLength {
 }
 
 impl BriefLength {
-    /// Effective tolerance: explicit tolerance or max(2% of length, 0.5 s).
+    /// Effective tolerance: explicit tolerance or max(2% of length, 0.5 s), to the millisecond.
     pub fn effective_tolerance(&self) -> f64 {
-        self.tolerance
-            .unwrap_or_else(|| (self.seconds * 0.02).max(0.5))
+        let tolerance = (self.tolerance).unwrap_or_else(|| (self.seconds * 0.02).max(0.5));
+        (tolerance * 1000.0).round() / 1000.0
     }
 }
 

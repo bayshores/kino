@@ -690,6 +690,7 @@ pub fn check_mute_word(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding>
 }
 
 /// `music_stall`: loud music runs >=2.5s with no cut and no clip at full strength over 40% of frame.
+/// A moving picture a program draws there is such a clip.
 pub fn check_music_stall(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let has_music = view
         .audio_layers
@@ -714,7 +715,10 @@ pub fn check_music_stall(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
                 && it.samples.opacity[i] >= 0.9
                 && view.frame_share(box_at(it, i)) >= 0.40
         });
-        !near_cut && !full_clip && !crate::programs::fills_at(view, i, 0.40)
+        !near_cut
+            && !full_clip
+            && !crate::programs::fills_at(view, i, 0.40)
+            && !crate::programs::plays_at(view, i, 0.40)
     });
     if let Some(r) = longest_run(&run_list) {
         let (start, end, dur) = run_times(view, r);

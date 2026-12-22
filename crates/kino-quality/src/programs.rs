@@ -49,6 +49,11 @@ const MOTION_STEP: f64 = 0.45;
 /// `script_frames`' bar for a changed picture: 0.5% of the pixels, moved over 24 levels.
 pub(crate) const MOVED_LEVELS: u8 = 24;
 const MOVED_SHARE: f64 = 0.005;
+/// So does a small mark: pixels that touch each other, on this share of the picture (a ball of 50 px
+/// in a frame 1920 px wide), where grain and shimmer change pixels here and there.
+const MARK_SHARE: f64 = 0.0007;
+/// So does light that comes and goes: [`CHANGED_LEVELS`] on this share of the picture.
+const LIT_SHARE: f64 = 0.05;
 /// Width at which a flash seen in smaller pictures has to show too: texture finer than their pixels
 /// flickers in them and not in the film.
 const PROOF_WIDTH: u32 = 1280;
@@ -114,6 +119,9 @@ pub struct ProgramReport {
     pub cuts: Vec<f64>,
     /// How much the picture changes from step to step ([`DrawnPace::changed`]).
     pub changed: Vec<(f64, f64, f64)>,
+    /// Where a program draws the picture, the share of it that is not one flat color, from step to
+    /// step.
+    pub fills: Vec<(f64, f64)>,
     /// The type size of the words the programs print from hidden texts, as drawn: per measured
     /// moment the time and the share of the frame's height, 0 while none show.
     pub letters: Vec<(f64, f64)>,
@@ -282,6 +290,15 @@ pub(crate) fn letters_near(view: &CheckView, time: f64) -> Option<f64> {
     Some(nearest.1)
 }
 
+/// Whether the program on `item` shows words of a hidden text near a time. Undrawn programs do,
+/// as in [`moves_at`].
+pub(crate) fn prints_at(view: &CheckView, item: &ViewItem, time: f64) -> bool {
+    view.program_prints
+        .iter()
+        .any(|print| print.program == item.id)
+        && letters_near(view, time).is_none_or(|size| size > 0.0)
+}
+
 /// Whether the program is on the picture at a time (its first and last frames may hold).
 fn on_at(effect: &ViewEffect, time: f64) -> bool {
     (effect.hold_before || time >= effect.start) && (effect.hold_after || time < effect.end)
@@ -308,8 +325,34 @@ pub fn moves_at(view: &CheckView, item: &ViewItem, index: usize) -> bool {
     }
 }
 
+/// Whether a picture that moves, drawn by a program on at least `share` of the frame, plays at a
+/// sample, as a clip does: much of it changes, or it is the program's own picture and something in
+/// it moves. Undrawn programs count, as in [`moves_at`].
+pub(crate) fn plays_at(view: &CheckView, index: usize, share: f64) -> bool {
+    let time = view.times[index];
+    let changes = match &view.programs {
+        Some(report) => (report.changed.iter())
+            .any(|(from, to, by)| time > *from && time <= *to && DrawnPace::moves(*by)),
+        None => true,
+    };
+    let own = |item: &ViewItem| {
+        effects_of(view).any(|effect| {
+            effect.item_id == item.id
+                && on_at(effect, time)
+                && changes_near(view, effect, time).is_some_and(|painted| painted >= share)
+        })
+    };
+    view.items.iter().any(|item| {
+        item.samples.opacity[index] >= 0.45
+            && view.frame_share(view.visible_box_at(item, index)) >= share
+            && moves_at(view, item, index)
+            && (changes || own(item))
+    })
+}
+
 /// Whether a program fills at least `share` of the picture with more than a flat color at a
-/// sample. Undrawn programs count, as in [`moves_at`].
+/// sample. Undrawn programs count, as in [`moves_at`]. The compared moments are few, so the tiny
+/// frames of a picture a program draws are read too, and never across a cut.
 pub fn fills_at(view: &CheckView, index: usize, share: f64) -> bool {
     let time = view.times[index];
     effects_of(view).any(|effect| {
@@ -322,13 +365,17 @@ pub fn fills_at(view: &CheckView, index: usize, share: f64) -> bool {
         let Some(report) = &view.programs else {
             return true;
         };
-        report
-            .programs
-            .iter()
+        let look = |at: f64| report.cuts.partition_point(|cut| *cut <= at + 1e-6);
+        let near = |a: f64, b: f64| (a - time).abs().total_cmp(&(b - time).abs());
+        let moments = (report.programs.iter())
             .filter(|facts| Some(&facts.animation_id) == effect.animation_id.as_ref())
-            .flat_map(|facts| &facts.moments)
-            .min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))
-            .is_some_and(|moment| moment.2 >= share)
+            .flat_map(|facts| facts.moments.iter().map(|moment| (moment.0, moment.2)));
+        let moments: Vec<(f64, f64)> = moments.collect();
+        (moments.iter().chain(&report.fills))
+            .filter(|(at, _)| look(*at) == look(time))
+            .min_by(|a, b| near(a.0, b.0))
+            .or_else(|| moments.iter().min_by(|a, b| near(a.0, b.0)))
+            .is_some_and(|(_, filled)| *filled >= share)
     })
 }
 
@@ -676,6 +723,37 @@ pub(crate) fn apart(a: &RgbaFrame, b: &RgbaFrame, levels: u8) -> Vec<usize> {
         .collect()
 }
 
+/// Whether a person sees something move or change between two tiny frames.
+fn seen_to_move(before: &RgbaFrame, after: &RgbaFrame) -> bool {
+    let count = after.pixels.len() as f64 / 4.0;
+    let moved = apart(before, after, MOVED_LEVELS);
+    moved.len() as f64 >= (MOVED_SHARE * count).max(1.0)
+        || largest_patch(&moved, after.width as usize) as f64 >= (MARK_SHARE * count).max(3.0)
+        || apart(before, after, CHANGED_LEVELS).len() as f64 >= LIT_SHARE * count
+}
+
+/// The most of the pixels `at` (in order) that touch each other, corners too.
+fn largest_patch(at: &[usize], width: usize) -> usize {
+    let mut left: BTreeSet<usize> = at.iter().copied().collect();
+    let mut most = 0;
+    while let Some(first) = left.pop_first() {
+        let (mut size, mut open) = (0, vec![first]);
+        while let Some(pixel) = open.pop() {
+            size += 1;
+            let (x, y) = (pixel % width, pixel / width);
+            for down in y.saturating_sub(1)..=y + 1 {
+                for right in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                    if left.remove(&(down * width + right)) {
+                        open.push(down * width + right);
+                    }
+                }
+            }
+        }
+        most = most.max(size);
+    }
+    most
+}
+
 /// How tall the letters are that `with` shows and `without` does not, in pixels: the tallest
 /// height that a stretch at least two letters wide has. 0 when there are none.
 fn letter_height(with: &RgbaFrame, without: &RgbaFrame) -> usize {
@@ -997,26 +1075,30 @@ fn measure(
         probe.programs[at].cost = cost;
     }
 
-    // 3. Motion, only where nothing else moves, so it is the program's.
+    // 3. Motion, only where nothing else moves, so it is the program's. Every frame drawn since
+    // the step began is asked, so something quick is not missed between two steps.
     let mut moving = Vec::new();
     let step = (MOTION_STEP * rate).round() as usize;
     let changed = changes_in(&frames, step, rate);
+    let mut fills = Vec::new();
+    let drawn = crate::drawn_cuts::drawn_at(view);
     let mut last: Option<(usize, &RgbaFrame)> = None;
+    let mut seen = false;
     for (tick, frame) in &frames {
-        let Some((from, before)) = last else {
-            last = Some((*tick, frame));
-            continue;
-        };
-        if tick - from < step.max(1) {
-            continue;
+        let end = *tick as f64 / rate;
+        if let Some((from, before)) = last {
+            seen = seen || seen_to_move(before, frame);
+            if tick - from < step.max(1) {
+                continue;
+            }
+            if seen && !still_motion_at(view, view.frame_at(end)) {
+                moving.push((from as f64 / rate, end));
+            }
         }
-        last = Some((*tick, frame));
-        let (start, end) = (from as f64 / rate, *tick as f64 / rate);
-        let least = (MOVED_SHARE * (frame.width * frame.height) as f64).max(1.0);
-        if !still_motion_at(view, view.frame_at(end))
-            && apart(before, frame, MOVED_LEVELS).len() as f64 >= least
-        {
-            moving.push((start, end));
+        (last, seen) = (Some((*tick, frame)), false);
+        if drawn[view.frame_at(end)] {
+            let all: Vec<usize> = (0..frame.pixels.len() / 4).collect();
+            fills.push((end, filled(frame, &all)));
         }
     }
 
@@ -1031,6 +1113,7 @@ fn measure(
         flashes,
         cuts,
         changed,
+        fills,
         letters,
         unchecked: probe.unchecked,
         seconds: (on.len() as f64 / rate, read as f64 / rate),

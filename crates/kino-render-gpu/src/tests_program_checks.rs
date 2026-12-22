@@ -149,6 +149,71 @@ fn an_end_card_a_program_moves_is_not_held_and_a_still_program_is() {
         1,
         "a program that never moves holds nothing up"
     );
+    // A small ball that rolls, and light that slowly comes and goes, are movement too.
+    let room = "let wall = vec3f(0.2 + uv.x * 0.2, 0.25, 0.3);";
+    let ball = one(&format!(
+        "fn paint(uv: vec2f) -> vec4f {{ {room} let at = vec2f(fract(time * 0.2), 0.7); let off = (uv - at) * vec2f(16.0 / 9.0, 1.0); return vec4f(mix(vec3f(0.9, 0.8, 0.6), wall, step(0.027, length(off))), 1.0); }}"
+    ));
+    assert!(ball.is_empty(), "{ball:?}");
+    let light = one(&format!(
+        "fn paint(uv: vec2f) -> vec4f {{ {room} return vec4f(wall * (0.9 + 0.15 * sin(time * 2.5)), 1.0); }}"
+    ));
+    assert!(light.is_empty(), "{light:?}");
+}
+
+/// A room one program draws, whose word shows only at the end, and the same words on a picture.
+#[test]
+fn type_is_counted_while_a_program_shows_its_words() {
+    let made = |host: Layer, code: &str| {
+        let mut host = host;
+        let mut ink = text("ink", "MARBLE", 130.0, 90.0, "#ffffff");
+        ink.visible = false;
+        let inputs = BTreeMap::from([("ink".to_string(), "ink".to_string())]);
+        let fx = create_program_animation(code, inputs, &host, 8.0, "fx", &BTreeMap::new());
+        host.animations
+            .push(Animation::Effect(fx.expect("a program")));
+        let doc = film(vec![host, ink], 8.0);
+        let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
+        let mut ctx = CheckContext::new().with_frame_provider(&provider);
+        ctx.measure_made = true;
+        let report = check_scene(&doc, &doc.scenes[0], &CheckOptions::full(), &ctx);
+        report.expect("checks").made.expect("a made share")
+    };
+    let room = made(
+        backdrop("#101010"),
+        "//! input ink\nfn paint(uv: vec2f) -> vec4f { return mix(vec4f(uv.x, 0.3, uv.y, 1.0), vec4f(1.0), ink(uv).a * step(6.0, time)); }",
+    );
+    assert!((0.15..0.35).contains(&room.kinds[0]), "{room:?}");
+    assert_eq!((room.time, room.kinds[1]), (1.0, 1.0));
+    let mut group = shape(LayerType::Group, "shot", [0.0, 0.0, W, H], "#000000");
+    group.extra.clear();
+    let over = made(
+        group,
+        "//! input ink\nfn paint(uv: vec2f) -> vec4f { return mix(layer(uv), vec4f(1.0), ink(uv).a * step(4.0, time)); }",
+    );
+    assert!((0.4..0.6).contains(&over.time), "{over:?}");
+    assert_eq!(over.kinds[1], 0.0);
+}
+
+#[test]
+fn loud_music_over_the_looks_of_one_program_does_not_stall() {
+    let one = |code: &str| {
+        let mut doc = film(vec![with_program(backdrop("#101010"), 12.0, code)], 12.0);
+        let mut song = create_layer_with_id(LayerType::Audio, "song");
+        song.src = "/api/media/song.mp3".to_string();
+        (song.media_duration, song.media_source_duration) = (12.0, 12.0);
+        song.role = Some(kino_schema::LayerRole::Music);
+        doc.scenes[0].layers.push(song);
+        findings(&doc, &["music_stall"])
+    };
+    // Four looks of three seconds: two dark ones where only a line of light travels.
+    let looks = "fn paint(uv: vec2f) -> vec4f { let look = u32(floor(time / 3.0 + 0.001)); let glow = exp(-900.0 * pow(uv.x - fract(time * 0.4), 2.0)); if (look % 2u == 1u) { return vec4f(vec3f(glow), 1.0); } let p = select(uv.x, uv.y, look == 2u); return vec4f(vec3f(0.5 + 0.5 * sin(p * 40.0 + time)), 1.0); }";
+    assert!(one(looks).is_empty(), "{:?}", one(looks));
+    // One shot of a plain room a ball rolls through plays as a clip of it would.
+    let room = "fn paint(uv: vec2f) -> vec4f { let off = (uv - vec2f(fract(time * 0.2), 0.7)) * vec2f(16.0 / 9.0, 1.0); return vec4f(mix(vec3f(0.9, 0.8, 0.6), vec3f(0.3, 0.2, 0.12), step(0.027, length(off))), 1.0); }";
+    assert!(one(room).is_empty(), "{:?}", one(room));
+    let still = "fn paint(uv: vec2f) -> vec4f { return vec4f(0.05, 0.06, 0.1, 1.0); }";
+    assert_eq!(one(still).len(), 1);
 }
 
 #[test]
