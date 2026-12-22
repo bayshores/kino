@@ -246,10 +246,6 @@ pub struct KinoWorkspaceView {
     /// Seconds the picture has waited for the sound to start.
     sound_wait: f64,
     live_bridge: Option<LiveDesktopBridge>,
-    /// What the system notifications have told so far.
-    notices: crate::notices::Notices,
-    /// A one-shot timer for the next quiet notice.
-    quiet_task: Option<Task<()>>,
     /// Played, skipped and replayed stretches for the agent (see `crate::viewing_log`).
     viewing: crate::viewing_log::ViewingLog,
     /// The delayed send of the viewing log, when one waits its turn.
@@ -509,8 +505,6 @@ impl KinoWorkspaceView {
             sound_document: 0,
             sound_wait: 0.0,
             live_bridge: None,
-            notices: crate::notices::Notices::default(),
-            quiet_task: None,
             viewing: crate::viewing_log::ViewingLog::default(),
             viewing_task: None,
             window_active: true,
@@ -1124,44 +1118,40 @@ impl KinoWorkspaceView {
         .detach();
     }
 
-    /// Posts the system notifications a sync brings and starts the quiet timer when an agent
-    /// stopped (`crate::notices`). The permission is read from macOS here, a cheap cached value.
-    fn tell_notices(&mut self, cx: &mut Context<Self>) {
-        self.state.settings.notify_permission = crate::state::NotifyState::from_platform(
-            kino_platform::notify::notification_permission(),
-        );
-        for notice in self.notices.observe(&self.state, std::time::Instant::now()) {
-            kino_platform::notify::post_notification(notice.kind, &notice.title, &notice.body);
+    /// Answers the question on the stage and leaves it. The answer names that question, so one
+    /// that was answered or replaced meanwhile is refused instead of landing on another. The
+    /// fields mean what they mean in `UiCommand::AnswerDecision`; `flash` shows only when there
+    /// was a question to answer.
+    fn answer_open_decision(
+        &mut self,
+        choice_index: Option<usize>,
+        approved: Option<bool>,
+        note: Option<String>,
+        flash: String,
+    ) {
+        self.state.stage_mode = StageMode::Live;
+        if let Some(decision) = self.state.decision.take() {
+            self.state.status_flash = Some(flash);
+            self.send_bridge_cmd(UiCommand::AnswerDecision {
+                target: decision.target,
+                kind: decision.kind,
+                choice_index,
+                approved,
+                note,
+            });
         }
-        if !self.state.settings.notify_quiet
-            || !self.notices.quiet_pending()
-            || self.quiet_task.is_some()
+    }
+
+    /// Opens a project the person asked for outside the window (a notification).
+    pub fn open_project_by_id(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if self.state.project.id == project_id
+            && self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode != StageMode::NewVideo
         {
             return;
         }
-        self.quiet_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::notices::QUIET_AFTER)
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.quiet_task = None;
-                let due = view
-                    .notices
-                    .due_quiet(&view.state, std::time::Instant::now());
-                if view.state.settings.notify_quiet && !view.window_active {
-                    for notice in due {
-                        kino_platform::notify::post_notification(
-                            notice.kind,
-                            &notice.title,
-                            &notice.body,
-                        );
-                    }
-                }
-                if view.notices.quiet_pending() {
-                    view.tell_notices(cx);
-                }
-            });
-        }));
+        self.handle_projects_event(ProjectsEvent::OpenProject(project_id), cx);
+        cx.notify();
     }
 
     /// Opens the macOS permissions flow on launch when core permissions are missing and the user
@@ -1561,7 +1551,12 @@ impl KinoWorkspaceView {
                     }
                     let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
                     kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
-                    self.tell_notices(cx);
+                    // The permission as macOS last said, a cheap kept value. The notifications
+                    // themselves come from the bridge, which also runs with no window open.
+                    self.state.settings.notify_permission =
+                        crate::state::NotifyState::from_platform(
+                            kino_platform::notify::notification_permission(),
+                        );
                     if let Some(doc) = active_document {
                         self.set_active_document(doc);
                     }
@@ -5069,21 +5064,12 @@ impl KinoWorkspaceView {
                 }
             }
             StageEvent::JudgeBothBad => {
-                let kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Judge);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Marked neither as a fit.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind,
-                    choice_index: None,
-                    approved: Some(false),
-                    note: Some("both-bad".to_string()),
-                });
+                self.answer_open_decision(
+                    None,
+                    Some(false),
+                    Some("both-bad".to_string()),
+                    "Marked neither as a fit.".to_string(),
+                );
             }
             StageEvent::SkipDecision => {
                 self.state.decision = None;
@@ -5091,21 +5077,12 @@ impl KinoWorkspaceView {
                 self.state.status_flash = Some("Skipped comparison for now.".to_string());
             }
             StageEvent::DecisionYourCall => {
-                let kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::TryQuestion);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Left this choice to the agent.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind,
-                    choice_index: Some(0),
-                    approved: Some(true),
-                    note: Some("Your call".to_string()),
-                });
+                self.answer_open_decision(
+                    None,
+                    None,
+                    Some("Your call".to_string()),
+                    "Left this choice to the agent.".to_string(),
+                );
             }
             StageEvent::FocusDecisionNote => {
                 self.active_field = ActiveTextField::DecisionNote;
@@ -5123,104 +5100,50 @@ impl KinoWorkspaceView {
                 }
             }
             StageEvent::PickDecisionOption(idx) => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::TrySketch);
                 let picked = self
                     .state
                     .decision
                     .as_ref()
                     .and_then(|d| d.options.get(idx))
-                    .map(|o| format!("Picked option {}: {}", o.letter, o.title));
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = picked;
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: Some(idx),
-                    approved: Some(true),
-                    note: None,
-                });
+                    .map(|o| format!("Picked option {}: {}", o.letter, o.title))
+                    .unwrap_or_else(|| "That option is gone.".to_string());
+                self.answer_open_decision(Some(idx), Some(true), None, picked);
             }
             StageEvent::ApproveDecision { with_note } => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Approval);
-                let note = if with_note {
-                    self.state
-                        .decision
-                        .as_ref()
-                        .map(|d| d.note_text.clone())
-                        .filter(|s| !s.trim().is_empty())
-                } else {
-                    None
-                };
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Approved.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: None,
-                    approved: Some(true),
-                    note,
-                });
+                let decision = self.state.decision.as_ref();
+                let note = decision
+                    .filter(|_| with_note)
+                    .map(|d| d.note_text.clone())
+                    .filter(|s| !s.trim().is_empty());
+                // A yes to a round of options is a yes to the one being watched.
+                let choice = decision
+                    .filter(|d| !d.options.is_empty())
+                    .map(|d| d.watched_index);
+                self.answer_open_decision(choice, Some(true), note, "Approved.".to_string());
             }
             StageEvent::RejectDecision => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Approval);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Sent feedback to Agent.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: None,
-                    approved: Some(false),
-                    note: None,
-                });
+                self.answer_open_decision(
+                    None,
+                    Some(false),
+                    None,
+                    "Sent feedback to Agent.".to_string(),
+                );
             }
             StageEvent::ComparePick(which) => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Pick);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some(format!("Picked take {which}."));
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: Some(which.saturating_sub(1) as usize),
-                    approved: Some(true),
-                    note: None,
-                });
+                self.answer_open_decision(
+                    which.checked_sub(1).map(usize::from),
+                    Some(true),
+                    None,
+                    format!("Picked take {which}."),
+                );
             }
             StageEvent::CompareSame => {
-                let decision_kind = self
-                    .state
-                    .decision
-                    .as_ref()
-                    .map(|d| d.kind)
-                    .unwrap_or(DecisionKind::Judge);
-                self.state.decision = None;
-                self.state.stage_mode = StageMode::Live;
-                self.state.status_flash = Some("Marked both takes equal.".to_string());
-                self.send_bridge_cmd(UiCommand::AnswerDecision {
-                    kind: decision_kind,
-                    choice_index: None,
-                    approved: None,
-                    note: Some("equal".to_string()),
-                });
+                self.answer_open_decision(
+                    None,
+                    None,
+                    Some("equal".to_string()),
+                    "Marked both takes equal.".to_string(),
+                );
             }
             StageEvent::CompareSoloAudio(which) => {
                 if self.compare_solo_audio == Some(which) {

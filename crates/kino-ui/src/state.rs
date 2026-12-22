@@ -205,6 +205,27 @@ pub struct NeedsItem {
     pub kind: String,
     pub project_id: String,
     pub elsewhere: bool,
+    /// The option names of a waiting question, A to D in order; empty for the other kinds.
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// The one question an answer is for: the project that asked and the item's id there (a stop's
+/// `C2`, an approval's `Q1`, a round's `T3`). Ids repeat across projects, so an answer always
+/// carries both. An empty target matches nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DecisionTarget {
+    pub project_id: String,
+    pub item_id: String,
+}
+
+impl DecisionTarget {
+    pub fn new(project_id: impl Into<String>, item_id: impl Into<String>) -> Self {
+        Self {
+            project_id: project_id.into(),
+            item_id: item_id.into(),
+        }
+    }
 }
 
 /// Where a frame note stands: queued until the agent's next call takes it (sent when it was
@@ -1104,6 +1125,9 @@ pub struct DecisionOption {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DecisionPayload {
     pub kind: DecisionKind,
+    /// The question this shows; an answer goes to exactly this one.
+    #[serde(default)]
+    pub target: DecisionTarget,
     pub question: String,
     pub context_detail: Option<String>,
     pub options: Vec<DecisionOption>,
@@ -2479,6 +2503,7 @@ impl AppState {
         };
         state.decision = Some(DecisionPayload {
             kind: DecisionKind::TrySketch,
+            target: DecisionTarget::new(state.project.id.clone(), "T1"),
             question: "Which opening title entrance fits the cut best?".to_string(),
             context_detail: Some("Covers 0:00 to 0:04 before the 3D reveal.".to_string()),
             options: vec![
