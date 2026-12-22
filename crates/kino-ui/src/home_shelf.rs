@@ -216,6 +216,17 @@ pub(crate) enum ShelfEvent {
 
 pub(crate) type ShelfHandler = Rc<dyn Fn(ShelfEvent, &mut Window, &mut App)>;
 
+/// The picture of a video with nothing in it yet: a plain dark blue one, made once.
+fn empty_picture() -> Option<Arc<RenderImage>> {
+    static MADE: std::sync::OnceLock<Option<Arc<RenderImage>>> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        let (w, h) = (320, 180);
+        // Blue, green, red, alpha: Home's own dark blue.
+        crate::shell::bgra_to_render_image(w, h, [58, 32, 18, 255].repeat((w * h) as usize))
+    })
+    .clone()
+}
+
 /// A tilted copy of a poster, under the poster's picture id and the place it was made for.
 type TiltKey = (usize, usize);
 type Tilt = (TiltKey, Option<Arc<RenderImage>>);
@@ -499,7 +510,11 @@ impl HomeShelf {
             {
                 continue;
             }
-            let straight = crate::projects::poster_on_screen(project);
+            let straight = crate::projects::poster_on_screen(project).or_else(|| {
+                crate::projects::has_nothing_to_show(project)
+                    .then(empty_picture)
+                    .flatten()
+            });
             let tilted = item.slot.zip(straight.as_ref()).and_then(|(slot, image)| {
                 let key = (image.id.0, slot);
                 let kept = self.tilts.iter().find(|(k, _)| *k == key);
@@ -583,14 +598,7 @@ impl HomeShelf {
         }
         // Places are handed out while floating only, so a filter does not move pictures around.
         if !open {
-            for item in &mut self.items {
-                item.slot = wanted
-                    .iter()
-                    .position(|p| p.id == item.id)
-                    // An only project floats in the middle.
-                    .map(|at| if wanted.len() == 1 { 1 } else { at })
-                    .filter(|at| *at < SLOTS.len());
-            }
+            self.hand_out_places(&wanted);
         }
         // The large one left the row (search, trash): the one nearest to it takes over.
         if open && self.open && self.focus_number().is_none() {
@@ -613,6 +621,31 @@ impl HomeShelf {
                 if reduce {
                     self.anchor_x.snap(self.anchor_x.target());
                 }
+            }
+        }
+    }
+
+    /// The newest videos float, those with nothing in them yet only where places are left. Who
+    /// floats already keeps its place, so an answer about one picture never moves another.
+    fn hand_out_places(&mut self, newest: &[&ProjectMeta]) {
+        let mut floats = newest.to_vec();
+        floats.sort_by_key(|p| crate::projects::has_nothing_to_show(p));
+        floats.truncate(SLOTS.len());
+        for item in &mut self.items {
+            if !floats.iter().any(|p| p.id == item.id) {
+                item.slot = None;
+            }
+        }
+        // An only project floats in the middle.
+        let only = (floats.len() == 1).then_some(1);
+        for project in floats {
+            let mut free = (0..SLOTS.len())
+                .filter(|slot| self.items.iter().all(|item| item.slot != Some(*slot)));
+            let place = only.or_else(|| free.next());
+            if let Some(item) = self.items.iter_mut().find(|item| item.id == project.id)
+                && (item.slot.is_none() || only.is_some())
+            {
+                item.slot = place;
             }
         }
     }
@@ -1258,6 +1291,40 @@ mod tests {
         shelf.sync_items(&state, false, crate::motion::now(), false);
         assert_eq!(shelf.items.len(), 1);
         assert_eq!(shelf.items[0].slot, Some(1));
+    }
+
+    #[test]
+    fn a_video_with_nothing_in_it_gives_its_place_away_and_moves_no_other() {
+        let mut state = AppState::demo_empty_1s();
+        let one = state.projects[0].clone();
+        state.projects = (0..SLOTS.len() + 1)
+            .map(|n| ProjectMeta {
+                id: format!("shelf-{n}"),
+                title: format!("Video {n}"),
+                ..one.clone()
+            })
+            .collect();
+        let mut shelf = HomeShelf::new();
+        let places = |shelf: &mut HomeShelf, state: &AppState| {
+            shelf.sync_items(state, false, crate::motion::now(), false);
+            let mut places: Vec<(String, Option<usize>)> = shelf
+                .items
+                .iter()
+                .map(|item| (item.id.clone(), item.slot))
+                .collect();
+            places.sort();
+            places
+        };
+        let before = places(&mut shelf, &state);
+        let last = before.iter().position(|(_, slot)| slot.is_none()).unwrap();
+        let gone = before
+            .iter()
+            .position(|(_, slot)| *slot == Some(2))
+            .unwrap();
+        crate::projects::store_poster(&before[gone].0, one.rev, None);
+        let mut wanted = before.clone();
+        (wanted[last].1, wanted[gone].1) = (Some(2), None);
+        assert_eq!(places(&mut shelf, &state), wanted);
     }
 
     #[test]

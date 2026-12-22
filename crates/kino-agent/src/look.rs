@@ -22,7 +22,8 @@ use kino_render_gpu::ffmpeg_pipe::{RgbaFrameBuffer, probe_media, write_still_ima
 use kino_render_gpu::look::{
     CheckProxyManager, CropRect, LookCanvas, LookTile, POSTER_CACHE_BYTES, POSTER_SAMPLES,
     POSTER_WIDTH, PosterGenerator, TILE_LONG_EDGE, ZOOM_EDGE, ZoomGridSpec, compose_sheet,
-    compose_strip, compose_zoom, even_times, middle_times, render_single_frame, tile_size,
+    compose_strip, compose_zoom, even_times, frames_are_empty, middle_times, render_single_frame,
+    tile_size,
 };
 use kino_render_gpu::shot_detect::{ShotDetectionOptions, StreamingShotDetector};
 use kino_render_gpu::{
@@ -237,15 +238,15 @@ pub async fn hear_media(svc: &AgentService, media_id: &str) -> Option<HeardMedia
 }
 
 /// Part of every list picture's file name. Raise it when the frames a picture is made from
-/// change (pictures made before drew image layers as plain blocks), so kept pictures are made
-/// again; the old files leave with the poster cache's size limit.
-const LIST_POSTER_VERSION: u32 = 2;
+/// change (pictures made before showed an empty video as a white block), so kept pictures are
+/// made again; the old files leave with the poster cache's size limit.
+const LIST_POSTER_VERSION: u32 = 3;
 
 /// The picture of a video in the app's videos list: one 320 px JPEG per project revision in
 /// the posters cache (16 MiB, oldest files deleted first). The cached file is returned when
 /// it exists, so only the first request for a revision renders. The render runs on its own
 /// low-priority thread, because the list asks in the background while the person looks at
-/// it. `None`: the project has no scene, or every sampled frame is blank.
+/// it. `None`: the project has no scene, or every sampled frame is one even color.
 pub async fn list_poster(
     svc: &AgentService,
     project_id: &str,
@@ -282,6 +283,9 @@ pub async fn list_poster(
             let times = middle_times(scene.duration.max(0.1), POSTER_SAMPLES);
             let made = render_times(&media, &doc, &scene, &times, POSTER_WIDTH, false)
                 .and_then(|(frames, ..)| {
+                    if frames_are_empty(&frames) {
+                        return Ok(None);
+                    }
                     let candidates: Vec<(f64, RgbaFrameBuffer)> =
                         times.iter().copied().zip(frames).collect();
                     generator.make_from_frames(&key, &candidates)

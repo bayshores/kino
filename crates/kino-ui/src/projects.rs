@@ -153,6 +153,17 @@ pub fn poster_on_screen(project: &ProjectMeta) -> Option<Arc<RenderImage>> {
     })
 }
 
+/// Whether the engine answered that this revision of a video has nothing to show yet.
+pub(crate) fn has_nothing_to_show(project: &ProjectMeta) -> bool {
+    POSTERS.with(|m| {
+        let memory = m.borrow();
+        memory
+            .entries
+            .get(&project.id)
+            .is_some_and(|(rev, image)| *rev == project.rev && image.is_none())
+    })
+}
+
 /// The first video on screen that still needs a picture. Clears the list, which the next
 /// drawing pass fills again, so only videos the person can see are ever asked for.
 pub fn take_wanted_poster() -> Option<(String, u64)> {
