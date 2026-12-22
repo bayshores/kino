@@ -3,6 +3,7 @@
 
 use kino_geom::camera::{
     CameraState, camera_focal_distance, camera_focus_for, camera_lens, camera_point_depth,
+    camera_project_point,
 };
 use kino_geom::room::{Card, eye_of, face_on, looking_along};
 use kino_geom::tilt::Mat4;
@@ -19,8 +20,10 @@ type Vec3 = [f64; 3];
 
 const FLY_FIELDS: &[&str] = &[
     "op", "type", "layer", "layerId", "scene", "sceneId", "camera", "start", "duration", "fill",
-    "whole", "easing", "name", "eye", "look", "via",
+    "whole", "easing", "name", "eye", "look", "via", "path",
 ];
+/// How a flight without points of its own gets there. The first is what it does unasked.
+const PATHS: [&str; 3] = ["straight", "track", "arc"];
 const FOCUS_FIELDS: &[&str] = &[
     "op", "type", "layer", "layerId", "scene", "sceneId", "camera", "start", "duration", "easing",
     "name", "at", "end", "fstop", "strength",
@@ -33,6 +36,9 @@ const MOST_KEYS: f64 = 96.0;
 const TURNS_FOR: f64 = 0.4;
 /// How many degrees farther from the middle than at the start a layer may be on a plain flight to it.
 const STRAYS: f64 = 1.0;
+/// Looking this steeply up or down, a small step sideways turns the camera around itself, so it does
+/// not aim at a layer from there.
+const STEEP: f64 = 75.0;
 /// A layer is gone at its very end (a Hide counts 1 ms early), so what ends there is looked at this
 /// much earlier.
 const JUST: f64 = 0.002;
@@ -43,7 +49,7 @@ const ROLL: [&str; 2] = ["rollDeg", "rotation"];
 /// How far off, as a share of its distance, a thing may be from the focus and still look sharp.
 const SHARP: f64 = 0.004;
 
-pub const FLY_HELP: &str = "fly_to {layer?, eye?:[x, y, z], look?:[x, y, z]|\"ahead\", via?:[[x, y, z], ...], start?:0, duration?:1, fill?:1, whole?, easing?, camera?}: moves and turns the scene's camera layer. With layer alone it ends straight in front of that layer, however the layer is turned. At fill 1 the layer just covers the frame, so a cut to the nested scene that plays on it does not show; fill 0.5 is half as large. whole:true keeps all of it in the frame (words do). eye is where it ends instead, in scene pixels (z grows away), and it looks at the layer, at look, or ahead along its way. via are points it flies through on one smooth curve. The receipt names each moment it goes through something solid in a drawn place. It starts from where the camera is at start; duration 0 puts the camera there. With eye, a rollDeg that the camera animates on its own keeps running; a flight to a layer needs the roll to face it, and the receipt names every animation it takes over from.";
+pub const FLY_HELP: &str = "fly_to {layer?, eye?:[x, y, z], look?:[x, y, z]|\"ahead\", via?:[[x, y, z], ...], start?:0, duration?:1, fill?:1, whole?, easing?, path?:\"straight\"|\"track\"|\"arc\", camera?}: moves and turns the scene's camera layer. With layer alone it ends straight in front of that layer, however the layer is turned. At fill 1 the layer just covers the frame, so a cut to the nested scene that plays on it does not show; fill 0.5 is half as large. whole:true keeps all of it in the frame (words do). eye is where it ends instead, in scene pixels (z grows away), and there it looks at the layer, at look, or ahead along its way. The eye goes straight and the view turns evenly from the first pose to the last; on a flight to a layer alone it leans toward the layer when it would lose it. path:\"track\" goes straight too, but turns to what it looks at early and stays on it; path:\"arc\" swings around it. via are points it flies through on one smooth curve, looking as track does. The receipt gives a few poses on the way and where in the frame they show what it looks at (dry_run:true only shows them) and names each moment it goes through something solid in a drawn place. It starts from where the camera is at start; duration 0 puts the camera there. With eye, a rollDeg that the camera animates on its own keeps running; a flight to a layer needs the roll to face it, and the receipt names every animation it takes over from.";
 pub const FOCUS_HELP: &str = "focus_on {layer | at:[x, y, z], start?:0, duration?:0.5, fstop?:2, strength?:1, end?, easing?, camera?}: the scene's camera keeps that layer or point sharp from start on and blurs what is nearer or farther, layers and drawn places alike. It pulls the focus over duration (0: at once), then follows when the camera or the layer moves, to end or until the next focus_on. A smaller fstop blurs more (0.7 to 32). Use it after the camera's moves are set, and again when they change.";
 
 /// Whether something solid of a drawn place lies between two points at a time.
@@ -355,6 +361,26 @@ fn fly_to(
             .map(|p| point(p, "via"))
             .collect::<Result<Vec<_>, String>>()
     })?;
+    let path = given("path").map(|v| {
+        let known = PATHS.into_iter().find(|p| v == p);
+        known.ok_or_else(|| {
+            format!("path is \"straight\", \"track\" (on what it looks at all the way) or \"arc\" (around it), not {v}.")
+        })
+    });
+    let path = path.transpose()?;
+    let curved = !via.is_empty() || ahead;
+    if curved && matches!(path, Some("straight" | "arc")) {
+        return Err(
+            "via and look:\"ahead\" are a way of their own: leave path out, or leave them out."
+                .into(),
+        );
+    }
+    let arc = path == Some("arc");
+    if (arc || path == Some("track")) && !curved && layer.is_none() && look.is_none() {
+        return Err(
+            "That path needs layer or look:[x, y, z], what the camera looks at on its way.".into(),
+        );
+    }
     let start = number(op, "start")?.unwrap_or(0.0).max(0.0);
     let duration = number(op, "duration")?.unwrap_or(1.0).max(0.0);
     let fill = number(op, "fill")?.unwrap_or(1.0);
@@ -365,7 +391,8 @@ fn fly_to(
     let whole = given("whole").and_then(Value::as_bool).unwrap_or(words);
     let end = (start + duration).min(shot.last());
     // Two shots meet at the end of a flight: it is a move of the first one's camera.
-    let camera = shot.camera(op, (end - JUST).max(start.min(end)))?;
+    let arrives = (end - JUST).max(start.min(end));
+    let camera = shot.camera(op, arrives)?;
     let from = shot.state(start.min(end))?;
     // The lens it has when it gets there decides how far away it stops.
     let fov_deg = shot.state(end)?.fov_deg;
@@ -409,6 +436,10 @@ fn fly_to(
             face_on(&CameraState { fov_deg, ..from }, [w, h], &card, whole, fill)
         }
     };
+    let there = |time: f64| match target(time) {
+        Ok(Some(at)) => Ok(Some(at)),
+        _ => target(end),
+    };
     // A way through eye says nothing about the roll, so one the camera has of its own goes on.
     let own_roll = eye.is_some() && rolls_alone(camera, end);
     let pose = |cam: &CameraState| {
@@ -443,19 +474,17 @@ fn fly_to(
             "from": pose(&from), "to": pose(&to), "easing": easing,
         });
         let mut legs = Vec::new();
-        let flown = eye.is_some() || !via.is_empty() || ahead;
-        // Straight to a layer, moving and turning at one pace can still lose it on the way. Then the
+        let flown = curved || arc || path == Some("track");
+        // Alone to a layer, moving and turning at one pace can still lose it on the way. Then the
         // camera aims at it instead: as far off as at the start, and less and less so.
-        let there = |time: f64| match target(time) {
-            Ok(Some(at)) => Ok(Some(at)),
-            _ => target(end),
-        };
         let off = |state: &CameraState, at: Vec3| {
             let [pan, tilt] = looking_along(minus(at, eye_of(state, w, h)), state.pan_deg);
             [state.pan_deg - pan, state.tilt_deg - tilt]
         };
         let mut aims = None;
-        if let Some(at) = there(start)?.filter(|_| !flown) {
+        let steep = from.tilt_deg.abs().max(to.tilt_deg.abs()) > STEEP;
+        let leans = eye.is_none() && !flown && path.is_none() && !steep;
+        if let Some(at) = there(start)?.filter(|_| leans) {
             let far = |a: Vec3, b: Vec3| minus(a, b).iter().fold(0.0f64, |sum, v| sum.hypot(*v));
             let first = off(&from, at);
             let (mut worst, mut nearest) = (0.0f64, f64::MAX);
@@ -481,49 +510,81 @@ fn fly_to(
             let strays = worst > first[0].hypot(first[1]) + STRAYS;
             aims = (strays && nearest > ends * 0.9).then_some(first);
         }
-        if flown || aims.is_some() {
-            let mut points = vec![begin];
-            points.extend(&via);
-            points.push(eye_of(&to, w, h));
+        let many = steps(duration);
+        // The distance that keeps the eye on its line changes with a lens that zooms on the way.
+        let mut zooms = false;
+        for i in 0..=8 {
+            let time = (start + duration * i as f64 / 8.0).min(end);
+            zooms |= (shot.state(time)?.fov_deg - from.fov_deg).abs() > 1e-6;
+        }
+        let kept = flown || zooms || aims.is_some();
+        if kept || eye.is_some() {
+            let last = eye_of(&to, w, h);
+            let points = match target(end)?.filter(|_| arc) {
+                Some(middle) => around(middle, begin, last, from.pan_deg),
+                None => [&[begin], &via[..], &[last]].concat(),
+            };
             let way = Curve::through(&points);
             let mut keys = Vec::new();
             let (mut pan, mut seen) = (from.pan_deg, begin);
-            let many = steps(duration);
+            let behind = target(start)?.filter(|_| arc).map(|at| off(&from, at));
             for i in 0..=many {
                 let t = i as f64 / many as f64;
                 let time = (start + duration * t).min(end);
                 let gone = kino_anim::easing_at_or_linear(Some(&easing), t, None);
-                let (eye, along) = way.at(gone);
-                let at = if flown { target(time)? } else { there(time)? };
-                let turn = at.map_or(along, |at| minus(at, eye));
+                let (here, along) = way.at(gone);
+                let at = match (flown, aims) {
+                    (true, _) => target(time)?,
+                    (_, Some(_)) => there(time)?,
+                    _ => None,
+                };
+                let turn = at.map_or(along, |at| minus(at, here));
                 let [to_pan, to_tilt] = looking_along(turn, pan);
                 let mix = |a: f64, b: f64, share: f64| a + (b - a) * share;
                 let tilt;
                 if let Some(first) = aims {
                     pan = to_pan + first[0] * (1.0 - gone);
                     tilt = to_tilt + first[1] * (1.0 - gone);
+                } else if !flown {
+                    pan = mix(from.pan_deg, to.pan_deg, gone);
+                    tilt = mix(from.tilt_deg, to.tilt_deg, gone);
                 } else {
                     // From where it looked to what it looks at, then with it.
                     let share = (gone / TURNS_FOR).clamp(0.0, 1.0);
                     let share = share * share * (3.0 - 2.0 * share);
-                    pan = mix(from.pan_deg, to_pan, share);
-                    tilt = mix(from.tilt_deg, to_tilt, share);
+                    // Around a thing it already looks at, it never looks away from it.
+                    (pan, tilt) = match behind {
+                        Some(off) => (
+                            to_pan + off[0] * (1.0 - share),
+                            to_tilt + off[1] * (1.0 - share),
+                        ),
+                        None => (
+                            mix(from.pan_deg, to_pan, share),
+                            mix(from.tilt_deg, to_tilt, share),
+                        ),
+                    };
                 }
                 let now = CameraState {
                     roll_deg: mix(from.roll_deg, to.roll_deg, gone.clamp(0.0, 1.0)),
-                    ..at_eye(eye, [pan, tilt], 0.0, shot.state(time)?.fov_deg)
+                    ..at_eye(here, [pan, tilt], 0.0, shot.state(time)?.fov_deg)
                 };
-                let now = if i == many && !flown { to } else { now };
+                let now = if i == many && (eye.is_none() || !flown) {
+                    to
+                } else {
+                    now
+                };
                 keys.push(json!({ "t": round(t, 5), "value": pose(&now), "ease": "linear" }));
-                if i > 0 && flown {
-                    legs.push((time, [seen, eye]));
+                if i > 0 && (flown || eye.is_some()) {
+                    legs.push((time, [seen, here]));
                 }
-                seen = eye;
+                seen = here;
             }
-            move_["to"] = keys[many]["value"].clone();
-            let turned = |key: &str| keys[many]["value"][key].as_f64().unwrap_or(0.0);
-            (to.pan_deg, to.tilt_deg) = (turned("panDeg"), turned("tiltDeg"));
-            move_["keys"] = json!(keys);
+            if kept {
+                move_["to"] = keys[many]["value"].clone();
+                let turned = |key: &str| keys[many]["value"][key].as_f64().unwrap_or(0.0);
+                (to.pan_deg, to.tilt_deg) = (turned("panDeg"), turned("tiltDeg"));
+                move_["keys"] = json!(keys);
+            }
         }
         let places = shot
             .scene
@@ -570,29 +631,84 @@ fn fly_to(
         props["camera"] = lens;
         json!({ "type": "update_layer", "sceneId": shot.scene.id, "layerId": camera.id, "properties": props })
     };
-    let there = match (layer, eye) {
+    let arrived = match (layer, eye) {
         (Some(layer), None) => format!("{} faces {}", label(camera), label(layer)),
         _ => format!("{} is there", label(camera)),
     };
     notes.insert(
         0,
         format!(
-            "{there} from {} s: x {}, y {}, z {}, panDeg {}, tiltDeg {}",
+            "{arrived} from {} s: x {}, y {}, z {}, panDeg {}, tiltDeg {}",
             round(start + duration, 2),
             to.x.round(),
             to.y.round(),
             to.z.round(),
-            round(to.pan_deg, 1),
-            round(to.tilt_deg, 1),
+            round(to.pan_deg, 1) + 0.0,
+            round(to.tilt_deg, 1) + 0.0, // -0 reads as 0
         ),
     );
+    let document = edit(doc, change, fonts)?;
     if duration <= 0.0 {
         notes.extend(moved_by_animations(camera));
+        return Ok(Reached { document, notes });
     }
-    Ok(Reached {
-        document: edit(doc, change, fonts)?,
-        notes,
-    })
+    // What the camera then does, read back from the edited scene.
+    let mut made = Shot::new(&document, op, fonts)?;
+    made.camera(op, arrives)?;
+    let mut poses = Vec::new();
+    for share in [0.0, 0.25, 0.5, 0.75] {
+        let time = (start + duration * share).min(end);
+        let now = made.state(time)?;
+        let mut pose = format!(
+            "{} s [{}] {}/{}",
+            round(time, 2),
+            eye_of(&now, w, h).map(|v| v.round().to_string()).join(", "),
+            now.pan_deg.round() + 0.0,
+            now.tilt_deg.round() + 0.0
+        );
+        if let Some(at) = there(time)? {
+            let seen = camera_project_point(&now, w, h, at[0], at[1], at[2]);
+            let seen = seen.map(|p| [p.x / w, p.y / h].map(|v| (v * 100.0).round()));
+            pose += &match seen.filter(|p| p.iter().all(|v| (0.0..=100.0).contains(v))) {
+                Some([x, y]) => format!(" at {x}% {y}%"),
+                None => " out of frame".to_string(),
+            };
+        }
+        poses.push(pose);
+    }
+    let shows = if there(end)?.is_some() {
+        ", where the frame has what it looks at"
+    } else {
+        ""
+    };
+    notes.insert(
+        1,
+        format!("its way (eye, pan/tilt{shows}): {}", poses.join("; ")),
+    );
+    Ok(Reached { document, notes })
+}
+
+/// A way around `middle`: how far off the eye is, on which side of it and how high change evenly.
+fn around(middle: Vec3, from: Vec3, to: Vec3, pan: f64) -> Vec<Vec3> {
+    const POINTS: usize = 24;
+    let seen = |eye: Vec3, pan: f64| {
+        let way = [0, 1, 2].map(|i| middle[i] - eye[i]);
+        let [pan, tilt] = looking_along(way, pan);
+        [way.iter().map(|v| v * v).sum::<f64>().sqrt(), pan, tilt]
+    };
+    let last = seen(to, seen(from, pan)[1]);
+    let first = seen(from, last[1]);
+    let at = |i: usize| {
+        let share = i as f64 / POINTS as f64;
+        let [far, pan, tilt] = [0, 1, 2].map(|n| first[n] + (last[n] - first[n]) * share);
+        let (pan, tilt) = (pan.to_radians(), tilt.to_radians());
+        [
+            middle[0] - far * tilt.cos() * pan.sin(),
+            middle[1] + far * tilt.sin(),
+            middle[2] - far * tilt.cos() * pan.cos(),
+        ]
+    };
+    (0..=POINTS).map(at).collect()
 }
 
 /// One smooth way through a list of points, measured by its length.
@@ -840,7 +956,7 @@ fn focus_on(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kino_geom::camera::{camera_blur_at, camera_project_point};
+    use kino_geom::camera::camera_blur_at;
     use kino_schema::create_layer_with_id;
 
     /// A scene with a camera, a picture on its left wall and a block that hides nothing.
@@ -1021,7 +1137,7 @@ mod tests {
                 "{time}: {now:?}"
             );
         }
-        assert_eq!(kept.notes.len(), 1, "{:?}", kept.notes);
+        assert_eq!(kept.notes.len(), 2, "{:?}", kept.notes);
 
         let faces = json!({ "type": "fly_to", "layerId": "wall", "start": 1, "duration": 2 });
         let faces = done(&doc, faces);
@@ -1040,7 +1156,7 @@ mod tests {
         // How far the target is from the middle of the frame when the eye is at `share` of its way.
         let off = |easing: &str, share: f64| {
             let op = json!({ "type": "fly_to", "eye": [2400.0, 500.0, 1200.0],
-                "look": [1500.0, 500.0, 1800.0], "duration": 4, "easing": easing });
+                "look": [1500.0, 500.0, 1800.0], "duration": 4, "easing": easing, "path": "track" });
             let flown = done(&doc, op).document;
             let far = |time: f64| {
                 let [a, b] = [0.0, time].map(|t| state(&flown, t));
@@ -1059,6 +1175,70 @@ mod tests {
                 all.iter().all(|x| (x - all[0]).abs() < 25.0),
                 "{share}: {all:?}"
             );
+        }
+    }
+
+    /// How far the flight's eye is from the straight line between its ends, in pixels, and how many
+    /// degrees its turn is from an even one, at the worst moment of 1 to 3 s.
+    fn bent(doc: &Document) -> [f64; 2] {
+        let (w, h) = (doc.scenes[0].width, doc.scenes[0].height);
+        let [a, b] = [1.0, 3.0].map(|t| state(doc, t));
+        let [from, to] = [a, b].map(|s| eye_of(&s, w, h));
+        let way = [0, 1, 2].map(|i| to[i] - from[i]);
+        let long = way.iter().map(|v| v * v).sum::<f64>();
+        let mut worst = [0.0f64; 2];
+        for i in 1..40 {
+            let now = state(doc, 1.0 + i as f64 * 0.05);
+            let gone = eye_of(&now, w, h);
+            let gone = [0, 1, 2].map(|n| gone[n] - from[n]);
+            let share = (0..3).map(|n| gone[n] * way[n]).sum::<f64>() / long;
+            let off = (0..3).map(|n| (gone[n] - way[n] * share).powi(2));
+            worst[0] = worst[0].max(off.sum::<f64>().sqrt());
+            for (now, a, b) in [
+                (now.pan_deg, a.pan_deg, b.pan_deg),
+                (now.tilt_deg, a.tilt_deg, b.tilt_deg),
+            ] {
+                worst[1] = worst[1].max((now - a - (b - a) * share).abs());
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_flight_goes_straight_and_turns_evenly_unless_it_is_asked_for_another_path() {
+        // Looking down on a floor from low, then from high up and to the side of it.
+        let (doc, _) = room();
+        let low = json!({ "type": "fly_to", "eye": [780.0, -300.0, 150.0], "look": [780.0, 900.0, 180.0],
+            "duration": 0 });
+        let doc = done(&doc, low).document;
+        let mut op = json!({ "type": "fly_to", "eye": [3060.0, -8016.0, -30.0],
+            "look": [3060.0, 900.0, 0.0], "start": 1, "duration": 2 });
+        let flown = done(&doc, op.clone());
+        let [line, turn] = bent(&flown.document);
+        assert!(line < 1.0 && turn < 0.1, "{line} px, {turn} degrees");
+        // The receipt says what is seen on the way.
+        let told = &flown.notes[1];
+        assert!(told.contains("2 s [1920, -4158, 60] 0/"), "{told}");
+        op["path"] = json!("track");
+        let [line, turn] = bent(&done(&doc, op).document);
+        assert!(line < 1.0 && turn > 60.0, "{line} px, {turn} degrees");
+
+        // From the front of a thing to its side, at one distance all the way around.
+        let (doc, _) = room();
+        let front = json!({ "type": "fly_to", "eye": [900.0, 500.0, 0.0], "look": [900.0, 500.0, 1500.0],
+            "duration": 0 });
+        let doc = done(&doc, front).document;
+        let arc = json!({ "type": "fly_to", "eye": [2400.0, 500.0, 1500.0], "look": [900.0, 500.0, 1500.0],
+            "start": 1, "duration": 2, "path": "arc" });
+        let arc = done(&doc, arc).document;
+        let (w, h) = (doc.scenes[0].width, doc.scenes[0].height);
+        for i in 0..=20 {
+            let now = state(&arc, 1.0 + i as f64 * 0.1);
+            let eye = eye_of(&now, w, h);
+            let far = (eye[0] - 900.0).hypot(eye[2] - 1500.0);
+            let seen = camera_project_point(&now, w, h, 900.0, 500.0, 1500.0).expect("in front");
+            assert!((far - 1500.0).abs() < 8.0, "{i}: {far}");
+            assert!((seen.x - w * 0.5).abs() < 8.0, "{i}: {seen:?}");
         }
     }
 

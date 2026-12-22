@@ -149,7 +149,7 @@ fn check_text(units: Units, header: &Header, layer: &Layer) -> Result<(), OpsErr
     }
     let count = match units {
         Units::Letters => layer.text.chars().filter(|c| !c.is_whitespace()).count(),
-        Units::Words => layer.text.split_whitespace().count(),
+        Units::Words => kino_text::word_count(&layer.text),
         Units::Lines => layer.text.lines().count(),
     };
     if count as u64 * u64::from(copies) > u64::from(MAX_LETTERS) {

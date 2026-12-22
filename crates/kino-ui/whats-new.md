@@ -10,6 +10,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Steer reaches your agent without restarting it.
 - kino fetches its own sound model: no Homebrew.
 - Agents find free 3D objects and import STL and OBJ.
+- Camera flights go straight unless asked to curve.
+- Counting numbers no longer shake sideways.
 
 ## 2026-12-21
 

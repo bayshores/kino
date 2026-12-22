@@ -1509,10 +1509,21 @@ pub(crate) fn ops_named_like(name: &str) -> String {
     }
 }
 
+/// What a number that counts is, for one who looks for an op of that name.
+const COUNTER_HELP: &str = "a number that counts is one text layer with a counter animation:\nadd_animation {layer, animation:{kind:\"counter\", from?:0, to, step?:1, start?, duration?:1, easing?:\"smooth\"}}\nthe layer's own text is the format: \"$1,234.50\", \"0042\", \"87%\" keep their signs, zeros, separators and decimals; every digit gets the same width, so nothing shakes; where the count of digits grows (9 to 10), textAlign \"left\" or \"right\" keeps the others in place. The move `count-up {layer | value, label?}` adds the fade and a label.";
+const COUNTER_CALL: &str = "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<text layer>\",\"animation\":{\"kind\":\"counter\",\"from\":0,\"to\":100,\"duration\":1.5,\"easing\":\"ease-out\"}}]}";
+
 fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     let all_ops = all_known_ops();
     if let Some(wanted) = name {
         let Some(matched) = known_op(wanted) else {
+            if ["counter", "count", "number", "countdown"].contains(&wanted) {
+                return Ok(ToolResponse::ok(
+                    json!({ "topic": "op", "op": "add_animation" }),
+                    COUNTER_HELP,
+                )
+                .with_next(COUNTER_CALL));
+            }
             let setters = ops_with_field(wanted);
             if let Some(first) = setters.first() {
                 let field = wanted.strip_prefix("set_").unwrap_or(wanted);
@@ -1991,6 +2002,8 @@ mod tests {
                 assert!(rhythm.contains(call), "{rhythm}");
             }
         }
+        let counter = topic_op(Some("counter"), "").expect("what counts").text;
+        assert!(counter.contains("kind:\"counter\""), "{counter}");
         assert!(topic_op(Some("layer"), "").is_err());
         // A word of a row's prose is no field, and an op with the word in its name is shown too.
         assert!(topic_op(Some("caption"), "").is_err());

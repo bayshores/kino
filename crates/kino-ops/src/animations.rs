@@ -2120,6 +2120,20 @@ fn start_from_layer(raw: Option<&Value>, layer: &Layer, scene_duration: f64) -> 
     Some(((from + offset).max(0.0) * 1000.0).round() / 1000.0)
 }
 
+/// Gives every digit of a layer that counts the same width, so the number does not shake sideways
+/// while it counts. Done when the counter is added, so films already saved keep their look, and
+/// `tabularNumbers: false` stays as given.
+pub(crate) fn steady_counter_digits(layer: &mut Layer) {
+    if layer.tabular_numbers.is_none()
+        && layer
+            .animations
+            .iter()
+            .any(|a| matches!(a, Animation::Counter(_)))
+    {
+        layer.tabular_numbers = Some(true);
+    }
+}
+
 /// Execute `add_animation` using scene-local timing.
 pub fn add_layer_animation(
     scene: &Scene,
@@ -2488,6 +2502,7 @@ pub fn add_layer_animation_with_context(
     if let Some(s) = shown {
         layer.animations.push(s);
     }
+    steady_counter_digits(layer);
 
     Ok(report)
 }

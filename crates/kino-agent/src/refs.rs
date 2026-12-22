@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kino_anim::animation_tree_entries;
-use kino_schema::{Animation, Document, Layer, Scene};
+use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use kino_store::AgentCodes;
 use serde::{Deserialize, Serialize};
 use strsim::osa_distance;
@@ -65,6 +65,74 @@ impl std::fmt::Display for RefError {
 }
 
 impl std::error::Error for RefError {}
+
+impl RefError {
+    /// The one item that was surely meant, safe to fill into a retry.
+    pub fn meant(&self) -> Option<&String> {
+        match &self.suggestions[..] {
+            [one] if !self.ambiguous && looks_like(&self.reference, one) => Some(one),
+            _ => None,
+        }
+    }
+}
+
+/// The layers an op can work on, so a wrong name is answered with one that would do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorksOn {
+    #[default]
+    Any,
+    Seen,
+    Heard,
+}
+
+impl WorksOn {
+    pub fn of(op: &str) -> Self {
+        match op {
+            "fly_to" | "focus_on" | "stand" | "add_side" | "align" | "align_layers"
+            | "distribute" | "stack" | "fit" | "place" | "create_mask" | "apply_text_effect"
+            | "track" | "pin" | "stabilize" | "cut_out" | "depth" | "pose" | "frame_shot"
+            | "match_color" | "match_cut" | "lift_dark" | "splatter" | "hatch" | "doodle" => {
+                Self::Seen
+            }
+            "fit_music" | "song_move" | "duck_audio" | "detect_beats" | "keep_line"
+            | "cut_speech" | "sync_clips" | "isolate_voice" => Self::Heard,
+            _ => Self::Any,
+        }
+    }
+
+    fn fits(self, kind: Option<LayerType>) -> bool {
+        match (self, kind) {
+            (Self::Any, _) | (_, None) => true,
+            (Self::Seen, Some(kind)) => kind != LayerType::Audio,
+            (Self::Heard, Some(kind)) => matches!(
+                kind,
+                LayerType::Audio | LayerType::Video | LayerType::Component
+            ),
+        }
+    }
+}
+
+/// Whether one word is probably the other misspelled: most letters are the same.
+pub(crate) fn looks_like(bad: &str, good: &str) -> bool {
+    let (bad, good) = (bad.to_lowercase(), good.to_lowercase());
+    let (longest, shortest) = (bad.len().max(good.len()), bad.len().min(good.len()));
+    let within = (bad.contains(&good) || good.contains(&bad)) && shortest * 3 >= longest;
+    within || osa_distance(&bad, &good) * 3 <= longest
+}
+
+/// How far a name is from what was written, when it is like it at all: nearly the same letters, or
+/// a whole word in common.
+fn likeness(written: &str, name: &str) -> Option<usize> {
+    let words = |text: &str| -> HashSet<String> {
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        words
+            .filter(|w| w.chars().count() > 3)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let alike = looks_like(written, name) || !words(written).is_disjoint(&words(name));
+    alike.then(|| osa_distance(&written.to_lowercase(), &name.to_lowercase()))
+}
 
 /// Return a freshly initialized short-code counter map (`s: 1`, `L: 1`, `A: 1`, `N: 1`, `T: 1`).
 pub fn empty_codes() -> AgentCodes {
@@ -376,6 +444,8 @@ struct AnimInfo {
 pub struct RefResolver {
     scenes: HashMap<String, String>,             // id -> name
     layers: HashMap<String, (String, String)>,   // id -> (scene_id, name)
+    kinds: HashMap<String, LayerType>,           // layer id -> what it is, when known
+    works_on: WorksOn,                           // the layers the op being read can use
     animations: HashMap<String, AnimInfo>,       // id -> info
     assets: HashMap<String, String>,             // id -> name/src
     notes: HashMap<String, String>,              // id -> text
@@ -400,6 +470,7 @@ impl RefResolver {
     pub fn new(doc: &Document, codes: &AgentCodes) -> Self {
         let mut scenes = HashMap::new();
         let mut layers = HashMap::new();
+        let mut kinds = HashMap::new();
         let mut animations = HashMap::new();
         let mut tracks = HashMap::new();
         let mut scene_order = Vec::new();
@@ -416,6 +487,7 @@ impl RefResolver {
                 parents.insert(layer.id.clone(), parent.clone());
             }
             layers.insert(layer.id.clone(), (scene.id.clone(), layer.name.clone()));
+            kinds.insert(layer.id.clone(), layer.layer_type);
             layer_order.push(layer.id.clone());
         }
         for (scene, layer_opt, anim, parents, _) in &objects.animations {
@@ -464,6 +536,8 @@ impl RefResolver {
         Self {
             scenes,
             layers,
+            kinds,
+            works_on: WorksOn::Any,
             animations,
             assets: HashMap::new(),
             notes: HashMap::new(),
@@ -493,6 +567,21 @@ impl RefResolver {
     /// The scene `look_in` set.
     pub fn looked_in(&self) -> Option<&str> {
         self.scope.as_deref()
+    }
+
+    /// Says which layers the op being read can use.
+    pub fn works_on(&mut self, layers: WorksOn) {
+        self.works_on = layers;
+    }
+
+    /// What a layer is, when that is known.
+    pub fn kind_of(&self, layer_id: &str) -> Option<LayerType> {
+        self.kinds.get(layer_id).copied()
+    }
+
+    /// Notes what a layer made in this batch is.
+    pub fn set_kind(&mut self, layer_id: &str, kind: LayerType) {
+        self.kinds.insert(layer_id.to_string(), kind);
     }
 
     /// `resolve` for one name, with this scene looked in first.
@@ -1081,63 +1170,72 @@ impl RefResolver {
         out
     }
 
-    fn candidates(&self, kind: RefKind) -> Vec<String> {
-        let mut list = Vec::new();
-        for id in self.all_ids(kind) {
-            if !is_uuid_like(&id) {
-                list.push(id.clone());
-            }
-            if let Some(code) = self.codes_by_id.get(&id) {
-                list.push(code.clone());
-            }
-            match kind {
-                RefKind::Scene => {
-                    if let Some(name) = self.scenes.get(&id)
-                        && !name.is_empty()
-                    {
-                        list.push(name.clone());
-                    }
-                }
-                RefKind::Layer => {
-                    if let Some((_, name)) = self.layers.get(&id)
-                        && !name.is_empty()
-                    {
-                        list.push(name.clone());
-                    }
-                }
-                RefKind::Animation => {
-                    if let Some(info) = self.animations.get(&id)
-                        && !info.name.is_empty()
-                    {
-                        list.push(info.name.clone());
-                    }
-                }
-                RefKind::Asset => {
-                    if let Some(label) = self.assets.get(&id)
-                        && !label.is_empty()
-                    {
-                        list.push(label.clone());
-                    }
-                }
-                RefKind::Track => {
-                    if let Some((_, name)) = self.tracks.get(&id)
-                        && !name.is_empty()
-                    {
-                        list.push(name.clone());
-                    }
-                }
-                RefKind::Note => {}
-            }
+    /// What an item can be called: its own name first, then its id when somebody chose it.
+    fn names_of(&self, kind: RefKind, id: &str) -> Vec<String> {
+        let name = match kind {
+            RefKind::Scene => self.scenes.get(id),
+            RefKind::Layer => self.layers.get(id).map(|(_, name)| name),
+            RefKind::Animation => self.animations.get(id).map(|info| &info.name),
+            RefKind::Asset => self.assets.get(id),
+            RefKind::Track => self.tracks.get(id).map(|(_, name)| name),
+            RefKind::Note => None,
+        };
+        let mut names: Vec<String> = name
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .into_iter()
+            .collect();
+        if !is_uuid_like(id) && !is_generated(id) && !names.iter().any(|n| n == id) {
+            names.push(id.to_string());
         }
-        list
+        names
     }
 
     fn missing_error(&self, reference: &str, kind: RefKind) -> RefError {
-        let suggestions = closest(reference, &self.candidates(kind), 3);
-        let hint = if suggestions.is_empty() {
-            String::new()
-        } else {
+        const SHOWN: usize = 6;
+        let fits = |id: &String| kind != RefKind::Layer || self.works_on.fits(self.kind_of(id));
+        let ids: Vec<String> = self.all_ids(kind).into_iter().filter(fits).collect();
+        let mut near: Vec<(usize, String)> = Vec::new();
+        for id in &ids {
+            let names = self.names_of(kind, id);
+            let like = |name: &String| Some((likeness(reference, name)?, name.clone()));
+            if let Some((far, name)) = names.iter().filter_map(like).min() {
+                // Two items of one name are told apart by their codes.
+                let shared = self.match_by_name(kind, &name.to_ascii_lowercase()).len() > 1;
+                near.push((far, if shared { self.display_id(id) } else { name }));
+            }
+        }
+        near.sort();
+        near.dedup();
+        let suggestions: Vec<String> = near.into_iter().take(3).map(|(_, name)| name).collect();
+        let hint = if !suggestions.is_empty() {
             format!(" Did you mean {}?", suggestions.join(", "))
+        } else if matches!(kind, RefKind::Layer | RefKind::Scene) && !ids.is_empty() {
+            // Nothing is like it, so a guess would point at the wrong one: say what is there.
+            let shown: Vec<String> = ids
+                .iter()
+                .take(SHOWN)
+                .map(|id| {
+                    let code = self.codes_by_id.get(id).cloned().unwrap_or_default();
+                    match self.names_of(kind, id).into_iter().next() {
+                        Some(name) if code.is_empty() || name == code => name,
+                        Some(name) => format!("{name} ({code})"),
+                        None => self.display_id(id),
+                    }
+                })
+                .collect();
+            let more = match ids.len().saturating_sub(SHOWN) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let which = match (kind, self.works_on) {
+                (RefKind::Layer, WorksOn::Any) => "The layers are",
+                (RefKind::Layer, _) => "Layers this can use:",
+                _ => "The scenes are",
+            };
+            format!(" {which} {}{more}.", shown.join(", "))
+        } else {
+            String::new()
         };
         RefError {
             message: format!("Unknown {} \"{reference}\".{hint}", kind.label()),

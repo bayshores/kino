@@ -37,6 +37,9 @@ For a place with real shapes (rocks, arches, hills, towers, sunbeams), one progr
   `tiltDeg` up, `rollDeg` leans. `rotateX` and `rotateY` turn it like a layer turned the same.
 - `fly_to {layer, start, duration}` works all of that out: the camera ends straight in front of that
   layer, however it is turned, with the layer filling the frame (`fill` 0.5: half as large).
+- It goes there in a straight line and turns evenly. `path:"track"` keeps the camera on what it looks at
+  (it swings when that is close or straight below), `path:"arc"` goes around it. The receipt lists the eye,
+  the turn and where the target is in the frame at four moments: read it before rendering.
 - `fly_to {eye:[x, y, z], via:[[x, y, z], ...], look:[x, y, z]}` flies one smooth curve through the
   `via` points to `eye`, looking at `look`, at `layer`, or `"ahead"`. Give a start pose first with
   `duration` 0. The receipt says when the way goes through something solid of a drawn place.

@@ -1442,6 +1442,7 @@ fn apply_single_operation(
             )?;
             validate_phase5_layer_fields(&[&base], Some(&props), "add_layer")?;
             let mut added = apply_json_patch_to_layer(&base, &props)?;
+            crate::animations::steady_counter_digits(&mut added);
             apply_smart_add_layer_defaults(
                 &mut added,
                 &props,

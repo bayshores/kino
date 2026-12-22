@@ -11,7 +11,7 @@ use kino_anim::effects::{effect_definition, effects};
 use kino_anim::{PRESETS, PROGRAM_EFFECT, preset_definitions};
 use kino_blocks::scene::moves::sheet_named;
 use kino_ops::ENGINE_OPERATION_TYPES;
-use kino_schema::{Document, EasingSpec};
+use kino_schema::{Document, EasingSpec, LayerType};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -22,7 +22,7 @@ use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
     unknown_layer_properties, unknown_op_fields,
 };
-use crate::refs::{RefKind, RefResolver, closest};
+use crate::refs::{RefKind, RefResolver, WorksOn, closest, looks_like};
 use crate::scene_ops::{self, SCENE_OP_TYPES, is_scene_op};
 
 /// A refusal for layer properties kino has no field for.
@@ -36,11 +36,12 @@ fn unknown_properties_error(
     TranslationError {
         index,
         op_type: Some(op_type.to_string()),
-        message,
-        fix_hint: Some(
+        // A refusal that says where the field goes needs no list of names.
+        fix_hint: (!message.contains("in camera:{}")).then(|| {
             "Use a name from `library {topic:\"op\", name:\"add_layer\"}`. Nothing was saved."
-                .to_string(),
-        ),
+                .to_string()
+        }),
+        message,
         suggestions,
         example: None,
         suggested_fix,
@@ -179,12 +180,114 @@ pub(crate) const WHEN_WORDS: &[&str] = &[
     "hide",
 ];
 
-/// A fix is filled in only for a word that was probably meant: most letters are the same.
-fn looks_like(bad: &str, good: &str) -> bool {
-    let (bad, good) = (bad.to_ascii_lowercase(), good.to_ascii_lowercase());
-    let (longest, shortest) = (bad.len().max(good.len()), bad.len().min(good.len()));
-    let within = (bad.contains(&good) || good.contains(&bad)) && shortest * 3 >= longest;
-    within || strsim::osa_distance(&bad, &good) * 3 <= longest
+/// What `camera:{}` of a camera layer holds, and the short words written for it.
+const CAMERA_FIELDS: &[(&str, &[&str])] = &[
+    ("panDeg", &["pan", "yaw"]),
+    ("tiltDeg", &["tilt", "pitch"]),
+    ("rollDeg", &["roll"]),
+    ("fovDeg", &["fov"]),
+    ("focalLengthMm", &["focalLength"]),
+    ("focusDistance", &[]),
+    ("apertureFstop", &["aperture", "fstop"]),
+    ("dofStrength", &["dof"]),
+    ("handheldShake", &["handheld"]),
+    ("handheldFreqHz", &[]),
+];
+
+fn names_camera_field(map: &Map<String, Value>) -> bool {
+    CAMERA_FIELDS
+        .iter()
+        .any(|(field, _)| map.contains_key(*field))
+}
+
+/// Puts a camera layer's angles and lens into its `camera:{}`, wherever the op gave them. `other` is
+/// what the layer is when it is not a camera: it has no such fields.
+fn camera_fields(
+    obj: &mut Map<String, Value>,
+    props: &mut Map<String, Value>,
+    other: Option<LayerType>,
+    fixes: &mut Vec<String>,
+) -> Result<(), String> {
+    if let Some(kind) = other {
+        let stray: Vec<&str> = CAMERA_FIELDS
+            .iter()
+            .map(|(field, _)| *field)
+            .filter(|field| obj.contains_key(*field) || props.contains_key(*field))
+            .collect();
+        if stray.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "{} belong{} in camera:{{}} of a camera layer ({{layerType:\"camera\", camera:{{{}:...}}}}), and this layer is {} {}. To turn the layer itself: rotateX, rotateY, rotation.",
+            stray.join(", "),
+            if stray.len() == 1 { "s" } else { "" },
+            stray[0],
+            if kind.as_str().starts_with(['a', 'e', 'i']) {
+                "an"
+            } else {
+                "a"
+            },
+            kind.as_str(),
+        ));
+    }
+    let mut camera = match obj.remove("camera").or_else(|| props.remove("camera")) {
+        Some(Value::Object(camera)) => camera,
+        Some(value) => {
+            props.insert("camera".into(), value);
+            return Ok(());
+        }
+        None => Map::new(),
+    };
+    for (field, short) in CAMERA_FIELDS {
+        for word in std::iter::once(field).chain(*short) {
+            for map in [&mut *obj, &mut *props] {
+                if let Some(value) = map.remove(*word) {
+                    camera.entry(field.to_string()).or_insert(value);
+                    fixes.push(format!("{word} -> camera.{field}"));
+                }
+            }
+            if word != field
+                && let Some(value) = camera.remove(*word)
+            {
+                camera.entry(field.to_string()).or_insert(value);
+                fixes.push(format!("camera.{word} -> camera.{field}"));
+            }
+        }
+    }
+    if !camera.is_empty() {
+        props.insert("camera".into(), Value::Object(camera));
+    }
+    Ok(())
+}
+
+/// The layer or scene a refused op would have made, declared all the same: the ops after it that
+/// name it are then judged on their own.
+fn declare_refused(
+    op: &str,
+    id: Option<String>,
+    name: Option<String>,
+    resolver: &mut RefResolver,
+    default_scene_id: &str,
+) {
+    let kind = match op {
+        "add_scene" => RefKind::Scene,
+        _ if op.starts_with("update_") || op.starts_with("delete_") => return,
+        _ => RefKind::Layer,
+    };
+    let scene = (resolver.looked_in().unwrap_or(default_scene_id)).to_string();
+    let Some(id) = id.or_else(|| name.as_ref().map(|_| Uuid::new_v4().to_string())) else {
+        return;
+    };
+    if resolver.exists(kind, &id) {
+        return;
+    }
+    let name = name.unwrap_or_default();
+    if kind == RefKind::Scene {
+        resolver.declare_scene(id, name);
+    } else {
+        resolver.declare_layer_prefix(format!("{id}-"), scene.clone());
+        resolver.declare_layer(id, scene, name);
+    }
 }
 
 /// The patch `{ bad: null, good: value }`, when `bad` is surely `good` misspelled and the value
@@ -1204,7 +1307,11 @@ const KINDS: [(&str, &str); 7] = [
 
 /// The kind of animation that `effect` names, and whether `obj` has the values it needs.
 fn kind_as_effect(effect: &str, obj: &Map<String, Value>) -> Option<(&'static str, bool)> {
-    let word = effect.trim().to_ascii_lowercase().replace('_', "-");
+    let word = effect.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+    let word = match word.as_str() {
+        "count" | "count-up" | "count-down" | "countdown" | "number" => "counter",
+        word => word,
+    };
     let (kind, _) = KINDS.iter().find(|(kind, _)| *kind == word)?;
     let has = |key: &str| obj.get(key).is_some_and(|v| !v.is_null());
     let whole = match *kind {
@@ -1252,12 +1359,23 @@ fn shape_animation_fields(
     let effect = obj.get("effect").and_then(Value::as_str).map(String::from);
     let preset = obj.get("preset").and_then(Value::as_str).map(String::from);
 
-    let meant = effect.as_deref().and_then(|e| kind_as_effect(e, obj));
+    let named_preset = preset
+        .as_deref()
+        .filter(|p| effect.is_none() && preset_from_word(p).is_none());
+    let meant = effect
+        .as_deref()
+        .or(named_preset)
+        .and_then(|e| kind_as_effect(e, obj));
     let kind = if let Some((kind, whole)) = meant {
         if !whole {
             return Err((
                 format!(
-                    "\"{kind}\" is a kind of animation, not an effect: write {}.",
+                    "\"{kind}\" is a kind of animation, not {}: write {}.",
+                    if effect.is_some() {
+                        "an effect"
+                    } else {
+                        "a preset"
+                    },
                     KINDS
                         .iter()
                         .find(|(k, _)| *k == kind)
@@ -1266,11 +1384,10 @@ fn shape_animation_fields(
                 Vec::new(),
             ));
         }
-        obj.remove("effect");
+        let field = if effect.is_some() { "effect" } else { "preset" };
+        let word = obj.remove(field).unwrap_or_default();
         obj.insert("kind".to_string(), json!(kind));
-        fixes.push(format!(
-            "effect \"{kind}\" -> animation:{{kind:\"{kind}\"}}"
-        ));
+        fixes.push(format!("{field} {word} -> animation:{{kind:\"{kind}\"}}"));
         return shape_by_hand(obj, fixes);
     } else if let Some(effect) = effect {
         if effect != PROGRAM_EFFECT && effect_definition(&effect).is_err() {
@@ -1737,6 +1854,9 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                             .get("properties")
                             .and_then(|p| p.get("camera"))
                             .is_some()
+                        || names_camera_field(&obj)
+                        || (obj.get("properties").and_then(Value::as_object))
+                            .is_some_and(names_camera_field)
                     {
                         Some("camera")
                     } else if obj.contains_key("path")
@@ -1943,6 +2063,13 @@ fn obj_layer_names(obj: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
+/// What the layer an op names is, when that is known.
+fn layer_kind(obj: &Map<String, Value>, resolver: &RefResolver) -> Option<Option<LayerType>> {
+    let name = obj.get("layerId").and_then(Value::as_str)?;
+    let id = resolver.resolve(name, RefKind::Layer).ok()?;
+    Some(resolver.kind_of(&id))
+}
+
 /// The speech ops' short fields: place_broll {clips:{layer: words}}
 /// becomes layerIds and about; add_captions and place_broll {speech} and add_captions {song}
 /// become speechId; keep_line {duck} becomes duckId ("none" or false: duckNone); sync_clips {to}
@@ -2052,6 +2179,15 @@ pub fn translate_operations_all(
             .flat_map(|raw_op| reshape_raw(raw_op, &mut fixes, &known))
             .collect();
         for shaped in shaped_list {
+            let word = |key: &str| {
+                let own = shaped
+                    .get(key)
+                    .or_else(|| shaped.get("properties")?.get(key));
+                own.and_then(Value::as_str).map(str::to_string)
+            };
+            let op = word("type").or_else(|| word("op")).unwrap_or_default();
+            let (id, name) = (word("id"), word("name"));
+            resolver.works_on(WorksOn::of(&op));
             match translate_one_op(
                 doc,
                 resolver,
@@ -2069,11 +2205,13 @@ pub fn translate_operations_all(
                 }
                 Err(err) => {
                     errors.push(err);
+                    declare_refused(&op, id, name, resolver, default_scene_id);
                 }
             }
         }
     }
 
+    resolver.works_on(WorksOn::Any);
     resolver.look_in(edit_scene);
     if !errors.is_empty() {
         return Err(errors);
@@ -2348,6 +2486,20 @@ fn translate_one_op(
         } else {
             layer_span::take_later(&mut obj, &mut props);
         }
+        let of_kind = if op_type == "add_layer" {
+            let kind = obj.get("layerType").and_then(Value::as_str);
+            Some(kind.map_or(Some(LayerType::Rectangle), LayerType::from_str_name))
+        } else {
+            layer_kind(&obj, resolver)
+        };
+        let of_kind = of_kind.flatten();
+        // Not known what it is: its own words say it is a camera.
+        if of_kind.is_some() || names_camera_field(&obj) || names_camera_field(&props) {
+            let other = of_kind.filter(|kind| *kind != LayerType::Camera);
+            camera_fields(&mut obj, &mut props, other, fixes).map_err(|message| {
+                unknown_properties_error(raw_idx, &op_type, message, Vec::new(), None)
+            })?;
+        }
         let extra_keys: Vec<String> = obj
             .keys()
             .filter(|k| !keep_top.contains(&k.as_str()))
@@ -2495,6 +2647,17 @@ fn translate_one_op(
                 ));
             }
         }
+        let kinds: Vec<Option<LayerType>> = update_names
+            .iter()
+            .map(|name| resolver.resolve(name, RefKind::Layer).ok())
+            .map(|id| id.and_then(|id| resolver.kind_of(&id)))
+            .collect();
+        let other = kinds.iter().flatten().find(|k| **k != LayerType::Camera);
+        if !kinds.is_empty() && kinds.iter().all(Option::is_some) {
+            camera_fields(&mut Map::new(), props, other.copied(), fixes).map_err(|message| {
+                unknown_properties_error(raw_idx, &op_type, message, Vec::new(), None)
+            })?;
+        }
         fix_layer_properties(props, fixes);
         if let Some(err) = non_bool_text_alias_error(raw_idx, &op_type, props) {
             return Err(err);
@@ -2573,9 +2736,9 @@ fn translate_one_op(
         if let Some(raw_ref) = obj.get(field).and_then(Value::as_str).map(String::from) {
             let resolved = resolver.resolve(&raw_ref, RefKind::Layer).map_err(|e| {
                 let suggested_fix = if field == "layerId" {
-                    e.suggestions.first().map(|s| json!({ "layer": s }))
+                    e.meant().map(|s| json!({ "layer": s }))
                 } else {
-                    e.suggestions.first().map(|s| json!({ field: s }))
+                    e.meant().map(|s| json!({ field: s }))
                 };
                 TranslationError {
                     index: raw_idx,
@@ -2671,7 +2834,7 @@ fn translate_one_op(
         let resolved = resolver
             .resolve_animation(&raw_ref, obj.get("layerId").and_then(Value::as_str))
             .map_err(|e| {
-                let suggested_fix = e.suggestions.first().map(|s| json!({ "animation": s }));
+                let suggested_fix = e.meant().map(|s| json!({ "animation": s }));
                 TranslationError {
                     index: raw_idx,
                     op_type: Some(op_type.clone()),
@@ -2713,7 +2876,7 @@ fn translate_one_op(
     // Resolve `sceneId` (or fill default scene for scene-scoped ops).
     if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
         let resolved = resolver.resolve(&raw_scene, RefKind::Scene).map_err(|e| {
-            let suggested_fix = e.suggestions.first().map(|s| json!({ "scene": s }));
+            let suggested_fix = e.meant().map(|s| json!({ "scene": s }));
             TranslationError {
                 index: raw_idx,
                 op_type: Some(op_type.clone()),
@@ -2846,6 +3009,9 @@ fn translate_one_op(
             }
             if let Some(kind) = obj.get("layerType").and_then(Value::as_str) {
                 cutouts.added(&lid, kind);
+                if let Some(kind) = LayerType::from_str_name(kind) {
+                    resolver.set_kind(&lid, kind);
+                }
             }
             out_ops.push(Value::Object(obj));
             // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
@@ -2978,6 +3144,8 @@ mod tests {
         let (op, kind) = shaped(json!({ "effect": "change_text", "text": "Two", "start": 1 }));
         assert_eq!(kind.as_deref(), Ok("change-text"));
         assert_eq!(op["animation"]["text"], "Two");
+        let (op, fixes) = shaped(json!({ "preset": "count-up", "to": 50 }));
+        assert_eq!(op["animation"]["kind"], json!("counter"), "{fixes:?}");
         let (op, _) = shaped(json!({ "effect": "counter", "to": 50 }));
         let made = serde_json::from_value::<kino_schema::Animation>(op["animation"].clone());
         assert!(matches!(made, Ok(kino_schema::Animation::Counter(c)) if c.duration == 1.0));
@@ -3147,6 +3315,56 @@ mod tests {
         assert!(
             translate_operations_all(&doc, &mut cas_resolver, "s1", &cascade_ops).is_ok(),
             "later op referencing layer created earlier in batch must succeed"
+        );
+
+        // A camera's angles go into its camera:{} wherever they are written, and a layer an earlier
+        // op failed to make is not answered with the name of another one.
+        let mut song = kino_schema::create_layer_with_id(kino_schema::LayerType::Audio, "l2");
+        song.name = "Song".to_string();
+        let mut with_song = doc.clone();
+        with_song.scenes[0].layers.insert(0, song);
+        let codes = crate::refs::assign_codes(&Default::default(), &with_song, &Default::default());
+        let run = |ops: Vec<Value>| {
+            let mut resolver = RefResolver::new(&with_song, &codes);
+            translate_operations_all(&with_song, &mut resolver, "s1", &ops)
+        };
+        let cameras = run(vec![
+            json!({ "op": "add_layer", "layerType": "camera", "name": "Cam", "panDeg": 20, "camera": { "fovDeg": 50 } }),
+            json!({ "op": "add_layer", "id": "low", "properties": { "tiltDeg": -8 } }),
+            json!({ "op": "update_layer", "layer": "Cam", "tilt": 5 }),
+            json!({ "op": "update_layers", "layers": ["Cam", "low"], "properties": { "rollDeg": 2 } }),
+        ])
+        .expect("a camera's own fields");
+        let lens = |i: usize| &cameras.operations[i]["properties"]["camera"];
+        assert_eq!(lens(0), &json!({ "panDeg": 20, "fovDeg": 50 }));
+        assert_eq!(lens(1), &json!({ "tiltDeg": -8 }));
+        assert_eq!(lens(2), &json!({ "tiltDeg": 5 }));
+        assert_eq!(lens(3), &json!({ "rollDeg": 2 }));
+        assert_eq!(cameras.operations[1]["layerType"], json!("camera"));
+
+        let wrong = run(vec![
+            json!({ "op": "add_layer", "layerType": "image", "name": "globe", "src": "a.png", "panDeg": 20 }),
+            json!({ "op": "add_animation", "layer": "globe", "animation": { "kind": "in", "preset": "fade" } }),
+            json!({ "op": "update_layer", "layer": "Titel", "opacity": 0.5 }),
+            json!({ "op": "fly_to", "layer": "moon", "duration": 1 }),
+        ])
+        .expect_err("three of them are wrong");
+        let said: Vec<_> = wrong
+            .iter()
+            .map(|e| (e.index, e.message.as_str()))
+            .collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(
+            said[0].1.contains("panDeg belongs in camera:{}"),
+            "{said:?}"
+        );
+        assert_eq!(wrong[0].suggested_fix, None);
+        assert_eq!(wrong[1].suggested_fix, Some(json!({ "layer": "Title" })));
+        // Nothing is like it: what is there and has a picture, never the song as a guess.
+        assert!(said[2].1.contains("Title (L"), "{said:?}");
+        assert!(
+            !said[2].1.contains("Did you mean") && !said[2].1.contains("Song"),
+            "{said:?}"
         );
 
         // Timing fields must never auto-rewrite to `animations` or `id`.

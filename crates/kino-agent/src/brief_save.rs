@@ -461,43 +461,45 @@ fn yours_problem(name: &str, current: &Value) -> Refusal {
     )
 }
 
-/// The problem with one line, or None (the original's lineProblem).
-fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Option<Refusal> {
+/// Every problem with one line: each limit it breaks, so one resend fixes them all.
+fn line_problems(name: &str, line: &Value, current: &Value, said: &Said) -> Vec<Refusal> {
     if name == "pick" {
-        return Some(Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"])));
+        return vec![Refusal::new("bad_input", "pick goes inside treatments: fields:{treatments:{pick:\"A\", why:\"<why a viewer would retell it, 1 to 80 characters>\"}} for your own pick, or {pick:\"A\", quote:\"<their words>\"} for theirs.").with("didYouMean", json!(["treatments"]))];
     }
     if ["spine", "signature", "signatures", "fonts", "moments"].contains(&name) {
-        return Some(Refusal::new(
+        return vec![Refusal::new(
             "bad_input",
             format!(
                 "{name} goes inside fields.style, for example: {}",
                 crate::style_spec::STYLE_EXAMPLE
             ),
-        ));
+        )];
     }
     if !BRIEF_FIELDS.contains(&name) && name != "about" {
         let mut all: Vec<&str> = BRIEF_FIELDS.to_vec();
         all.extend(["about", "ask", "style", "treatments", "length", "controls"]);
-        return Some(Refusal::new("bad_input", format!("{name} is not a brief line; the lines are {}, about, ask (their message), style (the style spec), treatments, length (seconds) and controls.", BRIEF_FIELDS.join(", "))).with("didYouMean", closest(name, &all)));
+        return vec![Refusal::new("bad_input", format!("{name} is not a brief line; the lines are {}, about, ask (their message), style (the style spec), treatments, length (seconds) and controls.", BRIEF_FIELDS.join(", "))).with("didYouMean", closest(name, &all))];
     }
     if line.is_null() {
-        return (current["by"] == "you").then(|| yours_problem(name, current));
+        let yours = (current["by"] == "you").then(|| yours_problem(name, current));
+        return yours.into_iter().collect();
     }
     let Some(obj) = line.as_object() else {
-        return Some(Refusal::new(
+        return vec![Refusal::new(
             "bad_input",
             format!(
                 "{name} is text (your guess), {{text, by:\"you\"|\"guessed\", quote?}}, or null to remove it."
             ),
-        ));
+        )];
     };
+    let mut found = Vec::new();
     let extra: Vec<&str> = obj
         .keys()
         .map(String::as_str)
         .filter(|k| !LINE_KEYS.contains(k))
         .collect();
     if let Some(first) = extra.first() {
-        return Some(
+        found.push(
             Refusal::new(
                 "bad_input",
                 format!("{name} takes text, by and quote, not {}.", extra.join(", ")),
@@ -507,15 +509,14 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
     }
     let by = obj.get("by").and_then(Value::as_str).unwrap_or("");
     if by != "you" && by != "guessed" {
-        return Some(Refusal::new(
+        found.push(Refusal::new(
             "bad_input",
             format!(
                 "{name}.by is \"you\" (the person said it; send quote) or \"guessed\" (your call)."
             ),
         ));
-    }
-    if name == "about" && by != "you" && !said.none {
-        return Some(Refusal::new(
+    } else if name == "about" && by != "you" && !said.none {
+        found.push(Refusal::new(
             "bad_input",
             "about is who or what the video is about, in their words: by:\"you\" with quote (by:\"guessed\" only when ask is \"none\"). Quote the part of their message that says what it is for.",
         ));
@@ -533,7 +534,7 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         } else {
             "Keep".to_string()
         };
-        return Some(Refusal::new(
+        found.push(Refusal::new(
             "bad_input",
             format!("{problem} {keep} the line short; the quote holds their words."),
         ));
@@ -542,10 +543,11 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
     if by == "you" {
         let quote = &line["quote"];
         if !has_text(quote) {
-            return Some(Refusal::new("quote_needed", format!("{name} is by:\"you\", so it needs quote: the person's exact words from the chat, copied, not retold. If they did not say it, send by:\"guessed\".")).with("example", json!({ name: { "text": text, "by": "you", "quote": "<their exact words>" } })));
+            found.push(Refusal::new("quote_needed", format!("{name} is by:\"you\", so it needs quote: the person's exact words from the chat, copied, not retold. If they did not say it, send by:\"guessed\".")).with("example", json!({ name: { "text": text, "by": "you", "quote": "<their exact words>" } })));
+            return found;
         }
         if let Some(problem) = text_problem(&format!("{name}.quote"), quote, QUOTE_LIMIT) {
-            return Some(Refusal::new(
+            found.push(Refusal::new(
                 "bad_input",
                 format!("{problem} Copy the part of their message that says it."),
             ));
@@ -553,10 +555,10 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         let quote = quote.as_str().unwrap_or("").trim();
         let same = current["by"] == "you" && current["text"] == text && current["quote"] == quote;
         if !same {
-            return quote_problem(&format!("{name}.quote"), quote, said);
+            found.extend(quote_problem(&format!("{name}.quote"), quote, said));
         }
-    } else if has_text(&line["quote"]) {
-        return Some(Refusal::new(
+    } else if by == "guessed" && has_text(&line["quote"]) {
+        found.push(Refusal::new(
             "bad_input",
             format!(
                 "{name} is by:\"guessed\", so it has no quote. If the person said it, send by:\"you\" with the quote."
@@ -564,9 +566,9 @@ fn line_problem(name: &str, line: &Value, current: &Value, said: &Said) -> Optio
         ));
     }
     if current["by"] == "you" && by == "guessed" {
-        return Some(yours_problem(name, current));
+        found.push(yours_problem(name, current));
     }
-    None
+    found
 }
 
 // ---- length and ask ----------------------------------------------------------------------------
@@ -1232,9 +1234,8 @@ pub fn brief_changes(
         problems.push(("controls".into(), problem));
     }
     for (name, line) in &lines {
-        if let Some(problem) = line_problem(name, line, &current["fields"][name], &said) {
-            problems.push((name.clone(), problem));
-        }
+        let found = line_problems(name, line, &current["fields"][name], &said);
+        problems.extend(found.into_iter().map(|problem| (name.clone(), problem)));
     }
     let mut merged_style: Option<Value> = None;
     if sent("style") {
@@ -1255,22 +1256,18 @@ pub fn brief_changes(
                 None => Ok(merged),
             }
         });
+        let quote = (fields["style"]["by"] == "you")
+            .then(|| fields["style"]["quote"].as_str().map(str::trim))
+            .flatten()
+            .filter(|q| !q.is_empty());
+        let unsaid = quote
+            .filter(|quote| current["style"]["quote"].as_str() != Some(*quote))
+            .and_then(|quote| quote_problem("style.quote", quote, &said));
         match checked {
-            Ok(merged) => {
-                let quote = (merged["by"] == "you")
-                    .then(|| merged["quote"].as_str().map(str::trim))
-                    .flatten()
-                    .filter(|q| !q.is_empty());
-                if let Some(quote) = quote
-                    && current["style"]["quote"].as_str() != Some(quote)
-                    && let Some(problem) = quote_problem("style.quote", quote, &said)
-                {
-                    problems.push(("style".into(), problem));
-                }
-                merged_style = Some(merged);
-            }
+            Ok(merged) => merged_style = Some(merged),
             Err(problem) => problems.push(("style".into(), problem)),
         }
+        problems.extend(unsaid.map(|problem| ("style".into(), problem)));
     }
     if sent("treatments") && !fields["treatments"].is_null() {
         let sent_t = &fields["treatments"];
@@ -1295,10 +1292,11 @@ pub fn brief_changes(
                     && !sent("idea")
                     && let Some(idea) = crate::treatments::picked_idea(&cleaned)
                 {
-                    match line_problem("idea", &idea, &current["fields"]["idea"], &said) {
-                        Some(problem) => problems.push(("idea".into(), problem)),
-                        None => lines.push(("idea".into(), idea)),
+                    let found = line_problems("idea", &idea, &current["fields"]["idea"], &said);
+                    if found.is_empty() {
+                        lines.push(("idea".into(), idea));
                     }
+                    problems.extend(found.into_iter().map(|problem| ("idea".into(), problem)));
                 }
                 if Some(&cleaned) != saved {
                     changes.treatments = Some(cleaned);
@@ -2900,6 +2898,43 @@ mod tests {
         )
         .unwrap_err();
         assert!(none.message.contains("no message of theirs is stored"));
+    }
+
+    #[test]
+    fn every_limit_a_brief_breaks_comes_in_one_refusal() {
+        let current = normalized(Some(
+            &json!({ "rev": 1, "fields": { "ask": [{ "text": "Cut a skate edit.", "at": "" }] } }),
+        ));
+        let long = "x".repeat(400);
+        let input = json!({ "fields": {
+            "idea": { "text": long, "by": "you", "quote": "make it loud", "why": "no" },
+            "style": { "by": "you", "quote": "make it quick", "idea": long,
+                "wants": ["whip"],
+                "spine": [{ "role": "hook", "from": 0, "to": 3, "purpose": "a question" }],
+                "signatures": [{ "beat": 7, "what": long, "source": "a clip", "why": long, "how": "x" }],
+                "moments": [{ "tag": "whip", "beat": 9, "what": long }] },
+        } });
+        let refused = brief_changes(&current, &input, &[], false, None).unwrap_err();
+        for part in [
+            "idea takes text, by and quote, not why",
+            "idea.text is 1",
+            "idea.quote is not in anything they said",
+            "style.wants: \"whip\"",
+            "style.idea is one sentence, 1 to 120 characters (it has 400)",
+            "style.signatures[0] is {",
+            "style.signatures[0].beat",
+            "style.signatures[0].what is 1 to 80 characters (it has 400)",
+            "style.signatures[0].why",
+            "style.moments[0]",
+            "style.moments[0].tag: \"whip\"",
+            "style.quote is not in anything they said",
+        ] {
+            assert!(
+                refused.message.contains(part),
+                "{part}: {}",
+                refused.message
+            );
+        }
     }
 
     #[test]
