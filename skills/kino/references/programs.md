@@ -52,6 +52,46 @@ from the layer's middle, z toward the viewer), `size`, `stretch`, `turn` (radian
   `palette hsv oklch lum over remap smin`, `ease_in ease_out ease_both spring`,
   `circle rect line` (distances), `lit(color, normal, light)`. A name you define replaces kino's.
 
+## Transitions: the change from one shot to the next
+
+The same program, reading two moving pictures. `from_shot(uv)` is the shot that leaves, `to_shot(uv)`
+the one that arrives (`soft_from`, `soft_to` with a radius: blurred). uv covers the whole frame, and
+both keep moving under it. Two layers, clips or recipes in one scene, or scenes in a sequence
+(`transition` for every join, `transitions[]` one per join):
+
+```json
+{"op":"transition","name":"program","out":"clip1","in":"clip2","dur":0.8,"code":"<WGSL>","params":{"heat":2}}
+{"op":"add_sequence","properties":{"name":"Film"},"scenes":["a","b"],"transition":{"type":"program","duration":0.8,"code":"<WGSL>"}}
+```
+
+- `at` is its middle in seconds (default: the cut). Clips play on through it, or hold their edge
+  frame when the media ends; the answer says which. The same `id` again changes it.
+- Nothing is forced: write it so `progress` 0 is the old shot and 1 the new one, or it jumps.
+- All forms work. `scatter`: a dot shows shot `d.shot` (0 old, 1 new, between is a mix). `bend`:
+  even `copy` numbers show the old shot, odd ones the new. Name a shot, use `d.shot`, or add the
+  line `//! transition`. `layer(uv)` is the arriving shot, `behind(uv)` what lies under both.
+- Read one shot to move the other: its bright parts, its motion, its shape decide where the cut opens.
+
+The new shot soaks in through the bright parts of the old one:
+
+```wgsl
+//! steps 4
+//! scale 0.5
+fn step(uv: vec2f) -> vec4f {
+  var wet = was(uv).r;
+  for (var i = 0; i < 8; i++) {
+    wet = max(wet, was(uv + vec2f(cos(f32(i) * 0.785), sin(f32(i) * 0.785)) * cell * 2.0).r);
+  }
+  let start = f32(frame < 1.5 && lum(from_shot(uv).rgb) > 0.85);
+  let speed = 0.2 + lum(from_shot(uv).rgb) + 2.0 * progress * progress;
+  return vec4f(max(mix(was(uv).r, wet, clamp(speed * noise(uv * 40.0), 0.0, 1.0)), start));
+}
+fn paint(uv: vec2f) -> vec4f {
+  let wet = max(state(uv).r * smoothstep(0.0, 0.1, progress), smoothstep(0.85, 1.0, progress));
+  return mix(from_shot(uv), to_shot(uv), smoothstep(0.25, 0.6, wet));
+}
+```
+
 ## Fragments
 
 Glass that bends what is behind the letters:

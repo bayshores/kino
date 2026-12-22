@@ -904,6 +904,31 @@ pub fn create_program_animation(
     Ok(made)
 }
 
+/// Creates the change from the shot `inputs` names as `from_shot` to `incoming`, which carries it.
+/// It plays only from `start` until `duration` later.
+pub fn create_transition_animation(
+    code: &str,
+    inputs: BTreeMap<String, String>,
+    incoming: &Layer,
+    (start, duration): (f64, f64),
+    id: impl Into<String>,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<EffectAnimation, AnimError> {
+    let header =
+        kino_program::check(code).map_err(|e| AnimError::InvalidParameter(e.to_string()))?;
+    if !header.shots {
+        return Err(AnimError::InvalidParameter(
+            "a transition's code reads from_shot(uv) and to_shot(uv), the two pictures it joins (a scatter sets d.shot; a bend of both says `//! transition`)"
+                .to_string(),
+        ));
+    }
+    let mut made = create_program_animation(code, inputs, incoming, duration, id, parameters)?;
+    made.name = "Transition".to_string();
+    made.start = start;
+    made.keep_still = Some(KeepStill::Off);
+    Ok(made)
+}
+
 fn create_effect_from(
     effect: &EffectDefinition,
     start: f64,

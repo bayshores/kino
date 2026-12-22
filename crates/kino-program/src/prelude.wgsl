@@ -47,6 +47,8 @@ struct KinoFrame {
 @group(0) @binding(12) var k_in3: texture_2d<f32>;
 @group(0) @binding(13) var k_now: texture_2d<f32>;
 @group(0) @binding(14) var k_flow: texture_2d<f32>;
+// the outgoing shot of a transition; the incoming one is k_layer
+@group(0) @binding(15) var k_from: texture_2d<f32>;
 
 var<private> time: f32;
 var<private> progress: f32;
@@ -70,6 +72,8 @@ var<private> normal: vec3f;
 var<private> place: vec3f;
 var<private> front: bool;
 var<private> k_lod: f32;
+// where the surface last read a picture
+var<private> k_seen: vec2f;
 
 struct Dot {
     // where in the layer it starts (0..1), its number, and four random numbers of its own
@@ -90,6 +94,8 @@ struct Dot {
     image: f32,
     // how much of it shows, 0..1
     fade: f32,
+    // in a transition, whose picture it is: 0 the outgoing shot, 1 the incoming one, between a mix
+    shot: f32,
 }
 
 fn k_begin() {
@@ -148,7 +154,17 @@ fn k_keep(v: vec4f) -> vec4f {
     return v;
 }
 fn k_get(t: texture_2d<f32>, c: vec2f) -> vec4f {
+    k_seen = c;
     return k_read(textureSampleLevel(t, k_samp, c, k_lod)) * k_inside(c);
+}
+// The picture a dot or a surface shows: the layer, or in a transition one shot or a mix of both.
+fn k_shown(shot: f32, c: vec2f) -> vec4f {
+    if (!K_SHOTS || shot >= 1.0) { return k_get(k_layer, c); }
+    if (shot <= 0.0) { return k_get(k_from, c); }
+    k_seen = c;
+    let a = textureSampleLevel(k_from, k_samp, c, k_lod);
+    let b = textureSampleLevel(k_layer, k_samp, c, k_lod);
+    return k_read(mix(a, b, shot)) * k_inside(c);
 }
 fn k_soft(t: texture_2d<f32>, uv: vec2f, radius: f32) -> vec4f {
     let reach = radius * k_u.misc.y * k_u.res.zw;
@@ -233,7 +249,9 @@ fn k_spot(id: f32) -> vec2f {
     var uv = vec2f(0.5);
     for (var i = 0; i < 32; i++) {
         uv = k_spot_uv(id, i);
-        if (textureSampleLevel(k_layer, k_samp, k_canvas(uv), 0.0).a > 0.5) { return uv; }
+        let c = k_canvas(uv);
+        let solid = select(textureSampleLevel(k_layer, k_samp, c, 0.0).a, textureSampleLevel(k_from, k_samp, c, 0.0).a, K_SHOTS);
+        if (solid > 0.5) { return uv; }
     }
     return uv;
 }
@@ -293,6 +311,14 @@ fn layer_wrap(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(fract(uv))); 
 fn layer_hold(uv: vec2f) -> vec4f { return k_get(k_layer, clamp(k_canvas(clamp(uv, vec2f(0.0), vec2f(1.0))), vec2f(0.0), vec2f(1.0))); }
 //# soft
 fn soft(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_layer, uv, radius); }
+//# from_shot
+fn from_shot(uv: vec2f) -> vec4f { return k_get(k_from, k_canvas(uv)); }
+//# to_shot
+fn to_shot(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(uv)); }
+//# soft_from
+fn soft_from(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_from, uv, radius); }
+//# soft_to
+fn soft_to(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_layer, uv, radius); }
 //# behind
 fn behind(uv: vec2f) -> vec4f { return k_get(k_behind, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0))); }
 //# soft_behind

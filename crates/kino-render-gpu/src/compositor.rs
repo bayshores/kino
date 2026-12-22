@@ -6,6 +6,7 @@
 //! multi-sample shutter blur, and zero-copy macOS NV12 IOSurface output.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use bytemuck::Pod;
 use kino_anim::{
@@ -883,6 +884,11 @@ impl GpuCompositor {
             programs: &mut self.programs,
             scene_hash: None,
             program_depth: 0,
+            taken: programs::taken_layers(&tree.nodes, &|id| {
+                !hidden.contains(id) && solo_allow.as_ref().is_none_or(|allow| allow.contains(id))
+            }),
+            asked_for: false,
+            tree_now: None,
         };
 
         render_node_list(
@@ -1282,6 +1288,12 @@ struct NodePassCtx<'a> {
     scene_hash: Option<u64>,
     /// How many programs deep this pass is: a program may read a layer that runs one too.
     program_depth: u8,
+    /// Layers a running transition program draws, so they are not drawn a second time.
+    taken: Rc<HashSet<String>>,
+    /// The next layer is drawn because a program asked for it, even when it is taken.
+    asked_for: bool,
+    /// The scene at this frame's time, sampled when a program first reads other layers.
+    tree_now: Option<Rc<RenderTree>>,
 }
 
 fn dof_blur_for_node(p: &NodePassCtx<'_>, node: &RenderNode) -> f64 {
@@ -1383,8 +1395,11 @@ fn render_node_into(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
+    let asked_for = std::mem::take(&mut p.asked_for);
+    // The shot a transition brings in may itself start from nothing.
+    let change = programs::change_on(node);
     if !node.visible
-        || node.opacity <= 0.0
+        || (node.opacity <= 0.0 && change.is_none())
         || matches!(node.layer_type, LayerType::Audio | LayerType::Camera)
     {
         return Ok(());
@@ -1403,13 +1418,16 @@ fn render_node_into(
     ) {
         return Ok(());
     }
-    if p.hidden.contains(node.id.as_str()) {
+    if p.hidden.contains(node.id.as_str()) || (!asked_for && p.taken.contains(&node.id)) {
         return Ok(());
     }
     if let Some(allow) = p.solo_allow
         && !allow.contains(node.id.as_str())
     {
         return Ok(());
+    }
+    if let Some(index) = change {
+        return programs::run_change(p, enc, node, index, dest, clip);
     }
     if node.reveal.as_ref().is_some_and(|r| r.hidden) {
         return Ok(());

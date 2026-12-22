@@ -87,7 +87,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 - [media](references/media.md): imports, cuts, speed, B-roll; [framing](references/framing.md): crops; [screens](references/screens.md): UI; [recording](references/recording.md): sync.
 - [sound](references/sound.md): DSP rack, ducking, voiceover; [library](references/sound-library.md): SFX, music; [lines](references/lines.md); [captions-beats-sequences](references/captions-beats-sequences.md).
 - [color](references/color.md): linear-HDR, Oklab grades; [cutout](references/cutout.md): cut-outs, track, pin; [tilt](references/tilt.md): 3D; [behaviors](references/behaviors.md).
-- [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md), [drawing](references/drawing.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
+- [programs](references/programs.md): your own GPU effects and transitions; [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md), [drawing](references/drawing.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
 - [check-and-look](references/check-and-look.md): findings and review; [motion](references/motion.md); [taste](references/taste.md); [lettering](references/lettering.md).
 - [direction](references/direction.md): brief; [storyboard](references/storyboard.md); [stops](references/stops.md); [controls](references/controls.md); [dashboard](references/dashboard.md).
 - [ideas](references/ideas.md), [spine](references/spine.md), [techniques](references/techniques.md), [needs](references/needs.md), [viewer](references/viewer.md), [critique](references/critique.md).

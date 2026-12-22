@@ -10,6 +10,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 - `compose {from?:"dna", ref?, optics?, footage:[media or {media, in?, out?}], music?, voice?, treatment?: calm|story|punchy|loud, pace?: promo|velocity, accents?, cards?, cardGap?, lines?, duration?, format?, seed?, title?, end?} or {format?, duration?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, fps?, reduced?, beats:[{recipe, copy or its fields, media?, dur?, slot?, transition?: whip-pan|whip-zoom|whip-spin|subject-matte-wipe|film-burn|match-motion|..., id?, seed?, hero?, region?}], scene?, id?, name?}`
 - `recipe {name, scene?, id?, at?, dur?, slot?, copy or its fields (text, sub, …), media?, look?, brand?, feel?, seed?, align?, enter?, uppercase?, hero?, box?, color?, corner?, role?, reduced?}`
+- `transition {name:"program", code, params?, out, in, scene?, id?, at?, dur?:0.8}` (your own GPU program between two layers, clips or recipes: programs reference)
 - `move {name: whip-pan|whip-zoom|whip-spin|subject-matte-wipe|film-burn|match-motion|<move>, at, align?: land|start|center, dur?, scene?, id?, seed?, reduced?, look?, brand?, …its fields}`
 - `set_brand {name, colors?: {bg, surface, text, accent, accent2}, fonts?: [{family, weight?}] (headlines, then body), logos?: [{media}|{text}], motion?: snappy|smooth|calm}`
 - `remove_brand {name}`
@@ -78,7 +79,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 - `duplicate_scene {scene}`
 - `delete_scene {scene}`
 - `retime {scene, duration} or {scene, snap:"song", from, to, reach?}`
-- `add_sequence {properties: {id?, name}, scenes, transition?, transitions?, background?}`
+- `add_sequence {properties: {id?, name}, scenes, transition?: {type, duration?, …; program: code, params?}, transitions?: [one per join], background?}`
 
 ## Components
 

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use kino_schema::{
-    Cue, CueKind, Document, Layer, LayerType, Rhythm, create_document, create_layer,
+    Animation, Cue, CueKind, Document, Layer, LayerType, Rhythm, create_document, create_layer,
     create_scene_with_id,
 };
 
@@ -1493,6 +1493,58 @@ fn broll_footage_cues_set_cues_and_sequence_work_end_to_end() {
     assert_eq!(seq_doc.scenes.len(), 3);
     assert!(seq_doc.scenes[0].is_component);
     assert!(seq_doc.scenes[1].is_component);
+}
+
+#[test]
+fn a_sequence_joins_its_scenes_with_a_program() {
+    use serde_json::{Value, json};
+    let mut doc = create_document();
+    doc.scenes = vec![
+        kino_schema::create_scene_with_id("s1"),
+        kino_schema::create_scene_with_id("s2"),
+    ];
+    let plan = |transition: Value| {
+        let op = json!({ "scenes": ["s1", "s2"], "transition": transition });
+        plan_sequence(&doc, &serde_json::from_value(op).expect("an op"))
+    };
+    let code = "//! param heat 0..4 = 2\nfn paint(uv: vec2f) -> vec4f { return mix(from_shot(uv), to_shot(uv) * heat, progress); }";
+    let made =
+        plan(json!({ "type": "program", "code": code, "params": { "heat": 3 }, "duration": 0.6 }))
+            .expect("a sequence");
+    let [first, second] = &made.scene.layers[..] else {
+        panic!("two parts");
+    };
+    let effect = |layer: &Layer| {
+        layer.animations.iter().find_map(|a| match a {
+            Animation::Effect(effect) => Some(effect.clone()),
+            _ => None,
+        })
+    };
+    assert!(effect(first).is_none(), "the arriving part carries it");
+    let effect = effect(second).expect("a program");
+    let begins = doc.scenes[0].duration - 0.6;
+    assert_eq!((effect.start, effect.duration), (begins, 0.6));
+    assert_eq!(effect.inputs["from_shot"], first.id);
+    assert_eq!(effect.to["heat"], 3.0);
+
+    for (transition, words) in [
+        (json!("program"), "needs code"),
+        (
+            json!({ "type": "program", "code": code, "ease": "linear" }),
+            "leave out ease",
+        ),
+        (
+            json!({ "type": "program", "code": "fn paint(uv: vec2f) -> vec4f { return layer(uv); }" }),
+            "from_shot(uv)",
+        ),
+        (
+            json!({ "type": "program", "code": "fn paint(uv: vec2f) -> vec4f {\n  return from_shot(uv) * wrong;\n}" }),
+            "line 2",
+        ),
+    ] {
+        let error = plan(transition).expect_err("refused").to_string();
+        assert!(error.contains(words), "{error}");
+    }
 }
 
 // ============================================================================

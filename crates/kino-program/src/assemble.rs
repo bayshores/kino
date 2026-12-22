@@ -7,7 +7,7 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
-use crate::{MAX_CODE, ProgramError};
+use crate::{MAX_CODE, ProgramError, is_shot_input};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
 const ENTRIES: &str = include_str!("entries.wgsl");
@@ -20,6 +20,8 @@ const GIVEN: [&str; 21] = [
     "time", "progress", "duration", "frame", "seed", "size", "aspect", "cell", "bass", "mids",
     "treble", "loud", "hit", "beat", "bar", "beats", "copy", "copies", "normal", "place", "front",
 ];
+/// The two pictures of a transition; a program that names one is a transition.
+const SHOTS: [&str; 4] = ["from_shot", "to_shot", "soft_from", "soft_to"];
 const SOUND: [&str; 9] = [
     "bass", "mids", "treble", "loud", "hit", "beat", "bar", "beats", "band",
 ];
@@ -51,6 +53,14 @@ pub mod binding {
     pub const PAST: u32 = 8;
     pub const INPUTS: u32 = 9;
     pub const FLOW: u32 = 14;
+    pub const FROM: u32 = 15;
+}
+
+/// Whether a dot's `shot` is used, which only a transition has.
+fn sets_shot(bare: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut after = bare.split(".shot").skip(1);
+    after.any(|rest| !rest.starts_with(word))
 }
 
 /// The textures the entry points whose names pass `wanted` reach, one bit per binding.
@@ -217,7 +227,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             code.len()
         )));
     }
-    let header = read_header(code)?;
+    let mut header = read_header(code)?;
     let bare = strip_comments(code);
     if let Some(line) = open_bracket(&bare) {
         return Err(ProgramError::at(line, "this bracket is never matched"));
@@ -229,8 +239,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             format!("no `@` lines: kino supplies the entry points and textures. Write {SHAPES}"),
         ));
     }
+    header.shots |= SHOTS.iter().any(|name| words.contains(name)) || sets_shot(&bare);
     for (line, name) in &names {
-        if GIVEN.contains(name) || name.starts_with("k_") {
+        if GIVEN.contains(name) || SHOTS.contains(name) || name.starts_with("k_") {
             return Err(ProgramError::at(
                 *line,
                 format!("`{name}` is kino's own name; pick another"),
@@ -244,7 +255,11 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         .map(|p| &p.name)
         .chain(header.inputs.iter().map(|i| &i.name))
     {
-        if GIVEN.contains(&name.as_str()) || has(name) {
+        if GIVEN.contains(&name.as_str())
+            || SHOTS.contains(&name.as_str())
+            || is_shot_input(name)
+            || has(name)
+        {
             return Err(ProgramError::new(format!(
                 "`{name}` is already a name in this program; call the setting something else"
             )));
@@ -311,6 +326,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         );
     }
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
+    let _ = writeln!(source, "const K_SHOTS: bool = {};", header.shots);
     let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
     source.push_str("fn k_cover(uv: vec2f) -> f32 { ");
     source.push_str(if header.spill {
@@ -329,7 +345,26 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         source.push_str(if has_paint {
             "fn surface(uv: vec2f) -> vec4f { return paint(uv); }\n"
         } else {
-            "fn surface(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(uv)); }\n"
+            "fn surface(uv: vec2f) -> vec4f { return k_shown(copy % 2.0, k_canvas(uv)); }\n"
+        });
+        // A `paint` that shows only a part of the picture on each copy needs less blur than the
+        // whole picture at that size: where it read tells, and only those pixels run again. No
+        // derivative may follow a `discard`, so a program with one keeps the first answer.
+        source.push_str(if has_paint && !has("discard") {
+            "fn k_surface(uv: vec2f) -> vec4f {
+    k_seen = vec2f(0.0);
+    let first = surface(uv);
+    let x = dpdx(k_seen);
+    let y = dpdy(k_seen);
+    let less = k_blur_of(x, y);
+    if (less < k_lod - 0.05 && dot(x, x) + dot(y, y) > 1e-12) {
+        k_lod = less;
+        return surface(uv);
+    }
+    return first;
+}\n"
+        } else {
+            "fn k_surface(uv: vec2f) -> vec4f { return surface(uv); }\n"
         });
     }
     for (name, body) in blocks(ENTRIES, "//@ ") {

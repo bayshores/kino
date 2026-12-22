@@ -8,8 +8,8 @@ use kino_anim::{
     PROGRAM_EFFECT, background_layer, create_program_animation, definition_of,
     normalize_parameters_of,
 };
-use kino_program::Header;
-use kino_schema::{Animation, Document, EffectAnimation, Layer, Scene};
+use kino_program::{FROM_SHOT, Header, is_shot_input};
+use kino_schema::{Animation, Document, EffectAnimation, KeepStill, Layer, Scene};
 use serde_json::{Map, Value};
 
 use crate::OpsError;
@@ -59,10 +59,58 @@ fn compiles(code: &str, layer: &Layer) -> Result<Arc<Header>, OpsError> {
     kino_program::check(code).map_err(|e| problem(format!("The program on {}: {e}", layer.name)))
 }
 
+/// Whether a transition has its two shots and plays only inside its own time, and whether any
+/// other program was given shots it does not read.
+fn check_shots(
+    effect: &EffectAnimation,
+    header: &Header,
+    layer: &Layer,
+    layers: &[Layer],
+) -> Result<(), OpsError> {
+    let shots = || effect.inputs.iter().filter(|(name, _)| is_shot_input(name));
+    if !header.shots {
+        return match shots().next() {
+            Some((name, _)) => Err(problem(format!(
+                "inputs.{name}: the program on {} is not a transition; its code reads neither from_shot(uv) nor to_shot(uv).",
+                layer.name
+            ))),
+            None => Ok(()),
+        };
+    }
+    if !effect.inputs.contains_key(FROM_SHOT) {
+        return Err(problem(format!(
+            "The program on {} is a transition: say which layer leaves with inputs: {{\"from_shot\": \"<layer>\"}}; {} is the one that arrives.",
+            layer.name, layer.name
+        )));
+    }
+    if effect.keep_still != Some(KeepStill::Off) {
+        return Err(problem(format!(
+            "The transition on {} plays only from its start to its end: leave keepStill \"off\".",
+            layer.name
+        )));
+    }
+    for (name, id) in shots() {
+        if *id == layer.id {
+            return Err(problem(format!(
+                "inputs.{name} is {} itself, which is already the arriving shot.",
+                layer.name
+            )));
+        }
+        if !layers.iter().any(|l| l.id == *id) {
+            return Err(problem(format!(
+                "The transition on {} joins a layer that is not in this scene (inputs.{name}); point it at another layer, or delete the effect.",
+                layer.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the program compiles and every layer it reads is there.
 fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<(), OpsError> {
     let code = effect.code.as_deref().unwrap_or_default();
     let header = compiles(code, layer)?;
+    check_shots(effect, &header, layer, layers)?;
     for input in &header.inputs {
         let Some(id) = effect.inputs.get(&input.name) else {
             return Err(problem(format!(
@@ -87,7 +135,7 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
     if let Some(extra) = effect
         .inputs
         .keys()
-        .find(|name| header.inputs.iter().all(|i| i.name != **name))
+        .find(|name| !is_shot_input(name) && header.inputs.iter().all(|i| i.name != **name))
     {
         return Err(problem(format!(
             "inputs.{extra}: the program has no such input; add a line `//! input {extra}` to its code."
@@ -113,7 +161,7 @@ pub(crate) fn create(
                 "effect \"program\" needs code: WGSL with paint(uv), step(uv), scatter(d) or bend(uv). library {topic:\"effects\", name:\"program\"} shows how to write one.",
             )
         })?;
-    compiles(code, layer)?;
+    let header = compiles(code, layer)?;
     let mut made = create_program_animation(
         code,
         inputs(op, scene)?,
@@ -128,6 +176,9 @@ pub(crate) fn create(
         .get("duration")
         .and_then(Value::as_f64)
         .unwrap_or_else(|| (scene.duration - start).max(0.001));
+    if header.shots {
+        made.keep_still = Some(KeepStill::Off);
+    }
     check(&made, layer, &scene.layers)?;
     Ok(made)
 }

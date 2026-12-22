@@ -28,7 +28,7 @@ struct KDotOut {
     @builtin(position) at: vec4f,
     @location(0) q: vec2f,
     @location(1) @interpolate(flat) color: vec4f,
-    @location(2) @interpolate(flat) home: vec2f,
+    @location(2) @interpolate(flat) home: vec3f,
     @location(3) @interpolate(flat) look: vec4f,
 }
 @vertex
@@ -46,7 +46,8 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     d.pick = k_hash3(shade + vec2f(3.7, 51.3));
     d.home = (vec2f(f32(n % columns), f32(n / columns)) + 0.5) / grid;
     if (K_INK) { d.home = k_spot(fract(d.id + f32(n) * 0.61803399)); }
-    d.color = k_get(k_layer, k_canvas(d.home));
+    d.shot = 0.0;
+    d.color = k_shown(d.shot, k_canvas(d.home));
     d.pos = k_flat(d.home);
     d.size = size.x / grid.x;
     d.stretch = vec2f(1.0, (size.y / grid.y) / d.size);
@@ -58,7 +59,7 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     var out: KDotOut;
     out.q = q;
     out.color = vec4f(d.color.rgb, d.color.a * clamp(d.fade, 0.0, 1.0));
-    out.home = d.home;
+    out.home = vec3f(d.home, d.shot);
     out.look = vec4f(d.round, d.image, clamp(d.fade, 0.0, 1.0), 3.0 / max(d.size * k_u.misc.y, 0.5));
     let corner = k_turn(vec3f(q * d.size * d.stretch, 0.0), d.turn);
     out.at = k_project(d.pos + corner);
@@ -69,7 +70,7 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
 fn k_dot_color(in: KDotOut) -> vec4f {
     var c = in.color;
     if (in.look.y > 0.5) {
-        c = k_get(k_layer, k_canvas(in.home + in.q / k_u.shape.xy));
+        c = k_shown(in.home.z, k_canvas(in.home.xy + in.q / k_u.shape.xy));
         c.a *= in.look.z;
     }
     let r = length(in.q) * 2.0;
@@ -99,6 +100,11 @@ fn fs_dots_clear(in: KDotOut) -> @location(0) vec4f {
     return out;
 }
 //@ mesh
+// The smaller copy of the picture that fits steps this long, in shares of the canvas, per pixel.
+fn k_blur_of(x: vec2f, y: vec2f) -> f32 {
+    let reach = max(length(x * k_u.res.xy), length(y * k_u.res.xy));
+    return clamp(log2(max(reach, 1.0)) - 0.35, 0.0, 6.0);
+}
 struct KMeshOut {
     @builtin(position) at: vec4f,
     @location(0) uv: vec2f,
@@ -134,10 +140,9 @@ fn k_mesh_color(in: KMeshOut) -> vec4f {
     normal = normalize(in.normal);
     front = dot(normal, vec3f(0.0, 0.0, k_u.shape.z) - place) > 0.0;
     if (!front) { normal = -normal; }
-    let c_at = k_canvas(in.uv) * k_u.res.xy;
-    let reach = max(length(dpdx(c_at)), length(dpdy(c_at)));
-    k_lod = clamp(log2(max(reach, 1.0)) - 0.35, 0.0, 6.0);
-    return surface(in.uv);
+    let c_at = k_canvas(in.uv);
+    k_lod = k_blur_of(dpdx(c_at), dpdy(c_at));
+    return k_surface(in.uv);
 }
 @fragment
 fn fs_mesh_solid(in: KMeshOut) -> @location(0) vec4f {
