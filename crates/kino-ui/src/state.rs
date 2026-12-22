@@ -1219,6 +1219,10 @@ pub struct ShareLinkItem {
     pub url: String,
 }
 
+fn on_by_default() -> bool {
+    true
+}
+
 /// Persisted user settings reflected across `Settings` and live UI chrome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsState {
@@ -1289,7 +1293,14 @@ pub struct SettingsState {
     pub screen_rec_ok: bool,
     pub engine_ready: bool,
     // Notify
+    /// Say when an agent stops working and nothing waits for the person.
     pub notify_quiet: bool,
+    /// Questions, saved films and failed renders.
+    #[serde(default = "on_by_default")]
+    pub notify_needs_you: bool,
+    /// Trackpad taps.
+    #[serde(default = "on_by_default")]
+    pub trackpad_taps: bool,
     /// What macOS lets kino show, read from the system.
     pub notify_permission: NotifyState,
     // Storage & caches
@@ -1372,6 +1383,8 @@ impl Default for SettingsState {
             screen_rec_ok: true,
             engine_ready: true,
             notify_quiet: true,
+            notify_needs_you: true,
+            trackpad_taps: true,
             notify_permission: NotifyState::Allowed,
             storage_path: "~/Library/Application Support/kino".to_string(),
             storage_used_label: "420 MB".to_string(),

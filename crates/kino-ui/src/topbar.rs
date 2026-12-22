@@ -13,7 +13,7 @@ use crate::cinema::{ButtonSize, button};
 use crate::components::chevron_down_mark;
 use crate::motion::{presence_keep, presence_w, tween};
 use crate::state::{ActiveRender, AppScreen, AppState, OverlayState, StageMode};
-use crate::theme::{BundledFonts, Geometry, KinoTheme};
+use crate::theme::{Geometry, KinoTheme};
 use crate::ui_rules::{ControlRole, claim_control};
 
 /// Events of the title, its menu, Export and the page strip.
@@ -43,13 +43,7 @@ pub enum TopbarEvent {
 
 /// The project's title and Export. `alone` is true while the side panel is shut: what the panel
 /// would show (a question that waits, Pause and Stop) then stands before the title.
-pub fn render_panel_head<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    alone: bool,
-    on_event: F,
-) -> Div
+pub fn render_panel_head<F>(state: &AppState, theme: &KinoTheme, alone: bool, on_event: F) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -88,7 +82,6 @@ where
         row = row.child(crate::recorder_popover::render_topbar_record_pod(
             state,
             theme,
-            fonts,
             move |_, window, cx| on_rec(TopbarEvent::ToggleRecorderPopover, window, cx),
         ));
     }

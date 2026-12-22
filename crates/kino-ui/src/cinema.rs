@@ -56,12 +56,8 @@ pub fn soft_fill(theme: &KinoTheme) -> Hsla {
 }
 
 /// The marker of the picked option.
-fn marker_fill(theme: &KinoTheme) -> Hsla {
-    if theme.mode.is_dark() {
-        hexa(0xffffff38)
-    } else {
-        hexa(0xffffffd9)
-    }
+fn marker_fill(glow: Hsla, theme: &KinoTheme) -> Hsla {
+    glow.opacity(if theme.mode.is_dark() { 0.46 } else { 0.38 })
 }
 
 /// How strongly a fully lit control shows its color.
@@ -575,6 +571,62 @@ impl RenderOnce for Button {
     }
 }
 
+/// Any clickable box that lights up from inside like a button; made by [`lit_box`].
+#[derive(IntoElement)]
+pub struct LitBox {
+    key: ElementId,
+    el: Stateful<Div>,
+    radius: f32,
+    glow: Hsla,
+    rest: f32,
+    theme: Rc<KinoTheme>,
+    inner: AnyElement,
+}
+
+/// Lights `el` from inside under the pointer, with `inner` drawn over the light and out to the
+/// box's edges. `rest` is how strong the light is with no pointer near. Give `el` its size, fill,
+/// role and click; it is reached by keyboard and shows the same ring as a button.
+pub fn lit_box(
+    key: impl Into<ElementId>,
+    el: Stateful<Div>,
+    radius: f32,
+    glow: Hsla,
+    rest: f32,
+    theme: &KinoTheme,
+    inner: impl IntoElement,
+) -> LitBox {
+    LitBox {
+        key: key.into(),
+        el,
+        radius,
+        glow,
+        rest,
+        theme: Rc::new(*theme),
+        inner: inner.into_any_element(),
+    }
+}
+
+impl RenderOnce for LitBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ring = ink(&self.theme);
+        let el = self
+            .el
+            .relative()
+            .rounded(px(self.radius))
+            .border_2()
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |s| s.border_color(ring));
+        let (radius, glow, rest, theme) = (self.radius, self.glow, self.rest, self.theme);
+        window
+            .with_element_namespace(self.key, |window| {
+                lit(el, radius, glow, rest, &theme, window, cx)
+            })
+            .child(div().absolute().inset(px(-RING)).child(self.inner))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Marks from SVG path data
 // ---------------------------------------------------------------------------
@@ -758,7 +810,7 @@ impl RenderOnce for ChoiceRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme;
         let ink = ink(&theme);
-        let marker = marker_fill(&theme);
+        let marker = marker_fill(self.glow, &theme);
         let (inset, radius) = (4.0, 10.0);
         let pill = move || div().size_full().rounded(px(radius)).bg(marker);
         let (thumb, collector) = sliding_thumb("choice-marker", move |_| pill().into_any_element());

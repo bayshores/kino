@@ -2617,19 +2617,29 @@ async fn waiting_at_launch(
 }
 
 /// Posts what the last command or event brought and takes answered questions away. Nothing is
-/// posted with the setting off, without macOS's permission, or while kino is the front app.
+/// posted with its setting off, without macOS's permission, or while kino is the front app.
 fn send_notices(
     service: &Arc<AgentService>,
     rt: &tokio::runtime::Handle,
     bridge_state: &mut BridgeRuntimeState,
 ) {
     use kino_platform::notify;
-    let out = std::mem::take(&mut bridge_state.notice_outbox);
+    let mut out = std::mem::take(&mut bridge_state.notice_outbox);
     notify::withdraw_notifications(&out.answered);
-    if out.post.is_empty()
-        || !service.dashboard_state().settings().notify.quiet
-        || !notify::can_notify()
-    {
+    if out.post.is_empty() {
+        return;
+    }
+    let wanted = service.dashboard_state().settings().notify;
+    out.post
+        .retain(|notice| notice_wanted(notice.kind, &wanted));
+    if out.post.is_empty() {
+        return;
+    }
+    // The first thing worth telling is when macOS asks the person whether kino may.
+    if notify::notification_permission() == notify::NotifyPermission::NotAsked {
+        notify::request_notifications();
+    }
+    if !notify::can_notify() {
         return;
     }
     let service = Arc::clone(service);
@@ -2649,6 +2659,18 @@ fn send_notices(
             notify::post_notification(notice);
         }
     });
+}
+
+/// Questions, saved films and failed renders follow one switch, on unless the person turned it
+/// off. A finished agent that needs nothing has its own.
+fn notice_wanted(
+    kind: kino_platform::notify::NotifyKind,
+    wanted: &kino_schema::NotifySettings,
+) -> bool {
+    match kind {
+        kino_platform::notify::NotifyKind::Quiet => wanted.quiet,
+        _ => wanted.needs_you,
+    }
 }
 
 /// Queues the notification a finished or failed render brings, if it is one the person waits for.
@@ -8388,6 +8410,9 @@ fn build_synced_settings(
     s.gifski_ok = storage.gifski_ok;
 
     s.notify_quiet = dash.notify.quiet;
+    s.notify_needs_you = dash.notify.needs_you;
+    s.trackpad_taps = dash.notify.taps;
+    kino_platform::set_taps_wanted(s.trackpad_taps);
 
     s.storage_path = data_dir.display().to_string();
     s.storage_used_label = format_bytes(storage.storage_bytes);
@@ -8525,6 +8550,8 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     dst.compute.preview_cache_megabytes = u64::from(ui.preview_cache_mb.clamp(64, 65536));
 
     dst.notify.quiet = ui.notify_quiet;
+    dst.notify.needs_you = ui.notify_needs_you;
+    dst.notify.taps = ui.trackpad_taps;
     dst.sounds.search = ui.web_media_search;
     if !ui.freesound_key.trim().is_empty() {
         dst.sounds.freesound_key = Some(ui.freesound_key.trim().to_string());
@@ -10205,6 +10232,33 @@ mod tests {
         let waits = pending_approvals(&service, None);
         assert_eq!((waits.len(), waits[0].id.as_str()), (1, "Q1"));
         assert_eq!(waits[0].project_id, "p1");
+    }
+
+    #[test]
+    fn questions_saves_and_failures_are_told_unless_turned_off() {
+        use kino_platform::notify::NotifyKind::{Error, Quiet, Request, Saved};
+        let wanted = |stored: Value| {
+            let (settings, dropped) = kino_schema::load_settings(&stored);
+            assert!(dropped.is_empty(), "{dropped:?}");
+            [Request, Saved, Error, Quiet].map(|kind| notice_wanted(kind, &settings.notify))
+        };
+        // Every file kino saved before the switch existed holds "quiet": false.
+        let old = json!({ "notify": { "quiet": false } });
+        assert_eq!(wanted(old), [true, true, true, false]);
+        let off = json!({ "notify": { "quiet": true, "needsYou": false } });
+        assert_eq!(wanted(off), [false, false, false, true]);
+
+        // Both switches survive the way to the file and back.
+        let ui = SettingsState {
+            notify_needs_you: false,
+            trackpad_taps: false,
+            ..SettingsState::default()
+        };
+        let mut dash = kino_schema::DashboardSettings::default();
+        apply_ui_settings_to_schema(&ui, &mut dash);
+        let file = serde_json::to_value(&dash).expect("settings as JSON");
+        let (back, _) = kino_schema::load_settings(&file);
+        assert!(!back.notify.needs_you && !back.notify.taps);
     }
 
     #[test]

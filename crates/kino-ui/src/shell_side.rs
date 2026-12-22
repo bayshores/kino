@@ -209,18 +209,12 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let entity = cx.entity().clone();
-        render_panel_head(
-            &self.state,
-            theme,
-            &self.fonts,
-            alone,
-            move |event, window, cx| {
-                entity.update(cx, |view, cx| {
-                    view.handle_topbar_event(event, window, cx);
-                    cx.notify();
-                });
-            },
-        )
+        render_panel_head(&self.state, theme, alone, move |event, window, cx| {
+            entity.update(cx, |view, cx| {
+                view.handle_topbar_event(event, window, cx);
+                cx.notify();
+            });
+        })
     }
 
     /// The conversation and the composer: the rest of the panel, or its folded rail.

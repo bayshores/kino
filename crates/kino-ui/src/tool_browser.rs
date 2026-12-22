@@ -17,12 +17,13 @@ use gpui::{
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, Frame};
 
-use crate::components::{control_wash, liquid_glass_sheet};
+use crate::components::control_wash;
 use crate::drawer::DrawerEvent;
 use crate::input::render_editable_line;
 use crate::motion::{MotionSpec, entrance, lerp, presence};
+use crate::overlays::overlay_glass_sheet;
 use crate::state::AppState;
-use crate::theme::{BundledFonts, KinoTheme, hexa};
+use crate::theme::{BundledFonts, KinoTheme, hex, hexa};
 
 /// One studio tool. This list is the only one: the browser, the chips, the message the agent
 /// gets and the Home screen's starters all take their names from it.
@@ -458,7 +459,7 @@ where
         cards = cards.child(row);
     }
 
-    liquid_glass_sheet(theme, 12.0)
+    overlay_glass_sheet(theme, 18.0, 0.0)
         .id("tool-browser")
         .role(Role::Group)
         .aria_label("Tools")
@@ -493,7 +494,7 @@ where
 {
     let picture_w = card.width - 2.0 * (RING + RING_GAP);
     let (ink, paper) = (theme.fg0, theme.bg0);
-    let ring = if card.added { ink } else { theme.accent };
+    let ring = if card.added { ink } else { hex(0x5688ee) };
 
     let mut picture = div()
         .relative()

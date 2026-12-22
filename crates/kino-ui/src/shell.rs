@@ -354,6 +354,8 @@ pub struct KinoWorkspaceView {
     timeline_zoom_anim: AnimatedFloat,
     /// How far the stage has grown over the timeline and drawer (`+`): 0 = panes, 1 = stage only.
     stage_max_anim: AnimatedFloat,
+    /// How much of the page is there: it leaves while the recorder's page stands in its place.
+    recorder_behind: AnimatedFloat,
     /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
     stacked_drawer_anim: Option<AnimatedFloat>,
     vault_anim: AnimatedFloat,
@@ -575,6 +577,7 @@ impl KinoWorkspaceView {
             ),
             timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
             stage_max_anim: AnimatedFloat::settled(initial_stage_max, MotionSpec::PANEL_GLIDE),
+            recorder_behind: AnimatedFloat::settled(1.0, MotionSpec::OVERLAY_ENTER),
             stacked_drawer_anim: None,
             vault_anim: AnimatedFloat::settled(
                 if initial_home_vault { 1.0 } else { 0.0 },
@@ -3856,10 +3859,11 @@ impl KinoWorkspaceView {
                 self.focus_text_field(ActiveTextField::RecorderMark, window, cx);
             }
             RecorderEvent::SendMark => {
-                let label = std::mem::take(&mut self.state.recorder_mark_draft);
-                if !label.trim().is_empty() {
-                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
+                let mut label = std::mem::take(&mut self.state.recorder_mark_draft);
+                if label.trim().is_empty() {
+                    label = format!("Mark {}", self.state.recorder_snapshot.marks + 1);
                 }
+                self.send_bridge_cmd(UiCommand::MarkRecording { label });
             }
             RecorderEvent::PauseResume { pause } => {
                 self.send_bridge_cmd(UiCommand::PauseResumeRecording { pause });
@@ -5429,6 +5433,15 @@ impl KinoWorkspaceView {
                 ));
                 self.state.status_flash = Some("Copied brew install ffmpeg gifski.".to_string());
             }
+            SettingsEvent::ToggleNotifyNeedsYou => {
+                self.state.settings.notify_needs_you = !self.state.settings.notify_needs_you;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleTaps => {
+                self.state.settings.trackpad_taps = !self.state.settings.trackpad_taps;
+                kino_platform::set_taps_wanted(self.state.settings.trackpad_taps);
+                self.send_settings_sync();
+            }
             SettingsEvent::ToggleNotifyQuiet => {
                 self.state.settings.notify_quiet = !self.state.settings.notify_quiet;
                 self.send_settings_sync();
@@ -6690,6 +6703,9 @@ impl KinoWorkspaceView {
                 }
             }
             cx.notify();
+        } else if self.state.recorder_popover_open {
+            self.state.recorder_popover_open = false;
+            cx.notify();
         } else if self.state.new_video_popover != NewVideoPopover::None {
             self.set_new_video_popover(NewVideoPopover::None);
             cx.notify();
@@ -7292,6 +7308,23 @@ impl Render for KinoWorkspaceView {
             .animate_to(stage_max, crate::motion::now(), reduce_motion);
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
+        let recorder_page = self.state.recorder_popover_open
+            && !self.state.recorder_snapshot.active
+            && !self.state.recording;
+        if recorder_page == (self.recorder_behind.target() > 0.5) {
+            // The control that had the keyboard goes with its page; Escape must still arrive.
+            window.focus(&self.focus_handle, cx);
+        }
+        self.recorder_behind.animate_to(
+            if recorder_page { 0.0 } else { 1.0 },
+            crate::motion::now(),
+            reduce_motion,
+        );
+        // One page is gone before the other comes, so their words never stand over each other.
+        let gone_by = if recorder_page { 0.5 } else { 0.9 };
+        let behind = ((self.recorder_behind.sample(window, reduce_motion) - gone_by)
+            / (1.0 - gone_by))
+            .max(0.0);
 
         let theme = self.theme();
         let is_new_video = self.state.screen == AppScreen::YourVideo
@@ -7307,8 +7340,10 @@ impl Render for KinoWorkspaceView {
         // No bottom status band: project facts and checks live in Director notes, and short
         // confirmations show as a toast that leaves on its own.
         // The editor takes the whole window; the other pages have a strip of buttons on top.
+        // Settings takes it too: an open panel stands over the strip.
         let in_editor = self.state.screen == AppScreen::YourVideo && !is_new_video;
-        let body_h = if in_editor {
+        let in_settings = matches!(self.state.screen, AppScreen::Settings(_));
+        let body_h = if in_editor || in_settings {
             viewport_h
         } else {
             (viewport_h - Geometry::TOPBAR_H).max(200.0)
@@ -7317,7 +7352,7 @@ impl Render for KinoWorkspaceView {
 
         let strip = (!in_editor).then(|| {
             let entity = cx.entity().clone();
-            render_page_strip(
+            div().opacity(behind).child(render_page_strip(
                 &self.state,
                 &theme,
                 viewport_w,
@@ -7328,7 +7363,7 @@ impl Render for KinoWorkspaceView {
                         cx.notify();
                     });
                 },
-            )
+            ))
         });
         self.toast_stage_box = None;
         let raw_body = self.render_body(&theme, viewport_w, viewport_h, body_h, window, cx);
@@ -7343,7 +7378,7 @@ impl Render for KinoWorkspaceView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .opacity(page_alpha)
+            .opacity(page_alpha * behind)
             .mt(px(body_offset_y))
             .child(raw_body);
         let body = self.grow_page(body, &theme, viewport_w, viewport_h, window);
@@ -7730,6 +7765,10 @@ impl Render for KinoWorkspaceView {
             root = root
                 .child(body)
                 .child(div().absolute().top_0().left_0().right_0().children(strip));
+        } else if in_settings {
+            root = root
+                .child(div().absolute().top_0().left_0().right_0().children(strip))
+                .child(body);
         } else {
             root = root.children(strip).child(body);
         }
@@ -7840,11 +7879,12 @@ impl Render for KinoWorkspaceView {
             root = root.child(overlay_el);
         }
         let rec_entity = cx.entity().clone();
-        if let Some(rec_pop) = crate::recorder_popover::render_recorder_popover(
+        root = root.child(crate::recorder_popover::render_recorder_popover(
             &self.state,
             &theme,
             &self.fonts,
             viewport_w,
+            viewport_h,
             self.active_field == ActiveTextField::RecorderMark,
             move |event, window, cx| {
                 rec_entity.update(cx, |view, cx| {
@@ -7852,9 +7892,7 @@ impl Render for KinoWorkspaceView {
                     cx.notify();
                 });
             },
-        ) {
-            root = root.child(rec_pop);
-        }
+        ));
         let wipe = self.theme_wipe_overlay(window, cx);
         self.last_frame_had_theme_wipe = wipe.is_some();
         if let Some(wipe) = wipe {
@@ -8057,7 +8095,7 @@ mod tests {
     #[gpui::test]
     fn one_click_picks_the_home_background(cx: &mut gpui::TestAppContext) {
         let mut state = AppState::demo_populated();
-        state.screen = AppScreen::Settings(SettingsSection::General);
+        state.screen = AppScreen::Settings(SettingsSection::Home);
         state.settings.stage_mode = StageBackgroundMode::Rotate;
         state.settings.reduce_motion = true;
         let (view, cx) = cx.add_window_view(|_, cx| {
