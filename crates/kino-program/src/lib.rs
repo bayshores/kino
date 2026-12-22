@@ -10,11 +10,13 @@ pub mod grow;
 mod guard;
 mod header;
 mod identity;
+mod times;
 
 pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
 pub use grow::{Form, Grown, Wish, breed, grow, mutate};
 pub use header::{Header, Input, Param, ParamKind, Units, read_color, read_header};
 pub use identity::{code_id, shape_id};
+pub use times::{LEAVING, MAX_KEPT, Ring, TIME_SOURCES, Times};
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,7 +31,7 @@ pub const MAX_INPUTS: usize = 4;
 /// that leave, `to_shot_2`, ... the ones that arrive beside the layer the effect is on.
 pub const FROM_SHOT: &str = "from_shot";
 pub const TO_SHOT: &str = "to_shot";
-/// How many earlier frames `before()` reaches.
+/// How many earlier frames `before()` reaches, and later ones `after()`.
 pub const MAX_HISTORY: u32 = 48;
 /// How many dots one program scatters.
 pub const MAX_DOTS: u32 = 1_000_000;

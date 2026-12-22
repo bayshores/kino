@@ -31,6 +31,9 @@ struct KinoFrame {
     in_canvas: array<mat3x3f, 4>,
     in_local: array<mat3x3f, 4>,
     params: array<vec4f, 32>,
+    // of each picture read at other moments: its first place in the kept frames, how many it has
+    // there, and which of them is the newest that is not later than now
+    times: array<vec4f, 6>,
 }
 
 @group(0) @binding(0) var<uniform> k_u: KinoFrame;
@@ -80,6 +83,19 @@ var<private> k_moves1: bool;
 var<private> k_moves2: bool;
 var<private> k_moves3: bool;
 var<private> k_moves4: bool;
+// The same for a picture's earlier and later frames: this layer's, each input's, the leaving shot's.
+var<private> k_back0: bool;
+var<private> k_back1: bool;
+var<private> k_back2: bool;
+var<private> k_back3: bool;
+var<private> k_back4: bool;
+var<private> k_back5: bool;
+var<private> k_ahead0: bool;
+var<private> k_ahead1: bool;
+var<private> k_ahead2: bool;
+var<private> k_ahead3: bool;
+var<private> k_ahead4: bool;
+var<private> k_ahead5: bool;
 // where the surface last read a picture
 var<private> k_seen: vec2f;
 
@@ -306,22 +322,49 @@ fn k_project(p: vec3f) -> vec4f {
     let c = k_u.to_canvas * vec3f(p.xy / size + 0.5 * w, w);
     return vec4f(2.0 * c.x - c.z, c.z - 2.0 * c.y, (c.z - 0.02) * 1.0008, c.z);
 }
-fn k_past_at(ago: f32, uv: vec2f) -> vec4f {
-    let c = k_canvas(uv);
+// The frame `back` beats before the newest kept one that is not later than now (after it, below 0).
+fn k_kept(s: i32, back: f32, c: vec2f) -> vec4f {
+    let ring = k_u.times[s];
+    return textureSampleLevel(k_past, k_samp, c, i32(ring.x + (ring.z - back + ring.y) % ring.y), 0.0);
+}
+// Picture s as it was `ago` seconds before; `now` is the same picture as it is.
+fn k_past_of(s: i32, now: texture_2d<f32>, ago: f32, c: vec2f) -> vec4f {
     let count = max(k_u.field.z, 1.0);
-    // the newest kept frame is a little old itself: in between, the layer as it is now fills in
+    // the newest kept frame is a little old itself: in between, the picture as it is now fills in
     let since = max(ago, 0.0) - k_u.past.x;
     if (since < 0.0) {
-        let newest = textureSampleLevel(k_past, k_samp, c, i32(k_u.past.y), 0.0);
-        let now = textureSampleLevel(k_layer, k_samp, c, 0.0);
-        return k_read(mix(now, newest, clamp(1.0 + since / max(k_u.past.x, 1e-5), 0.0, 1.0))) * k_inside(c);
+        let part = k_between(clamp(1.0 + since / max(k_u.past.x, 1e-5), 0.0, 1.0));
+        return k_read(mix(textureSampleLevel(now, k_samp, c, 0.0), k_kept(s, 0.0, c), part)) * k_inside(c);
     }
-    let at = min(since / max(k_u.field.w, 1e-4), count - 1.0);
+    let at = k_nearest(min(since / max(k_u.field.w, 1e-4), count - 1.0));
     let lo = floor(at);
     let hi = min(lo + 1.0, count - 1.0);
-    let a = textureSampleLevel(k_past, k_samp, c, i32((k_u.past.y - lo + count) % count), 0.0);
-    let b = textureSampleLevel(k_past, k_samp, c, i32((k_u.past.y - hi + count) % count), 0.0);
-    return k_read(mix(a, b, at - lo)) * k_inside(c);
+    return k_read(mix(k_kept(s, lo, c), k_kept(s, hi, c), at - lo)) * k_inside(c);
+}
+// Picture s as it will be `ahead` seconds from now.
+fn k_next_of(s: i32, now: texture_2d<f32>, ahead: f32, c: vec2f) -> vec4f {
+    let count = max(k_u.field.z, 1.0);
+    let every = max(k_u.field.w, 1e-4);
+    let first = max(every - k_u.past.x, 1e-5);
+    let since = max(ahead, 0.0) - first;
+    if (since < 0.0) {
+        let part = k_between(clamp(1.0 + since / first, 0.0, 1.0));
+        return k_read(mix(textureSampleLevel(now, k_samp, c, 0.0), k_kept(s, -1.0, c), part)) * k_inside(c);
+    }
+    let at = k_nearest(min(since / every, count - 1.0));
+    let lo = floor(at);
+    let hi = min(lo + 1.0, count - 1.0);
+    return k_read(mix(k_kept(s, -1.0 - lo, c), k_kept(s, -1.0 - hi, c), at - lo)) * k_inside(c);
+}
+// `sharp` shows the nearer of two frames instead of a mix. A little over half, so a moment right
+// between two of them does not flicker.
+fn k_nearest(at: f32) -> f32 {
+    if (K_SHARP) { return floor(at + 0.51); }
+    return at;
+}
+fn k_between(part: f32) -> f32 {
+    if (K_SHARP) { return floor(part + 0.51); }
+    return part;
 }
 
 // A liquid's velocity along the canvas (scene units a second), and where it came from last step.
@@ -366,7 +409,17 @@ fn behind(uv: vec2f) -> vec4f { return k_get(k_behind, clamp(k_canvas(uv), vec2f
 //# soft_behind
 fn soft_behind(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_behind, uv, radius); }
 //# before
-fn before(ago: f32, uv: vec2f) -> vec4f { return k_past_at(ago, uv); }
+fn before(ago: f32, uv: vec2f) -> vec4f { k_back0 = true; return k_past_of(0, k_layer, ago, k_canvas(uv)); }
+//# after
+fn after(ahead: f32, uv: vec2f) -> vec4f { k_ahead0 = true; return k_next_of(0, k_layer, ahead, k_canvas(uv)); }
+//# to_shot_before
+fn to_shot_before(ago: f32, uv: vec2f) -> vec4f { k_back0 = true; return k_past_of(0, k_layer, ago, k_canvas(uv)); }
+//# to_shot_after
+fn to_shot_after(ahead: f32, uv: vec2f) -> vec4f { k_ahead0 = true; return k_next_of(0, k_layer, ahead, k_canvas(uv)); }
+//# from_shot_before
+fn from_shot_before(ago: f32, uv: vec2f) -> vec4f { k_back5 = true; return k_past_of(5, k_from, ago, k_canvas(uv)); }
+//# from_shot_after
+fn from_shot_after(ahead: f32, uv: vec2f) -> vec4f { k_ahead5 = true; return k_next_of(5, k_from, ahead, k_canvas(uv)); }
 //# edge
 fn edge(uv: vec2f) -> f32 { return textureSampleLevel(k_edge, k_samp, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0)), 0.0).x; }
 //# depth

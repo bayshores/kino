@@ -32,7 +32,7 @@ fn every_library_function_and_form_compiles() {
            let b = palette(a.x, vec3f(0.5), vec3f(0.5), vec3f(1.0), vec3f(0.0)) + hsv(a.y, 1.0, 1.0) + oklch(0.7, 0.1, 2.0) + hash3(uv);\n\
            let c = edge(uv) + depth(uv) + band(3) + fbm(uv) + fbm3(vec3f(uv, 1.0)) + noise3(vec3f(uv, time)) + hash(uv) + hash1(1.0);\n\
            let d = smin(circle(uv, 0.2), rect(uv, vec2f(0.1), 0.02), 0.1) + line(uv, vec2f(0.0), vec2f(1.0)) + spring(1.0) + remap(c, 0.0, 1.0, 0.0, 2.0) + ease_in(1.0) + ease_out(1.0) + ease_both(1.0);\n\
-           let e = over(before(0.1, uv), behind(uv)) + soft(uv, 9.0) + soft_behind(uv, 9.0) + state2(uv) + layer_mirror(uv) + layer_wrap(uv) + layer_hold(uv) + other(uv) + other_fit(uv);\n\
+           let e = over(before(0.1, uv) + after(0.1, uv), behind(uv)) + soft(uv, 9.0) + soft_behind(uv, 9.0) + state2(uv) + layer_mirror(uv) + layer_wrap(uv) + layer_hold(uv) + other(uv) + other_fit(uv);\n\
            return vec4f(lit(b, normal, vec3f(0.0, -1.0, 1.0)) * d + TAU * PI, lum(e.rgb));\n\
          }",
     )
@@ -51,6 +51,46 @@ fn only_the_pictures_whose_motion_is_read_are_measured() {
     assert_eq!((program.step_moves, program.draw_moves), (0b100, 0b011));
     let still = compile("fn paint(uv: vec2f) -> vec4f { return layer(uv); }").unwrap();
     assert_eq!((still.step_moves, still.draw_moves), (0, 0));
+}
+
+#[test]
+fn only_the_pictures_read_at_other_moments_are_kept() {
+    let paint = |head: &str, body: &str| {
+        compile(&format!(
+            "//! input clip\n//! input other\n//! history {head}\nfn paint(uv: vec2f) -> vec4f {{ return {body}; }}"
+        ))
+    };
+    let program = paint(
+        "24 every 0.2 sharp",
+        "before(1.0, uv) + other_after(0.5, uv)",
+    )
+    .unwrap();
+    let (header, times) = (&program.header, &program.times);
+    assert!(header.sharp && header.every == 0.2 && !header.shots);
+    assert_eq!((times.back, times.ahead), (0b1, 0b100));
+    let rings = times.rings(24);
+    assert_eq!(
+        (times.kept(24), rings[0].slots, rings[2].first),
+        (48, 24, 24)
+    );
+    // Both ways and every named form read.
+    let every = "after(0.1, uv) + clip_before(0.1, uv) + clip_after(0.1, uv) + clip_fit_before(0.1, uv) + clip_fit_after(0.1, uv)";
+    assert!(paint("48", every).is_ok());
+    let refused = paint(
+        "48",
+        &format!("{every} + before(0.1, uv) + other_before(0.1, uv)"),
+    );
+    let says = refused.unwrap_err().to_string();
+    assert!(
+        says.contains("240 frames (at most 192)") && says.contains("history 38"),
+        "{says}"
+    );
+    assert_eq!(paint("24 evry 0.2", "layer(uv)").unwrap_err().line, Some(3));
+    let stepped = compile("fn step(uv: vec2f) -> vec4f { return after(0.1, uv); }").unwrap_err();
+    assert!(
+        stepped.message.contains("`after` works in paint"),
+        "{stepped}"
+    );
 }
 
 #[test]
@@ -123,6 +163,7 @@ fn a_program_that_names_a_shot_is_a_transition() {
         "fn bend(uv: vec2f) -> vec3f { return flat_at(uv) + soft_to(uv, 4.0).rgb; }",
         "fn bend(uv: vec2f) -> vec3f { return flat_at(uv); }\nfn paint(uv: vec2f) -> vec4f { if (uv.x > progress) { discard; } return to_shot(uv); }",
         "fn step(uv: vec2f) -> vec4f { return was(uv) + from_shot(uv); }",
+        "fn paint(uv: vec2f) -> vec4f { return from_shot_before(0.2, uv) + from_shot_after(0.2, uv) + to_shot_before(0.2, uv) + to_shot_after(0.2, uv); }",
     ] {
         let program = compile(code).unwrap_or_else(|e| panic!("{e}\n{code}"));
         assert!(program.header.shots, "{code}");

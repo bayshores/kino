@@ -7,6 +7,7 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
+use crate::times::Times;
 use crate::{MAX_CODE, MAX_DOTS, ProgramError, is_shot_input};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
@@ -21,7 +22,16 @@ const GIVEN: [&str; 21] = [
     "treble", "loud", "hit", "beat", "bar", "beats", "copy", "copies", "normal", "place", "front",
 ];
 /// The two pictures of a transition; a program that names one is a transition.
-const SHOTS: [&str; 4] = ["from_shot", "to_shot", "soft_from", "soft_to"];
+const SHOTS: [&str; 8] = [
+    "from_shot",
+    "to_shot",
+    "soft_from",
+    "soft_to",
+    "from_shot_before",
+    "from_shot_after",
+    "to_shot_before",
+    "to_shot_after",
+];
 const SOUND: [&str; 6] = ["bass", "mids", "treble", "loud", "hit", "band"];
 const BEAT: [&str; 3] = ["beat", "bar", "beats"];
 const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f, \
@@ -46,6 +56,8 @@ pub struct Program {
     /// The pictures whose motion they read: bit 0 this layer's, bit 1 the first input's, and on.
     pub step_moves: u32,
     pub draw_moves: u32,
+    /// The pictures the drawing functions read at other moments.
+    pub times: Times,
 }
 
 /// Binding numbers in prelude.wgsl.
@@ -66,10 +78,18 @@ fn sets_shot(bare: &str) -> bool {
     after.any(|rest| !rest.starts_with(word))
 }
 
-/// What the entry points whose names pass `wanted` reach: textures, one bit per binding, and
-/// motion, one bit per picture.
-fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool) -> (u32, u32) {
-    let (mut bits, mut moves) = (0, 0);
+/// What some entry points reach: textures, one bit per binding, and motion and other moments, one
+/// bit per picture.
+#[derive(Default)]
+struct Reads {
+    bits: u32,
+    moves: u32,
+    times: Times,
+}
+
+/// What the entry points whose names pass `wanted` reach.
+fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool) -> Reads {
+    let mut out = Reads::default();
     for (i, entry) in module.entry_points.iter().enumerate() {
         if !wanted(&entry.name) {
             continue;
@@ -83,14 +103,22 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
             if let Some(bound) = &global.binding {
                 // Group 1 holds a text program's own letters, which are always there.
                 if bound.group == 0 {
-                    bits |= 1 << bound.binding;
+                    out.bits |= 1 << bound.binding;
                 }
-            } else if let Some(Ok(n)) = name.strip_prefix("k_moves").map(str::parse::<u32>) {
-                moves |= 1 << n;
+                continue;
+            }
+            for (mark, marked) in [
+                ("k_moves", &mut out.moves),
+                ("k_back", &mut out.times.back),
+                ("k_ahead", &mut out.times.ahead),
+            ] {
+                if let Some(Ok(n)) = name.strip_prefix(mark).map(str::parse::<u32>) {
+                    *marked |= 1 << n;
+                }
             }
         }
     }
-    (bits, moves)
+    out
 }
 
 /// `code` with comments blanked (newlines kept, so lines still count the same).
@@ -366,10 +394,30 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
              fn {name}_fit_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_in({i}, uv); }}",
             n = i + 1
         );
+        for (form, at) in [
+            ("", "k_canvas(uv)".to_string()),
+            ("_fit", format!("k_canvas_in({i}, uv)")),
+        ] {
+            for (way, mark, read) in [
+                ("before", "k_back", "k_past_of"),
+                ("after", "k_ahead", "k_next_of"),
+            ] {
+                let named = format!("{name}{form}_{way}");
+                // A program that already has a function or a setting of this name keeps its own.
+                if !taken(&named) {
+                    let _ = writeln!(
+                        source,
+                        "fn {named}(seconds: f32, uv: vec2f) -> vec4f {{ {mark}{n} = true; return {read}({n}, k_in{i}, seconds, {at}); }}",
+                        n = i + 1
+                    );
+                }
+            }
+        }
     }
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
     let _ = writeln!(source, "const K_SHOTS: bool = {};", header.shots);
     let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
+    let _ = writeln!(source, "const K_SHARP: bool = {};", header.sharp);
     source.push_str("fn k_cover(uv: vec2f, c: vec2f) -> f32 {\n");
     source.push_str(if header.spill {
         "    return 1.0;\n}\n"
@@ -493,16 +541,23 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             place(line, text)
         })?;
     let uses = |list: &[&str]| list.iter().any(|w| words.contains(w) && !has(w));
-    let (step_reads, step_moves) = reads(&module, &info, |name| name.starts_with("fs_step"));
-    let (draw_reads, draw_moves) = reads(&module, &info, |name| !name.starts_with("fs_step"));
-    for (bit, name) in [(binding::BEHIND, "behind"), (binding::PAST, "before")] {
-        if step_reads & (1 << bit) != 0 {
+    let stepped = reads(&module, &info, |name| name.starts_with("fs_step"));
+    let drawn = reads(&module, &info, |name| !name.starts_with("fs_step"));
+    let later = stepped.times.ahead != 0 && stepped.times.back == 0;
+    for (bit, name) in [
+        (binding::BEHIND, "behind"),
+        (binding::PAST, if later { "after" } else { "before" }),
+    ] {
+        if stepped.bits & (1 << bit) != 0 {
             return Err(ProgramError::new(format!(
                 "`{name}` works in paint, scatter and bend; `step` remembers through `was`"
             )));
         }
     }
-    header.depth = (step_reads | draw_reads) & (1 << binding::DEPTH) != 0;
+    let mut times = drawn.times;
+    times.shots = SHOTS[4..].iter().any(|name| words.contains(name));
+    times.check(header.history)?;
+    header.depth = (stepped.bits | drawn.bits) & (1 << binding::DEPTH) != 0;
     header.hears_sound = uses(&SOUND);
     header.hears_beat = uses(&BEAT);
     Ok(Program {
@@ -511,10 +566,11 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         has_force,
         has_scatter,
         has_bend,
-        step_reads,
-        draw_reads,
-        step_moves,
-        draw_moves,
+        step_reads: stepped.bits,
+        draw_reads: drawn.bits,
+        step_moves: stepped.moves,
+        draw_moves: drawn.moves,
+        times,
         header,
         module,
         info,

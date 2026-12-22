@@ -24,8 +24,8 @@ use crate::gpu_context::{RenderTarget, block_on_simple};
 const KEPT_PROGRAMS: usize = 64;
 /// Bytes of simulation states kept per compositor, oldest out first.
 const KEPT_STATE_BYTES: u64 = 384 * 1024 * 1024;
-/// Bytes of earlier frames kept per compositor, and the most one ring of them takes: longer ones
-/// hold smaller frames.
+/// Bytes of earlier and later frames kept per compositor, and the most one program's take: longer
+/// ones hold smaller frames.
 const KEPT_PASTS_BYTES: u64 = 1024 * 1024 * 1024;
 const KEPT_PAST_BYTES: u64 = 256 * 1024 * 1024;
 /// The last ticks kept of a state that another program reads a little behind.
@@ -65,6 +65,7 @@ pub(crate) struct ProgramFrame {
     pub in_canvas: [Warp; 4],
     pub in_local: [Warp; 4],
     pub params: [[f32; 4]; kino_program::MAX_PARAMS],
+    pub times: [[f32; 4]; kino_program::TIME_SOURCES],
 }
 
 /// The pictures one pass reads; anything left out is an empty picture.
@@ -138,8 +139,8 @@ pub(crate) struct ProgramStore {
     flows: Option<FlowStore>,
 }
 
-/// The earlier frames `before()` reads: a ring of pictures, each on a fixed beat of the clock, so
-/// the next output frame reuses all but the newest.
+/// The frames `before()` and `after()` read: rings of pictures, each on a fixed beat of the clock,
+/// so the next output frame reuses all but the newest.
 pub(crate) struct Past {
     pub texture: wgpu::Texture,
     pub size: [u32; 3],

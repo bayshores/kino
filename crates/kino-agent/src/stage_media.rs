@@ -156,6 +156,9 @@ struct Opened {
     gifs: LruCache<FileStamp, GifDecoder>,
     facts: HashMap<FileStamp, ClipFacts>,
     clips: Vec<OpenClip>,
+    /// Decoders started and frames read from them.
+    #[cfg(test)]
+    decoded: (usize, usize),
     problems: BTreeSet<String>,
     /// Layer names by id, for what `problems` says.
     names: HashMap<String, String>,
@@ -215,6 +218,8 @@ impl StageMedia {
                 gifs: LruCache::new(entries(8)),
                 facts: HashMap::new(),
                 clips: Vec::new(),
+                #[cfg(test)]
+                decoded: (0, 0),
                 problems: BTreeSet::new(),
                 names: HashMap::new(),
                 interpolations: HashMap::new(),
@@ -566,31 +571,47 @@ impl StageMedia {
         src: &str,
     ) -> Result<DecodedClipFrame, String> {
         let unreadable = |e: RenderError| format!("{src} could not be read: {e}");
-        let at = opened.clips.iter().position(|clip| {
+        let fits = |clip: &OpenClip| {
             clip.layer_id == layer_id
                 && clip.file == *file
                 && big_enough(clip.size, need, facts.size)
-        });
-        let ready = at.filter(|&i| {
-            let clip = &opened.clips[i];
-            let ahead = (facts.fps * READ_AHEAD_SECONDS) as usize;
-            clip.ring.iter().any(|(n, _)| *n == wanted)
-                || (wanted >= clip.next_frame && wanted - clip.next_frame <= ahead)
-        });
-        let index = match ready {
+        };
+        let ahead = (facts.fps * READ_AHEAD_SECONDS) as usize;
+        // The decoder that has the frame, else the one with the fewest frames left to it.
+        let left = |clip: &OpenClip| {
+            if clip.ring.iter().any(|(n, _)| *n == wanted) {
+                return Some(0);
+            }
+            let left = wanted.checked_sub(clip.next_frame)?;
+            (left <= ahead).then_some(left + 1)
+        };
+        let ready = (0..opened.clips.len())
+            .filter(|&i| fits(&opened.clips[i]))
+            .filter_map(|i| Some((left(&opened.clips[i])?, i)))
+            .min();
+        let index = match ready.map(|(_, index)| index) {
             Some(index) => index,
             None => {
                 // A short step back is reverse playback or scrubbing: start a little earlier, so
                 // the frames before this one are already decoded.
                 let room = ring_frames(need);
-                let back = at
-                    .map(|i| opened.clips[i].asked)
-                    .filter(|&asked| wanted < asked && asked - wanted <= room)
-                    .map_or(0, |_| room - 1);
-                let start = wanted.saturating_sub(back);
-                opened
+                let stepped_back = opened
                     .clips
-                    .retain(|c| c.layer_id != layer_id && c.used.elapsed() < IDLE_CLIP);
+                    .iter()
+                    .any(|c| fits(c) && wanted < c.asked && c.asked - wanted <= room);
+                let start = wanted.saturating_sub(if stepped_back { room - 1 } else { 0 });
+                // A program may read a clip at two moments, now and later: the decoder last used
+                // stays beside the new one, or the two would start again on every frame.
+                let last = opened
+                    .clips
+                    .iter()
+                    .filter(|c| fits(c))
+                    .map(|c| c.used)
+                    .max();
+                opened.clips.retain(|c| {
+                    let stays = c.layer_id != layer_id || (fits(c) && Some(c.used) == last);
+                    stays && c.used.elapsed() < IDLE_CLIP
+                });
                 while opened.clips.len() >= MAX_OPEN_CLIPS {
                     let oldest = (0..opened.clips.len()).min_by_key(|&i| opened.clips[i].used);
                     opened.clips.swap_remove(oldest.expect("not empty"));
@@ -606,6 +627,10 @@ impl StageMedia {
                 };
                 let decoder =
                     FfmpegPipeDecoder::open(&self.ffmpeg, path, &options).map_err(unreadable)?;
+                #[cfg(test)]
+                {
+                    opened.decoded.0 += 1;
+                }
                 opened.clips.push(OpenClip {
                     layer_id: layer_id.to_string(),
                     file: file.clone(),
@@ -632,6 +657,10 @@ impl StageMedia {
             }
             clip.ring.push_back((clip.next_frame, Arc::new(frame.data)));
             clip.next_frame += 1;
+            #[cfg(test)]
+            {
+                opened.decoded.1 += 1;
+            }
         }
         let rgba = clip.ring.iter().find(|(n, _)| *n == wanted);
         let Some((_, rgba)) = rgba else {
@@ -1289,6 +1318,53 @@ pub(crate) mod tests {
         assert!(
             problems.len() == 1 && problems[0].contains("Photo"),
             "{problems:?}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_clip_read_now_earlier_and_later_does_not_start_its_decoder_again() {
+        let root = std::env::temp_dir().join(format!("kino-stage-{}", uuid::Uuid::new_v4()));
+        let library = MediaLibrary::open(root.join("media")).unwrap();
+        let file = root.join("clip.mp4");
+        // Every frame is a gray of its own.
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=black:s=64x64:r=30:d=6,format=gray,geq=lum=16+N,format=yuv420p")
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let made = crate::media_import::import_media_file(&library, &file, None, None)
+            .await
+            .unwrap();
+        let src = made.record.src.clone().unwrap();
+        let media = StageMedia::new(&library);
+        let level = |frame: usize| {
+            let time = frame as f64 / 30.0;
+            let shown = media.clip_frame("clip", &src, time, (64, 64)).unwrap();
+            i32::from(shown.rgba[(32 * 64 + 32) * 4])
+        };
+        // What a program with 48 earlier and 48 later frames asks for, more than one decoder
+        // keeps: all of them first, then the frame shown now and the one that comes into reach.
+        let mut seen = vec![(50, level(50))];
+        seen.extend((3..=98).map(|n| (n, level(n))));
+        for now in 51..=90 {
+            seen.extend([now, now + 48].map(|n| (n, level(n))));
+        }
+        for (frame, level) in seen {
+            let right = 16 + frame as i32;
+            assert!(
+                (level - right).abs() <= 1,
+                "frame {frame} is {level}, not {right}"
+            );
+        }
+        let (started, read) = media.opened().decoded;
+        // One decoder follows the frame shown now, the other the one that comes into reach.
+        assert_eq!(
+            (started, read),
+            (2, 177),
+            "decoders started and frames read"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
