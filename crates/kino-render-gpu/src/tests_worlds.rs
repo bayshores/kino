@@ -111,6 +111,36 @@ fn a_lens_blurs_a_drawn_place_by_distance_as_much_as_it_blurs_a_layer() {
 }
 
 #[test]
+fn a_blurred_edge_in_a_place_hides_a_sharp_layer_softly() {
+    // A dark wall close to the eye covers the left half, a white board far behind it is in focus.
+    let wall = format!(
+        "{PLAIN}fn skin(p: vec3f, n: vec3f) -> vec4f {{ return vec4f(0.0, 0.0, 0.0, 0.0); }}\n\
+         fn sun() -> vec3f {{ return vec3f(1.0, 0.0, -0.1); }}\n\
+         fn solid(p: vec3f) -> f32 {{ return block(p - vec3f(-840.0, 90.0, 0.0), vec3f(1000.0, 2000.0, 0.5), 0.0); }}"
+    );
+    let board = card(
+        "board",
+        "#ffffff",
+        [-2000.0, -2000.0, 300.0, 4500.0, 4000.0],
+    );
+    let mut doc = room([0.0; 5], vec![place(&wall), board]);
+    let row = |doc: &Document| -> Vec<u8> {
+        let frame = picture(doc);
+        (0..320).map(|x| at(&frame, x, 90)[0]).collect()
+    };
+    let gray = |row: &[u8]| row.iter().filter(|v| (26..230).contains(*v)).count();
+    let sharp = row(&doc);
+    assert!(gray(&sharp) <= 2, "no lens: {sharp:?}");
+    let lens = doc.scenes[0].layers[0].camera.as_mut().expect("the camera");
+    (lens.focus_distance, lens.aperture_fstop, lens.dof_strength) = (300.0, 1.4, 1.0);
+    let soft = row(&doc);
+    assert!(gray(&soft) > 12, "with it: {soft:?}");
+    assert!(soft[100] < 20 && soft[220] > 235, "{soft:?}");
+    let jump = soft.windows(2).map(|p| p[0].abs_diff(p[1])).max();
+    assert!(jump < Some(60), "no hard cut: {soft:?}");
+}
+
+#[test]
 fn what_is_nearer_in_a_place_hides_a_layer_and_a_flat_title_stays_on_top() {
     // One ball in front of the board and one behind it.
     let balls = format!(

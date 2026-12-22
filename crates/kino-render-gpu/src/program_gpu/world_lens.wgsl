@@ -57,6 +57,9 @@ fn fs_lens(@builtin(position) at: vec4f) -> @location(0) vec4f {
     // What is about as far as this pixel or farther, averaged; and what is nearer, laid over it.
     var back = own * 0.5;
     var weight = 0.5;
+    var past = vec4f(0.0);
+    var past_near = 0.0;
+    var past_all = 0.0;
     var front = vec4f(0.0);
     var cover = 0.0;
     for (var i = 0; i < LOOKS; i++) {
@@ -66,13 +69,22 @@ fn fs_lens(@builtin(position) at: vec4f) -> @location(0) vec4f {
         let c = light(textureLoad(drawn, there, 0));
         let its = place(there);
         let nearer = clamp((me.x - its.x) / (0.04 * me.x) - 0.5, 0.0, 1.0);
-        let behind = clamp(min(its.y, me.y) - r + 0.5, 0.0, 1.0) * (1.0 - nearer);
-        back += c * behind;
+        // A blurred edge lets through what is behind it, also when that is in focus.
+        let farther = clamp((its.x - me.x) / (0.04 * me.x) - 0.5, 0.0, 1.0);
+        let behind = clamp(mix(min(its.y, me.y), me.y, farther) - r + 0.5, 0.0, 1.0) * (1.0 - nearer);
+        back += c * behind * (1.0 - farther);
         weight += behind;
+        // Nobody drew what is behind the edge: it is taken from close beside it.
+        let beside = r / (min(its.y, 10.0 * u.size.z) + 1.5);
+        let near = behind * farther / (1.0 + beside * beside);
+        past += c * near;
+        past_near += near;
+        past_all += behind * farther;
         let ahead = clamp(its.y - r + 0.5, 0.0, 1.0) * nearer * each / max(its.y * its.y, each);
         front += c * ahead;
         cover += ahead;
     }
+    if (past_near > 0.0) { back += past * (past_all / past_near); }
     let base = back / weight;
     if (cover <= 0.0) { return shown(base); }
     return shown(mix(base, front / cover, min(cover, 1.0)));

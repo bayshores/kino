@@ -58,6 +58,8 @@ pub(crate) struct Cards {
 pub(crate) struct World {
     pub looking: Looking,
     depth: Arc<wgpu::Texture>,
+    /// The lens it was blurred with, as in `LensFrame`; zeros without one.
+    lens: [f32; 4],
     /// What the place's own program needs to put a layer into its light and its haze.
     frame: WorldFrame,
     veil: wgpu::RenderPipeline,
@@ -78,6 +80,8 @@ struct HideFrame {
     facing: [f32; 4],
     /// The canvas in pixels, and pixels for one scene pixel.
     size: [f32; 4],
+    /// As in `LensFrame`; zeros without a lens.
+    lens: [f32; 4],
 }
 
 /// What world_lens.wgsl reads.
@@ -423,6 +427,7 @@ impl ProgramStore {
         World {
             looking,
             depth: kept,
+            lens: [0.0; 4],
             frame: world,
             veil: pipes.veil.clone(),
             pictures,
@@ -436,7 +441,7 @@ impl ProgramStore {
         &mut self,
         device: &wgpu::Device,
         enc: &mut wgpu::CommandEncoder,
-        world: &World,
+        world: &mut World,
         lens: Lens,
         // Pixels for one scene pixel, a turn for the samples, and whether light is linear here.
         (scale, turn, linear): (f32, f32, bool),
@@ -454,12 +459,12 @@ impl ProgramStore {
         let Some((_, [spread, calm])) = &store.lens else {
             return;
         };
+        world.lens = [lens.focus, lens.spread, lens.nearest, CAMERA_MOST_BLUR_PX].map(|v| v as f32);
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world-lens-frame"),
             contents: bytemuck::bytes_of(&LensFrame {
                 looking: world.looking,
-                lens: [lens.focus, lens.spread, lens.nearest, CAMERA_MOST_BLUR_PX]
-                    .map(|v| v as f32),
+                lens: world.lens,
                 size: [out.width as f32, out.height as f32, scale, turn],
                 how: [f32::from(u8::from(linear)), 0.0, 0.0, 0.0],
             }),
@@ -565,6 +570,7 @@ impl ProgramStore {
                 corner: wide(corner),
                 facing: wide(facing),
                 size: [dest.width as f32, dest.height as f32, scale, 0.0],
+                lens: world.lens,
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });

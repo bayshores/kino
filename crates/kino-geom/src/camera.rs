@@ -233,16 +233,22 @@ pub fn camera_project_point(
     Some(Point::new((ndc_x * 0.5 + 0.5) * w, (0.5 - ndc_y * 0.5) * h))
 }
 
-/// Computes the Circle-of-Confusion Depth-of-Field Gaussian blur sigma (in scene pixels)
-/// for a layer at world depth `layer_z` given `cam` and `scene_h`.
-///
-/// Returns `0.0` when `cam.dof_strength <= 0` or when `layer_z == cam.focus_distance`.
-pub fn camera_dof_blur_px(cam: &CameraState, layer_z: f64, scene_h: f64) -> f64 {
+/// How much the lens blurs the point `at` of the scene: a Gaussian sigma in scene pixels, 0 at the
+/// distance in focus. How far ahead of the eye the point is counts, whichever way the camera looks.
+pub fn camera_blur_at(cam: &CameraState, [scene_w, scene_h]: [f64; 2], at: [f64; 3]) -> f64 {
     let Some(lens) = camera_lens(cam, scene_h) else {
         return 0.0;
     };
-    let z_layer = (lens.eye_to_zero + finite_or(layer_z, 0.0)).max(lens.nearest);
-    ((z_layer - lens.focus).abs() / z_layer * lens.spread).clamp(0.0, CAMERA_MOST_BLUR_PX)
+    let [x, y, z] = at.map(|v| finite_or(v, 0.0));
+    let away = camera_point_depth(cam, scene_w, scene_h, x, y, z).max(lens.nearest);
+    ((away - lens.focus).abs() / away * lens.spread).clamp(0.0, CAMERA_MOST_BLUR_PX)
+}
+
+/// The `focus_distance` with which `cam` sees the point `at` of the scene sharp.
+pub fn camera_focus_for(cam: &CameraState, [scene_w, scene_h]: [f64; 2], at: [f64; 3]) -> f64 {
+    let [x, y, z] = at;
+    let from_eye = camera_focal_distance(scene_h, cam.fov_deg) - finite_or(cam.z, 0.0);
+    camera_point_depth(cam, scene_w, scene_h, x, y, z) - from_eye
 }
 
 /// The widest Gaussian sigma a lens may give, in scene pixels.
@@ -251,8 +257,6 @@ pub const CAMERA_MOST_BLUR_PX: f64 = 32.0;
 /// How a camera blurs what is out of focus.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lens {
-    /// Distance from the eye to scene depth 0.
-    pub eye_to_zero: f64,
     /// Distance from the eye that is sharp.
     pub focus: f64,
     /// Sigma, in scene pixels, for a point that is out of focus by its own whole distance.
@@ -273,7 +277,6 @@ pub fn camera_lens(cam: &CameraState, scene_h: f64) -> Option<Lens> {
     let focal = finite_or(cam.focal_length_mm, 35.0).clamp(8.0, 400.0);
     let fstop = finite_or(cam.aperture_fstop, 2.8).clamp(0.7, 32.0);
     Some(Lens {
-        eye_to_zero,
         focus: (eye_to_zero + finite_or(cam.focus_distance, 0.0)).max(d * 0.05),
         spread: (focal / 35.0) * (2.8 / fstop) * strength * (h * 0.045),
         nearest: d * 0.05,
@@ -323,21 +326,37 @@ mod tests {
 
     #[test]
     fn dof_blur_is_zero_at_focus_and_increases_with_depth_and_aperture() {
+        let frame = [1280.0, 720.0];
+        let blur = |cam: &CameraState, z| camera_blur_at(cam, frame, [640.0, 360.0, z]);
         let mut cam = CameraState {
             focus_distance: 0.0,
             aperture_fstop: 2.0,
             dof_strength: 0.85,
             ..CameraState::default()
         };
-        let sharp = camera_dof_blur_px(&cam, 0.0, 720.0);
-        let far_blur = camera_dof_blur_px(&cam, 400.0, 720.0);
+        let sharp = blur(&cam, 0.0);
+        let far_blur = blur(&cam, 400.0);
         assert!(sharp < 1e-9);
         assert!(far_blur > 4.0, "expected visible DOF blur, got {far_blur}");
 
         // Stopping down the aperture reduces CoC blur.
         cam.aperture_fstop = 8.0;
-        let stopped_down = camera_dof_blur_px(&cam, 400.0, 720.0);
+        let stopped_down = blur(&cam, 400.0);
         assert!(stopped_down < far_blur * 0.4);
+
+        // Whichever way it looks, the focus worked out for a point is right for that point.
+        let turned = CameraState {
+            z: 200.0,
+            pan_deg: 70.0,
+            ..cam
+        };
+        let at = [2400.0, 300.0, 500.0];
+        assert!(camera_blur_at(&turned, frame, at) > 0.5);
+        let focused = CameraState {
+            focus_distance: camera_focus_for(&turned, frame, at),
+            ..turned
+        };
+        assert!(camera_blur_at(&focused, frame, at) < 1e-9);
     }
 
     #[test]

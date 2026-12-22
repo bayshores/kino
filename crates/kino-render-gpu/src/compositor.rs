@@ -15,8 +15,7 @@ use kino_anim::{
     RenderTreeOptions, build_render_tree,
 };
 use kino_geom::camera::{
-    CameraState, camera_dof_blur_px, camera_focal_distance, camera_point_depth,
-    camera_view_projection,
+    CameraState, camera_blur_at, camera_focal_distance, camera_point_depth, camera_view_projection,
 };
 use kino_geom::matrix::{Affine2D, Point};
 use kino_geom::modifiers::{RepeaterConfig, RepeaterResult, repeater_of};
@@ -1402,12 +1401,21 @@ fn dof_blur_for_node(p: &NodePassCtx<'_>, node: &RenderNode) -> f64 {
     let Some(ref cam) = p.camera else {
         return 0.0;
     };
-    let blur = |z| camera_dof_blur_px(cam, z, f64::from(p.scene_h));
-    if !node.transform.has_tilt {
-        return blur(node.transform.world_z);
+    let frame = [f64::from(p.scene_w), f64::from(p.scene_h)];
+    let card = node.card();
+    if !runs_away(p, node) {
+        return camera_blur_at(cam, frame, card.middle());
     }
-    let corners = node.card().corners();
-    corners.iter().map(|c| blur(c[2])).fold(0.0, f64::max)
+    let corners = card.corners();
+    (corners.iter())
+        .map(|corner| camera_blur_at(cam, frame, *corner))
+        .fold(0.0, f64::max)
+}
+
+/// Whether one side of the layer is farther ahead of the lens than another.
+fn runs_away(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
+    let turned = |cam: &CameraState| cam.pan_deg.abs().max(cam.tilt_deg.abs()) > 2.0;
+    node.transform.has_tilt || p.camera.as_ref().is_some_and(turned)
 }
 
 fn resolve_depth_frame(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<ExternalDepthFrame> {
@@ -2253,7 +2261,7 @@ fn encode_backdrop_fx(
         .as_ref()
         .filter(|b| b.enabled && b.radius > 0.0)
     {
-        let sigma = ((bg_blur.radius as f32) * p.raster_scale).clamp(0.5, 32.0);
+        let sigma = ((bg_blur.radius as f32) * p.raster_scale).clamp(0.5, MOST_BLUR);
         encode_blur_2pass(
             p.ctx,
             enc,
@@ -2437,7 +2445,7 @@ fn apply_post_stack(
 
     // 2. Layer blur + automatic focus-distance Circle-of-Confusion DOF blur
     // A card that runs away from the lens is not blurred the same all over.
-    let lens = node.transform.has_tilt.then(|| ground::lens_on(p, node));
+    let lens = runs_away(p, node).then(|| ground::lens_on(p, node));
     let lens = lens.flatten();
     if let Some(uniforms) = &lens {
         let ctx = p.ctx;
@@ -2453,7 +2461,7 @@ fn apply_post_stack(
     };
     let effective_blur = node.blur + focus;
     if effective_blur > 0.01 {
-        let sigma = ((effective_blur as f32) * p.raster_scale).clamp(0.5, 32.0);
+        let sigma = ((effective_blur as f32) * p.raster_scale).clamp(0.5, MOST_BLUR);
         encode_blur_2pass(
             p.ctx,
             enc,
@@ -2532,7 +2540,7 @@ fn apply_post_stack(
                 continue;
             }
             EffectAuxPlan::BlurSource { sigma_px, passes } => {
-                let sigma = (sigma_px * p.raster_scale).clamp(0.5, 32.0);
+                let sigma = (sigma_px * p.raster_scale).clamp(0.5, MOST_BLUR);
                 copy_rt(enc, &cur, &p.pool.aux_a);
                 for _ in 0..passes.clamp(1, 4) {
                     encode_blur_2pass(
@@ -3361,6 +3369,9 @@ fn composite_quad(
     pass.draw(0..6, 0..1);
 }
 
+/// The widest blur, in canvas pixels.
+const MOST_BLUR: f32 = 256.0;
+
 #[allow(clippy::too_many_arguments)]
 fn encode_blur_2pass(
     ctx: &GpuContext,
@@ -3373,15 +3384,22 @@ fn encode_blur_2pass(
     sigma: f32,
     color_space: ColorSpace,
 ) {
-    let radius = (sigma * 2.5).ceil().clamp(1.0, 32.0);
-    let h_u = BlurUniforms {
-        params: [1.0 / width.max(1) as f32, 0.0, sigma, radius],
+    // A wide blur is made of two narrower ones, or its samples would lie too far apart.
+    let rounds = if sigma > 40.0 { 2 } else { 1 };
+    let sigma = sigma / (rounds as f32).sqrt();
+    let taps = (sigma * 2.5).ceil().clamp(1.0, 64.0);
+    let apart = (sigma * 2.5 / taps).max(1.0);
+    let across = BlurUniforms {
+        params: [apart / width.max(1) as f32, 0.0, sigma / apart, taps],
     };
-    let v_u = BlurUniforms {
-        params: [0.0, 1.0 / height.max(1) as f32, sigma, radius],
+    let down = BlurUniforms {
+        params: [0.0, apart / height.max(1) as f32, sigma / apart, taps],
     };
-    encode_blur_1pass(ctx, enc, src_view, &tmp.view, &h_u, color_space);
-    encode_blur_1pass(ctx, enc, &tmp.view, &dst.view, &v_u, color_space);
+    for round in 0..rounds {
+        let from = if round == 0 { src_view } else { &dst.view };
+        encode_blur_1pass(ctx, enc, from, &tmp.view, &across, color_space);
+        encode_blur_1pass(ctx, enc, &tmp.view, &dst.view, &down, color_space);
+    }
 }
 
 fn encode_blur_1pass(

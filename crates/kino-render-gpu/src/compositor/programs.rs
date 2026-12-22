@@ -1379,7 +1379,7 @@ pub(super) fn run(
         };
         let slot = slot(p, node, fx, false);
         let seen = (&frame, &views);
-        let made = store(p).draw_world(
+        let mut made = store(p).draw_world(
             ctx,
             enc,
             pipes,
@@ -1396,7 +1396,7 @@ pub(super) fn run(
             store(p).through_lens(
                 device,
                 enc,
-                &made,
+                &mut made,
                 lens,
                 (frame.misc[1], rays[1], linear),
                 out,

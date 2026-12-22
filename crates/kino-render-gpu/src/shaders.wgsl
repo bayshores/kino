@@ -570,7 +570,7 @@ struct BlurUniforms {
 @fragment
 fn fs_blur(in: FsTriOut) -> @location(0) vec4<f32> {
     let sigma = max(blur_u.params.z, 0.001);
-    let radius = clamp(i32(round(blur_u.params.w)), 1, 32);
+    let radius = clamp(i32(round(blur_u.params.w)), 1, 64);
     let step_uv = blur_u.params.xy;
     let inv_two_sigma2 = 1.0 / (2.0 * sigma * sigma);
     var accum = textureSampleLevel(blur_src, blur_sampler, in.uv, 0.0);

@@ -400,6 +400,33 @@ fn test_gpu_shapes_gradients_and_blending() {
 }
 
 #[test]
+fn a_wide_blur_is_as_wide_as_the_layer_asks() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    for sigma in [6.0, 24.0, 60.0] {
+        // One edge in the middle of the frame, the others far outside it.
+        let mut scene = create_scene_with_id("scene-soft");
+        (scene.width, scene.height, scene.duration) = (640.0, 16.0, 1.0);
+        scene.background = Paint::solid("#000000");
+        let mut wall = create_layer_with_id(LayerType::Rectangle, "wall");
+        (wall.x, wall.y, wall.width, wall.height) = (-1000.0, -1000.0, 1320.0, 2016.0);
+        wall.fill = Paint::solid("#ffffff");
+        wall.blur = sigma;
+        scene.layers = vec![wall];
+        let opts = RenderFrameOptions::default();
+        let frame = comp
+            .render_frame_rgba(&doc_with_scene(scene), "scene-soft", 0.0, &opts, None)
+            .expect("a frame");
+        // One sigma to either side of the edge a Gaussian is at 84% and at 16%.
+        let row = |x: usize| frame[(8 * 640 + x) * 4];
+        let between = (0..640).filter(|x| (41..=214).contains(&row(*x))).count() as f64;
+        assert!(
+            (between - 2.0 * sigma).abs() < 0.12 * sigma + 2.0,
+            "blur {sigma}: {between} px"
+        );
+    }
+}
+
+#[test]
 fn test_gpu_motion_blur_smears_only_a_moving_frame() {
     // A white bar crosses 300 px in 0.25 s (40 px a frame at 30 fps), then stands still.
     let mut scene = create_scene_with_id("scene-blur");

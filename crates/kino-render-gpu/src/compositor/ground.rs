@@ -2,7 +2,7 @@
 //! it stands on (`stand`): its shadow and its reflection. Both are the layer itself drawn once more
 //! with the room laid flat on the ground, or turned over at it.
 
-use kino_geom::camera::{CAMERA_MOST_BLUR_PX, camera_lens};
+use kino_geom::camera::{CAMERA_MOST_BLUR_PX, camera_lens, camera_view_matrix};
 use kino_geom::paint::{Rgba, parse_css_color};
 use kino_geom::room::{Card, eye_of, height_over, laid_as_mirror, laid_as_shadow, paint_order};
 use kino_schema::StandSpec;
@@ -147,7 +147,9 @@ pub(super) fn lens_on(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<GroundUn
     }
     let card = node.card();
     let (to_canvas, to_card) = seen_through(p, cam, &card)?;
-    let depth = |x, y| lens.eye_to_zero + card.model.transform_vec4([x, y, 0.0, 1.0])[2];
+    let ahead = camera_view_matrix(cam, f64::from(p.scene_w), f64::from(p.scene_h));
+    let ahead = ahead.multiply(card.model);
+    let depth = |x, y| ahead.transform_vec4([x, y, 0.0, 1.0])[2];
     let corner = depth(0.0, 0.0);
     let (top, under) = over_canvas(
         &to_card,

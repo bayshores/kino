@@ -11,7 +11,7 @@ use kino_anim::{
     media_shown, nested_camera, resolve_playback, runs_on, scene_camera, total_unit_delay,
     unit_delay, visible_by_operations,
 };
-use kino_geom::camera::{CameraState, camera_dof_blur_px};
+use kino_geom::camera::{CameraState, camera_blur_at};
 use kino_geom::room::{seen_by, turn_in_room};
 use kino_geom::tilt::{TiltState, has_tilt};
 use kino_geom::{Affine2D, LayerTransform, layer_matrix, parse_hex_color};
@@ -1223,7 +1223,7 @@ fn through_camera(
         [a, b, ..] => (b[1] - a[1]).atan2(b[0] - a[0]),
         _ => 0.0,
     };
-    let blur = camera_dof_blur_px(camera, z, height);
+    let blur = camera_blur_at(camera, [width, height], [middle[0], middle[1], z]);
     Some((rect, seen.scale, slant, blur))
 }
 
