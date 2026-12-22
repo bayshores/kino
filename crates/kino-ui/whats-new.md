@@ -15,6 +15,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - A pale green light theme, and calmer small windows.
 - Slower, softer moves for pages, panels and Settings.
 - Settings tiles open in place; a new recorder page.
+- A video's picture flies from its card and back.
 - New, narrower letters across the whole app.
 - Answer kino from a Mac notification, with a picture.
 

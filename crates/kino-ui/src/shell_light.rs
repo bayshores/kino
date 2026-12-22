@@ -76,6 +76,11 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// The light comes up from the dark, once. Only the app's own window calls this, as it opens.
+    pub fn rise_from_dark(&mut self) {
+        self.light.rise_from_dark();
+    }
+
     /// Which edges of the picture melt: a video that fills its room's width starts in the
     /// window's corner, any other stands in the middle.
     pub(super) fn stage_melt(&self) -> Melt {

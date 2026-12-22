@@ -234,8 +234,6 @@ pub(crate) struct HomeShelf {
     tilts: Vec<Tilt>,
     tilt_job: Option<Task<()>>,
     tilt_done: Arc<Mutex<Option<Tilt>>>,
-    /// A poster that is on its way back from the editor is not drawn here until it lands.
-    pub(crate) landing: Option<(String, f32)>,
 }
 
 impl HomeShelf {
@@ -253,7 +251,6 @@ impl HomeShelf {
             tilts: Vec::new(),
             tilt_job: None,
             tilt_done: Arc::default(),
-            landing: None,
         }
     }
 
@@ -500,10 +497,6 @@ impl HomeShelf {
             }
             let (ready, fades) = item.ready.step(now, reduce);
             moving |= fades;
-            let landed = match &self.landing {
-                Some((id, alpha)) if *id == item.id => *alpha,
-                _ => 1.0,
-            };
             placed.push(Placed {
                 id: item.id.clone(),
                 title: project.title.clone(),
@@ -514,7 +507,7 @@ impl HomeShelf {
                 tilted,
                 line,
                 big: part.big,
-                alpha: part.shown * lerp(ready, 1.0, line) * (1.0 - away) * landed,
+                alpha: part.shown * lerp(ready, 1.0, line) * (1.0 - away),
                 focused: at == anchor,
                 above: item.slot.map_or(0, |slot| SLOTS[slot].above),
             });
@@ -635,6 +628,16 @@ impl HomeShelf {
         }
     }
 
+    /// The row stands (or the pictures float) from the first frame of a page that comes in, so a
+    /// video's picture flies to a place that keeps still.
+    pub(crate) fn settle(&mut self, open: bool) {
+        self.open = open;
+        for item in &mut self.items {
+            item.line.snap(if open { 1.0 } else { 0.0 });
+            item.due = None;
+        }
+    }
+
     pub(crate) fn focus_on(&mut self, id: &str) {
         self.focus = Some(id.to_string());
     }
@@ -684,30 +687,9 @@ impl HomeShelf {
         }));
     }
 
-    /// The pictures as `update` left them. Without `on_event` it is a still copy of them.
-    /// The pictures standing still, without the one that flew off to the editor.
-    pub(crate) fn draw_without(
-        &self,
-        flown: Option<&str>,
-        state: &AppState,
-        theme: &KinoTheme,
-    ) -> AnyElement {
-        self.draw_all(flown, state, theme, false, None)
-    }
-
+    /// The pictures as `update` left them. Without `on_event` they take no clicks.
     pub(crate) fn draw(
         &self,
-        state: &AppState,
-        theme: &KinoTheme,
-        search_focused: bool,
-        on_event: Option<&ShelfHandler>,
-    ) -> AnyElement {
-        self.draw_all(None, state, theme, search_focused, on_event)
-    }
-
-    fn draw_all(
-        &self,
-        flown: Option<&str>,
         state: &AppState,
         theme: &KinoTheme,
         search_focused: bool,
@@ -740,9 +722,6 @@ impl HomeShelf {
             );
         }
         for placed in &self.placed {
-            if flown == Some(placed.id.as_str()) {
-                continue;
-            }
             layer = layer.child(self.picture(placed, theme, s, on_event));
         }
         if line > 0.01 {
@@ -799,6 +778,8 @@ impl HomeShelf {
             (if placed.line > 0.0 { 1.0 } else { 0.0 }, 0.0)
         };
         let radius = lerp(10.0, CARD_RADIUS, placed.line);
+        // A video opens out of its picture and comes back into it (`shell_pages`).
+        let place = crate::projects::card_picture_key(&placed.id);
         let mut frame = div()
             .id(gpui::ElementId::Name(
                 format!("home-poster-{}", placed.id).into(),
@@ -808,7 +789,7 @@ impl HomeShelf {
             .top(r.origin.y)
             .w(w)
             .h(h)
-            .opacity(placed.alpha.clamp(0.0, 1.0));
+            .opacity(placed.alpha.clamp(0.0, 1.0) * crate::motion::place_opacity(&place));
         if placed.straight.is_none() && placed.line > 0.0 {
             frame = frame.child(
                 cinema::slab(SlabTone::Shade, theme)
@@ -837,14 +818,12 @@ impl HomeShelf {
                     .child(paint_picture(image, radius)),
             );
         }
-        if placed.line > 0.5 && on_event.is_some() {
+        if on_event.is_some() {
             frame = frame.child(
                 div()
                     .absolute()
                     .inset_0()
-                    .child(crate::motion::remember_place(
-                        crate::projects::card_picture_key(&placed.id),
-                    )),
+                    .child(crate::motion::remember_place(place)),
             );
         }
         if let Some(on_event) = on_event.filter(|_| !placed.trashed) {

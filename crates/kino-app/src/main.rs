@@ -722,6 +722,7 @@ fn open_workspace_window(
                 if let Some(bridge) = live_bridge {
                     view.attach_live_bridge(bridge, cx);
                     view.turn_on_sound();
+                    view.rise_from_dark();
                     view.open_permissions_if_needed(cx);
                 }
                 view

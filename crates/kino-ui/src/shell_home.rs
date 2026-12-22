@@ -1,34 +1,29 @@
-//! Home in the workspace: going there, drawing it with its project pictures and its tools page, and
-//! the still copy of it (or of the videos page) that stays under a growing editor. What is on the
-//! page lives in `new_video.rs`, `home_shelf.rs` and `home_tools.rs`.
+//! Home in the workspace: going there, drawing it with its project pictures and its tools page,
+//! and where its pictures are. What is on the page lives in `new_video.rs`, `home_shelf.rs` and
+//! `home_tools.rs`.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
-use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, ObjectFit, Pixels, RenderImage, Window, div,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Bounds, ClickEvent, Context, ObjectFit, Pixels, Window, div, prelude::*};
 
 use super::KinoWorkspaceView;
 use crate::home_shelf::{DRIFT_TICK, ShelfEvent, ShelfHandler};
 use crate::home_tools::ChipFlight;
 use crate::input::ActiveTextField;
-use crate::motion::{MotionSpec, SoftValue};
 use crate::new_video::{HomeParts, home_layout, render_home_page};
-use crate::projects::{ProjectsEvent, render_projects_with_focus};
-use crate::state::{
-    AppScreen, AppState, NewVideoPopover, StageBackgroundMode, StageMode, StageMotionMode,
-};
+use crate::projects::{ProjectsEvent, card_picture_key};
+use crate::state::{AppScreen, NewVideoPopover, StageBackgroundMode, StageMode, StageMotionMode};
 use crate::theme::KinoTheme;
 use crate::tool_browser::{BrowserView, ToolClip, find_tool};
 
-/// The video's picture on its way from the editor back to its place among the project pictures.
-pub(super) struct Homecoming {
-    id: String,
-    image: Arc<RenderImage>,
-    from: Bounds<Pixels>,
-    way: SoftValue,
+/// Where a video's picture is on Home or the videos page, in window coordinates, while it is
+/// drawn there: a video that opens flies out of this rectangle and flies back into it.
+///
+/// Whatever draws a video's picture on those pages gives it the child
+/// `motion::remember_place(card_picture_key(id))` and the opacity
+/// `motion::place_opacity(&card_picture_key(id))`.
+pub(super) fn poster_place(project_id: &str) -> Option<Bounds<Pixels>> {
+    crate::motion::place_on_screen(&card_picture_key(project_id))
 }
 
 impl KinoWorkspaceView {
@@ -118,10 +113,6 @@ impl KinoWorkspaceView {
             KinoTheme::dark()
         };
         let frame = (viewport_w, viewport_h);
-        self.home_shelf.landing = self.homecoming.as_ref().map(|home| {
-            let t = home.way.value_at(now);
-            (home.id.clone(), ((t - 0.75) / 0.1).clamp(0.0, 1.0))
-        });
         let drifting =
             self.window_active && self.state.settings.stage_motion != StageMotionMode::Still;
         self.home_shelf
@@ -333,80 +324,17 @@ impl KinoWorkspaceView {
         }));
     }
 
-    /// Where the video's picture stands in the editor, in window coordinates.
-    fn stage_picture_place(&self) -> Option<Bounds<Pixels>> {
-        let (w, h) = self.stage_frame_size.get();
-        let (x, y) = self.stage_frame_place.get();
-        (w > 1.0 && h > 1.0).then(|| Bounds {
-            origin: gpui::point(px(self.stage_origin.0 + x), px(self.stage_origin.1 + y)),
-            size: gpui::size(px(w), px(h)),
-        })
-    }
-
-    /// Notes where the video's picture stands, so it can fly home while Home comes in.
-    pub(super) fn leave_for_home(&mut self) {
-        let shows = self.state.screen == AppScreen::YourVideo && self.state.stage_shows_video();
-        let image = self.stage_picture();
-        let (true, false, Some(image), Some(from)) = (
-            shows,
-            self.state.settings.reduce_motion,
-            image,
-            self.stage_picture_place(),
-        ) else {
-            return;
-        };
-        let mut way = SoftValue::new(0.0, MotionSpec::TRAVEL);
-        way.set(1.0, crate::motion::now());
-        self.homecoming = Some(Homecoming {
-            id: self.state.project.id.clone(),
-            image,
-            from,
-            way,
-        });
-    }
-
-    /// What flies over Home in this frame: a video on its way back, and a picked tool's chip.
-    pub(super) fn home_flights(&mut self, window: &mut Window) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        if let Some(from) = self.page_grow_from.filter(|_| self.page_grow_flies)
-            && let Some(image) = self.stage_picture()
-        {
-            let t = self.page_grow_anim.sample(window, false);
-            // The stage has not been laid out in the very first frame.
-            let to = self.stage_picture_place().unwrap_or(from);
-            out.push(
-                crate::motion::fly_picture(image, from, to, t)
-                    .radii(12.0, 0.0)
-                    .into_any_element(),
-            );
-        }
+    /// A picked tool's chip on its way into the prompt box, over everything.
+    pub(super) fn chip_in_flight(&mut self, window: &mut Window) -> Option<AnyElement> {
+        let flight = self.chip_flight.as_ref()?;
         let on_home = self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo;
-        if let Some(home) = &mut self.homecoming {
-            let (t, moving) = home.way.step(crate::motion::now(), false);
-            match self.home_shelf.place_of(&home.id) {
-                Some(to) if on_home && moving => {
-                    // It thins out over its last part, on top of the picture that waits there.
-                    let alpha = 1.0 - ((t - 0.85) / 0.15).clamp(0.0, 1.0);
-                    out.push(
-                        crate::motion::fly_picture(home.image.clone(), home.from, to, t)
-                            .radii(0.0, 10.0)
-                            .opacities(alpha, alpha)
-                            .into_any_element(),
-                    );
-                }
-                _ => self.homecoming = None,
-            }
-            window.request_animation_frame();
+        window.request_animation_frame();
+        let chip = flight.draw(&KinoTheme::dark()).filter(|_| on_home);
+        if chip.is_none() {
+            self.chip_flight = None;
         }
-        if let Some(flight) = &self.chip_flight {
-            match flight.draw(&KinoTheme::dark()).filter(|_| on_home) {
-                Some(chip) => out.push(chip),
-                None => self.chip_flight = None,
-            }
-            window.request_animation_frame();
-        }
-        out
+        chip
     }
 
     /// Sends a tool that was just picked on Home into the prompt box.
@@ -416,48 +344,5 @@ impl KinoWorkspaceView {
         if on_home && !self.state.settings.reduce_motion && find_tool(id).is_some() {
             self.chip_flight = ChipFlight::new(id, self.state.tools_open);
         }
-    }
-
-    /// The page a video was opened from (Home, Home with its videos page, or the videos
-    /// page), drawn still: its controls do nothing, as it only shows while it fades away.
-    pub(super) fn render_left_page(
-        &self,
-        left: &AppState,
-        theme: &KinoTheme,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) -> AnyElement {
-        let ignore = |_: ProjectsEvent, _: &mut Window, _: &mut App| {};
-        if left.screen == AppScreen::Projects {
-            return render_projects_with_focus(left, theme, &self.fonts, viewport_w, false, ignore)
-                .into_any_element();
-        }
-        let line = if left.home_vault_open { 1.0 } else { 0.0 };
-        let over = if left.settings.stage_mode == StageBackgroundMode::Plain {
-            *theme
-        } else {
-            KinoTheme::dark()
-        };
-        render_home_page(
-            left,
-            theme,
-            &self.fonts,
-            (viewport_w, viewport_h),
-            HomeParts {
-                shelf: (!left.tools_open).then(|| {
-                    let flown = self
-                        .picture_flies()
-                        .then_some(self.state.project.id.as_str());
-                    self.home_shelf.draw_without(flown, left, &over)
-                }),
-                line,
-                tools: if left.tools_open { 1.0 } else { 0.0 },
-                ..HomeParts::default()
-            },
-            false,
-            0.0,
-            None,
-            None,
-        )
     }
 }

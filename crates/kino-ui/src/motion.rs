@@ -3584,8 +3584,52 @@ fn dilate(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
 const PLACES_MAX: usize = 128;
 
 thread_local! {
-    /// Where each `remember_place` element was drawn last, in window coordinates.
-    static PLACES: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::new(HashMap::new());
+    /// Where each `remember_place` element was drawn last, in window coordinates, and in which
+    /// drawn frame.
+    static PLACES: RefCell<HashMap<String, (Bounds<Pixels>, u64)>> =
+        RefCell::new(HashMap::new());
+    /// Counts drawn frames (`next_place_frame`), so an old place is told from a current one.
+    static PLACE_FRAME: Cell<u64> = const { Cell::new(0) };
+    /// Places whose picture or words are in the air right now, with the opacity of what is
+    /// there (`hide_places`).
+    static AWAY: RefCell<Vec<(String, f32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The `remember_place` key of the first thing the person said in the side panel: a new video's
+/// prompt flies there from Home.
+pub const FIRST_BUBBLE_PLACE: &str = "first-bubble";
+
+/// Counts one drawn frame. The workspace calls it at the start of each draw.
+pub fn next_place_frame() {
+    PLACE_FRAME.with(|frame| frame.set(frame.get() + 1));
+}
+
+/// Where the `remember_place` element for `key` is on screen: drawn in this frame or the last
+/// one. `None` when it was drawn on a page that is gone, or never.
+pub fn place_on_screen(key: &str) -> Option<Bounds<Pixels>> {
+    let frame = PLACE_FRAME.with(Cell::get);
+    PLACES.with(|places| {
+        let places = places.borrow();
+        let (bounds, drawn) = places.get(key)?;
+        (drawn + 1 >= frame).then_some(*bounds)
+    })
+}
+
+/// The places that are empty or half shown in this frame, because what belongs there is still in
+/// the air, each with its opacity. Replaces the ones named before.
+pub fn hide_places(places: Vec<(String, f32)>) {
+    AWAY.with(|away| *away.borrow_mut() = places);
+}
+
+/// The opacity for what sits in the place `key`: 1, or less while a copy of it is in the air.
+/// Whatever calls `remember_place` for something that flies puts this on it.
+pub fn place_opacity(key: &str) -> f32 {
+    AWAY.with(|away| {
+        let away = away.borrow();
+        away.iter()
+            .find(|(other, _)| other == key)
+            .map_or(1.0, |(_, opacity)| *opacity)
+    })
 }
 
 /// Fills its parent and notes where that is drawn under `key`, so a page opened from it can
@@ -3600,7 +3644,7 @@ pub fn remember_place(key: impl Into<String>) -> impl IntoElement {
                 if places.len() >= PLACES_MAX && !places.contains_key(&key) {
                     places.clear();
                 }
-                places.insert(key, bounds);
+                places.insert(key, (bounds, PLACE_FRAME.with(Cell::get)));
             });
         },
         |_, _, _, _| {},
@@ -3618,7 +3662,7 @@ pub fn forget_place(key: &str) {
 
 /// Where the `remember_place` element for `key` was drawn last, if it was.
 pub fn remembered_place(key: &str) -> Option<Bounds<Pixels>> {
-    PLACES.with(|places| places.borrow().get(key).copied())
+    PLACES.with(|places| places.borrow().get(key).map(|(bounds, _)| *bounds))
 }
 
 thread_local! {

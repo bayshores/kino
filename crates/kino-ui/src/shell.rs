@@ -85,7 +85,7 @@ mod side;
 mod timeline;
 
 pub use pages::HOME_PROMPT_PLACE;
-use pages::{PageGrowFrom, page_key_of};
+use pages::{Opening, PageMove, page_key_of};
 use timeline::SHOT_STRIP_TOTAL_H;
 
 actions!(kino_shell, [GoCrewOrAgents]);
@@ -342,7 +342,6 @@ pub struct KinoWorkspaceView {
     /// The video `timeline_shown_anim` was last set for: a different video snaps, no glide.
     timeline_shown_for: String,
     last_overlay: OverlayState,
-    page_reveal: SurfaceReveal,
     /// The old theme's last frame while the new theme opens or closes as a circle.
     theme_wipe: Option<ThemeWipe>,
     /// True when the last rendered frame still had a theme wipe overlay painted into it.
@@ -365,29 +364,19 @@ pub struct KinoWorkspaceView {
     home_tools: SoftValue,
     /// The project pictures of Home.
     home_shelf: crate::home_shelf::HomeShelf,
-    /// The video's picture flying back to Home, and a picked tool's chip on its way.
-    homecoming: Option<home::Homecoming>,
+    /// A picked tool's chip on its way into the prompt box.
     chip_flight: Option<crate::home_tools::ChipFlight>,
     /// Redraws Home for the drift of its pictures while nothing else does.
     drift_live: bool,
     drift_task: Option<Task<()>>,
-    /// A video opened from Home or the videos page: where its editor grows out of, set by
-    /// the click and used on the next frame.
-    page_grow_pending: Option<PageGrowFrom>,
-    /// The rectangle the editor is growing out of (window coordinates) while it grows.
-    page_grow_from: Option<gpui::Bounds<gpui::Pixels>>,
-    /// The page that was left, drawn still under the growing editor while it fades.
-    page_grow_left: Option<Arc<AppState>>,
-    /// The card's own picture flies to the stage while the editor fades in around it.
-    page_grow_flies: bool,
-    /// How far the editor has grown out of `page_grow_from` (0 to 1).
-    page_grow_anim: AnimatedFloat,
-    /// A new video's prompt, rising from the prompt box into the Notes panel while it grows.
-    page_grow_note: Option<String>,
+    /// The move from one page to another, while it runs (see `shell_pages.rs`).
+    page_move: Option<PageMove>,
+    /// What opened a video, set by the click and used on the next frame.
+    page_opening: Option<Opening>,
+    /// Where the last frame drew the stage's picture, if it did.
+    stage_film: Option<pages::StageFilm>,
     /// The last export asked for (label, format, quality), to try the same again.
     last_export: Option<(String, String, String)>,
-    /// Where that note lands (the top of the side panel), set by the layout while it grows.
-    page_grow_note_to: Option<gpui::Bounds<gpui::Pixels>>,
     redo_popover_anim: AnimatedFloat,
     new_video_popover_anim: AnimatedFloat,
     last_new_video_popover: NewVideoPopover,
@@ -583,7 +572,6 @@ impl KinoWorkspaceView {
             ),
             timeline_shown_for: initial_timeline_shown_for,
             last_overlay: initial_overlay,
-            page_reveal: SurfaceReveal::screen_fade(),
             theme_wipe: None,
             last_frame_had_theme_wipe: false,
             drawer_reveal: SurfaceReveal::tab_switch(),
@@ -601,23 +589,15 @@ impl KinoWorkspaceView {
                 if initial_home_vault { 1.0 } else { 0.0 },
                 MotionSpec::TRAVEL,
             ),
-            home_tools: crate::motion::SoftValue::new(
-                if initial_tools { 1.0 } else { 0.0 },
-                MotionSpec::TRAVEL,
-            ),
+            home_tools: SoftValue::new(if initial_tools { 1.0 } else { 0.0 }, MotionSpec::TRAVEL),
             home_shelf: crate::home_shelf::HomeShelf::new(),
-            homecoming: None,
             chip_flight: None,
             drift_live: false,
             drift_task: None,
-            page_grow_pending: None,
-            page_grow_from: None,
-            page_grow_left: None,
-            page_grow_flies: false,
-            page_grow_anim: AnimatedFloat::settled(1.0, MotionSpec::PAGE_GROW),
-            page_grow_note: None,
+            page_move: None,
+            page_opening: None,
+            stage_film: None,
             last_export: None,
-            page_grow_note_to: None,
             redo_popover_anim: AnimatedFloat::settled(
                 if initial_redo_open { 1.0 } else { 0.0 },
                 MotionSpec::POPOVER_ENTER,
@@ -683,6 +663,12 @@ impl KinoWorkspaceView {
         state.settings.theme_mode = now.theme_mode;
         state.settings.theme_preference = now.theme_preference;
         state.settings.reduce_motion = now.reduce_motion;
+        let on_home = |state: &AppState| state.stage_mode == StageMode::NewVideo;
+        let prompt = self.state.new_video_prompt.trim();
+        if on_home(&self.state) && !on_home(&state) && !prompt.is_empty() {
+            // A prompt typed on Home goes the way START sends it.
+            self.page_opening = Some(Opening::New(prompt.to_string()));
+        }
         self.state = state;
         self.sync_playback_loop(cx);
         cx.notify();
@@ -2685,15 +2671,8 @@ impl KinoWorkspaceView {
         if self.engine_off() {
             return;
         }
-        // The new video grows out of the prompt box over a still copy of Home, and the prompt
-        // rises into the Notes panel as its first note.
-        if !self.state.settings.reduce_motion {
-            let mut home = self.state.clone();
-            home.new_video_prompt.clear();
-            self.page_grow_left = Some(Arc::new(home));
-            self.page_grow_pending = Some(PageGrowFrom::Place(HOME_PROMPT_PLACE.to_string()));
-            self.page_grow_note = (!prompt.is_empty()).then(|| prompt.clone());
-        }
+        // The prompt flies from its box into the side panel, where it is the first thing said.
+        self.page_opening = Some(Opening::New(prompt.clone()));
         let aspect_label = format!(
             "{} {}",
             self.state.new_video_aspect, self.state.new_video_resolution
@@ -3131,7 +3110,6 @@ impl KinoWorkspaceView {
                     self.close_project_row();
                     self.close_tools(false);
                 } else {
-                    self.leave_for_home();
                     self.enter_new_video(cx);
                 }
                 self.sync_ambient_player(cx);
@@ -5066,20 +5044,17 @@ impl KinoWorkspaceView {
                 self.timeline_drag = None;
                 self.timeline_marquee = None;
                 self.state.pointed_items.clear();
-                // Opened from Home or the videos page: the editor grows out of the card that
-                // was clicked (or the menu row, `SwitchProject`) over a still copy of this page.
-                let leaving_home_or_grid = self.state.screen == AppScreen::Projects
-                    || (self.state.screen == AppScreen::YourVideo
-                        && self.state.stage_mode == StageMode::NewVideo);
-                if leaving_home_or_grid && !self.state.settings.reduce_motion {
-                    let from = self.page_grow_pending.take().unwrap_or_else(|| {
-                        PageGrowFrom::Place(crate::projects::card_picture_key(&id))
-                    });
-                    self.page_grow_pending = Some(from);
-                    self.page_grow_left = Some(Arc::new(self.state.clone()));
-                    self.page_grow_note = None;
-                } else {
-                    self.page_grow_pending = None;
+                // The video's picture flies from its card (or the menu row, `SwitchProject`).
+                self.page_opening.get_or_insert(Opening::Card);
+                // The stage never shows the last video's frame for this one.
+                if self
+                    .active_document
+                    .as_ref()
+                    .is_some_and(|document| document.id != id)
+                {
+                    self.active_document = None;
+                    self.last_ask = None;
+                    self.retired_images.extend(self.video_image.take());
                 }
                 if let Some(found) = self.state.projects.iter().find(|p| p.id == id).cloned() {
                     self.state.project = found;
@@ -5575,8 +5550,7 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::SwitchProject(id) => {
                 self.state.overlay = OverlayState::None;
-                // The editor grows out of the menu row that was clicked (under the pointer).
-                self.page_grow_pending = Some(PageGrowFrom::Pointer);
+                self.page_opening = Some(Opening::Menu);
                 self.handle_projects_event(ProjectsEvent::OpenProject(id), cx);
             }
             OverlayEvent::NewVideo => {
@@ -7309,7 +7283,7 @@ impl Render for KinoWorkspaceView {
         {
             cx.set_global(motion_prefs);
         }
-        self.sync_page_change((viewport_w, viewport_h), window);
+        self.sync_page_change((viewport_w, viewport_h), window, cx);
 
         // Track overlay open and smooth exit transitions.
         let overlay_changed = std::mem::discriminant(&self.state.overlay)
@@ -7344,7 +7318,6 @@ impl Render for KinoWorkspaceView {
         self.timeline_zoom_anim.sample(window, reduce_motion);
         self.aim_film(window, reduce_motion, cx);
 
-        let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
         let recorder_page = self.state.recorder_popover_open
             && !self.state.recorder_snapshot.active
             && !self.state.recording;
@@ -7416,7 +7389,7 @@ impl Render for KinoWorkspaceView {
         // The body just laid the picture out, so its size is known here.
         self.stage_scale = window.scale_factor();
         self.refresh_preview_frame();
-        let body_offset_y = if is_new_video { 0.0 } else { page_offset_y };
+        let page_opacity = self.page_opacity();
         let body = div()
             .flex_1()
             .min_h(px(0.0))
@@ -7424,10 +7397,11 @@ impl Render for KinoWorkspaceView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .opacity(page_alpha * behind)
-            .mt(px(body_offset_y))
+            .when(page_opacity * behind < 1.0, |el| {
+                el.opacity(page_opacity * behind)
+            })
             .child(raw_body);
-        let body = self.grow_page(body, &theme, viewport_w, viewport_h, window);
+        let page_move = self.page_move_layer(&theme, (viewport_w, viewport_h), window);
         let light = self.light_layer(&theme, (viewport_w, viewport_h), window, cx);
 
         let overlay_entity = cx.entity().clone();
@@ -7837,6 +7811,7 @@ impl Render for KinoWorkspaceView {
         } else {
             root = root.children(strip).child(body);
         }
+        root = root.children(page_move);
         // The Mac's window buttons stand in their pill on every page; full screen hides them.
         if !self.fullscreen {
             let over_picture = on_photo || self.picture_under_window_buttons();
@@ -7898,11 +7873,7 @@ impl Render for KinoWorkspaceView {
                 },
             ));
         }
-        if let Some(note) = self.flying_note(&theme) {
-            root = root.child(note);
-        }
-        root = root.children(self.home_flights(window));
-
+        root = root.children(self.chip_in_flight(window));
         if on_home {
             let size = window.viewport_size();
             let compact =
@@ -8079,7 +8050,7 @@ fn licenses_file() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::pages::{POINTER_GROW_H, POINTER_GROW_W, page_grow_rect};
+    use super::pages::{POINTER_GROW_H, POINTER_GROW_W, pointer_rect};
     use super::side::gliding_drawer_layout;
     use super::*;
 
@@ -8326,8 +8297,7 @@ mod tests {
 
     #[test]
     fn an_opened_video_grows_from_the_pointer_when_its_card_was_not_drawn() {
-        let from = PageGrowFrom::Place("card-picture:never-drawn".to_string());
-        let rect = page_grow_rect(&from, gpui::point(px(10.0), px(890.0)), 1440.0, 900.0);
+        let rect = pointer_rect(gpui::point(px(10.0), px(890.0)), (1440.0, 900.0));
         assert_eq!(
             rect.origin,
             gpui::point(px(0.0), px(900.0 - POINTER_GROW_H))
@@ -8340,6 +8310,7 @@ mod tests {
 
     #[gpui::test]
     fn opening_a_video_from_home_draws_the_page_it_leaves(cx: &mut gpui::TestAppContext) {
+        let clock = crate::motion::hold_clock();
         let mut state = AppState::demo_populated();
         state.stage_mode = StageMode::NewVideo;
         let id = state.projects.first().expect("a video").id.clone();
@@ -8353,10 +8324,16 @@ mod tests {
         // Home still shows under the growing editor. Both have a video picker, and Home's is
         // only a picture by now, so the one-control-per-job check (R6) must not count it.
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        view.read_with(cx, |v, _| {
-            assert!(v.page_grow_from.is_some());
-            assert!(v.page_grow_left.is_some());
-        });
+        view.read_with(cx, |v, _| assert!(v.page_move.is_some()));
+        // Once it is over nothing of the move is left, so the window draws no more frames.
+        for _ in 0..12 {
+            clock.advance(std::time::Duration::from_millis(250));
+            cx.update(|window, cx| {
+                view.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+            });
+        }
+        view.read_with(cx, |v, _| assert!(v.page_move.is_none()));
     }
 
     #[test]
