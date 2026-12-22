@@ -15,6 +15,16 @@ fn vs_pass(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
 fn fs_half(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return textureSampleLevel(src, samp, at.xy / u.grid.xy, 0.0);
 }
+// How much of each cell of a coarser grid a picture covers.
+@fragment
+fn fs_ink(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let side = vec2f(f32(i % 2), f32(i / 2)) * 0.5 - 0.25;
+        sum += textureSampleLevel(src, samp, (at.xy + side) / u.grid.xy, 0.0).a;
+    }
+    return vec4f(sum * 0.25, 0.0, 0.0, 1.0);
+}
 // rg: the nearest solid cell, ba: the nearest empty cell, -1 when none is known yet
 @fragment
 fn fs_edge_start(@builtin(position) at: vec4f) -> @location(0) vec4f {

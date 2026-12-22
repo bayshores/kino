@@ -82,7 +82,10 @@ fn cs_fly(@builtin(global_invocation_id) id: vec3u) {
     }
     var was_going = d.vel;
     for (var go = 0; go < 2; go++) {
+        let before = d;
         d = fly(d);
+        // A new color shows in place of the piece of the picture.
+        if (d.image == before.image && any(d.color != before.color)) { d.image = 0.0; }
         if (new_here || d.age > 0.0) { break; }
         // It asked to start again, which it does at once.
         let mem = d.mem;

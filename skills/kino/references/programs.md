@@ -38,7 +38,7 @@ picture does in this film; do not start from a named effect.
 
 A Dot has: `home` (uv), `index`, `id` 0..1, `pick` (vec3f, random), `color` (vec4f), `pos` (vec3f, scene
 units from the layer's middle, z toward the viewer), `size` (f32), `stretch` (vec2f), `turn` (vec3f, radians), `round`
-(0 square, 1 round, 2 glow), `image` (1 its piece of the picture, 0 its flat color), `fade`, and
+(0 square, 1 round, 2 glow), `image` (1 its piece of the picture, 0 only its flat color; a `color` you set shows either way), `fade`, and
 `total` (how many dots). Letters, words and lines also have `word`, `line` (numbers from 0) and
 `wide` (width and height of the ink in scene units).
 
@@ -61,7 +61,7 @@ to learn from.
   `edge(uv)` distance to its outline in scene units (negative inside), `depth(uv)` 0 near to 1 far
   (needs a depth map), `before(seconds, uv)` the layer as it was, `after` as it will be, `flow(uv)` how its picture moves.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
-  `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(id)` a solid place in it,
+  `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.
 - The music as the scene plays it now: `bass mids treble loud` and `band(0)`..`band(7)` (low to high),
   0..1 against this scene's own loud parts; `hit` jumps to 1 on an onset and is gone in about 0.4 s;

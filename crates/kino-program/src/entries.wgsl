@@ -45,6 +45,8 @@ struct KDotOut {
     @location(1) @interpolate(flat) color: vec4f,
     @location(2) @interpolate(flat) home: vec3f,
     @location(3) @interpolate(flat) look: vec4f,
+    // how far the program moved its color from the picture's
+    @location(4) @interpolate(flat) tint: vec4f,
 }
 // What a dot is for as long as it lives.
 fn k_who(i: u32) -> Dot {
@@ -76,7 +78,8 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     let q = corners[v];
     let i = n % u32(k_u.shape.w);
     copy = f32(n / u32(k_u.shape.w));
-    var d = scatter(k_start(i));
+    let start = k_start(i);
+    var d = scatter(start);
     // A dot larger than the canvas shows nothing more and costs the GPU its whole area.
     let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
     d.stretch = clamp(d.size * d.stretch, vec2f(-widest), vec2f(widest));
@@ -84,8 +87,9 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     var out: KDotOut;
     out.q = q;
     out.color = vec4f(d.color.rgb, d.color.a * clamp(d.fade, 0.0, 1.0));
+    out.tint = d.color - start.color;
     out.home = vec3f(d.home, d.shot);
-    out.look = vec4f(d.round, d.image, clamp(d.fade, 0.0, 1.0), 3.0 / max(abs(d.stretch.x) * k_u.misc.y, 0.5));
+    out.look = vec4f(d.round, d.image, clamp(d.fade, 0.0, 1.0), 2.0 / max(abs(d.stretch.x) * k_u.misc.y, 0.5));
     let corner = k_turn(vec3f(q * d.size * d.stretch, 0.0), d.turn);
     out.at = k_project(d.pos + corner);
     let hidden = d.fade <= 0.002 || d.size <= 0.0 || (d.image < 0.5 && d.color.a <= 0.004);
@@ -95,8 +99,8 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
 fn k_dot_color(in: KDotOut) -> vec4f {
     var c = in.color;
     if (in.look.y > 0.5) {
-        c = k_shown(in.home.z, k_canvas(in.home.xy + in.q / k_u.shape.xy));
-        c.a *= in.look.z;
+        c = k_shown(in.home.z, k_canvas(in.home.xy + in.q / k_u.shape.xy)) + in.tint;
+        c = vec4f(max(c.rgb, vec3f(0.0)), clamp(c.a, 0.0, 1.0) * in.look.z);
     }
     c.a *= k_dot_shape(in.q, in.look.x, in.look.w);
     return c;
@@ -130,6 +134,7 @@ struct KDotOut {
     @location(5) @interpolate(flat) spot: vec4f,
     // 1 for its shadow, 1 when its color comes from the layer's picture, how much of it shows
     @location(6) @interpolate(flat) kind: vec3f,
+    @location(7) @interpolate(flat) tint: vec4f,
 }
 // What a letter is for as long as it lives.
 fn k_who(i: u32) -> Dot {
@@ -151,10 +156,13 @@ fn k_rest(i: u32) -> Dot {
     d.stretch = vec2f(1.0, u.ink.w / u.ink.z);
     return d;
 }
+var<private> k_tint: vec4f;
 fn k_letter(n: u32) -> Dot {
     let total = u32(k_u.shape.w);
     copy = f32(n / total);
-    var d = scatter(k_start(n % total));
+    let start = k_start(n % total);
+    var d = scatter(start);
+    k_tint = d.color - start.color;
     // As for tiles: nothing larger than the canvas shows more.
     let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
     d.size = clamp(d.size, -widest, widest);
@@ -218,8 +226,9 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     let above = arrayLength(&k_order) - 1u - n;
     out.at.z += out.at.w * f32(above) * min(2.4e-7, 2e-4 / f32(arrayLength(&k_order)));
     out.color = d.color;
+    out.tint = k_tint;
     out.home = (u.ink.xy + out.q * u.ink.zw) / size + 0.5;
-    out.look = vec4f(d.round, d.image, 0.0, 3.0 / max(abs(d.size) * k_u.misc.y, 0.5));
+    out.look = vec4f(d.round, d.image, 0.0, 2.0 / max(abs(d.size) * k_u.misc.y, 0.5));
     out.uv = spot.xy + spot.zw * c;
     out.spot = spot;
     out.kind = vec3f(select(0.0, 1.0, shadow), u.who.z, clamp(d.fade, 0.0, 1.0));
@@ -255,7 +264,8 @@ fn k_dot_color(in: KDotOut) -> vec4f {
             c = vec4f(seen.rgb, min(c.a, seen.a));
         }
         let own = clamp(in.look.y, 0.0, 1.0);
-        c = vec4f(mix(in.color.rgb, c.rgb, own), c.a * mix(clamp(in.color.a, 0.0, 1.0), 1.0, own));
+        let worn = max(c.rgb + in.tint.rgb, vec3f(0.0));
+        c = vec4f(mix(in.color.rgb, worn, own), c.a * clamp(mix(in.color.a, 1.0 + in.tint.a, own), 0.0, 1.0));
     }
     c.a *= in.kind.z * k_dot_shape(in.q, in.look.x, in.look.w);
     return c;
@@ -267,6 +277,7 @@ fn k_new_dot(i: u32) -> Dot {
     d.index = f32(i);
     d.total = k_u.shape.w;
     d.id = k_random(key).x;
+    if (K_TILES) { d.id = (f32(k_shuffled(i, u32(k_u.shape.w))) + 0.5) / k_u.shape.w; }
     d.pick = k_random(key + vec3u(0u, 0u, 1u));
     d.image = 1.0;
     d.fade = 1.0;
@@ -278,7 +289,7 @@ fn k_dot_shape(q: vec2f, round: f32, soft_by: f32) -> f32 {
     if (round > 1.5) { return exp(-4.5 * r * r) * smoothstep(1.0, 0.8, r); }
     if (round <= 0.0) { return 1.0; }
     let edge_at = mix(1.4143, 1.0, clamp(round, 0.0, 1.0));
-    return 1.0 - smoothstep(edge_at - clamp(soft_by, 0.02, 0.9), edge_at, r);
+    return 1.0 - smoothstep(edge_at - clamp(soft_by, 0.02, 0.5), edge_at, r);
 }
 @fragment
 fn fs_dots_solid(in: KDotOut) -> @location(0) vec4f {

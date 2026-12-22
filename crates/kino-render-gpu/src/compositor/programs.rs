@@ -880,6 +880,8 @@ fn run_steps(
             Some(&tree),
             into,
         )?;
+        let inks = ready.program.step_inks;
+        views.inks = store(p).ink_map(&ctx.device, &ctx.queue, enc, &views, inks);
         let steps = header.steps.max(1);
         let seconds = 1.0 / (header.rate * steps as f32);
         let mut letters = None;
@@ -1113,6 +1115,7 @@ pub(super) fn run(
         return Ok(());
     }
     views.flow = read_moves(p, enc, node, (fx, call), header, moves, p.time)?;
+    views.inks = store(p).ink_map(device, queue, enc, &views, program.draw_inks);
 
     if let Some(paint) = &ready.paint {
         let bind = store(p).bind(device, queue, &frame, &views);

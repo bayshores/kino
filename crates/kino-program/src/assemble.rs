@@ -62,6 +62,10 @@ pub struct Program {
     /// The pictures whose motion they read: bit 0 this layer's, bit 1 the first input's, and on.
     pub step_moves: u32,
     pub draw_moves: u32,
+    /// The pictures whose ink they look up: bit 0 this layer's, then each input's, bit 5 the leaving
+    /// shot's.
+    pub step_inks: u32,
+    pub draw_inks: u32,
     /// The pictures the drawing functions read at other moments.
     pub times: Times,
 }
@@ -90,6 +94,7 @@ fn sets_shot(bare: &str) -> bool {
 struct Reads {
     bits: u32,
     moves: u32,
+    inks: u32,
     times: Times,
 }
 
@@ -115,6 +120,7 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
             }
             for (mark, marked) in [
                 ("k_moves", &mut out.moves),
+                ("k_ink", &mut out.inks),
                 ("k_back", &mut out.times.back),
                 ("k_ahead", &mut out.times.ahead),
             ] {
@@ -490,7 +496,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             source,
             "fn {name}(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas(uv)); }}\n\
              fn {name}_fit(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas_in({i}, uv)); }}\n\
-             fn {name}_spot(id: f32) -> vec2f {{ return k_spot_in(k_in{i}, {i}, id); }}\n\
+             fn {name}_spot(id: f32) -> vec2f {{ k_ink{n} = true; return k_local(k_place(k_in{i}, {n}, id)); }}\n\
              fn {name}_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_here({n}, k_canvas(uv)); }}\n\
              fn {name}_fit_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_in({i}, uv); }}",
             n = i + 1
@@ -518,6 +524,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
     let _ = writeln!(source, "const K_SHOTS: bool = {};", header.shots);
     let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
+    let _ = writeln!(source, "const K_TILES: bool = {};", header.units.is_none());
     let _ = writeln!(source, "const K_SHARP: bool = {};", header.sharp);
     source.push_str("fn k_cover(uv: vec2f, c: vec2f) -> f32 {\n");
     source.push_str(if header.spill {
@@ -704,6 +711,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         draw_reads: drawn.bits,
         step_moves: stepped.moves,
         draw_moves: drawn.moves,
+        step_inks: stepped.inks,
+        draw_inks: drawn.inks,
         times,
         header,
         module,

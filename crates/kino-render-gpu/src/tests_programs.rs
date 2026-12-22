@@ -162,6 +162,30 @@ fn every_dot_of_a_dense_picture_has_a_place_of_its_own() {
 }
 
 #[test]
+fn dots_sent_to_a_shape_cover_it_evenly_in_the_color_they_are_given() {
+    // Ten thousand one-pixel dots for the circle's 2,827 pixels; the card they come from is red.
+    let code = "//! input shape\n//! dots 10000\nfn scatter(d0: Dot) -> Dot {\n  var d = d0;\n  d.pos = vec3f((shape_spot(d.id) - 0.5) * size, 0.0);\n  d.size = 1.0;\n  d.stretch = vec2f(1.0);\n  d.color = vec4f(0.0, 1.0, 0.0, 1.0);\n  return d;\n}";
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let mut doc = stage(code, &[("shape", "dot")]);
+    let lit = draw(&mut comp, &doc, 1.0).expect("draws");
+    doc.scenes[0].layers.truncate(1);
+    let circle = draw(&mut comp, &doc, 1.0).expect("draws");
+    let (mut inside, mut covered, mut stray) = (0, 0, 0);
+    for (x, y) in (1..H - 1).flat_map(|y| (1..W - 1).map(move |x| (x, y))) {
+        let dot = at(&lit, x, y)[1] > 120;
+        let solid = at(&circle, x, y)[2] > 250;
+        // A dot on the very edge also touches the next pixel.
+        let beside = (0..9).any(|i| at(&circle, x + i % 3 - 1, y + i / 3 - 1)[2] > 10);
+        inside += u32::from(solid);
+        covered += u32::from(solid && dot && at(&lit, x, y)[0] < 40);
+        stray += u32::from(dot && !beside);
+    }
+    assert!(inside > 2_500, "{inside}");
+    assert!(covered * 100 > inside * 95, "{covered} of {inside}");
+    assert!(stray == 0, "{stray} outside");
+}
+
+#[test]
 fn a_state_is_the_same_however_a_frame_is_reached() {
     let doc = stage(
         "//! spill\n//! scale 1\nfn step(uv: vec2f) -> vec4f {\n  let old = was(uv - vec2f(0.004, 0.0)) * 0.98;\n  return max(old, layer(uv) * vec4f(fract(frame * 0.05)));\n}\nfn paint(uv: vec2f) -> vec4f { return vec4f(state(uv).rgb, 1.0); }",

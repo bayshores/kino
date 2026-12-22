@@ -51,7 +51,9 @@ const STATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Bindings that hold several pictures: the earlier frames, and each picture's motion.
-const ARRAYS: [u32; 2] = [8, 14];
+/// Cells a side of the grid that tells where a picture's ink is.
+const INK_GRID: u32 = 1_024;
+const ARRAYS: [u32; 3] = [8, 14, 16];
 
 /// A place through a perspective, as WGSL lays a `mat3x3f` out: three columns of four.
 pub(crate) type Warp = [[f32; 4]; 3];
@@ -94,6 +96,8 @@ pub(crate) struct ProgramViews {
     pub flow: Option<wgpu::TextureView>,
     /// The outgoing shot of a transition.
     pub from: Option<wgpu::TextureView>,
+    /// How much ink each part of the pictures holds.
+    pub inks: Option<wgpu::TextureView>,
 }
 
 /// One checked program and its pipelines for one target format.
@@ -271,7 +275,7 @@ impl ProgramStore {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let two = wgpu::TextureViewDimension::D2;
         let mut entries = frame_entries().to_vec();
-        entries.extend((2..16).map(|binding| {
+        entries.extend((2..17).map(|binding| {
             let dimension = if ARRAYS.contains(&binding) {
                 wgpu::TextureViewDimension::D2Array
             } else {
@@ -450,6 +454,7 @@ impl ProgramStore {
             &views.now,
             &views.flow,
             &views.from,
+            &views.inks,
         ];
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -600,6 +605,74 @@ impl ProgramStore {
             (&done, STATE_FORMAT),
         );
         done
+    }
+
+    /// How much ink each part of the pictures in `wanted` (a bit each) holds, halved down to one
+    /// cell, for `spot`.
+    pub(crate) fn ink_map(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        views: &ProgramViews,
+        wanted: u32,
+    ) -> Option<wgpu::TextureView> {
+        let pictures = [
+            &views.layer,
+            &views.inputs[0],
+            &views.inputs[1],
+            &views.inputs[2],
+            &views.inputs[3],
+            &views.from,
+        ];
+        let layers = 32 - wanted.leading_zeros();
+        if layers == 0 {
+            return None;
+        }
+        let levels = INK_GRID.ilog2() + 1;
+        let format = wgpu::TextureFormat::R16Float;
+        let size = [INK_GRID, INK_GRID, layers];
+        let map = make_texture(device, "program-ink", size, levels, 1, format);
+        for (n, picture) in pictures.into_iter().enumerate() {
+            let Some(picture) = picture.as_ref().filter(|_| wanted & (1 << n) != 0) else {
+                continue;
+            };
+            let level = |i: u32| {
+                map.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_mip_level: i,
+                    mip_level_count: Some(1),
+                    base_array_layer: n as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            };
+            let grid = |i: u32| [(INK_GRID >> i) as f32, (INK_GRID >> i) as f32, 0.0, 0.0];
+            let mut to = level(0);
+            self.helper(
+                device,
+                queue,
+                enc,
+                ("fs_ink", grid(0)),
+                picture,
+                (&to, format),
+            );
+            for i in 1..levels {
+                let from = std::mem::replace(&mut to, level(i));
+                self.helper(
+                    device,
+                    queue,
+                    enc,
+                    ("fs_half", grid(i)),
+                    &from,
+                    (&to, format),
+                );
+            }
+        }
+        Some(map.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        }))
     }
 
     /// The layer with smaller copies of itself, so a surface that shrinks stays clean.

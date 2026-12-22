@@ -55,6 +55,8 @@ struct KinoFrame {
 @group(0) @binding(14) var k_flow: texture_2d_array<f32>;
 // the outgoing shot of a transition; the incoming one is k_layer
 @group(0) @binding(15) var k_from: texture_2d<f32>;
+// how much ink each part of a picture holds, one layer a picture, with halves down to one cell
+@group(0) @binding(16) var k_ink_map: texture_2d_array<f32>;
 
 var<private> time: f32;
 var<private> progress: f32;
@@ -97,6 +99,13 @@ var<private> k_ahead2: bool;
 var<private> k_ahead3: bool;
 var<private> k_ahead4: bool;
 var<private> k_ahead5: bool;
+// And for a picture whose ink is looked up (`spot`).
+var<private> k_ink0: bool;
+var<private> k_ink1: bool;
+var<private> k_ink2: bool;
+var<private> k_ink3: bool;
+var<private> k_ink4: bool;
+var<private> k_ink5: bool;
 // where the surface last read a picture
 var<private> k_seen: vec2f;
 
@@ -298,25 +307,57 @@ fn k_fbm3(p0: vec3f) -> f32 {
     return v / 0.9375;
 }
 fn k_flat(uv: vec2f) -> vec3f { return vec3f((uv - 0.5) * size, 0.0); }
-// A place where a picture is solid: tries of a fixed random sequence, first hit wins.
-fn k_spot_uv(id: f32, i: i32) -> vec2f { return k_random(vec3u(bitcast<u32>(id), bitcast<u32>(seed), u32(i))).xy; }
-fn k_spot(id: f32) -> vec2f {
-    var uv = vec2f(0.5);
-    for (var i = 0; i < 32; i++) {
-        uv = k_spot_uv(id, i);
-        let c = k_canvas(uv);
-        let solid = select(textureSampleLevel(k_layer, k_samp, c, 0.0).a, textureSampleLevel(k_from, k_samp, c, 0.0).a, K_SHOTS);
-        if (solid > 0.5) { return uv; }
+// A place where picture `n` is solid (0 this layer's, then each input's, 5 the leaving shot's), in
+// the canvas. It walks down smaller and smaller copies of the picture's ink and goes to the part
+// that holds share `id` of it, so numbers that are spread evenly land spread evenly over the ink.
+fn k_place(t: texture_2d<f32>, n: i32, id: f32) -> vec2f {
+    var cell = vec2i(0);
+    var share = clamp(id, 0.0, 0.9999999);
+    for (var level = i32(textureNumLevels(k_ink_map)) - 2; level >= 0; level--) {
+        cell *= 2;
+        let a = textureLoad(k_ink_map, cell, n, level).x;
+        let b = textureLoad(k_ink_map, cell + vec2i(1, 0), n, level).x;
+        let c = textureLoad(k_ink_map, cell + vec2i(0, 1), n, level).x;
+        let d = textureLoad(k_ink_map, cell + vec2i(1, 1), n, level).x;
+        // The upper or lower half first, then the left or right of it; what is left of the share goes on down.
+        var want = share * (a + b + c + d);
+        var side = vec2f(a, b);
+        if (want >= a + b) { want -= a + b; side = vec2f(c, d); cell.y += 1; }
+        var held = side.x;
+        if (want >= side.x && side.y > 0.0) { want -= side.x; held = side.y; cell.x += 1; }
+        share = clamp(want / max(held, 1e-9), 0.0, 0.9999999);
     }
-    return uv;
+    let grid = vec2f(textureDimensions(k_ink_map));
+    var at = vec2f(0.5);
+    for (var i = 0; i < 4; i++) {
+        at = (vec2f(cell) + k_random(vec3u(bitcast<u32>(id), bitcast<u32>(seed), u32(i))).xy) / grid;
+        if (textureSampleLevel(t, k_samp, at, 0.0).a > 0.5) { break; }
+    }
+    return at;
 }
-fn k_spot_in(t: texture_2d<f32>, n: i32, id: f32) -> vec2f {
-    var c = vec2f(0.5);
-    for (var i = 0; i < 32; i++) {
-        c = k_canvas_in(n, k_spot_uv(id, i));
-        if (textureSampleLevel(t, k_samp, c, 0.0).a > 0.5) { return k_local(c); }
+fn k_spot(id: f32) -> vec2f {
+    k_ink0 = true;
+    if (K_SHOTS) { k_ink5 = true; return k_local(k_place(k_from, 5, id)); }
+    return k_local(k_place(k_layer, 0, id));
+}
+// One of `n` numbers for each of them, mixed up: no number comes twice.
+fn k_shuffled(i: u32, n: u32) -> u32 {
+    let bits = 32u - countLeadingZeros(max(n, 2u) - 1u);
+    let top = (1u << bits) - 1u;
+    let half = max(bits / 2u, 1u);
+    var x = i;
+    // Numbers past the end go around again until they land inside.
+    for (var turn = 0; turn < 64; turn++) {
+        x = (x ^ bitcast<u32>(seed)) & top;
+        x = (x * 0x9E3779B1u) & top;
+        x ^= x >> half;
+        x = (x * 0x85EBCA6Bu + 0x3C6EF372u) & top;
+        x ^= x >> half;
+        x = (x * 0xC2B2AE35u) & top;
+        x ^= x >> half;
+        if (x < n) { break; }
     }
-    return k_local(c);
+    return min(x, n - 1u);
 }
 fn k_turn(v: vec3f, a: vec3f) -> vec3f {
     var p = v;
