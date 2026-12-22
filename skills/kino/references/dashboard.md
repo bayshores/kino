@@ -59,7 +59,7 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
 ## Approvals, hold and undo
 
 - Some calls need the person's approval: a final render over 600 frames (counted with
-  `options.duration`, fps and boomerang), overwriting an existing file, deleting a scene,
+  `options.duration`, fps and boomerang), overwriting a file kino did not write (or that changed since), deleting a scene,
   archiving a project, an import over the person's import limit and share links
   (`project {action:"share", id, role:"view"}`). Video and sound over 100 MB import as kino's
   smaller copy, other files are refused. The import limit is 200 MB. The person can change these

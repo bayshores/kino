@@ -844,6 +844,10 @@ fn next_stop_step(
     video: &crate::brief_save::Video,
 ) -> (String, Option<Value>) {
     if kind == "board" {
+        // Nothing to ask about before a storyboard is saved: the brief's own next step leads there.
+        if video.doc.is_some_and(|doc| doc.board.is_none()) {
+            return crate::brief_save::next_move(state, video, Some(kind));
+        }
         return (
             "ask board, then follow the plan".to_string(),
             Some(ask("board")),
@@ -897,7 +901,8 @@ pub(crate) fn status_move(
                 .stops
                 .iter()
                 .rev()
-                .find(|round| round["kind"] != "critique")
+                // An "open" round is a nameless stop an older kino made: no person was asked.
+                .find(|round| round["kind"] != "critique" && round["status"] != "open")
         });
     let Some(round) = active_round else {
         if let Some(kind @ ("rough" | "color" | "sound")) = stop
@@ -969,7 +974,9 @@ pub(crate) fn status_move(
             ("changed since approved".to_string(), check_then_ask())
         }
         _ => {
-            let words = if status == "allowed" {
+            let words = if status == crate::stops::NO_PERSON_STATUS {
+                crate::stops::UNSEEN
+            } else if status == "allowed" {
                 if round["allowedBy"] == "chat" {
                     "allowed in chat"
                 } else {

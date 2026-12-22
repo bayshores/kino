@@ -61,6 +61,8 @@ pub enum StopStatus {
     Lapsed,
     /// Passed by the person's settings or the brief's controls ([`settle_waiting`]).
     Allowed,
+    /// Passed because the task says nobody can answer: no person saw it, so it is never approved.
+    NoPerson,
 }
 
 impl StopStatus {
@@ -73,6 +75,7 @@ impl StopStatus {
             Self::Cleared => "cleared",
             Self::Lapsed => "lapsed",
             Self::Allowed => "allowed",
+            Self::NoPerson => NO_PERSON_STATUS,
         }
     }
 
@@ -83,9 +86,31 @@ impl StopStatus {
     pub fn is_passing(self) -> bool {
         matches!(
             self,
-            Self::Approved | Self::ApprovedWithNotes | Self::Allowed
+            Self::Approved | Self::ApprovedWithNotes | Self::Allowed | Self::NoPerson
         )
     }
+}
+
+/// The stored status of a stop no person saw.
+pub(crate) const NO_PERSON_STATUS: &str = "no_person";
+/// How such a stop reads in every answer.
+pub(crate) const UNSEEN: &str = "not seen by a person";
+
+/// The stops of this video that went on without a person: the latest round of each kind, as
+/// "board (C1)".
+pub(crate) fn unseen_stops(state: &AgentState) -> Vec<String> {
+    crate::order::STOP_KINDS
+        .iter()
+        .filter_map(|kind| {
+            let round = state
+                .stops
+                .iter()
+                .rev()
+                .find(|round| round["kind"] == *kind)?;
+            (round["status"] == NO_PERSON_STATUS)
+                .then(|| format!("{kind} ({})", round["id"].as_str().unwrap_or("")))
+        })
+        .collect()
 }
 
 /// Decision passed when answering a waiting stop.
@@ -430,7 +455,7 @@ pub(crate) fn settle_waiting(
 }
 
 /// A stop as the dashboard names it: "rough cut", "color pass".
-fn label_of(kind: &str) -> &str {
+pub(crate) fn label_of(kind: &str) -> &str {
     match kind {
         "board" => "storyboard",
         "rough" => "rough cut",
@@ -443,6 +468,9 @@ fn label_of(kind: &str) -> &str {
 
 /// How a round the person can no longer answer passed, in their words (answeredFor).
 fn answered_for(round: &Value) -> String {
+    if round["status"] == NO_PERSON_STATUS {
+        return UNSEEN.to_string();
+    }
     if round["status"] == "allowed" {
         return match round["allowedBy"].as_str() {
             Some("chat") => "allowed by \"stop asking\"".to_string(),
@@ -635,10 +663,13 @@ pub fn stops_summary(state: &AgentState) -> Option<String> {
         ));
     }
     let stops = parse_stops(state);
-    let approved: Vec<&str> = stops
+    let approved: Vec<String> = stops
         .iter()
         .filter(|s| s.status.is_passing())
-        .map(|s| s.kind.as_str())
+        .map(|s| match s.status {
+            StopStatus::NoPerson => format!("{} ({UNSEEN})", s.kind.as_str()),
+            _ => s.kind.as_str().to_string(),
+        })
         .collect();
     if approved.is_empty() {
         None

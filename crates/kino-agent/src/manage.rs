@@ -690,9 +690,62 @@ fn credit_from_fields(fields: &Map<String, Value>, was: Option<&Value>) -> Value
     Value::Object(credit)
 }
 
+/// media credit {id: one or a list, credit: "own"}: files the person or their agent made need no
+/// credit, marked in one call.
+async fn media_own_work(svc: &AgentService, options: &Value) -> Result<ToolResponse, AgentError> {
+    let given = options.get("id").or_else(|| options.get("media"));
+    let wanted: Vec<&str> = match given {
+        Some(Value::String(one)) => vec![one],
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    if wanted.is_empty() {
+        return Err(bad(
+            "credit:\"own\" needs id: one media id, or a list of them.",
+        ));
+    }
+    let all = svc.media().read_all_records()?;
+    let mut files = Vec::new();
+    // Every name is looked up before the first file is changed.
+    for value in wanted {
+        let value = value.trim().trim_start_matches("/api/media/");
+        files.push(named(
+            &all,
+            value,
+            "media",
+            |m| &m.id,
+            |m| m.name.as_deref(),
+        )?);
+    }
+    let own =
+        json!({ "license": crate::publish::OWN_WORK, "source": "set by hand", "line": "own work" });
+    for file in &files {
+        svc.media()
+            .update_record(&file.id, |was| {
+                let mut record = was.clone();
+                record.extra.insert("credit".into(), own.clone());
+                Some(record)
+            })
+            .await?;
+    }
+    let names: Vec<&str> = files
+        .iter()
+        .map(|f| f.name.as_deref().unwrap_or(&f.id))
+        .collect();
+    let ids: Vec<&str> = files.iter().map(|f| f.id.as_str()).collect();
+    answer(
+        json!({ "ids": ids, "credit": own }),
+        format!("Own work, no credit needed: {}.", names.join(", ")),
+    )
+}
+
 /// media credit {id, credit?, credits?, from?}: sets, fixes or clears who made a file, and what a
 /// kino render's file carries.
 async fn media_credit(svc: &AgentService, options: &Value) -> Result<ToolResponse, AgentError> {
+    let own = options.get("credit").and_then(Value::as_str);
+    if own.is_some_and(|w| ["own", crate::publish::OWN_WORK].contains(&w.trim())) {
+        return media_own_work(svc, options).await;
+    }
     let wanted = text(options, "id")
         .or_else(|| text(options, "media"))
         .ok_or_else(|| bad("credit needs id (the media file)."))?;
@@ -712,7 +765,11 @@ async fn media_credit(svc: &AgentService, options: &Value) -> Result<ToolRespons
         Some(Value::Object(fields)) => {
             Some(Some(credit_from_fields(fields, item.extra.get("credit"))))
         }
-        Some(_) => return Err(bad("credit is an object: {title, creator, license, url}.")),
+        Some(_) => {
+            return Err(bad(
+                "credit is \"own\" (made by you or the person), or {title, creator, license, url}.",
+            ));
+        }
     };
     let new_sources = match credits {
         None => None,
@@ -797,7 +854,8 @@ async fn media_credits(svc: &AgentService, project_id: &str) -> Result<ToolRespo
         .iter()
         .map(|s| s.id.as_str())
         .collect();
-    let facts = sources_of(&entry.document, &media, &scenes, None);
+    let catalog = crate::font_catalog::kept_licenses(&svc.config().data_dir);
+    let facts = sources_of(&entry.document, &media, &catalog, &scenes, None);
     let lines: Vec<String> = facts
         .sources
         .iter()
@@ -832,7 +890,8 @@ async fn media_credits(svc: &AgentService, project_id: &str) -> Result<ToolRespo
         ) + &unknown.map(|line| format!("\n{line}")).unwrap_or_default()
     };
     answer(
-        json!({ "credits": facts.sources, "fonts": facts.fonts, "unknown": facts.unknown }),
+        json!({ "credits": facts.sources, "fonts": facts.fonts, "otherFonts": facts.other_fonts,
+            "unknown": facts.unknown.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>() }),
         words,
     )
 }

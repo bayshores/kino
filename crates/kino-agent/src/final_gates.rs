@@ -235,25 +235,23 @@ fn gates_of(
     let references_waived = whole
         .iter()
         .all(|scene| waived(doc, crate::references::REFERENCE_WAIVER, scene));
-    let late = (!whole.is_empty() && !references_waived)
+    let long = whole
+        .iter()
+        .any(|scene| scene.duration >= crate::references::REFERENCE_SKIP_UNDER);
+    let some_saved = !crate::references::saved_refs(state).saved.is_empty();
+    let late = (!whole.is_empty() && !references_waived && (long || some_saved))
         .then(|| crate::references::built_before_references(state))
         .flatten();
     if let Some(waive) = late {
         gates.push(
             gate(
                 "reference_needed",
-                "waive_check reference (references saved after the build)",
+                "waive_check reference (built before any reference was saved; one saved now does not count)",
                 Some(waive),
             )
-            .named("references saved before the build (or a waiver)"),
+            .named("a reference waiver (built before any reference was saved; one saved now does not count)"),
         );
-    } else if !whole.is_empty()
-        && !references_waived
-        && crate::references::saved_refs(state).saved.is_empty()
-        && whole
-            .iter()
-            .any(|scene| scene.duration >= crate::references::REFERENCE_SKIP_UNDER)
-    {
+    } else if !whole.is_empty() && !references_waived && !some_saved && long {
         let search = crate::order::reference_searches(state, &crate::order::song_title(state))
             .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
         gates.push(

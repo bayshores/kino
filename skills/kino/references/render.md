@@ -4,7 +4,9 @@ Contents: Render ladder and queue (batch exports: workspace reference)
 
 Videos and stills come from `render` (the person sees each job in the dashboard). `out` is an
 absolute folder; the file in it is named after the project. A path with an extension (`.../cut.mp4`) is
-the file itself. The `kino` command resolves a relative path or `~`.
+the file itself. The `kino` command resolves a relative path or `~`. A file this project's own
+render wrote, unchanged since, is replaced. Any other file there asks the person first
+(`awaiting_approval`, exit code 1): nothing was rendered, and the answer offers a free name.
 
 ## Render ladder and queue
 
@@ -65,13 +67,14 @@ the file itself. The `kino` command resolves a relative path or `~`.
   no blur/dither). `options` passes transparent, profile, loop, GIF quality, PNG time, imageDPIRatio.
   A jpeg still (`.jpg`) takes a png's options plus `quality` 1..100 (default 90); clear areas
   take the scene background, else black; `transparent:true` is refused.
-- MP4 only: `options:{videoEncoder, videoQuality}` replace the person's export defaults for
-  one render. `videoEncoder` is "auto", "software" (libx264) or a hardware family:
+- MP4 only: `options:{videoEncoder, videoQuality}` replace the person's export settings for
+  one render. `videoQuality` "standard" is up to 24 Mbps at 720p and up (12 below), "high" twice
+  that, "small" half. A final uses "high" (unless the person chose smaller files): grain needs it,
+  flat pictures spend about 20 of the 48 Mbps. Half the file: `videoQuality:"standard"`. `videoEncoder` is "auto", "software" (libx264) or a hardware family:
   "videotoolbox" (Mac), "nvenc", "qsv", "amf" or "vaapi". A named encoder that does not work on
   this computer is an error that lists the others that do. One that works here but not at this
   file's size encodes it with libx264, and `wait` says why, for example `encoded with libx264
-  (NVENC cannot encode frames this small: 128x72)`. `videoQuality` "small" halves the bitrate and "high" doubles it ("standard" is
-  24 Mbps at 720p and up, 12 Mbps below):
+  (NVENC cannot encode frames this small: 128x72)`:
 
 ```json
 {"action":"start","quality":"draft","format":"mp4","options":{"duration":1,"videoEncoder":"software","videoQuality":"high"}}

@@ -147,6 +147,7 @@ mod stabilize_op;
 pub mod stage_media;
 pub mod status;
 mod stop_answer;
+mod stop_ask;
 mod stop_lines;
 mod stop_wait;
 pub mod stops;
@@ -6317,6 +6318,41 @@ done
             credits.text
         );
 
+        // Two files with one name: the printed call names their ids and marks them as own work.
+        for id in ["abc-2.png", "abc-3.png"] {
+            let src = format!("/api/media/{id}");
+            let record: kino_store::MediaRecord = serde_json::from_value(
+                json!({ "id": id, "src": src, "name": "eat.png", "mime": "image/png", "projectId": pid }),
+            )
+            .expect("record");
+            svc.media().write_record(id, &record).await.expect("write");
+            let placed = edit_call(
+                &svc,
+                json!({ "project": pid, "ops": [{ "op": "add_layer", "layerType": "image", "name": id,
+                    "properties": { "src": src, "width": 100, "height": 100 } }] }),
+            )
+            .await;
+            assert!(placed.ok, "{}", placed.text);
+        }
+        let credits = manage(json!({ "resource": "media", "action": "credits" })).await;
+        let (_, call) = credits
+            .text
+            .split_once("Made by you or the person: project ")
+            .expect("the call");
+        let (call, _) = call
+            .split_once(". Somebody else's")
+            .expect("the call's end");
+        let call: Value = serde_json::from_str(call).expect("a call that parses");
+        assert_eq!(call["options"]["id"], json!(["abc-3.png", "abc-2.png"]));
+        let marked = manage(call["options"].clone()).await;
+        assert_eq!(marked.text, "Own work, no credit needed: eat.png, eat.png.");
+        let credits = manage(json!({ "resource": "media", "action": "credits" })).await;
+        assert!(
+            !credits.text.contains("License unknown"),
+            "{}",
+            credits.text
+        );
+
         // An agent's archive and delete forever wait for the person; allowing runs the call.
         let agent = CallerContext::for_channel("mcp");
         let approve = |id: String| {
@@ -6412,6 +6448,17 @@ done
             "{}",
             asked.text
         );
+        // It says first that nothing was rendered, offers a free name, and fails in a shell.
+        assert!(
+            asked
+                .text
+                .starts_with("Nothing was rendered; the file there is the old one."),
+            "{}",
+            asked.text
+        );
+        assert!(asked.text.contains("taken-2.png"), "{}", asked.text);
+        assert_eq!(asked.exit_code, 1);
+        assert_eq!(std::fs::read(&taken).expect("taken"), b"old");
         let mut settings = svc.dashboard_state().settings();
         settings.limits.import_megabytes = 1;
         svc.dashboard_state()
@@ -6791,6 +6838,17 @@ done
         let carried = std::fs::read_to_string(ws.dir.join("again.credits.json")).expect("carried");
         assert!(carried.contains("\"Pier\""), "{carried}");
         assert!(!ws.dir.join("again.srt").exists() && !ws.dir.join("again.credits.txt").exists());
+        // kino's own file, unchanged, is replaced without asking; a changed one still asks.
+        let agent = CallerContext::for_channel("mcp");
+        let same = json!({ "project": pid, "out": again, "wait": true, "captions": false });
+        let replaced = svc
+            .call(ToolVerb::Render, same.clone(), agent.clone())
+            .await
+            .expect("again");
+        assert!(replaced.text.starts_with("Rendered "), "{}", replaced.text);
+        std::fs::write(&again, b"their own cut").expect("changed");
+        let asked = svc.call(ToolVerb::Render, same, agent).await.expect("asks");
+        assert_eq!(asked.data["status"], json!("awaiting_approval"));
         // A final render that plays a CC BY item says the original's publish line once, with
         // the credits file to paste.
         let waived = edit_call(
@@ -7705,6 +7763,57 @@ done
     }
 
     #[tokio::test]
+    async fn a_stop_nobody_can_answer_goes_on_and_is_never_called_approved() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("no-person");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("mcp");
+        let pid = create_sample_project(&svc, "Nobody").await;
+        let longer = json!({ "op": "update_scene", "properties": { "duration": 20.0 } });
+        edit_call(&svc, json!({ "project": pid, "ops": [longer] })).await;
+        svc.agent_state()
+            .update(&pid, |draft| {
+                draft
+                    .stops
+                    .push(json!({ "id": "C1", "kind": "rough", "status": "waiting",
+                    "question": "", "askedAt": "", "rev": 2 }));
+            })
+            .await
+            .expect("stop");
+        let answer = |words: &str| {
+            let input = json!({ "project": pid, "action": "answer", "id": "rough", "words": words,
+                "rev": 2, "read_as": "no_person" });
+            svc.call(ToolVerb::Notes, input, caller.clone())
+        };
+        // It needs the task's own line.
+        let short = answer("nobody").await.expect("short");
+        assert!(
+            !short.ok && short.text.contains("word for word"),
+            "{}",
+            short.text
+        );
+        let gone_on = answer("nobody can answer during this run")
+            .await
+            .expect("answer");
+        assert!(gone_on.ok, "{}", gone_on.text);
+        assert_eq!(gone_on.data["read_as"], "no person", "{}", gone_on.data);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert_eq!(crate::stops::unseen_stops(&state), ["rough (C1)"]);
+        assert!(crate::brief_save::said_elsewhere(&state).is_empty());
+        let status = svc
+            .call(ToolVerb::Status, json!({ "project": pid }), caller.clone())
+            .await
+            .expect("status");
+        assert!(
+            status.text.contains("not seen by a person") && !status.text.contains("approved"),
+            "{}",
+            status.text
+        );
+        // No storyboard is saved, so status does not say to ask about one.
+        assert!(!status.text.contains("\"id\":\"board\""), "{}", status.text);
+    }
+
+    #[tokio::test]
     async fn notes_wait_goes_on_when_the_person_answers_in_kino() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("wait-stop");
@@ -8566,10 +8675,15 @@ done
         let borrow = json!({ "ops": [{ "op": "borrow_rhythm", "ref": id }] });
         let missing = call(ToolVerb::Library, save.clone()).await.expect("save");
         assert!(
-            missing.text.contains("(yt-dlp is not installed") && missing.data["strips"] == 0,
+            !missing.ok
+                && missing
+                    .text
+                    .contains("was not saved, kino has no frame of it (yt-dlp is not installed"),
             "{}",
             missing.text
         );
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        assert!(crate::references::saved_refs(&state).saved.is_empty());
         let refused = call(ToolVerb::Library, measure.clone()).await.unwrap_err();
         assert!(
             refused
@@ -8741,6 +8855,16 @@ done
         );
         let entry = &crate::inspire::list_cached_refs(&ws.dir)[0];
         assert!(entry["replayAt"].is_string() && entry["replay"]["values"].as_array().is_some());
+
+        // One call saves two references, each with its own plain-word take.
+        let two = json!({ "topic": "inspire", "name": format!("save {id} yt:aqz-KE-bpKQ"),
+            "take": "hard cut in the middle | big block letters" });
+        let both = call(ToolVerb::Library, two).await.expect("two");
+        assert!(both.ok, "{}", both.text);
+        let state = svc.agent_state().read(&pid).await.expect("state");
+        let kept = crate::references::saved_refs(&state);
+        assert_eq!(kept.saved, [id, "yt:aqz-KE-bpKQ"]);
+        assert!(kept.takes["yt:aqz-KE-bpKQ"].ends_with("big block letters"));
     }
 
     /// inspire {kind:"sounds"} asks yt-dlp (a stub here) for 20 "<words> sound effect" results,
@@ -9510,7 +9634,7 @@ done
         let late = gate("test").await.expect_err("saved after the build");
         assert_eq!(
             late.text,
-            "References saved after building do not count: none of the 1 saved was saved or studied before the first build (rev 2), so none shaped this edit."
+            "This edit was built without references: none was saved or studied before the first build (rev 2), and one saved now does not count."
         );
         assert_eq!(
             late.data["nextCall"]["input"]["ops"][0]["op"],

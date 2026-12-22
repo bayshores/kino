@@ -5,7 +5,7 @@
 //! screen yet.
 
 use chrono::Utc;
-use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, MAX_STOPS, NewCommentInput};
+use kino_store::{ApprovalAnswer, CommentActor, MAX_BOARDS, MAX_NOTES, NewCommentInput};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -30,7 +30,7 @@ pub const NOTES_ACTIONS: [&str; 35] = [
     "unhold",
     "approve",
     "reject",
-    "stop",
+    "checkpoint",
     "clear_stop",
     "board",
     "brief",
@@ -196,10 +196,15 @@ pub async fn handle_notes(
         "unpin" => action_pin(svc, &project_id, input, false).await,
         "approve" => action_approval_decision(svc, &project_id, input, true).await,
         "reject" => action_approval_decision(svc, &project_id, input, false).await,
-        "stop" | "checkpoint" if asks_for_board(input) => {
-            crate::board_ask::notes_checkpoint(svc, &project_id, input, caller).await
+        "stop" | "checkpoint" => {
+            Box::pin(crate::stop_ask::notes_checkpoint(
+                svc,
+                &project_id,
+                input,
+                caller,
+            ))
+            .await
         }
-        "stop" | "checkpoint" => action_stop(svc, &project_id, input, caller).await,
         "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input).await,
         "board" => action_board(svc, &project_id, input).await,
         "brief" => action_brief(svc, &project_id, input, caller).await,
@@ -1532,73 +1537,6 @@ async fn action_approval_decision(
     Ok(ToolResponse::ok(
         json!({ "projectId": project_id, "stop": updated_stop }),
         format!("Stop {id} {status_val}."),
-    )
-    .with_events(vec![event]))
-}
-
-/// A checkpoint for the storyboard stop (id or kind "board" or "storyboard").
-fn asks_for_board(input: &Value) -> bool {
-    ["id", "kind"].iter().any(|key| {
-        input[*key]
-            .as_str()
-            .map(|value| value.trim().to_lowercase())
-            .is_some_and(|value| value == "board" || value == "storyboard")
-    })
-}
-
-async fn action_stop(
-    svc: &AgentService,
-    project_id: &str,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<ToolResponse, AgentError> {
-    let reason = input
-        .get("reason")
-        .or_else(|| input.get("text"))
-        .or_else(|| input.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Checkpoint review requested");
-    let kind = input
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("checkpoint");
-    let author = author_name(input, caller);
-
-    let stop = svc
-        .agent_state()
-        .update(project_id, |state| {
-            let id = format!("S{}", state.next_stop);
-            state.next_stop += 1;
-            let now = Utc::now().to_rfc3339();
-            let item = json!({
-                "id": id,
-                "kind": kind,
-                "status": "open",
-                "reason": reason,
-                "by": author,
-                "createdAt": now,
-            });
-            state.stops.push(item.clone());
-            if state.stops.len() > MAX_STOPS {
-                let drop_n = state.stops.len() - MAX_STOPS;
-                state.stops.drain(0..drop_n);
-            }
-            item
-        })
-        .await?;
-
-    let event = emit_project_event(
-        svc,
-        project_id,
-        json!({ "type": "stop_created", "projectId": project_id, "stop": stop }),
-    )
-    .await;
-    let id = stop.get("id").and_then(Value::as_str).unwrap_or("?");
-    Ok(ToolResponse::ok(
-        json!({ "projectId": project_id, "stop": stop }),
-        format!("Created checkpoint stop {id} ({kind}): {reason}"),
     )
     .with_events(vec![event]))
 }

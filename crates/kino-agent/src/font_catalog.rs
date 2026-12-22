@@ -165,6 +165,8 @@ pub(crate) struct KeptFace {
     pub subset: String,
     pub default_subset: String,
     pub unicode_range: String,
+    /// "OFL-1.1", "Apache-2.0", or "" when the catalog named none.
+    pub license: String,
     /// The catalog source (`/api/fonts/fs-<id>--<version>--<weight>-<style>.ttf`).
     pub src: String,
     pub file: PathBuf,
@@ -519,6 +521,7 @@ fn kept_from(dir: &Path, record: &Value) -> Option<KeptFace> {
         subset: subset.to_string(),
         default_subset: default_subset.to_string(),
         unicode_range: unicode_range.to_string(),
+        license: record["license"].as_str().unwrap_or_default().into(),
         src: catalog_source(catalog_id, version, weight, style),
         file,
     })
@@ -608,6 +611,18 @@ pub(crate) fn kept_faces(data_dir: &Path) -> Arc<Vec<KeptFace>> {
         l.insert(dir, (modified, Arc::clone(&faces)));
     }
     faces
+}
+
+/// Each catalog family kept here with its license ("OFL-1.1", "Apache-2.0").
+pub(crate) fn kept_licenses(data_dir: &Path) -> Vec<(String, String)> {
+    let faces = kept_faces(data_dir);
+    let mut kept: Vec<(String, String)> = faces
+        .iter()
+        .map(|f| (f.family.clone(), f.license.clone()))
+        .collect();
+    kept.sort();
+    kept.dedup();
+    kept
 }
 
 /// Adds the kept catalog faces of `families` (case ignored) and of the catalog `sources` a
@@ -1195,6 +1210,7 @@ fn write_face(
         subset: subset.to_string(),
         default_subset: default_subset.to_string(),
         unicode_range,
+        license: family.license.clone(),
         src,
         file,
     })

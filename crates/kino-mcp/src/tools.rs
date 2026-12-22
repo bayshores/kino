@@ -125,7 +125,7 @@ pub const AGENT_INSTRUCTIONS: &str = concat!(
     "5-Step Cinema Workflow (First-Try Right):\n",
     "- Start with status and answer inbox notes first. A person may be watching in the kino app and can leave notes, approve or undo.\n",
     "- 1) Import footage and audio (project import), then run status, notes brief {ask}, and look mode:\"source\" (usable clip spans, safe zones, speech boundaries, contrast tokens).\n",
-    "- 2) Study 2 vetted references into RefDna: library {topic:\"inspire\", search} -> skip doubt:/same frames slop -> save 2 high-richnessScore refs (name:\"save yt:...\").\n",
+    "- 2) Study 2 vetted references into RefDna: library {topic:\"inspire\", search} -> skip doubt:/same frames slop -> save 2 high-richnessScore refs before the first build (name:\"save yt:<a> yt:<b>\", take).\n",
     "- 3) Before any plan, list 12 ideas in a line each: look {mode:\"variants\", obvious:\"<the film most agents would make: use none of it>\", ideas:[{name, on}]}. kino draws 4 by chance; sketch those on real frames (the same call with ops), each moved by a GPU program you write (library {topic:\"effects\", name:\"program\"}). Build the one a viewer would describe to a friend; notes {action:\"tries\", ideas:[\"V1\",\"V3\"]} shows some to the person.\n",
     "- 4) Build that idea (edit pick_variant), then the cut around it: compose {from:\"dna\"} for footage, J/L-cuts (audioLead/audioTrail), sounds you write (make_sound).\n",
     "- 5) Inspect look mode:\"review\" and mode:\"versus\", fix objective defects with check fix:\"auto\", then render quality:\"final\".\n",
