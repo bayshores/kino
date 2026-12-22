@@ -243,7 +243,7 @@ fn grid_of(width: u32, height: u32) -> (usize, usize) {
 }
 
 /// The source seconds a clip plays over the scene: [first, last].
-fn played_range(layer: &Layer, duration: f64) -> [f64; 2] {
+pub(crate) fn played_range(layer: &Layer, duration: f64) -> [f64; 2] {
     if layer.layer_type != LayerType::Video {
         return [0.0, 0.0];
     }

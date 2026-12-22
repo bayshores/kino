@@ -79,6 +79,8 @@ template. Find the thing, then ask what could happen to it that nobody has seen.
 - **One frame, before and after**: the framing held, the change made in place.
 - **The name's own quirk**: a crossed-out word, a lowercase style, a pun, a letter's shape.
 - **What a shot already does**: a door, a wheel, a hand that can start the next thing.
+- **What stands behind what** in a clip or one photo ([inside-a-shot](inside-a-shot.md)): what could
+  come from behind it, burn inside it, or be passed on the way in.
 - **Their own words**: one good sentence from the person or a user, attributed as given.
 
 ## Copy

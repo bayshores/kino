@@ -3089,17 +3089,19 @@ fn upload_depth_tex(
     let w = frame.width.max(1);
     let h = frame.height.max(1);
     let count = (w as usize) * (h as usize);
-    let mut bytes = Vec::with_capacity(count);
+    // Half floats: with 8 bits a slope would turn into steps, and `facing` into stripes.
+    let mut bytes = Vec::with_capacity(count * 2);
     for &v in frame.values.iter().take(count) {
         let clamped = if v.is_finite() {
             v.clamp(0.0, 1.0)
         } else {
             1.0
         };
-        bytes.push((clamped * 255.0).round() as u8);
+        bytes.extend_from_slice(&half::f16::from_f32(clamped).to_le_bytes());
     }
-    if bytes.len() < count {
-        bytes.resize(count, 255);
+    let far = half::f16::ONE.to_le_bytes();
+    while bytes.len() < count * 2 {
+        bytes.extend_from_slice(&far);
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("kino-depth-sidecar"),
@@ -3111,7 +3113,7 @@ fn upload_depth_tex(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: wgpu::TextureFormat::R16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
@@ -3126,7 +3128,7 @@ fn upload_depth_tex(
         &bytes,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(w),
+            bytes_per_row: Some(w * 2),
             rows_per_image: Some(h),
         },
         wgpu::Extent3d {

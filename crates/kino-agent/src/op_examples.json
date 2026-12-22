@@ -30,6 +30,7 @@
 ,{"op":"delete_animation","layer":"title","animation":"A1"}
 ,{"op":"delete_layer","layer":"card"}
 ,{"op":"delete_scene","scene":"End card"}
+,{"op":"depth","layer":"clip"}
 ,{"op":"detach_component","layer":"badge"}
 ,{"op":"detect_beats","layer":"music","rhythm":true}
 ,{"op":"distribute","layers":["title","subtitle","card"],"axis":"y"}

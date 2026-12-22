@@ -466,6 +466,145 @@ fn k_edges() -> vec4f {
     return vec4f(x / max(length(x), 1e-6), y / max(length(y), 1e-6));
 }
 
+// How far away the picture is at `uv`. The map is coarser than the picture, so of the map's cells
+// around it the ones that show the same color count; where near and far meet, the side with more
+// of them wins, so an edge is a step and never a ramp.
+fn k_far(uv: vec2f) -> f32 {
+    let grid = vec2f(textureDimensions(k_depth));
+    let here = textureSampleLevel(k_layer, k_samp, k_canvas(uv), 0.0).rgb;
+    let first = floor(uv * grid - 0.5);
+    var seen: array<vec2f, 16>;
+    var low = 1.0;
+    var high = 0.0;
+    var all = vec2f(0.0);
+    for (var i = 0; i < 16; i++) {
+        let p = (first + vec2f(f32(i % 4), f32(i / 4)) - 0.5) / grid;
+        let off = (p - uv) * grid;
+        let color = textureSampleLevel(k_layer, k_samp, k_canvas(p), 0.0).rgb - here;
+        let w = exp(-dot(off, off) * 0.4 - dot(color, color) * 40.0) + 1e-6;
+        let d = textureSampleLevel(k_depth, k_samp, p, 0.0).x;
+        seen[i] = vec2f(d * w, w);
+        all += seen[i];
+        low = min(low, d);
+        high = max(high, d);
+    }
+    let gap = high - low;
+    let plain = all.x / all.y;
+    if (gap < 0.05) { return plain; }
+    var near = vec2f(0.0);
+    var far = vec2f(0.0);
+    for (var i = 0; i < 16; i++) {
+        let part = (seen[i].x / seen[i].y - low) / gap;
+        near += seen[i] * step(part, 0.34);
+        far += seen[i] * step(0.66, part);
+    }
+    let side = select(near, far, far.y > near.y);
+    return mix(plain, side.x / max(side.y, 1e-9), smoothstep(0.05, 0.1, gap));
+}
+fn k_facing(uv: vec2f) -> vec3f {
+    let e = 3.0 / vec2f(textureDimensions(k_depth));
+    let here = k_far(uv);
+    let left = here - k_far(uv - vec2f(e.x, 0.0));
+    let right = k_far(uv + vec2f(e.x, 0.0)) - here;
+    let up = here - k_far(uv - vec2f(0.0, e.y));
+    let down = k_far(uv + vec2f(0.0, e.y)) - here;
+    // The gentler side: the other one may be past the edge of the thing.
+    var slope = vec2f(select(right, left, abs(left) < abs(right)), select(down, up, abs(up) < abs(down)));
+    // The map's own steps are no slope: a flat sky would show them as stripes.
+    slope = sign(slope) * max(abs(slope) - 0.0015, vec2f(0.0));
+    return normalize(vec3f(slope / (e * vec2f(aspect, 1.0)) * K_RELIEF, 1.0));
+}
+const K_RELIEF: f32 = 2.5;
+// Depth as a distance in heights of the layer: it grows faster and faster, so a sky is out of reach.
+fn k_away(d: f32) -> f32 { return 1.0 / (1.35 - clamp(d, -0.5, 1.0)) - 0.74; }
+// The picture as a space: `copy` 0 is the picture, torn where something near ends; `copy` 1 is what
+// stands behind it, grown inward from around the near thing.
+const K_TEAR: f32 = 0.09;
+fn k_raw(uv: vec2f) -> f32 { return textureSampleLevel(k_depth, k_samp, uv, 0.0).x; }
+// How much nearer something is within `cells` of the mesh around `uv`; `own` is the depth there.
+fn k_nearby(uv: vec2f, own: f32, cells: f32) -> f32 {
+    let step = max(vec2f(cells / max(k_u.shape.w, 1.0)), 1.5 / vec2f(textureDimensions(k_depth)));
+    var low = own;
+    for (var i = 0; i < 16; i++) {
+        let a = f32(i) * 0.785398;
+        low = min(low, k_raw(uv + vec2f(cos(a), sin(a)) * step * select(1.0, 0.5, i > 7)));
+    }
+    return select(own, low, k_away(own) - k_away(low) > K_TEAR);
+}
+// What is seen past the edge of the thing at `uv`: its color and depth, and how much of it was found.
+fn k_past_edge(uv: vec2f, own: f32, color: bool) -> array<vec4f, 2> {
+    var sum = vec4f(0.0);
+    var far = vec2f(0.0);
+    for (var r = 2; r <= 10; r++) {
+        let long = 0.2 * f32(r * r) / 100.0;
+        for (var i = 0; i < 16; i++) {
+            let a = (f32(i) + 0.5 * f32(r % 2)) * 0.392699;
+            let way = vec2f(cos(a) / aspect, sin(a));
+            let p = uv + way * long;
+            let d = k_raw(p);
+            // A thing's own soft rim is no background: the picture must be far a little before `p` too.
+            let clean = min(d, k_raw(p - way * min(long * 0.9, 0.022)));
+            if (any(p != clamp(p, vec2f(0.0), vec2f(1.0))) || k_away(clean) - k_away(own) < K_TEAR * 1.5) { continue; }
+            let w = 1.0 / (long * long * long);
+            far += vec2f(d, 1.0) * w;
+            if (color) { sum += k_get(k_layer, k_canvas(p)) * w; }
+        }
+    }
+    return array<vec4f, 2>(sum / max(far.y, 1e-9), vec4f(far.x / max(far.y, 1e-9), far.y, 0.0, 0.0));
+}
+// Which place of the picture the mesh shows at `uv`: past a side that touches the canvas's edge the
+// picture goes on (mirrored), so a camera move does not show where it ends.
+fn k_reach(uv: vec2f) -> vec2f {
+    let low = k_canvas(vec2f(0.0));
+    let high = k_canvas(vec2f(1.0));
+    return mix(-0.2 * step(low, vec2f(0.01)), 1.0 + 0.2 * step(vec2f(0.99), high), uv);
+}
+fn k_folded(q: vec2f) -> vec2f { return 1.0 - abs(1.0 - abs(q)); }
+fn k_space(uv: vec2f, deep: f32) -> vec3f {
+    let q = k_reach(uv);
+    let at = k_folded(q);
+    var d = k_far(at);
+    var back = 0.0;
+    if (copy < 0.5) {
+        d = k_nearby(at, d, 1.6);
+    } else {
+        let past = k_past_edge(at, d, false)[1];
+        d = select(d, past.x, past.y > 0.0);
+        back = 0.002 * size.y;
+    }
+    let z = -(k_away(d) - k_away(0.0)) / (k_away(1.0) - k_away(0.0)) * deep * size.y - back;
+    return vec3f(k_flat(q).xy * (k_u.shape.z - z) / k_u.shape.z, z);
+}
+fn k_space_color(uv: vec2f) -> vec4f {
+    let at = k_folded(k_reach(uv));
+    let own = k_far(at);
+    let c = k_get(k_layer, k_canvas(at));
+    if (copy < 0.5) { return c * step(own, k_nearby(at, own, 3.2)); }
+    // Its rim is filled as well: the picture mixes the near thing's color in there.
+    let past = k_past_edge(at, k_nearby(at, own, 4.0), true);
+    return select(c, past[0], past[1].y > 0.0);
+}
+fn k_lamp(uv: vec2f, at: vec3f, reach: f32) -> f32 {
+    let wide = vec2f(aspect, 1.0);
+    let from_far = k_far(uv);
+    let to = vec3f((at.xy - uv) * wide, k_away(from_far) - k_away(at.z));
+    let away = length(to);
+    let falls = clamp(1.0 - away / max(reach, 1e-4), 0.0, 1.0);
+    if (falls <= 0.0) { return 0.0; }
+    let light = clamp(dot(k_facing(uv), to / max(away, 1e-4)) * 0.85 + 0.15, 0.0, 1.0);
+    // Something nearer to the viewer than the straight way to the lamp stands in its light.
+    var open = 1.0;
+    for (var i = 1; i <= 24; i++) {
+        let part = f32(i) / 25.0;
+        let p = mix(uv, at.xy, part);
+        let ray = mix(from_far, at.z, part);
+        let front = ray - textureSampleLevel(k_depth, k_samp, p, 0.0).x;
+        let blocks = smoothstep(0.02, 0.06, front) * (1.0 - smoothstep(0.25, 0.4, front));
+        open = min(open, 1.0 - blocks);
+    }
+    return light * falls * falls * open;
+}
+
 //# PI
 const PI: f32 = 3.14159265;
 //# TAU
@@ -509,7 +648,24 @@ fn from_shot_after(ahead: f32, uv: vec2f) -> vec4f { k_ahead5 = true; return k_n
 //# edge
 fn edge(uv: vec2f) -> f32 { return textureSampleLevel(k_edge, k_samp, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0)), 0.0).x; }
 //# depth
-fn depth(uv: vec2f) -> f32 { return textureSampleLevel(k_depth, k_samp, uv, 0.0).x; }
+fn depth(uv: vec2f) -> f32 { return k_far(uv); }
+//# facing
+// Which way the surface there looks: x right, y down, z toward the viewer.
+fn facing(uv: vec2f) -> vec3f { return k_facing(uv); }
+//# space_at
+// The point's place when the picture is a space `deep` layer heights long: seen from the front it
+// looks as it did, and `turn` or a push toward the viewer moves the camera through it.
+fn space_at(uv: vec2f, deep: f32) -> vec3f { return k_space(uv, deep); }
+//# space_color
+// Its color: with `//! copies 2` the second copy shows what was behind each near thing.
+fn space_color(uv: vec2f) -> vec4f { return k_space_color(uv); }
+//# space_uv
+// Which place of the picture shows there: read `lamp`, `depth` or `facing` with it.
+fn space_uv(uv: vec2f) -> vec2f { return k_folded(k_reach(uv)); }
+//# lamp
+// How much light a lamp inside the shot throws on what is at `uv`: `at.xy` is its place in uv and
+// `at.z` its depth (0 near, 1 far, below 0 in front of everything), `reach` in heights of the layer.
+fn lamp(uv: vec2f, at: vec3f, reach: f32) -> f32 { return k_lamp(uv, at, reach); }
 //# flow
 fn flow(uv: vec2f) -> vec2f { k_moves0 = true; return k_moved_here(0, k_canvas(uv)); }
 //# was

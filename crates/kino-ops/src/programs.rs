@@ -171,6 +171,12 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
             layer.name
         )));
     }
+    if header.depth && !layer.extra.contains_key("depthMap") {
+        return Err(problem(format!(
+            "This program reads how far away things in {name} are, and kino has not worked that out yet: put {{\"op\":\"depth\",\"layer\":\"{name}\"}} before it.",
+            name = layer.name
+        )));
+    }
     check_shots(effect, &header, layer, layers)?;
     for input in &header.inputs {
         let Some(id) = effect.inputs.get(&input.name) else {

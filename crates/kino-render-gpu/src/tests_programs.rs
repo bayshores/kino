@@ -1205,3 +1205,83 @@ fn an_open_shutter_averages_the_painted_picture_over_the_frame() {
     let fine = look("//! shutter 1 32");
     assert!(fine[1].abs_diff(191) <= 10, "{fine:?}");
 }
+
+/// A post (red, near) in front of a wall (green, far), as a layer that fills the picture.
+#[test]
+fn a_program_lights_a_shot_from_inside_and_moves_through_it() {
+    let post = |x: u32| (140..180).contains(&x);
+    let mut source = MemoryLayerSource::new();
+    let mut rgba = Vec::new();
+    for at in 0..W * H {
+        let near = post(at % W);
+        rgba.extend(if near {
+            [200, 0, 0, 255]
+        } else {
+            [0, 200, 0, 255]
+        });
+    }
+    source.insert_video_sequence(
+        "shot.mp4",
+        vec![ExternalRgbaFrame {
+            width: W,
+            height: H,
+            rgba: rgba.into(),
+            premultiplied: true,
+            content_hash: 1,
+        }],
+    );
+    source.insert_depth_frame(
+        Some("card".into()),
+        crate::ExternalDepthFrame {
+            width: W,
+            height: H,
+            values: (0..W * H)
+                .map(|at| if post(at % W) { 0.3 } else { 0.6 })
+                .collect(),
+        },
+    );
+    let mut comp = GpuCompositor::new().expect("gpu");
+    let mut shot = |code: &str| {
+        let mut doc = stage(code, &[]);
+        doc.scenes[0].layers.remove(0);
+        let card = &mut doc.scenes[0].layers[0];
+        card.layer_type = LayerType::Video;
+        card.src = "shot.mp4".to_string();
+        [card.x, card.y, card.width, card.height] = [0.0, 0.0, f64::from(W), f64::from(H)];
+        let opts = RenderFrameOptions {
+            width: Some(W),
+            height: Some(H),
+            ..RenderFrameOptions::default()
+        };
+        comp.render_frame_rgba(&doc, "s", 0.0, &opts, Some(&source))
+            .expect("drawn")
+    };
+    let at = |frame: &[u8], x: u32| -> [u8; 3] {
+        let i = ((90 * W + x) * 4) as usize;
+        [frame[i], frame[i + 1], frame[i + 2]]
+    };
+
+    // A lamp to the left, between the post and the wall: the post keeps its light off the right.
+    let lit = shot(
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(lamp(uv, vec3f(0.3, 0.5, 0.45), 2.0)), 1.0); }",
+    );
+    let (left, right) = (at(&lit, 60)[0], at(&lit, 200)[0]);
+    assert!(left > 60 && right < left / 3, "{left} {right}");
+
+    let through = |push: f32, turned: f32| {
+        format!(
+            "//! grid 200\n//! copies 2\nfn bend(uv: vec2f) -> vec3f {{ return turn(space_at(uv, 2.0) + vec3f(0.0, 0.0, {push:?}), vec3f(0.0, {turned:?}, 0.0)); }}\nfn paint(uv: vec2f) -> vec4f {{ return space_color(uv); }}"
+        )
+    };
+    // At rest it is the shot; turned, the post moves off the wall and wall shows where it stood.
+    let rest = shot(&through(0.0, 0.0));
+    let plain = shot("fn paint(uv: vec2f) -> vec4f { return layer(uv); }");
+    for x in [8, 60, 132, 160, 188, 260, 312] {
+        assert!(near(at(&rest, x), at(&plain, x)), "{x}: {:?}", at(&rest, x));
+    }
+    let turned = shot(&through(40.0, 0.2));
+    let red = (0..W).filter(|x| at(&turned, *x)[0] > 150).count();
+    let green = (0..W).filter(|x| at(&turned, *x)[1] > 150).count();
+    assert!((30..90).contains(&red), "{red}");
+    assert!(green + red > W as usize - 8, "{green} {red}");
+}

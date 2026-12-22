@@ -44,3 +44,6 @@ strsim = { workspace = true }
 url = { workspace = true }
 libc = { workspace = true }
 zip = { workspace = true }
+# depth files: each frame of a clip's depth is packed on its own (depth_file.rs).
+flate2 = { workspace = true }
+half = "2"

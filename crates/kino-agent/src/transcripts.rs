@@ -487,7 +487,7 @@ pub(crate) fn language_model_fetching() -> bool {
 }
 
 /// No web request from a test, offline (KINO_NO_OUTSIDE) or with KINO_LANG_DOWNLOAD=0.
-fn fetch_refused() -> Option<&'static str> {
+pub(crate) fn fetch_refused() -> Option<&'static str> {
     let off = |name: &str| std::env::var(name).ok();
     (cfg!(test)
         || off("KINO_LANG_DOWNLOAD").as_deref() == Some("0")

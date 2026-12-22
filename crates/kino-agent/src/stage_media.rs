@@ -54,6 +54,8 @@ const SAMPLE_TOLERANCE: f64 = 0.001;
 const FLOW_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Monocular depth maps kept in memory per stage (oldest dropped first).
 const DEPTH_MEM_CACHE_ENTRIES: usize = 32;
+/// Marks a measured depth map among the guessed ones in the same cache.
+const MEASURED: u64 = 1 << 63;
 /// Maximum working dimension for local monocular depth estimation before GPU bilinear sampling.
 const MAX_DEPTH_WORK_DIM: u32 = 640;
 
@@ -214,6 +216,9 @@ struct Opened {
     depth_media: HashMap<String, DepthMediaTarget>,
     /// Default depth media layer id when `DepthCutSpec::media_layer_id` is `None`.
     default_depth_media: Option<String>,
+    /// The measured depth of each media file (`depth {layer}`), opened once; emptied when the
+    /// document changes (`prepare`).
+    depth_clips: HashMap<FileStamp, Vec<Arc<crate::depth_file::DepthClip>>>,
     /// In-memory LRU cache of estimated/loaded monocular depth maps.
     depth_frames: LruCache<DepthCacheKey, ExternalDepthFrame>,
     /// Line art side files by src, read once (or `None`, its problem noted); emptied when the
@@ -272,6 +277,7 @@ impl StageMedia {
                 interpolations: HashMap::new(),
                 depth_media: HashMap::new(),
                 default_depth_media: None,
+                depth_clips: HashMap::new(),
                 depth_frames: LruCache::new(entries(DEPTH_MEM_CACHE_ENTRIES)),
                 lines: HashMap::new(),
                 scripts: HashMap::new(),
@@ -348,6 +354,7 @@ impl StageMedia {
                 (mode != MediaInterpolation::Nearest).then(|| (layer.id.clone(), mode))
             })
             .collect();
+        opened.depth_clips.clear();
         opened.depth_media.clear();
         opened.default_depth_media = None;
         for scene in &doc.scenes {
@@ -862,6 +869,49 @@ impl StageMedia {
         Ok(frame)
     }
 
+    /// The measured depth of a media layer's picture at scene second `time`, laid out as the layer
+    /// shows it, or None when `depth` was not run on that part of the file.
+    fn measured_depth(&self, layer: &Layer, time: f64) -> Option<ExternalDepthFrame> {
+        let still = layer.layer_type == LayerType::Image;
+        let source_time = if still {
+            0.0
+        } else {
+            media_frame_state(layer, time).source_time.max(0.0)
+        };
+        let (file, path, _) = self.file(&layer.src).ok()?;
+        let mut opened = self.opened();
+        if !opened.depth_clips.contains_key(&file) {
+            let kept = self
+                .library
+                .media_root()
+                .parent()
+                .map_or(Vec::new(), |dir| {
+                    crate::depth_file::stretches(dir, &file.id, &path)
+                });
+            let clips = kept
+                .iter()
+                .filter_map(|(_, _, path)| crate::depth_file::DepthClip::open(path))
+                .map(Arc::new)
+                .collect();
+            opened.depth_clips.insert(file.clone(), clips);
+        }
+        let (clip, index) = opened.depth_clips[&file]
+            .iter()
+            .find_map(|clip| Some((clip.clone(), clip.index_at(source_time)?)))?;
+        let key = DepthCacheKey {
+            frame_bucket: MEASURED | (clip.note.first + index as u64 * clip.note.step),
+            size: (layer.width as u32, layer.height as u32),
+            file,
+        };
+        if let Some(frame) = opened.depth_frames.get(&key) {
+            return Some(frame.clone());
+        }
+        drop(opened);
+        let frame = clip.fitted(index, (layer.width, layer.height), still)?;
+        self.opened().depth_frames.put(key, frame.clone());
+        Some(frame)
+    }
+
     fn resolve_depth_frame(
         &self,
         media_layer_id: Option<&str>,
@@ -881,6 +931,9 @@ impl StageMedia {
         }
         .ok_or_else(|| "no media layer available for depthCut".to_string())?;
 
+        if let Some(frame) = self.measured_depth(&target.layer, time) {
+            return Ok(frame);
+        }
         let work_size = working_depth_size(target.layer.width, target.layer.height);
         let (file, _, fixed_frame) = self.file(&target.layer.src)?;
         let (frame_bucket, rgba_frame) = match target.layer.layer_type {
@@ -1066,6 +1119,11 @@ impl ExternalLayerSource for StageMedia {
     /// `Layer::depth_cut`, backed by local `DepthEstimator` + bounded `cache/depth` LRU cache.
     fn depth_frame(&self, media_layer_id: Option<&str>, time: f64) -> Option<ExternalDepthFrame> {
         self.resolve_depth_frame(media_layer_id, time).ok()
+    }
+
+    fn depth_map(&self, layer_id: &str, time: f64) -> Option<ExternalDepthFrame> {
+        let layer = self.opened().depth_media.get(layer_id)?.layer.clone();
+        self.measured_depth(&layer, time)
     }
 
     /// The scene's own mix, measured and placed once for each document.

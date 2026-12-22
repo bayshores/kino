@@ -37,6 +37,8 @@ mod cutout_outline;
 mod cutout_pick;
 mod deck_notes;
 mod deck_variant;
+mod depth_file;
+mod depth_op;
 mod direction_lock;
 mod doc_ops;
 pub mod edit;

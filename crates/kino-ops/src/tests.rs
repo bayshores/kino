@@ -3246,6 +3246,18 @@ fn a_program_is_added_changed_copied_and_checked() {
     );
     assert_eq!(effect(&swapped, 0).to["glow"], 0.5);
 
+    // How far away things are: only in a clip or picture, and only once `depth` measured it.
+    let far = "//! param heat 0..4 = 2\nfn paint(uv: vec2f) -> vec4f { return vec4f(lamp(uv, vec3f(0.5), heat)); }";
+    let refused = |doc: &Document| run(doc, add(far, json!({}))).err().map(|e| e.to_string());
+    assert!(refused(&doc).is_some_and(|e| e.contains("Card is neither")));
+    let mut clip = doc.clone();
+    clip.scenes[0].layers[0].layer_type = LayerType::Video;
+    assert!(refused(&clip).is_some_and(|e| e.contains(r#"{"op":"depth","layer":"Card"}"#)));
+    let measured = json!({"from": 0, "to": 4});
+    let extra = &mut clip.scenes[0].layers[0].extra;
+    extra.insert("depthMap".into(), measured);
+    assert_eq!(refused(&clip), None);
+
     let copied = run(&made, json!({"type": "duplicate_scene", "sceneId": "s1"}))
         .expect("copied")
         .document;

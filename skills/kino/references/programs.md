@@ -66,7 +66,8 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
   (layer, scene units), `aspect`, `cell` (one pixel in uv), `copy`, `copies`.
 - This layer: `layer(uv)`, `layer_mirror`, `layer_wrap`, `layer_hold`, `soft(uv, radius)` blurred,
   `edge(uv)` distance to its outline in scene units (negative inside), `depth(uv)` 0 near to 1 far
-  (needs a depth map), `before(seconds, uv)` the layer as it was, `after` as it will be, `flow(uv)` how its picture moves.
+  (after `depth {layer}`; lamps with shadows, fog, flying through a photo:
+  [inside-a-shot](inside-a-shot.md)), `before(seconds, uv)` the layer as it was, `after` as it will be, `flow(uv)` how its picture moves.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
   `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.

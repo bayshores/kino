@@ -133,6 +133,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `track {scene?, layer, at, point | box, name?}`
 - `pin {scene?, layer, to, offset?, scale?}`
 - `stabilize {scene?, layer, smooth?, zoom?}`
+- `depth {scene?, layer}` (how far away things are in a clip or picture: [inside-a-shot](inside-a-shot.md))
 - `format {name, slots:{…}, aspect?, scene?, id?, seed?}`
 - `frame {layer, rect:[x, y, w, h], at, to?, cut?, dur?}`
 - `shift {at, by, scene?}`

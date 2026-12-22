@@ -150,6 +150,11 @@ pub trait ExternalLayerSource: Send + Sync {
         None
     }
 
+    /// The measured depth of a layer's own picture, for programs (`depth(uv)`): never a guess.
+    fn depth_map(&self, layer_id: &str, time: f64) -> Option<ExternalDepthFrame> {
+        self.depth_frame(Some(layer_id), time)
+    }
+
     /// Supplies an optional normalized depth sidecar frame (`0.0` = near, `1.0` = far)
     /// for a footage layer (`media_layer_id`) or the active scene (`None`).
     fn depth_frame(&self, _media_layer_id: Option<&str>, _time: f64) -> Option<ExternalDepthFrame> {

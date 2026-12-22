@@ -690,9 +690,12 @@ fn read_shape(
     if reads & (1 << binding::DEPTH) != 0 {
         let map = p
             .external
-            .and_then(|e| e.depth_frame(Some(&node.id), p.time))
+            .and_then(|e| e.depth_map(&node.id, p.time))
             .or_else(|| p.depth_frames.get(&Some(node.id.clone())).cloned())
-            .ok_or_else(|| problem(node, "depth() needs a depth map of this clip first"))?;
+            .ok_or_else(|| problem(
+                    node,
+                    "it reads how far away things are, and that is not known for this moment of the picture: run {\"op\":\"depth\",\"layer\":...} on it first",
+                ))?;
         views.depth = Some(
             upload_depth_tex(&ctx.device, &ctx.queue, &map)
                 .create_view(&wgpu::TextureViewDescriptor::default()),

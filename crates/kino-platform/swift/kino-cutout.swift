@@ -1,11 +1,12 @@
 // kino-cutout: finds the subject of each picture with Apple's Vision framework and writes it as a
 // matte (white where the subject is, black elsewhere). Nothing leaves the computer and nothing is
-// downloaded: the models are part of macOS.
+// downloaded: the models are part of macOS (--depth reads a model file that kino fetched).
 //
 // Usage: kino-cutout --width <w> --height <h> --engine subject|person [--quality accurate|balanced] [--instances]
 //        kino-cutout --engines      (prints which engines this Mac has, as one JSON line)
 //        kino-cutout --version
 //        kino-cutout --track --width <w> --height <h> --box <x,y,w,h> [--level accurate|fast]
+//        kino-cutout --depth --model <mlpackage> --width <w> --height <h>
 //        kino-cutout --stabilize motion --input <video> [--side 640]
 //        kino-cutout --stabilize render --input <video> --output <mp4> --transforms <file> --zoom <z>
 //
@@ -18,6 +19,10 @@
 // same four numbers: the correction kino worked out in backend/cutout/stabilize.mjs), zooms by
 // `zoom` about the center (Core Image) and writes H.264 at the file's size and frame times with
 // AVAssetWriter. The sound is copied unchanged. It prints {"frames":n} when done.
+//
+// --depth writes how near each part of a picture is, as w x h half floats a picture (more is
+// nearer; the model scales every picture on its own, kino lines them up afterwards). The size must
+// be the model's own. The model is compiled once, beside its file.
 //
 // --track follows one object through the pictures with VNTrackObjectRequest (macOS 10.13 and
 // later). The box is where the object is on the first picture, as fractions of the picture from
@@ -45,11 +50,12 @@
 import Accelerate
 import AVFoundation
 import CoreImage
+import CoreML
 import CoreVideo
 import Foundation
 import Vision
 
-let version = "5"
+let version = "6"
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("kino-cutout: \(message)\n".utf8))
@@ -71,7 +77,7 @@ if arguments == ["--engines"] {
     if #available(macOS 14.0, *) { subject = true }
     var person = false
     if #available(macOS 12.0, *) { person = true }
-    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"subject\":\(subject),\"person\":\(person),\"track\":true,\"stabilize\":true,\"pick\":true}")
+    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"subject\":\(subject),\"person\":\(person),\"track\":true,\"stabilize\":true,\"pick\":true,\"depth\":true}")
     exit(0)
 }
 
@@ -300,13 +306,14 @@ if let mode = option("--stabilize") {
     exit(0)
 }
 let tracking = arguments.contains("--track")
+let measuringDepth = arguments.contains("--depth")
 let instances = arguments.contains("--instances")
 let usage = "usage: kino-cutout --width <w> --height <h> --engine subject|person [--quality accurate|balanced]"
 guard let width = Int(option("--width") ?? ""), let height = Int(option("--height") ?? ""),
       width > 0, height > 0, width <= 8192, height <= 8192 else { fail(usage, code: 2) }
 let engine = option("--engine") ?? "subject"
 let quality = option("--quality") ?? "accurate"
-guard tracking || ["subject", "person"].contains(engine), ["accurate", "balanced"].contains(quality) else { fail(usage, code: 2) }
+guard tracking || measuringDepth || ["subject", "person"].contains(engine), ["accurate", "balanced"].contains(quality) else { fail(usage, code: 2) }
 if instances && engine != "subject" { fail("--instances needs --engine subject", code: 2) }
 
 let pictureBytes = width * height * 4
@@ -383,6 +390,52 @@ let labels = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 let strongest = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 let strongestScratch = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 setvbuf(stdout, nil, _IOFBF, 1 << 20)
+
+/// The model at `path`, compiled once into a folder beside it.
+func depthModel(_ path: String) -> MLModel {
+    let source = URL(fileURLWithPath: path)
+    let compiled = source.deletingPathExtension().appendingPathExtension("mlmodelc")
+    let settings = MLModelConfiguration()
+    settings.computeUnits = .cpuAndNeuralEngine
+    do {
+        if let ready = try? MLModel(contentsOf: compiled, configuration: settings) { return ready }
+        let made = try MLModel.compileModel(at: source)
+        try? FileManager.default.removeItem(at: compiled)
+        do { try FileManager.default.moveItem(at: made, to: compiled) } catch {
+            return try MLModel(contentsOf: made, configuration: settings)
+        }
+        return try MLModel(contentsOf: compiled, configuration: settings)
+    } catch {
+        fail("the depth model could not be opened: \(error.localizedDescription)")
+    }
+}
+
+if measuringDepth {
+    guard let path = option("--model") else { fail("--depth needs --model <mlpackage>", code: 2) }
+    let model = depthModel(path)
+    guard let input = model.modelDescription.inputDescriptionsByName.keys.first,
+          let output = model.modelDescription.outputDescriptionsByName.keys.first else { fail("the depth model has no picture input") }
+    while readExactly(picture, pictureBytes) {
+        autoreleasepool {
+            do {
+                let asked = try MLDictionaryFeatureProvider(dictionary: [input: MLFeatureValue(pixelBuffer: pixelBuffer(from: picture))])
+                guard let map = try model.prediction(from: asked).featureValue(for: output)?.imageBufferValue,
+                      CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_OneComponent16Half,
+                      CVPixelBufferGetWidth(map) == width, CVPixelBufferGetHeight(map) == height else { fail("the depth model answered in another form") }
+                CVPixelBufferLockBaseAddress(map, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+                let base = CVPixelBufferGetBaseAddress(map)!.assumingMemoryBound(to: UInt8.self)
+                let stride = CVPixelBufferGetBytesPerRow(map)
+                for row in 0..<height { writeExactly(base + row * stride, width * 2) }
+                // kino waits for this answer before it sends more pictures.
+                fflush(stdout)
+            } catch {
+                fail("the depth model could not read a picture: \(error.localizedDescription)")
+            }
+        }
+    }
+    exit(0)
+}
 
 if tracking {
     let parts = (option("--box") ?? "").split(separator: ",").compactMap { Double($0) }

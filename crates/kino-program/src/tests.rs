@@ -225,7 +225,8 @@ fn every_program_in_the_guide_compiles() {
         include_str!("../../../skills/kino/references/programs-more.md"),
         include_str!("../../../skills/kino/references/programs-3d.md"),
         include_str!("../../../skills/kino/references/programs-examples.md"),
-        include_str!("../../../skills/kino/references/data-lists.md")
+        include_str!("../../../skills/kino/references/data-lists.md"),
+        include_str!("../../../skills/kino/references/inside-a-shot.md")
     );
     let codes: Vec<&str> = guide
         .split("```wgsl\n")
