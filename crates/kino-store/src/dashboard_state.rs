@@ -154,6 +154,10 @@ pub struct ApprovalRequest {
 
 /// The approval kind of a long final render.
 pub const FINAL_RENDER: &str = "final-render";
+/// Copying a file over the person's size limit into the library.
+pub const LARGE_IMPORT: &str = "large-import";
+/// The kinds a job with nobody there may pass. Deleting, sharing and overwriting need a person.
+pub const UNSEEN_KINDS: [&str; 2] = [FINAL_RENDER, LARGE_IMPORT];
 /// The status of an approval nobody could give: its call ran, and no person approved it.
 pub const NOT_SEEN: &str = "not_seen";
 /// The decision that makes it so.
@@ -579,10 +583,11 @@ impl DashboardStateStore {
             if asking.is_empty() {
                 return Ok(ApprovalDecision::Allowed { id: None });
             }
-            let nobody = req
-                .nobody
-                .clone()
-                .filter(|_| asking.iter().all(|k| k.kind == FINAL_RENDER));
+            let nobody = req.nobody.clone().filter(|_| {
+                asking
+                    .iter()
+                    .all(|k| UNSEEN_KINDS.contains(&k.kind.as_str()))
+            });
 
             let primary_kind = asking[0].kind.clone();
             if let Some(allowed) = inner.saved.approvals.iter_mut().find(|a| {
@@ -767,8 +772,11 @@ impl DashboardStateStore {
             }
 
             let approval = &mut inner.saved.approvals[idx];
-            if nobody && (approval.kinds.iter()).any(|kind| kind != FINAL_RENDER) {
-                let why = format!("{id} needs a person: only a final render goes on without one.");
+            if nobody && (approval.kinds.iter()).any(|kind| !UNSEEN_KINDS.contains(&kind.as_str()))
+            {
+                let why = format!(
+                    "{id} needs a person: only a final render or a large import goes on without one."
+                );
                 return Err(StoreError::dashboard(400, why));
             }
             approval.status = if nobody {

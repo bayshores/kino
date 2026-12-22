@@ -659,6 +659,55 @@ async fn action_export(
     ))
 }
 
+/// An import over the person's size limit needs their approval (D3), or a job nobody watches
+/// and room on the drive (nobody.rs). `Ok` holds what the receipt adds; `Err` the answer that
+/// says the import waits.
+async fn large_import(
+    svc: &AgentService,
+    caller: &CallerContext,
+    input: &Value,
+    project_id: Option<&str>,
+    shown: &str,
+    size: u64,
+) -> Result<Result<String, ToolResponse>, AgentError> {
+    let megabytes = svc.dashboard_state().settings().limits.import_megabytes;
+    let Some(id) = project_id.filter(|_| size > megabytes * 1024 * 1024) else {
+        return Ok(Ok(String::new()));
+    };
+    let shown: String = shown.chars().take(80).collect();
+    let said = (size as f64 / 1024.0 / 1024.0).round();
+    let summary = format!("importing {shown} ({said} MB, over {megabytes} MB)");
+    if let Some(waiting) = crate::approvals::approval_for(
+        svc,
+        caller,
+        vec![crate::approvals::ask("large-import", summary, None)],
+        Some(id),
+        crate::types::ToolVerb::Project,
+        input,
+        None,
+    )
+    .await?
+    {
+        return Ok(Err(waiting));
+    }
+    // Gone on without a person: the answer says how big the file is.
+    let gone_on = match &caller.approved {
+        Some(approved) => svc
+            .dashboard_state()
+            .get_approval(&approved.id)
+            .is_some_and(|a| a.status == kino_store::NOT_SEEN),
+        None => crate::nobody::words(&svc.agent_state().read(id).await?).is_some(),
+    };
+    Ok(Ok(if gone_on {
+        format!(
+            "\nlarge file: {said} MB, over the {megabytes} MB limit, copied with nobody there \
+             (not seen by a person)."
+        )
+    } else {
+        String::new()
+    }))
+}
+
 /// `import {file}`: a kino project file opens as a new project, anything else joins the media
 /// library and belongs to the project it was imported for.
 async fn import_media(
@@ -747,7 +796,22 @@ async fn import_media(
     // A film of the Internet Archive (archive:<item>), as a footage search lists it.
     if crate::open_films::is_file(file) {
         let project_id = resolve_project_id(svc, input, caller).ok();
-        return crate::open_films::import(svc, file, project_id).await;
+        let film = match crate::open_films::find(svc, file).await {
+            Ok(film) => film,
+            Err(refused) => return Ok(refused),
+        };
+        let gate = large_import(
+            svc,
+            caller,
+            input,
+            project_id.as_deref(),
+            &film.title,
+            film.bytes,
+        );
+        return match gate.await? {
+            Ok(note) => crate::open_films::import(svc, &film, project_id, &note).await,
+            Err(waiting) => Ok(waiting),
+        };
     }
     if file.starts_with("http://") || file.starts_with("https://") {
         return Err(AgentError::InvalidInput(format!(
@@ -769,36 +833,14 @@ async fn import_media(
         frame = entry.document.scenes.first().map(|s| (s.width, s.height));
     }
     let name = input.get("name").and_then(Value::as_str);
-    // An import over the person's size limit needs their approval (D3).
     let size = fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-    let megabytes = svc.dashboard_state().settings().limits.import_megabytes;
-    if let Some(id) = &project_id
-        && size > megabytes * 1024 * 1024
-    {
-        let shown: String = name
-            .or_else(|| Path::new(file).file_name().and_then(|n| n.to_str()))
-            .unwrap_or("a file")
-            .chars()
-            .take(80)
-            .collect();
-        let summary = format!(
-            "importing {shown} ({} MB, over {megabytes} MB)",
-            (size as f64 / 1024.0 / 1024.0).round()
-        );
-        if let Some(waiting) = crate::approvals::approval_for(
-            svc,
-            caller,
-            vec![crate::approvals::ask("large-import", summary, None)],
-            Some(id),
-            crate::types::ToolVerb::Project,
-            input,
-            None,
-        )
-        .await?
-        {
-            return Ok(waiting);
-        }
-    }
+    let shown = name
+        .or_else(|| Path::new(file).file_name().and_then(|n| n.to_str()))
+        .unwrap_or("a file");
+    let unseen = match large_import(svc, caller, input, project_id.as_deref(), shown, size).await? {
+        Ok(note) => note,
+        Err(waiting) => return Ok(waiting),
+    };
     let mut fields = serde_json::Map::new();
     if let Some(credit) = crate::manage::given_credit(&input["credit"], None)? {
         fields.insert("credit".into(), credit);
@@ -816,7 +858,7 @@ async fn import_media(
     });
     let mut reply = ToolResponse::ok(
         json!({ "media": &made.record }),
-        imported_text(&made, frame) + &credit,
+        imported_text(&made, frame) + &credit + &unseen,
     )
     .with_events(vec![event]);
     // A Rive file plays in a script layer with kino's player, as big as the video.

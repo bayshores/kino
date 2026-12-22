@@ -1333,8 +1333,11 @@ pub(crate) async fn look_heroes(
                 number(record, "duration")?,
             );
             // No 4K decoding: a clip over 1080p kept from an older measure gets no strip.
-            (size.0 > 0.0 && size.1 > 0.0 && size.2 > 0.0 && size.0.max(size.1) <= 1920.0)
-                .then(|| (hero.clone(), size))
+            (size.0 > 0.0
+                && size.1 > 0.0
+                && size.2 > 0.0
+                && !crate::footage_measure::over_1080p(size.0, size.1))
+            .then(|| (hero.clone(), size))
         })
         .collect();
     let media = StageMedia::new(svc.media());

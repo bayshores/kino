@@ -4,8 +4,9 @@
 //! - `search(words, animated)` asks the Archive at call time (no list of films is kept in kino):
 //!   freely licensed items, the ones the words name first, then the most downloaded. Only an
 //!   item with a copy kino can import is listed.
-//! - `import(svc, "archive:<item>")` takes the largest copy of 2K or less under the import limit
-//!   and keeps the maker and the license as its credit.
+//! - `find(svc, "archive:<item>")` picks the largest copy up to 1080p (2048 wide at most) that
+//!   kino keeps; one over the person's import limit asks first (`project.rs`). `import` brings it
+//!   in and keeps the maker and the license as its credit.
 //! - Answers are kept for a day with the other footage searches (`footage_finder::keep_answer`).
 //! - The requests carry kino's own agent name and the search words only.
 
@@ -81,14 +82,14 @@ pub(crate) fn wants_animation(search: &str) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Film {
     id: String,
-    title: String,
+    pub(crate) title: String,
     maker: String,
     license: String,
     license_url: String,
     seconds: f64,
     width: u64,
     height: u64,
-    bytes: u64,
+    pub(crate) bytes: u64,
     file: String,
 }
 
@@ -353,6 +354,7 @@ fn film_of(item: &Item, metadata: &Value, limit: u64) -> Option<Film> {
             || file["private"].as_str() == Some("true")
             || width * height == 0
             || width.max(height) > LONGEST_SIDE
+            || crate::footage_measure::over_1080p(width as f64, height as f64)
             || bytes == 0
             || bytes > limit
             || !SECONDS.contains(&seconds)
@@ -394,7 +396,7 @@ pub(crate) async fn search(svc: &AgentService, words: &str, animated: bool) -> V
     if crate::inspire::is_offline(svc) && !api().starts_with("http://127.0.0.1") {
         return Vec::new();
     }
-    let limit = crate::commons::import_limit(svc);
+    let limit = crate::media_import::MAX_CLIP_BYTES;
     let key = format!("archive\n{animated}\n{limit}\n{}", words.to_lowercase());
     let kept = crate::footage_finder::search_cache_file(&svc.config().data_dir, &key);
     if let Some(Value::Array(films)) = crate::footage_finder::kept_answer(&kept) {
@@ -501,46 +503,55 @@ async fn download(film: &Film, limit: u64) -> Result<std::path::PathBuf, String>
     }
 }
 
-/// `project {action:"import", file:"archive:<item>"}`.
-pub(crate) async fn import(
-    svc: &AgentService,
-    value: &str,
-    project_id: Option<String>,
-) -> Result<ToolResponse, AgentError> {
+fn refused(value: &str, why: &str) -> ToolResponse {
+    ToolResponse::error("failed", format!("{value} was not imported: {why}"))
+}
+
+/// The copy `project {action:"import", file:"archive:<item>"}` brings in.
+// The refusal is the answer itself, as in the other import paths.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn find(svc: &AgentService, value: &str) -> Result<Film, ToolResponse> {
     let value = value.trim();
     let id = value.strip_prefix("archive:").unwrap_or(value);
-    let refused = |why: String| {
-        Ok(ToolResponse::error(
-            "failed",
-            format!("{value} was not imported: {why}"),
-        ))
-    };
     if crate::inspire::is_offline(svc) && api() == "https://archive.org" {
-        return refused("kino is offline.".to_string());
+        return Err(refused(value, "kino is offline."));
     }
-    let record = match metadata(id).await {
-        Ok(record) => record,
-        Err(why) => return refused(why),
-    };
+    let record = metadata(id).await.map_err(|why| refused(value, &why))?;
     let mut about = record["metadata"].clone();
     if about.is_null() {
-        return refused("the Internet Archive has no such item.".to_string());
+        return Err(refused(value, "the Internet Archive has no such item."));
     }
     about["identifier"] = json!(id);
     let found = json!({ "response": { "docs": [about] } });
     let Some(item) = items_of(&found, "", false).into_iter().next() else {
-        return refused("its license does not allow this use, or it is not a film.".to_string());
-    };
-    let limit = crate::commons::import_limit(svc);
-    let Some(film) = film_of(&item, &record, limit) else {
-        return refused(format!(
-            "it has no copy kino takes (2K or less, 40 minutes or less, under the {} MB import limit).",
-            limit / (1024 * 1024)
+        return Err(refused(
+            value,
+            "its license does not allow this use, or it is not a film.",
         ));
     };
-    let path = match download(&film, limit).await {
+    let limit = crate::media_import::MAX_CLIP_BYTES;
+    film_of(&item, &record, limit).ok_or_else(|| {
+        refused(
+            value,
+            &format!(
+                "it has no copy kino takes (1080p or less, 40 minutes or less, under {} MB).",
+                limit / (1024 * 1024)
+            ),
+        )
+    })
+}
+
+/// Downloads the copy `find` picked and adds it to the library; `note` is added to the answer.
+pub(crate) async fn import(
+    svc: &AgentService,
+    film: &Film,
+    project_id: Option<String>,
+    note: &str,
+) -> Result<ToolResponse, AgentError> {
+    let limit = crate::media_import::MAX_CLIP_BYTES;
+    let path = match download(film, limit).await {
         Ok(path) => path,
-        Err(why) => return refused(why),
+        Err(why) => return Ok(refused(&film.code(), &why)),
     };
     let line = format!(
         "\"{}\" by {}, {} ({})",
@@ -575,7 +586,7 @@ pub(crate) async fn import(
         json!({ "type": "media_imported", "projectId": project_id, "media": &made.record }),
     );
     let text = format!(
-        "{}\ncredit kept with the file: {line}.",
+        "{}\ncredit kept with the file: {line}.{note}",
         crate::media_import::imported_text(&made, None)
     );
     Ok(ToolResponse::ok(json!({ "media": &made.record }), text))
@@ -621,6 +632,10 @@ mod tests {
             "archive:Fox \"Fox - Open Movie\" 2:30 1920x960 80 MB, CC BY 4.0, Studio A, Studio B"
         );
         assert_eq!(Film::from_kept(&film.kept()), Some(film));
+        // The most kino keeps is the ceiling of a search: the best copy, over 200 MB too.
+        let best =
+            film_of(&items[0], &record, crate::media_import::MAX_CLIP_BYTES).expect("a copy");
+        assert!(best.line().contains("2048x1024 400 MB"), "{}", best.line());
         assert!(film_of(&items[0], &record, 1024).is_none());
         assert!(is_file("archive:Fox") && !is_file("archive:Fox/song.mp3"));
     }

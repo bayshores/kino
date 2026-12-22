@@ -352,7 +352,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     let (width, height, fps) = tokio::task::spawn_blocking(move || probe_video(&probe_file))
         .await
         .map_err(|e| e.to_string())??;
-    if width.max(height) > 1920 || width.min(height) > 1080 {
+    if crate::footage_measure::over_1080p(width.into(), height.into()) {
         return Err(format!(
             "The clip is {width}x{height}; stabilize reads files up to 1080p (no 4K decoding). Import a 1080p copy and stabilize that."
         ));

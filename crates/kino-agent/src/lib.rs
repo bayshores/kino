@@ -4274,8 +4274,8 @@ mod tests {
             brought.text
         );
         for (search, said) in [
-            ("busy", "asked kino to wait 75 s (HTTP 429)"),
             ("web", "sent a web page instead of data"),
+            ("busy", "asked kino to wait 75 s (HTTP 429)"),
         ] {
             let refused = ask(search).await.expect("answer");
             assert!(
@@ -4284,6 +4284,11 @@ mod tests {
                 refused.text
             );
         }
+        // The wait Commons named holds the next search back: it is not sent. (A test's second
+        // is a millisecond.)
+        let held = ask("another").await.expect("answer");
+        assert!(held.text.contains("so it was not asked"), "{}", held.text);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let clips = library(json!({ "topic": "footage", "search": "harbor" }))
             .await
             .expect("clips");
@@ -4292,7 +4297,7 @@ mod tests {
             "{}",
             clips.text
         );
-        // The second try asks for fewer files, and a full answer is kept: no new request.
+        // A busy search is asked again, and a full answer is kept: no new request.
         ask("foghorn").await.expect("kept answer");
         let asked = |words: &str| -> Vec<String> {
             let heads = heads.lock().expect("heads");
@@ -4300,10 +4305,8 @@ mod tests {
             found.collect()
         };
         let tries = asked("filetype%3avideo+harbor");
-        assert!(
-            tries.len() == 2 && tries[1].contains("gsrlimit=8&"),
-            "{tries:?}"
-        );
+        assert_eq!(tries.len(), 2, "{tries:?}");
+        assert_eq!(asked("another").len(), 0);
         assert_eq!(asked("filetype%3aaudio+foghorn").len(), 1);
         // Its small picture, drawn on one sheet and kept for the next search.
         let sheet = &clips.data["images"][0];
@@ -6819,8 +6822,15 @@ done
             .replace_settings(settings)
             .await
             .expect("limits");
-        let big = ws.dir.join("big.mp4");
-        std::fs::write(&big, vec![0u8; 2 * 1024 * 1024]).expect("big");
+        let big = ws.dir.join("big.svg");
+        let padding = " ".repeat(2 * 1024 * 1024);
+        std::fs::write(
+            &big,
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">{padding}</svg>"
+            ),
+        )
+        .expect("big");
         let asked = svc
             .call(
                 ToolVerb::Project,
@@ -6837,6 +6847,28 @@ done
             "{}",
             asked.text
         );
+        // With nobody there, a file of this Mac goes on while the drive has room, and says so.
+        let answer = json!({ "project": pid, "action": "answer", "id": asked.data["id"],
+            "words": "nobody can answer during this run", "read_as": "no_person" });
+        let gone = svc
+            .call(ToolVerb::Notes, answer, agent.clone())
+            .await
+            .expect("answer");
+        assert!(gone.ok, "{}", gone.text);
+        let again = json!({ "action": "import", "id": pid, "path": big });
+        let second = svc
+            .call(ToolVerb::Project, again, agent.clone())
+            .await
+            .expect("second import");
+        assert!(
+            second
+                .text
+                .contains("large file: 2 MB, over the 1 MB limit"),
+            "{}",
+            second.text
+        );
+        // Back to a person, so the share link below is asked as before.
+        crate::nobody::person_answered(&svc, &pid).await;
 
         // A share link waits too; once allowed, the app holds its URL and the agent never sees it.
         std::fs::write(
@@ -8428,6 +8460,26 @@ done
                 crate::publish::credits_text(&facts),
             )
         };
+        // The same file imported again keeps its credit, and takes what the new call adds.
+        for (more, line) in [
+            (json!(null), "\"Night Drive\" by A. Person, CC BY 4.0"),
+            (
+                json!({ "maker": "A. N. Person" }),
+                "\"Night Drive\" by A. N. Person, CC BY 4.0",
+            ),
+        ] {
+            let again = json!({ "project": pid, "action": "import", "file": song, "credit": more });
+            let made = svc
+                .call(ToolVerb::Project, again, CallerContext::for_channel("mcp"))
+                .await
+                .expect("import again");
+            assert_eq!(
+                made.data["media"]["credit"]["line"],
+                format!("{line} (https://example.com/v)"),
+                "{}",
+                made.text
+            );
+        }
         let (rev, unknown, text) = credits().await;
         assert_eq!(unknown, [logo]);
         assert!(
@@ -9391,9 +9443,10 @@ done
         let described = json!({ "id": "dQw4w9WgXcQ", "title": "Never", "channel": "Rick", "duration": 200.0, "heatmap": heatmap });
         std::fs::write(&page, described.to_string()).expect("page");
         let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --dump-json ]; then echo page >> '{log}'; cat '{}'; exit 0; fi\ndone\necho run >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\n",
+            "#!/bin/sh\ncase \"$*\" in *--no-simulate*) ;; *) echo page >> '{log}'; cat '{}'; exit 0;; esac\necho run >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\ncat '{}'\n",
             page.display(),
             clip.display(),
+            page.display(),
             log = log.display(),
         );
         std::fs::write(&stub, script).expect("stub");
@@ -9499,8 +9552,8 @@ done
         let runs = std::fs::read_to_string(&log).expect("log");
         assert_eq!(
             runs.lines().filter(|l| *l == "page").count(),
-            2,
-            "asked once for its name, once for the graph"
+            1,
+            "the downloads say the name; the graph is asked once"
         );
         let entry = &crate::inspire::list_cached_refs(&ws.dir)[0];
         assert!(entry["replayAt"].is_string() && entry["replay"]["values"].as_array().is_some());
@@ -11735,6 +11788,7 @@ done
                     && ws.dir.join("footage/scans/yt-vidAAAAAAA1.jpg").is_file(),
                 "{saved}"
             );
+            assert_eq!(saved["stills"].as_array().map(Vec::len), Some(shots.len()));
             let look = json!({ "mode": "source", "ref": "F3", "project": pid });
             let looked = svc
                 .call(ToolVerb::Look, look, CallerContext::for_channel("test"))

@@ -197,7 +197,7 @@ async fn later_job(
                 crate::ref_fetch::fetch_clip(&dir, &video_id, &command, false)
             })
             .await;
-            match got {
+            match got.map(|got| got.map(|(file, _)| file)) {
                 Ok(Ok(file)) => file,
                 _ => return,
             }

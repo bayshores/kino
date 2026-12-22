@@ -729,6 +729,30 @@ fn own_work() -> Value {
     json!({ "license": crate::publish::OWN_WORK, "source": "set by hand", "line": "own work" })
 }
 
+/// The credit kept for a file, with what a new import of it says laid over it.
+pub(crate) fn merged_credit(kept: &Value, given: Option<&Value>) -> Value {
+    let Some(given) = given.and_then(Value::as_object) else {
+        return kept.clone();
+    };
+    if given.get("license").and_then(Value::as_str) == Some(crate::publish::OWN_WORK) {
+        return Value::Object(given.clone());
+    }
+    let named = ["title", "creator", "license", "licenseUrl", "page"];
+    if !named.iter().any(|key| given.contains_key(*key)) {
+        // Only a line of its own.
+        let mut credit = kept.as_object().cloned().unwrap_or_default();
+        credit.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
+        return Value::Object(credit);
+    }
+    let mut fields = given.clone();
+    fields.retain(|key, _| named.contains(&key.as_str()));
+    let mut credit = kept.clone();
+    if let Some(credit) = credit.as_object_mut() {
+        credit.remove("line");
+    }
+    credit_from_fields(&fields, Some(&credit))
+}
+
 /// The files a `credit` op names: what its layers play, or `media` (one or a list, by id, src or
 /// file name).
 pub(crate) fn credited_files(

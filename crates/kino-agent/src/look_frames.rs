@@ -1291,8 +1291,8 @@ impl<'a> LookAt<'a> {
     /// is opened: the scan keeps the stills.
     fn footage_sheet(&self, asked: &str) -> Result<ToolResponse, AgentError> {
         use crate::footage_finder::{
-            Ref, SHEET_COLUMNS, SHEET_ROWS, call_text, candidates_of, clean_shot, footage_of,
-            parse_ref, scan_call, shot_line, stamp, text_of,
+            Ref, SHEET_COLUMNS, SHEET_SHOTS, call_text, candidates_of, clean_shot, cut_still,
+            footage_of, parse_ref, scan_call, shot_line, stamp, still_numbers, text_of,
         };
         // If `asked` is a found clip shot code already imported (e.g. `F1.3`), show that clip.
         if let Some(record) = self.record_named(asked)
@@ -1355,12 +1355,47 @@ impl<'a> LookAt<'a> {
         };
         let shots: Vec<&Value> = scan["shots"].as_array().into_iter().flatten().collect();
         let by_number = |n: u64| shots.iter().find(|s| s["n"].as_u64() == Some(n)).copied();
-        let order: Vec<u64> = scan["sheet"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .collect();
+        let order = still_numbers(&scan);
+        // What the sheet shows: the shot asked, a page of every shot in time order, or the best.
+        let mut by_time = shots.clone();
+        by_time.sort_by(|a, b| {
+            let start = |s: &Value| s["start"].as_f64().unwrap_or(0.0);
+            start(a).total_cmp(&start(b))
+        });
+        let pages = by_time.len().div_ceil(SHEET_SHOTS).max(1);
+        let asked_page = self.input["page"]
+            .as_u64()
+            .map(|p| (p as usize).clamp(1, pages));
+        let shown: Vec<&Value> = if let Some(shot) = focus_shot.and_then(by_number) {
+            vec![shot]
+        } else if let Some(page) = asked_page {
+            by_time
+                .iter()
+                .skip((page - 1) * SHEET_SHOTS)
+                .take(SHEET_SHOTS)
+                .copied()
+                .collect()
+        } else {
+            scan["sheet"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(by_number)
+                .take(SHEET_SHOTS)
+                .collect()
+        };
+        let unfinished = scan["partial"].is_object().then(|| {
+            let time = |key: &str| {
+                crate::footage_finder::clock_of(scan["partial"][key].as_f64().unwrap_or(0.0))
+            };
+            format!(
+                "Scan unfinished: {} of {} measured, {} shots ready. Send library {{topic:\"footage\", scan:\"{code}\"}} again for the rest.",
+                time("looked"),
+                time("of"),
+                shots.len()
+            )
+        });
         let picture = (order.iter().any(|n| by_number(*n).is_some()))
             .then(|| crate::footage_scans::sheet_path(self.data_dir, &id))
             .flatten()
@@ -1397,83 +1432,105 @@ impl<'a> LookAt<'a> {
         .take(70)
         .collect();
         let Some(picture) = picture else {
-            let best: Vec<&&Value> = shots.iter().take(SHEET_COLUMNS * SHEET_ROWS).collect();
+            let best: Vec<&&Value> = if asked_page.is_some() {
+                shown.iter().collect()
+            } else {
+                shots.iter().take(SHEET_SHOTS).collect()
+            };
             let mut lines = vec![format!(
-                "{code} \"{title}\" has no saved shot sheet (its stills could not be drawn). Its best shots:"
+                "{code} \"{title}\" has no saved shot sheet (its stills could not be drawn). {}:",
+                match asked_page {
+                    Some(page) => format!("Page {page} of {pages}, every shot in time order"),
+                    None => "Its best shots".to_string(),
+                }
             )];
             lines.extend(best.iter().map(|s| shot_line(&code, s)));
             let numbers: Vec<Value> = best.iter().map(|s| s["n"].clone()).collect();
             let data = json!({ "mode": "source", "rev": self.rev, "ref": code, "id": id, "shots": numbers });
             return Ok(ToolResponse::ok(data, lines.join("\n")).with_next(next));
         };
-        // scan.sheet lists the shot of each still in the jpg, in order; one with no shot is left out.
-        let (tile_w, tile_h) = (
-            picture.width() / SHEET_COLUMNS as u32,
-            picture.height() / SHEET_ROWS as u32,
-        );
         let mut tiles = Vec::new();
         let mut lines = Vec::new();
         let mut labels = Vec::new();
-        for (index, n) in order.iter().enumerate().take(SHEET_COLUMNS * SHEET_ROWS) {
-            if let Some(wanted_n) = focus_shot
-                && *n != wanted_n
-            {
-                continue;
-            }
-            let Some(shot) = by_number(*n) else {
+        let mut size = (0, 0);
+        for shot in &shown {
+            let Some(n) = shot["n"].as_u64() else {
                 continue;
             };
-            let (x, y) = (
-                (index % SHEET_COLUMNS) as u32 * tile_w,
-                (index / SHEET_COLUMNS) as u32 * tile_h,
-            );
-            let cut = image::imageops::crop_imm(&picture, x, y, tile_w, tile_h).to_image();
+            lines.push(shot_line(&code, shot));
+            let Some(index) = order.iter().position(|k| *k == n) else {
+                continue;
+            };
+            let cut = cut_still(&picture, index, order.len());
+            size = cut.dimensions();
             let frame = RgbaFrameBuffer {
-                width: tile_w,
-                height: tile_h,
+                width: size.0,
+                height: size.1,
                 data: cut.into_raw(),
             };
             let start = shot["start"].as_f64().unwrap_or(0.0);
             let label = format!("{code}.{n} {}", stamp(start));
-            tiles.push(tile(frame, label.clone(), (tile_w, tile_h))?);
-            lines.push(shot_line(&code, shot));
+            tiles.push(tile(frame, label.clone(), size)?);
             labels.push(label);
         }
         let count = tiles.len();
-        if count == 0
-            && let Some(wanted_n) = focus_shot
+        if let Some(wanted_n) = focus_shot
+            && count == 0
         {
-            let matched = by_number(wanted_n);
             let mut text = vec![format!(
                 "{code}.{wanted_n} \"{title}\": shot {wanted_n} is not in the saved shot sheet."
             )];
-            if let Some(shot) = matched {
-                text.push(shot_line(&code, shot));
-            }
+            text.extend(lines);
             return Ok(ToolResponse::ok(
                 json!({ "mode": "source", "rev": self.rev, "ref": format!("{code}.{wanted_n}"), "id": id }),
                 text.join("\n"),
             )
             .with_next(next));
         }
-        let page = compose_sheet(&tiles, SHEET_COLUMNS.min(count.max(1)), tile_w, tile_h)?;
-        let mut text = vec![format!(
-            "{code} \"{title}\" shot sheet: the best {count} shot{}, each labeled with its code and start in the video:",
-            if count == 1 { "" } else { "s" }
-        )];
+        let plural = if count == 1 { "" } else { "s" };
+        let mut text = vec![match asked_page {
+            Some(page) if focus_shot.is_none() => format!(
+                "{code} \"{title}\" every shot in time order, page {page} of {pages} ({} shots in all){}:",
+                shots.len(),
+                if page < pages {
+                    format!("; next page:{}", page + 1)
+                } else {
+                    String::new()
+                }
+            ),
+            _ => format!(
+                "{code} \"{title}\" shot sheet: the best {count} shot{plural}, each labeled with its code and start in the video:"
+            ),
+        }];
+        text.extend(unfinished);
         text.extend(lines);
+        if asked_page.is_none() && focus_shot.is_none() && shots.len() > count {
+            text.push(format!(
+                "All {} shots in time order: page:1 to page:{pages}.",
+                shots.len()
+            ));
+        }
         text.push("Import the ones that fit by code (options {shots:[n, …]}).".into());
+        let drawn = if tiles.is_empty() {
+            Vec::new()
+        } else {
+            vec![compose_sheet(
+                &tiles,
+                SHEET_COLUMNS.min(count),
+                size.0,
+                size.1,
+            )?]
+        };
+        let mut extra = json!({ "ref": code, "id": id, "labels": labels });
+        if let Some(page) = asked_page {
+            extra["page"] = json!(page);
+            extra["pageCount"] = json!(pages);
+        }
         Ok(self
-            .answer(
-                "source",
-                &[page],
-                text.join("\n"),
-                json!({ "ref": code, "id": id, "labels": labels }),
-            )?
+            .answer("source", &drawn, text.join("\n"), extra)?
             .with_next(next))
     }
 
-    /// Every clip and picture of the project, one row each.
     fn every_clip(&self) -> Result<ToolResponse, AgentError> {
         if let Some(found) = self.text("ref") {
             return self.footage_sheet(found);
@@ -2408,6 +2465,40 @@ mod tests {
                 .contains("F1 \"City Night Reel\" shot sheet"),
             "{}",
             f1_via_layer.text
+        );
+
+        // Every shot by page, in time order, of a scan that is still going: 14 shots listed best
+        // first (the reverse of time), so page 2 holds the last two of the video.
+        let shots: Vec<Value> = (1..=14)
+            .rev()
+            .map(|n| json!({ "n": n, "start": 15 - n, "end": 16 - n, "flags": [] }))
+            .collect();
+        let many = json!({ "version": crate::footage_scans::SCAN_VERSION, "id": "yt-demo",
+            "shots": shots, "stills": (1..=14).rev().collect::<Vec<u64>>(), "sheet": [14, 13],
+            "partial": { "looked": 15.0, "of": 90.0 } });
+        crate::footage_scans::keep_scan(dir.path(), "yt-demo", &many, &[]).expect("scan");
+        image::RgbImage::new(1280, 720)
+            .save(crate::footage_scans::sheet_path(dir.path(), "yt-demo").expect("path"))
+            .expect("stills jpg");
+        let page = svc
+            .call(
+                ToolVerb::Look,
+                json!({ "project": pid, "mode": "source", "ref": "F1", "page": 2, "inline": false }),
+                caller.clone(),
+            )
+            .await
+            .expect("page 2");
+        assert_eq!(
+            page.data["labels"],
+            json!(["F1.2 0:13.0", "F1.1 0:14.0"]),
+            "{}",
+            page.text
+        );
+        assert!(
+            page.text.contains("page 2 of 2 (14 shots in all)")
+                && page.text.contains("0:15 of 1:30 measured, 14 shots ready"),
+            "{}",
+            page.text
         );
 
         // 2. Imported found clip resolved directly by shot code `F1.2`.

@@ -8,13 +8,15 @@
 //! - A refused request (HTTP 429 or 5xx, a web page instead of data, an API error) is said
 //!   plainly. A busy file is asked for again after a growing wait ([`WAITS`]), or after the wait
 //!   Commons asks for when that is at most [`SHORT_WAIT_SECONDS`].
-//! - A busy search is asked once more, for fewer files, while the Internet Archive
-//!   (`open_films.rs`) is searched, so an answer comes in seconds. A full answer is kept for a day.
+//! - A busy search (`cirrussearch-too-busy-error` in an HTTP 200 answer, or HTTP 429 with a
+//!   Retry-After) is asked again inside the call ([`SEARCH_WAITS`]) while the Internet Archive
+//!   (`open_films.rs`) is searched. A wait too long for the call is remembered, so the next search
+//!   does not ask before it is over. A full answer is kept for a day.
 //! - `songs(words)`: music for `library {topic:"soundtrack"}`, which needs no Settings switch.
 //! - No personal details: the requests carry kino's own agent name and the search words only.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -29,12 +31,10 @@ const SHORT_WAIT_SECONDS: u64 = 10;
 const WAITS: [u64; 4] = [1, 2, 4, 6];
 /// The most one request waits in all.
 const WAIT_IN_ALL: u64 = 20;
-/// The wait before a busy search is asked once more, when Commons names none.
-const SEARCH_WAIT: u64 = 2;
-/// Clips asked for (the most a search lists, and some more, as some are left out), and the files
-/// a second try asks for.
+/// The seconds waited before each new try of a busy search, when Commons names no wait.
+const SEARCH_WAITS: [u64; 3] = [1, 2, 4];
+/// Clips asked for (the most a search lists, and some more, as some are left out).
 const CLIPS_ASKED: usize = 21;
-const FEWER_ASKED: usize = 8;
 /// A test waits no real seconds.
 const SECOND: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 /// The width of a clip's small picture (one of the sizes Commons keeps ready).
@@ -405,8 +405,22 @@ async fn search_once(words: &str, audio: bool, count: usize) -> Result<Value, Tr
     ask_once(question(&pairs).map_err(Trouble::No)?.as_str()).await
 }
 
-/// A search's answer. When Commons is busy it is asked once more, for fewer files, while
-/// `meanwhile` (another source) already runs; that one is not run when Commons answers at once.
+/// When the wait Commons last named is over: no search is sent before it.
+static NOT_BEFORE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long Commons still wants no search.
+fn still_waiting() -> Option<Duration> {
+    let until = (*NOT_BEFORE.lock().unwrap_or_else(|e| e.into_inner()))?;
+    until.checked_duration_since(Instant::now())
+}
+
+fn named_wait(seconds: u64) {
+    *NOT_BEFORE.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Instant::now() + SECOND * seconds.min(600) as u32);
+}
+
+/// A search's answer. When Commons is busy it is asked again, while `meanwhile` (another source)
+/// already runs; that one is not run when Commons answers at once.
 async fn searched<T: Default>(
     svc: &AgentService,
     words: &str,
@@ -420,7 +434,20 @@ async fn searched<T: Default>(
         return (Ok(kept), T::default());
     }
     let most = if audio { SOUNDS_ASKED } else { CLIPS_ASKED };
-    let (why, after) = match search_once(words, audio, most).await {
+    if let Some(left) = still_waiting() {
+        if left > SECOND * SHORT_WAIT_SECONDS as u32 {
+            let seconds = left.as_nanos().div_ceil(SECOND.as_nanos());
+            let why = Refused(
+                "rate_limited",
+                format!(
+                    "Wikimedia Commons asked kino to wait (HTTP 429): {seconds} s left, so it was not asked. Make the same call after that."
+                ),
+            );
+            return (Err(why), meanwhile.await);
+        }
+        tokio::time::sleep(left).await;
+    }
+    let (mut why, mut after) = match search_once(words, audio, most).await {
         Ok(body) => {
             crate::footage_finder::keep_answer(&file, &body);
             return (Ok(body), T::default());
@@ -428,16 +455,26 @@ async fn searched<T: Default>(
         Err(Trouble::No(why)) => return (Err(why), meanwhile.await),
         Err(Trouble::Busy(why, after)) => (why, after),
     };
-    let wait = after.unwrap_or(SEARCH_WAIT);
-    if wait > SHORT_WAIT_SECONDS {
-        return (Err(why), meanwhile.await);
-    }
     let again = async {
-        tokio::time::sleep(SECOND * wait as u32).await;
-        match search_once(words, audio, FEWER_ASKED).await {
-            Ok(body) => Ok(body),
-            Err(Trouble::Busy(why, _) | Trouble::No(why)) => Err(why),
+        for backoff in SEARCH_WAITS {
+            let wait = after.unwrap_or(backoff).max(backoff);
+            if wait > SHORT_WAIT_SECONDS {
+                break;
+            }
+            tokio::time::sleep(SECOND * wait as u32).await;
+            match search_once(words, audio, most).await {
+                Ok(body) => {
+                    crate::footage_finder::keep_answer(&file, &body);
+                    return Ok(body);
+                }
+                Err(Trouble::No(why)) => return Err(why),
+                Err(Trouble::Busy(said, asked)) => (why, after) = (said, asked),
+            }
         }
+        if let Some(seconds) = after {
+            named_wait(seconds);
+        }
+        Err(why)
     };
     tokio::join!(again, meanwhile)
 }
@@ -469,7 +506,9 @@ async fn ask_once(url: &str) -> Result<Value, Trouble> {
         return Err(Trouble::Busy(
             Refused(
                 "rate_limited",
-                "Wikimedia Commons search is too busy (kino asked more than once). Make the same call in a minute.".to_string(),
+                format!(
+                    "Wikimedia Commons search is too busy (HTTP 200, {code}; kino asked again with growing waits). Make the same call in a minute."
+                ),
             ),
             None,
         ));

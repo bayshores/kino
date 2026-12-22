@@ -253,7 +253,8 @@ async fn answer_approval(
         .map(|r| r.trim().to_lowercase())
         .unwrap_or_default();
     let nobody = read_as_words(&input["read_as"]) == NO_PERSON;
-    let may_go_on = crate::nobody::may_go_on(&approval.kinds);
+    let input = approval.input.as_ref().unwrap_or(&Value::Null);
+    let may_go_on = crate::nobody::may_go_on(&approval.kinds, input, &svc.config().data_dir);
     let decision = match read.as_str() {
         "approve" | "approve with notes" | "allow" | "yes" => "allow",
         "deny" | "redo" | "no" => "deny",

@@ -45,12 +45,18 @@ pub(crate) fn measure_size(width: f64, height: f64, side: f64) -> (usize, usize)
     (even(width), even(height))
 }
 
-/// The longest side a clip is decoded at: kino never decodes 4K (a smaller copy is the input).
-const MAX_DECODE_SIDE: f64 = 1920.0;
+/// The most pixels of a video frame kino decodes: about 1920x1080 worth, with room for wide
+/// (2048x858) and tall (1920x1200) frames. 1440p and 4K stay out (a smaller copy is the input).
+const MOST_DECODE_PIXELS: f64 = 1920.0 * 1200.0;
+
+/// True when a frame of this size is too big to decode, whatever its shape.
+pub(crate) fn over_1080p(width: f64, height: f64) -> bool {
+    width * height > MOST_DECODE_PIXELS
+}
 
 /// Why a clip of this size is not measured, or None when it may be decoded.
 pub(crate) fn too_big(file: &Path, (width, height): (f64, f64)) -> Option<String> {
-    (width.max(height) > MAX_DECODE_SIDE).then(|| {
+    over_1080p(width, height).then(|| {
         let name = file.file_name().map_or_else(
             || file.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -635,6 +641,9 @@ mod tests {
         let clip = Path::new("/clips/big.mp4");
         assert_eq!(too_big(clip, (1920.0, 1080.0)), None);
         assert_eq!(too_big(clip, (1080.0, 1920.0)), None);
+        // What the importer keeps as 1080p is measured by its pixels, not its width.
+        assert_eq!(too_big(clip, (2048.0, 858.0)), None);
+        assert!(too_big(clip, (2560.0, 1440.0)).is_some());
         assert_eq!(
             too_big(clip, (3840.0, 2160.0)).as_deref(),
             Some(
