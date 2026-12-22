@@ -71,7 +71,7 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
   `beat` and `bar` run 0..1 since the last one; `beats` counts them. In `step` they are the tick's own.
 - Math: `noise fbm curl cells hash hash2 hash3 noise3 fbm3`, `rot(a)`, `turn(v, angles)`,
   `palette hsv oklch lum over remap smin`, `ease_in ease_out ease_both spring`,
-  `circle rect line` (distances), `lit(color, normal, light)`. A name you define replaces kino's.
+  `circle rect line` (distances), `lit(color, normal, light)`. Your own function replaces one of these; the given values and the shots' names stay kino's.
 
 ## What check says
 

@@ -139,6 +139,8 @@ struct Dot {
     //+ fly
 }
 
+// Turns this pixel's loops took so far; `guard.rs` counts them.
+var<private> k_turns: u32;
 fn k_begin() {
     time = k_u.clock.x;
     progress = k_u.clock.y;

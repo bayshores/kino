@@ -190,6 +190,16 @@ fn an_endless_loop_is_given_an_end() {
 }
 
 #[test]
+fn every_name_that_is_kinos_own_is_told_at_once() {
+    let code = "fn front(a: f32) -> f32 { return a; }\nfn beat(a: f32) -> f32 { return a; }\nfn paint(uv: vec2f) -> vec4f { return vec4f(front(1.0) * beat(1.0)); }";
+    let said = compile(code).unwrap_err().to_string();
+    assert!(
+        said.contains("`front` is kino's own name") && said.contains("`beat` (line 2)"),
+        "{said}"
+    );
+}
+
+#[test]
 fn every_program_in_the_guide_compiles() {
     let guide = concat!(
         include_str!("../../../skills/kino/references/programs-more.md"),

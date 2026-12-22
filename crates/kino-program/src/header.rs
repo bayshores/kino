@@ -120,6 +120,8 @@ pub struct Header {
     pub keep: bool,
     /// `paint` may draw outside the layer's box.
     pub spill: bool,
+    /// `check` asks for it: pixels whose loops ran out of turns come out magenta.
+    pub show_cut: bool,
     /// It draws the change between two shots (`//! transition`, or it names a shot).
     pub shots: bool,
     /// It reads `depth`, which only a clip or a picture has.
@@ -174,6 +176,7 @@ impl Default for Header {
             add: false,
             keep: false,
             spill: false,
+            show_cut: false,
             shots: false,
             depth: false,
             still: None,
@@ -419,6 +422,7 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             "blend" => out.add = words.next() == Some("add"),
             "keep" => out.keep = true,
             "spill" => out.spill = true,
+            "show" if words.next() == Some("cut") => out.show_cut = true,
             "transition" => out.shots = true,
             "still" => out.still = Some(decimal(line, "still", words.next(), 0.0, 1.0)?),
             "only" if words.next() == Some("still") => out.only_still = true,

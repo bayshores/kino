@@ -12,6 +12,9 @@ use naga::{
 /// Work of one loop turn, in shader operations. A turn with more counts as several.
 const TURN_WORK: u64 = 200;
 
+/// The variable of `prelude.wgsl` that holds a pixel's turns.
+const COUNTER: &str = "k_turns";
+
 type Works = HashMap<Handle<Function>, u64>;
 
 /// Operations `block` runs when every branch runs and every loop turns once. Inner loops count
@@ -153,17 +156,24 @@ pub(crate) fn limit_loops(module: &mut Module, limit: u32) -> u64 {
         },
         Span::UNDEFINED,
     );
-    let counter = module.global_variables.append(
-        GlobalVariable {
-            name: Some("k_turns".to_string()),
-            space: AddressSpace::Private,
-            binding: None,
-            ty,
-            init: None,
-            memory_decorations: MemoryDecorations::empty(),
-        },
-        Span::UNDEFINED,
-    );
+    let declared = module
+        .global_variables
+        .iter()
+        .find(|(_, v)| v.name.as_deref() == Some(COUNTER))
+        .map(|(handle, _)| handle);
+    let counter = declared.unwrap_or_else(|| {
+        module.global_variables.append(
+            GlobalVariable {
+                name: Some(COUNTER.to_string()),
+                space: AddressSpace::Private,
+                binding: None,
+                ty,
+                init: None,
+                memory_decorations: MemoryDecorations::empty(),
+            },
+            Span::UNDEFINED,
+        )
+    });
     let guard = |function: &mut Function, works: &Works| {
         let work = work_of(&function.body, function, works, true);
         let body = std::mem::take(&mut function.body);

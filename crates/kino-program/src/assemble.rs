@@ -430,13 +430,23 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         ));
     }
     header.shots |= SHOTS.iter().any(|name| words.contains(name)) || sets_shot(&bare);
-    for (line, name) in &names {
-        if GIVEN.contains(name) || SHOTS.contains(name) || name.starts_with("k_") {
-            return Err(ProgramError::at(
-                *line,
-                format!("`{name}` is kino's own name; pick another"),
-            ));
+    let kept =
+        |name: &str| GIVEN.contains(&name) || SHOTS.contains(&name) || name.starts_with("k_");
+    let mut clashes: Vec<&(u32, &str)> = names.iter().filter(|(_, name)| kept(name)).collect();
+    if let Some((line, first)) = clashes.first() {
+        let line = *line;
+        let mut message = format!("`{first}` is kino's own name; pick another");
+        clashes.retain(|(_, name)| name != first);
+        if !clashes.is_empty() {
+            let mut rest: Vec<String> = Vec::new();
+            for (line, name) in clashes {
+                if !rest.iter().any(|r| r.starts_with(&format!("`{name}`"))) {
+                    rest.push(format!("`{name}` (line {line})"));
+                }
+            }
+            let _ = write!(message, ". So are {}", rest.join(", "));
         }
+        return Err(ProgramError::at(line, message));
     }
     let has = |name: &str| names.iter().any(|(_, n)| *n == name);
     for name in header
@@ -597,6 +607,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         }
     }
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
+    let _ = writeln!(source, "const K_SHOW_CUT: bool = {};", header.show_cut);
+    let _ = writeln!(source, "const K_MOST_TURNS: u32 = {MAX_LOOP_TURNS}u;");
     let _ = writeln!(source, "const K_SHOTS: bool = {};", header.shots);
     let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
     let _ = writeln!(source, "const K_TILES: bool = {};", header.units.is_none());
