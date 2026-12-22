@@ -7,7 +7,7 @@ use crate::header::{ParamKind, read_header};
 
 /// How many different crossings are tried before giving up.
 const TRIES: usize = 8;
-const ENTRIES: [&str; 5] = ["paint", "step", "step2", "scatter", "bend"];
+const ENTRIES: [&str; 6] = ["paint", "step", "step2", "scatter", "fly", "bend"];
 
 /// One function or constant with the comments above it.
 #[derive(Clone)]
@@ -298,7 +298,7 @@ fn nudge(line: &str, dice: &mut Dice) -> String {
 pub fn mutate(code: &str, seed: u64) -> Option<Grown> {
     let mut parts = read_parts(code);
     let has = |name: &str| parts.items.iter().any(|i| i.name == name);
-    let form = if has("scatter") {
+    let form = if has("scatter") || has("fly") {
         Form::Scatter
     } else if has("bend") {
         Form::Bend

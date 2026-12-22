@@ -15,7 +15,7 @@ const W: u32 = 320;
 const H: u32 = 180;
 
 /// A red box with a quarter cut by a white one, and a blue circle far right.
-fn stage(code: &str, inputs: &[(&str, &str)]) -> Document {
+pub(crate) fn stage(code: &str, inputs: &[(&str, &str)]) -> Document {
     let mut scene = create_scene_with_id("s");
     scene.width = f64::from(W);
     scene.height = f64::from(H);
@@ -53,7 +53,11 @@ fn stage(code: &str, inputs: &[(&str, &str)]) -> Document {
     doc
 }
 
-fn draw(comp: &mut GpuCompositor, doc: &Document, time: f64) -> Result<Vec<u8>, RenderError> {
+pub(crate) fn draw(
+    comp: &mut GpuCompositor,
+    doc: &Document,
+    time: f64,
+) -> Result<Vec<u8>, RenderError> {
     let opts = RenderFrameOptions {
         width: Some(W),
         height: Some(H),
@@ -347,7 +351,7 @@ fn a_state_driven_by_flow_is_the_same_however_a_frame_is_reached() {
 }
 
 /// White text with tight kerning on black, with a program on it or without one.
-fn text_stage(text: &str, code: Option<&str>) -> Document {
+pub(crate) fn text_stage(text: &str, code: Option<&str>) -> Document {
     let mut doc = stage("fn paint(uv: vec2f) -> vec4f { return layer(uv); }", &[]);
     let mut layer = create_layer_with_id(LayerType::Text, "word");
     [layer.x, layer.y, layer.width, layer.height] = [20.0, 30.0, 280.0, 120.0];

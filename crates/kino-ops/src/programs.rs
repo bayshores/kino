@@ -216,7 +216,7 @@ pub(crate) fn create(
         .filter(|code| !code.trim().is_empty())
         .ok_or_else(|| {
             problem(
-                "effect \"program\" needs code: WGSL with paint(uv), step(uv), scatter(d) or bend(uv). library {topic:\"effects\", name:\"program\"} shows how to write one.",
+                "effect \"program\" needs code: WGSL with paint(uv), step(uv), scatter(d), fly(d), bend(uv) or force(uv). library {topic:\"effects\", name:\"program\"} shows how to write one.",
             )
         })?;
     let header = compiles(code, layer)?;

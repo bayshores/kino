@@ -2,7 +2,7 @@
 //!
 //! A program is one text. Its functions decide what it is:
 //! `paint(uv)` colors pixels, `step(uv)` carries a state from frame to frame, `scatter(dot)` breaks
-//! the layer into dots, `bend(uv)` folds it as a 3D surface. Lines that start with `//!` declare
+//! the layer into dots, `fly(dot)` lets them remember how they move, `bend(uv)` folds it as a 3D surface. Lines that start with `//!` declare
 //! its settings. This crate reads, checks and assembles that text; `kino-render-gpu` runs it.
 
 mod assemble;
@@ -13,7 +13,7 @@ mod identity;
 
 pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
 pub use grow::{Form, Grown, Wish, breed, grow, mutate};
-pub use header::{Header, Input, Param, ParamKind, Units, read_color, read_header};
+pub use header::{Bumps, Edge, Header, Input, Param, ParamKind, Units, read_color, read_header};
 pub use identity::{code_id, shape_id};
 
 use std::collections::VecDeque;
@@ -35,6 +35,10 @@ pub const MAX_HISTORY: u32 = 48;
 pub const MAX_DOTS: u32 = 1_000_000;
 /// How many letters, words or lines one program draws, counting every copy.
 pub const MAX_LETTERS: u32 = 65_536;
+/// How many dots `fly` moves: each remembers 128 bytes, kept twice and once more for each second.
+pub const MAX_FLYING: u32 = 200_000;
+/// How many dots `fly` moves when they look at each other (`crowd`, `//! solid`).
+pub const MAX_CROWD: u32 = 60_000;
 
 /// Why a program was refused, in words an agent can act on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

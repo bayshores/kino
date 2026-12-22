@@ -11,6 +11,44 @@ Read [programs](programs.md) first: the five forms, the header lines and what a 
   wider gaps show as slices from the side. Only copy 0 has the layer's shadow.
 - At most 65,536 letters times copies. Not on a repeater. Put glow and blur effects after the program.
 
+## Dots that remember: `fly`
+
+`fn fly(d: Dot) -> Dot` runs for every dot on every tick (`rate`, `steps`), and what it returns is
+kept. Then kino moves the dot: `pos += vel * dt`, `turn += spin * dt`. `scatter` is optional and
+only decides how the kept dot is drawn. Works with tiles, `ink`, letters, words and lines.
+
+- More on a Dot: `vel` (scene units a second, y down), `spin` (radians a second), `age` (seconds; 0
+  on its first tick: set its start there; return 0 to start it again), `mem` (your own vec4f).
+- It reads what `step` reads, and `uv_of(d.pos)`. With `force`: `d.vel = vec3f(stream(uv_of(d.pos)), 0.0)`.
+- `crowd(d, radius)` gives `count`, `pos` and `vel` (means of the others) and `push` (away from close
+  ones). The radius stops at 0.15 of the scene's long side.
+- `//! solid 1` (0..1 of their size): dots do not pass through each other. `d.solid = 0.0` lets one
+  through. The floor and side walls are the scene's edges, or `//! floor 200` and `//! walls -300 300`
+  from the layer's middle, or `open`. `//! bounce 0.2`, `//! friction 0.5`.
+- Solid is flat (x, y, `turn.z`), and a letter is its box. Fast or small dots need `//! steps 4`.
+  Keep dots apart at the start: ones that begin inside each other are pushed out.
+- At most 200,000 dots with memory, 60,000 with `crowd` or `solid`. `copies` share one memory.
+
+A word thrown up, falling in a pile:
+
+```wgsl
+//! dots letters
+//! solid 0.95
+//! walls -300 300
+//! bounce 0.3
+//! steps 4
+fn fly(d0: Dot) -> Dot {
+  var d = d0;
+  if (d.age == 0.0) {
+    d.vel = vec3f(-d.pos.x * 0.95, -1100.0 - 500.0 * d.pick.y, 0.0);
+    d.spin.z = (d.pick.z - 0.5) * 12.0;
+  }
+  d.solid = step(0.7, d.age);
+  d.vel.y += 2600.0 * dt;
+  return d;
+}
+```
+
 ## Motion: `flow(uv)`
 
 How far the picture at `uv` moved since the last 1/30 s, as a share of this layer's box: x right,

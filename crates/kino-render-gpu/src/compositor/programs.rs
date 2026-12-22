@@ -10,12 +10,13 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use kino_anim::ProgramCall;
-use kino_program::{FROM_SHOT, Header, ParamKind, TO_SHOT, binding, is_shot_input};
+use kino_program::{Edge, FROM_SHOT, Header, ParamKind, TO_SHOT, Units, binding, is_shot_input};
 
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
-    LetterJob, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Warp, draw_full, draw_solid,
+    LetterJob, Moving, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Warp, check_count,
+    crowd_cell, draw_full, draw_solid,
 };
 use crate::raster_cache::{MusicFrame, raster_grid};
 
@@ -23,6 +24,10 @@ use crate::raster_cache::{MusicFrame, raster_grid};
 const MAX_NESTING: u8 = 3;
 /// State steps sent to the GPU at once during a long catch-up.
 const STEPS_PER_SUBMIT: i64 = 24;
+/// Moved dots sent at once: one that looks at its neighbors counts for several, so a submit stays
+/// far from the time a GPU allows it.
+const DOTS_PER_SUBMIT: u64 = 4_000_000;
+const NEIGHBOR_COST: u64 = 8;
 /// The state's longest side, in cells.
 const STATE_SIDES: (f32, f32) = (64.0, 2_048.0);
 
@@ -619,6 +624,101 @@ fn read_moves(
     Ok(view)
 }
 
+/// What a text program needs to take the text of `node` apart.
+fn letter_job<'a, 'c: 'a>(
+    p: &NodePassCtx<'c>,
+    node: &'a RenderNode,
+    fx: &EvaluatedEffect,
+    units: Units,
+) -> Result<LetterJob<'a>, RenderError> {
+    let RenderNodeKind::Text(text) = &node.kind else {
+        return Err(problem(
+            node,
+            "only a text layer has letters, words and lines",
+        ));
+    };
+    if repeater_for_node(node).is_some() {
+        return Err(problem(
+            node,
+            "text dots do not follow a repeater: use `//! copies` instead",
+        ));
+    }
+    let earlier = node
+        .effects
+        .iter()
+        .position(|e| e.operation_id == fx.operation_id);
+    Ok(LetterJob {
+        node,
+        text,
+        fonts: p.fonts,
+        grid: raster_grid(node, p.raster_scale),
+        blur: node.blur + dof_blur_for_node(p, node),
+        from_picture: earlier.is_some_and(|i| i > 0)
+            || node.material.is_some()
+            || node.procedural.is_some(),
+        units,
+    })
+}
+
+/// The dots a layer is cut into.
+fn tile_count(header: &Header, frame: &ProgramFrame) -> u32 {
+    if header.ink {
+        header.dots
+    } else {
+        (frame.shape[0] * frame.shape[1]) as u32
+    }
+}
+
+/// Where the floor and the walls of a program's dots are, from the middle of its layer. The edges
+/// of the scene are those of the flat canvas, whatever a camera looks at.
+fn edges_of(
+    p: &mut NodePassCtx<'_>,
+    node: &RenderNode,
+    call: &ProgramCall,
+    header: &Header,
+    size: [f32; 4],
+) -> (Option<f32>, Option<[f32; 2]>) {
+    let camera = p.camera.take();
+    let at = if is_change(call) {
+        CANVAS
+    } else {
+        place(node, p)
+    };
+    p.camera = camera;
+    let here = |x: f32, y: f32, axis: usize| {
+        let row = |r: usize| at.to_local[0][r] * x + at.to_local[1][r] * y + at.to_local[2][r];
+        let v = (row(axis) / row(2) - 0.5) * size[axis];
+        v.is_finite().then_some(v)
+    };
+    let floor = match header.bumps.floor {
+        Edge::Open => None,
+        Edge::At(y) => Some(y),
+        Edge::Scene => here(0.5, 1.0, 1),
+    };
+    let walls = match header.bumps.walls {
+        Edge::Open => None,
+        Edge::At(walls) => Some(walls),
+        Edge::Scene => (here(0.0, 0.5, 0).zip(here(1.0, 0.5, 0)))
+            .map(|(left, right)| [left.min(right), left.max(right)]),
+    };
+    (floor, walls)
+}
+
+#[cfg(test)]
+impl GpuCompositor {
+    pub(crate) fn dots_now(&self) -> Vec<[f32; 32]> {
+        let store = self.programs.as_ref().expect("a program ran");
+        store.dots_now(&self.ctx)
+    }
+}
+
+/// What a program remembers, after its last step.
+struct State {
+    now: wgpu::TextureView,
+    now2: Option<wgpu::TextureView>,
+    dots: Option<wgpu::BindGroup>,
+}
+
 /// Moves the program's state on to `target`, one step of its own clock at a time.
 fn run_steps(
     p: &mut NodePassCtx<'_>,
@@ -628,16 +728,21 @@ fn run_steps(
     ready: &ReadyProgram,
     state: (u32, u32),
     target: i64,
-) -> Result<(wgpu::TextureView, Option<wgpu::TextureView>), RenderError> {
-    let Some(step) = &ready.step else {
-        return Err(problem(node, "it has no step"));
-    };
+) -> Result<State, RenderError> {
+    let flies = ready.fly.is_some();
     let header = &ready.program.header;
     let rate = f64::from(header.rate);
     let key = state_key(p, node, fx, 0);
     let ctx = p.ctx;
     let two = ready.step2.is_some() || ready.force.is_some();
-    let mut sim = store(p).take_sim(&ctx.device, enc, key, state, two, target);
+    // Dots alone need no pictures of their own.
+    let room = if ready.step.is_some() || two {
+        state
+    } else {
+        (1, 1)
+    };
+    let mut sim = store(p).take_sim(&ctx.device, enc, key, room, (two, flies), target);
+    let mut work = 0;
     let (reads, moves) = (ready.program.step_reads, ready.program.step_moves);
     let first = sim.tick + 1;
     // A transition runs only inside its own window, so the scene time it began at is known even
@@ -686,10 +791,39 @@ fn run_steps(
             Some(&tree),
             into,
         )?;
-        (p.time, p.camera) = kept;
-        views.flow = read_moves(p, enc, node, (fx, call), header, moves, tree.time)?;
         let steps = header.steps.max(1);
         let seconds = 1.0 / (header.rate * steps as f32);
+        let mut letters = None;
+        let mut moving = None;
+        if flies {
+            let count = if let Some(units) = header.units {
+                let job = letter_job(p, then, fx_then, units)?;
+                let (bind, count) = store(p)
+                    .resting_letters(ctx, header.copies, &job)
+                    .map_err(|e| problem(node, e))?;
+                letters = Some(bind);
+                count
+            } else {
+                tile_count(header, &frame)
+            };
+            check_count(&ready.program, count).map_err(|e| problem(node, e))?;
+            let (floor, walls) = edges_of(p, then, call, header, frame.size);
+            let cell = crowd_cell(p.scene_w.max(p.scene_h));
+            (frame.shape[3], frame.misc[3]) = (count as f32, header.copies as f32);
+            frame.past[0] = cell;
+            let looks = ready.program.crowds || header.bumps.solid > 0.0;
+            work += u64::from(count) * u64::from(steps) * if looks { NEIGHBOR_COST } else { 1 };
+            moving = Some(Moving {
+                count,
+                seconds,
+                cell,
+                bumps: header.bumps,
+                floor,
+                walls,
+            });
+        }
+        (p.time, p.camera) = kept;
+        views.flow = read_moves(p, enc, node, (fx, call), header, moves, tree.time)?;
         (frame.past[2], frame.past[3]) = (seconds, header.drag);
         for _ in 0..steps {
             if let (Some(force), Some(now2), Some(spare2)) =
@@ -711,9 +845,11 @@ fn run_steps(
             views.was = Some(sim.now.view.clone());
             views.now = views.was.clone();
             views.was2 = sim.now2.as_ref().map(|t| t.view.clone());
-            let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
-            draw_full(enc, step, &bind, &sim.spare.view);
-            std::mem::swap(&mut sim.now, &mut sim.spare);
+            if let Some(step) = &ready.step {
+                let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
+                draw_full(enc, step, &bind, &sim.spare.view);
+                std::mem::swap(&mut sim.now, &mut sim.spare);
+            }
             if let (Some(pipe), Some(now2), Some(spare2)) =
                 (&ready.step2, &mut sim.now2, &mut sim.spare2)
             {
@@ -723,11 +859,28 @@ fn run_steps(
                 draw_full(enc, pipe, &bind, &spare2.view);
                 std::mem::swap(now2, spare2);
             }
+            // Last, so the dots go by the state and the liquid as they are now.
+            if let Some(moving) = &moving {
+                views.was = Some(sim.now.view.clone());
+                views.now = views.was.clone();
+                views.was2 = sim.now2.as_ref().map(|t| t.view.clone());
+                let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
+                store(p).fly(
+                    &ctx.device,
+                    enc,
+                    ready,
+                    &bind,
+                    letters.as_ref(),
+                    &mut sim,
+                    moving,
+                );
+            }
         }
         sim.tick = tick;
         let second = (rate.round() as i64).max(1);
         store(p).keep_copy(&ctx.device, enc, &mut sim, second);
-        if (tick - first + 1) % STEPS_PER_SUBMIT == 0 {
+        if (tick - first + 1) % STEPS_PER_SUBMIT == 0 || work >= DOTS_PER_SUBMIT {
+            work = 0;
             let next = ctx
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -745,15 +898,17 @@ fn run_steps(
                 .submit(Some(std::mem::replace(enc, next).finish()));
         }
     }
-    let views = (
-        sim.now.view.clone(),
-        sim.now2.as_ref().map(|t| t.view.clone()),
-    );
+    let dots = sim.flock.as_ref().map(|dots| &dots.now);
+    let state = State {
+        now: sim.now.view.clone(),
+        now2: sim.now2.as_ref().map(|t| t.view.clone()),
+        dots: dots.map(|dots| store(p).shown_dots(&ctx.device, dots)),
+    };
     // A clip that was not ready would stay wrong in the state for good.
     if p.raster_cache.missing == missed {
         store(p).put_sim(key, sim);
     }
-    Ok(views)
+    Ok(state)
 }
 
 /// Fills the ring of earlier frames and returns it, with its newest frame's age and slot.
@@ -887,11 +1042,13 @@ pub(super) fn run(
         layer: Some(cur.view.clone()),
         ..ProgramViews::default()
     };
-    if program.has_step {
-        let (now, now2) = run_steps(p, enc, node, (fx, call), &ready, state, tick)?;
-        views.was = Some(now.clone());
-        views.now = Some(now);
-        views.was2 = now2;
+    let mut dots = None;
+    if program.has_step || program.has_fly {
+        let state = run_steps(p, enc, node, (fx, call), &ready, state, tick)?;
+        views.was = Some(state.now.clone());
+        views.now = Some(state.now);
+        views.was2 = state.now2;
+        dots = state.dots;
     }
     if reads & (1 << binding::BEHIND) != 0 {
         let copy = RenderTarget::new(device, p.out_w, p.out_h, format, "program-behind");
@@ -940,42 +1097,18 @@ pub(super) fn run(
         return Ok(());
     }
     frame.misc[3] = header.copies as f32;
+    if program.has_fly {
+        frame.past[2] = 1.0 / (header.rate * header.steps.max(1) as f32);
+    }
     let mut letters = None;
     let draw = if let Some(units) = header.units {
-        let RenderNodeKind::Text(text) = &node.kind else {
-            return Err(problem(
-                node,
-                "only a text layer has letters, words and lines",
-            ));
-        };
-        if repeater_for_node(node).is_some() {
-            return Err(problem(
-                node,
-                "text dots do not follow a repeater: use `//! copies` instead",
-            ));
-        }
-        let earlier = node
-            .effects
-            .iter()
-            .position(|e| e.operation_id == fx.operation_id);
-        let job = LetterJob {
-            node,
-            text,
-            fonts: p.fonts,
-            grid: raster_grid(node, p.raster_scale),
-            blur: node.blur + dof_blur_for_node(p, node),
-            from_picture: earlier.is_some_and(|i| i > 0)
-                || node.material.is_some()
-                || node.procedural.is_some(),
-            units,
-        };
+        let job = letter_job(p, node, fx, units)?;
         letters = store(p)
-            .letters(ctx, enc, &ready, &mut frame, &views, &job)
+            .letters(ctx, enc, &ready, &mut frame, &views, &job, dots.as_ref())
             .map_err(|e| problem(node, e))?;
         (6, letters.as_ref().map_or(0, |l| l.1))
     } else if program.has_scatter {
-        let grid = (frame.shape[0] * frame.shape[1]) as u32;
-        let dots = if header.ink { header.dots } else { grid };
+        let dots = tile_count(header, &frame);
         frame.shape[3] = dots as f32;
         (6, dots * header.copies)
     } else {
@@ -986,7 +1119,7 @@ pub(super) fn run(
         (6 * header.grid * header.grid, header.copies)
     };
     let bind = store(p).bind(device, queue, &frame, &views);
-    let letters = letters.as_ref().map(|l| &l.0);
+    let letters = (letters.as_ref().map(|l| &l.0), dots.as_ref());
     if !header.keep {
         draw_solid(device, enc, &ready, &bind, letters, out, format, draw);
         return Ok(());

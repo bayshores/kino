@@ -11,8 +11,10 @@ use bytemuck::{Pod, Zeroable};
 use kino_program::Program;
 use lru::LruCache;
 
+mod dots;
 mod letters;
 
+pub(crate) use dots::{Flock, Moving, check_count, crowd_cell};
 pub(crate) use letters::LetterJob;
 
 use crate::RenderError;
@@ -96,7 +98,12 @@ pub(crate) struct ReadyProgram {
     pub clear: Option<wgpu::RenderPipeline>,
     /// Where each letter of a text program ends up.
     place: Option<wgpu::RenderPipeline>,
+    /// Moves dots that remember.
+    pub fly: Option<wgpu::ComputePipeline>,
 }
+
+/// A state at one earlier tick: its pictures and its dots.
+type Kept = (RenderTarget, Option<RenderTarget>, Option<Flock>);
 
 /// One simulation: its state after `tick`, and copies of it at earlier ticks.
 pub(crate) struct Sim {
@@ -104,9 +111,11 @@ pub(crate) struct Sim {
     pub spare: RenderTarget,
     pub now2: Option<RenderTarget>,
     pub spare2: Option<RenderTarget>,
+    /// The dots `fly` moves.
+    pub flock: Option<Flock>,
     /// The last tick that ran; -1 before the first.
     pub tick: i64,
-    kept: BTreeMap<i64, (RenderTarget, Option<RenderTarget>)>,
+    kept: BTreeMap<i64, Kept>,
     /// It was asked for an earlier tick, so another program reads it a little behind: the last
     /// ticks are kept too.
     looks_back: bool,
@@ -130,6 +139,7 @@ pub(crate) struct ProgramStore {
     ready: LruCache<(String, wgpu::TextureFormat), Arc<ReadyProgram>>,
     helpers: Helpers,
     letters: letters::LetterStore,
+    dots: dots::DotStore,
     sims: HashMap<u64, Sim>,
     clock: u64,
     pasts: Vec<(u64, Past)>,
@@ -147,6 +157,10 @@ pub(crate) struct Past {
     pub ticks: Vec<i64>,
 }
 
+/// Programs draw with their pictures, and move their dots by them.
+const STAGES: wgpu::ShaderStages =
+    wgpu::ShaderStages::VERTEX_FRAGMENT.union(wgpu::ShaderStages::COMPUTE);
+
 fn texture_entry(
     binding: u32,
     dimension: wgpu::TextureViewDimension,
@@ -154,7 +168,7 @@ fn texture_entry(
 ) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        visibility: STAGES,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable },
             view_dimension: dimension,
@@ -168,7 +182,7 @@ fn frame_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
     [
         wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility: STAGES,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -178,7 +192,7 @@ fn frame_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
         },
         wgpu::BindGroupLayoutEntry {
             binding: 1,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility: STAGES,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
@@ -307,13 +321,15 @@ impl ProgramStore {
             }),
             pipes: HashMap::new(),
         };
+        let letters = letters::LetterStore::new(device, &bgl);
         Self {
             blank: empty.create_view(&wgpu::TextureViewDescriptor::default()),
             blank_array: array_view(&empty),
             layout,
             sampler,
             ready: LruCache::new(NonZeroUsize::new(KEPT_PROGRAMS).unwrap_or(NonZeroUsize::MIN)),
-            letters: letters::LetterStore::new(device, &bgl),
+            dots: dots::DotStore::new(device, &bgl, &letters.bgl),
+            letters,
             bgl,
             helpers,
             sims: HashMap::new(),
@@ -369,6 +385,17 @@ impl ProgramStore {
             solid: None,
             clear: None,
             place: None,
+            fly: program.has_fly.then(|| {
+                let letters = usize::from(program.header.units.is_some());
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("cs_fly"),
+                    layout: Some(&self.dots.fly[letters]),
+                    module: &module,
+                    entry_point: Some("cs_fly"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            }),
             program,
         };
         let ready = if ready.program.has_scatter || ready.program.has_bend {
@@ -379,7 +406,9 @@ impl ProgramStore {
             };
             let add = ready.program.header.add;
             let letters = ready.program.header.units.is_some();
-            let layout = if letters {
+            let layout = if ready.program.has_fly {
+                &self.dots.draw[usize::from(letters)]
+            } else if letters {
                 &self.letters.layout
             } else {
                 &self.layout
@@ -779,7 +808,7 @@ impl ProgramStore {
         enc: &mut wgpu::CommandEncoder,
         key: u64,
         (width, height): (u32, u32),
-        two: bool,
+        (two, flies): (bool, bool),
         tick: i64,
     ) -> Sim {
         let make = |label| RenderTarget::new(device, width, height, STATE_FORMAT, label);
@@ -788,6 +817,7 @@ impl ProgramStore {
             spare: make("program-state-b"),
             now2: two.then(|| make("program-state2-a")),
             spare2: two.then(|| make("program-state2-b")),
+            flock: flies.then(|| Flock::new(device, 1)),
             tick: -1,
             kept: BTreeMap::new(),
             looks_back: false,
@@ -795,7 +825,11 @@ impl ProgramStore {
         });
         if sim.tick > tick {
             sim.looks_back = true;
-            if let Some((at, (first, second))) = sim.kept.range(..=tick).next_back() {
+            let back = sim.kept.range(..=tick).next_back();
+            if let Some(flock) = &sim.flock {
+                flock.return_to(enc, back.and_then(|(_, (_, _, dots))| dots.as_ref()));
+            }
+            if let Some((at, (first, second, _))) = back {
                 copy(enc, first, &sim.now);
                 if let (Some(from), Some(to)) = (second, &sim.now2) {
                     copy(enc, from, to);
@@ -840,7 +874,49 @@ impl ProgramStore {
         };
         let first = duplicate(enc, &sim.now);
         let second = sim.now2.as_ref().map(|t| duplicate(enc, t));
-        sim.kept.insert(sim.tick, (first, second));
+        let dots = sim.flock.as_ref().map(|dots| dots.copy(device, enc));
+        sim.kept.insert(sim.tick, (first, second, dots));
+    }
+
+    /// Moves the dots of `sim` on by one step.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fly(
+        &mut self,
+        device: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        ready: &ReadyProgram,
+        frame: &wgpu::BindGroup,
+        letters: Option<&wgpu::BindGroup>,
+        sim: &mut Sim,
+        moving: &Moving,
+    ) {
+        if let Some(fly) = &ready.fly {
+            let crowds = ready.program.crowds;
+            let groups = (frame, letters);
+            dots::step(
+                &mut self.dots,
+                device,
+                enc,
+                fly,
+                groups,
+                sim,
+                crowds,
+                moving,
+            );
+        }
+    }
+
+    /// Every dot of the only simulation, as its 32 numbers.
+    #[cfg(test)]
+    pub(crate) fn dots_now(&self, ctx: &crate::gpu_context::GpuContext) -> Vec<[f32; 32]> {
+        assert_eq!(self.sims.len(), 1, "one simulation at a time");
+        let flock = self.sims.values().find_map(|sim| sim.flock.as_ref());
+        dots::read(ctx, &flock.expect("a flock").now)
+    }
+
+    /// What the draw passes read of remembered dots.
+    pub(crate) fn shown_dots(&self, device: &wgpu::Device, dots: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.dots.shown(device, dots)
     }
 
     /// The liquid solver, built on first use.
@@ -857,7 +933,10 @@ impl ProgramStore {
         let bytes = |sim: &Sim| {
             let one = u64::from(sim.now.width) * u64::from(sim.now.height) * 8;
             let sets = 2 + sim.kept.len() as u64;
-            one * sets * if sim.now2.is_some() { 2 } else { 1 }
+            let kept = sim.kept.values().filter_map(|(_, _, dots)| dots.as_ref());
+            let own = sim.flock.as_ref().map_or(0, |dots| dots.now.size() * 2);
+            let dots = own + kept.map(|dots| dots.now.size()).sum::<u64>();
+            one * sets * if sim.now2.is_some() { 2 } else { 1 } + dots
         };
         let mut total: u64 = self.sims.values().map(bytes).sum();
         while total > KEPT_STATE_BYTES {
@@ -924,14 +1003,14 @@ pub(crate) fn draw_full(
 }
 
 /// Draws dots or a bent surface into `target`, with depth and smooth edges. Text programs also
-/// bring their letters.
+/// bring their letters, and ones that remember their dots.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_solid(
     device: &wgpu::Device,
     enc: &mut wgpu::CommandEncoder,
     ready: &ReadyProgram,
     bind: &wgpu::BindGroup,
-    letters: Option<&wgpu::BindGroup>,
+    (letters, dots): (Option<&wgpu::BindGroup>, Option<&wgpu::BindGroup>),
     target: &RenderTarget,
     format: wgpu::TextureFormat,
     (vertices, instances): (u32, u32),
@@ -972,6 +1051,9 @@ pub(crate) fn draw_solid(
     pass.set_bind_group(0, bind, &[]);
     if let Some(letters) = letters {
         pass.set_bind_group(1, letters, &[]);
+    }
+    if let Some(dots) = dots {
+        pass.set_bind_group(2, dots, &[]);
     }
     for pipe in [&ready.solid, &ready.clear].into_iter().flatten() {
         pass.set_pipeline(pipe);

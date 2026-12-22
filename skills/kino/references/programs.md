@@ -28,6 +28,8 @@ picture does in this film; do not start from a named effect.
   `//! dots 40000 ink` only where it is solid. Returned unchanged, they rebuild the layer exactly.
   On a text layer, `//! dots letters`, `words` or `lines` makes each one a dot.
   `//! copies 40` runs it again for every `copy` 0..39: depth, echoes, walls.
+  `fn fly(d: Dot) -> Dot` gives the dots a memory (`vel`, `spin`, `age`, `mem`): throw, chase, flock,
+  pile up. See "Dots that remember" in [programs-more](programs-more.md).
 - `fn bend(uv: vec2f) -> vec3f`: the layer as a 3D surface: give each point's place. `flat_at(uv)`
   is at rest. `//! grid 200` detail, `//! copies 7` draws it again with `copy` 0..6. An added
   `paint` colors it, with `normal`, `place` and `front`.

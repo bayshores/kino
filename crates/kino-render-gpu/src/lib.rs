@@ -32,6 +32,8 @@ mod tests_gpu;
 #[cfg(test)]
 mod tests_program_checks;
 #[cfg(test)]
+mod tests_program_dots;
+#[cfg(test)]
 mod tests_programs;
 
 pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};

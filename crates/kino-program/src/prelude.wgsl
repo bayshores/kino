@@ -25,7 +25,8 @@ struct KinoFrame {
     pulse: vec4f,
     // eight bands from sub to air
     bands: array<vec4f, 2>,
-    // seconds since the newest kept frame, which slot holds it; a liquid's seconds a step, drag
+    // seconds since the newest kept frame (in `fly` the side of a neighbor cell), which slot holds
+    // it; seconds a step, a liquid's drag
     past: vec4f,
     // the same for each input
     in_canvas: array<mat3x3f, 4>,
@@ -110,6 +111,7 @@ struct Dot {
     wide: vec2f,
     // in a transition, whose picture it is: 0 the outgoing shot, 1 the incoming one, between a mix
     shot: f32,
+    //+ fly
 }
 
 fn k_begin() {
@@ -393,6 +395,8 @@ fn wall(uv: vec2f) -> f32 { return 0.0; }
 fn band(i: i32) -> f32 { let n = clamp(i, 0, 7); return k_u.bands[n / 4][n % 4]; }
 //# spot
 fn spot(id: f32) -> vec2f { return k_spot(id); }
+//# uv_of
+fn uv_of(pos: vec3f) -> vec2f { return pos.xy / size + 0.5; }
 //# flat_at
 fn flat_at(uv: vec2f) -> vec3f { return k_flat(uv); }
 //# turn

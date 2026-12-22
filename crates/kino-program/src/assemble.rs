@@ -7,10 +7,11 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
-use crate::{MAX_CODE, MAX_DOTS, ProgramError, is_shot_input};
+use crate::{MAX_CODE, MAX_CROWD, MAX_DOTS, MAX_FLYING, ProgramError, is_shot_input};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
 const ENTRIES: &str = include_str!("entries.wgsl");
+const FLY: &str = include_str!("fly.wgsl");
 
 /// Loop turns one pixel gets in total, over all loops of a program.
 pub const MAX_LOOP_TURNS: u32 = 6_000;
@@ -26,7 +27,7 @@ const SOUND: [&str; 6] = ["bass", "mids", "treble", "loud", "hit", "band"];
 const BEAT: [&str; 3] = ["beat", "bar", "beats"];
 const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f, \
                       fn force(uv: vec2f) -> vec2f, \
-                      fn scatter(d: Dot) -> Dot or fn bend(uv: vec2f) -> vec3f";
+                      fn scatter(d: Dot) -> Dot, fn fly(d: Dot) -> Dot or fn bend(uv: vec2f) -> vec3f";
 
 /// A checked program, ready for the GPU.
 #[derive(Debug, Clone)]
@@ -38,7 +39,12 @@ pub struct Program {
     pub has_step2: bool,
     /// It pushes a liquid, whose velocity sits where `step2`'s state would.
     pub has_force: bool,
+    /// It draws dots; without a `scatter` of its own they are drawn as `fly` leaves them.
     pub has_scatter: bool,
+    /// Its dots remember how they move.
+    pub has_fly: bool,
+    /// Its dots look at each other with `crowd`.
+    pub crowds: bool,
     pub has_bend: bool,
     /// The pictures `step` and the drawing functions read, one bit per binding number.
     pub step_reads: u32,
@@ -91,6 +97,21 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
         }
     }
     (bits, moves)
+}
+
+/// Whether anything but `fly` asks which dots are near.
+fn looks_around(module: &naga::Module, info: &ModuleInfo) -> bool {
+    let near = module
+        .global_variables
+        .iter()
+        .find(|(_, global)| global.name.as_deref() == Some("k_near"));
+    let Some((near, _)) = near else {
+        return false;
+    };
+    let entries = module.entry_points.iter().enumerate();
+    entries
+        .filter(|(_, entry)| entry.name != "cs_fly")
+        .any(|(i, _)| !info.get_entry_point(i)[near].is_empty())
 }
 
 /// `code` with comments blanked (newlines kept, so lines still count the same).
@@ -238,6 +259,42 @@ const FLOWS: &str = "fn step_state(uv: vec2f) -> vec4f {
 }
 ";
 
+/// The part of the dots' code called `name`.
+fn part(name: &str) -> &'static str {
+    let found = blocks(FLY, "//@ ").into_iter().find(|(n, _)| *n == name);
+    found.map_or("", |(_, body)| body)
+}
+
+/// What `fly` and the lines about bumping rule out.
+fn check_fly(header: &Header, has_fly: bool, crowds: bool) -> Result<(), ProgramError> {
+    let bumps = header.bumps.any();
+    if !has_fly {
+        return if bumps {
+            Err(ProgramError::new(
+                "`//! solid`, `floor` and `walls` stop dots that remember how they move: write `fn fly(d: Dot) -> Dot`",
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    let looks = crowds || header.bumps.solid > 0.0;
+    let (most, why) = if looks {
+        (
+            MAX_CROWD,
+            " when they look at each other (`crowd`, `//! solid`)",
+        )
+    } else {
+        (MAX_FLYING, "")
+    };
+    if header.units.is_none() && header.dots > most {
+        return Err(ProgramError::new(format!(
+            "{} dots; `fly` moves at most {most}{why}. Draw more with `//! copies`",
+            header.dots
+        )));
+    }
+    Ok(())
+}
+
 /// The most shader operations one pixel, dot or corner runs outside extra loop turns.
 const MAX_WORK: u64 = 100_000;
 
@@ -288,18 +345,24 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         }
     }
     let (has_paint, has_step, has_step2) = (has("paint"), has("step"), has("step2"));
-    let (has_scatter, has_bend, has_force) = (has("scatter"), has("bend"), has("force"));
+    let (has_fly, has_bend, has_force) = (has("fly"), has("bend"), has("force"));
+    let has_scatter = has("scatter") || has_fly;
+    let taken = |name: &str| {
+        has(name)
+            || header.params.iter().any(|p| p.name == name)
+            || header.inputs.iter().any(|i| i.name == name)
+    };
     if !(has_paint || has_step || has_force || has_scatter || has_bend) {
         return Err(ProgramError::new(format!("a program needs {SHAPES}")));
     }
     if has_scatter && has_bend {
         return Err(ProgramError::new(
-            "`scatter` and `bend` are two programs: add them as two effects",
+            "dots (`scatter`, `fly`) and `bend` are two programs: add them as two effects",
         ));
     }
     if has_scatter && has_paint {
         return Err(ProgramError::new(
-            "dots color themselves: set `d.color` in `scatter` and drop `paint`, or add it as a second effect",
+            "dots color themselves: set `d.color` in `scatter` or `fly` and drop `paint`, or add it as a second effect",
         ));
     }
     if has_step2 && has_force {
@@ -309,7 +372,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     }
     if header.units.is_some() && !has_scatter {
         return Err(ProgramError::new(
-            "`//! dots letters`, `words` and `lines` move with `fn scatter(d: Dot) -> Dot`: write one",
+            "`//! dots letters`, `words` and `lines` move with `fn scatter(d: Dot) -> Dot` or `fn fly(d: Dot) -> Dot`: write one",
         ));
     }
     if has_scatter && header.units.is_none() && header.dots.saturating_mul(header.copies) > MAX_DOTS
@@ -319,20 +382,23 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             header.dots, header.copies
         )));
     }
+    let crowds = has_fly && words.contains("crowd") && !has("crowd");
+    check_fly(&header, has_fly, crowds)?;
+    if has_fly && taken("dt") {
+        return Err(ProgramError::new(
+            "`dt` is kino's own name beside `fly`: the seconds one step takes; pick another",
+        ));
+    }
     if has_step2 && !has_step {
         return Err(ProgramError::new(
             "`step2` runs after `step`: write `step` too",
         ));
     }
 
-    let taken = |name: &str| {
-        has(name)
-            || header.params.iter().any(|p| p.name == name)
-            || header.inputs.iter().any(|i| i.name == name)
-    };
     let fixed_end = PRELUDE.find("//# ").unwrap_or(PRELUDE.len());
     let mut source = String::with_capacity(PRELUDE.len() + ENTRIES.len() + code.len() + 2_048);
-    source.push_str(&PRELUDE[..fixed_end]);
+    let fields = if has_fly { part("fields") } else { "" };
+    source.push_str(&PRELUDE[..fixed_end].replace("    //+ fly\n", fields));
     for (name, body) in blocks(PRELUDE, "//# ") {
         if !taken(name) {
             source.push_str(body);
@@ -353,6 +419,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             ParamKind::Color { .. } => "",
         };
         let _ = writeln!(source, "    {} = k_u.params[{i}]{part};", param.name);
+    }
+    if has_fly {
+        source.push_str("    dt = k_u.past.z;\n");
     }
     source.push_str("}\n");
     for (i, input) in header.inputs.iter().enumerate() {
@@ -401,6 +470,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "fn paint(uv: vec2f) -> vec4f { return state(uv); }\n"
         });
     }
+    if has_fly && !has("scatter") {
+        source.push_str("fn scatter(d: Dot) -> Dot { return d; }\n");
+    }
     if has_bend {
         source.push_str(if has_paint {
             "fn surface(uv: vec2f) -> vec4f { return paint(uv); }\n"
@@ -443,6 +515,19 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             source.push_str(body);
         }
     }
+    if has_scatter {
+        source.push_str(part(if has_fly { "kept" } else { "still" }));
+    }
+    if has_fly {
+        source.push_str(part("tick"));
+        source.push_str(part(match header.units {
+            Some(_) => "tick_letters",
+            None => "tick_tiles",
+        }));
+    }
+    if crowds {
+        source.push_str(part("crowd"));
+    }
 
     let place = |line: Option<u32>, message: String| -> ProgramError {
         match line {
@@ -459,6 +544,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         let line = e.location(&source).map(|l| l.line_number);
         let hint = if words.contains("gl_FragCoord") || words.contains("void") {
             "; this is GLSL, a program is WGSL"
+        } else if !has_fly && has_scatter && e.message().contains("accessor") {
+            "; `vel`, `spin`, `age`, `mem` and `solid` are there for `fn fly(d: Dot) -> Dot`"
         } else {
             ""
         };
@@ -493,12 +580,18 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             place(line, text)
         })?;
     let uses = |list: &[&str]| list.iter().any(|w| words.contains(w) && !has(w));
-    let (step_reads, step_moves) = reads(&module, &info, |name| name.starts_with("fs_step"));
-    let (draw_reads, draw_moves) = reads(&module, &info, |name| !name.starts_with("fs_step"));
+    let steps = |name: &str| name.starts_with("fs_step") || name == "cs_fly";
+    let (step_reads, step_moves) = reads(&module, &info, steps);
+    let (draw_reads, draw_moves) = reads(&module, &info, |name| !steps(name));
+    if crowds && looks_around(&module, &info) {
+        return Err(ProgramError::new(
+            "`crowd` works in `fly`, where the dots move: keep what `scatter` needs of it in `d.mem`",
+        ));
+    }
     for (bit, name) in [(binding::BEHIND, "behind"), (binding::PAST, "before")] {
         if step_reads & (1 << bit) != 0 {
             return Err(ProgramError::new(format!(
-                "`{name}` works in paint, scatter and bend; `step` remembers through `was`"
+                "`{name}` works in paint, scatter and bend; `step` and `fly` remember through `was`"
             )));
         }
     }
@@ -510,6 +603,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         has_step2,
         has_force,
         has_scatter,
+        has_fly,
+        crowds,
         has_bend,
         step_reads,
         draw_reads,

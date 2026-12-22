@@ -49,6 +49,35 @@ impl Units {
     }
 }
 
+/// Where a floor or the side walls of moving dots are, in scene units from the layer's middle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Edge<T> {
+    /// There is none.
+    Open,
+    /// The edges of the scene.
+    Scene,
+    At(T),
+}
+
+/// What dots that remember (`fly`) run into.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bumps {
+    /// How much of a dot's size the others cannot enter; 0 when they pass through each other.
+    pub solid: f32,
+    pub floor: Edge<f32>,
+    pub walls: Edge<[f32; 2]>,
+    /// How much speed comes back from a hit, and how much sliding along it costs.
+    pub bounce: f32,
+    pub friction: f32,
+}
+
+impl Bumps {
+    /// Whether dots run into anything at all.
+    pub fn any(&self) -> bool {
+        self.solid > 0.0 || self.floor != Edge::Open || self.walls != Edge::Open
+    }
+}
+
 /// Everything the `//!` lines declare, and what of the music the code reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
@@ -72,6 +101,7 @@ pub struct Header {
     /// How strongly a liquid (`force`) keeps its small swirls, and how fast it slows down.
     pub swirl: f32,
     pub drag: f32,
+    pub bumps: Bumps,
     /// Earlier frames kept for `before()`, and the seconds between them.
     pub history: u32,
     pub every: f32,
@@ -115,6 +145,13 @@ impl Default for Header {
             scale: 0.5,
             swirl: 0.1,
             drag: 0.2,
+            bumps: Bumps {
+                solid: 0.0,
+                floor: Edge::Open,
+                walls: Edge::Open,
+                bounce: 0.2,
+                friction: 0.5,
+            },
             history: 16,
             every: 1.0 / 30.0,
             lens: 0.0,
@@ -132,6 +169,7 @@ impl Default for Header {
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
                      input <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
+                     solid <0..1> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                      history <n> every <seconds> · lens <units> · blend add · \
                      keep layer · spill · transition";
 
@@ -236,9 +274,13 @@ const MAX_CORNERS: u64 = 12_000_000;
 /// The most times a second a simulation steps: 32 steps at the usual 60 ticks.
 const MAX_STEPS_A_SECOND: f32 = 1_920.0;
 
+/// How far from the layer's middle a floor or a wall can be.
+const FAR: f32 = 100_000.0;
+
 /// Reads every `//!` line of `code`.
 pub fn read_header(code: &str) -> Result<Header, ProgramError> {
     let mut out = Header::default();
+    let (mut floor, mut walls) = (None, None);
     for (index, raw) in code.lines().enumerate() {
         let line = index as u32 + 1;
         let Some(text) = raw.trim_start().strip_prefix("//!") else {
@@ -295,6 +337,33 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             "scale" => out.scale = decimal(line, "scale", words.next(), 0.1, 1.0)?,
             "swirl" => out.swirl = decimal(line, "swirl", words.next(), 0.0, 1.0)?,
             "drag" => out.drag = decimal(line, "drag", words.next(), 0.0, 20.0)?,
+            "solid" => out.bumps.solid = decimal(line, "solid", words.next(), 0.0, 1.0)?,
+            "bounce" => out.bumps.bounce = decimal(line, "bounce", words.next(), 0.0, 1.0)?,
+            "friction" => out.bumps.friction = decimal(line, "friction", words.next(), 0.0, 1.0)?,
+            "floor" => {
+                floor = Some(match words.next() {
+                    None => Edge::Scene,
+                    Some("open") => Edge::Open,
+                    y => Edge::At(decimal(line, "floor", y, -FAR, FAR)?),
+                });
+            }
+            "walls" => {
+                walls = Some(match words.next() {
+                    None => Edge::Scene,
+                    Some("open") => Edge::Open,
+                    left => {
+                        let left = decimal(line, "walls", left, -FAR, FAR)?;
+                        let right = decimal(line, "walls", words.next(), -FAR, FAR)?;
+                        if left >= right {
+                            return Err(ProgramError::at(
+                                line,
+                                "`walls` takes the left one first: `//! walls -400 400`",
+                            ));
+                        }
+                        Edge::At([left, right])
+                    }
+                });
+            }
             "history" => {
                 out.history = whole(line, "history", words.next(), 1, MAX_HISTORY)?;
                 if words.next() == Some("every") {
@@ -314,6 +383,14 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             }
         }
     }
+    // Dots that push each other need something to land on, so a floor and walls come with `solid`.
+    let usual = if out.bumps.solid > 0.0 {
+        (Edge::Scene, Edge::Scene)
+    } else {
+        (Edge::Open, Edge::Open)
+    };
+    out.bumps.floor = floor.unwrap_or(usual.0);
+    out.bumps.walls = walls.unwrap_or(usual.1);
     let corners = 6 * u64::from(out.grid).pow(2) * u64::from(out.copies);
     if corners > MAX_CORNERS {
         return Err(ProgramError::new(format!(
