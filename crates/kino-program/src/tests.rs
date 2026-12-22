@@ -144,6 +144,14 @@ fn a_mistake_names_its_own_line() {
         line("fn paint(uv: vec2f) -> vec4f {\n  return vec4f(1.0) + vec3f(1.0);\n}"),
         Some(2)
     );
+    let said = |code: &str| compile(code).unwrap_err().to_string();
+    let other = said("//! input note\nfn paint(uv: vec2f) -> vec4f { return clip(uv); }");
+    assert!(
+        other.contains("read by its own name: `note(uv)`"),
+        "{other}"
+    );
+    let kept = said("fn paint(uv: vec2f) -> vec4f { let patch = 1.0; return vec4f(patch); }");
+    assert!(kept.contains("name yours otherwise"), "{kept}");
     let shape = compile("fn paint(uv: vec3f) -> vec4f { return vec4f(1.0); }").unwrap_err();
     assert!(shape.message.contains("wrong shape"), "{shape}");
     assert!(

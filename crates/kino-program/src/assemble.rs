@@ -757,10 +757,19 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             _ => ProgramError::new(message),
         }
     };
+    let named: Vec<String> = (header.inputs.iter())
+        .map(|one| format!("`{}(uv)`", one.name))
+        .collect();
+    let inputs_read = format!("; each input is read by its own name: {}", named.join(", "));
     let mut module = naga::front::wgsl::parse_str(&source).map_err(|e| {
         let line = e.location(&source).map(|l| l.line_number);
+        let unknown = e.message().contains("no definition in scope");
         let hint = if words.contains("gl_FragCoord") || words.contains("void") {
             "; this is GLSL, a program is WGSL"
+        } else if unknown && !header.inputs.is_empty() {
+            inputs_read.as_str()
+        } else if e.message().contains("reserved") {
+            "; WGSL keeps that word for itself, name yours otherwise"
         } else if !has_fly && has_scatter && e.message().contains("accessor") {
             "; `vel`, `spin`, `age`, `mem` and `solid` are there for `fn fly(d: Dot) -> Dot`"
         } else {
