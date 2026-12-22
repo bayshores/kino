@@ -66,7 +66,7 @@ pub(crate) fn draw(
     comp.render_frame_rgba(doc, "s", time, &opts, None)
 }
 
-fn at(frame: &[u8], x: u32, y: u32) -> [u8; 3] {
+pub(crate) fn at(frame: &[u8], x: u32, y: u32) -> [u8; 3] {
     let i = ((y * W + x) * 4) as usize;
     [frame[i], frame[i + 1], frame[i + 2]]
 }
@@ -372,7 +372,7 @@ pub(crate) fn text_stage(text: &str, code: Option<&str>) -> Document {
     doc
 }
 
-fn ink(frame: &[u8]) -> f64 {
+pub(crate) fn ink(frame: &[u8]) -> f64 {
     frame
         .as_chunks::<4>()
         .0
@@ -653,7 +653,7 @@ fn a_transition_with_a_state_is_the_same_however_a_frame_is_reached() {
 }
 
 /// How far two pictures are apart, as the average step of a color channel.
-fn apart(a: &[u8], b: &[u8]) -> f64 {
+pub(crate) fn apart(a: &[u8], b: &[u8]) -> f64 {
     let sum: u64 = a
         .iter()
         .zip(b)

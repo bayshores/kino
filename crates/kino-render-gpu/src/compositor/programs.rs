@@ -15,8 +15,8 @@ use kino_program::{Edge, FROM_SHOT, Header, ParamKind, TO_SHOT, Units, binding, 
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
-    LetterJob, Moving, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Warp, check_count,
-    crowd_cell, draw_full, draw_solid,
+    LetterJob, Moving, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, StageJob, Warp,
+    check_count, crowd_cell, draw_full, draw_solid,
 };
 use crate::raster_cache::{MusicFrame, raster_grid};
 
@@ -660,6 +660,18 @@ fn letter_job<'a, 'c: 'a>(
     })
 }
 
+/// Seconds a program's own shutter is open. When the scene already draws this frame several times,
+/// that is each time's own share, so nothing is blurred twice.
+fn shutter_of(p: &NodePassCtx<'_>, header: &Header) -> f32 {
+    if header.light.shutter <= 0.0 || p.opts.design {
+        return 0.0;
+    }
+    match p.shutter_share {
+        Some(share) => share as f32,
+        None => header.light.shutter / 360.0 / p.opts.fps.max(1.0) as f32,
+    }
+}
+
 /// The dots a layer is cut into.
 fn tile_count(header: &Header, frame: &ProgramFrame) -> u32 {
     if header.ink {
@@ -1118,14 +1130,31 @@ pub(super) fn run(
         }
         (6 * header.grid * header.grid, header.copies)
     };
-    let bind = store(p).bind(device, queue, &frame, &views);
     let letters = (letters.as_ref().map(|l| &l.0), dots.as_ref());
-    if !header.keep {
-        draw_solid(device, enc, &ready, &bind, letters, out, format, draw);
-        return Ok(());
+    let top =
+        (header.keep).then(|| RenderTarget::new(device, p.out_w, p.out_h, format, "program-top"));
+    let into = top.as_ref().unwrap_or(out);
+    if ready.stage.is_some() {
+        let job = StageJob {
+            ready: &ready,
+            frame: &frame,
+            views: &views,
+            letters: letters.0,
+            dots: letters.1,
+            draw,
+            scene_h: p.scene_h,
+            open: shutter_of(p, header),
+        };
+        store(p)
+            .draw_stage(ctx, enc, &job, into, format)
+            .map_err(|e| problem(node, e))?;
+    } else {
+        let bind = store(p).bind(device, queue, &frame, &views);
+        draw_solid(device, enc, &ready, &bind, letters, into, format, draw);
     }
-    let top = RenderTarget::new(device, p.out_w, p.out_h, format, "program-top");
-    draw_solid(device, enc, &ready, &bind, letters, &top, format, draw);
+    let Some(top) = top else {
+        return Ok(());
+    };
     copy_rt(enc, cur, out);
     composite_quad(
         ctx,

@@ -45,6 +45,10 @@ struct KDotOut {
     @location(1) @interpolate(flat) color: vec4f,
     @location(2) @interpolate(flat) home: vec3f,
     @location(3) @interpolate(flat) look: vec4f,
+    @location(7) place: vec3f, //+staged
+    // its middle; the radius of a ball, 0 for a flat dot, below 0 for one that is not drawn
+    @location(8) @interpolate(flat) mid: vec4f, //+staged
+    @location(9) @interpolate(flat) facing: vec3f, //+staged
 }
 // What a dot is for as long as it lives.
 fn k_who(i: u32) -> Dot {
@@ -70,6 +74,9 @@ fn k_rest(i: u32) -> Dot {
 }
 @vertex
 fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KDotOut {
+    return k_dot_vertex(v, n);
+}
+fn k_dot_vertex(v: u32, n: u32) -> KDotOut {
     k_begin();
     var corners = array<vec2f, 6>(vec2f(-0.5, -0.5), vec2f(0.5, -0.5), vec2f(-0.5, 0.5),
                                   vec2f(-0.5, 0.5), vec2f(0.5, -0.5), vec2f(0.5, 0.5));
@@ -81,6 +88,8 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
     d.stretch = clamp(d.size * d.stretch, vec2f(-widest), vec2f(widest));
     d.size = 1.0;
+    let ball = d.round >= 0.5 && d.round <= 1.5; //+ball
+    if (ball) { d.stretch = vec2f(min(abs(d.stretch.x), abs(d.stretch.y))); d.turn = vec3f(0.0); } //+ball
     var out: KDotOut;
     out.q = q;
     out.color = vec4f(d.color.rgb, d.color.a * clamp(d.fade, 0.0, 1.0));
@@ -89,6 +98,11 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     let corner = k_turn(vec3f(q * d.size * d.stretch, 0.0), d.turn);
     out.at = k_project(d.pos + corner);
     let hidden = d.fade <= 0.002 || d.size <= 0.0 || (d.image < 0.5 && d.color.a <= 0.004);
+    out.place = d.pos + corner; //+staged
+    out.mid = vec4f(d.pos, 0.0); //+staged
+    if (ball) { out.mid.w = 0.5 * d.stretch.x; } //+ball
+    out.facing = k_turn(vec3f(0.0, 0.0, 1.0), d.turn); //+staged
+    if (hidden) { out.mid.w = -1.0; } //+staged
     if (hidden || out.at.w <= 0.02) { out.at = vec4f(2.0, 2.0, 2.0, 1.0); }
     return out;
 }
@@ -130,6 +144,9 @@ struct KDotOut {
     @location(5) @interpolate(flat) spot: vec4f,
     // 1 for its shadow, 1 when its color comes from the layer's picture, how much of it shows
     @location(6) @interpolate(flat) kind: vec3f,
+    @location(7) place: vec3f, //+staged
+    @location(8) @interpolate(flat) mid: vec4f, //+staged
+    @location(9) @interpolate(flat) facing: vec3f, //+staged
 }
 // What a letter is for as long as it lives.
 fn k_who(i: u32) -> Dot {
@@ -190,7 +207,7 @@ fn fs_place(@builtin(position) at: vec4f) -> @location(0) vec4f {
             if (s == 0) { nearest = min(nearest, p.w); }
         }
     }
-    let seen = low.x < 1.0 && low.y < 1.0 && high.x > -1.0 && high.y > -1.0;
+    let seen = low.x < K_SEEN && low.y < K_SEEN && high.x > -K_SEEN && high.y > -K_SEEN;
     let unit = max(length(k_u.axes.xy * k_u.res.xy) / size.x, length(k_u.axes.zw * k_u.res.xy) / size.y);
     let grown = abs(d.size * d.stretch) / u.ink.zw;
     return vec4f(k_letter_at(d, vec2f(0.0)).w, unit * max(grown.x, grown.y) / max(nearest, 0.05),
@@ -198,6 +215,9 @@ fn fs_place(@builtin(position) at: vec4f) -> @location(0) vec4f {
 }
 @vertex
 fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KDotOut {
+    return k_dot_vertex(v, n);
+}
+fn k_dot_vertex(v: u32, n: u32) -> KDotOut {
     k_begin();
     let slot = k_order[n];
     let shadow = (slot >> 31u) == 1u;
@@ -223,6 +243,10 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     out.uv = spot.xy + spot.zw * c;
     out.spot = spot;
     out.kind = vec3f(select(0.0, 1.0, shadow), u.who.z, clamp(d.fade, 0.0, 1.0));
+    out.place = d.pos + k_turn(vec3f(out.q * d.size * d.stretch, 0.0), d.turn); //+staged
+    // The text's own soft shadow is a picture, not a thing the light meets.
+    out.mid = vec4f(d.pos, select(0.0, -1.0, shadow)); //+staged
+    out.facing = k_turn(vec3f(0.0, 0.0, 1.0), d.turn); //+staged
     return out;
 }
 // The letter's own ink. A tilted letter is read several times along its long side, so it stays
@@ -311,6 +335,9 @@ struct KMeshOut {
 }
 @vertex
 fn vs_mesh(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KMeshOut {
+    return k_mesh_vertex(v, n);
+}
+fn k_mesh_vertex(v: u32, n: u32) -> KMeshOut {
     k_begin();
     copy = f32(n);
     let side = u32(k_u.shape.w);

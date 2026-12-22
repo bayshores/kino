@@ -242,3 +242,47 @@ fn dots_that_remember_compile_in_every_form_and_say_what_they_cannot_do() {
         assert!(message.contains(says), "{code}: {message}");
     }
 }
+
+#[test]
+fn light_focus_and_shutter_lines_fit_every_kind_of_3d_program() {
+    let dots = "fn scatter(dot: Dot) -> Dot { var d = dot; d.color = vec4f(shade(d.color.rgb, vec3f(0.0, 0.0, 1.0), 0.5), 1.0); return d; }";
+    let kinds = [
+        ("", dots),
+        ("//! dots letters\n", dots),
+        (
+            "",
+            "fn fly(dot: Dot) -> Dot { var d = dot; d.vel.y += 9.0 * dt; return d; }",
+        ),
+        (
+            "//! dots words\n",
+            "fn fly(dot: Dot) -> Dot { return dot; }",
+        ),
+        ("", "fn bend(uv: vec2f) -> vec3f { return flat_at(uv); }"),
+        (
+            "",
+            "fn bend(uv: vec2f) -> vec3f { return flat_at(uv); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(shade(layer(uv).rgb, normal, 0.2), 1.0); }",
+        ),
+    ];
+    let lines = [
+        "//! sun 1 -1 1\n",
+        "//! shadow 0.6 0.2\n",
+        "//! focus 0 0.5\n",
+        "//! shutter 180\n",
+        "//! shadow 0.5\n//! focus 40 1\n//! shutter 360\n//! blend add\n",
+    ];
+    for (head, body) in kinds {
+        for line in lines {
+            compile(&format!("{line}{head}{body}"))
+                .unwrap_or_else(|e| panic!("{line}{head}{body}\n{e}"));
+        }
+    }
+    let ball = compile(&format!("//! ball\n//! shadow 0.7\n//! focus 0 1\n{dots}")).unwrap();
+    assert_eq!(ball.header.light.ball, Some(0.4));
+
+    let refused = |code: &str| compile(code).unwrap_err().to_string();
+    assert!(refused(&format!("//! sun 0 -1 0\n{dots}")).contains("in front"));
+    assert!(refused(&format!("//! focus 0\n{dots}")).contains("focus"));
+    assert!(refused(&format!("//! ball\n//! dots letters\n{dots}")).contains("stay flat"));
+    let flat = "//! shadow 0.5\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+    assert!(refused(flat).contains("dots and surfaces"));
+}

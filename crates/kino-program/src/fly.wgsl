@@ -58,6 +58,8 @@ fn k_start(i: u32) -> Dot {
     var d = k_recall(i);
     // Lost to a number that is none: it starts again on the next step.
     if (!(d.age > 0.0)) { d.fade = 0.0; }
+    d.pos += d.vel * k_slip; //+shutter
+    d.turn += d.spin * k_slip; //+shutter
     return d;
 }
 //@ tick

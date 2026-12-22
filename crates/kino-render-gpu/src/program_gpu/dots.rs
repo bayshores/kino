@@ -104,7 +104,7 @@ pub(super) struct DotStore {
     /// To draw remembered dots, and to move them; the second of each pair brings letters.
     pub draw: [wgpu::PipelineLayout; 2],
     pub fly: [wgpu::PipelineLayout; 2],
-    draw_bgl: wgpu::BindGroupLayout,
+    pub draw_bgl: wgpu::BindGroupLayout,
     fly_bgl: wgpu::BindGroupLayout,
     blank: wgpu::Buffer,
     /// Built when a program first needs neighbors or a floor.

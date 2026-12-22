@@ -51,7 +51,8 @@ to learn from.
 `//! param heat 0..4 = 2` · `//! param ink color = #e23b1e` · `//! input clip` (another layer) ·
 `//! rate 60` · `//! steps 4` (runs per tick) · `//! scale 0.5` (state size against the scene) ·
 `//! history 24 every 0.04` (for `before`) · `//! lens 1500` (camera distance: small is wide) ·
-`//! blend add` · `//! keep layer` (the layer stays under its dots) · `//! spill`
+`//! blend add` · `//! keep layer` (the layer stays under its dots) · `//! spill` ·
+`//! sun`, `shadow`, `ball`, `focus`, `shutter`: light and lens for 3D, see [programs-more](programs-more.md)
 
 ## What it can read
 

@@ -13,9 +13,11 @@ use lru::LruCache;
 
 mod dots;
 mod letters;
+mod stage;
 
 pub(crate) use dots::{Flock, Moving, check_count, crowd_cell};
 pub(crate) use letters::LetterJob;
+pub(crate) use stage::StageJob;
 
 use crate::RenderError;
 use crate::flow_gpu::FlowStore;
@@ -100,6 +102,8 @@ pub(crate) struct ReadyProgram {
     place: Option<wgpu::RenderPipeline>,
     /// Moves dots that remember.
     pub fly: Option<wgpu::ComputePipeline>,
+    /// Draws them lit, focused or with an open shutter, in place of `solid` and `clear`.
+    pub stage: Option<stage::StagePipes>,
 }
 
 /// A state at one earlier tick: its pictures and its dots.
@@ -146,6 +150,8 @@ pub(crate) struct ProgramStore {
     fluid: Option<Fluid>,
     /// Made when a program first reads motion.
     flows: Option<FlowStore>,
+    /// Made when a program first asks for light, focus or shutter.
+    stage: Option<stage::StageStore>,
 }
 
 /// The earlier frames `before()` reads: a ring of pictures, each on a fixed beat of the clock, so
@@ -337,6 +343,7 @@ impl ProgramStore {
             pasts: Vec::new(),
             fluid: None,
             flows: None,
+            stage: None,
         }
     }
 
@@ -385,6 +392,7 @@ impl ProgramStore {
             solid: None,
             clear: None,
             place: None,
+            stage: None,
             fly: program.has_fly.then(|| {
                 let letters = usize::from(program.header.units.is_some());
                 device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -406,6 +414,10 @@ impl ProgramStore {
             };
             let add = ready.program.header.add;
             let letters = ready.program.header.units.is_some();
+            let stage = (ready.program.header.light.any()).then(|| {
+                let blend = if add { light } else { over };
+                self.stage_pipes(device, &module, &ready.program, format, blend)
+            });
             let layout = if ready.program.has_fly {
                 &self.dots.draw[usize::from(letters)]
             } else if letters {
@@ -414,7 +426,7 @@ impl ProgramStore {
                 &self.layout
             };
             ReadyProgram {
-                solid: (!add).then(|| {
+                solid: (!add && stage.is_none()).then(|| {
                     self.pipeline(
                         device,
                         &module,
@@ -425,15 +437,18 @@ impl ProgramStore {
                         Some(true),
                     )
                 }),
-                clear: Some(self.pipeline(
-                    device,
-                    &module,
-                    layout,
-                    [names[0], names[2]],
-                    format,
-                    Some(if add { light } else { over }),
-                    Some(false),
-                )),
+                clear: stage.is_none().then(|| {
+                    self.pipeline(
+                        device,
+                        &module,
+                        layout,
+                        [names[0], names[2]],
+                        format,
+                        Some(if add { light } else { over }),
+                        Some(false),
+                    )
+                }),
+                stage,
                 place: letters.then(|| {
                     let names = ["vs_full", "fs_place"];
                     let format = wgpu::TextureFormat::Rgba32Float;

@@ -7,11 +7,13 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
+use crate::light::Light;
 use crate::{MAX_CODE, MAX_CROWD, MAX_DOTS, MAX_FLYING, ProgramError, is_shot_input};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
 const ENTRIES: &str = include_str!("entries.wgsl");
 const FLY: &str = include_str!("fly.wgsl");
+const STAGE: &str = include_str!("stage.wgsl");
 
 /// Loop turns one pixel gets in total, over all loops of a program.
 pub const MAX_LOOP_TURNS: u32 = 6_000;
@@ -265,6 +267,19 @@ fn part(name: &str) -> &'static str {
     found.map_or("", |(_, body)| body)
 }
 
+/// `text` without the lines whose `//+name` mark is not in `on`.
+fn marked(text: &str, on: &[&str]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let name = line.rsplit_once(" //+").map(|(_, name)| name);
+        if name.is_none_or(|name| on.contains(&name)) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// What `fly` and the lines about bumping rule out.
 fn check_fly(header: &Header, has_fly: bool, crowds: bool) -> Result<(), ProgramError> {
     let bumps = header.bumps.any();
@@ -293,6 +308,28 @@ fn check_fly(header: &Header, has_fly: bool, crowds: bool) -> Result<(), Program
         )));
     }
     Ok(())
+}
+
+/// The code that lights, focuses and blurs what the program draws.
+fn stage(light: &Light, on: &[&str], bend: bool) -> String {
+    let (kind, vertex, corners) = if bend {
+        ("surface", "KMeshOut", "k_mesh_vertex")
+    } else {
+        ("dots", "KDotOut", "k_dot_vertex")
+    };
+    let mut out = format!(
+        "const K_SHADOW: f32 = {:?};\nconst K_SOFT: f32 = {:?};\nconst K_ROUGH: f32 = {:?};\n",
+        light.shadow,
+        light.soft,
+        light.ball.unwrap_or(0.4),
+    );
+    for (name, body) in blocks(STAGE, "//@ ") {
+        if name == "all" || name == kind || name == "reach" && on.contains(&"shutter") {
+            out.push_str(&marked(body, on));
+        }
+    }
+    out.replace("KStageIn", vertex)
+        .replace("k_stage_vertex", corners)
 }
 
 /// The most shader operations one pixel, dot or corner runs outside extra loop turns.
@@ -384,6 +421,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     }
     let crowds = has_fly && words.contains("crowd") && !has("crowd");
     check_fly(&header, has_fly, crowds)?;
+    Light::check(&header, has_scatter, has_bend)?;
     if has_fly && taken("dt") {
         return Err(ProgramError::new(
             "`dt` is kino's own name beside `fly`: the seconds one step takes; pick another",
@@ -423,7 +461,15 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     if has_fly {
         source.push_str("    dt = k_u.past.z;\n");
     }
+    if header.light.shutter > 0.0 {
+        source.push_str("    time += k_slip;\n    progress = clamp(progress + k_slip / max(duration, 1e-6), 0.0, 1.0);\n");
+    }
     source.push_str("}\n");
+    if header.light.shutter > 0.0 {
+        source.push_str(
+            "// how far from the frame's own time this draw is\nvar<private> k_slip: f32;\n",
+        );
+    }
     for (i, input) in header.inputs.iter().enumerate() {
         let name = &input.name;
         let _ = writeln!(
@@ -439,6 +485,12 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
     let _ = writeln!(source, "const K_SHOTS: bool = {};", header.shots);
     let _ = writeln!(source, "const K_INK: bool = {};", header.ink);
+    let light = &header.light;
+    let [x, y, z] = light.toward();
+    let _ = writeln!(source, "const K_SUN = vec3f({x:?}, {y:?}, {z:?});");
+    // Letters just outside the picture still cast a shadow into it.
+    let seen = if light.shadow > 0.0 { 1.8 } else { 1.0 };
+    let _ = writeln!(source, "const K_SEEN: f32 = {seen:?};");
     source.push_str("fn k_cover(uv: vec2f, c: vec2f) -> f32 {\n");
     source.push_str(if header.spill {
         "    return 1.0;\n}\n"
@@ -499,6 +551,22 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "fn k_surface(uv: vec2f) -> vec4f { return surface(uv); }\n"
         });
     }
+    let mut on = Vec::new();
+    for (mark, wanted) in [
+        ("staged", light.any()),
+        ("lit", light.lit()),
+        ("shadow", light.shadow > 0.0),
+        ("ball", light.ball.is_some()),
+        ("focus", light.focus.is_some()),
+        ("shutter", light.shutter > 0.0),
+        ("fly", has_fly),
+        ("tiles", has_scatter && header.units.is_none()),
+        ("flat", !has_paint),
+    ] {
+        if wanted {
+            on.push(mark);
+        }
+    }
     for (name, body) in blocks(ENTRIES, "//@ ") {
         let wanted = match name {
             "full" => true,
@@ -512,11 +580,14 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             _ => has_bend,
         };
         if wanted {
-            source.push_str(body);
+            source.push_str(&marked(body, &on));
         }
     }
+    if light.any() {
+        source.push_str(&stage(light, &on, has_bend));
+    }
     if has_scatter {
-        source.push_str(part(if has_fly { "kept" } else { "still" }));
+        source.push_str(&marked(part(if has_fly { "kept" } else { "still" }), &on));
     }
     if has_fly {
         source.push_str(part("tick"));

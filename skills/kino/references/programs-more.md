@@ -49,6 +49,42 @@ fn fly(d0: Dot) -> Dot {
 }
 ```
 
+## Sun, shadow, focus, shutter: `scatter`, `fly` and `bend`
+
+Header lines, each off when left out:
+- `//! sun <x> <y> <z>`: where the light is, as a direction from the layer (x right, y down, z toward
+  the viewer, at least a little). Turned dots and surfaces get lighter and darker with it.
+- `//! shadow <0..1> [softness 0..1]`: they shadow each other and the layer's flat plane (z = 0), so
+  what stands off it (`d.pos.z`) shows a shadow on the picture under it. Letters cast their ink.
+  Shadows soften with height. Glows (`d.round = 2`) cast none.
+- `//! ball [roughness 0..1]`: dots with `d.round = 1` are balls that meet as balls: beads, sand.
+  Not for text dots. In a `bend`'s `paint`, `shade(color, normal, rough)` is the same light.
+- `//! focus <z> <strength 0..1>`: sharp at that z, soft nearer and farther. Add
+  `//! param focus -1500..600 = 0` and animate it to rack focus.
+- `//! shutter <0..360>`: motion blur along each dot's own way; 180 is film. It never doubles the
+  scene's own motion blur. Up to 24 draws a frame, so put it on last with many dots.
+
+Only this program's dots blur and shadow each other: `focus` leaves the picture under them sharp.
+Letters that land on a picture, with their shadows:
+
+```wgsl
+//! dots letters
+//! sun -0.6 -0.8 1
+//! shadow 0.6 0.4
+//! focus 0 0.7
+//! param focus -1500..600 = 0
+//! shutter 180
+fn scatter(d0: Dot) -> Dot {
+  var d = d0;
+  let t = clamp(time * 1.6 - d.index * 0.12, 0.0, 1.0);
+  let up = pow(1.0 - t, 3.0);
+  d.pos += vec3f(-260.0, 120.0, 900.0) * up;
+  d.pos.z += 70.0;
+  d.turn = vec3f(1.1, -0.6, 0.5) * up;
+  return d;
+}
+```
+
 ## Motion: `flow(uv)`
 
 How far the picture at `uv` moved since the last 1/30 s, as a share of this layer's box: x right,
