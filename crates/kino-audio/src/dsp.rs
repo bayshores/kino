@@ -27,6 +27,25 @@ use crate::decode::{DecodedClipCache, StereoAudio};
 use crate::fx::{ParametricEq4Processor, TrackFxRack, WsolaTimeStretch};
 use crate::{AudioError, OUTPUT_SAMPLE_RATE, TRUE_PEAK_TARGET_DBTP};
 
+/// The scene's layers that make sound, with when each one plays.
+pub fn sounding_layers(scene: &Scene) -> Vec<(&Layer, Vec<MediaPlaybackRange>)> {
+    let seconds = scene.duration.max(0.0);
+    scene
+        .layers
+        .iter()
+        .filter(|layer| layer.visible && !layer.src.is_empty())
+        .map(|layer| {
+            let ranges = match layer.layer_type {
+                LayerType::Video => audible_ranges(&scene.layers, layer, seconds),
+                LayerType::Audio => audio_playback_range(layer, seconds).into_iter().collect(),
+                _ => Vec::new(),
+            };
+            (layer, ranges)
+        })
+        .filter(|(_, ranges)| !ranges.is_empty())
+        .collect()
+}
+
 /// Automatic equal-power micro-fade duration applied to raw audio cut boundaries
 /// when explicit fades are zero (eliminates clicks/pops at hard cuts).
 pub const CUT_MICRO_FADE_SECONDS: f64 = 0.015;
@@ -1374,7 +1393,7 @@ impl MixerTrack {
     }
 
     /// Evaluates the track's linear gain (volume * equal-power fades * voice leveling) at `scene_time`.
-    fn evaluate_gain(&self, scene_time: f64) -> f64 {
+    pub(crate) fn evaluate_gain(&self, scene_time: f64) -> f64 {
         let base_vol = if let Some(layer) = &self.layer {
             if animates_volume(layer) {
                 volume_at(layer, scene_time)
@@ -1414,7 +1433,7 @@ impl MixerTrack {
         base_vol * fade_in * fade_out * level_gain
     }
 
-    fn evaluate_lowpass(&self, scene_time: f64) -> f64 {
+    pub(crate) fn evaluate_lowpass(&self, scene_time: f64) -> f64 {
         if let Some(layer) = &self.layer {
             if animates_lowpass(layer) {
                 lowpass_at(layer, scene_time)
@@ -1426,7 +1445,7 @@ impl MixerTrack {
         }
     }
 
-    fn evaluate_highpass(&self, scene_time: f64) -> f64 {
+    pub(crate) fn evaluate_highpass(&self, scene_time: f64) -> f64 {
         if let Some(layer) = &self.layer {
             if animates_highpass(layer) {
                 highpass_at(layer, scene_time)
@@ -1439,7 +1458,7 @@ impl MixerTrack {
     }
 
     /// Maps a scene timestamp in seconds to a source buffer timestamp in seconds.
-    fn source_time_at(&self, scene_time: f64) -> f64 {
+    pub(crate) fn source_time_at(&self, scene_time: f64) -> f64 {
         let audio_dur = self.audio.duration_seconds();
         if let Some(layer) = &self.layer
             && is_remapped(layer)
@@ -1846,26 +1865,8 @@ impl AudioMixer {
     ) -> SceneMix {
         let mut mixer = Self::new(config);
         let mut problems = Vec::new();
-        let scene_duration = scene.duration.max(0.0);
 
-        for layer in &scene.layers {
-            if !layer.visible || layer.src.is_empty() {
-                continue;
-            }
-            if !matches!(layer.layer_type, LayerType::Audio | LayerType::Video) {
-                continue;
-            }
-            let ranges = match layer.layer_type {
-                LayerType::Video => audible_ranges(&scene.layers, layer, scene_duration),
-                LayerType::Audio => audio_playback_range(layer, scene_duration)
-                    .into_iter()
-                    .collect(),
-                _ => Vec::new(),
-            };
-            if ranges.is_empty() {
-                continue;
-            }
-
+        for (layer, ranges) in sounding_layers(scene) {
             let audio = match find(&layer.src).map(|path| cache.get_or_decode(&path)) {
                 Some(Ok(audio)) => audio,
                 Some(Err(error)) => {

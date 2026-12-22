@@ -1758,3 +1758,57 @@ async fn dashboard_state_notes_and_chat_round_trip() {
     assert_eq!(snap["projectId"], project_id);
     assert_eq!(snap["agent"]["notes"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn an_op_that_follows_a_sound_is_baked_from_its_measured_level() {
+    let (_dir, service) = temp_service();
+    // Two seconds of 8 kHz mono, 16 bits: a 60 Hz tone in the second one.
+    let sound = (0..16_000).flat_map(|i| {
+        let tone = (f64::from(i) * 60.0 * std::f64::consts::TAU / 8_000.0).sin();
+        let sample = if i < 8_000 { 0.0 } else { tone * 9_000.0 };
+        (sample as i16).to_le_bytes()
+    });
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(32_036_u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    for word in [16_u32, 0x0001_0001, 8_000, 16_000, 0x0010_0002] {
+        wav.extend(word.to_le_bytes());
+    }
+    wav.extend(b"data");
+    wav.extend(32_000_u32.to_le_bytes());
+    wav.extend(sound);
+    let id = "0123abcd-0000-4000-8000-00000000501f.wav";
+    let file = service.media().media_path(id);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, wav).unwrap();
+
+    let mut doc = make_doc("Song");
+    let mut card = kino_schema::create_layer(kino_schema::LayerType::Rectangle);
+    card.id = "card".into();
+    let mut song = kino_schema::create_layer(kino_schema::LayerType::Audio);
+    (song.id, song.src) = ("song".into(), format!("/api/media/{id}"));
+    (song.media_duration, song.media_source_duration) = (2.0, 2.0);
+    doc.scenes[0].layers = vec![card, song];
+    let scene = doc.scenes[0].id.clone();
+    let project = service.store().create_project(doc, None).await.unwrap();
+    let app = build_router(service, loopback_config(None));
+    let ops = json!({ "operations": [{ "type": "add_animation", "sceneId": scene,
+        "layerId": "card", "animation": { "id": "follow", "kind": "custom", "start": 0,
+        "duration": 2, "from": {}, "to": {}, "behavior": { "audio": { "layer": "song",
+        "band": "low", "amount": { "scaleX": 0.1 } } } } }] });
+    let sent = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/projects/{}/ops", project.document.id))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(ops.to_string()))
+        .unwrap();
+    let answer = app.oneshot(sent).await.unwrap();
+    let status = answer.status();
+    let made = read_json(answer).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let animations = &made["document"]["scenes"][0]["layers"][0]["animations"];
+    let levels = &animations[0]["behavior"]["audio"]["levels"];
+    let rate = levels["rate"].as_f64().expect("baked levels");
+    let level = |t: f64| levels["values"][(t * rate) as usize].as_f64().unwrap();
+    assert!(level(0.5) < 0.1 && level(1.5) > 0.9, "{levels}");
+}

@@ -22,9 +22,8 @@ const GIVEN: [&str; 21] = [
 ];
 /// The two pictures of a transition; a program that names one is a transition.
 const SHOTS: [&str; 4] = ["from_shot", "to_shot", "soft_from", "soft_to"];
-const SOUND: [&str; 9] = [
-    "bass", "mids", "treble", "loud", "hit", "beat", "bar", "beats", "band",
-];
+const SOUND: [&str; 6] = ["bass", "mids", "treble", "loud", "hit", "band"];
+const BEAT: [&str; 3] = ["beat", "bar", "beats"];
 const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f, \
                       fn force(uv: vec2f) -> vec2f, \
                       fn scatter(d: Dot) -> Dot or fn bend(uv: vec2f) -> vec3f";
@@ -47,7 +46,6 @@ pub struct Program {
     /// The pictures whose motion they read: bit 0 this layer's, bit 1 the first input's, and on.
     pub step_moves: u32,
     pub draw_moves: u32,
-    pub uses_sound: bool,
 }
 
 /// Binding numbers in prelude.wgsl.
@@ -505,6 +503,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         }
     }
     header.depth = (step_reads | draw_reads) & (1 << binding::DEPTH) != 0;
+    header.hears_sound = uses(&SOUND);
+    header.hears_beat = uses(&BEAT);
     Ok(Program {
         has_step: has_step || has_force,
         has_step2,
@@ -515,7 +515,6 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         draw_reads,
         step_moves,
         draw_moves,
-        uses_sound: uses(&SOUND),
         header,
         module,
         info,

@@ -17,7 +17,7 @@ use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
     LetterJob, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Warp, draw_full, draw_solid,
 };
-use crate::raster_cache::raster_grid;
+use crate::raster_cache::{MusicFrame, raster_grid};
 
 /// How deep programs may read layers that run programs themselves.
 const MAX_NESTING: u8 = 3;
@@ -201,6 +201,14 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
                 serde_json::to_string(&doc.extra)
                     .unwrap_or_default()
                     .hash(&mut hash);
+                // The beats a step may have moved to.
+                serde_json::to_string(&(
+                    &doc.rhythm,
+                    &doc.cues,
+                    doc.board.as_ref().map(|b| &b.music),
+                ))
+                .unwrap_or_default()
+                .hash(&mut hash);
             }
             // A font that arrives later changes the text already drawn.
             p.fonts.version().hash(&mut hash);
@@ -463,6 +471,11 @@ fn frame_of(
     let rows = (header.dots as f32 / columns).ceil().max(1.0);
     let mut hash = DefaultHasher::new();
     node.id.hash(&mut hash);
+    // `p.time` is the tick's own time inside `step`, so a state hears each tick's music.
+    let music = (header.hears())
+        .then(|| p.external?.music(p.doc_ctx?.1, p.time))
+        .flatten()
+        .unwrap_or(MusicFrame::REST);
     ProgramFrame {
         res: [w, h, 1.0 / w, 1.0 / h],
         size: [size[0], size[1], 0.0, 0.0],
@@ -496,9 +509,9 @@ fn frame_of(
             header.grid as f32,
         ],
         field: [1.0 / state.0 as f32, 1.0 / state.1 as f32, 0.0, 0.0],
-        sound: [0.0; 4],
-        pulse: [0.0; 4],
-        bands: [[0.0; 4]; 2],
+        sound: [music.bass, music.mids, music.treble, music.loud],
+        pulse: [music.hit, music.beat, music.bar, music.beats],
+        bands: *bytemuck::from_bytes(bytemuck::bytes_of(&music.bands)),
         past: [0.0; 4],
         in_canvas: [SAME; 4],
         in_local: [SAME; 4],

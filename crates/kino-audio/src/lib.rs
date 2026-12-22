@@ -10,6 +10,7 @@ pub mod dsp;
 pub mod export;
 pub mod fx;
 pub mod live;
+pub mod music;
 
 #[cfg(test)]
 mod tests;

@@ -49,7 +49,7 @@ impl Units {
     }
 }
 
-/// Everything the `//!` lines declare.
+/// Everything the `//!` lines declare, and what of the music the code reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
     pub params: Vec<Param>,
@@ -87,6 +87,17 @@ pub struct Header {
     pub shots: bool,
     /// It reads `depth`, which only a clip or a picture has.
     pub depth: bool,
+    /// The code reads how the sound is now: bass, mids, treble, loud, hit or band.
+    pub hears_sound: bool,
+    /// The code reads where the beat is: beat, bar or beats.
+    pub hears_beat: bool,
+}
+
+impl Header {
+    /// Whether any word of the code needs the music.
+    pub fn hears(&self) -> bool {
+        self.hears_sound || self.hears_beat
+    }
 }
 
 impl Default for Header {
@@ -112,6 +123,8 @@ impl Default for Header {
             spill: false,
             shots: false,
             depth: false,
+            hears_sound: false,
+            hears_beat: false,
         }
     }
 }

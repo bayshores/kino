@@ -1,7 +1,7 @@
 //! Full `/api/*`, `/api/dashboard/*`, `/api/share/*`, `/api/stage-themes/*`,
 //! `/collaboration` WebSocket, and `/s/*` Share Viewer router.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -725,11 +725,23 @@ async fn project_ops_handler(
     };
 
     let ops_vec = payload.operations;
+    let mut sound_levels = HashMap::new();
+    kino_agent::program_music::measure_followed_sounds(
+        &state.service,
+        &current.document,
+        &ops_vec,
+        &mut sound_levels,
+    )
+    .await
+    .map_err(ApiError::bad_request)?;
     let updated = state
         .service
         .store()
         .apply_project_operations(&id, input, move |doc, _| {
-            let ctx = OperationContext::default();
+            let ctx = OperationContext {
+                sound_levels,
+                ..OperationContext::default()
+            };
             let applied = apply_operations(doc, &ops_vec, &ctx)?;
             Ok(applied.document)
         })

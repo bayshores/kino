@@ -165,3 +165,21 @@ fn step(uv: vec2f) -> vec4f {
 }
 fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(state(uv).y * 3.0), 1.0); }
 ```
+
+## Music
+
+A receipt that says a program "hears nothing" means the scene has no sound; "no beat to follow" means
+run `detect_beats` on the song or set the project's rhythm.
+
+A word that hangs heavier where the song is heavy, and tears into strips on a hit:
+
+```wgsl
+//! spill
+fn paint(uv: vec2f) -> vec4f {
+  let x = clamp(uv.x, 0.0, 0.999) * 7.0;
+  let weight = mix(band(i32(x)), band(i32(x) + 1), ease_both(fract(x)));
+  let p = vec2f(uv.x, uv.y / (1.0 + weight * 0.8 + bass * 0.3 * sin(uv.x * PI)));
+  let strip = hash(vec2f(floor(p.y * 9.0), beats)) - 0.5;
+  return layer(p + vec2f(strip * hit * 0.12, 0.0));
+}
+```

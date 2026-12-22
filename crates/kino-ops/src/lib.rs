@@ -94,10 +94,10 @@ pub use helpers::{
     apply_poses, apply_project_update, apply_style_text_range, board_span_before,
     color_filter_steps, convert_layer_to_shape, draws_stroke, drive_envelope, extract_focus_anchor,
     fit_new_text, follow_board_length, follow_clip_timing, follow_last_layers, follow_scene_length,
-    frame_shot, kept_waivers, normalize_letterbox_value, normalize_scene_finish_value,
-    normalize_shutter_angle, outline_text_layers, patch_text_layer, refresh_behavior_links,
-    resize_text_layer_schema, script_patch, settle_deleted_moves, with_doodle, with_waiver,
-    without_waiver,
+    frame_shot, kept_waivers, layers_followed_by_ear, normalize_letterbox_value,
+    normalize_scene_finish_value, normalize_shutter_angle, outline_text_layers, patch_text_layer,
+    refresh_behavior_links, resize_text_layer_schema, script_patch, settle_deleted_moves,
+    with_doodle, with_waiver, without_waiver,
 };
 pub use masking::{
     CreateMaskResult, RemoveMasksResult, create_mask, is_mask_group, remove_masks,
@@ -108,6 +108,7 @@ pub use merge::{
     merge_document_values, merge_documents, merge_documents_with_options, merge_id_order,
     same_json_value,
 };
+pub use programs::programs_that_listen;
 pub use svg_layers::{
     ImportedSvgLayers, geom_paint_to_schema, import_svg_to_layers, svg_document_to_layers,
     svg_item_to_layer,

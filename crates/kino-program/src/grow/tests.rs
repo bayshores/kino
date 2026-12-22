@@ -60,7 +60,7 @@ fn a_wish_is_kept() {
                 program.has_bend,
             ];
             assert!(made[i], "{}", grown.code);
-            assert!(program.uses_sound, "{}", grown.code);
+            assert!(program.header.hears(), "{}", grown.code);
             assert_eq!(program.header.inputs.len(), 1, "{}", grown.code);
             assert!(grown.code.contains("#ff0000"), "{}", grown.code);
         }

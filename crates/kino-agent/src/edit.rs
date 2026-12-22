@@ -660,7 +660,7 @@ pub(crate) async fn apply_agent_ops_all(
     let mut borrowed_refs: Vec<String> = Vec::new();
     let mut footage = None;
     let mut active_dna: Option<kino_schema::DirectionDna> = None;
-    let op_ctx = OperationContext::default();
+    let mut op_ctx = OperationContext::default();
     // The fonts, and the media library's list, are only read when an op asks for them.
     let mut font_registry: Option<kino_text::FontRegistry> = None;
     let media_records = std::cell::OnceCell::new();
@@ -711,6 +711,23 @@ pub(crate) async fn apply_agent_ops_all(
             for id in created_ids(op) {
                 waiting_ids.insert(id, wait);
             }
+            continue;
+        }
+        // Links to a sound (`behavior.audio`) are baked from its measured levels.
+        if let Err(message) = Box::pin(crate::program_music::measure_followed_sounds(
+            svc,
+            &working_doc,
+            std::slice::from_ref(op),
+            &mut op_ctx.sound_levels,
+        ))
+        .await
+        {
+            record_refusal(
+                &mut refusals,
+                &mut failed_ids,
+                refuse("op_failed", number, op_type, message),
+                op,
+            );
             continue;
         }
         if is_doc_op(op_type) || is_scene_op(op_type) {
@@ -1257,6 +1274,7 @@ pub(crate) async fn apply_agent_ops_all(
         });
         Box::pin(crate::glyph_fallback::ensure(svc, &references, fonts)).await;
     }
+    block_notes.extend(Box::pin(crate::program_music::notes(svc, doc, &working_doc)).await);
     Ok(AppliedOps {
         document: working_doc,
         engine_ops: engine_ops_applied,

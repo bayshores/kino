@@ -310,7 +310,7 @@ pub fn mutate(code: &str, seed: u64) -> Option<Grown> {
     let wish = Wish {
         form: Some(form),
         input: parts.heads.iter().any(|h| h == "//! input other"),
-        music: crate::compile(code).ok()?.uses_sound,
+        music: crate::compile(code).ok()?.header.hears(),
         ..Wish::default()
     };
     let mut dice = Dice(seed);

@@ -15,7 +15,11 @@ fn a_paint_program_compiles_with_its_settings() {
             default: 0.5
         }
     );
-    assert!(program.uses_sound && program.draw_reads & (1 << crate::binding::BEHIND) == 0);
+    assert!(
+        program.header.hears_sound
+            && !program.header.hears_beat
+            && program.draw_reads & (1 << crate::binding::BEHIND) == 0
+    );
 }
 
 #[test]

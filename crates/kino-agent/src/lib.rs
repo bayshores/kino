@@ -96,6 +96,7 @@ mod order;
 mod origin;
 pub mod pieces;
 mod place_sounds;
+pub mod program_music;
 pub mod project;
 pub mod provider_models;
 pub mod providers;

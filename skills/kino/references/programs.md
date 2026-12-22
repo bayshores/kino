@@ -61,6 +61,9 @@ to learn from.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
   `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(id)` a solid place in it,
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.
+- The music as the scene plays it now: `bass mids treble loud` and `band(0)`..`band(7)` (low to high),
+  0..1 against this scene's own loud parts; `hit` jumps to 1 on an onset and is gone in about 0.4 s;
+  `beat` and `bar` run 0..1 since the last one; `beats` counts them. In `step` they are the tick's own.
 - Math: `noise fbm curl cells hash hash2 hash3 noise3 fbm3`, `rot(a)`, `turn(v, angles)`,
   `palette hsv oklch lum over remap smin`, `ease_in ease_out ease_both spring`,
   `circle rect line` (distances), `lit(color, normal, light)`. A name you define replaces kino's.

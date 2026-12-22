@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_anim::{media_frame_state, media_interpolation_of};
 use kino_audio::dsp::{AudioMixer, ExternalStemBuffers, MixerConfig, SceneMix};
+use kino_audio::music::SceneMusic;
 use kino_audio::{DecodedClipCache, StereoAudio};
 use kino_ml::depth::{DepthBackend, DepthEstimator};
 use kino_ml::stems::{SeparatedStems, StemBackend, StemSeparator, StereoStem, stem_cache_paths};
@@ -23,7 +24,7 @@ use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
 use kino_render_gpu::{
     ExternalDepthFrame, ExternalLayerSource, ExternalRgbaFrame, FfmpegPipeConfig, GpuCompositor,
-    LineArtDrawing, RenderError, ScriptFrameAsk,
+    LineArtDrawing, MusicFrame, RenderError, ScriptFrameAsk,
 };
 use kino_schema::{Document, Layer, LayerType, MediaInterpolation, Scene};
 use kino_store::{CachePruner, MediaLibrary, document_media_ids, parse_media_source};
@@ -173,6 +174,15 @@ struct Opened {
     scripts: HashMap<String, Arc<crate::script_frames::ScriptLayer>>,
 }
 
+/// What programs hear: nothing is measured until one asks.
+#[derive(Default)]
+struct Listening {
+    /// The prepared document, kept only when one of its programs follows the music.
+    doc: Option<Arc<Document>>,
+    /// Scenes mixed so far, by id; emptied when the document changes (`prepare`).
+    scenes: HashMap<String, Arc<SceneMusic>>,
+}
+
 /// Line art side files one stage keeps open.
 const LINE_FILES: usize = 8;
 
@@ -182,6 +192,7 @@ pub struct StageMedia {
     library: MediaLibrary,
     ffmpeg: FfmpegPipeConfig,
     opened: Mutex<Opened>,
+    music: Mutex<Listening>,
     /// Lazily initialized only when a layer requests `depth_cut`, preserving O(1) cost otherwise.
     depth_estimator: Mutex<Option<DepthEstimator>>,
 }
@@ -213,6 +224,7 @@ impl StageMedia {
                 lines: HashMap::new(),
                 scripts: HashMap::new(),
             }),
+            music: Mutex::default(),
             depth_estimator: Mutex::new(None),
         }
     }
@@ -230,6 +242,10 @@ impl StageMedia {
 
     fn opened(&self) -> MutexGuard<'_, Opened> {
         self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn listening(&self) -> MutexGuard<'_, Listening> {
+        self.music.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What could not be drawn so far, one plain sentence each.
@@ -257,6 +273,11 @@ impl StageMedia {
     /// Adds the uploaded fonts and LUTs `doc` uses to a renderer that is kept between frames.
     pub fn prepare(&self, compositor: &mut GpuCompositor, doc: &Document) {
         self.register_fonts(compositor.fonts_mut(), doc);
+        let listens = |scene| !kino_ops::programs_that_listen(scene).is_empty();
+        *self.listening() = Listening {
+            doc: (doc.scenes.iter().any(listens)).then(|| Arc::new(doc.clone())),
+            scenes: HashMap::new(),
+        };
         let mut opened = self.opened();
         opened.lines.clear();
         opened.names = doc
@@ -963,6 +984,32 @@ impl ExternalLayerSource for StageMedia {
     /// `Layer::depth_cut`, backed by local `DepthEstimator` + bounded `cache/depth` LRU cache.
     fn depth_frame(&self, media_layer_id: Option<&str>, time: f64) -> Option<ExternalDepthFrame> {
         self.resolve_depth_frame(media_layer_id, time).ok()
+    }
+
+    /// The scene's own mix, measured and placed once for each document.
+    fn music(&self, scene_id: &str, time: f64) -> Option<MusicFrame> {
+        let mut listening = self.listening();
+        if !listening.scenes.contains_key(scene_id) {
+            let doc = listening.doc.clone()?;
+            let scene = doc.scenes.iter().find(|scene| scene.id == scene_id)?;
+            let (music, problems) = crate::program_music::scene_music(&self.library, &doc, scene);
+            for problem in problems {
+                self.note_problem(problem);
+            }
+            (listening.scenes).insert(scene_id.to_string(), Arc::new(music));
+        }
+        let heard = listening.scenes.get(scene_id)?.at(time);
+        Some(MusicFrame {
+            bass: heard.bass,
+            mids: heard.mids,
+            treble: heard.treble,
+            loud: heard.loud,
+            hit: heard.hit,
+            beat: heard.beat,
+            bar: heard.bar,
+            beats: heard.beats,
+            bands: heard.bands,
+        })
     }
 }
 

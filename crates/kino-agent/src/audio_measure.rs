@@ -4,17 +4,21 @@
 //! `<file>.beats` and `<file>.song`. A kept file counts while it is at least as new
 //! as the media file and of the current version, so each file is measured once. An imported sound
 //! is measured the same way in the background (`measure_later`), and the order's drafted spine
-//! reads the kept files as the song's facts (`song_facts`), never measuring.
+//! reads the kept files as the song's facts (`song_facts`), never measuring. What programs hear
+//! (`<file>.music-v1`, `kino_audio::music`) is measured after them, or on first use.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use kino_audio::music::{MUSIC_VERSION, MusicCurves};
 use kino_audio_plan::beats::{
     BEAT_ANALYSIS_VERSION, BarGrid, BeatAnalysis, SongSection, analyze_beats, bar_grid,
 };
 use kino_audio_plan::song_shape::{SONG_SHAPE_VERSION, song_shape};
 use kino_schema::Document;
 use kino_store::{is_valid_media_id, parse_media_source};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::AgentService;
@@ -155,18 +159,21 @@ pub(crate) fn measure(file: &Path, shape: bool) -> Result<(BeatAnalysis, Option<
 /// never measured twice at once: the second finds the first's kept files.
 static MEASURING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn kept_beats(file: &Path) -> Option<BeatAnalysis> {
+    let beats = kept(file, ".beats").filter(|beats| {
+        beats["version"].as_u64() == Some(u64::from(BEAT_ANALYSIS_VERSION))
+            && beats["beats"].is_array()
+    })?;
+    serde_json::from_value(beats).ok()
+}
+
 /// [`measure`] with the shape wanted for the beats found (`shape_for`).
-fn measure_with(
+pub(crate) fn measure_with(
     file: &Path,
     shape_for: impl Fn(&BeatAnalysis) -> bool,
 ) -> Result<(BeatAnalysis, Option<Value>), String> {
     let _one = MEASURING.lock().unwrap_or_else(|e| e.into_inner());
-    let kept_beats = kept(file, ".beats")
-        .filter(|beats| {
-            beats["version"].as_u64() == Some(u64::from(BEAT_ANALYSIS_VERSION))
-                && beats["beats"].is_array()
-        })
-        .and_then(|beats| serde_json::from_value::<BeatAnalysis>(beats).ok());
+    let kept_beats = kept_beats(file);
     let wanted = kept_beats.as_ref().map(&shape_for);
     // A kept shape counts at this version once bars have been measured.
     let kept_shape = (wanted != Some(false))
@@ -208,6 +215,41 @@ fn measure_with(
     Ok((beats, song))
 }
 
+const MUSIC: &str = ".music-v1";
+/// Files longer than this are heard by programs up to here only.
+const MAX_MUSIC_SECONDS: usize = 3_600;
+
+fn kept_music(file: &Path) -> Option<MusicCurves> {
+    kept_as::<MusicCurves>(file, MUSIC).filter(|music| music.version == MUSIC_VERSION)
+}
+
+/// What programs hear in a file: kept beside it, else measured now. A file without sound has
+/// empty curves.
+pub(crate) fn music_of(file: &Path) -> Result<MusicCurves, String> {
+    let _one = MEASURING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(kept) = kept_music(file) {
+        return Ok(kept);
+    }
+    let rate = SAMPLE_RATE as usize;
+    let mut samples = decode_whole(file, SAMPLE_RATE)?.unwrap_or_default();
+    let whole = samples.len() <= MAX_MUSIC_SECONDS * rate;
+    samples.truncate(MAX_MUSIC_SECONDS * rate);
+    // The beats' onsets are the same ones, unless they stop at their 10 minutes.
+    let onsets = kept_beats(file)
+        .filter(|_| samples.len() <= MAX_SECONDS * rate)
+        .map(|beats| beats.onsets);
+    let curves = if samples.is_empty() {
+        MusicCurves::none()
+    } else {
+        MusicCurves {
+            whole,
+            ..MusicCurves::measure(&samples, rate as f64, onsets.as_deref())
+        }
+    };
+    keep(file, MUSIC, &curves);
+    Ok(curves)
+}
+
 /// After a sound is imported: its beats, and with a tempo
 /// its song shape, measured once on a background thread at utility priority (one file at a time)
 /// and kept beside it, so detect_beats, fit_music and the drafted spine find them saved.
@@ -225,6 +267,8 @@ pub(crate) fn measure_later(file: PathBuf) {
                 libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
             }
             let _ = measure_with(&file, |beats| beats.bpm.is_some_and(|bpm| bpm > 0.0));
+            // What programs hear, last: the ops above never wait for it.
+            let _ = music_of(&file);
         });
 }
 
@@ -333,24 +377,30 @@ pub(crate) fn library_file_or_refuse(
 /// The sound at `rate` mixed to mono as FFmpeg's `-ac 1` does (each of two channels at about
 /// 71%), the first 10 minutes.
 pub(crate) fn decode_mono_at(file: &Path, rate: u32) -> Result<Vec<f32>, String> {
-    let sound = kino_audio::decode_media_sound(file, rate)
-        .map_err(|error| format!("kino could not decode the sound: {error}"))?
-        .ok_or_else(|| "The file has no sound.".to_string())?;
-    let mut samples: Vec<f32> = if sound.source_channels == 1 {
-        sound.left
-    } else {
-        sound
-            .left
-            .iter()
-            .zip(&sound.right)
-            .map(|(l, r)| (l + r) * std::f32::consts::FRAC_1_SQRT_2)
-            .collect()
-    };
+    let mut samples = decode_whole(file, rate)?.unwrap_or_default();
     samples.truncate(MAX_SECONDS * rate as usize);
     if samples.is_empty() {
         return Err("The file has no sound.".into());
     }
     Ok(samples)
+}
+
+/// All of the file's sound in mono, or `None` when it has none.
+fn decode_whole(file: &Path, rate: u32) -> Result<Option<Vec<f32>>, String> {
+    let decoded = kino_audio::decode_media_sound(file, rate)
+        .map_err(|error| format!("kino could not decode the sound: {error}"))?;
+    Ok(decoded.map(|sound| {
+        if sound.source_channels == 1 {
+            sound.left
+        } else {
+            sound
+                .left
+                .iter()
+                .zip(&sound.right)
+                .map(|(l, r)| (l + r) * std::f32::consts::FRAC_1_SQRT_2)
+                .collect()
+        }
+    }))
 }
 
 pub(crate) fn sidecar(file: &Path, suffix: &str) -> PathBuf {
@@ -359,6 +409,10 @@ pub(crate) fn sidecar(file: &Path, suffix: &str) -> PathBuf {
 
 /// A kept measurement beside the file, when it is at least as new as the file.
 pub(crate) fn kept(file: &Path, suffix: &str) -> Option<Value> {
+    kept_as(file, suffix)
+}
+
+fn kept_as<T: DeserializeOwned>(file: &Path, suffix: &str) -> Option<T> {
     let path = sidecar(file, suffix);
     let modified = |path: &Path| {
         std::fs::metadata(path)
@@ -373,7 +427,7 @@ pub(crate) fn kept(file: &Path, suffix: &str) -> Option<Value> {
 
 /// Keep a measurement beside the file: written whole to a temporary file, then renamed, readable
 /// only by this user. A file that cannot be written is measured again next time.
-pub(crate) fn keep(file: &Path, suffix: &str, value: &Value) {
+pub(crate) fn keep(file: &Path, suffix: &str, value: &impl Serialize) {
     let path = sidecar(file, suffix);
     let temp = sidecar(file, &format!("{suffix}.{}.tmp", uuid::Uuid::new_v4()));
     let written = (|| -> std::io::Result<()> {
