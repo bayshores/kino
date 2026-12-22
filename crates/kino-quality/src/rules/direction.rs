@@ -1221,6 +1221,22 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                 if sa <= 0.0 {
                     return false;
                 }
+                // The same shot laid over itself (a treatment, a cutout, an echo) shows the subject
+                // where it was.
+                let shows_it = |own: Rect| area(intersection(sb, own)) / sa > 0.70;
+                if ov.src.is_some()
+                    && ov.src == bg.src
+                    && ov.samples.subject.as_ref().is_some_and(|own| {
+                        shows_it(Rect::new(
+                            own.x0[i] as f64,
+                            own.y0[i] as f64,
+                            own.x1[i] as f64,
+                            own.y1[i] as f64,
+                        ))
+                    })
+                {
+                    return false;
+                }
                 let ob = box_at(ov, i);
                 area(intersection(sb, ob)) / sa > 0.30
             });

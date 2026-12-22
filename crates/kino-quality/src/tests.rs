@@ -3529,6 +3529,21 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
         .expect("overlay_covers_subject auto_fix");
     assert!(sug_ov.auto);
     assert_eq!(sug_ov.ops[0]["op"].as_str(), Some("update_layer"));
+    // The same shot laid over itself shows its subject; slid away, it covers it.
+    let echoed = |slid: f64| {
+        let mut echo = scene_ov.layers[0].clone();
+        echo.id = "echo".to_string();
+        echo.x += slid;
+        let mut doc = doc_ov.clone();
+        doc.scenes[0].layers[1] = echo;
+        let options = CheckOptions {
+            codes: Some(vec!["overlay_covers_subject".to_string()]),
+            ..CheckOptions::data_only()
+        };
+        let found = check_scene(&doc, &doc.scenes[0], &options, &CheckContext::new());
+        found.unwrap().findings.len()
+    };
+    assert_eq!((echoed(0.0), echoed(800.0)), (0, 1));
 
     // 3. speech_cut -> update_layer mediaOffset/mediaDuration
     let (mut doc_sp, mut scene_sp) = make_doc_and_scene(4.0);
