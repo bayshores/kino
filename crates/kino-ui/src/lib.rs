@@ -31,6 +31,7 @@ mod settings_icons;
 mod settings_panels;
 mod settings_tiles;
 pub mod shell;
+pub mod shot_pictures;
 pub mod sound_waves;
 pub mod stage;
 pub mod stage_frames;

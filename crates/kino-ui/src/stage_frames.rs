@@ -13,6 +13,7 @@ use kino_store::MediaLibrary;
 use tokio::sync::mpsc;
 
 use crate::shell::rgba_to_render_image;
+use crate::shot_pictures::FreePicture;
 
 /// Heights the stage is drawn at. A few fixed steps, so a panel that glides open does not ask
 /// for a new size on every frame.
@@ -31,6 +32,8 @@ pub struct FrameAsk {
     pub scene_index: usize,
     /// Drawn at the project's own size instead of the nearest sharp step (`o`).
     pub full_quality: bool,
+    /// The shot card this frame is also a picture for.
+    pub shot_picture: Option<FreePicture>,
 }
 
 /// The size to draw a scene at: its own size at full quality, else the smallest sharp step.
@@ -48,6 +51,8 @@ pub enum StageFrame {
         image: Arc<RenderImage>,
         project_id: String,
     },
+    /// The frame just drawn was also kept as a shot card's small picture.
+    ShotPictureKept,
     /// Something on this frame could not be drawn, in one plain sentence.
     Problem(String),
 }
@@ -127,7 +132,7 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
     loop {
         let mut board = shared.board();
         let mut open = prepared.is_some();
-        let ask = loop {
+        let mut ask = loop {
             if board.closed {
                 return;
             }
@@ -187,8 +192,17 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
         let mut problems = match draw(compositor, &media, &ask) {
             Ok(Some(image)) => {
                 let project_id = ask.document.id.clone();
-                if tx.send(StageFrame::Drawn { image, project_id }).is_err() {
+                let shown = StageFrame::Drawn {
+                    image: Arc::clone(&image),
+                    project_id,
+                };
+                if tx.send(shown).is_err() {
                     return;
+                }
+                if let Some(free) = ask.shot_picture.take()
+                    && keep_shot_picture(library, &ask.document, free, &image)
+                {
+                    let _ = tx.send(StageFrame::ShotPictureKept);
                 }
                 Vec::new()
             }
@@ -198,6 +212,28 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
         problems.extend(media.problems());
         tell(tx, &mut told, problems);
     }
+}
+
+/// Shrinks the stage's frame for a shot card. `false`: it could not be used.
+fn keep_shot_picture(
+    library: &MediaLibrary,
+    document: &Arc<Document>,
+    free: FreePicture,
+    image: &RenderImage,
+) -> bool {
+    let size = image.size(0);
+    let Some(small) = image.as_bytes(0).and_then(|bgra| {
+        crate::shot_pictures::shrink(size.width.0 as u32, size.height.0 as u32, bgra)
+    }) else {
+        return false;
+    };
+    let key = if free.exact {
+        kino_agent::look::keep_shot_picture(library, document, &free.ask, &small)
+    } else {
+        None
+    };
+    free.desk.put(document, free.ask, &small, key);
+    true
 }
 
 /// Sends each problem once, until it is gone.

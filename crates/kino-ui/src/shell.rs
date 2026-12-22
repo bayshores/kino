@@ -1601,6 +1601,8 @@ impl KinoWorkspaceView {
                         cx.drop_image(image, None);
                     }
                 }
+                // The next draw collects the pictures (`request_shot_pictures`).
+                LiveEvent::ShotPictures => {}
                 LiveEvent::RenderProgress(render) => {
                     self.state.voice.active_render = Some(render);
                 }
@@ -1695,6 +1697,7 @@ impl KinoWorkspaceView {
                     cx.drop_image(old, None);
                 }
             }
+            StageFrame::ShotPictureKept => {}
             StageFrame::Problem(problem) => self.state.status_flash = Some(problem),
         }
     }
@@ -1769,12 +1772,17 @@ impl KinoWorkspaceView {
             return;
         }
         self.last_ask = Some(ask);
+        let time_secs = frame / fps;
+        let shot_picture = crate::shot_pictures::with_pictures(|pictures| {
+            pictures.free_picture(&document, scene_index, time_secs)
+        });
         painter.ask(FrameAsk {
-            time_secs: frame / fps,
+            time_secs,
             document,
             shown_height,
             scene_index,
             full_quality,
+            shot_picture,
         });
     }
 
@@ -8480,6 +8488,36 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// Keeps the small pictures of the open video's shots (`shot_pictures`) up to date. They are
+    /// made in the background only while the window is in front, playback stands still and the
+    /// stage has drawn its own first frame.
+    fn request_shot_pictures(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.active_document.clone() else {
+            return;
+        };
+        let may_make = self.window_active
+            && !self.state.playing
+            && self.video_on_screen()
+            && self.video_image.is_some();
+        let timeline_shown = self.state.timeline_open && self.state.timeline_ready();
+        let (job, released) = crate::shot_pictures::with_pictures(|pictures| {
+            let job = pictures.plan(
+                &document,
+                self.state.active_scene_index,
+                self.state.playhead_secs,
+                may_make && self.live_bridge.is_some(),
+                timeline_shown,
+            );
+            (job, pictures.take_released())
+        });
+        for image in released {
+            cx.drop_image(image, None);
+        }
+        if let (Some(desk), Some(bridge)) = (job, &self.live_bridge) {
+            bridge.request_shot_pictures(document, desk);
+        }
+    }
+
     /// Gives each song on the stage's desk its wave from the kept peaks (the bridge sends them
     /// without, so this runs again after each sync; at most `DESK_MAX` songs).
     fn refresh_desk_sounds(&mut self) {
@@ -8846,6 +8884,7 @@ impl Render for KinoWorkspaceView {
         self.refresh_desk_sounds();
         self.refresh_sound_waves();
         self.request_sound_peaks();
+        self.request_shot_pictures(cx);
         if self.pending_focus_window {
             self.pending_focus_window = false;
             window.focus(&self.focus_handle, cx);
