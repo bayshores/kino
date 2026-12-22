@@ -265,6 +265,11 @@ fn playback_speed_integral_reverse_and_framerate_match_node_oracle() {
     approx(st.source_time, 4.8442562418696635, 1e-6);
     approx(media_sound_time(&vid, 2.25), 4.8442562418696635, 1e-6);
     approx(media_scene_time(&vid, 2.0).unwrap(), 3.4, 1e-6);
+    let clock = MediaClock::new(&vid);
+    for time in [0.0, 1.3, 2.25, 3.4, 9.0] {
+        assert_eq!(clock.sound_time(time), media_sound_time(&vid, time));
+        assert_eq!(clock.scene_time(time), media_scene_time(&vid, time));
+    }
 }
 
 #[test]

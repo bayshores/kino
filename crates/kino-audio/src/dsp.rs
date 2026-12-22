@@ -11,14 +11,15 @@
 //! `EssentialSound::effects`, `EQ_PRESETS`, `rumble_cutoff`), <https://github.com/storytold>,
 //! MIT OR Apache-2.0, Copyright (c) the ArtCraft authors (`assets/licenses/artcraft-LICENSE-MIT.txt`).
 
+use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kino_anim::{
-    MAX_VOLUME, MediaPlaybackRange, animates_highpass, animates_lowpass, animates_speed,
-    animates_volume, constant_speed, effective_media_duration, highpass_at, is_remapped,
-    is_reversed, lowpass_at, media_sound_time, volume_at,
+    MAX_VOLUME, MediaClock, MediaPlaybackRange, animates_highpass, animates_lowpass,
+    animates_speed, animates_volume, constant_speed, highpass_at, is_remapped, is_reversed,
+    lowpass_at, volume_at,
 };
 use kino_audio_plan::{audible_ranges, audio_playback_range};
 use kino_schema::{AudioFxRack, Layer, LayerType, MediaPitch, ParametricEq4, Scene, StemMixSpec};
@@ -720,7 +721,10 @@ pub struct TruePeakLimiter {
     lookahead_frames: usize,
     delay_l: Vec<f64>,
     delay_r: Vec<f64>,
-    peak_ring: Vec<f64>,
+    /// Peaks still inside the look-ahead that no later peak has passed, loudest first, each with
+    /// the frame it came in on. The first is the loudest peak of the whole look-ahead.
+    peaks: VecDeque<(u64, f64)>,
+    frame: u64,
     write_pos: usize,
     detector: TruePeakDetector4x,
     current_gain: f64,
@@ -746,7 +750,8 @@ impl TruePeakLimiter {
             lookahead_frames,
             delay_l: vec![0.0; lookahead_frames],
             delay_r: vec![0.0; lookahead_frames],
-            peak_ring: vec![0.0; lookahead_frames],
+            peaks: VecDeque::with_capacity(lookahead_frames),
+            frame: 0,
             write_pos: 0,
             detector: TruePeakDetector4x::new(),
             current_gain: 1.0,
@@ -774,7 +779,8 @@ impl TruePeakLimiter {
     pub fn reset(&mut self) {
         self.delay_l.fill(0.0);
         self.delay_r.fill(0.0);
-        self.peak_ring.fill(0.0);
+        self.peaks.clear();
+        self.frame = 0;
         self.write_pos = 0;
         self.detector.reset();
         self.current_gain = 1.0;
@@ -790,16 +796,23 @@ impl TruePeakLimiter {
 
         self.delay_l[self.write_pos] = in_l;
         self.delay_r[self.write_pos] = in_r;
-        self.peak_ring[self.write_pos] = tp;
+        while self.peaks.back().is_some_and(|&(_, peak)| peak <= tp) {
+            self.peaks.pop_back();
+        }
+        self.peaks.push_back((self.frame, tp));
+        while self
+            .peaks
+            .front()
+            .is_some_and(|&(frame, _)| frame + self.lookahead_frames as u64 <= self.frame)
+        {
+            self.peaks.pop_front();
+        }
+        self.frame += 1;
         self.write_pos = (self.write_pos + 1) % self.lookahead_frames;
 
         // Sliding window maximum across the look-ahead horizon guarantees smooth pre-attenuation.
-        let mut window_peak = out_l.abs().max(out_r.abs());
-        for &p in &self.peak_ring {
-            if p > window_peak {
-                window_peak = p;
-            }
-        }
+        let loudest = self.peaks.front().map_or(0.0, |&(_, peak)| peak);
+        let window_peak = out_l.abs().max(out_r.abs()).max(loudest);
 
         let target_gain = if window_peak > self.ceiling_lin {
             self.ceiling_lin / window_peak
@@ -991,6 +1004,14 @@ impl StemVocalDucker {
     }
 }
 
+/// Which sound settings of a layer change over time.
+#[derive(Debug, Clone, Copy)]
+struct SoundMoves {
+    volume: bool,
+    lowpass: bool,
+    highpass: bool,
+}
+
 /// A single audio clip or scene layer scheduled onto the [`AudioMixer`] timeline.
 #[derive(Debug, Clone)]
 pub struct MixerTrack {
@@ -1052,6 +1073,8 @@ pub struct MixerTrack {
     highpass: SmoothedBiquad,
     prev_gain: f32,
     prev_active: bool,
+    /// Scratch of one block: file times at the edges of its sub-blocks.
+    file_times: Vec<f64>,
 }
 
 impl MixerTrack {
@@ -1093,6 +1116,7 @@ impl MixerTrack {
             highpass: SmoothedBiquad::new_highpass(sr),
             prev_gain: 0.0,
             prev_active: false,
+            file_times: Vec::new(),
         }
     }
 
@@ -1201,6 +1225,7 @@ impl MixerTrack {
             highpass: SmoothedBiquad::new_highpass(sr),
             prev_gain: 0.0,
             prev_active: false,
+            file_times: Vec::new(),
         }
     }
 
@@ -1394,8 +1419,23 @@ impl MixerTrack {
 
     /// Evaluates the track's linear gain (volume * equal-power fades * voice leveling) at `scene_time`.
     pub(crate) fn evaluate_gain(&self, scene_time: f64) -> f64 {
+        self.gain_at(scene_time, self.sound_moves())
+    }
+
+    /// Which of the layer's sound settings change over time. Finding out reads every animation of
+    /// the layer, so a block asks once.
+    fn sound_moves(&self) -> SoundMoves {
+        let asks = |ask: fn(&Layer) -> bool| self.layer.as_ref().is_some_and(ask);
+        SoundMoves {
+            volume: asks(animates_volume),
+            lowpass: asks(animates_lowpass),
+            highpass: asks(animates_highpass),
+        }
+    }
+
+    fn gain_at(&self, scene_time: f64, moves: SoundMoves) -> f64 {
         let base_vol = if let Some(layer) = &self.layer {
-            if animates_volume(layer) {
+            if moves.volume {
                 volume_at(layer, scene_time)
             } else {
                 layer.volume.clamp(0.0, MAX_VOLUME)
@@ -1434,8 +1474,12 @@ impl MixerTrack {
     }
 
     pub(crate) fn evaluate_lowpass(&self, scene_time: f64) -> f64 {
+        self.lowpass_hz_at(scene_time, self.sound_moves())
+    }
+
+    fn lowpass_hz_at(&self, scene_time: f64, moves: SoundMoves) -> f64 {
         if let Some(layer) = &self.layer {
-            if animates_lowpass(layer) {
+            if moves.lowpass {
                 lowpass_at(layer, scene_time)
             } else {
                 layer.lowpass.unwrap_or(0.0).max(0.0)
@@ -1446,8 +1490,12 @@ impl MixerTrack {
     }
 
     pub(crate) fn evaluate_highpass(&self, scene_time: f64) -> f64 {
+        self.highpass_hz_at(scene_time, self.sound_moves())
+    }
+
+    fn highpass_hz_at(&self, scene_time: f64, moves: SoundMoves) -> f64 {
         if let Some(layer) = &self.layer {
-            if animates_highpass(layer) {
+            if moves.highpass {
                 highpass_at(layer, scene_time)
             } else {
                 layer.highpass.unwrap_or(0.0).max(0.0)
@@ -1457,34 +1505,42 @@ impl MixerTrack {
         }
     }
 
-    /// Maps a scene timestamp in seconds to a source buffer timestamp in seconds.
-    pub(crate) fn source_time_at(&self, scene_time: f64) -> f64 {
+    /// The clock of a clip that does not simply play 1 second a second. Building it reads every
+    /// animation of the layer, so ask once for many times.
+    pub(crate) fn media_clock(&self) -> Option<MediaClock<'_>> {
+        let layer = self.layer.as_ref().filter(|layer| is_remapped(layer))?;
+        Some(MediaClock::new(layer))
+    }
+
+    /// Maps a scene timestamp in seconds to a source buffer timestamp in seconds. Takes the
+    /// track's `media_clock`.
+    pub(crate) fn file_time_at(&self, scene_time: f64, clock: Option<&MediaClock<'_>>) -> f64 {
         let audio_dur = self.audio.duration_seconds();
         if let Some(layer) = &self.layer
-            && is_remapped(layer)
+            && let Some(clock) = clock
         {
             let vis_start = if layer.media_start.is_finite() {
                 layer.media_start
             } else {
                 0.0
             };
-            let eff_dur = effective_media_duration(layer);
+            let eff_dur = clock.duration();
             let vis_end = if eff_dur.is_finite() {
                 vis_start + eff_dur
             } else {
                 f64::INFINITY
             };
             if scene_time < vis_start {
-                let t0 = media_sound_time(layer, vis_start);
+                let t0 = clock.sound_time(vis_start);
                 let dt = 0.01;
-                let entry_speed = ((media_sound_time(layer, vis_start + dt) - t0) / dt).max(0.01);
+                let entry_speed = ((clock.sound_time(vis_start + dt) - t0) / dt).max(0.01);
                 return (t0 - (vis_start - scene_time) * entry_speed).max(0.0);
             }
             if scene_time > vis_end {
-                let t1 = media_sound_time(layer, vis_end);
+                let t1 = clock.sound_time(vis_end);
                 let dt = 0.01;
                 let exit_speed =
-                    ((t1 - media_sound_time(layer, (vis_end - dt).max(vis_start))) / dt).max(0.01);
+                    ((t1 - clock.sound_time((vis_end - dt).max(vis_start))) / dt).max(0.01);
                 let out = t1 + (scene_time - vis_end) * exit_speed;
                 return if audio_dur > 0.0 {
                     out.min(audio_dur)
@@ -1492,7 +1548,7 @@ impl MixerTrack {
                     out
                 };
             }
-            return media_sound_time(layer, scene_time);
+            return clock.sound_time(scene_time);
         }
         let local = (scene_time - self.start_seconds).max(0.0);
         if self.reverse {
@@ -1539,6 +1595,16 @@ impl MixerTrack {
 
         let audio_sr = self.audio.sample_rate.max(1) as f64;
         let (pan_l, pan_r) = pan_gains(self.pan);
+        let moves = self.sound_moves();
+        // Where the file is at the start of every sub-block, and at the end of the last.
+        let mut file_times = std::mem::take(&mut self.file_times);
+        file_times.clear();
+        let clock = self.media_clock();
+        for at in (0..num_frames).step_by(SUBBLOCK_FRAMES).chain([num_frames]) {
+            let time = (start_sample + at as u64) as f64 / sr;
+            file_times.push(self.file_time_at(time, clock.as_ref()));
+        }
+        drop(clock);
         let use_wsola = self.uses_wsola();
         if use_wsola && self.wsola.is_none() {
             self.wsola = Some(WsolaTimeStretch::new());
@@ -1557,21 +1623,21 @@ impl MixerTrack {
             }
 
             let sub_mid_t = 0.5 * (sub_start_t + sub_end_t);
-            let target_gain = self.evaluate_gain(sub_end_t) as f32;
+            let target_gain = self.gain_at(sub_end_t, moves) as f32;
             let start_gain = if self.prev_active {
                 self.prev_gain
             } else {
-                self.evaluate_gain(sub_start_t) as f32
+                self.gain_at(sub_start_t, moves) as f32
             };
-            let lp_hz = self.evaluate_lowpass(sub_mid_t);
-            let hp_hz = self.evaluate_highpass(sub_mid_t);
+            let lp_hz = self.lowpass_hz_at(sub_mid_t, moves);
+            let hp_hz = self.highpass_hz_at(sub_mid_t, moves);
 
             // Sample dry source audio inside [start_seconds, end_seconds); emit silence during
             // post-clip tail ring-out [end_seconds, render_end_seconds) so reverb & delay decay
             // naturally without cutting dead.
             let dry_end_t = self.end_seconds();
-            let t0 = self.source_time_at(sub_start_t);
-            let t1 = self.source_time_at(sub_end_t);
+            let t0 = file_times[offset / SUBBLOCK_FRAMES];
+            let t1 = file_times[offset / SUBBLOCK_FRAMES + 1];
             let dt = (t1 - t0) / chunk as f64;
 
             if let Some(ref stems) = self.stems {
@@ -1748,6 +1814,7 @@ impl MixerTrack {
             self.prev_active = true;
             offset += chunk;
         }
+        self.file_times = file_times;
     }
 }
 

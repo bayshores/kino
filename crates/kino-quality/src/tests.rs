@@ -4722,6 +4722,27 @@ fn a_program_is_judged_by_its_pictures() {
 }
 
 #[test]
+fn a_program_nobody_sees_names_the_layer_over_it() {
+    let mut doc = program_stage();
+    let mut lid = doc.scenes[0].layers[0].clone();
+    (lid.id, lid.name) = ("lid".to_string(), "lid".to_string());
+    lid.animations.clear();
+    doc.scenes[0].layers.push(lid);
+    let provider = GrayStage {
+        level: |_: f64, _: bool| Some(9),
+        drawn: Default::default(),
+    };
+    let ctx = CheckContext::new().with_frame_provider(&provider);
+    let options = CheckOptions {
+        codes: Some(vec!["program_no_effect".into()]),
+        ..CheckOptions::full()
+    };
+    let report = check_scene(&doc, &doc.scenes[0], &options, &ctx).expect("checks");
+    let fix = format!("{:?}", report.findings[0].fix);
+    assert!(fix.contains("\\\"lid\\\" lies over it"), "{fix}");
+}
+
+#[test]
 fn a_programs_answers_are_kept_and_a_check_without_pixels_says_it_did_not_look() {
     let (doc, store) = (program_stage(), crate::ProbeStore::new());
     let (first, drawn) = program_findings(&doc, |_, _| Some(9), Some(&store));

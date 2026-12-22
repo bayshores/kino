@@ -333,7 +333,8 @@ impl<'a> Placed<'a> {
         let mut out = Vec::new();
         let (start, end) = (self.start(), self.track.end_seconds());
         let mut at = start;
-        let mut from = self.track.source_time_at(start);
+        let clock = self.track.media_clock();
+        let mut from = self.track.file_time_at(start, clock.as_ref());
         // A cut right after an onset still plays it.
         let early =
             times.partition_point(|t| *t < from - EARLY)..times.partition_point(|t| *t < from);
@@ -342,7 +343,7 @@ impl<'a> Placed<'a> {
         }
         while at < end {
             let next = (at + STEP).min(end);
-            let to = self.track.source_time_at(next);
+            let to = self.track.file_time_at(next, clock.as_ref());
             let (low, high) = (from.min(to), from.max(to));
             let inside = times.partition_point(|t| *t < low)..times.partition_point(|t| *t < high);
             for i in inside {
@@ -509,6 +510,7 @@ pub fn file_times_in_scene(
 /// Adds what one track plays to the mix's power, band by band.
 fn add_track(power: &mut [[f64; 8]], placed: &Placed) {
     let track = &placed.track;
+    let clock = track.media_clock();
     let from = (placed.start() * MUSIC_RATE).ceil().max(0.0) as usize;
     for (i, mix) in power.iter_mut().enumerate().skip(from) {
         let time = i as f64 / MUSIC_RATE;
@@ -519,8 +521,8 @@ fn add_track(power: &mut [[f64; 8]], placed: &Placed) {
         if gain <= 0.0 {
             continue;
         }
-        let second = track.source_time_at(time);
-        let moved = (track.source_time_at(time + 1.0 / MUSIC_RATE) - second).abs();
+        let second = track.file_time_at(time, clock.as_ref());
+        let moved = (track.file_time_at(time + 1.0 / MUSIC_RATE, clock.as_ref()) - second).abs();
         // One part of the file a step, unless the clip runs faster.
         let span = if moved * MUSIC_RATE > 1.5 { moved } else { 0.0 };
         let own = placed.curves.power(second, span);

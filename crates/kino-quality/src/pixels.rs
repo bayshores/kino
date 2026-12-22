@@ -2211,6 +2211,29 @@ pub fn check_program_error(
     findings
 }
 
+/// The solid layer that covers a program's layer at every moment it was compared.
+fn lies_under<'a>(view: &'a CheckView, facts: &ProgramFacts) -> Option<&'a ViewItem> {
+    let item = view.item_by_id(&facts.item_id)?;
+    let covers = |top: &ViewItem| {
+        let solid = top.opaque || (top.src.is_some() && top.src == item.src);
+        solid
+            && top.z > item.z
+            && !top.is_mask
+            && facts.moments.iter().all(|&(time, ..)| {
+                let after = view.times.partition_point(|&t| t < time - 1e-6);
+                let index = after.min(view.times.len().saturating_sub(1));
+                let (above, below) = (
+                    view.visible_box_at(top, index),
+                    view.visible_box_at(item, index),
+                );
+                let below = intersection(below, view.frame_rect());
+                top.samples.opacity[index] > 0.99
+                    && overlap_area(above, below) >= below.area() * 0.99
+            })
+    };
+    view.items.iter().find(|top| covers(top))
+}
+
 pub fn check_program_no_effect(
     view: &CheckView,
     ctx: &CheckContext<'_>,
@@ -2246,9 +2269,13 @@ pub fn check_program_no_effect(
                 format!("no difference at {count} moments"),
                 "a visible difference at one moment or more",
             )
-            .with_fix(FixSpec::hint(
-                "Look at it (look {mode:\"frames\"}), then change its code or params until it shows, or remove it.",
-            ))
+            .with_fix(FixSpec::hint(match lies_under(view, facts) {
+                Some(top) => format!(
+                    "{} lies over it the whole time: put this layer above it, or remove this layer.",
+                    ctx.format_item_name(Some(&top.name))
+                ),
+                None => "Look at it (look {mode:\"frames\"}), then change its code or params until it shows, or remove it.".into(),
+            }))
         })
         .collect()
 }

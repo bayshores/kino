@@ -704,12 +704,12 @@ pub fn media_sound_time(layer: &Layer, time: f64) -> f64 {
     offset + media_source_offset(layer, local, duration, false)
 }
 
-/// Layer clock time at which Play reaches `source_time` seconds into the file, or `None` if outside.
-/// `media_scene_time` for many times on one layer: builds the clip's speed map once
-/// (each `media_scene_time` call builds it three times), same answers.
+/// `media_scene_time` and `media_sound_time` for many times on one layer: builds the clip's speed
+/// map once (each of those calls builds it three times), same answers.
 pub struct MediaClock<'a> {
     layer: &'a Layer,
     map: Option<SpeedMap<'a>>,
+    remapped: bool,
     start: f64,
     offset: f64,
     duration: f64,
@@ -726,6 +726,7 @@ impl<'a> MediaClock<'a> {
         let mut clock = Self {
             layer,
             map,
+            remapped: is_remapped(layer),
             start: finite_or(layer.media_start, 0.0),
             offset: finite_or(layer.media_offset, 0.0).max(0.0),
             duration: f64::INFINITY,
@@ -779,6 +780,21 @@ impl<'a> MediaClock<'a> {
         self.duration
     }
 
+    /// The file time whose sound plays at scene `time` (`media_sound_time`).
+    pub fn sound_time(&self, time: f64) -> f64 {
+        let local = (time - self.start).max(0.0).min(self.duration);
+        if !self.remapped {
+            return self.offset + local;
+        }
+        let read = self.file_seconds_played(local);
+        let along = if is_reversed(self.layer) && self.span.is_finite() {
+            self.span - read
+        } else {
+            read
+        };
+        self.offset + along.max(0.0).min((self.span - HOLD_BEFORE_END).max(0.0))
+    }
+
     /// The scene time that shows `source_time` of the file (`media_scene_time`).
     pub fn scene_time(&self, source_time: f64) -> Option<f64> {
         let along = source_time - self.offset;
@@ -799,6 +815,7 @@ impl<'a> MediaClock<'a> {
     }
 }
 
+/// Layer clock time at which Play reaches `source_time` seconds into the file, or `None` if outside.
 pub fn media_scene_time(layer: &Layer, source_time: f64) -> Option<f64> {
     let start = finite_or(layer.media_start, 0.0);
     let offset = finite_or(layer.media_offset, 0.0).max(0.0);
