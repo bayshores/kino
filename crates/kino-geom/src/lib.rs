@@ -13,6 +13,7 @@ pub mod prng;
 pub mod room;
 pub mod shapes;
 pub mod style;
+pub mod surface;
 pub mod svg_import;
 pub mod tilt;
 pub mod timing;
@@ -107,6 +108,7 @@ pub use style::{
     FontPair, STYLE_PALETTES, StylePalette, StyleTone, apca_contrast, best_contrast_fill,
     ensure_apca_contrast, project_seed, seeded_style_for_project, seeded_style_palette,
 };
+pub use surface::{Surface, lay_on_surface, surface_point, surface_scale};
 pub use svg_import::{
     ImportedSvgDocument, ImportedSvgItem, ImportedSvgKind, MAX_DEPTH, MAX_ELEMENTS,
     MAX_IMPORTED_ITEMS, MAX_SOURCE_BYTES, SVG_NS, SvgImportOptions, TextAlign, TextStyleDelta,

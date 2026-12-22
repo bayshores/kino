@@ -104,6 +104,15 @@ A piece of an app screenshot (a tile, a logo, a settings row) keeps the app's ba
 {"op":"pin","layer":"label","to":"phone","offset":[0,-120]}
 ```
 
+### Lay a layer on the ground, a wall or a sign
+
+`track` with `surface` [x, y], one spot on flat ground, a road or a wall, or with `corners`, the four corners of a flat rectangle (sign, screen, door, page; top left first, clockwise), follows the surface itself in perspective: up to 30 s, a few seconds of work. What you `pin` to it lies on it as if painted there while the camera moves. Its size, `offset`, rotation and moves run along the surface, so a word can slide down the road or a drawn crack can grow across the wall; `fill:true` stretches a layer to the corners. A layer with a paint program works too. Put the `cut_out` of whoever walks there above it, and use `blendMode` `multiply` or `overlay` for paint that keeps the ground's own texture. Pick a frame where the surface is large and clear, and look at the first, middle and last second: a plain surface slides, and one that leaves the picture leaves its layer hanging (`track_lost`), so end the layer there.
+
+```json
+{"op":"track","layer":"walk","at":1,"surface":[48,80],"name":"road"}
+{"op":"pin","layer":"label","to":"road","offset":[0,40]}
+```
+
 ## Steady shaky footage
 
 `stabilize` steadies a handheld or walking clip on this Mac (Apple Vision measures the camera motion on the background, with people left out; files up to 1080p; a few seconds per second of 1080p). The camera path is smoothed over `smooth` seconds (default 1; more is steadier, less keeps quick moves) and one fixed `zoom` crops the whole clip so no edge shows: the least that works, at most 1.15, unless you give it. The layer then plays the steadied copy, sound unchanged. The receipt gives `src`, `zoom` and `jerk` {before, after} {mean, worst} (background frame-to-frame jerk, px at 1080p). If the copy's worst jerk is higher than the file's, the layer keeps its file and the receipt says `kept:"original"`. Stabilize before `track`, so the track follows the steady picture.

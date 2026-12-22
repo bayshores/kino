@@ -312,6 +312,12 @@ pub struct LayerPin {
     pub base: Option<[f64; 2]>,
     /// Samples `[t, cx, cy, w, h, confidence]`.
     pub path: Vec<[f64; 6]>,
+    /// The flat surface the layer lies on, one row a sample of `path` (`kino_geom::Surface`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Vec<[f64; 8]>>,
+    /// The size on the surface that the layer is stretched to fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[f64; 2]>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

@@ -42,14 +42,14 @@ const TOGETHER: usize = 480;
 const HOLE: u8 = 255;
 const OPEN: u8 = 0;
 
-type Homography = [f64; 9];
-const STILL: Homography = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+pub(crate) type Homography = [f64; 9];
+pub(crate) const STILL: Homography = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 
 /// Paints the marked pixels of an RGB picture (width, height, rgb, mask) from what is around them.
 pub(crate) type Painter<'a> =
     dyn FnMut(usize, usize, &[u8], &[bool]) -> Result<Vec<u8>, String> + 'a;
 
-fn times(a: &Homography, b: &Homography) -> Homography {
+pub(crate) fn times(a: &Homography, b: &Homography) -> Homography {
     let mut out = [0.0; 9];
     for (i, cell) in out.iter_mut().enumerate() {
         *cell = (0..3).map(|k| a[i / 3 * 3 + k] * b[k * 3 + i % 3]).sum();
@@ -57,7 +57,7 @@ fn times(a: &Homography, b: &Homography) -> Homography {
     out.map(|v| v / out[8])
 }
 
-fn inverse(m: &Homography) -> Homography {
+pub(crate) fn inverse(m: &Homography) -> Homography {
     let [a, b, c, d, e, f, g, h, i] = *m;
     let out = [
         e * i - f * h,
@@ -73,7 +73,7 @@ fn inverse(m: &Homography) -> Homography {
     out.map(|v| v / out[8])
 }
 
-fn moved(m: &Homography, x: f64, y: f64) -> (f64, f64) {
+pub(crate) fn moved(m: &Homography, x: f64, y: f64) -> (f64, f64) {
     let w = m[6] * x + m[7] * y + m[8];
     (
         (m[0] * x + m[1] * y + m[2]) / w,
@@ -82,15 +82,20 @@ fn moved(m: &Homography, x: f64, y: f64) -> (f64, f64) {
 }
 
 /// One size of a frame to measure on: its brightness and where the background shows.
-struct Level {
-    w: usize,
-    h: usize,
-    luma: Vec<f32>,
-    open: Vec<bool>,
+pub(crate) struct Level {
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) luma: Vec<f32>,
+    pub(crate) open: Vec<bool>,
+    /// A motion is only believed when this many pixels take part.
+    pub(crate) least: usize,
+    /// How much detail, in brightness a pixel, a direction must have to be measured freely: with
+    /// less, that part of the motion stays near its start. 0 for a whole picture.
+    pub(crate) firm: f64,
 }
 
 /// A frame at each measuring size, the smallest first.
-struct Measured(Vec<Level>);
+pub(crate) struct Measured(pub(crate) Vec<Level>);
 
 impl Measured {
     fn new(frame: &[u8], w: usize, h: usize) -> Self {
@@ -101,6 +106,8 @@ impl Measured {
             h: sh,
             luma: vec![0.0; sw * sh],
             open: vec![true; sw * sh],
+            least: sw * sh / 5,
+            firm: 0.0,
         };
         for y in 0..sh {
             for x in 0..sw {
@@ -121,21 +128,7 @@ impl Measured {
             .last()
             .is_some_and(|l| l.w.max(l.h) / 2 >= COARSE_SIDE && l.w.min(l.h) > 16)
         {
-            let from = levels.last().expect("a level");
-            let (nw, nh) = (from.w / 2, from.h / 2);
-            let mut half = Level {
-                w: nw,
-                h: nh,
-                luma: vec![0.0; nw * nh],
-                open: vec![true; nw * nh],
-            };
-            for y in 0..nh {
-                for x in 0..nw {
-                    let at = [0, 1, from.w, from.w + 1].map(|d| y * 2 * from.w + x * 2 + d);
-                    half.luma[y * nw + x] = at.iter().map(|i| from.luma[*i]).sum::<f32>() / 4.0;
-                    half.open[y * nw + x] = at.iter().all(|i| from.open[*i]);
-                }
-            }
+            let half = levels.last().expect("a level").half();
             levels.push(half);
         }
         levels.reverse();
@@ -144,19 +137,40 @@ impl Measured {
 }
 
 impl Level {
+    /// The same picture at half the size.
+    pub(crate) fn half(&self) -> Self {
+        let (nw, nh) = (self.w / 2, self.h / 2);
+        let mut half = Self {
+            w: nw,
+            h: nh,
+            luma: vec![0.0; nw * nh],
+            open: vec![true; nw * nh],
+            least: self.least / 4,
+            firm: self.firm,
+        };
+        for y in 0..nh {
+            for x in 0..nw {
+                let at = [0, 1, self.w, self.w + 1].map(|d| y * 2 * self.w + x * 2 + d);
+                half.luma[y * nw + x] = at.iter().map(|i| self.luma[*i]).sum::<f32>() / 4.0;
+                half.open[y * nw + x] = at.iter().all(|i| self.open[*i]);
+            }
+        }
+        half
+    }
+
     /// Pixels to the shared measure: the picture's center is 0, half its width 1.
-    fn place(&self, x: f64, y: f64) -> (f64, f64) {
+    pub(crate) fn place(&self, x: f64, y: f64) -> (f64, f64) {
         let s = self.w as f64 / 2.0;
         ((x + 0.5) / s - 1.0, (y + 0.5 - self.h as f64 / 2.0) / s)
     }
 
-    fn pixel(&self, x: f64, y: f64) -> (f64, f64) {
+    pub(crate) fn pixel(&self, x: f64, y: f64) -> (f64, f64) {
         let s = self.w as f64 / 2.0;
         ((x + 1.0) * s - 0.5, y * s + self.h as f64 / 2.0 - 0.5)
     }
 
     /// The brightness at a spot, or None outside the picture and in the hole.
-    fn at(&self, x: f64, y: f64) -> Option<f32> {
+    pub(crate) fn at(&self, x: f64, y: f64) -> Option<f32> {
         let (x0, y0) = (x.floor(), y.floor());
         if x0 < 0.0 || y0 < 0.0 || x0 + 1.0 >= self.w as f64 || y0 + 1.0 >= self.h as f64 {
             return None;
@@ -175,7 +189,11 @@ impl Level {
 
 /// Solves a symmetric system by elimination; None when it has no single answer.
 #[allow(clippy::needless_range_loop)]
-fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N], used: usize) -> Option<[f64; N]> {
+pub(crate) fn solve<const N: usize>(
+    mut a: [[f64; N]; N],
+    mut b: [f64; N],
+    used: usize,
+) -> Option<[f64; N]> {
     for c in 0..used {
         let p = (c..used).max_by(|i, j| a[*i][c].abs().total_cmp(&a[*j][c].abs()))?;
         if a[p][c].abs() < 1e-9 {
@@ -216,7 +234,7 @@ fn off_by(a: &Level, b: &Level, to: &Homography) -> f32 {
             }
         }
     }
-    if pairs.len() * 5 < a.w * a.h {
+    if pairs.len() < a.least.max(1) {
         return f32::INFINITY;
     }
     let n = pairs.len() as f32;
@@ -225,6 +243,10 @@ fn off_by(a: &Level, b: &Level, to: &Homography) -> f32 {
         .iter()
         .map(|p| ((p.0 - ma) - (p.1 - mb)).abs())
         .collect();
+    if a.firm > 0.0 {
+        // Most of a road or a wall is plain: its few marks have to count.
+        return off.iter().map(|v| v.min(40.0)).sum::<f32>() / n;
+    }
     let mid = off.len() / 2;
     *off.select_nth_unstable_by(mid, f32::total_cmp).1
 }
@@ -232,28 +254,41 @@ fn off_by(a: &Level, b: &Level, to: &Homography) -> f32 {
 /// Measures how the background moved from frame `a` to frame `b` (the pixels outside both holes),
 /// from the smallest size up; what moves another way (a second figure, a flag) counts less and
 /// less. None when most of the picture does not follow one motion.
-fn motion(a: &Measured, b: &Measured, guess: &Homography) -> Option<Homography> {
-    let (small_a, small_b) = (&a.0[0], &b.0[0]);
+pub(crate) fn motion(a: &Measured, b: &Measured, guess: &Homography) -> Option<Homography> {
     // The start: the motion before this one, none, or the best shift at the smallest size.
+    motion_from(a, b, &[*guess, STILL], (&STILL, a.0[0].w / 5))
+}
+
+/// The same from given starts, and from `around` shifted by up to `reach` pixels of the smallest
+/// size.
+pub(crate) fn motion_from(
+    a: &Measured,
+    b: &Measured,
+    starts: &[Homography],
+    (around, reach): (&Homography, usize),
+) -> Option<Homography> {
+    let (small_a, small_b) = (&a.0[0], &b.0[0]);
     let shift = |dx: i32, dy: i32| {
         let s = small_a.w as f64 / 2.0;
         let mut to = STILL;
         (to[2], to[5]) = (f64::from(dx) / s, f64::from(dy) / s);
-        to
+        times(&to, around)
     };
-    let reach = (small_a.w / 5) as i32;
+    let reach = reach as i32;
     let shifts = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)));
-    let mut to = [*guess, STILL]
-        .into_iter()
+    let mut to = (starts.iter().copied())
         .chain(shifts.map(|(dx, dy)| shift(dx, dy)))
         .map(|to| (off_by(small_a, small_b, &to), to))
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .filter(|(off, _)| off.is_finite())?
         .1;
     let (mut gain, mut offset, mut share) = (1.0, 0.0, 0.0);
+    // How far the shape has gone from the start.
+    let mut gone = [0.0; 8];
     for (level, (a, b)) in a.0.iter().zip(&b.0).enumerate() {
         // A shift and a turn first, the whole perspective once the picture has detail.
-        let shape = if level == 0 { 6 } else { 8 };
+        let few = a.open.iter().filter(|open| **open).count() < 600;
+        let shape = if level == 0 || few { 6 } else { 8 };
         let used = shape + 2;
         for _ in 0..12 {
             let mut rows: Vec<([f64; 10], f64)> = Vec::with_capacity(a.w * a.h);
@@ -293,14 +328,24 @@ fn motion(a: &Measured, b: &Measured, guess: &Homography) -> Option<Homography> 
                     rows.push((row, f64::from(v) - gain * t - offset));
                 }
             }
-            if rows.len() * 5 < a.w * a.h {
+            if rows.len() < a.least {
                 return None;
             }
-            let mut sizes: Vec<f64> = rows.iter().map(|r| r.1.abs()).collect();
+            // On a plain road or wall only the marks tell how well it lines up.
+            let detail = |r: &([f64; 10], f64)| r.0[2] * r.0[2] + r.0[5] * r.0[5];
+            let marks = if a.firm > 0.0 {
+                rows.iter().map(detail).sum::<f64>() / rows.len() as f64
+            } else {
+                0.0
+            };
+            let mut sizes: Vec<f64> = (rows.iter())
+                .filter(|r| detail(r) >= marks)
+                .map(|r| r.1.abs())
+                .collect();
             let mid = sizes.len() / 2;
             let spread = (*sizes.select_nth_unstable_by(mid, f64::total_cmp).1 * 1.5).max(0.8);
             let limit = spread * 3.0;
-            let (sums, right, fits) = rows
+            let (sums, mut right, fits) = rows
                 .par_chunks(4096)
                 .map(|rows| {
                     let (mut m, mut r, mut fits) = ([[0.0; 10]; 10], [0.0; 10], 0usize);
@@ -334,12 +379,17 @@ fn motion(a: &Measured, b: &Measured, guess: &Homography) -> Option<Homography> 
                     },
                 );
             share = fits as f64 / rows.len() as f64;
+            let firm = fits as f64 * (a.firm * a.w as f64 / 2.0).powi(2);
             let mut full = sums;
             for i in 0..used {
                 for j in i + 1..used {
                     full[i][j] = sums[j][i];
                 }
                 full[i][i] += 1e-6 * full[i][i] + 1e-9;
+                if i < shape {
+                    full[i][i] += firm;
+                    right[i] -= firm * gone[i];
+                }
             }
             let found = solve(full, right, used)?;
             let mut by = [0.0; 8];
@@ -348,6 +398,9 @@ fn motion(a: &Measured, b: &Measured, guess: &Homography) -> Option<Homography> 
             offset += found[shape + 1];
             // The light's change is measured on the first picture, so the shape's part is too.
             let by = by.map(|v| v / gain.clamp(0.25, 4.0));
+            for (gone, by) in gone.iter_mut().zip(by) {
+                *gone += by;
+            }
             let change = [
                 1.0 + by[0],
                 by[1],

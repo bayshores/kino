@@ -1594,6 +1594,7 @@ fn validate_pin_value(value: &Value, path: &str) -> Result<(), SchemaError> {
         }
     }
     validate_track_samples(obj.get("path"), &format!("{path}.path"))?;
+    validate_surface(obj.get("surface"), obj.get("path"), path)?;
     Ok(())
 }
 
@@ -1617,6 +1618,32 @@ fn validate_track_samples(value: Option<&Value>, path: &str) -> Result<(), Schem
         }
     }
     Ok(())
+}
+
+/// A followed surface has one row of eight numbers a sample.
+fn validate_surface(
+    rows: Option<&Value>,
+    samples: Option<&Value>,
+    path: &str,
+) -> Result<(), SchemaError> {
+    let Some(rows) = rows.filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let path = format!("{path}.surface");
+    let rows = require_array(rows, &path, MAX_PIN_SAMPLES)?;
+    let same = samples.and_then(Value::as_array).map(Vec::len) == Some(rows.len());
+    let whole = rows.iter().all(|row| {
+        row.as_array().is_some_and(|r| {
+            r.len() == 8 && r.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+        })
+    });
+    if same && whole {
+        return Ok(());
+    }
+    Err(SchemaError::validation(
+        path,
+        "must be one row of eight numbers a sample",
+    ))
 }
 
 fn normalize_scene_tracks(scene: &mut Map<String, Value>, path: &str) -> Result<(), SchemaError> {
@@ -1650,6 +1677,7 @@ fn normalize_scene_tracks(scene: &mut Map<String, Value>, path: &str) -> Result<
             ));
         }
         validate_track_samples(obj.get("samples"), &format!("{label}.samples"))?;
+        validate_surface(obj.get("surface"), obj.get("samples"), &label)?;
     }
     Ok(())
 }

@@ -197,6 +197,12 @@ pub struct SceneTrack {
     pub at: Option<f64>,
     /// Samples `[t, cx, cy, w, h, confidence]`.
     pub samples: Vec<[f64; 6]>,
+    /// For a followed surface: where it shows, one row a sample (`kino_geom::Surface`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Vec<[f64; 8]>>,
+    /// The surface's own width and height, when its four corners were given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<[f64; 2]>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

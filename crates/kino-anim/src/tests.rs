@@ -684,6 +684,8 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
             [0.0, 10.0, 10.0, 100.0, 100.0, 1.0],
             [2.0, 210.0, 110.0, 200.0, 200.0, 1.0],
         ],
+        surface: None,
+        fill: None,
         extra: BTreeMap::new(),
     });
 
@@ -696,6 +698,16 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
     approx(ev.rotation, 60.0, 1e-6);
     approx(ev.scale_x, 2.0, 1e-6);
     approx(ev.scale_y, 2.0, 1e-6);
+
+    // On a surface twice the size at (300, 200), the layer's own place is measured along it.
+    layer.animations.clear();
+    let pin = layer.pin.as_mut().unwrap();
+    pin.surface = Some(vec![[2.0, 0.0, 300.0, 0.0, 2.0, 200.0, 0.0, 0.0]; 2]);
+    let ev = evaluate_layer(&layer, 1.0, &EvalContext::layer_default()).unwrap();
+    approx(ev.scale_x, 2.0, 1e-6);
+    let center = (ev.x + layer.width / 2.0, ev.y + layer.height / 2.0);
+    approx(center.0, 310.0, 1e-6);
+    approx(center.1, 190.0, 1e-6);
 }
 
 #[test]

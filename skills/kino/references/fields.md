@@ -133,8 +133,8 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `song_move {scene?, layer?, move, at, beats?, slice?} or {moves} or {move:"auto"}`
 - `match_color {scene?, layer? | layers?, to: layer | "dna" | "yt:<id>" | "file:<hash>", at?, optics?:true}` (alias `color_match`)
 - `match_cut {scene?, pair:"C1", at} or {from:{clip | layer, t?}, to:{clip | layer, t?}, at?}` (a cut where one shot carries into the next: [match-cuts](match-cuts.md))
-- `track {scene?, layer, at, point | box, name?}`
-- `pin {scene?, layer, to, offset?, scale?}`
+- `track {scene?, layer, at, point | box | surface: [x, y] | corners: [[x, y] x4], name?}` (`surface` and `corners`: flat ground, a wall, a sign, in perspective)
+- `pin {scene?, layer, to, offset?, scale?, fill?}`
 - `stabilize {scene?, layer, smooth?, zoom?}`
 - `add_side {scene?, side: floor|ceiling|back|left|right, at?, near?, far?, width?, tall?, bottom?, x?, layer?, name?, start?, duration?, …properties}` (one side of a place a camera layer looks into; `layer` lays a text or picture there: [places](places.md))
 - `stand {scene?, layer, on?, at?: [x, z], tall?, turn?, shadow?:0.45, color?, soft?:0.12, fall?: [0.4, -0.5], mirror?:0, mirrorBlur?:0}` (a figure's feet on that floor, with its shadow and reflection; `on` may be a layer whose program [draws a place](drawn-places.md))

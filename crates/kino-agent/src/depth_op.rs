@@ -283,19 +283,7 @@ fn picture_of(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 /// Runs the helper over the job's frames and keeps what it says. Answers frames and shots.
 fn measure(job: Job) -> Result<(usize, usize), String> {
     let mut next = pictures(&job)?;
-    let mut child = Command::new(&job.helper)
-        .arg("--depth")
-        .arg("--model")
-        .arg(&job.model)
-        .args([
-            "--width",
-            &WIDTH.to_string(),
-            "--height",
-            &HEIGHT.to_string(),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let mut child = helper_command(&job.helper, &job.model)
         .spawn()
         .map_err(|e| format!("the kino-cutout helper did not start: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("the helper took no input")?;
@@ -304,14 +292,8 @@ fn measure(job: Job) -> Result<(usize, usize), String> {
     let (sent, wanted) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
     let feeder = std::thread::spawn(move || -> Result<(), String> {
         while let Some(rgba) = next()? {
-            let bgra: Vec<u8> = rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|p| [p[2], p[1], p[0], p[3]])
-                .collect();
             // A helper that stopped says why itself.
-            if stdin.write_all(&bgra).is_err() || sent.send(rgba).is_err() {
+            if stdin.write_all(&bgra(&rgba)).is_err() || sent.send(rgba).is_err() {
                 break;
             }
         }
@@ -325,12 +307,7 @@ fn measure(job: Job) -> Result<(usize, usize), String> {
         let mut count = 0;
         while stdout.read_exact(&mut bytes).is_ok() {
             let picture = wanted.recv().map_err(|_| "the helper answered too often")?;
-            let mut frame: Vec<f32> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| half::f16::from_le_bytes(*b).to_f32())
-                .collect();
+            let mut frame = floats(&bytes);
             steady.next(count, &mut frame, &picture);
             out.push(&frame).map_err(saving)?;
             count += 1;
@@ -387,6 +364,75 @@ async fn model(svc: &AgentService) -> Result<(PathBuf, bool), String> {
             .map_err(|e| format!("depth could not fetch its model: {e}. Try again."))?;
     }
     Ok((folder, true))
+}
+
+/// How near everything is in one frame of a clip (0 is out of reach), with the grid's width and
+/// height: `track {surface}` finds the flat ground or wall in it.
+pub(crate) async fn nearness_at(
+    svc: &AgentService,
+    media: PathBuf,
+    second: f64,
+) -> Result<(Vec<f32>, usize, usize), String> {
+    let (helper, _) = cutout_helper(svc, "Finding a surface", "track")?;
+    let (model, _) = model(svc).await?;
+    let read = move || -> Result<Vec<f32>, String> {
+        let options = PipeDecodeOptions {
+            width: Some(WIDTH),
+            height: Some(HEIGHT),
+            start_secs: Some(second),
+            ..PipeDecodeOptions::default()
+        };
+        let config = kino_render_gpu::FfmpegPipeConfig::default();
+        let mut decoder =
+            FfmpegPipeDecoder::open(&config, &media, &options).map_err(|e| e.to_string())?;
+        let picture = (decoder.read_next_frame().map_err(|e| e.to_string())?)
+            .ok_or("the clip has no frame at that second")?;
+        drop(decoder);
+        let mut child = helper_command(&helper, &model)
+            .spawn()
+            .map_err(|e| format!("the kino-cutout helper did not start: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("the helper took no input")?;
+        // A helper that stopped says why itself.
+        let _ = stdin.write_all(&bgra(&picture.data));
+        drop(stdin);
+        let ended = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !ended.status.success() || ended.stdout.len() < PIXELS * 2 {
+            let said = String::from_utf8_lossy(&ended.stderr);
+            let said: String = said.trim().chars().take(300).collect();
+            return Err(format!("the kino-cutout helper stopped: {said}"));
+        }
+        Ok(floats(&ended.stdout[..PIXELS * 2]))
+    };
+    let near = tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok((near, WIDTH as usize, HEIGHT as usize))
+}
+
+fn helper_command(helper: &std::path::Path, model: &std::path::Path) -> Command {
+    let mut command = Command::new(helper);
+    command
+        .arg("--depth")
+        .arg("--model")
+        .arg(model)
+        .args(["--width", &WIDTH.to_string()])
+        .args(["--height", &HEIGHT.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn bgra(rgba: &[u8]) -> Vec<u8> {
+    let pixels = rgba.as_chunks::<4>().0.iter();
+    pixels.flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()
+}
+
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    let halves = bytes.as_chunks::<2>().0.iter();
+    halves
+        .map(|b| half::f16::from_le_bytes(*b).to_f32())
+        .collect()
 }
 
 pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, String> {

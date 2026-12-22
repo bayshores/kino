@@ -1150,7 +1150,7 @@ pub fn check_track_lost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                     .with_item(layer.id.clone())
                     .with_span(start, last_bad)
                     .with_fix(FixSpec::hint(
-                        "Re-track or unpin during the low-confidence stretch.",
+                        "Track it again, or end or fade the pinned layer before that stretch.",
                     )),
                 );
                 break;
@@ -1173,7 +1173,7 @@ pub fn check_track_lost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding
                 .with_item(layer.id.clone())
                 .with_span(start, last_bad)
                 .with_fix(FixSpec::hint(
-                    "Re-track or unpin during the low-confidence stretch.",
+                    "Track it again, or end or fade the pinned layer before that stretch.",
                 )),
             );
         }
