@@ -8,8 +8,11 @@ use kino_anim::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EffectKind, EvalContext, ExpandComponentsOptions,
     PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
     evaluate_layer, expand_components, is_animation_enabled, loops, mask_style, media_frame_state,
-    resolve_playback, runs_on, total_unit_delay, unit_delay, visible_by_operations,
+    resolve_playback, runs_on, scene_camera, total_unit_delay, unit_delay, visible_by_operations,
 };
+use kino_geom::camera::{CameraState, camera_dof_blur_px};
+use kino_geom::room::{seen_by, turn_in_room};
+use kino_geom::tilt::{TiltState, has_tilt};
 use kino_geom::{Affine2D, LayerTransform, layer_matrix, parse_hex_color};
 use kino_schema::{
     Animation, AnimationFillMode, ClipLink, Cue, CueKind, Document, EasingSpec, Layer, LayerRole,
@@ -94,6 +97,9 @@ pub struct ViewItem {
     pub role: Option<String>,
     pub perpetual: bool,
     pub scene_camera: bool,
+    /// Stands in a place the scene's camera moves through, so its boxes are where the camera
+    /// shows it and moving it on the canvas is not how to place it.
+    pub in_room: bool,
     pub loops: bool,
     pub allow_overlap: bool,
     pub blend_mode: String,
@@ -233,6 +239,9 @@ struct LocalEval {
     text_index: i16,
     line_set: i16,
     visible: bool,
+    z: f64,
+    /// How it is turned in the room its scene's camera looks at.
+    tilt: Option<TiltState>,
     #[allow(dead_code)]
     width: f64,
     #[allow(dead_code)]
@@ -1152,24 +1161,69 @@ fn font_facts_for(layer: &Layer, fonts: Option<&FontRegistry>) -> Option<FontFac
     })
 }
 
+fn world_corners(matrix: &Affine2D, rect: Rect) -> [[f64; 2]; 4] {
+    [
+        (rect.x0, rect.y0),
+        (rect.x1, rect.y0),
+        (rect.x1, rect.y1),
+        (rect.x0, rect.y1),
+    ]
+    .map(|(x, y)| {
+        let p = matrix.transform_point(x, y);
+        [p.x, p.y]
+    })
+}
+
+fn box_of(points: &[[f64; 2]]) -> Rect {
+    let start = Rect::new(
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    points.iter().fold(start, |b, [x, y]| {
+        Rect::new(b.x0.min(*x), b.y0.min(*y), b.x1.max(*x), b.y1.max(*y))
+    })
+}
+
 fn world_box(matrix: &Affine2D, rect: Rect) -> Rect {
-    let corners = [
-        matrix.transform_point(rect.x0, rect.y0),
-        matrix.transform_point(rect.x1, rect.y0),
-        matrix.transform_point(rect.x0, rect.y1),
-        matrix.transform_point(rect.x1, rect.y1),
-    ];
-    let mut x0 = f64::INFINITY;
-    let mut y0 = f64::INFINITY;
-    let mut x1 = f64::NEG_INFINITY;
-    let mut y1 = f64::NEG_INFINITY;
-    for p in corners {
-        x0 = x0.min(p.x);
-        y0 = y0.min(p.y);
-        x1 = x1.max(p.x);
-        y1 = y1.max(p.y);
-    }
-    Rect::new(x0, y0, x1, y1)
+    box_of(&world_corners(matrix, rect))
+}
+
+/// Where the scene's camera shows a layer's corners: the box, how large it is drawn beside its
+/// own size, the slant of its top edge and the blur of its lens. None when it is behind the eye.
+fn through_camera(
+    camera: &CameraState,
+    (width, height): (f64, f64),
+    corners: [[f64; 2]; 4],
+    middle: [f64; 2],
+    z: f64,
+    tilt: Option<&TiltState>,
+) -> Option<(Rect, f64, f64, f64)> {
+    let turned = tilt.map(turn_in_room);
+    let placed = corners.map(|[x, y]| {
+        let flat = [x - middle[0], y - middle[1], 0.0, 1.0];
+        let [dx, dy, dz, _] = turned
+            .as_ref()
+            .map_or(flat, |turn| turn.transform_vec4(flat));
+        [middle[0] + dx, middle[1] + dy, z + dz]
+    });
+    let seen = seen_by(camera, width, height, &placed)?;
+    let rect = box_of(&seen.outline);
+    // Far off the frame is far enough: a floor under the eye has no end.
+    let keep = |v: f64, size: f64| v.clamp(-4.0 * size, 5.0 * size);
+    let rect = Rect::new(
+        keep(rect.x0, width),
+        keep(rect.y0, height),
+        keep(rect.x1, width),
+        keep(rect.y1, height),
+    );
+    let slant = match seen.outline.as_slice() {
+        [a, b, ..] => (b[1] - a[1]).atan2(b[0] - a[0]),
+        _ => 0.0,
+    };
+    let blur = camera_dof_blur_px(camera, z, height);
+    Some((rect, seen.scale, slant, blur))
 }
 
 fn local_matrix_of(layer: &Layer) -> Affine2D {
@@ -1678,6 +1732,13 @@ fn eval_local_state(
         text_index,
         line_set: line_set_idx,
         visible: shown,
+        z: finite(state.z, 0.0),
+        tilt: Some(TiltState {
+            rotate_x: state.rotate_x.unwrap_or(0.0),
+            rotate_y: state.rotate_y.unwrap_or(0.0),
+            ..TiltState::default()
+        })
+        .filter(has_tilt),
         width: finite(state.width, 0.0),
         height: finite(state.height, 0.0),
     }
@@ -2056,6 +2117,20 @@ pub fn create_check_view(
         })
         .collect();
 
+    // What the scene's camera shows of each layer is where the checks look; a flat layer, and all
+    // in it, stays on the canvas.
+    let rig = (document.scenes.iter())
+        .find(|s| s.id == scene_id)
+        .filter(|s| (s.layers.iter()).any(|l| l.layer_type == LayerType::Camera && l.visible));
+    let cameras: Vec<Option<CameraState>> = (times.iter())
+        .map(|t| scene_camera(rig?, *t, fonts_opt).ok().flatten())
+        .collect();
+    let mut in_room = Vec::with_capacity(ordered_layers.len());
+    for (z, layer) in ordered_layers.iter().enumerate() {
+        let parent: bool = parent_indices[z].is_none_or(|pz| in_room[pz]);
+        in_room.push(parent && !layer.flat && layer.id != BACKGROUND_OWNER_ID);
+    }
+
     // Phase 3: Parallelize world-transform & opacity propagation across timestamps using `rayon`.
     // For each timestamp `t_idx`, iterate items in paint order (0..num_items).
     let num_items = ordered_layers.len();
@@ -2078,6 +2153,7 @@ pub fn create_check_view(
             let mut matrices = vec![Affine2D::IDENTITY; num_items];
             let mut alphas = vec![0.0_f64; num_items];
             let mut blurs = vec![0.0_f64; num_items];
+            let mut depths = vec![0.0_f64; num_items];
             let mut out = Vec::with_capacity(num_items);
 
             for z in 0..num_items {
@@ -2097,10 +2173,12 @@ pub fn create_check_view(
                 alphas[z] = alpha;
                 blurs[z] = blur;
 
-                let wb = match local.parent_space_box {
-                    Some(pbox) => world_box(&p_mat, pbox),
-                    None => world_box(&world_mat, local.local_box),
+                let corners = match local.parent_space_box {
+                    Some(pbox) => world_corners(&p_mat, pbox),
+                    None => world_corners(&world_mat, local.local_box),
                 };
+                let mut wb = box_of(&corners);
+                depths[z] = local.z + parent_indices[z].map_or(0.0, |pz| depths[pz]);
                 let m = world_mat.0;
                 let pm = p_mat.0;
                 let p_scale = (pm[0] * pm[3] - pm[1] * pm[2]).abs().sqrt();
@@ -2110,12 +2188,27 @@ pub fn create_check_view(
                 };
                 let blur = p_blur + local.local_blur + local.local_smear * scale;
                 blurs[z] = blur;
-                let turn = m[1].atan2(m[0]);
-                let drawn_opacity = if ordered_layers[z].is_mask {
+                let mut turn = m[1].atan2(m[0]);
+                let mut drawn_opacity = if ordered_layers[z].is_mask {
                     0.0
                 } else {
                     alpha
                 };
+                let (mut scale, mut blur) = (scale, blur);
+                if let Some(camera) = cameras[t_idx].as_ref().filter(|_| in_room[z]) {
+                    let middle = world_mat.transform_point(local.width * 0.5, local.height * 0.5);
+                    let size = (expanded.width, expanded.height);
+                    let middle = [middle.x, middle.y];
+                    let tilt = local.tilt.as_ref();
+                    match through_camera(camera, size, corners, middle, depths[z], tilt) {
+                        Some((rect, larger, slant, lens)) => {
+                            (wb, turn) = (rect, slant);
+                            scale *= larger;
+                            blur = blur * larger + lens;
+                        }
+                        None => drawn_opacity = 0.0,
+                    }
+                }
 
                 out.push(WorldSample {
                     x0: wb.x0 as f32,
@@ -2173,8 +2266,10 @@ pub fn create_check_view(
         let sw = stroke_weight(layer);
         let painted =
             is_media || fill.as_ref().is_some_and(|f| fill_alpha(f, false) > 0.05) || sw > 0.0;
-        let opaque =
-            (is_media && !keyed) || fill.as_ref().is_some_and(|f| fill_alpha(f, true) >= 0.5);
+        // In a room, what hides what goes by depth, and a turned floor fills only part of its box.
+        let by_depth = in_room[z] && cameras.iter().any(Option::is_some);
+        let opaque = !by_depth
+            && ((is_media && !keyed) || fill.as_ref().is_some_and(|f| fill_alpha(f, true) >= 0.5));
         let paint_alpha = if !is_media {
             fill.as_ref().map(|f| fill_alpha(f, true))
         } else {
@@ -2320,6 +2415,7 @@ pub fn create_check_view(
             kind: kind_str,
             role,
             perpetual: layer.perpetual == Some(true),
+            in_room: by_depth,
             scene_camera: layer
                 .extra
                 .get("sceneCamera")

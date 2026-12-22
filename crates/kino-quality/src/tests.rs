@@ -4957,3 +4957,36 @@ fn the_light_around_letters_leaves_the_letters_out() {
     let all = crate::pixels::light_around(&lights, &[true; 25], 5, 1);
     assert!(all(12).is_none());
 }
+
+#[test]
+fn a_layer_in_a_place_is_judged_where_the_camera_shows_it() {
+    let (mut doc, mut scene) = make_doc_and_scene(3.0);
+    // Too close to the left edge, until the camera goes there.
+    let word = make_text_layer("word", "SLIP", 10.0, 480.0, 120.0, 0.0, 3.0, 3.0);
+    let mut camera = create_layer(LayerType::Camera);
+    camera.id = "camera".to_string();
+    camera.camera = Some(kino_schema::CameraSpec::default());
+    let options = CheckOptions {
+        codes: Some(vec!["off_canvas".to_string(), "safe_zone".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let mut found = |camera_x: f64, flat: bool| {
+        let (mut camera, mut word) = (camera.clone(), word.clone());
+        camera.x = camera_x;
+        word.flat = flat;
+        scene.layers = vec![camera, word];
+        doc.scenes = vec![scene.clone()];
+        let report = check_scene(&doc, &scene, &options, &CheckContext::new()).unwrap();
+        (report.findings, report.auto_fixes)
+    };
+    let (seen, _) = found(-700.0, false);
+    assert!(seen.is_empty(), "the camera looks right at it: {seen:?}");
+    let (flat, _) = found(-700.0, true);
+    assert!(!flat.is_empty(), "a flat layer stays on the canvas");
+    let (missed, fixes) = found(0.0, false);
+    assert!(!missed.is_empty(), "the camera looks past it");
+    assert!(
+        fixes.iter().all(|fix| !fix.auto),
+        "no canvas place helps it: {fixes:?}"
+    );
+}

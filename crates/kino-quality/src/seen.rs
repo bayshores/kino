@@ -107,6 +107,21 @@ fn meet(
     })
 }
 
+/// Whether a fix puts something at a place on the canvas.
+fn places(fix: Option<&FixSpec>) -> bool {
+    matches!(
+        fix,
+        Some(
+            FixSpec::Move { .. }
+                | FixSpec::Transform { .. }
+                | FixSpec::Item { .. }
+                | FixSpec::Reorder { .. }
+                | FixSpec::Plate { .. }
+                | FixSpec::Group { .. }
+        )
+    )
+}
+
 /// Whether a finding stands. One about two layers in one place is looked at in the drawn picture
 /// when a program or an opaque layer has a say in it, and left out when it cannot be. A fix that
 /// was worked out from the project alone is never applied by itself to such a layer.
@@ -119,6 +134,23 @@ pub(crate) fn stands(
     let Some(item) = named(&finding.item_id) else {
         return true;
     };
+    if item.in_room {
+        // A camera that passes a layer crops, grows and pans it on purpose, and what stands in
+        // front there is a matter of depth.
+        let passing = ["judder", "crop_no_subject", "lone_zoom", "narrow_window"];
+        let depth = named(&finding.other_id).is_some_and(|other| other.in_room);
+        if passing.contains(&finding.rule.as_str())
+            || (depth && finding.rule == "overlay_covers_subject")
+        {
+            return false;
+        }
+        // Canvas places worked out from the picture mean nothing to a layer in a place.
+        if places(finding.fix.as_ref()) {
+            finding.fix = Some(FixSpec::hint(
+                "Move the camera, or the layer in the place (x, y, translateZ), and look again.",
+            ));
+        }
+    }
     let from = finding.at.map_or(0, |at| view.frame_at(at));
     let to = finding.until.map_or(from, |at| view.frame_at(at)).max(from);
     let in_doubt = |item: &ViewItem| (from..=to).any(|index| in_doubt(view, item, index));
@@ -163,18 +195,7 @@ pub(crate) fn stands(
             });
         }
     }
-    let placed = matches!(
-        finding.fix,
-        Some(
-            FixSpec::Move { .. }
-                | FixSpec::Transform { .. }
-                | FixSpec::Item { .. }
-                | FixSpec::Reorder { .. }
-                | FixSpec::Plate { .. }
-                | FixSpec::Group { .. }
-        )
-    );
-    if placed
+    if places(finding.fix.as_ref())
         && (in_doubt(item) || feeds_a_program(view, item))
         && let Some(fix) = finding.fix.as_mut()
     {

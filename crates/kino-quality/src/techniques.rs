@@ -898,6 +898,10 @@ fn transition_at(
     {
         return Some("glitch-hit");
     }
+    // The camera's own travel grows and pans what stands in its place: that is no transition.
+    if a.in_room || b.in_room {
+        return None;
+    }
     if scale_change(a, before.0, before.1, false) >= 1.25
         || scale_change(b, after.0, after.1, true) >= 1.25
     {

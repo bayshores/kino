@@ -104,8 +104,17 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         let fit = object_fit_of(view.layer_of(&item.id));
         let mut worst = 0.0_f64;
         let mut worst_idx = 0usize;
+        // What the camera flies past is huge for a moment nobody can study: only a size it keeps
+        // for a while counts there.
+        let kept = if item.in_room {
+            (0.3 * view.fps).round() as usize
+        } else {
+            0
+        };
+        let mut lately = std::collections::VecDeque::with_capacity(kept + 1);
         for (i, &op) in item.samples.opacity.iter().enumerate() {
             if op < 0.25 || has_heavy_blur(view, item, i) {
+                lately.clear();
                 continue;
             }
             let b = box_at(item, i);
@@ -121,6 +130,12 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
             } else {
                 rx.max(ry)
             };
+            lately.push_back(ratio);
+            if lately.len() <= kept {
+                continue;
+            }
+            let ratio = lately.iter().copied().fold(f64::MAX, f64::min);
+            lately.pop_front();
             if ratio > worst {
                 worst = ratio;
                 worst_idx = i;

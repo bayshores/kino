@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use crate::camera::{CameraState, camera_focal_distance};
+use crate::camera::{CameraState, camera_focal_distance, camera_view_matrix};
 use crate::tilt::{Mat4, TiltState};
 
 /// How far off a card's plane still counts as on it, as a share of the size of the one it is held
@@ -103,6 +103,49 @@ pub fn eye_of(cam: &CameraState, scene_w: f64, scene_h: f64) -> Vec3 {
         scene_h * 0.5 + cam.y,
         cam.z - camera_focal_distance(scene_h, cam.fov_deg),
     ]
+}
+
+/// What the camera shows of a flat shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// The part in front of the eye, in screen pixels.
+    pub outline: Vec<[f64; 2]>,
+    /// How large its middle is drawn: 1 is its own size.
+    pub scale: f64,
+}
+
+/// The shape's corners as the camera shows them; None when all of it is behind the eye.
+pub fn seen_by(cam: &CameraState, scene_w: f64, scene_h: f64, corners: &[Vec3]) -> Option<Seen> {
+    let view = camera_view_matrix(cam, scene_w, scene_h);
+    let focal = camera_focal_distance(scene_h, cam.fov_deg);
+    let near = focal * 0.02;
+    let points: Vec<Vec3> = (corners.iter())
+        .map(|[x, y, z]| {
+            let [x, y, z, _] = view.transform_vec4([*x, *y, *z, 1.0]);
+            [x, y, z]
+        })
+        .collect();
+    let mut front: Vec<Vec3> = Vec::with_capacity(points.len() + 1);
+    for (i, a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        if a[2] >= near {
+            front.push(*a);
+        }
+        if (a[2] >= near) != (b[2] >= near) {
+            let share = (near - a[2]) / (b[2] - a[2]);
+            front.push([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * share));
+        }
+    }
+    let depth = front.iter().map(|p| p[2]).sum::<f64>() / front.len().max(1) as f64;
+    (depth.is_finite() && depth >= near).then(|| Seen {
+        outline: (front.iter())
+            .map(|p| {
+                let at = |v: f64, size: f64| size * 0.5 + v * focal / p[2];
+                [at(p[0], scene_w), at(p[1], scene_h)]
+            })
+            .collect(),
+        scale: focal / depth,
+    })
 }
 
 /// Whether `a` is all on the eye's side of `b` (`Greater`), all behind it (`Less`), or neither.
@@ -245,6 +288,25 @@ mod tests {
     }
 
     const EYE: Vec3 = [500.0, 300.0, -1000.0];
+
+    #[test]
+    fn a_floor_is_seen_up_to_its_horizon_and_a_card_behind_the_eye_is_not() {
+        let cam = CameraState {
+            fov_deg: 60.0,
+            ..CameraState::default()
+        };
+        let see = |card: Card| seen_by(&cam, 1920.0, 1080.0, &card.corners());
+        // At z 0 a card is where it lies; twice as far off it is half as large.
+        let focal = camera_focal_distance(1080.0, 60.0);
+        let near = see(card(100.0, 200.0, 0.0, [300.0, 100.0], 0.0)).expect("in front");
+        assert!((near.outline[0][0] - 100.0).abs() < 1e-6 && (near.scale - 1.0).abs() < 1e-9);
+        let far = see(card(960.0, 540.0, focal, [300.0, 100.0], 0.0)).expect("in front");
+        assert!((far.outline[2][0] - 1110.0).abs() < 1e-6, "{far:?}");
+        // A floor under the eye that runs behind it: all of what shows is under the horizon.
+        let floor = see(card(-3040.0, -3200.0, 2000.0, [8000.0, 8000.0], 90.0)).expect("in front");
+        assert!(floor.outline.iter().all(|p| p[1] > 540.0), "{floor:?}");
+        assert_eq!(see(card(0.0, 0.0, -2000.0, [300.0, 100.0], 0.0)), None);
+    }
 
     #[test]
     fn a_floor_is_level_runs_away_from_the_eye_and_goes_under_what_stands_on_it() {

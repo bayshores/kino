@@ -4,6 +4,7 @@
 ,{"op":"add_layer","layerType":"text","name":"title","properties":{"text":"Hello","x":120,"y":120,"fontSize":96,"fill":"#ffffff"},"start":0.5,"duration":3}
 ,{"op":"add_scene","properties":{"name":"End card","width":1920,"height":1080,"duration":4,"background":"#111111"}}
 ,{"op":"add_sequence","properties":{"name":"Whole film"},"scenes":["Scene 1","End card"],"transition":{"type":"crossfade","duration":0.5}}
+,{"op":"add_side","side":"floor","name":"ground","y":900,"near":-900,"far":6000,"fill":"#2a2f3a"}
 ,{"op":"align","layers":["title","subtitle"],"to":"center"}
 ,{"op":"align_layers","layers":["title","subtitle"],"align":"left"}
 ,{"op":"apply_easing","name":"My easing","animationIds":["A1","A2"]}
@@ -93,6 +94,7 @@
 ,{"op":"song_move","move":"auto"}
 ,{"op":"source","name":"brief","text":"The words the person sent, as they wrote them"}
 ,{"op":"splatter","name":"splat","x":600,"y":300,"width":500,"height":400,"drops":14,"color":"#ff5a36"}
+,{"op":"stand","layer":"photo","on":"card","shadow":0.6}
 ,{"op":"split_image","layer":"photo","boxes":[{"name":"menu","rect":[0,0,100,12]},{"name":"chart","rect":[10,30,80,50]}]}
 ,{"op":"split_layer","layer":"clip","at":2.5}
 ,{"op":"stabilize","layer":"clip","smooth":1}
