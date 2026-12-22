@@ -30,9 +30,9 @@ kino cannot tell the two apart; you look at the clip and say it.
 - `from`, `to`: scene seconds, for one line of a longer voice. A call takes up to 40 s.
 - `mouth`: for drawn faces Apple Vision does not find. `box` is `[x, y, width, height]` in percent
   of the source frame, from under the nose to the chin and a little wider than the open mouth;
-  `at` is the file second you read it at. `point` works too. kino follows the box and measures how
-  much darker or different it is from its closed look, so pick a second where the mouth is plain
-  to see.
+  `at` is the file second you read it at. `point` works too. kino follows the box and measures
+  the dark or red patch in it, so pick a second where the mouth is plain to see, inside the shot
+  the clip plays most (only that shot is read).
 
 ## What it writes
 
@@ -62,4 +62,6 @@ where the lips should meet. Check that SHUT frames are shut, and that the head d
 
 - Twitching: give it more of the same shot to choose from (a longer clip, or a calmer shot).
 - Closed frames look open: give `mouth` a tighter box.
-- Two shots in the clip: only the longest is used; `split_layer` at the cut first.
+- A black beard or dark shading around the lips can read backward (a wide red mouth counted as
+  shut, with high numbers in the receipt): trust the pictures, and use another shot.
+- Two shots in the clip: only the one it plays most is used; `split_layer` at the cut first.

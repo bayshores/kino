@@ -28,7 +28,7 @@ use crate::track_op::{
     track_size,
 };
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const MOST_KEPT: usize = 60;
 pub(crate) const MAX_FPS: f64 = 30.0;
 /// The longest stretch of a file one curve reads.
@@ -628,12 +628,11 @@ impl Crop {
     /// Drawn outlines are thin, so one pass of thinning removes them.
     fn mouth_patch(&self) -> f64 {
         let (w, h) = (self.width, self.height);
-        let middle = |channel: usize| {
-            let mut values: Vec<u8> = self.pixels.iter().map(|p| p[channel]).collect();
-            values.sort_unstable();
-            f64::from(values[values.len() / 2])
-        };
-        let skin = [middle(0), middle(1), middle(2)];
+        // The skin is the brighter part: a mouth wide open fills more than half of the box, and its
+        // own color taken as the skin would read it as closed.
+        let mut sorted: Vec<[u8; 3]> = self.pixels.clone();
+        sorted.sort_by(|a, b| luma(a).total_cmp(&luma(b)));
+        let skin = sorted[sorted.len() * 7 / 10].map(f64::from);
         let level = 0.114 * skin[0] + 0.587 * skin[1] + 0.299 * skin[2];
         let redness = |p: [f64; 3]| p[2] / p[1].max(1.0);
         let inside: Vec<bool> = self
@@ -732,6 +731,12 @@ mod tests {
         assert!(closed.0 < 0.05);
         assert!(read(10, dark).0 < read(30, dark).0 && read(10, dark).1 < read(30, dark).1);
         assert!(read(30, red).1 > 0.08, "a red mouth counts");
+        let tight = |tall| {
+            let box_ = [0.25, 0.1, 0.5, 0.8];
+            let crop = Crop::of(&face(tall, dark), (100, 100), box_).unwrap();
+            crop.mouth_patch()
+        };
+        assert!(tight(64) > tight(30), "a mouth that fills most of the box");
         // A box mostly outside the picture is not read.
         assert!(Crop::of(&face(0, dark), (100, 100), [0.9, 0.0, 0.5, 0.5]).is_none());
     }
