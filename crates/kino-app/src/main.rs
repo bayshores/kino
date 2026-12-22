@@ -555,13 +555,14 @@ fn run_desktop(opts: DesktopOptions) {
     };
 
     let app = gpui_platform::application();
-    let (link_tx, link_rx) = tokio::sync::mpsc::unbounded_channel::<kino_platform::DesktopLink>();
+    let (link_tx, link_rx) = tokio::sync::mpsc::unbounded_channel::<Arrival>();
+    let notice_tx = link_tx.clone();
     let link_rx = std::sync::Mutex::new(Some(link_rx));
 
     app.on_open_urls(move |urls| {
         for raw in urls {
             if let Some(link) = parse_desktop_link(&raw) {
-                let _ = link_tx.send(link);
+                let _ = link_tx.send(Arrival::Link(link));
             }
         }
     });
@@ -581,6 +582,19 @@ fn run_desktop(opts: DesktopOptions) {
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", QuitApp, None)]);
         cx.on_action(|_: &QuitApp, cx| cx.quit());
         cx.set_menus(build_app_menus());
+
+        // Clicks on notifications are answered by the engine, with or without a window; only one
+        // that asks for the app brings it forward. Set before launch ends, so the click that
+        // started kino arrives too.
+        if let Some(bridge) = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone()) {
+            let notice_tx = notice_tx.clone();
+            kino_platform::notify::on_notification_answer(move |answer| {
+                let notice_tx = notice_tx.clone();
+                bridge.answer_notice(answer, move |project_id| {
+                    let _ = notice_tx.send(Arrival::Project(project_id));
+                });
+            });
+        }
 
         // Keep the single-instance lock, loopback HTTP server (runtime.json), and Tokio
         // runtime powering LiveDesktopBridge alive for the full lifetime of the app.
@@ -638,9 +652,10 @@ fn run_desktop(opts: DesktopOptions) {
                 return;
             };
 
-            // Deliver any `kino://` links queued during launch and stay subscribed (zero-poll)
-            // for every link arriving while kino runs, opening the window again if it was closed.
-            while let Some(link) = rx.recv().await {
+            // Deliver any `kino://` links and notification clicks queued during launch and stay
+            // subscribed (zero-poll) for every one arriving while kino runs, opening the window
+            // again if it was closed.
+            while let Some(arrival) = rx.recv().await {
                 let shown = cx.update(workspace_window);
                 let window_handle = match shown {
                     Some(handle) => handle,
@@ -653,13 +668,24 @@ fn run_desktop(opts: DesktopOptions) {
                     cx.activate(true);
                     let _ = window_handle.update(cx, |view, window, cx| {
                         window.activate_window();
-                        view.handle_desktop_link(link, cx);
+                        match arrival {
+                            Arrival::Link(link) => view.handle_desktop_link(link, cx),
+                            Arrival::Project(id) if id.is_empty() => {}
+                            Arrival::Project(id) => view.open_project_by_id(id, cx),
+                        }
                     });
                 });
             }
         })
         .detach();
     });
+}
+
+/// Something outside the window that brings kino forward.
+enum Arrival {
+    Link(kino_platform::DesktopLink),
+    /// The project a notification was about; empty when it named none.
+    Project(String),
 }
 
 /// What a workspace window is opened with, at launch and again after it was closed.

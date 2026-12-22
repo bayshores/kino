@@ -45,16 +45,17 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::lanes::{HeldPart, SpokenLine, TimelineLanes};
+use crate::notices::{NoticeChange, NoticeSource, NoticeStep, NoticeView, Notices};
 use crate::state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, CREW_RECENT_SHOWN, ChatMessage, CheckSeverity,
-    CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab,
-    FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed, MediaItem, NeedOption,
-    NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView, OverlayState, PinnedStageNote,
-    PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter, QualityCheck, QueuedChatItem,
-    REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord, SavedRefView, SceneSummary,
-    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StopCheckpoint,
-    StoppedEdit, StoryboardShot, StudyingView, TimelineLayer, ToolCallItem, ViewerComment,
-    VoiceState, WorkStep, format_short_time,
+    CrewCallChip, CrewMember, DecisionKind, DecisionOption, DecisionPayload, DecisionTarget,
+    DockLayout, DrawerTab, FoundRef, InspectedFrame, InstalledStagePack, LayerKind, MaterialNeed,
+    MediaItem, NeedOption, NeedsItem, NewVideoPopover, NoteRow, NoteStatus, NotesView,
+    OverlayState, PinnedStageNote, PlanProgress, PlanStepItem, ProjectMeta, ProjectsFilter,
+    QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord,
+    SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
+    StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudyingView, TimelineLayer,
+    ToolCallItem, ViewerComment, VoiceState, WorkStep, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -178,12 +179,19 @@ pub enum UiCommand {
         quality: String,
     },
     CancelRender,
+    /// Answers one waiting question. An answer whose `target` no longer waits is refused.
     AnswerDecision {
+        target: DecisionTarget,
         kind: DecisionKind,
+        /// The option picked, counted from 0.
         choice_index: Option<usize>,
+        /// Yes, or no with `Some(false)`. `None` with no `choice_index` leaves a round of
+        /// options to the agent; for a stop or an approval it is refused.
         approved: Option<bool>,
         note: Option<String>,
     },
+    /// A share link was allowed outside the window: keep its address for the share list.
+    KeepShareLinks,
     SetApprovalPolicy {
         kind: String,
         policy: String,
@@ -824,10 +832,17 @@ struct BridgeRuntimeState {
     updater: Option<Arc<AppUpdater>>,
     /// The agents and the `kino` command; `None` for a one-off snapshot.
     links: Option<ConnectionWork>,
-    /// Each other project's waiting stop, keyed by its agent-state file's size and modified time.
-    elsewhere_stops: HashMap<String, CachedElsewhereStop>,
+    /// Each other project's waiting questions, keyed by its agent-state file's size and modified
+    /// time.
+    elsewhere_needs: HashMap<String, CachedElsewhereNeeds>,
+    /// What the system notifications have told so far.
+    notices: Notices,
+    /// Notifications to post or take away after the current command or event.
+    notice_outbox: NoticeChange,
+    /// Renders the person started in the window (at most `MAX_ASKED_RENDERS`, oldest dropped).
+    asked_renders: VecDeque<String>,
     /// Projects whose last note found no agent app to run it, with that app's name (at most
-    /// `MAX_ELSEWHERE_STOP_ENTRIES`, cleared when full; one leaves when a turn starts there).
+    /// `MAX_ELSEWHERE_ENTRIES`, cleared when full; one leaves when a turn starts there).
     agent_missing: HashMap<String, String>,
     /// True while a background task asks the agent apps for their models (one at a time).
     asking_models: Arc<std::sync::atomic::AtomicBool>,
@@ -1297,64 +1312,78 @@ fn parse_ref_title_and_strip(
     (title, strip.map(|p| p.display().to_string()))
 }
 
-/// Maximum other projects whose waiting stop is remembered (cleared when full).
-const MAX_ELSEWHERE_STOP_ENTRIES: usize = 256;
+/// Maximum other projects whose waiting questions are remembered (cleared when full).
+const MAX_ELSEWHERE_ENTRIES: usize = 256;
 
-/// A project's waiting stop as read from its agent-state file of this size and modified time.
+/// The most renders remembered as started in the window.
+const MAX_ASKED_RENDERS: usize = 16;
+
+/// The longest a notification waits for its picture.
+const NOTICE_PICTURE_WAIT: Duration = Duration::from_secs(4);
+
+/// A project's waiting questions as read from its agent-state file of this size and modified time.
 #[derive(Clone, Debug)]
-struct CachedElsewhereStop {
+struct CachedElsewhereNeeds {
     len: u64,
     modified: Option<SystemTime>,
-    stop: Option<(String, String)>,
+    needs: Vec<NeedsItem>,
 }
 
-/// The waiting stop (id, question) in an agent-state file, reading only its `stops`.
-fn waiting_stop_in_file(path: &Path) -> Option<(String, String)> {
-    #[derive(Deserialize)]
-    struct StopsOnly {
+/// The waiting questions in an agent-state file, reading only its `stops` and `tries`.
+fn needs_in_file(path: &Path, project_id: &str) -> Vec<NeedsItem> {
+    #[derive(Default, Deserialize)]
+    struct QuestionsOnly {
         #[serde(default)]
         stops: Vec<Value>,
+        #[serde(default)]
+        tries: Value,
     }
-    let bytes = std::fs::read(path).ok()?;
-    let parsed: StopsOnly = serde_json::from_slice(&bytes).ok()?;
+    let parsed: QuestionsOnly = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
     let state = AgentState {
         stops: parsed.stops,
+        extra: BTreeMap::from([("tries".to_string(), parsed.tries)]),
         ..AgentState::default()
     };
-    waiting_stop(&state).map(|s| (s.id, s.question))
+    waiting_questions(project_id, &state)
 }
 
 impl BridgeRuntimeState {
-    /// The waiting stop in another project, read again only when its agent-state file changed.
-    fn elsewhere_stop(&mut self, path: &Path, project_id: &str) -> Option<(String, String)> {
-        let meta = std::fs::metadata(path).ok()?;
+    /// The questions waiting in another project, read again only when its agent-state file
+    /// changed.
+    fn elsewhere_needs(&mut self, path: &Path, project_id: &str) -> Vec<NeedsItem> {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return Vec::new();
+        };
         let (len, modified) = (meta.len(), meta.modified().ok());
-        if let Some(hit) = self.elsewhere_stops.get(project_id)
+        if let Some(hit) = self.elsewhere_needs.get(project_id)
             && hit.len == len
             && hit.modified == modified
         {
-            return hit.stop.clone();
+            return hit.needs.clone();
         }
-        let stop = waiting_stop_in_file(path);
-        if self.elsewhere_stops.len() >= MAX_ELSEWHERE_STOP_ENTRIES {
-            self.elsewhere_stops.clear();
+        let needs = needs_in_file(path, project_id);
+        if self.elsewhere_needs.len() >= MAX_ELSEWHERE_ENTRIES {
+            self.elsewhere_needs.clear();
         }
-        self.elsewhere_stops.insert(
+        self.elsewhere_needs.insert(
             project_id.to_string(),
-            CachedElsewhereStop {
+            CachedElsewhereNeeds {
                 len,
                 modified,
-                stop: stop.clone(),
+                needs: needs.clone(),
             },
         );
-        stop
+        needs
     }
 
     /// Remembers whether `project_id`'s note found its agent app, for the Notes panel's row.
     fn note_agent_start(&mut self, project_id: &str, start: &AgentStart) {
         match start {
             AgentStart::Missing(label) => {
-                if self.agent_missing.len() >= MAX_ELSEWHERE_STOP_ENTRIES {
+                if self.agent_missing.len() >= MAX_ELSEWHERE_ENTRIES {
                     self.agent_missing.clear();
                 }
                 self.agent_missing
@@ -1368,7 +1397,10 @@ impl BridgeRuntimeState {
 
     fn new() -> Self {
         Self {
-            elsewhere_stops: HashMap::new(),
+            elsewhere_needs: HashMap::new(),
+            notices: Notices::default(),
+            notice_outbox: NoticeChange::default(),
+            asked_renders: VecDeque::new(),
             agent_missing: HashMap::new(),
             asking_models: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             settings_rev: 0,
@@ -1527,9 +1559,29 @@ impl LiveDesktopBridge {
                 &notify_bg,
                 LiveEvent::AgentModels(model_lists(&kept)),
             );
+            // What already waits when kino opens is not told in a notification.
+            let waiting = waiting_at_launch(&svc_bg, &mut bridge_state).await;
+            bridge_state.notices.observe(
+                &NoticeView {
+                    projects: &[],
+                    needs: &waiting,
+                    crew: &[],
+                    held: false,
+                    open_project_id: "",
+                },
+                Instant::now(),
+            );
 
             loop {
+                let quiet_at = bridge_state.notices.quiet_at();
                 tokio::select! {
+                    // Only while an agent has just stopped: an idle app sets no timer.
+                    () = tokio::time::sleep_until(quiet_at.unwrap_or_else(Instant::now).into()),
+                        if quiet_at.is_some() =>
+                    {
+                        let due = bridge_state.notices.due_quiet(Instant::now());
+                        bridge_state.notice_outbox.post.extend(due);
+                    }
                     maybe_cmd = cmd_rx.recv() => {
                         let Some(cmd) = maybe_cmd else {
                             break;
@@ -1548,15 +1600,18 @@ impl LiveDesktopBridge {
                         // handle_ui_command's sync while forwarding any render updates.
                         while let Ok(ev) = agent_events.try_recv() {
                             forward_render_event(&ev, &queue_bg, &notify_bg);
+                            tell_export(&svc_bg, &mut bridge_state, &ev).await;
                         }
                     }
                     event_res = agent_events.recv() => {
                         match event_res {
                             Ok(event) => {
                                 forward_render_event(&event, &queue_bg, &notify_bg);
+                                tell_export(&svc_bg, &mut bridge_state, &event).await;
                                 // Coalesce bursts of simultaneous service events into one sync.
                                 while let Ok(extra) = agent_events.try_recv() {
                                     forward_render_event(&extra, &queue_bg, &notify_bg);
+                                    tell_export(&svc_bg, &mut bridge_state, &extra).await;
                                 }
                                 emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg)
                                     .await;
@@ -1571,6 +1626,7 @@ impl LiveDesktopBridge {
                         }
                     }
                 }
+                send_notices(&svc_bg, &rt_bg, &mut bridge_state);
             }
 
             svc_bg.app_seen(-1);
@@ -1588,6 +1644,58 @@ impl LiveDesktopBridge {
     /// Sends a `UiCommand` to the background Tokio bridge (non-blocking, safe on GPUI main thread).
     pub fn send(&self, cmd: UiCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Carries out a click on a notification, with or without a window. `open` is called with a
+    /// project id when kino should come forward on that project: a click on the notification
+    /// itself, an answer whose question no longer waits, and anything that did not work. The id
+    /// is empty when the notification names no project.
+    pub fn answer_notice(
+        &self,
+        answer: kino_platform::notify::NotifyAnswer,
+        open: impl FnOnce(String) + Send + 'static,
+    ) {
+        let service = Arc::clone(&self.service);
+        let cmd_tx = self.cmd_tx.clone();
+        self.rt.spawn(async move {
+            let Some(step) = crate::notices::read_answer(&answer) else {
+                open(String::new());
+                return;
+            };
+            let project_id = step.project_id().to_string();
+            let done = match step {
+                NoticeStep::Open { .. } => false,
+                NoticeStep::Play { path, .. } => kino_platform::open_file(&path).is_ok(),
+                NoticeStep::ShowInFinder { path, .. } => {
+                    kino_platform::reveal_in_finder(&path).is_ok()
+                }
+                NoticeStep::Answer {
+                    target,
+                    kind,
+                    choice_index,
+                    approved,
+                    note,
+                } => {
+                    let answered = Box::pin(answer_decision_live(
+                        &service,
+                        &target,
+                        kind,
+                        choice_index,
+                        approved,
+                        note,
+                    ))
+                    .await;
+                    if answered.is_ok() && kind == DecisionKind::Approval && approved == Some(true)
+                    {
+                        let _ = cmd_tx.send(UiCommand::KeepShareLinks);
+                    }
+                    answered.is_ok()
+                }
+            };
+            if !done {
+                open(project_id);
+            }
+        });
     }
 
     /// Asks for the picture of one video in the videos list. It runs beside the command
@@ -2452,6 +2560,21 @@ async fn emit_full_sync(
 ) {
     let (state_patch, active_document) =
         Box::pin(build_workspace_snapshot_inner(service, bridge_state)).await;
+    let change = bridge_state.notices.observe(
+        &NoticeView {
+            projects: &state_patch.projects,
+            needs: &state_patch.needs_items,
+            crew: &state_patch.crew,
+            held: state_patch.held,
+            open_project_id: state_patch
+                .active_project
+                .as_ref()
+                .map_or("", |p| p.id.as_str()),
+        },
+        Instant::now(),
+    );
+    bridge_state.notice_outbox.post.extend(change.post);
+    bridge_state.notice_outbox.answered.extend(change.answered);
     push_event(
         queue,
         notify,
@@ -2460,6 +2583,140 @@ async fn emit_full_sync(
             active_document,
         },
     );
+}
+
+/// Everything that waits for the person as kino opens, in every project.
+async fn waiting_at_launch(
+    service: &AgentService,
+    bridge_state: &mut BridgeRuntimeState,
+) -> Vec<NeedsItem> {
+    let projects = service.store().list_projects().await.unwrap_or_default();
+    let mut out = pending_approvals(service, None);
+    for project in &projects {
+        let path = service.agent_state().state_file_path(&project.id);
+        out.extend(bridge_state.elsewhere_needs(&path, &project.id));
+    }
+    // What the open video also lists: material an agent asked for and edits it may not make.
+    let open_id = service
+        .current_project()
+        .read()
+        .or_else(|| projects.first().map(|p| p.id.clone()));
+    if let Some(pid) = open_id
+        && let Ok(state) = service.agent_state().read(&pid).await
+    {
+        out.extend(notes_needs(&pid, &project_notes_view(&state, &[])));
+    }
+    out
+}
+
+/// Posts what the last command or event brought and takes answered questions away. Nothing is
+/// posted with the setting off, without macOS's permission, or while kino is the front app.
+fn send_notices(
+    service: &Arc<AgentService>,
+    rt: &tokio::runtime::Handle,
+    bridge_state: &mut BridgeRuntimeState,
+) {
+    use kino_platform::notify;
+    let out = std::mem::take(&mut bridge_state.notice_outbox);
+    notify::withdraw_notifications(&out.answered);
+    if out.post.is_empty()
+        || !service.dashboard_state().settings().notify.quiet
+        || !notify::can_notify()
+    {
+        return;
+    }
+    let service = Arc::clone(service);
+    rt.spawn(async move {
+        for mut notice in out.post {
+            // The film as the videos list shows it: kept per revision, so mostly a file lookup.
+            if notice.kind != notify::NotifyKind::Quiet
+                && let Some(source) = NoticeSource::read(&notice.source)
+            {
+                let poster = kino_agent::look::list_poster(&service, source.project_id());
+                notice.picture = tokio::time::timeout(NOTICE_PICTURE_WAIT, poster)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten();
+            }
+            notify::post_notification(notice);
+        }
+    });
+}
+
+/// Queues the notification a finished or failed render brings, if it is one the person waits for.
+async fn tell_export(service: &AgentService, bridge_state: &mut BridgeRuntimeState, event: &Value) {
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    if !matches!(kind, "render_completed" | "render_failed") {
+        return;
+    }
+    let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or("");
+    let (job_id, project_id) = (text("jobId"), text("projectId"));
+    let asked_here = bridge_state.asked_renders.iter().any(|id| id == job_id);
+    let job = service.render_jobs().read().await.get(job_id).cloned();
+    let project = service
+        .store()
+        .get_project_readonly(project_id)
+        .await
+        .ok()
+        .flatten();
+    let name = project.as_ref().map_or("", |p| p.document.name.as_str());
+    let renders_dir = service.config().data_dir.join("renders");
+    let notice = export_notice(event, job.as_ref(), name, &renders_dir, asked_here);
+    bridge_state.notice_outbox.post.extend(notice);
+}
+
+/// The notification of a render that ended. An agent's own draft tells nothing: only a final
+/// render, one saved outside kino's renders folder, and one the person started count.
+fn export_notice(
+    event: &Value,
+    job: Option<&Value>,
+    project: &str,
+    renders_dir: &Path,
+    asked_here: bool,
+) -> Option<kino_platform::notify::Notification> {
+    let text = |from: &Value, key: &str| {
+        from.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let project_id = text(event, "projectId");
+    let job = job.unwrap_or(&Value::Null);
+    if job.get("previewFast").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let mut path = PathBuf::from(text(event, "outputPath"));
+    if path.as_os_str().is_empty() {
+        path = PathBuf::from(text(job, "outputPath"));
+    }
+    let outside = !path.as_os_str().is_empty() && !path.starts_with(renders_dir);
+    if !(asked_here || outside || text(job, "quality") == "final") {
+        return None;
+    }
+    if text(event, "type") == "render_failed" {
+        let error = text(event, "error");
+        return Some(crate::notices::failed_notice(&project_id, project, &error));
+    }
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let folder = path
+        .parent()
+        .filter(|_| outside)
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned());
+    let secs = event
+        .get("durationSecs")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    Some(crate::notices::saved_notice(
+        &project_id,
+        project,
+        &path,
+        folder.as_deref(),
+        secs,
+    ))
 }
 
 fn forward_render_event(
@@ -3480,6 +3737,12 @@ async fn handle_ui_command(
                 .await
             {
                 Ok(resp) => {
+                    if let Some(id) = resp.data.pointer("/job/id").and_then(Value::as_str) {
+                        while bridge_state.asked_renders.len() >= MAX_ASKED_RENDERS {
+                            bridge_state.asked_renders.pop_front();
+                        }
+                        bridge_state.asked_renders.push_back(id.to_string());
+                    }
                     let eta = resp
                         .data
                         .get("job")
@@ -3567,38 +3830,31 @@ async fn handle_ui_command(
         }
 
         UiCommand::AnswerDecision {
+            target,
             kind,
             choice_index,
             approved,
             note,
         } => {
-            let res = answer_decision_live(service, kind, choice_index, approved, note).await;
-            match res {
-                Ok(flash) => {
-                    // An allowed share link from an agent: the app keeps its URL (once, in memory).
-                    for entry in service.dashboard_state().approvals(None) {
-                        if entry.kind == "share-link"
-                            && let Some(link) = service.dashboard_state().take_share_link(&entry.id)
-                            && let Some(grant) = link
-                                .url
-                                .rsplit("/s/")
-                                .next()
-                                .and_then(|token| token.split('.').next())
-                        {
-                            bridge_state
-                                .session_share_urls
-                                .insert(grant.to_string(), link.url.clone());
-                            bridge_state.last_created_share_url = Some(link.url.clone());
-                        }
-                    }
-                    bridge_state.mark_storage_dirty();
-                    emit_full_sync(service, bridge_state, queue, notify).await;
-                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
-                }
-                Err(err) => {
-                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
-                }
+            let res =
+                answer_decision_live(service, &target, kind, choice_index, approved, note).await;
+            if res.is_ok() {
+                keep_share_links(service, bridge_state);
+                bridge_state.mark_storage_dirty();
             }
+            // After a refusal too: the window already left the question, so it shows what waits.
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            let flash = match res {
+                Ok(done) => LiveEvent::StatusFlash(done),
+                Err(why) => LiveEvent::ErrorFlash(why.to_string()),
+            };
+            push_event(queue, notify, flash);
+        }
+
+        UiCommand::KeepShareLinks => {
+            keep_share_links(service, bridge_state);
+            bridge_state.mark_storage_dirty();
+            emit_full_sync(service, bridge_state, queue, notify).await;
         }
 
         UiCommand::SetApprovalPolicy { kind, policy } => {
@@ -5107,43 +5363,101 @@ async fn rewind_chat_live(
     push_event(queue, notify, LiveEvent::StatusFlash(flash.to_string()));
 }
 
+/// Keeps the address of each share link the person allowed for an agent (told once, in memory).
+fn keep_share_links(service: &AgentService, bridge_state: &mut BridgeRuntimeState) {
+    for entry in service.dashboard_state().approvals(None) {
+        if entry.kind == "share-link"
+            && let Some(link) = service.dashboard_state().take_share_link(&entry.id)
+            && let Some(grant) = link
+                .url
+                .rsplit("/s/")
+                .next()
+                .and_then(|token| token.split('.').next())
+        {
+            bridge_state
+                .session_share_urls
+                .insert(grant.to_string(), link.url.clone());
+            bridge_state.last_created_share_url = Some(link.url.clone());
+        }
+    }
+}
+
+/// Why an answer was not taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AnswerError {
+    /// The question was already answered, replaced, or belongs to another project.
+    Stale,
+    Failed(String),
+}
+
+impl std::fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stale => f.write_str("That question no longer waits."),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Answers exactly the question `target` names, in its own project whichever one is open. A
+/// question that no longer waits is `Stale` and nothing changes; an answer that says neither yes,
+/// no nor which option is refused.
 async fn answer_decision_live(
     service: &AgentService,
+    target: &DecisionTarget,
     kind: DecisionKind,
     choice_index: Option<usize>,
     approved: Option<bool>,
     note: Option<String>,
-) -> Result<String, String> {
-    let pid = service
-        .current_project()
-        .read()
-        .ok_or_else(|| "No open project for decision.".to_string())?;
-    let note_str = note.unwrap_or_default();
+) -> Result<String, AnswerError> {
+    let failed = |what: &str, why: &dyn std::fmt::Display| {
+        AnswerError::Failed(format!("{what} failed: {why}"))
+    };
+    let unclear = || AnswerError::Failed("That answer did not say which one.".to_string());
+    let pid = target.project_id.as_str();
+    if pid.is_empty() || (target.item_id.is_empty() && kind != DecisionKind::Judge) {
+        return Err(AnswerError::Stale);
+    }
+    let note_str = note.unwrap_or_default().trim().to_string();
+    let decide = |id: &str, yes: bool| {
+        json!({
+            "action": if yes { "approve" } else { "reject" },
+            "project": pid,
+            "id": id,
+            "note": note_str,
+        })
+    };
+    let caller = || desktop_caller(Some(pid.to_string()));
 
     match kind {
         DecisionKind::Stop => {
+            let yes = approved.ok_or_else(unclear)?;
+            let done = if yes {
+                "Approved checkpoint."
+            } else {
+                "Sent revision request for checkpoint."
+            };
             let state = service
                 .agent_state()
-                .read(&pid)
+                .read(pid)
                 .await
-                .map_err(|e| format!("Read agent state failed: {e}"))?;
+                .map_err(|e| failed("Read agent state", &e))?;
 
             // Path 1: `stops::StopRecord` with `status == "waiting"`.
-            if let Some(stop) = waiting_stop(&state) {
-                let decision = match approved {
-                    Some(false) => StopDecision::Reject,
-                    _ if !note_str.trim().is_empty() => StopDecision::ApproveWithNotes,
-                    _ => StopDecision::Approve,
+            if waiting_stop(&state).is_some_and(|stop| stop.id == target.item_id) {
+                let decision = match (yes, note_str.is_empty()) {
+                    (false, _) => StopDecision::Reject,
+                    (true, false) => StopDecision::ApproveWithNotes,
+                    (true, true) => StopDecision::Approve,
                 };
-                let stop_id = stop.id.clone();
-                let note_opt = (!note_str.trim().is_empty()).then_some(note_str.as_str());
+                let note_opt = (!note_str.is_empty()).then_some(note_str.as_str());
                 // The project as it is now, as the agent's answer reads it: a waiting round that
                 // no longer stands settles first, and a board answer freezes the board it showed.
                 let entry = service
                     .store()
-                    .get_project_readonly(&pid)
+                    .get_project_readonly(pid)
                     .await
-                    .map_err(|e| format!("Read project failed: {e}"))?;
+                    .map_err(|e| failed("Read project", &e))?;
                 let doc = entry.as_ref().map(|entry| entry.document.as_ref());
                 let work = doc.map(kino_agent::stops::work_print);
                 let on = AnsweredOn {
@@ -5152,100 +5466,50 @@ async fn answer_decision_live(
                     work: work.as_deref(),
                 };
                 let settings = service.dashboard_state().settings();
-                let res = service
+                service
                     .agent_state()
-                    .update(&pid, |draft| {
-                        dashboard_answer(draft, &settings, &on, &stop_id, decision, note_opt)
+                    .update(pid, |draft| {
+                        dashboard_answer(draft, &settings, &on, &target.item_id, decision, note_opt)
                     })
                     .await
-                    .map_err(|e| format!("Save stop answer failed: {e}"))?;
-                res?;
+                    .map_err(|e| failed("Save stop answer", &e))?
+                    .map_err(AnswerError::Failed)?;
                 service.emit_event(json!({
                     "type": "stop_answered",
                     "projectId": pid,
-                    "id": stop_id,
-                    "approved": approved != Some(false),
+                    "id": target.item_id,
+                    "approved": yes,
                 }));
-                return Ok(if approved == Some(false) {
-                    "Sent revision request for checkpoint.".to_string()
-                } else {
-                    "Approved checkpoint.".to_string()
-                });
+                return Ok(done.to_string());
             }
 
             // Path 2: `notes` verb stop (`status == "open"`, id `"S1"`).
-            if let Some(open_id) = state.stops.iter().rev().find_map(|s| {
-                if s.get("status").and_then(Value::as_str) == Some("open") {
-                    s.get("id").and_then(Value::as_str).map(ToString::to_string)
-                } else {
-                    None
-                }
-            }) {
-                let action = if approved == Some(false) {
-                    "reject"
-                } else {
-                    "approve"
-                };
-                service
-                    .call(
-                        ToolVerb::Notes,
-                        json!({
-                            "action": action,
-                            "project": pid,
-                            "id": open_id,
-                            "note": note_str,
-                        }),
-                        desktop_caller(Some(pid.clone())),
-                    )
-                    .await
-                    .map_err(|e| format!("Could not answer stop: {e}"))?;
-                return Ok(if approved == Some(false) {
-                    "Sent revision request for checkpoint.".to_string()
-                } else {
-                    "Approved checkpoint.".to_string()
-                });
+            if open_notes_stop(&state)
+                .and_then(|stop| stop.get("id"))
+                .and_then(Value::as_str)
+                != Some(target.item_id.as_str())
+            {
+                return Err(AnswerError::Stale);
             }
-
-            Err("No waiting review checkpoint found.".to_string())
+            service
+                .call(ToolVerb::Notes, decide(&target.item_id, yes), caller())
+                .await
+                .map_err(|e| failed("Answer stop", &e))?;
+            Ok(done.to_string())
         }
 
         DecisionKind::Approval => {
-            let pending = service
-                .dashboard_state()
-                .approvals(Some(&pid))
-                .into_iter()
-                .find(|a| a.status == "pending")
-                .or_else(|| {
-                    service
-                        .dashboard_state()
-                        .approvals(None)
-                        .into_iter()
-                        .find(|a| a.status == "pending")
-                })
-                .ok_or_else(|| "No pending approval found.".to_string())?;
-            let action = if approved == Some(false) {
-                "reject"
-            } else {
-                "approve"
-            };
+            let yes = approved.ok_or_else(unclear)?;
             service
-                .call(
-                    ToolVerb::Notes,
-                    json!({
-                        "action": action,
-                        "project": pid,
-                        "id": pending.id,
-                        "note": note_str,
-                    }),
-                    desktop_caller(Some(pid.clone())),
-                )
+                .dashboard_state()
+                .get_approval(&target.item_id)
+                .filter(|a| a.status == "pending" && a.project_id.as_deref() == Some(pid))
+                .ok_or(AnswerError::Stale)?;
+            service
+                .call(ToolVerb::Notes, decide(&target.item_id, yes), caller())
                 .await
-                .map_err(|e| format!("Could not answer approval: {e}"))?;
-            Ok(if approved == Some(false) {
-                "Denied.".to_string()
-            } else {
-                "Approved.".to_string()
-            })
+                .map_err(|e| failed("Answer approval", &e))?;
+            Ok(if yes { "Approved." } else { "Denied." }.to_string())
         }
 
         DecisionKind::TrySketch
@@ -5254,60 +5518,61 @@ async fn answer_decision_live(
         | DecisionKind::Pick => {
             let state = service
                 .agent_state()
-                .read(&pid)
+                .read(pid)
                 .await
-                .map_err(|e| format!("Read agent state failed: {e}"))?;
-            let waiting_round = list_tries(&state)
+                .map_err(|e| failed("Read agent state", &e))?;
+            let round = list_tries(&state)
                 .into_iter()
-                .rev()
-                .find(|r| r.get("status").and_then(Value::as_str) == Some("waiting"))
-                .ok_or_else(|| "No waiting comparison found.".to_string())?;
-            let round_id = waiting_round
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let pick_val = if approved == Some(false) {
-                "none".to_string()
-            } else {
-                let letters = ["A", "B", "C", "D"];
-                letters
-                    .get(choice_index.unwrap_or(0))
-                    .copied()
-                    .unwrap_or("A")
-                    .to_string()
+                .find(|r| {
+                    r.get("id").and_then(Value::as_str) == Some(target.item_id.as_str())
+                        && r.get("status").and_then(Value::as_str) == Some("waiting")
+                })
+                .ok_or(AnswerError::Stale)?;
+            let (pick, done) = match (choice_index, approved) {
+                (_, Some(false)) if kind == DecisionKind::TryQuestion && !note_str.is_empty() => {
+                    ("other".to_string(), "Sent your answer.".to_string())
+                }
+                (_, Some(false)) => (
+                    "none".to_string(),
+                    "Asked Agent to try another direction.".to_string(),
+                ),
+                (Some(index), _) => {
+                    let letter = round
+                        .get("options")
+                        .and_then(|options| options.get(index))
+                        .and_then(|option| option.get("letter"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(unclear)?;
+                    (letter.to_string(), format!("Picked option {letter}."))
+                }
+                (None, None) => (
+                    "yours".to_string(),
+                    "Left this choice to the agent.".to_string(),
+                ),
+                (None, Some(true)) => return Err(unclear()),
             };
             let mut input = json!({
                 "action": "pick",
                 "project": pid,
-                "pick": pick_val,
+                "id": target.item_id,
+                "pick": pick,
             });
-            if !round_id.is_empty()
-                && let Some(map) = input.as_object_mut()
-            {
-                map.insert("id".to_string(), json!(round_id));
-            }
-            if !note_str.trim().is_empty()
-                && let Some(map) = input.as_object_mut()
-            {
-                map.insert("note".to_string(), json!(note_str.trim()));
+            if !note_str.is_empty() {
+                input["note"] = json!(note_str);
             }
             service
-                .call(ToolVerb::Notes, input, desktop_caller(Some(pid.clone())))
+                .call(ToolVerb::Notes, input, caller())
                 .await
-                .map_err(|e| format!("Could not submit pick: {e}"))?;
-            Ok(if pick_val == "none" {
-                "Asked Agent to try another direction.".to_string()
-            } else {
-                format!("Picked option {pick_val}.")
-            })
+                .map_err(|e| failed("Send pick", &e))?;
+            Ok(done)
         }
 
         DecisionKind::Judge => {
-            let winner = match choice_index {
-                Some(0) => "a",
-                Some(1) => "b",
-                _ => "same",
+            let (winner, done) = match (choice_index, approved) {
+                (Some(0), Some(true)) => ("a", "Picked take A."),
+                (Some(1), Some(true)) => ("b", "Picked take B."),
+                (None, None | Some(false)) => ("same", "Marked both takes equal."),
+                _ => return Err(unclear()),
             };
             service
                 .call(
@@ -5318,17 +5583,22 @@ async fn answer_decision_live(
                         "winner": winner,
                         "note": note_str,
                     }),
-                    desktop_caller(Some(pid.clone())),
+                    caller(),
                 )
                 .await
-                .map_err(|e| format!("Could not record comparison verdict: {e}"))?;
-            Ok(match winner {
-                "a" => "Picked take A.".to_string(),
-                "b" => "Picked take B.".to_string(),
-                _ => "Marked both takes equal.".to_string(),
-            })
+                .map_err(|e| failed("Record comparison verdict", &e))?;
+            Ok(done.to_string())
         }
     }
+}
+
+/// The newest stop an agent opened with `notes {action:"stop"}` that nobody answered yet.
+fn open_notes_stop(state: &AgentState) -> Option<&Value> {
+    state
+        .stops
+        .iter()
+        .rev()
+        .find(|s| s.get("status").and_then(Value::as_str) == Some("open"))
 }
 
 async fn build_workspace_snapshot_inner(
@@ -5593,27 +5863,7 @@ async fn build_workspace_snapshot_inner(
             })
             .unwrap_or_default();
         notes_view = project_notes_view(&agent_state, &chat_messages);
-        // What waits for the person here leads the needs list.
-        for need in notes_view.needs.iter().filter(|n| n.answered.is_none()) {
-            needs_items.push(NeedsItem {
-                id: need.id.clone(),
-                label: need.ask.clone(),
-                detail: "Material".to_string(),
-                kind: "material".to_string(),
-                project_id: pid.clone(),
-                elsewhere: false,
-            });
-        }
-        for item in &notes_view.stopped {
-            needs_items.push(NeedsItem {
-                id: item.id.clone(),
-                label: item.summary.clone(),
-                detail: "Stopped".to_string(),
-                kind: "stopped".to_string(),
-                project_id: pid.clone(),
-                elsewhere: false,
-            });
-        }
+        needs_items.extend(notes_needs(&pid, &notes_view));
 
         // Cached read-only data quality checks (zero writes to store/agent_state).
         if let Some(cached) = bridge_state.get_cached_checks(&pid, rev) {
@@ -5666,23 +5916,24 @@ async fn build_workspace_snapshot_inner(
         active_doc = Some(doc);
     }
 
-    // Stops waiting in the other projects: one stat each, a read only when a file changed.
+    // Questions waiting in the other projects: one stat each, a read only when a file changed.
     let open_id = active_project.as_ref().map(|p| p.id.as_str());
+    let asked = pending_approvals(service, None);
     for summary in active_summaries
         .iter()
         .filter(|p| Some(p.id.as_str()) != open_id)
     {
         let path = service.agent_state().state_file_path(&summary.id);
-        if let Some((stop_id, question)) = bridge_state.elsewhere_stop(&path, &summary.id) {
-            needs_items.push(NeedsItem {
-                id: stop_id,
-                label: question,
-                detail: summary.name.clone(),
-                kind: "stop".to_string(),
-                project_id: summary.id.clone(),
-                elsewhere: true,
-            });
-        }
+        let waiting = asked
+            .iter()
+            .filter(|need| need.project_id == summary.id)
+            .cloned()
+            .chain(bridge_state.elsewhere_needs(&path, &summary.id));
+        needs_items.extend(waiting.map(|need| NeedsItem {
+            detail: summary.name.clone(),
+            elsewhere: true,
+            ..need
+        }));
     }
 
     // Active crew presence across the workspace.
@@ -5946,9 +6197,9 @@ fn checks_from_findings(findings: &[Value]) -> Vec<QualityCheck> {
 /// The stage headline of a waiting stop: a few words, never the whole ask (the ask is written
 /// for the agent and can run past a thousand characters). A storyboard reads "Storyboard: 14
 /// shots, 0:30"; another stop keeps the first sentence of its ask.
-fn stop_headline(kind: &str, ask: &str) -> String {
+pub(crate) fn stop_headline(kind: &str, ask: &str) -> String {
     let first = ask.lines().next().unwrap_or("").trim();
-    if kind == "board" {
+    if kind == "board" || first.starts_with("The storyboard is ready") {
         // The ask opens "The storyboard is ready (C1): 14 shots, 30 s, 1920x1080, ...".
         let words: Vec<&str> = first
             .split([' ', ','])
@@ -6007,6 +6258,7 @@ fn project_open_decision(
     {
         return Some(DecisionPayload {
             kind: DecisionKind::Approval,
+            target: DecisionTarget::new(project_id, approval.id.clone()),
             question: if approval.summary.trim().is_empty() {
                 format!("Approve {}?", approval.verb)
             } else {
@@ -6028,6 +6280,7 @@ fn project_open_decision(
     if let Some(stop) = waiting_stop(agent_state) {
         return Some(DecisionPayload {
             kind: DecisionKind::Stop,
+            target: DecisionTarget::new(project_id, stop.id.clone()),
             question: stop_headline(stop.kind.as_str(), &stop.question),
             context_detail: stop_person_lines(&stop.question),
             options: Vec::new(),
@@ -6040,23 +6293,15 @@ fn project_open_decision(
             reject_label: Some("Redo".to_string()),
         });
     }
-    if let Some(open_stop) = agent_state
-        .stops
-        .iter()
-        .rev()
-        .find(|s| s.get("status").and_then(Value::as_str) == Some("open"))
-    {
-        let reason = open_stop
-            .get("reason")
-            .or_else(|| open_stop.get("question"))
-            .and_then(Value::as_str)
-            .unwrap_or("Checkpoint review requested");
+    if let Some(open_stop) = open_notes_stop(agent_state) {
+        let reason = notes_stop_ask(open_stop);
         let kind_str = open_stop
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("checkpoint");
         return Some(DecisionPayload {
             kind: DecisionKind::Stop,
+            target: DecisionTarget::new(project_id, value_id(open_stop)),
             question: stop_headline(kind_str, reason),
             context_detail: stop_person_lines(reason),
             options: Vec::new(),
@@ -6128,6 +6373,7 @@ fn project_open_decision(
 
         return Some(DecisionPayload {
             kind,
+            target: DecisionTarget::new(project_id, value_id(&round)),
             question,
             context_detail: None,
             options,
@@ -7601,14 +7847,20 @@ fn project_needs_items(
     project_id: &str,
     agent_state: &AgentState,
 ) -> Vec<NeedsItem> {
-    let mut out = Vec::new();
-    for a in service
+    let mut out = pending_approvals(service, Some(project_id));
+    out.extend(waiting_questions(project_id, agent_state));
+    out
+}
+
+/// The permissions agents wait for, in one project or in all (kept in memory by the engine).
+fn pending_approvals(service: &AgentService, project_id: Option<&str>) -> Vec<NeedsItem> {
+    service
         .dashboard_state()
-        .approvals(Some(project_id))
+        .approvals(project_id)
         .into_iter()
         .filter(|a| a.status == "pending")
-    {
-        out.push(NeedsItem {
+        .filter_map(|a| Some((a.project_id.clone()?, a)))
+        .map(|(project_id, a)| NeedsItem {
             id: a.id,
             label: if a.summary.trim().is_empty() {
                 format!("Approve {}", a.verb)
@@ -7617,46 +7869,102 @@ fn project_needs_items(
             },
             detail: format!("Action: {}", a.kind),
             kind: "approval".to_string(),
-            project_id: project_id.to_string(),
+            project_id,
             elsewhere: false,
-        });
-    }
+            options: Vec::new(),
+        })
+        .collect()
+}
+
+/// Material an agent asked for and edits it was stopped from making, in the open project.
+fn notes_needs(project_id: &str, notes_view: &NotesView) -> Vec<NeedsItem> {
+    let item = |id: &str, label: &str, kind: &str, detail: &str| NeedsItem {
+        id: id.to_string(),
+        label: label.to_string(),
+        detail: detail.to_string(),
+        kind: kind.to_string(),
+        project_id: project_id.to_string(),
+        elsewhere: false,
+        options: Vec::new(),
+    };
+    let asked = notes_view.needs.iter().filter(|n| n.answered.is_none());
+    asked
+        .map(|need| item(&need.id, &need.ask, "material", "Material"))
+        .chain(
+            notes_view
+                .stopped
+                .iter()
+                .map(|edit| item(&edit.id, &edit.summary, "stopped", "Stopped")),
+        )
+        .collect()
+}
+
+fn value_id(item: &Value) -> &str {
+    item.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+fn notes_stop_ask(stop: &Value) -> &str {
+    stop.get("reason")
+        .or_else(|| stop.get("question"))
+        .and_then(Value::as_str)
+        .unwrap_or("Checkpoint review requested")
+}
+
+/// The stop and the rounds of options one project waits on.
+fn waiting_questions(project_id: &str, agent_state: &AgentState) -> Vec<NeedsItem> {
+    let item = |id: String, label: String, detail: String, kind: &str| NeedsItem {
+        id,
+        label,
+        detail,
+        kind: kind.to_string(),
+        project_id: project_id.to_string(),
+        elsewhere: false,
+        options: Vec::new(),
+    };
+    let mut out = Vec::new();
     if let Some(stop) = waiting_stop(agent_state) {
-        out.push(NeedsItem {
-            id: stop.id,
-            label: stop.question,
-            detail: format!("Checkpoint: {}", stop.kind.as_str()),
-            kind: "stop".to_string(),
-            project_id: project_id.to_string(),
-            elsewhere: false,
-        });
+        let detail = format!("Checkpoint: {}", stop.kind.as_str());
+        out.push(item(stop.id, stop.question, detail, "stop"));
+    } else if let Some(stop) = open_notes_stop(agent_state) {
+        out.push(item(
+            value_id(stop).to_string(),
+            notes_stop_ask(stop).to_string(),
+            "Checkpoint".to_string(),
+            "stop",
+        ));
     }
     for round in list_tries(agent_state)
         .into_iter()
         .filter(|r| r.get("status").and_then(Value::as_str) == Some("waiting"))
     {
-        let id = round
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("try")
-            .to_string();
-        let label = round
-            .get("question")
-            .and_then(Value::as_str)
-            .unwrap_or("Pick a direction")
-            .to_string();
-        let kind = round
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("try")
-            .to_string();
+        let text = |key: &str, or: &str| {
+            round
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or(or)
+                .to_string()
+        };
+        let options = round
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|option| {
+                option
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Option")
+                    .to_string()
+            })
+            .collect();
         out.push(NeedsItem {
-            id,
-            label,
-            detail: "Waiting for your pick".to_string(),
-            kind,
-            project_id: project_id.to_string(),
-            elsewhere: false,
+            options,
+            ..item(
+                value_id(&round).to_string(),
+                text("question", "Pick a direction"),
+                "Waiting for your pick".to_string(),
+                &text("kind", "try"),
+            )
         });
     }
     out
@@ -9150,8 +9458,13 @@ mod tests {
         };
         fs::write(&path, stop("waiting")).expect("write state");
         let mut bridge = BridgeRuntimeState::new();
-        let first = bridge.elsewhere_stop(&path, "p2");
-        assert_eq!(first, Some(("S1".into(), "Approve the rough cut?".into())));
+        let first = bridge.elsewhere_needs(&path, "p2");
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].id.as_str(), first[0].kind.as_str()),
+            ("S1", "stop")
+        );
+        assert_eq!(first[0].label, "Approve the rough cut?");
         // Same size and modified time: the remembered answer, no read.
         let when = fs::metadata(&path)
             .and_then(|m| m.modified())
@@ -9162,14 +9475,18 @@ mod tests {
             .open(&path)
             .and_then(|f| f.set_modified(when))
             .expect("keep mtime");
-        assert_eq!(bridge.elsewhere_stop(&path, "p2"), first);
+        assert_eq!(bridge.elsewhere_needs(&path, "p2"), first);
         // The answered stop is longer on disk, so the file reads as changed.
         fs::write(&path, stop("approved")).expect("answer it");
-        assert_eq!(bridge.elsewhere_stop(&path, "p2"), None);
-        assert_eq!(
-            bridge.elsewhere_stop(&temp.path.join("missing.json"), "p3"),
-            None
-        );
+        assert!(bridge.elsewhere_needs(&path, "p2").is_empty());
+        let missing = temp.path.join("missing.json");
+        assert!(bridge.elsewhere_needs(&missing, "p3").is_empty());
+        // A round of options waits there too, with its names for the notification's buttons.
+        let round = json!({ "tries": [{ "id": "T1", "kind": "question", "status": "waiting",
+            "question": "Which ending?", "options": [{ "letter": "A", "name": "Ring out" }] }] });
+        fs::write(&path, round.to_string()).expect("ask a round");
+        let asked = bridge.elsewhere_needs(&path, "p2");
+        assert_eq!((asked[0].id.as_str(), asked[0].options.len()), ("T1", 1));
     }
 
     async fn wait_for_sync_until<F>(
@@ -9514,7 +9831,17 @@ mod tests {
                 assert_eq!(dec.question, "Which title cut?");
                 assert_eq!(dec.options.len(), 2);
 
+                // Neither another project's round nor a yes that names no option is an answer.
+                for (project, choice) in [("other", Some(0)), (pid.as_str(), None), (&pid, Some(7))]
+                {
+                    let target = DecisionTarget::new(project, dec.target.item_id.clone());
+                    let refused =
+                        answer_decision_live(&service, &target, dec.kind, choice, Some(true), None);
+                    assert!(refused.await.is_err());
+                }
+
                 bridge.send(UiCommand::AnswerDecision {
+                    target: dec.target.clone(),
                     kind: dec.kind,
                     choice_index: Some(1),
                     approved: Some(true),
@@ -9523,6 +9850,26 @@ mod tests {
                 let (patch_dec_done, _) =
                     wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_none()).await;
                 assert!(patch_dec_done.decision.is_none());
+                let answered = service.agent_state().read(&pid).await.expect("state");
+                assert_eq!(list_tries(&answered)[0]["pick"], "B");
+                // The same question again, from an old notification: nothing changes.
+                let (told, was_told) = tokio::sync::oneshot::channel();
+                bridge.answer_notice(
+                    kino_platform::notify::NotifyAnswer {
+                        source: serde_json::to_string(&NoticeSource::Question {
+                            kind: dec.kind,
+                            target: dec.target.clone(),
+                        })
+                        .expect("source"),
+                        action: kino_platform::notify::NotifyAction::Button("pick-0".into()),
+                    },
+                    move |project| {
+                        let _ = told.send(project);
+                    },
+                );
+                assert_eq!(was_told.await.as_deref(), Ok(pid.as_str()));
+                let after = service.agent_state().read(&pid).await.expect("state");
+                assert_eq!(list_tries(&after)[0]["pick"], "B");
 
                 // 9. Trash and restore project.
                 bridge.send(UiCommand::TrashProject {
@@ -9739,19 +10086,26 @@ mod tests {
             })
             .await
             .expect("ask C1");
-        let redo = |note: &str| {
+        let (first, second) = (
+            DecisionTarget::new(pid.clone(), "C1"),
+            DecisionTarget::new(pid.clone(), "C2"),
+        );
+        let redo = |target, note: &str| {
             answer_decision_live(
                 &service,
+                target,
                 DecisionKind::Stop,
                 None,
                 Some(false),
                 Some(note.to_string()),
             )
         };
+        assert_eq!(redo(&second, "early").await, Err(AnswerError::Stale));
         assert_eq!(
-            redo("warmer").await.as_deref(),
+            redo(&first, "warmer").await.as_deref(),
             Ok("Sent revision request for checkpoint.")
         );
+        assert_eq!(redo(&first, "again").await, Err(AnswerError::Stale));
         let state = service.agent_state().read(&pid).await.expect("state");
         assert_eq!(
             state.inbox.last().expect("told")["text"],
@@ -9764,14 +10118,83 @@ mod tests {
             .await
             .expect("ask C2");
         assert_eq!(
-            redo("cooler").await,
-            Err(format!(
+            redo(&second, "cooler").await,
+            Err(AnswerError::Failed(format!(
                 "C2 no longer waits: the work changed after it was asked (rev {}, now rev {rev}). The agent asks again.",
                 rev + 5
-            ))
+            )))
         );
         let state = service.agent_state().read(&pid).await.expect("state");
         assert_eq!(state.stops[1]["status"], "lapsed");
+    }
+
+    #[tokio::test]
+    async fn a_permission_is_answered_only_by_its_own_id_in_its_own_project() {
+        let temp = TempDir::new("allow-target");
+        let service = AgentService::open(ServiceConfig::new(&temp.path)).expect("open");
+        let answer = |project: &str, id: &str| {
+            let target = DecisionTarget::new(project, id);
+            let service = &service;
+            async move {
+                answer_decision_live(
+                    service,
+                    &target,
+                    DecisionKind::Approval,
+                    None,
+                    Some(true),
+                    None,
+                )
+                .await
+            }
+        };
+        service
+            .dashboard_state()
+            .request_approval(kino_store::ApprovalRequest {
+                kinds: vec![kino_store::ApprovalKindSpec {
+                    kind: "test-kind".to_string(),
+                    summary: "a test call".to_string(),
+                    targets: None,
+                    spec: None,
+                }],
+                project_id: Some("p1".to_string()),
+                verb: "edit".to_string(),
+                input: json!({}),
+                client: None,
+                agent: None,
+                rev: None,
+            })
+            .await
+            .expect("ask");
+        for (project, id) in [("p2", "Q1"), ("p1", "Q9"), ("p1", ""), ("", "Q1")] {
+            assert_eq!(answer(project, id).await, Err(AnswerError::Stale));
+        }
+        let waits = pending_approvals(&service, None);
+        assert_eq!((waits.len(), waits[0].id.as_str()), (1, "Q1"));
+        assert_eq!(waits[0].project_id, "p1");
+    }
+
+    #[test]
+    fn only_exports_the_person_waits_for_bring_a_notification() {
+        let renders = Path::new("/data/renders");
+        let done = |path: &str| {
+            json!({ "type": "render_completed", "projectId": "p1", "outputPath": path,
+                "durationSecs": 46.0 })
+        };
+        let job = |quality: &str| json!({ "quality": quality, "previewFast": false });
+        let told = |event: &Value, quality: &str, asked: bool| {
+            export_notice(event, Some(&job(quality)), "Reel", renders, asked)
+        };
+        let inside = done("/data/renders/r1.mp4");
+        assert_eq!(told(&inside, "draft", false), None);
+        let mine = told(&inside, "draft", true).expect("asked in the window");
+        assert_eq!(mine.body, "46 seconds.");
+        assert!(told(&inside, "final", false).is_some());
+        let movies = told(&done("/me/Movies/r1.mp4"), "draft", false).expect("saved for them");
+        assert_eq!(movies.body, "46 seconds, in Movies.");
+        let failed = json!({ "type": "render_failed", "projectId": "p1", "error": "disk full" });
+        assert_eq!(told(&failed, "draft", false), None);
+        let failed = told(&failed, "final", false).expect("a final that failed");
+        assert_eq!(failed.title, "Reel didn't save");
     }
 
     #[test]

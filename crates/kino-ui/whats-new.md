@@ -9,6 +9,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 - Slower, softer moves for pages, panels and Settings.
 - New, narrower letters across the whole app.
+- Answer kino from a Mac notification, with a picture.
 
 ## 2026-12-20
 

@@ -1467,8 +1467,11 @@ where
     };
     let mut list = rows()
         .child(setting_row(
-            "Tell me when an agent finishes",
-            Some("While kino is in the background.".into()),
+            "Tell me when kino needs me",
+            Some(
+                "Questions, saved videos and finished agents, while kino is in the background."
+                    .into(),
+            ),
             switch(
                 "notify-quiet",
                 s.notify_quiet,

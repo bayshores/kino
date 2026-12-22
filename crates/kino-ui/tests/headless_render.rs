@@ -1128,6 +1128,7 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Stop);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Stop,
+                    target: Default::default(),
                     question: "Storyboard: 14 shots, 0:30".to_string(),
                     context_detail: Some(
                         "Bans I guessed (which are yours?): never: no glow".to_string(),
@@ -1154,6 +1155,7 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Approval);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Approval,
+                    target: Default::default(),
                     question: "Allow final 4K render (900 frames)?".to_string(),
                     context_detail: Some("Exceeds 600 frame approval limit.".to_string()),
                     options: Vec::new(),
@@ -1178,6 +1180,7 @@ fn main() {
                 s.stage_mode = StageMode::Decision(DecisionKind::Judge);
                 s.decision = Some(DecisionPayload {
                     kind: DecisionKind::Judge,
+                    target: Default::default(),
                     question: "Which timing cut hits the beat better?".to_string(),
                     context_detail: Some("Blind A/B comparison across 0:00 to 0:04.".to_string()),
                     options: vec![
