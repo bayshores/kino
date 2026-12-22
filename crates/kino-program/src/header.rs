@@ -92,6 +92,27 @@ impl Bumps {
     }
 }
 
+/// How far one sees in a place with depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Far {
+    /// Nothing is drawn past this distance.
+    pub end: f32,
+    /// Where things have faded two thirds into the sky; 0 is clear air.
+    pub haze: f32,
+    /// The share of what `solid` says that a ray goes at once, below 1 for bent or stretched shapes.
+    pub stride: f32,
+}
+
+impl Default for Far {
+    fn default() -> Self {
+        Self {
+            end: 20_000.0,
+            haze: 0.0,
+            stride: 0.9,
+        }
+    }
+}
+
 /// Everything the `//!` lines declare, and what of the music the code reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
@@ -123,6 +144,10 @@ pub struct Header {
     pub bumps: Bumps,
     /// Sun, shadows, focus and shutter.
     pub light: Light,
+    /// How far a ray goes into a place, when a line says so.
+    pub far: Option<Far>,
+    /// It draws a place with real depth (`solid`), which the scene's camera looks into.
+    pub world: bool,
     /// How long the shutter of `paint` is open, in degrees of one frame: it is drawn at
     /// `light.looks` moments of it and averaged.
     pub open: f32,
@@ -193,6 +218,8 @@ impl Default for Header {
                 friction: 0.5,
             },
             light: Light::default(),
+            far: None,
+            world: false,
             open: 0.0,
             history: 16,
             every: 1.0 / 30.0,
@@ -219,7 +246,7 @@ const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                       solid <0..1> · solid on <input> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                       history <n> every <seconds> sharp · lens <units> · blend add · \
-                      keep layer · spill · transition · still <0..1>";
+                      keep layer · far <distance> · haze <distance> · stride <0.1..1> · spill · transition · still <0..1>";
 
 pub(crate) fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
@@ -478,6 +505,18 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                 }
             }
             "lens" => out.lens = decimal(line, "lens", words.next(), 100.0, 100_000.0)?,
+            "far" => {
+                out.far.get_or_insert_default().end =
+                    decimal(line, "far", words.next(), 100.0, 1e6)?;
+            }
+            "haze" => {
+                out.far.get_or_insert_default().haze =
+                    decimal(line, "haze", words.next(), 0.0, 1e6)?;
+            }
+            "stride" => {
+                out.far.get_or_insert_default().stride =
+                    decimal(line, "stride", words.next(), 0.1, 1.0)?;
+            }
             "blend" => out.add = words.next() == Some("add"),
             "keep" => out.keep = true,
             "spill" => out.spill = true,

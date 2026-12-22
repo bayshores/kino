@@ -408,7 +408,9 @@ fn draw_nodes(
     p.hidden = no_ids();
     p.solo_allow = None;
     p.program_depth += 1;
+    let place = (p.world.take(), p.cards.take());
     let drawn = render_node_list(p, enc, nodes, target, ClipRegion::default());
+    (p.world, p.cards) = place;
     (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth) = kept;
     p.taken = taken;
     drawn
@@ -582,6 +584,9 @@ fn draw_close(
             copies: p.copies.clone(),
             tree_now: p.tree_now.clone(),
             inside: p.inside.clone(),
+            looked: p.looked,
+            world: None,
+            cards: None,
             ..*p
         };
         draw_layer(&mut close, enc, tree, found, None)
@@ -623,7 +628,11 @@ fn read_inputs(
         if !shown && !boxed && moves & (2 << i) == 0 {
             continue;
         }
-        let found = input_layer(node, call, &input.name, tree, &p.copies)?;
+        let mut found = input_layer(node, call, &input.name, tree, &p.copies)?;
+        if header.world {
+            // A place puts its pictures where it likes: they face the eye, whole.
+            found = Cow::Owned(worlds::faced(p, &found).0);
+        }
         let kept = p.camera;
         p.camera = camera_of(p, tree);
         let at = place(&found, p);
@@ -678,7 +687,7 @@ fn frame_of(
     state: (u32, u32),
 ) -> ProgramFrame {
     let (w, h) = (p.out_w as f32, p.out_h as f32);
-    let (at, size) = if is_change(call) {
+    let (at, size) = if is_change(call) || header.world {
         (CANVAS, [p.scene_w, p.scene_h])
     } else {
         let size = [node.transform.width, node.transform.height];
@@ -1264,6 +1273,15 @@ pub(super) fn run_change(
     Ok(())
 }
 
+/// The eye of a place in a scene without a camera: straight on, `//! lens` pixels away.
+fn usual_eye(header: &Header, scene_h: f32) -> CameraState {
+    let mut eye = CameraState::default();
+    if header.lens > 0.0 {
+        eye.fov_deg = 2.0 * f64::from(scene_h * 0.5 / header.lens).atan().to_degrees();
+    }
+    eye
+}
+
 /// Runs one program effect: reads `cur` (the layer with the effects before this one) and writes
 /// the result into `out`.
 pub(super) fn run(
@@ -1342,13 +1360,39 @@ pub(super) fn run(
         )?;
     }
 
-    if !is_change(call) && place(node, p).flat {
+    if !is_change(call) && !header.world && place(node, p).flat {
         clear_rt(enc, out);
         return Ok(());
     }
     views.flow = read_moves(p, enc, node, (fx, call), header, moves, p.time)?;
     views.inks = store(p).ink_map(device, queue, enc, &views, program.draw_inks);
 
+    if let Some(pipes) = &ready.world {
+        let camera = p.looked.unwrap_or_else(|| usual_eye(header, p.scene_h));
+        let eye = worlds::looking(p, &camera);
+        let cards = p.cards.clone();
+        // Each moment of an open shutter turns its rays another way, so it needs fewer of them.
+        let rays = match p.shutter_share {
+            Some(_) => [3.0, (p.time * 977.0).fract() as f32],
+            None => [6.0, 0.0],
+        };
+        let slot = slot(p, node, fx, false);
+        let seen = (&frame, &views);
+        let made = store(p).draw_world(
+            ctx,
+            enc,
+            pipes,
+            seen,
+            eye,
+            cards.as_deref(),
+            rays,
+            out,
+            slot.as_ref(),
+        );
+        store(p).tell_distance(ctx, enc, &made)?;
+        p.world = Some(Rc::new(made));
+        return Ok(());
+    }
     if let Some(paint) = &ready.paint {
         // When the scene draws this frame several times, those looks already blur it.
         if header.open > 0.0 && p.shutter_share.is_none() {

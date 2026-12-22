@@ -18,6 +18,7 @@ const PRELUDE: &str = include_str!("prelude.wgsl");
 const ENTRIES: &str = include_str!("entries.wgsl");
 const FLY: &str = include_str!("fly.wgsl");
 const STAGE: &str = include_str!("stage.wgsl");
+const WORLD: &str = include_str!("world.wgsl");
 
 /// Shader operations one pixel gets in total for the turns of all loops of a program: about a
 /// second of GPU time for a full HD frame whose every pixel spends it all.
@@ -43,7 +44,12 @@ const SOUND: [&str; 6] = ["bass", "mids", "treble", "loud", "hit", "band"];
 const BEAT: [&str; 3] = ["beat", "bar", "beats"];
 const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f, \
                       fn force(uv: vec2f) -> vec2f, \
-                      fn scatter(d: Dot) -> Dot, fn fly(d: Dot) -> Dot or fn bend(uv: vec2f) -> vec3f";
+                      fn scatter(d: Dot) -> Dot, fn fly(d: Dot) -> Dot, fn bend(uv: vec2f) -> vec3f \
+                      or fn solid(p: vec3f) -> f32";
+/// What a drawn place can be made of; only `solid` has to be there.
+const PLACES: &str = "fn solid(p: vec3f) -> f32, fn skin(p: vec3f, n: vec3f) -> vec4f, \
+                      fn sky(dir: vec3f) -> vec4f, fn air(p: vec3f) -> vec4f, \
+                      fn sun() -> vec3f, fn look(s: Spot) -> vec4f";
 
 /// A checked program, ready for the GPU.
 #[derive(Debug, Clone)]
@@ -541,7 +547,7 @@ fn stage(light: &Light, on: &[&str], bend: bool) -> String {
     };
     let mut out = format!(
         "const K_SHADOW: f32 = {:?};\nconst K_SOFT: f32 = {:?};\nconst K_ROUGH: f32 = {:?};\n",
-        light.shadow,
+        light.shadow.unwrap_or(0.0),
         light.soft,
         light.ball.unwrap_or(0.4),
     );
@@ -554,6 +560,60 @@ fn stage(light: &Light, on: &[&str], bend: bool) -> String {
         .replace("k_stage_vertex", corners)
 }
 
+/// The code that sends rays into a place, with what the program does not say itself.
+fn world(header: &Header, has: &dyn Fn(&str) -> bool, taken: &dyn Fn(&str) -> bool) -> String {
+    let light = &header.light;
+    let far = header.far.unwrap_or_default();
+    let [r, g, b] = light.color.unwrap_or([1.0, 0.96, 0.89]);
+    let mut out = format!(
+        "const K_SHADOW: f32 = {:?};\nconst K_SOFT: f32 = {:?};\nconst K_FAR: f32 = {:?};\n\
+         const K_HAZE: f32 = {:?};\nconst K_STRIDE: f32 = {:?};\nconst K_AIR_FAR: f32 = {:?};\n\
+         const K_HAS_SKY: bool = {};\nconst K_HAS_AIR: bool = {};\n\
+         const K_SUN_COLOR = vec3f({:?}, {:?}, {:?});\n",
+        light.shadow.unwrap_or(1.0),
+        light.soft,
+        far.end,
+        far.haze,
+        far.stride,
+        far.end.min(if far.haze > 0.0 {
+            far.haze * 3.0
+        } else {
+            far.end
+        }),
+        has("sky"),
+        has("air"),
+        linear(r),
+        linear(g),
+        linear(b),
+    );
+    out.push_str(if has("sun") {
+        "fn k_sun_now() -> vec3f { let to = sun(); return to / max(length(to), 1e-6); }\n"
+    } else {
+        "fn k_sun_now() -> vec3f { return K_SUN; }\n"
+    });
+    let plain = WORLD.find("//# ").unwrap_or(WORLD.len());
+    for (name, body) in blocks(&WORLD[..plain], "//@ ") {
+        if name == "all" || !has(name) {
+            out.push_str(body);
+        }
+    }
+    for (name, body) in blocks(WORLD, "//# ") {
+        if !taken(name) {
+            out.push_str(body);
+        }
+    }
+    out
+}
+
+/// A color part 0..1 as an amount of light.
+fn linear(part: f32) -> f32 {
+    if part <= 0.04045 {
+        part / 12.92
+    } else {
+        ((part + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// The most shader operations one pixel, dot or corner runs outside extra loop turns.
 const MAX_WORK: u64 = 100_000;
 
@@ -564,7 +624,7 @@ fn shapes_called(message: &str, line: &str) -> String {
     if !wrong.iter().any(|words| message.contains(words)) {
         return String::new();
     }
-    let shapes: Vec<&str> = [PRELUDE, FLY, STAGE]
+    let shapes: Vec<&str> = [PRELUDE, FLY, STAGE, WORLD]
         .iter()
         .flat_map(|part| part.lines())
         .filter_map(|text| text.strip_prefix("fn ")?.split(" {").next())
@@ -624,7 +684,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     let long = pieces::own_code(text).len();
     if long > MAX_CODE {
         return Err(ProgramError::new(format!(
-            "{long} characters; a program holds at most {MAX_CODE}"
+            "{long} characters; a program holds at most {MAX_CODE}. Save the parts that draw one thing with set_code {{name, code}} and read them with `//! use <name>`: those do not count"
         )));
     }
     if text.len() - long > MAX_CARRIED {
@@ -703,12 +763,15 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     let (has_paint, has_step, has_step2) = (runs("paint"), runs("step"), runs("step2"));
     let (has_fly, has_bend, has_force) = (runs("fly"), runs("bend"), runs("force"));
     let has_scatter = runs("scatter") || has_fly;
+    // Beside the other forms `solid` is a function of the program's own.
+    let has_world = runs("solid") && !(has_paint || has_scatter || has_bend);
     // `fly` is still in the text then, so what it names has to be there too.
     let idle_fly = frozen && has("fly");
-    let sun = header.light.toward();
+    let sun = header.light.toward(has_world);
     if frozen {
         header.units = None;
         header.light = Light::default();
+        header.far = None;
         header.bumps = Header::default().bumps;
     }
     let taken = |name: &str| {
@@ -722,7 +785,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             "a transition cannot stop halfway: write `fn still(uv: vec2f) -> vec4f` for reduced motion, or leave out `//! still` and it becomes a short dissolve",
         ));
     }
-    if !(frozen || has_paint || has_step || has_force || has_scatter || has_bend) {
+    if !(frozen || has_paint || has_step || has_force || has_scatter || has_bend || has_world) {
         return Err(ProgramError::new(format!("a program needs {SHAPES}")));
     }
     if has_scatter && has_bend {
@@ -755,7 +818,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     let crowds = has_fly && words.contains("crowd") && !has("crowd");
     check_fly(&header, has_fly, crowds)?;
     // The shutter of dots and surfaces is the stage's; `paint` averages itself.
-    if !(has_scatter || has_bend || frozen) {
+    if !(has_scatter || has_bend || has_world || frozen) {
         let open = std::mem::take(&mut header.light.shutter);
         if open > 0.0 && !has_paint {
             return Err(ProgramError::new(
@@ -764,7 +827,21 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         }
         header.open = if header.only_still { 0.0 } else { open };
     }
-    Light::check(&header, has_scatter, has_bend)?;
+    header.light.check(
+        has_scatter && header.units.is_none(),
+        has_scatter || has_bend,
+        has_world,
+    )?;
+    if header.far.is_some() && !has_world {
+        return Err(ProgramError::new(
+            "`//! far`, `haze` and `stride` belong to a place with depth: write `fn solid(p: vec3f) -> f32`",
+        ));
+    }
+    if has_world && header.shots {
+        return Err(ProgramError::new(
+            "a transition covers the picture with `paint`, `scatter`, `fly` or `bend`: `solid` draws a place of its own",
+        ));
+    }
     if has_fly && taken("dt") {
         return Err(ProgramError::new(
             "`dt` is kino's own name beside `fly`: the seconds one step takes; pick another",
@@ -943,7 +1020,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     let [x, y, z] = sun;
     let _ = writeln!(source, "const K_SUN = vec3f({x:?}, {y:?}, {z:?});");
     // Letters just outside the picture still cast a shadow into it.
-    let seen = if light.shadow > 0.0 { 1.8 } else { 1.0 };
+    let seen = if light.casts() { 1.8 } else { 1.0 };
     let _ = writeln!(source, "const K_SEEN: f32 = {seen:?};");
     source.push_str("fn k_cover(uv: vec2f, c: vec2f) -> f32 {\n");
     source.push_str(if header.spill {
@@ -981,7 +1058,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     if flows {
         source.push_str(FLOWS);
     }
-    let own_paint = frozen || has_paint || has_scatter || has_bend;
+    let own_paint = frozen || has_paint || has_scatter || has_bend || has_world;
     if !own_paint {
         source.push_str(if flows {
             "fn paint(uv: vec2f) -> vec4f { return layer(origin(uv)); }\n"
@@ -1019,10 +1096,12 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         });
     }
     let mut on = Vec::new();
+    // A place has its own light.
+    let light = if has_world { Light::default() } else { *light };
     for (mark, wanted) in [
         ("staged", light.any()),
         ("lit", light.lit()),
-        ("shadow", light.shadow > 0.0),
+        ("shadow", light.casts()),
         ("ball", light.ball.is_some()),
         ("focus", light.focus.is_some()),
         ("shutter", light.shutter > 0.0),
@@ -1037,8 +1116,8 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     for (name, body) in blocks(ENTRIES, "//@ ") {
         let wanted = match name {
             "full" => true,
-            "look" => !has_scatter && !has_bend,
-            "paint" => !has_scatter && !has_bend && header.open <= 0.0,
+            "look" => !(has_scatter || has_bend || has_world),
+            "paint" => !(has_scatter || has_bend || has_world) && header.open <= 0.0,
             "open" => header.open > 0.0,
             "step" => has_step || has_force,
             "step2" => has_step2,
@@ -1058,8 +1137,10 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     if header.open > 0.0 || !has_scatter && !has_bend {
         source.push_str(&fresh(&bare));
     }
-    if light.any() {
-        source.push_str(&stage(light, &on, has_bend));
+    if has_world {
+        source.push_str(&world(&header, &has, &taken));
+    } else if light.any() {
+        source.push_str(&stage(&light, &on, has_bend));
     }
     if has_scatter {
         source.push_str(&marked(part(if has_fly { "kept" } else { "still" }), &on));
@@ -1097,7 +1178,11 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             }
             Some(l) if l > before + own_lines => ProgramError::new(format!(
                 "a function has the wrong shape; write {} ({message})",
-                if frozen { STILL_SHAPE } else { SHAPES }
+                match (frozen, has_world) {
+                    (true, _) => STILL_SHAPE,
+                    (_, true) => PLACES,
+                    _ => SHAPES,
+                }
             )),
             _ => ProgramError::new(message),
         }
@@ -1180,9 +1265,11 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     if header.draws_still && !frozen {
         compile(&still_code(code))?;
     }
+    header.world = has_world;
     header.depth = (stepped.bits | drawn.bits) & (1 << binding::DEPTH) != 0;
     header.see_through = header.shots
         || drawn.bits & (1 << binding::BEHIND) != 0
+        || has_world
         || ((has_scatter || has_bend) && !header.keep);
     // Held still, it does not move with the music either.
     header.hears_sound = !header.only_still && uses(&module, &info, &SOUND);

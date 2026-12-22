@@ -85,6 +85,12 @@ pub fn is_shot_input(name: &str) -> bool {
 /// How many checked programs `check` remembers.
 const CHECKED: usize = 64;
 
+/// Whether `code` draws a place with depth (`fn solid`), which a camera looks into.
+pub fn is_place(code: &str) -> bool {
+    // The word itself is looked for first: most programs have no such place.
+    code.contains("solid") && check(code).is_ok_and(|header| header.world)
+}
+
 /// Compiles `code` and gives its declarations. The answer for the last 64 good programs is kept,
 /// so checking a whole document again costs nothing.
 pub fn check(code: &str) -> Result<Arc<Header>, ProgramError> {

@@ -3,7 +3,7 @@
 
 use kino_program::Program;
 
-use super::{DEPTH_FORMAT, ReadyProgram, SAMPLES, STATE_FORMAT, stage};
+use super::{DEPTH_FORMAT, ReadyProgram, SAMPLES, STATE_FORMAT, stage, world};
 use crate::RenderError;
 use crate::gpu_context::block_on_simple;
 
@@ -39,6 +39,7 @@ pub(super) struct Layouts<'a> {
     /// For drawing dots that remember.
     pub dots: &'a [wgpu::PipelineLayout; 2],
     pub fly: &'a [wgpu::PipelineLayout; 2],
+    pub world: &'a wgpu::PipelineLayout,
 }
 
 pub(super) fn build(
@@ -84,29 +85,42 @@ pub(super) fn build(
     let parts = Parts::of(&program, format);
     let lit = || {
         let made = || stage::pipes(device, &module, &program, layouts.groups, format);
-        let (pipes, problem) = (program.header.light.any()).then(|| checked(device, made))?;
+        let (pipes, problem) =
+            (program.header.light.any() && !program.header.world).then(|| checked(device, made))?;
         note(problem);
         Some(pipes)
     };
-    let (((paint, fly), (step, step2)), ((force, place), (solid, (clear, stage)))) = rayon::join(
-        || {
-            rayon::join(
-                || rayon::join(|| make(parts.paint), fly),
-                || rayon::join(|| make(parts.step), || make(parts.step2)),
-            )
-        },
-        || {
-            rayon::join(
-                || rayon::join(|| make(parts.force), || make(parts.place)),
-                || {
-                    rayon::join(
-                        || make(parts.solid),
-                        || rayon::join(|| make(parts.clear), lit),
-                    )
-                },
-            )
-        },
-    );
+    let place_in = || {
+        let made = || world::pipes(device, &module, layouts.world, format);
+        let (pipes, problem) = (program.header.world).then(|| checked(device, made))?;
+        note(problem);
+        Some(pipes)
+    };
+    let (((paint, fly), (step, step2)), ((force, (place, world)), (solid, (clear, stage)))) =
+        rayon::join(
+            || {
+                rayon::join(
+                    || rayon::join(|| make(parts.paint), fly),
+                    || rayon::join(|| make(parts.step), || make(parts.step2)),
+                )
+            },
+            || {
+                rayon::join(
+                    || {
+                        rayon::join(
+                            || make(parts.force),
+                            || rayon::join(|| make(parts.place), place_in),
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || make(parts.solid),
+                            || rayon::join(|| make(parts.clear), lit),
+                        )
+                    },
+                )
+            },
+        );
     if let Some(problem) = first_problem.into_inner().unwrap_or_default() {
         return Err(RenderError::Render(format!("GPU program: {problem}")));
     }
@@ -121,6 +135,7 @@ pub(super) fn build(
         place,
         fly,
         stage,
+        world,
     })
 }
 
@@ -151,6 +166,9 @@ impl Parts {
             force: (program.has_force).then(|| full("fs_step_force", STATE_FORMAT)),
             ..Self::default()
         };
+        if program.header.world {
+            return parts;
+        }
         let [vertex, solid, clear] = if program.has_scatter {
             ["vs_dots", "fs_dots_solid", "fs_dots_clear"]
         } else if program.has_bend {

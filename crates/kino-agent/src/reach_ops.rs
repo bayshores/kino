@@ -599,7 +599,11 @@ pub async fn apply(
         "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
-        "add_side" | "stand" | "fly_to" => crate::stage_op::apply(doc, op, fonts),
+        "add_side" | "stand" | "fly_to" => {
+            crate::stage_op::apply(doc, op, fonts, &|scene, layer, time, at| {
+                crate::stage_op::measured(svc, doc, (scene, layer), time, at)
+            })
+        }
         "depth" => Box::pin(crate::depth_op::apply(svc, doc, op)).await,
         "cut_out" => Box::pin(crate::cutout_op::apply(svc, doc, op)).await,
         "lip_sync" => Box::pin(crate::lip_sync_op::apply(svc, doc, op)).await,

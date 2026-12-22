@@ -59,7 +59,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
             "add_side {side:\"floor\"|\"ceiling\"|\"back\"|\"left\"|\"right\", at?, near?, far?, width?, tall?, bottom?, x?, layer?, name?, ...properties}: one side of a place that a camera layer looks into (add the camera first). Everything is in scene pixels, true to size at z 0; z grows away from the eye. at is the floor's or ceiling's y, the back wall's z, a side wall's x; near and far are the z where it begins and ends; bottom is a wall's lower edge; x a floor's or back wall's middle. It makes a rectangle that takes any property (fill) and a program; its top edge is the far one on a floor or ceiling. With layer it lays that text, picture or clip there instead, sized by width, tall or near to far. Two things in one plane: the later layer is on top."
         }
         "stand" => {
-            "stand {layer, on?, at?:[x, z], tall?, turn?, shadow?:0.45, color?, soft?:0.12, fall?:[0.4, -0.5], mirror?:0, mirrorBlur?:0}: puts a layer's feet (a cut-out's subject, a word's ink, a shape's bottom) on a floor made with add_side. at is where on the floor, tall its height in scene pixels (true to size at z 0, smaller farther off), turn degrees. on names the ground when there are several. It drops a shadow: fall is how far that reaches per pixel of height, to the right and (minus: back, away from the eye) along the floor; soft how much it blurs with height. mirror is how much of a reflection the floor shows. The receipt says where the feet land on the screen."
+            "stand {layer, on?, at?:[x, z], tall?, turn?, shadow?:0.45, color?, soft?:0.12, fall?:[0.4, -0.5], mirror?:0, mirrorBlur?:0}: puts a layer's feet (a cut-out's subject, a word's ink, a shape's bottom) on a floor made with add_side, or on the ground of a place a program draws (fn solid), at its height there. at is where on the floor, tall its height in scene pixels (true to size at z 0, smaller farther off), turn degrees. on names the ground when there are several. It drops a shadow: fall is how far that reaches per pixel of height, to the right and (minus: back, away from the eye) along the floor; soft how much it blurs with height. mirror is how much of a reflection the floor shows. The receipt says where the feet land on the screen."
         }
         "fly_to" => {
             "fly_to {layer, start?:0, duration?:1, fill?:1, whole?, easing?, camera?}: moves and turns the scene's camera layer until it looks straight at that layer, however the layer is turned. At fill 1 the layer just covers the frame, so a cut to the nested scene that plays on it does not show; fill 0.5 is half as large. whole:true keeps all of it in the frame (words do). It starts from where the camera is at start; duration 0 puts the camera there."
@@ -304,9 +304,50 @@ fn moved_by_animations(layer: &Layer) -> Option<String> {
     })
 }
 
-pub fn apply(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
+/// Whether a program draws a place with depth in this layer (`fn solid`).
+fn is_drawn_place(layer: &Layer) -> bool {
+    layer.animations.iter().any(|animation| match animation {
+        Animation::Effect(effect) if effect.enabled != Some(false) => {
+            effect.code.as_deref().is_some_and(kino_program::is_place)
+        }
+        _ => false,
+    })
+}
+
+/// Finds the `y` of the ground a layer of the scene draws: at a time, under `[x, z]`.
+pub type Ground<'a> = &'a dyn Fn(&Scene, &Layer, f64, [f64; 2]) -> Result<Option<f64>, String>;
+
+/// Measures the ground of a drawn place with the renderer.
+pub fn measured(
+    svc: &crate::AgentService,
+    doc: &Document,
+    (scene, layer): (&Scene, &Layer),
+    time: f64,
+    at: [f64; 2],
+) -> Result<Option<f64>, String> {
+    crate::shot_fix_ops::on_big_stack(|| {
+        let media = crate::stage_media::StageMedia::new(svc.media());
+        let found = media.compositor(doc).and_then(|mut compositor| {
+            compositor.ground_under(doc, &scene.id, &layer.id, time, at, Some(&media))
+        });
+        found.map_err(|e| {
+            format!(
+                "The ground of {} could not be measured: {e}. Place the layer with its own y and z, and set stand:{{on:\"{}\"}} with update_layer.",
+                label(layer),
+                layer.id
+            )
+        })
+    })
+}
+
+pub fn apply(
+    doc: &Document,
+    op: &Value,
+    fonts: Option<&FontRegistry>,
+    ground: Ground<'_>,
+) -> Result<Reached, String> {
     match op.get("type").and_then(Value::as_str) {
-        Some("stand") => stand(doc, op, fonts),
+        Some("stand") => stand(doc, op, fonts, ground),
         Some("fly_to") => fly_to(doc, op, fonts),
         _ => add_side(doc, op, fonts),
     }
@@ -383,7 +424,7 @@ fn ground_of<'a>(op: &Value, scene: &'a Scene, layer: &Layer) -> Result<&'a Laye
     if let Some(id) = named.or(had) {
         let ground = scene.layers.iter().find(|l| l.id == id);
         let ground = ground.ok_or("on: no such layer in this scene.")?;
-        if plane(ground).1[1].abs() < STEEPEST {
+        if !is_drawn_place(ground) && plane(ground).1[1].abs() < STEEPEST {
             return Err(format!(
                 "{} is upright, so nothing stands on it. To put something on a wall: {{op:\"add_side\", side:\"back\"|\"left\"|\"right\", layer:\"{}\", at, ...}}.",
                 label(ground),
@@ -399,12 +440,12 @@ fn ground_of<'a>(op: &Value, scene: &'a Scene, layer: &Layer) -> Result<&'a Laye
             l.visible
                 && l.id != layer.id
                 && l.parent_id == layer.parent_id
-                && plane(l).1[1].abs() >= STEEPEST
+                && (is_drawn_place(l) || plane(l).1[1].abs() >= STEEPEST)
         })
         .collect();
     match level[..] {
         [one] => Ok(one),
-        [] => Err("There is no floor to stand on. Make one first: {op:\"add_side\", side:\"floor\", at:<y>}.".into()),
+        [] => Err("There is no floor to stand on. Make one first: {op:\"add_side\", side:\"floor\", at:<y>}, or a layer whose program draws a place (`fn solid`).".into()),
         _ => Err(format!(
             "on: name the ground, there are several: {}.",
             level.iter().map(|l| label(l)).collect::<Vec<_>>().join(", ")
@@ -459,7 +500,12 @@ fn figure(layer: &Layer, fonts: Option<&FontRegistry>) -> ([f64; 4], Option<Stri
     ([first[1], tops[tops.len() / 2], first[3], feet], words)
 }
 
-fn stand(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Reached, String> {
+fn stand(
+    doc: &Document,
+    op: &Value,
+    fonts: Option<&FontRegistry>,
+    dug: Ground<'_>,
+) -> Result<Reached, String> {
     let unknown = op.as_object().into_iter().flatten();
     let unknown = unknown.map(|(key, _)| key.as_str());
     if let Some(key) = unknown.into_iter().find(|k| !STAND_FIELDS.contains(k)) {
@@ -492,7 +538,25 @@ fn stand(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Rea
     let at = pair(op, "at", "[x, z]: across the floor and into the depth")?;
     let [x, z] = at.unwrap_or([layer.x + w * 0.5 + to_feet[0], layer.z + to_feet[2]]);
     let (middle, up) = plane(ground);
-    let y = middle[1] - (up[0] * (x - middle[0]) + up[2] * (z - middle[2])) / up[1];
+    let drawn = is_drawn_place(ground);
+    let y = if drawn {
+        // When the figure is there and the place too.
+        let from = |l: &Layer| {
+            kino_anim::playback::shown_range(l, scene.duration).map_or(0.0, |(from, _)| from)
+        };
+        let time = from(layer).max(from(ground));
+        dug(scene, ground, time, [x, z])?.ok_or_else(|| {
+            format!(
+                "{} has no ground at x {}, z {} under the camera at {} s.",
+                label(ground),
+                x.round(),
+                z.round(),
+                round(time, 2)
+            )
+        })?
+    } else {
+        middle[1] - (up[0] * (x - middle[0]) + up[2] * (z - middle[2])) / up[1]
+    };
 
     let mut stand = json!({ "on": ground.id });
     for key in ["shadow", "color", "soft", "mirror", "mirrorBlur"] {
@@ -531,7 +595,7 @@ fn stand(doc: &Document, op: &Value, fonts: Option<&FontRegistry>) -> Result<Rea
         ground.width * ground.scale_x.abs() * 0.5,
         ground.height * ground.scale_y.abs() * 0.5,
     ];
-    if off[0].abs() > reach[0] || off[1].abs() > reach[1] {
+    if !drawn && (off[0].abs() > reach[0] || off[1].abs() > reach[1]) {
         notes.push(format!("that is past the edge of {}", label(ground)));
     }
     notes.extend(cut);
@@ -749,13 +813,17 @@ mod tests {
         doc.scenes[0].layers.push(slab);
         let floor = json!({ "type": "add_side", "sceneId": scene, "side": "floor", "at": 900,
             "near": 0, "far": 3000, "width": 5000, "layerId": "floor", "made": true });
-        let refused = apply(&doc, &floor, None).err().expect("no camera yet");
+        let refused = apply(&doc, &floor, None, &|_, _, _, [x, _]| Ok(Some(0.5 * x)))
+            .err()
+            .expect("no camera yet");
         assert!(refused.contains("add_layer"), "{refused}");
 
         let mut camera = create_layer_with_id(LayerType::Camera, "cam");
         camera.name = "cam".into();
         doc.scenes[0].layers.push(camera);
-        doc = apply(&doc, &floor, None).expect("a floor").document;
+        doc = apply(&doc, &floor, None, &|_, _, _, [x, _]| Ok(Some(0.5 * x)))
+            .expect("a floor")
+            .document;
         let made = |doc: &Document, id: &str| {
             let mut layers = doc.scenes[0].layers.iter();
             layers.find(|l| l.id == id).cloned().expect("the layer")
@@ -766,7 +834,7 @@ mod tests {
 
         let op = json!({ "type": "stand", "sceneId": scene, "layerId": "figure",
             "at": [700, 1000], "tall": 300, "mirror": 0.2, "fall": [1.0, 0.0] });
-        let done = apply(&doc, &op, None).expect("it stands");
+        let done = apply(&doc, &op, None, &|_, _, _, [x, _]| Ok(Some(0.5 * x))).expect("it stands");
         let figure = made(&done.document, "figure");
         let [x, feet] = seen(&figure, [0.375, 0.9]);
         assert!(
@@ -786,11 +854,35 @@ mod tests {
             done.notes
         );
 
+        // A program that draws a place is a ground however its own layer lies.
+        let mut drawn = done.document.clone();
+        let code = "fn solid(p: vec3f) -> f32 { return 900.0 - p.y; }";
+        let effect = kino_anim::create_program_animation(
+            code,
+            Default::default(),
+            &made(&doc, "cam"),
+            4.0,
+            "fx",
+            &Default::default(),
+        );
+        let mut hills = create_layer_with_id(LayerType::Rectangle, "hills");
+        hills.animations = vec![Animation::Effect(effect.expect("a program"))];
+        drawn.scenes[0].layers.push(hills);
+        let op = json!({ "type": "stand", "sceneId": scene, "layerId": "figure", "on": "hills",
+            "at": [700, 1000] });
+        let done_there = apply(&drawn, &op, None, &|_, _, _, [x, _]| Ok(Some(0.5 * x)))
+            .expect("it stands on the hill")
+            .document;
+        let there = made(&done_there, "figure");
+        assert!((seen(&there, [0.375, 0.9])[1] - 350.0).abs() < 0.1);
+
         // A picture goes on the left wall at its own shape, its lower edge where asked.
         let op = json!({ "type": "add_side", "sceneId": scene, "side": "left", "layerId": "figure",
             "at": 100, "near": 500, "tall": 400, "bottom": 800 });
         let wall = made(
-            &apply(&doc, &op, None).expect("on the wall").document,
+            &apply(&doc, &op, None, &|_, _, _, [x, _]| Ok(Some(0.5 * x)))
+                .expect("on the wall")
+                .document,
             "figure",
         );
         assert_eq!(
@@ -804,7 +896,9 @@ mod tests {
         let at = hung.scenes[0].layers.iter().position(|l| l.id == "figure");
         hung.scenes[0].layers[at.expect("the figure")] = wall.clone();
         let op = json!({ "type": "fly_to", "sceneId": scene, "layerId": "figure", "start": 0.5 });
-        let flown = apply(&hung, &op, None).expect("it flies").document;
+        let flown = apply(&hung, &op, None, &|_, _, _, [x, _]| Ok(Some(0.5 * x)))
+            .expect("it flies")
+            .document;
         let camera_at = |time| {
             kino_anim::scene_camera(&flown.scenes[0], time, None)
                 .expect("no error")

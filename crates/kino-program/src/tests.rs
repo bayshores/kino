@@ -445,7 +445,7 @@ fn light_focus_and_shutter_lines_fit_every_kind_of_3d_program() {
     assert!(refused(&format!("//! focus 0\n{dots}")).contains("focus"));
     assert!(refused(&format!("//! ball\n//! dots letters\n{dots}")).contains("stay flat"));
     let flat = "//! shadow 0.5\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }";
-    assert!(refused(flat).contains("dots and surfaces"));
+    assert!(refused(flat).contains("dots, surfaces"));
 }
 
 #[test]
@@ -532,4 +532,51 @@ fn a_program_reads_a_list_by_row_and_by_time() {
             .message
             .contains("at most 4")
     );
+}
+
+#[test]
+fn a_place_with_depth_needs_only_solid() {
+    let bare = compile(
+        "fn solid(p: vec3f) -> f32 { return ball(p - vec3f(960.0, 540.0, 400.0), 200.0); }",
+    )
+    .unwrap();
+    assert!(bare.header.world && bare.header.see_through && !bare.has_bend);
+    let edge = 1 << binding::EDGE;
+    assert_eq!(
+        bare.draw_reads & edge,
+        0,
+        "nothing reads the layer's outline"
+    );
+
+    let all = compile(
+        "//! sun -1 -0.4 1 #ffd2a0\n//! shadow 0.8 0.5\n//! far 9000\n//! haze 4000\n//! stride 0.6\n//! param tall 10..400 = 90\n\
+         fn solid(p: vec3f) -> f32 {\n\
+           let q = every(p, vec3f(300.0, 0.0, 300.0)) + cell_of(p, vec3f(300.0, 0.0, 300.0)).x * 0.0;\n\
+           let a = smin(block(q, vec3f(40.0, tall, 40.0), 4.0), post(q, 30.0, tall), 12.0);\n\
+           return min(min(a, ring(q, 90.0, 9.0)), min(rod(p, vec3f(0.0), vec3f(1.0), 3.0), min(letters(p, 80.0), 900.0 - p.y)));\n\
+         }\n\
+         fn skin(p: vec3f, n: vec3f) -> vec4f { return vec4f(palette(p.x, n, n, n, n), 0.5); }\n\
+         fn sky(dir: vec3f) -> vec4f { return vec4f(0.4, 0.6, 0.9 + dir.y, 1.0); }\n\
+         fn air(p: vec3f) -> vec4f { return vec4f(1.0, 0.9, 0.7, 0.05 * sunlit(p)); }\n\
+         fn sun() -> vec3f { return vec3f(cos(time), -1.0, 0.2); }\n\
+         fn look(s: Spot) -> vec4f { return mix(daylight(s), vec4f(0.0, 0.0, 0.0, 1.0), outline(6.0) * sees(s.pos, to_sun())); }",
+    )
+    .unwrap();
+    assert_ne!(all.draw_reads & edge, 0);
+    let far = all.header.far.unwrap();
+    assert_eq!((far.end, far.haze, far.stride), (9_000.0, 4_000.0, 0.6));
+    // Its own state can shape the ground.
+    compile("fn step(uv: vec2f) -> vec4f { return was(uv) * 0.9; }\nfn solid(p: vec3f) -> f32 { return 800.0 - state(p.xz / 4000.0).x * 90.0 - p.y; }").unwrap();
+
+    let solid = "fn solid(p: vec3f) -> f32 { return p.y; }";
+    let refused = |code: &str| compile(code).unwrap_err().to_string();
+    assert!(refused(&format!("//! ball 0.5\n{solid}")).contains("dots and surfaces"));
+    assert!(
+        refused("//! haze 90\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }")
+            .contains("fn solid")
+    );
+    assert!(refused("fn solid(p: vec2f) -> f32 { return p.y; }").contains("fn sky(dir: vec3f)"));
+    // Beside `paint` it is a function of the program's own.
+    let own = compile("fn solid(a: f32) -> f32 { return a; }\nfn paint(uv: vec2f) -> vec4f { return layer(uv) * solid(0.5); }").unwrap();
+    assert!(!own.header.world);
 }

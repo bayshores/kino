@@ -1,0 +1,199 @@
+//! Drawn places with depth (`fn solid`): the camera looks into them, and layers stand in them.
+
+use std::collections::BTreeMap;
+
+use kino_anim::create_program_animation;
+use kino_schema::{
+    Animation, CameraSpec, Document, Layer, LayerType, Paint, StandSpec, create_document,
+    create_layer_with_id, create_scene_with_id,
+};
+
+use crate::compositor::GpuCompositor;
+use crate::tests_programs::{at, draw};
+
+fn card(id: &str, fill: &str, [x, y, z, width, height]: [f64; 5]) -> Layer {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, id);
+    (layer.x, layer.y, layer.z) = (x, y, z);
+    (layer.width, layer.height) = (width, height);
+    layer.fill = Paint::solid(fill);
+    layer
+}
+
+/// A small layer that draws `code` over the whole frame.
+fn place(code: &str) -> Layer {
+    let mut layer = card("place", "#ff00ff", [10.0, 10.0, 0.0, 30.0, 30.0]);
+    let made = create_program_animation(code, BTreeMap::new(), &layer, 4.0, "fx", &BTreeMap::new());
+    layer.animations = vec![Animation::Effect(made.expect("the program's settings"))];
+    layer
+}
+
+/// A scene seen by a camera that is moved aside and turned.
+fn room([x, y, z, pan, tilt]: [f64; 5], layers: Vec<Layer>) -> Document {
+    let mut camera = create_layer_with_id(LayerType::Camera, "eye");
+    camera.camera = Some(CameraSpec {
+        fov_deg: 50.0,
+        pan_deg: pan,
+        tilt_deg: tilt,
+        ..CameraSpec::default()
+    });
+    (camera.x, camera.y, camera.z) = (x, y, z);
+    let mut scene = create_scene_with_id("s");
+    (scene.width, scene.height, scene.duration) = (320.0, 180.0, 4.0);
+    scene.background = Paint::solid("#000000");
+    scene.layers = vec![camera];
+    scene.layers.extend(layers);
+    let mut doc = create_document();
+    doc.scenes = vec![scene];
+    doc
+}
+
+fn picture(doc: &Document) -> Vec<u8> {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    draw(&mut comp, doc, 1.0).expect("draws")
+}
+
+const PLAIN: &str = "fn look(s: Spot) -> vec4f { return vec4f(s.color, 1.0); }\n";
+
+#[test]
+fn a_camera_sees_a_drawn_place_where_it_sees_a_layer() {
+    let eye = [40.0, -25.0, 60.0, 14.0, -9.0];
+    let board = card("board", "#00ff00", [120.0, 50.0, 90.0, 120.0, 70.0]);
+    let layer = picture(&room(eye, vec![board]));
+    let same = format!(
+        "{PLAIN}fn skin(p: vec3f, n: vec3f) -> vec4f {{ return vec4f(0.0, 1.0, 0.0, 0.0); }}\n\
+         fn solid(p: vec3f) -> f32 {{ return block(p - vec3f(180.0, 85.0, 90.0), vec3f(60.0, 35.0, 0.2), 0.0); }}"
+    );
+    let drawn = picture(&room(eye, vec![place(&same)]));
+    let pairs = || {
+        layer
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(drawn.as_chunks::<4>().0)
+    };
+    let shown = pairs().filter(|(a, _)| a[1] > 128).count();
+    let off = pairs().filter(|(a, b)| a[1].abs_diff(b[1]) > 100).count();
+    assert!(shown > 2_000 && off < 30, "{off} of {shown} pixels differ");
+}
+
+#[test]
+fn what_is_nearer_in_a_place_hides_a_layer_and_a_flat_title_stays_on_top() {
+    // One ball in front of the board and one behind it.
+    let balls = format!(
+        "{PLAIN}fn skin(p: vec3f, n: vec3f) -> vec4f {{ return vec4f(0.0, 0.0, 1.0, 0.0); }}\n\
+         fn sky(dir: vec3f) -> vec4f {{ return vec4f(1.0, 0.0, 0.0, 1.0); }}\n\
+         fn solid(p: vec3f) -> f32 {{ return min(ball(p - vec3f(130.0, 90.0, -60.0), 18.0), ball(p - vec3f(190.0, 90.0, 60.0), 18.0)); }}"
+    );
+    let board = card("board", "#00ff00", [80.0, 40.0, 0.0, 160.0, 100.0]);
+    let mut title = card("title", "#ffffff", [110.0, 85.0, 0.0, 10.0, 10.0]);
+    title.flat = true;
+    // The board is listed under the place: it stands in it all the same.
+    let frame = picture(&room([0.0; 5], vec![board, place(&balls), title]));
+    assert_eq!(at(&frame, 20, 20), [255, 0, 0], "sky");
+    assert_eq!(at(&frame, 125, 90), [0, 0, 255], "the near ball");
+    assert_eq!(at(&frame, 190, 90), [0, 255, 0], "the far ball is hidden");
+    assert_eq!(at(&frame, 114, 90), [255, 255, 255], "the title");
+}
+
+#[test]
+fn a_layer_standing_in_a_place_shades_it_and_shows_in_its_mirrors() {
+    let floor = |shine: &str| {
+        format!(
+            "//! sun -1 -1 0\nfn solid(p: vec3f) -> f32 {{ return 140.0 - p.y; }}\n\
+             fn skin(p: vec3f, n: vec3f) -> vec4f {{ return vec4f(0.8, 0.8, 0.8, {shine}); }}"
+        )
+    };
+    let mut figure = card("figure", "#ff0000", [120.0, 80.0, 20.0, 40.0, 60.0]);
+    // It faces the sun, which stands to the left.
+    figure.rotate_y = Some(60.0);
+    let eye = [0.0, -40.0, 0.0, 0.0, -14.0];
+    let seen = |shine: &str, stands: bool| {
+        let mut figure = figure.clone();
+        figure.stand = stands.then(|| StandSpec::new("place"));
+        picture(&room(eye, vec![place(&floor(shine)), figure]))
+    };
+    let (bare, shaded) = (seen("0.0", false), seen("0.0", true));
+    let darker = |x, y| i32::from(at(&bare, x, y)[1]) - i32::from(at(&shaded, x, y)[1]);
+    let spots: Vec<_> = (0..180)
+        .flat_map(|y| (0..320).map(move |x| (x, y)))
+        .collect();
+    let dark: Vec<_> = spots.iter().filter(|(x, y)| darker(*x, *y) > 40).collect();
+    assert!(dark.len() > 300, "a shadow of {} pixels", dark.len());
+    let middle = dark.iter().map(|(x, _)| x).sum::<u32>() / dark.len() as u32;
+    assert!(middle > 150, "it falls away from the sun: {middle}");
+    let red = |frame: &[u8]| {
+        spots
+            .iter()
+            .filter(|(x, y)| {
+                let [r, g, _] = at(frame, *x, *y);
+                r > 90 && g < r / 2
+            })
+            .count()
+    };
+    let (plain, mirrored) = (red(&seen("1.0", false)), red(&seen("1.0", true)));
+    assert!(
+        mirrored > plain + 500,
+        "{plain} red pixels, then {mirrored}"
+    );
+}
+
+#[test]
+fn a_camera_that_flies_smears_a_layer_and_a_place_while_the_shutter_is_open() {
+    let post = format!(
+        "{PLAIN}fn solid(p: vec3f) -> f32 {{ return block(p - vec3f(180.0, 90.0, 0.0), vec3f(20.0, 60.0, 1.0), 0.0); }}"
+    );
+    let board = card("board", "#c7c7c7", [160.0, 30.0, 0.0, 40.0, 120.0]);
+    for subject in [board, place(&post)] {
+        let mut doc = room([0.0; 5], vec![subject]);
+        // Half a turn of the shutter covers about 24 px of this pan.
+        let pan = serde_json::json!({
+            "id": "pan", "name": "Pan", "kind": "custom", "start": 0.0, "duration": 1.0,
+            "easing": "linear", "from": { "panDeg": -14.0 }, "to": { "panDeg": 28.0 },
+        });
+        doc.scenes[0].layers[0].animations = vec![serde_json::from_value(pan).expect("a move")];
+        let soft = |doc: &Document| {
+            let mut comp = GpuCompositor::new().expect("a GPU");
+            let options = crate::compositor::RenderFrameOptions {
+                shutter_samples: 0,
+                shutter_angle: Some(180.0),
+                fps: 2.0,
+                ..Default::default()
+            };
+            let frame = comp
+                .render_frame_rgba(doc, "s", 0.5, &options, None)
+                .expect("draws");
+            (0..320)
+                .filter(|x| (20..180).contains(&at(&frame, *x, 90)[0]))
+                .count()
+        };
+        let smeared = soft(&doc);
+        assert!(smeared > 10, "{smeared} half-lit pixels on the row");
+    }
+}
+
+#[test]
+fn the_ground_of_a_drawn_place_is_found_under_the_camera_and_not_on_the_roof() {
+    let hall = format!(
+        "{PLAIN}fn solid(p: vec3f) -> f32 {{ let hill = 150.0 - 0.2 * p.x - p.y; return min(hill * 0.9, block(p - vec3f(100.0, -200.0, 0.0), vec3f(400.0, 10.0, 400.0), 0.0)); }}"
+    );
+    let doc = room([0.0; 5], vec![place(&hall)]);
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let id = doc.scenes[0].layers[1].id.clone();
+    let mut under = |x: f64| {
+        let y = comp.ground_under(&doc, "s", &id, 0.5, [x, 40.0], None);
+        y.expect("measures").expect("ground")
+    };
+    for x in [0.0, 100.0] {
+        let (is, y) = (150.0 - 0.2 * x, under(x));
+        assert!((y - is).abs() < 0.5, "{y} at {x}, not {is}");
+    }
+    // A camera that sits in the hill still finds its top, and one in a wall sees what is behind it.
+    let hill = room(
+        [0.0; 5],
+        vec![place(&format!(
+            "{PLAIN}fn solid(p: vec3f) -> f32 {{ return 40.0 - p.y; }}"
+        ))],
+    );
+    let y = comp.ground_under(&hill, "s", &id, 0.5, [160.0, 40.0], None);
+    assert!((y.expect("measures").expect("ground") - 40.0).abs() < 0.5);
+}

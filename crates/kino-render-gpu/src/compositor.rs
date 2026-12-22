@@ -36,7 +36,7 @@ use crate::gpu_context::{
     RenderTarget, StagingReadback,
 };
 use crate::lut::LutCache;
-use crate::program_gpu::{ProgramStore, ProgramTime};
+use crate::program_gpu::{Cards, ProgramStore, ProgramTime, World};
 use crate::raster_cache::{
     DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalDepthFrame, ExternalLayerSource,
     PLAIN_PAD, RasterCache,
@@ -45,6 +45,8 @@ use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
 mod ground;
 mod programs;
+mod shutter;
+mod worlds;
 #[cfg(test)]
 pub(crate) use programs::effects_reaching;
 
@@ -129,48 +131,6 @@ fn drop_effects(nodes: &mut [RenderNode], skip: &[String]) {
         node.effects.retain(|fx| !skip.contains(&fx.operation_id));
         drop_effects(&mut node.children, skip);
     }
-}
-
-/// How far (scene pixels) the fastest corner of any shown layer moves between two trees of the
-/// same scene: each node's box through its world matrix, matched by id.
-pub(crate) fn shutter_reach(open: &[RenderNode], close: &[RenderNode]) -> f64 {
-    fn corners(node: &RenderNode) -> [(f64, f64); 4] {
-        let t = &node.transform;
-        let [a, b, c, d, e, f] = t.world_matrix.0;
-        let at = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
-        [
-            at(0.0, 0.0),
-            at(t.width, 0.0),
-            at(0.0, t.height),
-            at(t.width, t.height),
-        ]
-    }
-    fn index<'a>(nodes: &'a [RenderNode], out: &mut HashMap<&'a str, &'a RenderNode>) {
-        for node in nodes {
-            out.insert(node.id.as_str(), node);
-            index(&node.children, out);
-        }
-    }
-    let mut before = HashMap::new();
-    index(open, &mut before);
-    let mut after = HashMap::new();
-    index(close, &mut after);
-    let mut fastest: f64 = 0.0;
-    for (id, end) in &after {
-        let Some(start) = before.get(id) else {
-            continue;
-        };
-        if !(start.visible || end.visible) {
-            continue;
-        }
-        for ((x0, y0), (x1, y1)) in corners(start).into_iter().zip(corners(end)) {
-            let moved = (x1 - x0).hypot(y1 - y0);
-            if moved.is_finite() {
-                fastest = fastest.max(moved);
-            }
-        }
-    }
-    fastest
 }
 
 fn collect_media<'a>(nodes: &'a [RenderNode], out: &mut HashMap<&'a str, &'a RenderMediaState>) {
@@ -658,9 +618,9 @@ impl GpuCompositor {
                 let open = (time - window_s / 2.0).max(0.0);
                 let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
                 let reach = if close > open {
-                    shutter_reach(
-                        &tree_at(&self.fonts, open, true)?.nodes,
-                        &tree_at(&self.fonts, close, true)?.nodes,
+                    shutter::shutter_reach(
+                        &tree_at(&self.fonts, open, true)?,
+                        &tree_at(&self.fonts, close, true)?,
                     )
                 } else {
                     0.0
@@ -993,6 +953,9 @@ impl GpuCompositor {
             color_space,
             camera: tree.camera.as_ref().map(|c| c.state),
             inside: None,
+            looked: None,
+            world: None,
+            cards: None,
             doc_ctx,
             opts,
             in_echo_sample: false,
@@ -1399,6 +1362,12 @@ struct NodePassCtx<'a> {
     camera: Option<CameraState>,
     /// The nested scene whose own camera is looking now.
     inside: Option<String>,
+    /// The scene's camera while a layer it leaves alone is drawn: a drawn place looks through it.
+    looked: Option<CameraState>,
+    /// The drawn place the next layers stand in.
+    world: Option<Rc<World>>,
+    /// What stands in the place that is drawn next.
+    cards: Option<Rc<Cards>>,
     doc_ctx: Option<(&'a Document, &'a str)>,
     opts: &'a RenderFrameOptions,
     in_echo_sample: bool,
@@ -1491,7 +1460,12 @@ fn render_node_list(
             .map(|&j| &nodes[j])
             .filter(|n| ground::stands_on(p, n, ground))
             .collect();
-        if standing.is_empty() {
+        if worlds::is_world(ground) {
+            p.cards = worlds::cards_of(p, enc, &standing)?;
+            let drawn = render_node_into(p, enc, ground, dest, clip);
+            p.cards = None;
+            drawn?;
+        } else if standing.is_empty() {
             render_node_into(p, enc, ground, dest, clip)?;
         } else {
             ground::draw(p, enc, ground, &standing, dest, clip)?;
@@ -1524,9 +1498,11 @@ fn render_node_into(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
-    if node.flat && p.camera.is_some() {
+    if p.camera.is_some() && (node.flat || worlds::is_world(node)) {
         let camera = p.camera.take();
+        let before = std::mem::replace(&mut p.looked, camera);
         let drawn = render_node_into(p, enc, node, dest, clip);
+        p.looked = before;
         p.camera = camera;
         return drawn;
     }
@@ -1571,6 +1547,18 @@ fn render_node_into(
         && !media.frame.visible
     {
         return Ok(());
+    }
+
+    let group = matches!(
+        node.kind,
+        RenderNodeKind::Group { .. } | RenderNodeKind::Component
+    );
+    // A shadow or a reflection (`laid`) is drawn apart from the place.
+    if p.world.is_some()
+        && p.camera.is_some_and(|cam| cam.laid.is_none())
+        && (!group || node.lens.is_some())
+    {
+        return worlds::draw_hidden(p, enc, node, dest, clip);
     }
 
     // Group or component container
@@ -3937,6 +3925,9 @@ fn draw_place(
         raster_scale: (scale as f32).clamp(0.1, 4.0),
         camera: Some(lens),
         inside: Some(node.id.clone()),
+        looked: None,
+        world: None,
+        cards: None,
         // A program in it keeps its state at this size apart.
         scene_hash: p.scene_hash.filter(|_| own_pool.is_none()),
         taken: p.taken.clone(),

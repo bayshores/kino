@@ -511,7 +511,7 @@ pub(super) fn pipes(
         }
         make(entries, &targets, Some(writes), SAMPLES, faces)
     };
-    let shadow = light.shadow > 0.0;
+    let shadow = light.casts();
     StagePipes {
         cast: shadow.then(|| make(["vs_cast", "fs_cast"], &[], Some(true), 1, faces)),
         catch: shadow.then(|| drawn(["vs_catch", "fs_catch"], over, false)),
@@ -563,7 +563,7 @@ impl ProgramStore {
         let header = &job.ready.program.header;
         let light = &header.light;
         let side = MAP_SIDES[usize::from(target.width.max(target.height) as f32 > SMALL)];
-        let sun = light.toward();
+        let sun = light.toward(false);
         let (map, [low, high]) = map_over(job.frame, sun, job.scene_h);
         let texel = map[2].max(map[3]) / side as f32;
         // Edges soften with height, up to a tenth of the scene.
@@ -810,6 +810,17 @@ fn read_one(
     enc: &mut wgpu::CommandEncoder,
     from: &wgpu::Texture,
 ) -> Result<f32, RenderError> {
+    Ok(read_pixel(ctx, enc, from, [0, 0])?[0])
+}
+
+/// Reads one pixel of a picture of 32-bit numbers (those it has no channel for are 0), which ends
+/// the work so far.
+pub(super) fn read_pixel(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    from: &wgpu::Texture,
+    [x, y]: [u32; 2],
+) -> Result<[f32; 4], RenderError> {
     let device = &ctx.device;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("program-reach-read"),
@@ -818,7 +829,10 @@ fn read_one(
         mapped_at_creation: false,
     });
     enc.copy_texture_to_buffer(
-        from.as_image_copy(),
+        wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            ..from.as_image_copy()
+        },
         wgpu::TexelCopyBufferInfo {
             buffer: &buffer,
             layout: wgpu::TexelCopyBufferLayout {
@@ -827,7 +841,11 @@ fn read_one(
                 rows_per_image: Some(1),
             },
         },
-        from.size(),
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
     );
     let next = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("kino-program-stage"),
@@ -839,7 +857,7 @@ fn read_one(
     slice.map_async(wgpu::MapMode::Read, move |done| {
         let _ = tx.send(done);
     });
-    let failed = |e: String| RenderError::Render(format!("reading how far things move: {e}"));
+    let failed = |e: String| RenderError::Render(format!("reading back a measurement: {e}"));
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|e| failed(e.to_string()))?;
@@ -849,7 +867,7 @@ fn read_one(
     let mapped = slice
         .get_mapped_range()
         .map_err(|e| failed(e.to_string()))?;
-    Ok(bytemuck::pod_read_unaligned(&mapped[..4]))
+    Ok(bytemuck::pod_read_unaligned(&mapped[..16]))
 }
 
 #[cfg(test)]

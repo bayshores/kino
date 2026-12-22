@@ -22,6 +22,7 @@ mod ink;
 mod letters;
 mod stage;
 mod watch;
+mod world;
 
 pub use watch::ProgramTime;
 pub(crate) use watch::{Slot, Watch};
@@ -30,12 +31,13 @@ pub(crate) use dots::{Flock, Moving, check_count, crowd_cell};
 pub(crate) use ink::{Rock, Solid};
 pub(crate) use letters::LetterJob;
 pub(crate) use stage::StageJob;
+pub(crate) use world::{Cards, Looking, MAX_CARDS, World, WorldCard};
 
 use crate::RenderError;
 use crate::compositor::TargetPool;
 use crate::flow_gpu::FlowStore;
 use crate::fluid_gpu::Fluid;
-use crate::gpu_context::RenderTarget;
+use crate::gpu_context::{GpuContext, RenderTarget};
 use crate::ground_gpu::GroundPasses;
 
 /// Compiled programs kept per compositor.
@@ -130,6 +132,8 @@ pub(crate) struct ReadyProgram {
     pub fly: Option<wgpu::ComputePipeline>,
     /// Draws them lit, focused or with an open shutter, in place of `solid` and `clear`.
     pub stage: Option<stage::StagePipes>,
+    /// Sends rays into a drawn place.
+    pub world: Option<world::WorldPipes>,
 }
 
 /// A state at one earlier tick: its pictures and its dots.
@@ -188,6 +192,7 @@ pub(crate) struct ProgramStore {
     /// Made when a program first asks for light, focus or shutter.
     stage: Option<stage::StageStore>,
     stage_bgl: wgpu::BindGroupLayout,
+    world: world::WorldStore,
     /// Made when something first stands on a layer or a lens blurs one that runs away from it.
     pub ground: Option<GroundPasses>,
 }
@@ -385,6 +390,7 @@ impl ProgramStore {
             pipes: HashMap::new(),
         };
         let letters = letters::LetterStore::new(device, &bgl);
+        let world = world::WorldStore::new(device, &bgl);
         Self {
             blank: empty.create_view(&wgpu::TextureViewDescriptor::default()),
             blank_array: array_view(&empty),
@@ -409,6 +415,7 @@ impl ProgramStore {
             stage: None,
             ground: None,
             stage_bgl: stage::bind_layout(device),
+            world,
         }
     }
 
@@ -444,6 +451,7 @@ impl ProgramStore {
             letters: &self.letters.layout,
             dots: &self.dots.draw,
             fly: &self.dots.fly,
+            world: &self.world.layout,
         }
     }
 
@@ -764,6 +772,43 @@ impl ProgramStore {
             layer.texture.size(),
         );
         self.fill_mips(device, queue, enc, &texture)
+    }
+
+    /// A picture for each layer that stands in a drawn place.
+    pub(crate) fn card_pictures(
+        &self,
+        device: &wgpu::Device,
+        size: [u32; 3],
+        format: wgpu::TextureFormat,
+    ) -> wgpu::Texture {
+        make_texture(device, "world-cards", size, 1, 1, format)
+    }
+
+    /// Puts a smaller copy of `picture` on one page of `cards`.
+    pub(crate) fn keep_card(
+        &mut self,
+        ctx: &GpuContext,
+        enc: &mut wgpu::CommandEncoder,
+        picture: &RenderTarget,
+        (cards, page): (&wgpu::Texture, u32),
+        [width, height, _]: [u32; 3],
+    ) {
+        let to = cards.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_array_layer: page,
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
+        let grid = [width as f32, height as f32, 0.0, 0.0];
+        let into = (&to, cards.format());
+        self.helper(
+            &ctx.device,
+            &ctx.queue,
+            enc,
+            ("fs_half", grid),
+            &picture.view,
+            into,
+        );
     }
 
     /// Draws each smaller copy of a picture from the one above it.

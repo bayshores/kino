@@ -45,6 +45,8 @@ mod tests_program_light;
 mod tests_programs;
 #[cfg(test)]
 mod tests_times;
+#[cfg(test)]
+mod tests_worlds;
 
 pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};
 pub use lut::{CubeLut, LutCache};

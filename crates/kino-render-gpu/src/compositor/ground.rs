@@ -40,18 +40,23 @@ pub(super) fn order_of(p: &NodePassCtx<'_>, nodes: &[RenderNode]) -> Vec<usize> 
     let eye = eye(p, cam);
     let mut order = Vec::with_capacity(nodes.len());
     let mut start = 0;
+    let worlds: Vec<bool> = nodes.iter().map(worlds::is_world).collect();
     for run in nodes.split_inclusive(|n| n.flat) {
+        // Everything else in the run stands in its drawn place.
+        order.extend((0..run.len()).map(|i| start + i).filter(|&i| worlds[i]));
         let seen: Vec<usize> = (0..run.len())
             .filter(|&i| {
                 let kind = run[i].layer_type;
-                !run[i].flat && !matches!(kind, LayerType::Camera | LayerType::Audio)
+                !run[i].flat
+                    && !worlds[start + i]
+                    && !matches!(kind, LayerType::Camera | LayerType::Audio)
             })
             .collect();
         let cards: Vec<Card> = seen.iter().map(|&i| run[i].card()).collect();
         let turned: Vec<bool> = seen.iter().map(|&i| run[i].transform.has_tilt).collect();
         let sorted = paint_order(&cards, &turned, eye);
         order.extend(sorted.into_iter().map(|i| start + seen[i]));
-        if run.last().is_some_and(|n| n.flat) {
+        if run.last().is_some_and(|n| n.flat) && !worlds[start + run.len() - 1] {
             order.push(start + run.len() - 1);
         }
         start += run.len();
