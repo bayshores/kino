@@ -2611,7 +2611,7 @@ pub(crate) fn pre_action_cheat_sheet(
         }
     });
     // A long call (the idea sheet's) is in the answer's own `next:`, whole.
-    if ready_next.len() <= 400 {
+    if ready_next.len() <= 250 {
         lines.push(format!("  ready next: {ready_next}"));
     }
 
@@ -2937,7 +2937,7 @@ mod tests {
         // Its own ideas come first: a sheet of them, then the ones worth showing as clips.
         assert!(sketch_step.contains("sketch 4 ideas"), "{sketch_step}");
         let ideas = sketch_call.unwrap();
-        assert_eq!(ideas["input"]["ideas"].as_array().map(Vec::len), Some(4));
+        assert!(ideas["input"]["ideas"].to_string().contains("12 in all"));
         let mut with_ideas = with_refs.clone();
         with_ideas.extra.insert(
             "ideas".into(),

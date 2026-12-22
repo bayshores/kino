@@ -2023,11 +2023,6 @@ pub async fn handle_edit(
         {
             // Only sound changed: the picture of the sound shows where it fell.
             "look {\"mode\":\"audio\"}".to_string()
-        } else if let Some(call) = (!crate::order::by_person(caller))
-            .then(|| crate::idea_sheet::compare_built(&state, &entry.document, final_doc))
-            .flatten()
-        {
-            crate::brief_save::call_text(&call)
         } else if let Some(moment) = (final_doc.scenes.iter())
             .find_map(|scene| crate::moment::plain_moment(final_doc, scene, &state, &new_codes))
         {

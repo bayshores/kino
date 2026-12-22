@@ -10,23 +10,24 @@ Contents: Sketch several · Before you build · The story · The ideas · Copy �
 
 ## Sketch several, on real frames
 
-`look {mode:"variants", obvious, ideas:[{name, on, ops}]}` draws 2 to 8 ideas, each as a small edit on its own
-copy of the project (an empty one is fine); nothing is saved. `next:` asks for it after the brief.
-
-- `obvious` comes first: the film ten other agents would make from this brief. Its surface, its first
-  second, how the words arrive ("a lit phone on a desk; a note types itself; the letters scatter").
-  You will think of it first, so leave all three behind, not only the ending.
-- `on` says what each idea is made of and where. The sheet names rows on the obvious film's ground, and
-  rows that share theirs: four things done to one sheet of paper is one idea.
-- An idea is something that **happens** to this subject, not a style: "the bell's first note shakes
-  the rust off the word", not "gritty kinetic type". If the name fits another video, drop it.
-- Each gets another cause, material, viewpoint and use of time. Four versions of letters breaking
-  apart is one idea. `next:` deals four angles per project and two more with every sheet.
-- Sketch the moment itself, 2 to 4 s, with the real words and any real footage: words or clip
-  first, then `add_animation {effect:"program", code}`. Leave out logos, captions and the rest.
-- Reading the sheet: say what each row shows with its name covered. The sheet says which rows
-  hardly move and which repeat a recent video. Take the winner further (`look {mode:"variants",
-  layer, programs}` on it), then plan the video around it.
+1. **List 12 in words**: `look {mode:"variants", obvious, ideas:[{name, on}, ...]}`, a line each.
+   - `obvious` is the film ten other agents would make from this brief: its surface, its first
+     second, how the words arrive ("a lit phone on a desk; a note types itself; the letters
+     scatter"). Leave all three behind, not only the ending.
+   - `name` is something that **happens** to this subject, not a style: "the bell's first note
+     shakes the rust off the word", not "gritty kinetic type". If it fits another video, drop it.
+   - `on` is what it is made of and where. Four things done to one sheet of paper is one idea.
+2. **kino draws 4 by chance**; `next:` holds them. Sketch those. Your favorite on the list is
+   everyone's favorite: four agents once listed four different dozens and all built the same row.
+3. **Sketch them**: the same call with `ops` in each (1 to 8 ideas) draws five moments of each on its
+   own copy of the project (an empty one is fine) and saves nothing.
+   - The moment itself, 2 to 4 s, with the real words and any real footage: words or clip first,
+     then `add_animation {effect:"program", code}`. Leave out logos, captions and the rest.
+   - A second word for the program to read is a text layer with `opacity:0`.
+4. **Read the sheet**: say what each row shows with its name covered. The sheet says which rows
+   hardly move, name the same things, or repeat a recent video. None worth telling a friend about:
+   draw again. Take the winner further alone (one idea, or `look {mode:"variants", layer, programs}`
+   on it), then plan the video around it.
 
 ## Before you build
 

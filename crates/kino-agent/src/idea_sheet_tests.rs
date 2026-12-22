@@ -11,20 +11,44 @@ fn angles_share_nothing_and_differ_for_each_project_and_sheet() {
     assert_ne!(four, angles("project-b", 0, 4));
     assert_ne!(four, angles("project-a", 1, 4));
 
-    // Rows on the obvious film's ground, or on each other's, are named; the rest are not.
+    // Rows that name what the obvious film names, or what another row names, are said; a word of
+    // the brief is no sign of that.
+    let asked = things("a notes app", &BTreeSet::new());
     let rows = [
         ("V1", "a typed note on cream paper"),
         ("V2", "a wool blanket, knitted"),
         ("V3", "blankets on a line outside"),
     ]
     .map(|(code, on)| (code.to_string(), on.to_string()));
-    let said = shared("lamplit paper, the notes type themselves on", &rows);
-    assert!(
-        said.contains("V1 is on the obvious film's own ground (note, paper)"),
-        "{said}"
-    );
-    assert!(said.contains("V2 and V3 share blanket"), "{said}");
-    assert_eq!(shared("a phone on a desk", &rows[..2]), "");
+    let obvious = "lamplit paper, the notes type themselves on";
+    let said = shared(obvious, &rows, &asked);
+    assert!(said.contains("V1 and the obvious film (paper)"), "{said}");
+    assert!(said.contains("V2 and V3 (blanket)"), "{said}");
+    assert_eq!(shared("a phone on a desk", &rows[..2], &asked), "");
+
+    // Chance draws four, and passes over the obvious film's paper and a second jumper while
+    // others are left. Every other row is drawn some of the time.
+    let ons = [
+        "cream paper",
+        "red jumper",
+        "blue jumper",
+        "wet slab",
+        "ceiling",
+        "snow",
+        "bread",
+        "ice",
+    ];
+    let mut times = [0; 8];
+    for seed in 0..60 {
+        let four = drawn(obvious, &ons, &asked, &seed.to_string());
+        assert_eq!(four.len(), 4);
+        assert!(!(four.contains(&1) && four.contains(&2)), "{four:?}");
+        four.iter().for_each(|i| times[*i] += 1);
+    }
+    assert_eq!(times[0], 0, "{times:?}");
+    assert!(times[1..].iter().all(|n| (5..60).contains(n)), "{times:?}");
+    // Nothing else left: the draw is still four.
+    assert_eq!(drawn(obvious, &["paper"; 8], &asked, "s").len(), 4);
 }
 
 /// The agent path: after the brief `next:` asks for ideas, the sheet draws them on an empty
@@ -84,6 +108,24 @@ async fn ideas_are_compared_before_the_plan_then_shown_and_built() {
         entry.unwrap().unwrap().document.scenes[0].layers.len()
     };
     assert_eq!(layers().await, 0, "nothing saved");
+
+    // A list in words is drawn from, and leaves the sheet as it was.
+    let one = |i: usize| json!({ "name": format!("idea {i}"), "on": format!("thing{i}") });
+    let list = |n: usize| json!({ "project": id, "mode": "variants", "obvious": "paper", "ideas": (0..n).map(one).collect::<Vec<_>>() });
+    let draw = call(ToolVerb::Look, list(12)).await;
+    assert_eq!(
+        draw.data["drawn"].as_array().map(Vec::len),
+        Some(4),
+        "{}",
+        draw.text
+    );
+    let next = draw.next.clone().unwrap_or_default();
+    assert!(
+        next.contains("\"ideas\"") && next.contains("\"ops\""),
+        "{next}"
+    );
+    let few = service.call(ToolVerb::Look, list(3), CallerContext::for_channel("test"));
+    assert!(!few.await.is_ok_and(|answer| answer.ok));
 
     let show = json!({ "project": id, "action": "tries", "kind": "sketch", "ideas": ["V1", "V2"] });
     let shown = call(ToolVerb::Notes, show).await;
