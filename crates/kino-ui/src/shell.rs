@@ -236,7 +236,6 @@ pub struct KinoWorkspaceView {
     pub loop_playback: bool,
     pub compare_solo_audio: Option<u8>,
     pending_focus_window: bool,
-    selected_starter: Option<String>,
     edition_click_streak: Vec<Instant>,
     konami_keys: Vec<String>,
     active_document: Option<Arc<Document>>,
@@ -356,7 +355,17 @@ pub struct KinoWorkspaceView {
     stage_max_anim: AnimatedFloat,
     /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
     stacked_drawer_anim: Option<AnimatedFloat>,
-    vault_anim: AnimatedFloat,
+    /// How far Home is on its way to the row of projects and to the tools page (0 to 1).
+    home_line: crate::motion::SoftValue,
+    home_tools: crate::motion::SoftValue,
+    /// The project pictures of Home.
+    home_shelf: crate::home_shelf::HomeShelf,
+    /// The video's picture flying back to Home, and a picked tool's chip on its way.
+    homecoming: Option<home::Homecoming>,
+    chip_flight: Option<crate::home_tools::ChipFlight>,
+    /// Redraws Home for the drift of its pictures while nothing else does.
+    drift_live: bool,
+    drift_task: Option<Task<()>>,
     /// A video opened from Home or the videos page: where its editor grows out of, set by
     /// the click and used on the next frame.
     page_grow_pending: Option<PageGrowFrom>,
@@ -470,6 +479,7 @@ impl KinoWorkspaceView {
         let initial_overlay = state.overlay.clone();
 
         let initial_home_vault = state.home_vault_open;
+        let initial_tools = state.tools_open;
         let initial_redo_open = state.redo_popover_open;
         let initial_stage_max = if state.stage_maximized { 1.0 } else { 0.0 };
         let initial_new_video_popover = state.new_video_popover;
@@ -499,7 +509,6 @@ impl KinoWorkspaceView {
             compare_solo_audio: None,
             // Shortcuts work from the first frame, before any click.
             pending_focus_window: true,
-            selected_starter: None,
             edition_click_streak: Vec::new(),
             konami_keys: Vec::new(),
             active_document: None,
@@ -576,10 +585,19 @@ impl KinoWorkspaceView {
             timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
             stage_max_anim: AnimatedFloat::settled(initial_stage_max, MotionSpec::PANEL_GLIDE),
             stacked_drawer_anim: None,
-            vault_anim: AnimatedFloat::settled(
+            home_line: crate::motion::SoftValue::new(
                 if initial_home_vault { 1.0 } else { 0.0 },
-                MotionSpec::VAULT_ENTER,
+                MotionSpec::TRAVEL,
             ),
+            home_tools: crate::motion::SoftValue::new(
+                if initial_tools { 1.0 } else { 0.0 },
+                MotionSpec::TRAVEL,
+            ),
+            home_shelf: crate::home_shelf::HomeShelf::new(),
+            homecoming: None,
+            chip_flight: None,
+            drift_live: false,
+            drift_task: None,
             page_grow_pending: None,
             page_grow_from: None,
             page_grow_left: None,
@@ -2120,6 +2138,13 @@ impl KinoWorkspaceView {
                     cx.notify();
                     return;
                 }
+                if k == "enter"
+                    && self.focus_handle.is_focused(window)
+                    && self.key_on_project_row(k, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 let handled = match (k, mods.shift) {
                     // Every key but "1" (back to the video) acts on the video, so it does
                     // nothing on Home, Settings or the videos screen.
@@ -2378,7 +2403,12 @@ impl KinoWorkspaceView {
                 let mods = &event.keystroke.modifiers;
                 if !mods.modified() {
                     let viewport = window.viewport_size();
-                    let columns = browser_columns((viewport.width.into(), viewport.height.into()));
+                    let viewport = (viewport.width.into(), viewport.height.into());
+                    let columns = if self.state.stage_mode == StageMode::NewVideo {
+                        crate::home_tools::columns(viewport)
+                    } else {
+                        browser_columns(viewport)
+                    };
                     let count = matching_tools(&self.state.tool_query).len();
                     let key = event.keystroke.key.as_str();
                     if let Some(at) = move_cursor(self.tool_cursor, key, count, columns) {
@@ -2634,7 +2664,7 @@ impl KinoWorkspaceView {
     }
 
     fn submit_new_video(&mut self, cx: &mut Context<Self>) {
-        let prompt = self.state.new_video_prompt.trim().to_string();
+        let mut prompt = self.state.new_video_prompt.trim().to_string();
         if prompt.is_empty() && self.state.new_video_attachments.is_empty() {
             self.active_field = ActiveTextField::NewVideoPrompt;
             self.pending_focus_window = true;
@@ -2659,8 +2689,12 @@ impl KinoWorkspaceView {
         );
         self.state.new_video_format = aspect_label.clone();
         let fps = self.state.new_video_fps;
-        let starter = self.selected_starter.take();
-        self.state.new_video_selected_starter = None;
+        self.close_tools(false);
+        // The picked tools go under the words, so the project is named after the words.
+        let tools = message_with_tools(&std::mem::take(&mut self.state.chat_tools), "");
+        if !tools.is_empty() {
+            prompt = format!("{prompt}\n\n{tools}").trim().to_string();
+        }
         let attachments = std::mem::take(&mut self.state.new_video_attachments);
         self.set_new_video_popover(NewVideoPopover::None);
 
@@ -2739,7 +2773,7 @@ impl KinoWorkspaceView {
             prompt,
             aspect_label,
             fps,
-            starter,
+            starter: None,
             attachments,
             swarm_slots,
         });
@@ -2931,18 +2965,19 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Opens the tool browser over the chat box. Tools go on a note about a video, so on Home
-    /// it says what to do first.
+    /// Opens the tools: Home's own page, or the browser over the chat box.
     fn open_tools(&mut self) {
         self.state.overlay = OverlayState::None;
-        if self.state.stage_mode == StageMode::NewVideo {
-            self.state.status_flash = Some("Open a video first, then add tools.".to_string());
-            return;
-        }
+        let on_home = self.state.stage_mode == StageMode::NewVideo;
         self.state.screen = AppScreen::YourVideo;
-        self.state.drawer_open = true;
-        self.state.drawer_idle_rail = false;
-        self.state.drawer_tab = DrawerTab::Chat;
+        if on_home {
+            self.close_project_row();
+            self.set_new_video_popover(NewVideoPopover::None);
+        } else {
+            self.state.drawer_open = true;
+            self.state.drawer_idle_rail = false;
+            self.state.drawer_tab = DrawerTab::Chat;
+        }
         self.state.tools_open = true;
         self.state.tool_query.clear();
         self.tool_cursor = None;
@@ -2960,10 +2995,19 @@ impl KinoWorkspaceView {
         self.tool_cursor = None;
         self.tool_hovered = None;
         if to_note {
-            self.active_field = ActiveTextField::ChatComposer;
+            self.active_field = self.note_field();
             self.pending_focus_window = true;
         } else if self.active_field == ActiveTextField::ToolSearch {
             self.active_field = ActiveTextField::None;
+        }
+    }
+
+    /// The field the tools go with: Home's prompt, or the note on a video.
+    fn note_field(&self) -> ActiveTextField {
+        if self.state.stage_mode == StageMode::NewVideo {
+            ActiveTextField::NewVideoPrompt
+        } else {
+            ActiveTextField::ChatComposer
         }
     }
 
@@ -2974,7 +3018,10 @@ impl KinoWorkspaceView {
             Some(at) => {
                 tools.remove(at);
             }
-            None => tools.push(id.to_string()),
+            None => {
+                tools.push(id.to_string());
+                self.fly_tool(id);
+            }
         }
     }
 
@@ -3070,13 +3117,10 @@ impl KinoWorkspaceView {
                 let on_home = self.state.screen == AppScreen::YourVideo
                     && self.state.stage_mode == StageMode::NewVideo;
                 if on_home {
-                    self.state.home_vault_open = false;
-                    self.vault_anim.animate_vault(
-                        false,
-                        crate::motion::now(),
-                        self.state.settings.reduce_motion,
-                    );
+                    self.close_project_row();
+                    self.close_tools(false);
                 } else {
+                    self.leave_for_home();
                     self.enter_new_video(cx);
                 }
                 self.sync_ambient_player(cx);
@@ -3308,7 +3352,7 @@ impl KinoWorkspaceView {
                 // The press that led to this click already closed an open browser.
                 if self.tools_open_at_press.take().unwrap_or(false) || self.state.tools_open {
                     self.close_tools(true);
-                    self.active_field = ActiveTextField::ChatComposer;
+                    self.active_field = self.note_field();
                     self.pending_focus_window = true;
                 } else {
                     self.open_tools();
@@ -4643,12 +4687,11 @@ impl KinoWorkspaceView {
                 self.pending_focus_window = true;
             }
             StageEvent::ToggleHomeVault => {
-                self.state.home_vault_open = !self.state.home_vault_open;
-                self.vault_anim.animate_vault(
-                    self.state.home_vault_open,
-                    crate::motion::now(),
-                    self.state.settings.reduce_motion,
-                );
+                if self.state.home_vault_open {
+                    self.close_project_row();
+                } else {
+                    self.open_project_row(None);
+                }
             }
             StageEvent::ReturnToYourVideo => {
                 self.state.screen = AppScreen::YourVideo;
@@ -4659,17 +4702,18 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 self.submit_new_video(cx);
             }
-            StageEvent::SelectStarter(starter) => {
-                let idx = crate::new_video::NEW_VIDEO_STARTERS
-                    .iter()
-                    .position(|s| *s == starter.as_str());
-                self.selected_starter = Some(starter.clone());
-                self.state.new_video_selected_starter = idx;
-                self.state.new_video_prompt =
-                    crate::new_video::prompt_with_starter(&self.state.new_video_prompt, &starter);
+            StageEvent::ToggleHomeTool(id) => {
                 self.set_new_video_popover(NewVideoPopover::None);
+                self.toggle_tool(&id);
                 self.active_field = ActiveTextField::NewVideoPrompt;
                 self.pending_focus_window = true;
+            }
+            StageEvent::OpenHomeTools => {
+                if self.state.tools_open {
+                    self.close_tools(true);
+                } else {
+                    self.open_tools();
+                }
             }
             StageEvent::CycleFormat => {
                 self.state.new_video_aspect = match self.state.new_video_aspect.as_str() {
@@ -5009,19 +5053,9 @@ impl KinoWorkspaceView {
             }
             ProjectsEvent::NewVideo => {
                 self.enter_new_video(cx);
-                self.vault_anim.animate_vault(
-                    false,
-                    crate::motion::now(),
-                    self.state.settings.reduce_motion,
-                );
             }
             ProjectsEvent::CloseVault => {
                 self.state.home_vault_open = false;
-                self.vault_anim.animate_vault(
-                    false,
-                    crate::motion::now(),
-                    self.state.settings.reduce_motion,
-                );
                 if self.state.screen == AppScreen::Projects {
                     self.state.screen = AppScreen::YourVideo;
                 }
@@ -5051,11 +5085,6 @@ impl KinoWorkspaceView {
                     self.state.project = found;
                 }
                 self.state.home_vault_open = false;
-                self.vault_anim.animate_vault(
-                    false,
-                    crate::motion::now(),
-                    self.state.settings.reduce_motion,
-                );
                 // Home closes the side panel; a video opened from there shows its chat again.
                 if self.state.stage_mode == StageMode::NewVideo {
                     self.state.drawer_open = true;
@@ -6309,6 +6338,9 @@ impl KinoWorkspaceView {
     }
 
     fn on_step_back(&mut self, _: &StepBack, _: &mut Window, cx: &mut Context<Self>) {
+        if self.key_on_project_row("left", cx) {
+            return;
+        }
         if !self.video_on_screen() {
             return;
         }
@@ -6321,6 +6353,9 @@ impl KinoWorkspaceView {
     }
 
     fn on_step_forward(&mut self, _: &StepForward, _: &mut Window, cx: &mut Context<Self>) {
+        if self.key_on_project_row("right", cx) {
+            return;
+        }
         if !self.video_on_screen() {
             return;
         }
@@ -6702,12 +6737,7 @@ impl KinoWorkspaceView {
             );
             cx.notify();
         } else if self.state.home_vault_open {
-            self.state.home_vault_open = false;
-            self.vault_anim.animate_vault(
-                false,
-                crate::motion::now(),
-                self.state.settings.reduce_motion,
-            );
+            self.close_project_row();
             cx.notify();
         } else if matches!(
             self.state.overlay,
@@ -6940,10 +6970,10 @@ impl KinoWorkspaceView {
             return;
         }
         let chat_box_shows = self.state.screen == AppScreen::YourVideo
-            && self.state.stage_mode != StageMode::NewVideo
             && self.state.overlay == OverlayState::None
-            && self.state.drawer_open
-            && !(self.state.drawer_idle_rail && !self.state.drawer_pinned);
+            && (self.state.stage_mode == StageMode::NewVideo
+                || self.state.drawer_open
+                    && !(self.state.drawer_idle_rail && !self.state.drawer_pinned));
         if !chat_box_shows {
             self.close_tools(false);
         }
@@ -7796,6 +7826,7 @@ impl Render for KinoWorkspaceView {
         if let Some(note) = self.flying_note(&theme) {
             root = root.child(note);
         }
+        root = root.children(self.home_flights(window));
 
         if on_home {
             let size = window.viewport_size();

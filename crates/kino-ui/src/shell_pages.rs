@@ -129,7 +129,8 @@ impl KinoWorkspaceView {
             if drawer_changed {
                 self.drawer_reveal.trigger();
             }
-            if page_sub_changed {
+            // On Home the row of projects follows the filter by itself.
+            if page_sub_changed && self.state.screen == AppScreen::Projects {
                 self.page_reveal.trigger();
             }
         }

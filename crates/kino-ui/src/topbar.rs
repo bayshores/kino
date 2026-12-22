@@ -276,7 +276,7 @@ where
     let in_settings = matches!(state.screen, AppScreen::Settings(_));
     let on_brand = on_event.clone();
     let mut left = div().flex().flex_row();
-    if !on_home || state.home_vault_open {
+    if !on_home {
         left = left.child(
             button("topbar-home", "Home", theme)
                 .on_click(move |_, window, cx| on_brand(TopbarEvent::GoHome, window, cx)),

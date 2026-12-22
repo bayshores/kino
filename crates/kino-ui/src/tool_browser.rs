@@ -265,6 +265,34 @@ pub struct ClipFrame {
     progress: f32,
 }
 
+/// A tool's picture filling its `relative` parent and cut to it: the playing clip when `clip` is
+/// this tool's, else its still.
+pub(crate) fn tool_picture(
+    tool: &'static StudioTool,
+    clip: Option<&ClipFrame>,
+    radius: f32,
+) -> impl IntoElement + use<> {
+    let shown = match clip.filter(|clip| clip.id == tool.id) {
+        Some(clip) => Some((clip.picture.clone(), clip.frame)),
+        None => still_picture(tool).map(|still| (still, 0)),
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let Some((picture, frame)) = shown else {
+                return;
+            };
+            let size = picture.size(frame);
+            let whole =
+                crate::motion::cover_bounds(bounds, size.width.0 as f32, size.height.0 as f32);
+            let corners = Corners::all(px(radius));
+            let _ = window.paint_image(bounds, whole, corners, picture, frame, false);
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Draws one frame of a picture over the whole element.
 fn picture_canvas(picture: Arc<RenderImage>, frame: usize, radius: f32) -> impl IntoElement {
     canvas(

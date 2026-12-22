@@ -822,6 +822,35 @@ impl<T> FadeStack<T> {
 
 type FieldPicture = (FieldKey, Arc<RenderImage>);
 
+/// Where the light starts to show over Home's moving picture and where it is strongest (from the
+/// top, 0 to 1), and how much of the picture it covers there.
+const VEIL_FROM: f32 = 0.4;
+const VEIL_FULL: f32 = 0.82;
+const VEIL_MOST: f32 = 0.92;
+/// How much of the light lies over the whole picture while the projects stand in a row.
+const FLOOD_MOST: f32 = 0.68;
+
+/// How much the light covers Home's backdrop at `down` (0 the top, 1 the bottom).
+pub(crate) fn veil_at(down: f32) -> f32 {
+    let t = ((down - VEIL_FROM) / (VEIL_FULL - VEIL_FROM)).clamp(0.0, 1.0);
+    VEIL_MOST * t * t * (3.0 - 2.0 * t)
+}
+
+/// `image` clear at the top and more and more solid toward the bottom.
+fn veiled(image: &RenderImage) -> Option<Arc<RenderImage>> {
+    let size = image.size(0);
+    let (w, h) = (size.width.0 as u32, size.height.0 as u32);
+    let mut bgra = image.as_bytes(0)?.to_vec();
+    for (y, row) in bgra.chunks_exact_mut(w as usize * 4).enumerate() {
+        let down = (y as f32 + 0.5) / h as f32;
+        let alpha = veil_at(down);
+        for pixel in row.as_chunks_mut::<4>().0 {
+            pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
+        }
+    }
+    crate::shell::bgra_to_render_image(w, h, bgra)
+}
+
 /// The light behind the window: the mood asked for, the pictures kept, and the fade that runs.
 pub struct LightField {
     mood: Mood,
@@ -833,6 +862,8 @@ pub struct LightField {
     /// The picture being drawn, one at a time.
     job: Option<Task<()>>,
     drawn: Arc<Mutex<Option<FieldPicture>>>,
+    /// Copies for `veil`, one for each picture on screen.
+    veils: Vec<(FieldKey, Option<Arc<RenderImage>>)>,
 }
 
 impl Default for LightField {
@@ -851,7 +882,80 @@ impl LightField {
             stack: FadeStack { items: Vec::new() },
             job: None,
             drawn: Arc::default(),
+            veils: Vec::new(),
         }
+    }
+
+    /// The same light again, clear at the top and nearly solid at the bottom: drawn over a moving
+    /// picture that has no see-through part, it looks as if that picture fades out into the
+    /// light. It makes a copy only when the light changes. `flood` (0 to 1) lets the light over
+    /// the whole picture.
+    pub fn veil(
+        &mut self,
+        flood: f32,
+        reduce_motion: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> AnyElement {
+        let length = if reduce_motion {
+            REDUCED_FADE
+        } else {
+            LIGHT_FADE
+        };
+        let gone: Vec<_> = self
+            .veils
+            .extract_if(.., |(key, _)| {
+                !self.stack.items.iter().any(|((k, _), _)| k == key)
+            })
+            .collect();
+        for (_, image) in gone {
+            if let Some(image) = image {
+                cx.drop_image(image, Some(window));
+            }
+        }
+        for ((key, image), _) in &self.stack.items {
+            if !self.veils.iter().any(|(k, _)| k == key) {
+                self.veils.push((*key, veiled(image)));
+            }
+        }
+        let veils = &self.veils;
+        let flood = FLOOD_MOST * flood.clamp(0.0, 1.0);
+        let whole = (flood > 0.01).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .size_full()
+                .opacity(flood)
+                .children(self.stack.shown(crate::motion::now(), length).map(
+                    |((_, image), alpha)| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .opacity(alpha)
+                            .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+                    },
+                ))
+        });
+        div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .children(whole)
+            .children(self.stack.shown(crate::motion::now(), length).filter_map(
+                |((key, _), alpha)| {
+                    let (_, image) = veils.iter().find(|(k, _)| k == key)?;
+                    Some(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .opacity(alpha)
+                            .child(img(image.clone()?).size_full().object_fit(ObjectFit::Fill)),
+                    )
+                },
+            ))
+            .into_any_element()
     }
 
     /// The mood `layer` shows next. The same mood again changes nothing.

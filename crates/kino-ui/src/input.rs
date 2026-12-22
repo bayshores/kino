@@ -1385,12 +1385,13 @@ fn fading_placeholder(
         }
         let mut words_box = div()
             .min_w(px(0.0))
-            .text_size(px(Geometry::TEXT_BODY))
             .text_color(color)
             .opacity(t)
             .child(words);
+        // A field of many lines shows them at the size of what is typed in it.
         if single_line {
             words_box = words_box
+                .text_size(px(Geometry::TEXT_BODY))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap();

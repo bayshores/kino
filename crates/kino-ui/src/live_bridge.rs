@@ -1931,7 +1931,6 @@ pub fn build_clean_empty_state(
         new_video_aspect: "16:9".to_string(),
         new_video_resolution: "1080p".to_string(),
         new_video_fps: 30,
-        new_video_selected_starter: None,
         new_video_popover: NewVideoPopover::None,
         agent_model_lists: BTreeMap::new(),
         new_video_model_app: None,
@@ -3066,7 +3065,9 @@ async fn handle_ui_command(
         } => {
             let (width, height) = parse_aspect_dimensions(&aspect_label);
             let mut full_prompt = combine_prompt(&prompt, starter.as_deref());
-            let title = derive_project_title(&full_prompt, starter.as_deref());
+            // The line with the picked tools is not part of the name.
+            let words = full_prompt.split("\n\nUse: ").next().unwrap_or_default();
+            let title = derive_project_title(words, starter.as_deref());
             let res = service
                 .call(
                     ToolVerb::Project,

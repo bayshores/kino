@@ -69,7 +69,10 @@ pub enum StageEvent {
     ToggleHomeVault,
     ReturnToYourVideo,
     SubmitNewVideo,
-    SelectStarter(String),
+    /// Put this tool (by id) into Home's prompt box, or take it out.
+    ToggleHomeTool(String),
+    /// Open Home's tools page, or close it when it is open.
+    OpenHomeTools,
     CycleFormat,
     AttachFile,
     RemoveAttachment(usize),
