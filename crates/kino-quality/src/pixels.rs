@@ -11,7 +11,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
-use crate::programs::{ProgramFacts, ProgramTime, touching};
+use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
 use crate::types::{
     CheckContext, Finding, FixSpec, QualityError, Rect, ReferenceFingerprint, ScriptIssue,
@@ -2073,9 +2073,6 @@ pub fn check_program_slow(
 // ============================================================================
 // 6. source_jump (askOnly: true)
 // ============================================================================
-
-/// A frame over this many ms of GPU time makes a preview stutter and an export crawl.
-const SLOW_FRAME_MS: f64 = 100.0;
 
 const MEDIA_WIDTH: u32 = 48;
 const EDGE_SEC: f64 = 0.25;

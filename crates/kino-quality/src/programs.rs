@@ -49,6 +49,9 @@ pub struct ProgramTime {
     pub draw_ms: f64,
 }
 
+/// A frame over this many ms of GPU time makes a preview stutter and an export crawl.
+pub(crate) const SLOW_FRAME_MS: f64 = 100.0;
+
 /// What one played frame of a program costs at the scene's own size, in ms.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProgramCost {
@@ -341,6 +344,35 @@ fn cost_of(view: &CheckView, times: &[(u32, ProgramTime)], effect: &str) -> Opti
     })
 }
 
+/// A cost read from small pictures is a guess, and other work on the GPU makes it a wild one. Before
+/// a program is called slow it is drawn at the scene's own size, up to three times: the quickest
+/// draw is what it costs.
+fn confirm(probe: &mut Probe<'_>, at: usize, cost: &mut ProgramCost) {
+    let facts = &probe.programs[at];
+    let (effect, moments) = (facts.animation_id.clone(), facts.moments.clone());
+    let Some(moment) = moments.get(moments.len() / 2) else {
+        return;
+    };
+    let mut quickest = f64::INFINITY;
+    for _ in 0..3 {
+        let before = probe.times.len();
+        if probe
+            .draw(moment.0, probe.view.width.round() as u32, &[])
+            .is_none()
+        {
+            break;
+        }
+        let own = probe.times[before..].iter().find(|t| t.1.effect == effect);
+        quickest = own.map_or(quickest, |t| quickest.min(t.1.draw_ms));
+        if cost.step_ms + quickest <= SLOW_FRAME_MS {
+            break;
+        }
+    }
+    if quickest.is_finite() {
+        cost.draw_ms = quickest;
+    }
+}
+
 fn apart(a: &RgbaFrame, b: &RgbaFrame, levels: u8) -> Vec<usize> {
     a.pixels
         .as_chunks::<4>()
@@ -469,8 +501,13 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
         compare(&mut probe, at, span, &frames, rate);
     }
 
-    for facts in &mut probe.programs {
-        facts.cost = cost_of(view, &probe.times, &facts.animation_id);
+    for at in 0..probe.programs.len() {
+        let effect = probe.programs[at].animation_id.clone();
+        let mut cost = cost_of(view, &probe.times, &effect);
+        if let Some(cost) = cost.as_mut().filter(|cost| cost.total() > SLOW_FRAME_MS) {
+            confirm(&mut probe, at, cost);
+        }
+        probe.programs[at].cost = cost;
     }
 
     // 3. Motion, only where nothing else moves, so it is the program's.
