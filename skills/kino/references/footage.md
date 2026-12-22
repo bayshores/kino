@@ -25,7 +25,7 @@ The image model never learned character names: `want:"<character>"` matches noth
 the camera sees (hair, clothes, the setting, the action: "white hair, dark coat, fight, close up") and put the names in `search`, where YouTube's titles carry them. A match shows only when the best shot clearly beats the rest; else
 the answer says "No visual match" and shots rank on motion, faces and clean frames.
 
-An imported film is searched the same way: `library {"topic":"footage","scan":"film.mp4","want":"a man holding a long stick"}` answers its 6 best moments with file times, and `next:` draws 4 pictures around each. The model compares one still a second, so it finds who and what, not which way something moves: judge the movement on those pictures. When the model cannot run here, the answer names what to install.
+An imported film is searched the same way: `library {"topic":"footage","scan":"film.mp4","want":"a man holding a long stick"}` answers its 6 best moments with file times, and `next:` draws 4 pictures around each. The model compares one still a second, so it finds who and what, not which way something moves: judge the movement on those pictures. The first search fetches the model (213 MB, once) and says so: send the same call again.
 
 ## Reading a scan
 

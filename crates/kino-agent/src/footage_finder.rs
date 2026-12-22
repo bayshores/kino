@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::local_models::NotYet;
 use crate::ref_fetch::{BOT_CHECK, NO_JS_RUNTIME, NO_YTDLP};
 use crate::{AgentError, AgentService, CallerContext, ToolResponse};
 
@@ -61,6 +62,8 @@ const SCAN_HEIGHT: u32 = 360;
 const MIN_WINDOW_SECONDS: f64 = 5.0;
 const PROBE_SECONDS: u64 = 60;
 const DOWNLOAD_LEAST_SECONDS: f64 = 600.0;
+/// How long a scan waits for the image model to arrive before it ranks without it.
+const MODEL_WAIT: Duration = Duration::from_secs(300);
 /// How long a scan works inside one `kino` command, which ends with its answer: under the 2
 /// minutes agents give a command.
 const COMMAND_SECONDS: u64 = 80;
@@ -1969,9 +1972,8 @@ fn blocking_failed(error: tokio::task::JoinError) -> Failure {
 }
 
 struct ScanAsk {
-    data_dir: PathBuf,
+    config: crate::types::ServiceConfig,
     command: PathBuf,
-    repo_root: Option<PathBuf>,
     id: String,
     video_id: String,
     title: String,
@@ -1988,6 +1990,11 @@ impl ScanAsk {
     fn is_over(&self) -> bool {
         self.until.is_some_and(|until| Instant::now() >= until)
     }
+}
+
+/// A scan made before the image model was here, which could rank its shots by the words now.
+fn can_rank_now(scan: &Value, data_dir: &Path) -> bool {
+    scan["modelWhy"].is_string() && crate::film_words::here(data_dir)
 }
 
 fn say(job: &Job, progress: String) {
@@ -2052,7 +2059,7 @@ async fn scan_video(ask: ScanAsk, job: Arc<Job>) -> Result<Value, Failure> {
             }
         ),
     );
-    let work = work_folder(&ask.data_dir, &ask.id, &windows)
+    let work = work_folder(&ask.config.data_dir, &ask.id, &windows)
         .map_err(|e| Failure::Failed(e.to_string()))?;
     if downloaded(&work, &windows).len() < windows.len() {
         let _youtube = crate::ref_fetch::job_lock().lock().await;
@@ -2146,7 +2153,7 @@ async fn measure_films(
                 file,
                 (film.width, film.height, film.duration),
                 (film.until, length),
-                ask.repo_root.clone(),
+                ask.config.repo_root.clone(),
             ))
             .await
             .map_err(Failure::Failed)?;
@@ -2197,18 +2204,35 @@ async fn measure_films(
         .zip(files)
         .map(|(film, (_, _, file))| (file.clone(), film.duration, film.shots.clone()))
         .collect();
-    let (data_dir, want) = (ask.data_dir.clone(), ask.want.trim().to_string());
+    let (data_dir, want) = (ask.config.data_dir.clone(), ask.want.trim().to_string());
     let until = ask
         .until
         .unwrap_or_else(|| Instant::now() + Duration::from_secs(DOWNLOAD_LEAST_SECONDS as u64));
-    let near = tokio::task::spawn_blocking(move || {
-        crate::film_words::compare_films(&data_dir, &shots, &want, until)
-    })
-    .await
-    .map_err(blocking_failed)?;
+    let near = match image_model(ask, job).await {
+        Err(why) => Err(why),
+        Ok(()) => tokio::task::spawn_blocking(move || {
+            crate::film_words::compare_films(&data_dir, &shots, &want, until)
+        })
+        .await
+        .map_err(blocking_failed)?,
+    };
     let partial = matches!(near, Ok(None)).then_some((total, total));
     let near = near.map(Option::unwrap_or_default);
     save_films(ask, title, files, &films, partial, Some(near)).await
+}
+
+/// Waits for the image model, which the first scan with words fetches.
+async fn image_model(ask: &ScanAsk, job: &Job) -> Result<(), String> {
+    use crate::film_words::{ready, why_not};
+    let last = Instant::now() + MODEL_WAIT;
+    loop {
+        match ready(&ask.config).await {
+            Err(NotYet::Fetching(mb)) if !ask.is_over() && Instant::now() < last => {
+                say(job, format!("Fetching the image model ({mb} MB, once)."));
+            }
+            answer => return answer.map_err(why_not),
+        }
+    }
 }
 
 /// Ranks the measured shots and saves the scan. `partial`: the seconds measured, of how many.
@@ -2286,7 +2310,7 @@ async fn save_films(
     }
     let mut ranked = rank_shots(all);
     let matched = rank_by_match(&mut ranked);
-    let before = crate::footage_scans::read_scan(&ask.data_dir, &ask.id);
+    let before = crate::footage_scans::read_scan(&ask.config.data_dir, &ask.id);
     let known: Vec<Value> = before
         .as_ref()
         .and_then(|b| b["shots"].as_array().cloned())
@@ -2303,7 +2327,7 @@ async fn save_films(
             Some((file.clone(), at.get(1)?.as_f64()?, *n))
         })
         .collect();
-    let sheet: Vec<u64> = match crate::footage_scans::sheet_path(&ask.data_dir, &ask.id) {
+    let sheet: Vec<u64> = match crate::footage_scans::sheet_path(&ask.config.data_dir, &ask.id) {
         Some(out) if !stills.is_empty() => {
             tokio::task::spawn_blocking(move || draw_sheet(&stills, &out).unwrap_or_default())
                 .await
@@ -2421,7 +2445,7 @@ async fn save_films(
     if let Some((looked, total)) = partial {
         scan["partial"] = json!({ "looked": round1(looked), "of": round1(total) });
     }
-    crate::footage_scans::keep_scan(&ask.data_dir, &ask.id, &scan, &ask.keep)
+    crate::footage_scans::keep_scan(&ask.config.data_dir, &ask.id, &scan, &ask.keep)
         .map_err(|e| Failure::Failed(format!("the scan could not be saved: {e}")))?;
     Ok(scan)
 }
@@ -3408,6 +3432,7 @@ async fn scan(
             s.get("version").and_then(Value::as_u64) == Some(crate::footage_scans::SCAN_VERSION)
                 && text_of(s.get("want")) == want
                 && s.get("partial").is_none()
+                && !can_rank_now(s, &data_dir)
         });
     let (mut result, reused) = if let Some(saved) = saved {
         ((*saved).clone(), true)
@@ -3422,10 +3447,10 @@ async fn scan(
         let job = {
             let mut scans = SCANS.lock().unwrap_or_else(|e| e.into_inner());
             scans.retain(|_, job| {
-                job.finished
-                    .lock()
-                    .map(|f| f.is_none_or(|at| at.elapsed() < RESULT_KEEP))
-                    .unwrap_or(true)
+                let lately = (job.finished.lock())
+                    .map_or(true, |f| f.is_none_or(|at| at.elapsed() < RESULT_KEEP));
+                let old = |done: &Option<Result<Value, Failure>>| matches!(done, Some(Ok(scan)) if can_rank_now(scan, &data_dir));
+                lately && !old(&job.done.borrow())
             });
             if let Some(job) = scans.get(&key) {
                 Arc::clone(job)
@@ -3447,9 +3472,8 @@ async fn scan(
                     .map(|c| crate::footage_scans::scan_id_of(&text_of(c.get("id"))).to_string())
                     .collect();
                 let ask = ScanAsk {
-                    data_dir: data_dir.clone(),
+                    config: svc.config().clone(),
                     command: crate::ref_fetch::ytdlp_command(svc.config().ytdlp.as_deref()),
-                    repo_root: svc.config().repo_root.clone(),
                     id: id.clone(),
                     video_id: text_of(candidate.get("videoId")),
                     title: text_of(candidate.get("title")),
@@ -3833,9 +3857,8 @@ mod tests {
         let files = downloaded(&work, &windows);
         assert_eq!(files.len(), 1);
         let mut ask = ScanAsk {
-            data_dir: dir.clone(),
+            config: crate::types::ServiceConfig::new(dir.clone()),
             command: PathBuf::new(),
-            repo_root: None,
             id: "yt-long".into(),
             video_id: "long".into(),
             title: String::new(),

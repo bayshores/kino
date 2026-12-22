@@ -787,14 +787,13 @@ fn probe_ml_models(data_dir: &Path, workspace_root: Option<&Path>) -> MlModelsPr
     let siglip_flat = SiglipModelPaths::from_dir(&model_root);
     let siglip_ready = (siglip_hf.vision_model.is_file() && siglip_hf.text_model.is_file())
         || (siglip_flat.vision_model.is_file() && siglip_flat.text_model.is_file());
-    let fix_hint = if dylib.is_none() {
-        Some(
-            "ONNX Runtime, which runs the local sound and picture models, is not here yet. kino fetches it (37 MB) with the first make_sound."
-                .to_string(),
-        )
-    } else {
-        None
-    };
+    let fix_hint = dylib.is_none().then(|| {
+        let what = "ONNX Runtime, which runs the local sound and picture models, is not here";
+        match kino_ml::onnx::ONNX_RUNTIME {
+            Some(_) => format!("{what} yet. kino fetches it (37 MB) with the first make_sound or search of a film by words."),
+            None => format!("{what}, and there is no ready-made one for this computer. Set ORT_DYLIB_PATH to one you built."),
+        }
+    });
 
     MlModelsProbe {
         onnx_runtime_found: dylib.is_some(),

@@ -16,6 +16,8 @@ use kino_store::MediaRecord;
 use serde_json::{Value, json};
 
 use crate::footage_finder::{call_text, clock_of, refuse, round_to, stamp};
+use crate::local_models::{NotYet, PICTURES};
+use crate::types::ServiceConfig;
 use crate::{AgentError, AgentService, ToolResponse};
 
 const SIDE: u32 = 224;
@@ -33,14 +35,12 @@ const MOMENTS: usize = 6;
 const APART_SECONDS: f64 = 4.0;
 /// Standard deviations over the film's mean that make a match (`MATCH_LEAST`).
 const MATCH_LEAST: f64 = 2.0;
-const MODEL: &str = "Xenova/siglip-base-patch16-224";
 
 /// The loaded model, kept while kino runs (loading it takes seconds).
 static SIGLIP: Mutex<Option<SiglipEmbedder>> = Mutex::new(None);
 
-/// The image model's files, or what is missing here, with what puts it there.
-pub(crate) fn model(data_dir: &Path) -> Result<SiglipModelPaths, String> {
-    let folder = data_dir.join("models/hf").join(MODEL);
+/// The image model's files on this computer, where the library that runs it is here too.
+fn model(data_dir: &Path) -> Option<SiglipModelPaths> {
     let whole = |p: &SiglipModelPaths| {
         p.vision_model.is_file() && p.text_model.is_file() && p.tokenizer.is_file()
     };
@@ -49,19 +49,38 @@ pub(crate) fn model(data_dir: &Path) -> Result<SiglipModelPaths, String> {
             .then(SiglipModelPaths::discover_local)
             .flatten()
     };
-    let paths = Some(SiglipModelPaths::from_dir(&folder))
+    kino_ml::onnx::discover_onnx_dylib(&[data_dir.to_path_buf()])?;
+    let folder = data_dir.join("models").join(PICTURES.folder);
+    Some(SiglipModelPaths::from_dir(&folder))
         .filter(whole)
         .or_else(|| installed().filter(whole))
-        .ok_or_else(|| {
-            format!(
-                "Kino's image model is not on this computer: put tokenizer.json, onnx/vision_model_quantized.onnx and onnx/text_model_quantized.onnx from https://huggingface.co/{MODEL} in {}.",
-                folder.display()
-            )
-        })?;
-    if kino_ml::onnx::discover_onnx_dylib(&[data_dir.to_path_buf()]).is_none() {
-        return Err("The ONNX Runtime library, which runs kino's image model, is not on this computer: brew install onnxruntime.".into());
+}
+
+/// Whether the image model can run now.
+pub(crate) fn here(data_dir: &Path) -> bool {
+    model(data_dir).is_some()
+}
+
+/// Makes the image model ready, fetched on first use.
+pub(crate) async fn ready(config: &ServiceConfig) -> Result<(), NotYet> {
+    if here(&config.data_dir) {
+        return Ok(());
     }
-    Ok(paths)
+    crate::local_models::ready(&PICTURES, config).await
+}
+
+/// Why the image model did not run, and what helps.
+pub(crate) fn why_not(not_yet: NotYet) -> String {
+    match not_yet {
+        NotYet::Fetching(mb) => format!(
+            "Kino is fetching its image model ({mb} MB, once): send the same call again in a minute."
+        ),
+        NotYet::Off(why) | NotYet::Failed(why) => {
+            let mut letters = why.chars();
+            let first = letters.next().map(|c| c.to_uppercase().to_string());
+            format!("{}{}.", first.unwrap_or_default(), letters.as_str())
+        }
+    }
 }
 
 fn with_model<T>(
@@ -73,7 +92,8 @@ fn with_model<T>(
         Some(loaded) => loaded,
         None => {
             let onnx = OnnxRuntimeManager::new().with_search_root(data_dir.to_path_buf());
-            slot.insert(SiglipEmbedder::new(onnx, model(data_dir)?))
+            let files = model(data_dir).ok_or("Kino's image model is not on this computer.")?;
+            slot.insert(SiglipEmbedder::new(onnx, files))
         }
     };
     work(loaded).map_err(|e| format!("Kino's image model did not run: {e}"))
@@ -281,15 +301,17 @@ pub(crate) async fn find(
     }
     let data_dir = svc.config().data_dir.clone();
     let words = want.to_string();
-    let looked = tokio::task::spawn_blocking(move || {
-        model(&data_dir)?;
-        let until = Instant::now() + Duration::from_secs(FIND_SECONDS);
-        let looks = look_through(&data_dir, &file, duration, until)?;
-        let near = nearness(&data_dir, &looks, &words)?;
-        Ok::<_, String>((looks.step, looks.done, near))
-    })
-    .await
-    .map_err(|e| AgentError::Internal(e.to_string()))?;
+    let looked = match ready(svc.config()).await {
+        Err(not_yet) => Err(why_not(not_yet)),
+        Ok(()) => tokio::task::spawn_blocking(move || {
+            let until = Instant::now() + Duration::from_secs(FIND_SECONDS);
+            let looks = look_through(&data_dir, &file, duration, until)?;
+            let near = nearness(&data_dir, &looks, &words)?;
+            Ok::<_, String>((looks.step, looks.done, near))
+        })
+        .await
+        .map_err(|e| AgentError::Internal(e.to_string()))?,
+    };
     let (step, done, near) = match looked {
         Ok(looked) => looked,
         Err(why) => {
@@ -379,7 +401,6 @@ pub(crate) fn compare_films(
     want: &str,
     until: Instant,
 ) -> Result<Option<Vec<Vec<Option<f64>>>>, String> {
-    model(data_dir)?;
     let mut all = Vec::new();
     for (file, duration, shots) in films {
         let looks = look_through(data_dir, file, *duration, until)?;

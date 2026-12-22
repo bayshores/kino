@@ -10282,7 +10282,7 @@ done
         assert!(
             words
                 .text
-                .contains("\"a red square\" was not looked for in moving.mp4. Kino's image model is not on this computer: put tokenizer.json"),
+                .contains("\"a red square\" was not looked for in moving.mp4. The image model "),
             "{}",
             words.text
         );

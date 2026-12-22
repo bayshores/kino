@@ -41,10 +41,9 @@ pub(crate) struct LocalModel {
     pub files: &'static [(&'static str, WhisperModelSpec<'static>)],
 }
 
-/// SigLIP in its small form (213 MB): the picture model, which compares pictures with words.
-#[allow(dead_code)] // The word search in footage makes it `ready`.
+/// SigLIP in its small form (213 MB): the image model, which compares pictures with words.
 pub(crate) const PICTURES: LocalModel = LocalModel {
-    name: "the picture model",
+    name: "the image model",
     folder: "hf/Xenova/siglip-base-patch16-224",
     setting: "KINO_LOOK_DOWNLOAD",
     files: &[
