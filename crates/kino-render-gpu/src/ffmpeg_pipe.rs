@@ -259,22 +259,22 @@ impl From<VideoQuality> for PipeQuality {
 impl PipeQuality {
     pub fn bitrate_scale(self) -> f64 {
         match self {
-            Self::Draft => 0.25,
-            Self::Small => 0.5,
-            Self::Standard => 1.0,
-            Self::High => 2.0,
+            Self::Small => 0.25,
+            Self::Draft | Self::Standard => 0.5,
+            Self::High => 1.0,
         }
     }
 }
 
-/// Bitrate (bits per second) for an MP4 at `width x height` and `quality`.
-pub fn video_bitrate(width: u32, height: u32, quality: PipeQuality) -> u64 {
-    let base = if width >= 720 && height >= 720 {
-        24_000_000.0
-    } else {
-        12_000_000.0
-    };
-    (base * quality.bitrate_scale()).round() as u64
+/// The bitrate (bits per second) an MP4 aims at: 28 Mbit/s for a final ("high") at 1080p30, more
+/// for a larger picture (79 at 4K) and for more frames a second (42 at 1080p60). Neither grows in
+/// step with the pixels: grain gets finer and frames get more alike. Film grain takes all of it,
+/// a flat picture less.
+pub fn video_bitrate(width: u32, height: u32, fps: f64, quality: PipeQuality) -> u64 {
+    let size = f64::from(width) * f64::from(height) / (1920.0 * 1080.0);
+    let rate = (fps / 30.0).max(1.0);
+    let high = (28_000_000.0 * size.powf(0.75) * rate.powf(0.585)).max(6_000_000.0);
+    (high * quality.bitrate_scale()).round() as u64
 }
 
 /// Format an `f64` or `FrameRate` as an FFmpeg `-framerate` string (exact rational for NTSC).
@@ -387,6 +387,8 @@ pub struct PipeEncodeSpec {
     pub mp4_codec: Mp4CodecChoice,
     pub mp4_profile: String,
     pub quality: PipeQuality,
+    /// The MP4 bitrate asked for, in bits per second: used instead of what `quality` gives.
+    pub bitrate: Option<u64>,
     pub transparent: bool,
     pub loop_playback: bool,
     pub audio: Option<AudioMuxInput>,
@@ -411,6 +413,7 @@ impl PipeEncodeSpec {
             mp4_codec: Mp4CodecChoice::Auto,
             mp4_profile: "high".to_string(),
             quality: PipeQuality::Standard,
+            bitrate: None,
             transparent: false,
             loop_playback: true,
             audio: None,
@@ -596,7 +599,8 @@ pub fn build_pipe_encode_args(
             let encoder = spec
                 .mp4_codec
                 .ffmpeg_encoder_name(config.prefer_videotoolbox);
-            let bitrate = video_bitrate(spec.width, spec.height, spec.quality);
+            let bitrate = (spec.bitrate)
+                .unwrap_or_else(|| video_bitrate(spec.width, spec.height, spec.fps, spec.quality));
             args.extend(["-c:v".to_string(), encoder.to_string()]);
             match encoder {
                 "h264_videotoolbox" => {
@@ -1254,6 +1258,9 @@ pub struct MediaProbe {
     pub format_name: Option<String>,
     pub size_bytes: Option<u64>,
     pub bit_rate: Option<u64>,
+    /// The camera or phone that recorded the file, when it says so: "Apple iPhone 15".
+    #[serde(default)]
+    pub camera: Option<String>,
 }
 
 /// Probe media container and stream metadata with `ffprobe`.
@@ -1302,6 +1309,14 @@ pub fn probe_media(
         probe.duration_secs = parse_json_f64(fmt.get("duration"));
         probe.size_bytes = parse_json_u64(fmt.get("size"));
         probe.bit_rate = parse_json_u64(fmt.get("bit_rate"));
+        let tag = |key: &str| fmt["tags"][key].as_str().map(str::trim).unwrap_or_default();
+        let camera = format!(
+            "{} {}",
+            tag("com.apple.quicktime.make"),
+            tag("com.apple.quicktime.model")
+        );
+        let camera: String = camera.trim().chars().take(80).collect();
+        probe.camera = (!camera.is_empty()).then_some(camera);
     }
     if probe.size_bytes.is_none() {
         probe.size_bytes = fs::metadata(path).ok().map(|m| m.len());
@@ -3559,6 +3574,23 @@ mod tests {
         .unwrap();
         assert!(audit.ok, "audit failed: {audit:?}");
         assert_eq!(audit.decoded_frame_count, n_frames);
+    }
+
+    #[test]
+    fn a_final_aims_at_28_mbit_and_more_for_4k_and_60_frames() {
+        let mbit = |w, h, fps, quality| video_bitrate(w, h, fps, quality) / 1_000_000;
+        assert_eq!(mbit(1920, 1080, 30.0, PipeQuality::High), 28);
+        assert_eq!(mbit(1080, 1920, 24.0, PipeQuality::High), 28);
+        assert_eq!(mbit(1920, 1080, 60.0, PipeQuality::High), 42);
+        assert_eq!(mbit(3840, 2160, 30.0, PipeQuality::High), 79);
+        assert_eq!(mbit(1920, 1080, 30.0, PipeQuality::Standard), 14);
+
+        // A bitrate the call named is used as it is.
+        let mut spec = PipeEncodeSpec::mp4(1920, 1080, 30.0, "/tmp/out.mp4");
+        spec.bitrate = Some(40_000_000);
+        let args = build_pipe_encode_args(&FfmpegPipeConfig::default(), &spec).unwrap();
+        let at = args.iter().position(|arg| arg == "-b:v").unwrap();
+        assert_eq!(args[at + 1], "40000000");
     }
 
     #[test]

@@ -215,6 +215,10 @@ const TOP_SUBCOMMANDS: &[&str] = &["mcp", "serve", "setup", "doctor", "watch", "
 /// Entry point invoked by the `kino` binary. Returns the process exit code.
 pub fn run_from_env() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A long render outlives the command that started it: this program goes on with it.
+    if let Ok(program) = std::env::current_exe() {
+        kino_agent::background::set_worker(program);
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(kino_agent::WORKER_STACK)
         .enable_all()
@@ -254,6 +258,9 @@ pub async fn run_argv(argv: &[String]) -> i32 {
             println!("{HELP_TEXT}");
             return 0;
         }
+        if cmd == RENDER_JOB {
+            return run_render_job(argv).await;
+        }
         if TOP_SUBCOMMANDS.contains(&cmd.as_str()) {
             return run_top_subcommand(argv).await;
         }
@@ -287,6 +294,32 @@ pub async fn run_argv(argv: &[String]) -> i32 {
         Err(UsageError(msg)) => {
             eprintln!("{msg}");
             2
+        }
+    }
+}
+
+/// The command kino gives itself to make a video a `kino render` handed over: not for people, so
+/// the help does not list it.
+const RENDER_JOB: &str = "render-job";
+
+async fn run_render_job(argv: &[String]) -> i32 {
+    let made = async {
+        let (options, words) = split_options(argv).map_err(|UsageError(words)| words)?;
+        let id = words.get(1).ok_or("render-job needs a job id.")?;
+        let data_dir = options.data_dir.unwrap_or_else(default_data_dir);
+        let service =
+            AgentService::open(ServiceConfig::new(data_dir)).map_err(|e| e.to_string())?;
+        kino_agent::render::run_handed_over(&service, id)
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let made: Result<(), String> = made.await;
+    kino_agent::background::settled().await;
+    match made {
+        Ok(()) => 0,
+        Err(words) => {
+            eprintln!("{words}");
+            1
         }
     }
 }

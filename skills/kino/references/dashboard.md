@@ -66,6 +66,7 @@ In a shell: `kino check why="see what blocks a final render" next="fix the title
   limits.
 - They answer at once with `{status:"awaiting_approval", id:"Q1"}`. Ask the person in the chat in
   one line; do not resend it. Their yes or no there counts: `notes {action:"answer", id:"Q1", words, read_as}`.
+  An allowed render starts and the answer returns at once with the job: `render {action:"wait", job:"R1"}`. Starting the same film again while it runs joins that job.
   The answer arrives in your inbox (`Q1 allowed: …` or `Q1 denied …`), and `render
   {action:"wait", job:"Q1"}` shows it (for a render, it follows the approved job). `render
   {action:"cancel", job:"Q1"}` withdraws a request still waiting.

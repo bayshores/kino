@@ -205,6 +205,7 @@ const PROJECT_FIELDS: &[FieldSpec] = &[
     f_scalar("duration"),
     f_scalar("background"),
     f_scalar("file"),
+    f_scalar("credit"),
     f_scalar("why"),
     f_scalar("next"),
 ];

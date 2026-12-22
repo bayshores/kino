@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-21
 
+- Final videos are about half the size.
 - New full-screen videos fade in from black.
 - Stops nobody saw say so, never "approved".
 - Exports replace their own older file without asking.

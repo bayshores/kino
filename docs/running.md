@@ -41,9 +41,9 @@ process.
 
 - **Video encoder (MP4):** Auto tries macOS VideoToolbox (`h264_videotoolbox`) and falls back to
   `libx264` when needed.
-- **Video quality (MP4):** Standard (24 Mbps at 720p and up, 12 Mbps below), High (twice that),
+- **Video quality (MP4):** Standard (14 Mbit/s at 1080p30, more for 4K and 60 fps), High (twice that),
   Smaller file (half). A final export uses High unless Smaller file is chosen: grain needs it, and
-  flat pictures spend less than half of it.
+  flat pictures spend less.
 - **Render cache:** configurable in Settings (default 512 MB), with oldest-first eviction so disk
   usage stays bounded.
 - **Audio mix:** decoded via Symphonia, resampled with Rubato, loudness-measured via EBU R128,

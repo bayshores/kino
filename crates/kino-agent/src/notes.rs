@@ -151,6 +151,9 @@ pub async fn handle_notes(
     }
 
     let project_id = resolve_project_id(svc, input, caller)?;
+    if by_person(caller) && PERSON_SAYS.contains(&raw_action.as_str()) {
+        crate::nobody::person_answered(svc, &project_id).await;
+    }
 
     match raw_action.as_str() {
         "list" | "get" => action_list(svc, &project_id, input).await,
@@ -194,8 +197,9 @@ pub async fn handle_notes(
         "delete" => action_delete(svc, &project_id, input).await,
         "pin" => action_pin(svc, &project_id, input, true).await,
         "unpin" => action_pin(svc, &project_id, input, false).await,
-        "approve" => action_approval_decision(svc, &project_id, input, true).await,
-        "reject" => action_approval_decision(svc, &project_id, input, false).await,
+        "approve" | "reject" => {
+            action_approval_decision(svc, &project_id, input, caller, raw_action == "approve").await
+        }
         "stop" | "checkpoint" => {
             Box::pin(crate::stop_ask::notes_checkpoint(
                 svc,
@@ -720,6 +724,22 @@ async fn action_pin(
 fn by_person(caller: &CallerContext) -> bool {
     caller.channel == "desktop"
 }
+
+/// What a person writes or answers in the app: after any of these somebody is there to ask.
+const PERSON_SAYS: [&str; 12] = [
+    "approve",
+    "reject",
+    "approve_plan",
+    "approve-plan",
+    "add",
+    "reply",
+    "resolve",
+    "reopen",
+    "always",
+    "stopped",
+    "pick",
+    "verdict",
+];
 
 fn person_only(caller: &CallerContext, what: &str) -> Result<(), AgentError> {
     if by_person(caller) {
@@ -1452,9 +1472,16 @@ async fn action_approval_decision(
     svc: &AgentService,
     project_id: &str,
     input: &Value,
+    caller: &CallerContext,
     allow: bool,
 ) -> Result<ToolResponse, AgentError> {
     let id = require_id(input, if allow { "approve" } else { "reject" })?;
+    // The button in the app. What a person said in the chat is recorded as that, with their words.
+    if !by_person(caller) {
+        return Err(AgentError::InvalidInput(format!(
+            "approve and reject are the person's own buttons in the kino app. Record what they said in the chat: notes {{action:\"answer\", id:\"{id}\", words, read_as}}."
+        )));
+    }
     let note_str = input
         .get("note")
         .or_else(|| input.get("reason"))

@@ -1076,16 +1076,11 @@ pub async fn handle_status(
         .filter(|a| a.status == "pending")
         .collect::<Vec<_>>();
     let active_renders: Vec<Value> = {
-        let jobs = svc.render_jobs().read().await;
-        jobs.values()
-            .filter(|j| {
-                j.get("projectId").and_then(Value::as_str) == Some(project_id.as_str())
-                    && matches!(
-                        j.get("status").and_then(Value::as_str),
-                        Some("queued" | "running")
-                    )
+        let jobs = crate::render_jobs::all(svc).await;
+        jobs.into_iter()
+            .filter(|job| {
+                job["projectId"] == json!(project_id) && crate::render_jobs::is_active(job)
             })
-            .cloned()
             .collect()
     };
 

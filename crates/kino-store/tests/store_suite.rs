@@ -1083,6 +1083,7 @@ async fn dashboard_forgiving_load_crash_recovery_share_redaction_and_runtime_fil
     // Next approval ID must be Q8 (> highest Q7, never reuses <= 7)
     let req = dash
         .request_approval(ApprovalRequest {
+            nobody: None,
             kinds: vec![ApprovalKindSpec {
                 kind: "share-link".to_string(),
                 summary: "Create share link".to_string(),

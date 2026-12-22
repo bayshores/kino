@@ -14,7 +14,7 @@ use kino_schema::{
 use serde_json::{Value, json};
 
 use crate::AgentService;
-use crate::media_import::{import_for_project, imported_text};
+use crate::media_import::{import_for_project_with, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const PROJECT_ACTIONS: [&str; 12] = [
@@ -781,15 +781,24 @@ async fn import_media(
             return Ok(waiting);
         }
     }
-    let made = import_for_project(svc, Path::new(file), name, project_id.clone()).await?;
+    let mut fields = serde_json::Map::new();
+    if let Some(credit) = crate::manage::given_credit(&input["credit"], None)? {
+        fields.insert("credit".into(), credit);
+    }
+    let path = Path::new(file);
+    let made = import_for_project_with(svc, path, name, project_id.clone(), fields).await?;
     let event = json!({
         "type": "media_imported",
         "projectId": project_id,
         "media": &made.record,
     });
+    let credit = made.record.extra.get("credit").map_or(String::new(), |c| {
+        let line = c["line"].as_str().unwrap_or_default();
+        format!("\ncredit kept with the file: {line}.")
+    });
     let mut reply = ToolResponse::ok(
         json!({ "media": &made.record }),
-        imported_text(&made, frame),
+        imported_text(&made, frame) + &credit,
     )
     .with_events(vec![event]);
     // A Rive file plays in a script layer with kino's player, as big as the video.

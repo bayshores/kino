@@ -20,7 +20,7 @@
 //! (`follow_shape` and `reframe_board_to`).
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, StoreError};
+use kino_store::{AgentState, ApprovalAnswer, ApprovalRecord, ReadonlyProjectEntry, StoreError};
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -124,10 +124,29 @@ pub(crate) async fn notes_answer(
             (answered, passed.then(|| state.clone()))
         })
         .await?;
-    let mut answered = match answered {
-        Ok(answered) => answered,
-        Err(refused) => return Ok(crate::notes::refusal_response(refused)),
-    };
+    match answered {
+        Ok(answered) => {
+            Box::pin(finish_answer(
+                svc, project_id, caller, answered, after, entry,
+            ))
+            .await
+        }
+        Err(refused) => Ok(crate::notes::refusal_response(refused)),
+    }
+}
+
+/// What follows a recorded answer: the scene takes the shape it settled, the last stop of a built
+/// video lists the final gates, and the app hears it. `after` is the state saved with an answer
+/// that passed, `entry` the project it was asked on.
+pub(crate) async fn finish_answer(
+    svc: &AgentService,
+    project_id: &str,
+    caller: &CallerContext,
+    mut answered: Answered,
+    after: Option<AgentState>,
+    entry: Option<ReadonlyProjectEntry>,
+) -> Result<ToolResponse, AgentError> {
+    let settings = svc.dashboard_state().settings();
     // The person's answer settled the shape: kino gives the scene that shape itself, in one
     // revision (after the answer is saved, since the edit saves through it), then says what is left.
     let mut reshaped = false;
@@ -207,6 +226,13 @@ pub(crate) struct Answered {
     shape_follow: Follow,
 }
 
+impl Answered {
+    /// "C1 rough: approve, ...": the answer without its steps.
+    pub(crate) fn first_line(&self) -> &str {
+        self.text.lines().next().unwrap_or("")
+    }
+}
+
 /// An approval (Q1) the person answered in the chat counts as their answer on the dashboard: an
 /// allowed call runs now. Their words are kept with it.
 async fn answer_approval(
@@ -226,21 +252,55 @@ async fn answer_approval(
         .as_str()
         .map(|r| r.trim().to_lowercase())
         .unwrap_or_default();
+    let nobody = read_as_words(&input["read_as"]) == NO_PERSON;
+    let may_go_on = crate::nobody::may_go_on(&approval.kinds);
     let decision = match read.as_str() {
         "approve" | "approve with notes" | "allow" | "yes" => "allow",
         "deny" | "redo" | "no" => "deny",
+        _ if nobody => kino_store::GO_ON,
         _ => {
             return Err(AgentError::InvalidInput(format!(
-                "read_as for {id} is approve or deny: what the person's words mean."
+                "read_as for {id} is approve or deny: what the person's words mean{}.",
+                if may_go_on {
+                    ", or no_person when your task says nobody can answer (words: that line of the task)"
+                } else {
+                    ""
+                }
             )));
         }
     };
+    if nobody && !may_go_on {
+        let free = if approval.kinds.iter().any(|kind| kind == "overwrite-export") {
+            " Render to a name no file has (out) instead."
+        } else {
+            ""
+        };
+        return Err(AgentError::InvalidInput(format!(
+            "{id} needs a person ({}): with nobody there, leave it and say so in your last message.{free}",
+            approval.summary
+        )));
+    }
     if let Some(owner) = approval.project_id.as_deref()
         && owner != project_id
     {
         return Err(AgentError::InvalidInput(format!(
             "{id} is for project {owner}, not {project_id}."
         )));
+    }
+    // Kept before the call runs, so what it asks next goes on by itself too; a person's answer
+    // ends that.
+    let state = svc.agent_state().read(project_id).await?;
+    if nobody {
+        if let Some(refused) = refuse_no_person(&state, words) {
+            return Ok(crate::notes::refusal_response(refused));
+        }
+        svc.agent_state()
+            .update(project_id, |state| {
+                crate::nobody::remember(state, words, &id);
+            })
+            .await?;
+    } else {
+        crate::nobody::person_answered(svc, project_id).await;
     }
     let answer = ApprovalAnswer {
         decision: decision.to_string(),
@@ -273,14 +333,18 @@ async fn answer_approval(
         }
         Err(other) => return Err(other.into()),
     };
-    let allowed = answered.status == "allowed";
+    let allowed = answered.status == "allowed" || nobody;
     let job = answered.result.as_ref().and_then(|r| r.job.clone());
     let what = if allowed {
         let result = answered
             .result
             .as_ref()
             .map_or(answered.summary.as_str(), |r| r.text.as_str());
-        format!("{} allowed in the chat: {result}", answered.id)
+        if nobody {
+            format!("{}\n{result}", crate::nobody::approval_line(&answered.id))
+        } else {
+            format!("{} allowed in the chat: {result}", answered.id)
+        }
     } else {
         format!("{} denied in the chat: {}", answered.id, answered.summary)
     };
@@ -296,7 +360,11 @@ async fn answer_approval(
         data["job"] = json!(job);
     }
     let event = json!({
-        "type": if allowed { "approval_allowed" } else { "approval_denied" },
+        "type": match (nobody, allowed) {
+            (true, _) => "approval_not_seen",
+            (false, true) => "approval_allowed",
+            (false, false) => "approval_denied",
+        },
         "projectId": project_id,
         "approval": answered,
     });
@@ -777,7 +845,7 @@ fn refuse_no_person(state: &AgentState, words: &str) -> Option<Refusal> {
     })
 }
 
-fn answer_step(
+pub(crate) fn answer_step(
     state: &mut AgentState,
     input: &Value,
     found: (u64, Option<&kino_schema::Document>),
@@ -1059,8 +1127,20 @@ fn answer_step(
             "undoneAt": null,
         }));
     }
-    // The ask also put the footage's shape to the person: their answer is the plays_on line.
-    let (shape_said, shape_follow) = if round["shape"].is_object() {
+    let by_itself = nobody && crate::nobody::words(state).is_some();
+    if nobody {
+        crate::nobody::remember(state, words, &id);
+    } else {
+        crate::nobody::person_is_here(state);
+    }
+    // The ask also put the footage's shape to the person: their answer is the plays_on line. With
+    // nobody there the scene follows the footage, and no line says a person chose that.
+    let (shape_said, shape_follow) = if round["shape"].is_object() && nobody {
+        (
+            String::new(),
+            (round["shape"]["followed"] != true).then_some(None),
+        )
+    } else if round["shape"].is_object() {
         save_shape(state, &round["shape"], words.trim(), client)?
     } else {
         (String::new(), None)
@@ -1099,6 +1179,11 @@ fn answer_step(
             "{id} {kind}: {read_as}, recorded {after_seconds} s after asking \u{b7} replies {count} of {limit}"
         )
     }];
+    if by_itself {
+        lines.push("Recorded by itself: nobody can answer during this job.".to_string());
+    } else if nobody {
+        lines.push("From here on this project's stops and its final approval are recorded the same way by themselves, until a person writes or answers in the app.".to_string());
+    }
     if read_as == "stop asking" {
         lines.push("rough, color and sound are set to allow for this video (set in chat, recorded by the agent; the person can undo it in kino).".to_string());
     }

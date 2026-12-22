@@ -54,9 +54,12 @@ revision with 0 errors, and your own `look`. "It looks right" is not a check.
   reading was wrong; ask that stop again. A later stop that waited closes.
 - Nobody there: only when your task itself says no person can answer during this run, record that
   line word for word: `notes {action:"answer", id:"C1", rev:4, words:"<that line of the task>",
-  read_as:"no_person"}`. The work goes on, and status, the board and the final render's receipt say
-  "not seen by a person", never approved: repeat which stops in your last message. Refused once a
-  person has answered a stop in kino. Never record `approve` for a stop nobody saw.
+  read_as:"no_person"}`. That covers the whole job: later stops and the final render's approval
+  (`Q…`, which takes `no_person` too) are then recorded the same way by themselves, and each
+  answer says so in one line. Status, the board and the final render's receipt say "not seen by a
+  person", never approved: repeat which ones in your last message. It ends when a person writes or
+  answers in the app. Never record `approve` for a stop nobody saw. Deleting, sharing and
+  overwriting files still wait for a person.
 - "stop asking" counts only on the stop whose ask offers it (the first of rough, color and
   sound): those three then pass for this video, never the storyboard or an approval.
 - `Q…` ids are approvals: record a chat yes/no with `notes answer`. Each answer counts toward

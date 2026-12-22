@@ -923,6 +923,7 @@ async fn create_comment_and_broadcast(
             .service
             .agent_state()
             .update(project_id, |st| {
+                kino_agent::nobody::person_is_here(st);
                 st.inbox.push(json!({
                     "kind": "comment",
                     "commentId": comment_id,
@@ -1826,6 +1827,10 @@ async fn answer_approval_inner(
     payload: AnswerApprovalPayload,
 ) -> Result<kino_store::ApprovalRecord, ApiError> {
     let service = Arc::clone(&state.service);
+    let asked = state.service.dashboard_state().get_approval(approval_id);
+    if let Some(project_id) = asked.and_then(|approval| approval.project_id) {
+        kino_agent::nobody::person_answered(&state.service, &project_id).await;
+    }
     let approval = state
         .service
         .dashboard_state()
@@ -2030,6 +2035,7 @@ async fn dashboard_post_notes_handler(
                 "at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             });
             st.notes.push(entry.clone());
+            kino_agent::nobody::person_is_here(st);
             st.inbox.push(json!({
                 "kind": "note",
                 "noteId": id,
@@ -2119,6 +2125,7 @@ async fn dashboard_post_chat_handler(
                     arr.drain(0..drop_n);
                 }
             }
+            kino_agent::nobody::person_is_here(st);
             st.inbox.push(json!({
                 "kind": "chat",
                 "text": text,

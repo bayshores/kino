@@ -2157,6 +2157,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                     },
                     check_drawn: edge == "auto" && video,
                     project: doc.id.clone(),
+                    media_id: media_id.clone(),
                     name: name.clone(),
                     made_name: made_name.clone(),
                     cache_dir: cache_dir.clone(),
@@ -2493,6 +2494,8 @@ struct Plan {
     /// edge "auto" on a clip: crisp when the clip looks drawn (measured only when made).
     check_drawn: bool,
     project: String,
+    /// The library file it is cut from.
+    media_id: String,
     name: String,
     made_name: String,
     cache_dir: PathBuf,
@@ -2675,6 +2678,7 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         mut job,
         check_drawn,
         project,
+        media_id,
         name,
         made_name,
         cache_dir,
@@ -2712,11 +2716,12 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         None
     } else {
         Some(
-            crate::media_import::import_for_project(
+            crate::media_import::import_made_from(
                 &svc,
                 &job.target,
-                Some(&made_name),
-                Some(project),
+                &made_name,
+                &project,
+                &media_id,
             )
             .await,
         )

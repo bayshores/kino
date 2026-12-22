@@ -1024,20 +1024,34 @@ pub(crate) fn trial_fixes(
     }
 }
 
+/// How `final_render_blockers` reads the check.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FinalGate {
+    /// A still is gated by errors only.
+    pub(crate) still: bool,
+    /// The render's own rate when it differs from the project's: judder is judged on it.
+    pub(crate) fps: Option<f64>,
+    /// Read only a check that is already kept for this revision: an answer at once.
+    pub(crate) only_known: bool,
+}
+
 /// Execute the `check` verb.
 /// Final-render quality gate: blocks final render while an unfixed, unwaived error is open
-/// (and in a real edit, any non-taste warning). A still is gated by errors only. `fps` is the
-/// render's own rate when it differs from the project's: judder is judged on the output grid. The words
-/// of the refusal, or `None` when nothing holds.
+/// (and in a real edit, any non-taste warning). The words of the refusal, or `None` when nothing
+/// holds.
 pub(crate) async fn final_render_blockers(
     svc: &AgentService,
     project_id: &str,
     rev: u64,
     doc: &Document,
     scene: &Scene,
-    still: bool,
-    fps: Option<f64>,
+    gate: &FinalGate,
 ) -> Result<Option<String>, AgentError> {
+    let FinalGate {
+        still,
+        fps,
+        only_known,
+    } = *gate;
     let state = svc.agent_state().read(project_id).await?;
     let codes = assign_codes(&state.codes, doc, &Default::default());
     let media = StageMedia::new(svc.media());
@@ -1048,6 +1062,7 @@ pub(crate) async fn final_render_blockers(
     // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
     let report = match svc.cached_full_check(project_id, rev, &scene.id, fps, &facts) {
         Some(report) => report,
+        None if only_known => return Ok(None),
         None => {
             let options = CheckOptions {
                 codes: None,

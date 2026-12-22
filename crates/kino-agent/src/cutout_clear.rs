@@ -467,13 +467,9 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                     return Err(e);
                 }
             };
-            let imported = crate::media_import::import_for_project(
-                svc,
-                &target,
-                Some(&made_name),
-                Some(doc.id.clone()),
-            )
-            .await;
+            let imported =
+                crate::media_import::import_made_from(svc, &target, &made_name, &doc.id, &media_id)
+                    .await;
             let _ = std::fs::remove_dir_all(&work);
             let record = imported.map_err(|e| e.to_string())?.record;
             let facts = json!({

@@ -2980,50 +2980,34 @@ fn versus_seen(state: &AgentState, rev: u64) -> bool {
         .is_some_and(|seen| rev >= seen && rev - seen <= VIEWER_RECENT)
 }
 
-/// The final render's reference gate, run last as the original does: no saved reference on a
-/// scene of 5 s or more refuses `reference_needed`; saved but this revision not yet seen beside
-/// them runs look versus inside the call and returns its lines for the receipt. The person's own
-/// calls, stills, cut-short renders and a `reference` waiver skip it.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn reference_gate(
-    svc: &AgentService,
+/// The reference gate's rules the project's own state answers, without a look: no saved
+/// references, or references saved after the edit was built. None when they are met or skipped.
+pub(crate) fn reference_refusal(
+    state: &AgentState,
     caller: &CallerContext,
-    project_id: &str,
-    rev: u64,
-    doc: &Arc<Document>,
+    doc: &Document,
     scene: &Scene,
     still: bool,
     duration: Option<f64>,
-) -> Result<Result<String, ToolResponse>, AgentError> {
-    if caller.channel == "desktop" || caller.approved.is_some() || still {
-        return Ok(Ok(String::new()));
+) -> Option<ToolResponse> {
+    if references_skipped(caller, doc, scene, still, duration) {
+        return None;
     }
-    if duration.is_some_and(|d| d < scene.duration - 0.01) {
-        return Ok(Ok(String::new()));
-    }
-    let waived = doc.check_waivers.iter().flatten().any(|waiver| {
-        waiver.code == REFERENCE_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
-    });
-    if waived {
-        return Ok(Ok(String::new()));
-    }
-    let skip = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
-    let state = svc.agent_state().read(project_id).await?;
-    let late = built_before_references(&state);
-    if saved_refs(&state).saved.is_empty() {
+    let late = built_before_references(state);
+    if saved_refs(state).saved.is_empty() {
         if scene.duration < REFERENCE_SKIP_UNDER {
-            return Ok(Ok(String::new()));
+            return None;
         }
         if late.is_none() {
-            return Ok(Err(ToolResponse::error(
+            return Some(ToolResponse::error(
             "reference_needed",
             format!(
                 "No saved reference edits: a final render needs {REFERENCES_WANTED}+ reference edits like this one, saved and studied, so the video is held to something finished."
             ),
         )
         .with_next(format!(
-            "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {skip}"
-        ))));
+            "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {SKIP_REFERENCES}"
+        )));
         }
     }
     // A briefed video: only references saved before its first build, or studied before it, held
@@ -3042,7 +3026,53 @@ pub(crate) async fn reference_gate(
             crate::brief_save::call_text(&call)
         ));
         refused.data["nextCall"] = call;
+        return Some(refused);
+    }
+    None
+}
+
+const SKIP_REFERENCES: &str = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
+
+/// The person's own renders, stills, cut-short renders and a waiver skip the reference gate.
+fn references_skipped(
+    caller: &CallerContext,
+    doc: &Document,
+    scene: &Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> bool {
+    caller.channel == "desktop"
+        || still
+        || duration.is_some_and(|d| d < scene.duration - 0.01)
+        || doc.check_waivers.iter().flatten().any(|waiver| {
+            waiver.code == REFERENCE_WAIVER && (waiver.target == "*" || waiver.target == scene.id)
+        })
+}
+
+/// The final render's reference gate, run last as the original does: no saved reference on a
+/// scene of 5 s or more refuses `reference_needed`; saved but this revision not yet seen beside
+/// them runs look versus inside the call and returns its lines for the receipt. The person's own
+/// calls, stills, cut-short renders and a `reference` waiver skip it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn reference_gate(
+    svc: &AgentService,
+    caller: &CallerContext,
+    project_id: &str,
+    rev: u64,
+    doc: &Arc<Document>,
+    scene: &Scene,
+    still: bool,
+    duration: Option<f64>,
+) -> Result<Result<String, ToolResponse>, AgentError> {
+    if references_skipped(caller, doc, scene, still, duration) {
+        return Ok(Ok(String::new()));
+    }
+    let state = svc.agent_state().read(project_id).await?;
+    if let Some(refused) = reference_refusal(&state, caller, doc, scene, still, duration) {
         return Ok(Err(refused));
+    }
+    if saved_refs(&state).saved.is_empty() {
+        return Ok(Ok(String::new()));
     }
     if versus_seen(&state, rev) {
         return Ok(Ok(String::new()));
@@ -3069,7 +3099,7 @@ pub(crate) async fn reference_gate(
                 "rev {rev} was not seen beside the saved references, and kino could not run look versus for it ({error})."
             ),
         )
-        .with_next(format!("look {{mode:\"versus\"}}, then render final again. {skip}")))),
+        .with_next(format!("look {{mode:\"versus\"}}, then render final again. {SKIP_REFERENCES}")))),
     }
 }
 

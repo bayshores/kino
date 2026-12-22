@@ -127,6 +127,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `keep_line {scene?, layer, line? | from?, to? | sound?, text?, subtitle?, look?, name?, duck?, dip?, lift?, dropout?, wait?, even?, level?}`
 - `frame_shot {layer | layers}`
 - `make_sound {name, code?, dur?, at?, volume?, inputs?: {key: layer | media | {layer | media, from?, to?}}, watch?: true | layer, params?: {key: number}, data?: [list] | {name: list | rows}, scene?}` (a sound you write as JavaScript: [sound-code](sound-code.md))
+- `credit {layer | layers | media, credit: {title, maker, license, link} | "own"}` (who made a file already in the project: goes into the credits file, no new revision: [workspace](workspace.md))
 - `place_sounds {scene?, at, under?, pump?, swell?, song?} or {from:"dna", ref?, scene?}`
 - `song_move {scene?, layer?, move, at, beats?, slice?} or {moves} or {move:"auto"}`
 - `match_color {scene?, layer? | layers?, to: layer | "dna" | "yt:<id>" | "file:<hash>", at?, optics?:true}` (alias `color_match`)

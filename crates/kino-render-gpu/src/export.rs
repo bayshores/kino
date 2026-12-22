@@ -398,6 +398,8 @@ pub struct ExportOptions {
     pub preview_fast: bool,
     pub video_encoder: VideoEncoder,
     pub video_quality: VideoQuality,
+    /// The bitrate asked for in Mbit/s (`videoQuality: 40`), instead of what the quality gives.
+    pub video_mbps: Option<f64>,
     pub transparent: bool,
     pub loop_playback: bool,
     pub gif_options: GifEncodeOptions,
@@ -438,6 +440,7 @@ impl ExportOptions {
             preview_fast: false,
             video_encoder: VideoEncoder::Auto,
             video_quality: VideoQuality::Standard,
+            video_mbps: None,
             transparent: false,
             loop_playback: true,
             gif_options: GifEncodeOptions::default(),
@@ -457,10 +460,21 @@ impl ExportOptions {
         }
     }
 
+    /// The bitrate asked for, in bits per second.
+    fn asked_bitrate(&self) -> Option<u64> {
+        self.video_mbps.map(|mbps| (mbps * 1e6).round() as u64)
+    }
+
     /// What the frame-quality options add to a cached segment's key ("" when off, so segments
     /// drawn without them keep their keys).
     fn quality_key(&self) -> String {
         let mut key = String::new();
+        if self.video_quality != VideoQuality::Standard {
+            key.push_str(&format!("-q{:?}", self.video_quality));
+        }
+        if let Some(mbps) = self.video_mbps {
+            key.push_str(&format!("-mbps{mbps}"));
+        }
         if let Some(blur) = self.motion_blur {
             key.push_str(&format!("-mb{blur}"));
         }
@@ -793,6 +807,7 @@ where
                     } else {
                         PipeQuality::from(job.options.video_quality)
                     };
+                    spec.bitrate = job.options.asked_bitrate();
                     spec.fast_preset = true;
                     spec.frame_count = Some(seg.count);
 
@@ -848,6 +863,7 @@ where
                         } else {
                             PipeQuality::from(job.options.video_quality)
                         };
+                        s.bitrate = job.options.asked_bitrate();
                         s.fast_preset = job.options.preview_fast
                             || job.options.render_quality == RenderQualityTier::Draft;
                         s

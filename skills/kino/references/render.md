@@ -68,9 +68,10 @@ render wrote, unchanged since, is replaced. Any other file there asks the person
   A jpeg still (`.jpg`) takes a png's options plus `quality` 1..100 (default 90); clear areas
   take the scene background, else black; `transparent:true` is refused.
 - MP4 only: `options:{videoEncoder, videoQuality}` replace the person's export settings for
-  one render. `videoQuality` "standard" is up to 24 Mbps at 720p and up (12 below), "high" twice
-  that, "small" half. A final uses "high" (unless the person chose smaller files): grain needs it,
-  flat pictures spend about 20 of the 48 Mbps. Half the file: `videoQuality:"standard"`. `videoEncoder` is "auto", "software" (libx264) or a hardware family:
+  one render. A final aims at 28 Mbit/s at 1080p30, 42 at 1080p60 and 79 at 4K30 ("high");
+  "standard" is half of that, "small" a quarter. For more or less, `videoQuality` also takes the
+  Mbit/s itself, 1 to 200: `options:{videoQuality:40}`. The answer says the file's size, length
+  and Mbit/s. `videoEncoder` is "auto", "software" (libx264) or a hardware family:
   "videotoolbox" (Mac), "nvenc", "qsv", "amf" or "vaapi". A named encoder that does not work on
   this computer is an error that lists the others that do. One that works here but not at this
   file's size encodes it with libx264, and `wait` says why, for example `encoded with libx264

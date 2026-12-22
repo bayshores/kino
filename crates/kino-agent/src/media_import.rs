@@ -63,6 +63,10 @@ const COPY_LONG_EDGE: u32 = 1920;
 const COPY_SOUND_RATE: f64 = 160_000.0;
 const LEAST_VIDEO_RATE: f64 = 600_000.0;
 
+/// The record field that names the library file a copy was made from (a cut-out, a steadied clip,
+/// a voice taken out of its sound): the copy has that file's credit.
+pub(crate) const MADE_FROM: &str = "madeFrom";
+
 /// [`import_media_file`] for a video of `svc`, and tells everything that watches it.
 pub async fn import_for_project(
     svc: &AgentService,
@@ -70,7 +74,32 @@ pub async fn import_for_project(
     name: Option<&str>,
     project_id: Option<String>,
 ) -> Result<ImportedMedia, AgentError> {
-    let made = import_media_file(svc.media(), source, name, project_id.clone()).await?;
+    import_for_project_with(svc, source, name, project_id, Map::new()).await
+}
+
+/// [`import_for_project`] for a file kino made from another file of the library.
+pub(crate) async fn import_made_from(
+    svc: &AgentService,
+    source: &Path,
+    name: &str,
+    project_id: &str,
+    from: &str,
+) -> Result<ImportedMedia, AgentError> {
+    let fields = Map::from_iter([(MADE_FROM.to_string(), json!(from))]);
+    let project_id = Some(project_id.to_string());
+    import_for_project_with(svc, source, Some(name), project_id, fields).await
+}
+
+/// [`import_for_project`] with more fields for the record (`credit`).
+pub(crate) async fn import_for_project_with(
+    svc: &AgentService,
+    source: &Path,
+    name: Option<&str>,
+    project_id: Option<String>,
+    fields: Map<String, Value>,
+) -> Result<ImportedMedia, AgentError> {
+    let made =
+        import_media_file_with(svc.media(), source, name, project_id.clone(), fields).await?;
     svc.emit_event(json!({
         "type": "media_imported",
         "projectId": project_id,
@@ -299,6 +328,10 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
     }
     if let Some(model) = model {
         extra.insert("model".to_string(), model);
+    }
+    // Read from the file as it came: a converted copy no longer says it.
+    if let Some(camera) = probe.as_ref().and_then(|probe| probe.camera.clone()) {
+        extra.insert("camera".to_string(), json!(camera));
     }
     if timed {
         // The waveform the timeline draws and the cut list hears, from the sound only.

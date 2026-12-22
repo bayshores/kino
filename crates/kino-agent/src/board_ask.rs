@@ -2165,7 +2165,7 @@ pub(crate) async fn notes_checkpoint(
         names: &names,
         footage: &footage,
     };
-    let (stepped, created) = svc
+    let (stepped, created, gone_on) = svc
         .agent_state()
         .update(project_id, |state| {
             let before = state.next_stop;
@@ -2173,9 +2173,24 @@ pub(crate) async fn notes_checkpoint(
             let created = (state.next_stop != before)
                 .then(|| state.stops.last().cloned())
                 .flatten();
-            (stepped, created)
+            let gone_on = stepped.as_ref().ok().and_then(|stepped| {
+                let found = (entry.revision, doc);
+                crate::nobody::answer_for(state, stepped, found, &work, given.client)
+            });
+            (stepped, created, gone_on)
         })
         .await?;
+    if let Some((answered, after)) = gone_on {
+        return Box::pin(crate::stop_answer::finish_answer(
+            svc,
+            project_id,
+            caller,
+            answered,
+            Some(after),
+            Some(entry),
+        ))
+        .await;
+    }
     match stepped {
         Ok(mut stepped) => {
             // A waiting storyboard with a style frame attaches the still.

@@ -1880,6 +1880,25 @@ pub async fn handle_edit(
         return Ok(ToolResponse::ok(data, text));
     }
 
+    // A credit belongs to its file, not to the video: only credits make no new revision.
+    let credits: Vec<Value> = (engine_ops_applied.iter())
+        .filter(|op| op["type"] == "credit")
+        .cloned()
+        .collect();
+    if !credits.is_empty() && credits.len() == engine_ops_applied.len() {
+        for op in &credits {
+            crate::manage::keep_credit(svc, &working_doc, op).await?;
+        }
+        return Ok(ToolResponse::ok(
+            json!({ "project": project_id, "rev": entry.revision, "notes": block_notes }),
+            format!(
+                "{} (still rev {}; the next render's credits file lists it)",
+                block_notes.join("; "),
+                entry.revision
+            ),
+        ));
+    }
+
     // 4. Enforce crew locks on changed parts (exclusive lock conflict check).
     let holder = caller
         .agent_name
@@ -1914,6 +1933,9 @@ pub async fn handle_edit(
 
     let final_doc = &updated.entry.document;
     let new_rev = updated.entry.revision;
+    for op in &credits {
+        crate::manage::keep_credit(svc, final_doc, op).await?;
+    }
     let new_codes = assign_codes(&base_codes, final_doc, &translated.reserved_codes);
     let diff = summarize_diff(&entry.document, final_doc, &new_codes);
 
