@@ -9,14 +9,13 @@ struct Lens {
     lens: vec4f,
     // the canvas in pixels, pixels for one scene pixel, and a turn for the samples
     size: vec4f,
-    // 1 when the pictures are in linear light already
+    // 1 when the pictures are in linear light already, and how many places each pixel looks at
     how: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Lens;
 @group(0) @binding(1) var depth: texture_2d<f32>;
 @group(0) @binding(2) var drawn: texture_2d<f32>;
 
-const LOOKS: i32 = 64;
 const TURN: f32 = 2.3999632;
 
 @vertex
@@ -43,17 +42,19 @@ fn fs_lens(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let own = light(textureLoad(drawn, here, 0));
     let me = place(here);
     let most = 2.0 * u.lens.w * u.size.z;
+    let looks = i32(u.how.y);
+    let begin = scatter(at.xy) * 6.2831853;
     // How far out anything could reach this pixel.
+    let first = looks * 3 / 8;
     var reach = me.y;
-    for (var i = 0; i < 24; i++) {
-        let r = most * sqrt((f32(i) + 0.5) / 24.0);
-        let a = f32(i) * TURN;
+    for (var i = 0; i < first; i++) {
+        let r = most * sqrt((f32(i) + 0.5) / f32(first));
+        let a = f32(i) * TURN + begin;
         let one = place(clamp(here + vec2i(vec2f(cos(a), sin(a)) * r), vec2i(0), last));
         if (one.x < me.x || one.y <= me.y) { reach = max(reach, min(one.y, most)); }
     }
     if (reach < 0.75) { return shown(own); }
-    let each = reach * reach / f32(LOOKS);
-    let begin = scatter(at.xy) * 6.2831853;
+    let each = reach * reach / f32(looks);
     // What is about as far as this pixel or farther, averaged; and what is nearer, laid over it.
     var back = own * 0.5;
     var weight = 0.5;
@@ -62,8 +63,8 @@ fn fs_lens(@builtin(position) at: vec4f) -> @location(0) vec4f {
     var past_all = 0.0;
     var front = vec4f(0.0);
     var cover = 0.0;
-    for (var i = 0; i < LOOKS; i++) {
-        let r = reach * sqrt((f32(i) + 0.5) / f32(LOOKS));
+    for (var i = 0; i < looks; i++) {
+        let r = reach * sqrt((f32(i) + 0.5) / f32(looks));
         let a = f32(i) * TURN + begin;
         let there = clamp(here + vec2i(round(vec2f(cos(a), sin(a)) * r)), vec2i(0), last);
         let c = light(textureLoad(drawn, there, 0));

@@ -1393,12 +1393,18 @@ pub(super) fn run(
         store(p).tell_distance(ctx, enc, &made)?;
         if let Some(lens) = camera_lens(&camera, f64::from(p.scene_h)) {
             let linear = frame.misc[2] > 0.5;
+            // The same for the lens: the moments together make its blur smooth.
+            let looks = if p.shutter_share.is_some() {
+                16.0
+            } else {
+                64.0
+            };
             store(p).through_lens(
                 device,
                 enc,
                 &mut made,
                 lens,
-                (frame.misc[1], rays[1], linear),
+                (frame.misc[1], [looks, rays[1]], linear),
                 out,
             );
         }

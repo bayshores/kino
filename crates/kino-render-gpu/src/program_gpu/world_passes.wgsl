@@ -6,10 +6,12 @@ struct Hide {
     ahead: vec4f,
     corner: vec4f,
     facing: vec4f,
-    // the canvas in pixels, and pixels for one scene pixel
+    // the canvas in pixels, pixels for one scene pixel, and how many places each pixel looks at
     size: vec4f,
     // as `lens` in world_lens.wgsl; no blur at all when its second number is 0
     lens: vec4f,
+    // a turn for the places looked at
+    turn: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Hide;
 @group(0) @binding(1) var depth: texture_2d<f32>;
@@ -36,7 +38,7 @@ fn before(here: vec2i) -> vec3f {
 }
 fn around(i: i32, count: i32, reach: f32) -> vec3f {
     let r = reach * sqrt((f32(i) + 0.5) / f32(count));
-    let a = f32(i) * 2.3999632;
+    let a = f32(i) * 2.3999632 + u.turn.x * 6.2831853;
     return vec3f(cos(a) * r, sin(a) * r, r);
 }
 // How much of this pixel the place hides. What is out of focus hides a layer as softly as it looks.
@@ -46,27 +48,29 @@ fn hidden(at: vec2f) -> f32 {
     let here = vec2i(at);
     let last = vec2i(u.size.xy) - 1;
     let own = before(here);
+    let looks = i32(u.size.w);
+    let first = looks * 3 / 8;
     var reach = 0.0;
-    for (var i = 0; i < 24; i++) {
-        let one = before(clamp(here + vec2i(around(i, 24, 2.0 * u.lens.w * u.size.z).xy), vec2i(0), last));
+    for (var i = 0; i < first; i++) {
+        let one = before(clamp(here + vec2i(around(i, first, 2.0 * u.lens.w * u.size.z).xy), vec2i(0), last));
         reach = max(reach, one.z * one.y);
     }
     // What is seen at this pixel, thin where its disc looks past its edge.
     var inside = hard;
     if (hard > 0.0 && own.y > 0.0 && own.z > 0.75) {
         var share = 0.0;
-        for (var i = 0; i < 48; i++) {
-            let step = vec2i(round(around(i, 48, own.z).xy));
-            share += before(clamp(here + step, vec2i(0), last)).x / 48.0;
+        for (var i = 0; i < looks; i++) {
+            let step = vec2i(round(around(i, looks, own.z).xy));
+            share += before(clamp(here + step, vec2i(0), last)).x / f32(looks);
         }
         inside = hard * mix(1.0, share, own.y);
     }
     if (reach < 0.75) { return inside; }
     // What spreads over it from beside.
-    let each = reach * reach / 64.0;
+    let each = reach * reach / f32(looks);
     var over = 0.0;
-    for (var i = 0; i < 64; i++) {
-        let step = around(i, 64, reach);
+    for (var i = 0; i < looks; i++) {
+        let step = around(i, looks, reach);
         let one = before(clamp(here + vec2i(round(step.xy)), vec2i(0), last));
         over += one.y * clamp(one.z - step.z + 0.5, 0.0, 1.0) * each / max(one.z * one.z, each);
     }

@@ -60,6 +60,8 @@ pub(crate) struct World {
     depth: Arc<wgpu::Texture>,
     /// The lens it was blurred with, as in `LensFrame`; zeros without one.
     lens: [f32; 4],
+    /// How many places each pixel looks at for that blur, and a turn for them.
+    looks: [f32; 2],
     /// What the place's own program needs to put a layer into its light and its haze.
     frame: WorldFrame,
     veil: wgpu::RenderPipeline,
@@ -78,10 +80,11 @@ struct HideFrame {
     /// The plane of the layer: a point on it, and the way it faces.
     corner: [f32; 4],
     facing: [f32; 4],
-    /// The canvas in pixels, and pixels for one scene pixel.
+    /// The canvas in pixels, pixels for one scene pixel, and how many places a pixel looks at.
     size: [f32; 4],
     /// As in `LensFrame`; zeros without a lens.
     lens: [f32; 4],
+    turn: [f32; 4],
 }
 
 /// What world_lens.wgsl reads.
@@ -94,7 +97,7 @@ struct LensFrame {
     lens: [f32; 4],
     /// The canvas in pixels, pixels for one scene pixel, and a turn for the samples.
     size: [f32; 4],
-    /// 1 when the pictures hold linear light.
+    /// 1 when the pictures hold linear light, and how many places a pixel looks at.
     how: [f32; 4],
 }
 
@@ -428,6 +431,7 @@ impl ProgramStore {
             looking,
             depth: kept,
             lens: [0.0; 4],
+            looks: [0.0; 2],
             frame: world,
             veil: pipes.veil.clone(),
             pictures,
@@ -443,8 +447,9 @@ impl ProgramStore {
         enc: &mut wgpu::CommandEncoder,
         world: &mut World,
         lens: Lens,
-        // Pixels for one scene pixel, a turn for the samples, and whether light is linear here.
-        (scale, turn, linear): (f32, f32, bool),
+        // Pixels for one scene pixel, how many places a pixel looks at and a turn for them, and
+        // whether light is linear here.
+        (scale, [looks, turn], linear): (f32, [f32; 2], bool),
         out: &RenderTarget,
     ) {
         let format = out.texture.format();
@@ -459,6 +464,7 @@ impl ProgramStore {
         let Some((_, [spread, calm])) = &store.lens else {
             return;
         };
+        world.looks = [looks, turn];
         world.lens = [lens.focus, lens.spread, lens.nearest, CAMERA_MOST_BLUR_PX].map(|v| v as f32);
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world-lens-frame"),
@@ -466,7 +472,7 @@ impl ProgramStore {
                 looking: world.looking,
                 lens: world.lens,
                 size: [out.width as f32, out.height as f32, scale, turn],
-                how: [f32::from(u8::from(linear)), 0.0, 0.0, 0.0],
+                how: [f32::from(u8::from(linear)), looks, 0.0, 0.0],
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -569,8 +575,9 @@ impl ProgramStore {
                 looking: world.looking,
                 corner: wide(corner),
                 facing: wide(facing),
-                size: [dest.width as f32, dest.height as f32, scale, 0.0],
+                size: [dest.width as f32, dest.height as f32, scale, world.looks[0]],
                 lens: world.lens,
+                turn: [world.looks[1], 0.0, 0.0, 0.0],
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
