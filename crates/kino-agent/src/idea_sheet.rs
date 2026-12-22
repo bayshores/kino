@@ -49,6 +49,8 @@ const IDEAS_LISTED_MOST: usize = 24;
 const MOMENTS: [f64; 5] = [0.06, 0.28, 0.5, 0.72, 0.94];
 /// Drawing stops here; ideas not drawn by then are named.
 const DRAW_LIMIT: Duration = Duration::from_secs(45);
+/// The long edge of a frame when the sheet holds one or two ideas.
+const EDGE_FEW: u32 = 480;
 /// The longest stretch an idea shown to the person plays.
 const CLIP_SECONDS: f64 = 6.0;
 
@@ -424,9 +426,13 @@ pub(crate) async fn look_ideas(
         refused,
         past: program_prints::past(&house),
         asked_edge: (input["width"].as_f64()).map(|w| w.clamp(120.0, 480.0) as u32),
-        obvious: input["obvious"].as_str().unwrap_or_default().to_string(),
+        obvious: (input["obvious"].as_str())
+            .or_else(|| state.extra.get("ideas")?["obvious"].as_str())
+            .unwrap_or_default()
+            .to_string(),
         asked,
     };
+    let obvious = job.obvious.clone();
     let mut answer = tokio::task::spawn_blocking(move || job.run())
         .await
         .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))??;
@@ -434,6 +440,7 @@ pub(crate) async fn look_ideas(
         "sheet": answer.data["sheet"],
         "variants": answer.data["variants"].as_array().into_iter().flatten()
             .map(|v| v["variant"].clone()).collect::<Vec<_>>(),
+        "obvious": obvious,
     });
     let after = (svc.agent_state())
         .update(project_id, |state| {
@@ -490,7 +497,9 @@ impl Job {
         let scene = scene_of(&self.now, &self.scene_id)
             .ok_or_else(|| AgentError::Internal("the scene is gone".to_string()))?;
         let aspect = scene.width / scene.height;
-        let edge = self.asked_edge.unwrap_or(TILE_LONG_EDGE);
+        // One or two ideas are one being taken further: there is room to see what it is made of.
+        let few = kept.len() < 3;
+        let edge = (self.asked_edge).unwrap_or(if few { EDGE_FEW } else { TILE_LONG_EDGE });
         let (columns, w, h) = sheet_plan(kept.len(), MOMENTS.len(), aspect, edge);
         let mut tiles = Vec::new();
         let (mut listed, mut words) = (Vec::new(), Vec::new());
@@ -545,7 +554,9 @@ impl Job {
         if !self.refused.is_empty() {
             text.push_str(&format!(" {}", self.refused_words()));
         }
-        text.push_str(&shared(&self.obvious, &grounds, &self.asked));
+        if !few {
+            text.push_str(&shared(&self.obvious, &grounds, &self.asked));
+        }
         if self.obvious.trim().is_empty() {
             text.push_str(" Not said: obvious, the film most agents would make from this brief. Write it down and see which rows are that film.");
         }
