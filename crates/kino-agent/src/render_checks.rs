@@ -37,45 +37,115 @@ fn expected_codec(format: ExportOutputFormat) -> Option<&'static str> {
 /// Room left under the ceiling when the sound is turned down: encoding it again moves its peaks a
 /// little.
 const FIT_MARGIN_DB: f64 = 0.2;
+/// Encodes tried with only the peaks held before the whole mix is turned down.
+const PEAK_ROUNDS: usize = 3;
 
-/// Checks `artifact`'s file, and when encoding pushed its sound over the true-peak ceiling, turns
-/// the sound down by that much once (from `audio`, the mix it was made from; the video stream is
-/// copied) and checks the new file. `facts.soundLoweredDb` says by how much.
+/// Checks `artifact`'s file. When encoding pushed its sound over the true-peak ceiling, turns
+/// down only the moments that went over, in `audio`, the mix it was made from, and encodes that
+/// again (the video stream is copied). What is still over after a few rounds is taken off the
+/// whole mix, and `facts.soundLoweredDb` says by how much.
 pub fn check_and_fit_sound(
     artifact: &mut ExportArtifact,
     audio: Option<&AudioMuxInput>,
     loudness: Option<&Value>,
 ) -> Option<Value> {
     let first = check_render_file(artifact, audio.is_some(), loudness, 0.0)?;
-    let peak = first["checks"]["audioPeak"]["actual"].as_f64();
     let format = match artifact.format {
         ExportOutputFormat::Mp4 => PipeVideoFormat::Mp4,
         ExportOutputFormat::Webm => PipeVideoFormat::Webm,
         // The others keep the mix as it is, limiter and all.
         _ => return Some(first),
     };
-    let (Some(audio), Some(peak)) = (audio, peak) else {
+    let (Some(audio), Some(_)) = (audio, over_ceiling(&first)) else {
         return Some(first);
     };
-    let over = peak - kino_audio::TRUE_PEAK_TARGET_DBTP;
-    if over <= 0.0 {
-        return Some(first);
+    let held = AudioMuxInput {
+        path: audio.path.with_extension("held.wav"),
+        ..audio.clone()
+    };
+    let fitted = fit_sound(artifact, format, audio, &held, loudness, first);
+    let _ = std::fs::remove_file(&held.path);
+    fitted
+}
+
+/// How far a checked file's true peak is over the ceiling, in dB.
+fn over_ceiling(checked: &Value) -> Option<f64> {
+    let peak = checked["checks"]["audioPeak"]["actual"].as_f64()?;
+    Some(peak - kino_audio::TRUE_PEAK_TARGET_DBTP).filter(|over| *over > 0.0)
+}
+
+fn fit_sound(
+    artifact: &mut ExportArtifact,
+    format: PipeVideoFormat,
+    audio: &AudioMuxInput,
+    held: &AudioMuxInput,
+    loudness: Option<&Value>,
+    first: Value,
+) -> Option<Value> {
+    let mut checked = first;
+    let mut from = audio;
+    if let Ok(mut mix) = kino_audio::decode_file(&audio.path, Some(48_000)) {
+        for _ in 0..PEAK_ROUNDS {
+            let Ok(heard) = kino_audio::decode_file(&artifact.output_path, Some(48_000)) else {
+                break;
+            };
+            let cut = kino_audio::hold_encoded_peaks(
+                &mut mix,
+                &heard,
+                held.start_secs,
+                kino_audio::TRUE_PEAK_TARGET_DBTP,
+                FIT_MARGIN_DB,
+            );
+            let format_of = kino_audio::WavSampleFormat::Float32;
+            if cut <= 0.0 || kino_audio::write_wav_file(&held.path, &mix, format_of).is_err() {
+                break;
+            }
+            from = held;
+            if !encode_again(artifact, format, held, 0.0) {
+                return Some(checked);
+            }
+            checked = check_render_file(artifact, true, loudness, 0.0)?;
+            if over_ceiling(&checked).is_none() {
+                return Some(checked);
+            }
+        }
     }
+    let Some(over) = over_ceiling(&checked) else {
+        return Some(checked);
+    };
     let lower = ((over + FIT_MARGIN_DB) * 10.0).round() / 10.0;
-    let path = artifact.output_path.clone();
-    let config = FfmpegPipeConfig::default();
-    let seconds = artifact.duration_secs;
-    if let Err(err) = encode_sound_again(&config, &path, format, audio, seconds, -lower) {
-        // The first file is still there, as it was.
-        artifact.warnings.push(err.to_string());
-        return Some(first);
-    }
-    if let Ok(meta) = std::fs::metadata(&path) {
-        artifact.size_bytes = meta.len();
+    if !encode_again(artifact, format, from, lower) {
+        return Some(checked);
     }
     let mut fitted = check_render_file(artifact, true, loudness, lower)?;
     fitted["facts"]["soundLoweredDb"] = json!(lower);
     Some(fitted)
+}
+
+/// Writes the file's sound again, `lower` dB down. When that fails the file is as it was.
+fn encode_again(
+    artifact: &mut ExportArtifact,
+    format: PipeVideoFormat,
+    audio: &AudioMuxInput,
+    lower: f64,
+) -> bool {
+    let path = artifact.output_path.clone();
+    let config = FfmpegPipeConfig::default();
+    if let Err(err) = encode_sound_again(
+        &config,
+        &path,
+        format,
+        audio,
+        artifact.duration_secs,
+        -lower,
+    ) {
+        artifact.warnings.push(err.to_string());
+        return false;
+    }
+    if let Ok(meta) = std::fs::metadata(&path) {
+        artifact.size_bytes = meta.len();
+    }
+    true
 }
 
 /// Checks `artifact`'s file. `has_audio`: the render mixed a sound track into it. `loudness`: the
@@ -359,7 +429,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sound_over_the_ceiling_after_encoding_is_turned_down_and_the_video_kept() {
+    fn peaks_encoding_adds_are_held_and_the_rest_of_the_mix_keeps_its_loudness() {
         let root = std::env::temp_dir().join(format!("kino-fit-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("folder");
         let (wav, video) = (root.join("mix.wav"), root.join("film.mp4"));
@@ -372,14 +442,36 @@ mod tests {
                 .expect("ffmpeg runs");
             assert!(ran.status.success(), "{ran:?}");
         };
-        // A tone 0.5 dB under full scale: over the -1 dBTP ceiling once encoded.
-        ffmpeg(
-            "-f lavfi -i sine=frequency=440:sample_rate=48000:duration=1 -af volume=20.5dB -ac 2",
-            &wav,
+        // A chord with a sharp crack of noise every 0.8 s, through the limiter an mp4's mix gets.
+        let rate = 48_000_usize;
+        let mut noise = 1_u32;
+        let mut limiter = kino_audio::TruePeakLimiter::new(
+            48_000,
+            kino_audio::LOSSY_AAC_LIMITER_CEILING_DB,
+            5.0,
+            50.0,
         );
+        let mut mix: Vec<f32> = Vec::new();
+        for at in 0..rate * 4 {
+            let time = at as f64 / rate as f64;
+            let chord: f64 = [220.0, 277.0, 330.0]
+                .map(|hz: f64| 0.12 * (std::f64::consts::TAU * hz * time).sin())
+                .iter()
+                .sum();
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let crack = if at % (rate * 4 / 5) < 96 {
+                (f64::from(noise) / f64::from(u32::MAX) - 0.5) * 6.0
+            } else {
+                0.0
+            };
+            mix.push(limiter.process_sample(chord + crack, chord + crack).0 as f32);
+        }
+        let sound = kino_audio::StereoAudio::new(mix.clone(), mix, 48_000, 48_000, 2);
+        let float = kino_audio::WavSampleFormat::Float32;
+        kino_audio::write_wav_file(&wav, &sound, float).expect("mix written");
         ffmpeg(
             &format!(
-                "-f lavfi -i testsrc=size=64x64:rate=10:duration=1 -i {} -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k",
+                "-f lavfi -i testsrc=size=64x64:rate=10:duration=4 -i {} -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k",
                 wav.display()
             ),
             &video,
@@ -398,8 +490,8 @@ mod tests {
             width: 64,
             height: 64,
             fps: 10.0,
-            frame_count: 10,
-            duration_secs: 1.0,
+            frame_count: 40,
+            duration_secs: 4.0,
             size_bytes: 0,
             reused_segments: 0,
             total_segments: 0,
@@ -412,16 +504,18 @@ mod tests {
             bitrate_kbps: 192,
             start_secs: 0.0,
         };
-        let peak = |found: &Value| found["checks"]["audioPeak"].clone();
+        let level = |found: &Value| found["facts"]["audioLevels"]["integratedLufs"].as_f64();
         let raw = check_render_file(&artifact, true, None, 0.0).expect("checked");
-        assert_eq!(peak(&raw)["status"], "warn", "{raw}");
+        assert!(over_ceiling(&raw) > Some(0.5), "{raw}");
         let fitted = check_and_fit_sound(&mut artifact, Some(&audio), None).expect("checked");
-        assert_eq!(peak(&fitted)["status"], "pass", "{fitted}");
-        assert!(peak(&fitted)["actual"].as_f64() > Some(-2.0), "{fitted}");
+        assert_eq!(over_ceiling(&fitted), None, "{fitted}");
+        assert_eq!(fitted["checks"]["audioPeak"]["status"], "pass", "{fitted}");
+        let quieter = level(&raw).zip(level(&fitted)).map(|(a, b)| a - b);
+        assert!(quieter.is_some_and(|lu| lu.abs() <= 0.5), "{raw} {fitted}");
         assert_eq!(fitted["ok"], json!(true), "{fitted}");
-        assert!(checks_words(&fitted).contains("turned down"), "{fitted}");
         assert_eq!(picture("after"), before, "the video stream is copied");
         assert_eq!(artifact.warnings, Vec::<String>::new());
+        assert_eq!(std::fs::read_dir(&root).expect("folder").count(), 4);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

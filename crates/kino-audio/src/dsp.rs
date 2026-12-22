@@ -2228,3 +2228,65 @@ pub fn apply_true_peak_guard(audio: &mut StereoAudio, ceiling_db: f64) -> f64 {
         0.0
     }
 }
+
+/// Seconds a held peak keeps its full cut on each side. An encoder's peaks sit within one of its
+/// frames (21 ms) of the sound that made them.
+const HOLD_SECONDS: f64 = 0.025;
+/// Seconds the cut takes to come and go.
+const HOLD_RAMP_SECONDS: f64 = 0.015;
+
+/// Turns `audio` down only around the moments where `heard` (the same sound after a lossy encode,
+/// from `from_seconds` of `audio` on) goes over `ceiling_db`, to `margin_db` under it there. The
+/// rest keeps its level, so a few sharp clicks do not cost the whole mix its loudness. Gives the
+/// deepest cut in dB, 0 when nothing was over.
+pub fn hold_encoded_peaks(
+    audio: &mut StereoAudio,
+    heard: &StereoAudio,
+    from_seconds: f64,
+    ceiling_db: f64,
+    margin_db: f64,
+) -> f64 {
+    let rate = f64::from(audio.sample_rate.max(1));
+    // One number a millisecond: the cut that moment asks for, in dB.
+    let step = (rate / 1000.0).round().max(1.0) as usize;
+    let mut asked = vec![0.0_f64; audio.left.len() / step + 2];
+    let first = (from_seconds.max(0.0) * rate).round() as usize;
+    let mut detector = TruePeakDetector4x::new();
+    for (index, (&l, &r)) in heard.left.iter().zip(&heard.right).enumerate() {
+        let peak = linear_to_db(detector.push_and_peak(f64::from(l), f64::from(r)));
+        if peak > ceiling_db
+            && let Some(slot) = asked.get_mut((first + index) / step)
+        {
+            *slot = slot.max(peak - ceiling_db + margin_db);
+        }
+    }
+    let deepest = asked.iter().copied().fold(0.0, f64::max);
+    if deepest <= 0.0 {
+        return 0.0;
+    }
+    let ramp = (HOLD_RAMP_SECONDS * 1000.0) as usize;
+    let hold = (HOLD_SECONDS * 1000.0) as usize + ramp;
+    let mut held = vec![0.0_f64; asked.len()];
+    for (at, &cut) in asked.iter().enumerate().filter(|(_, cut)| **cut > 0.0) {
+        let end = (at + hold + 1).min(held.len());
+        for slot in &mut held[at.saturating_sub(hold)..end] {
+            *slot = slot.max(cut);
+        }
+    }
+    let cuts: Vec<f64> = (0..held.len())
+        .map(|at| {
+            let near = &held[at.saturating_sub(ramp)..(at + ramp + 1).min(held.len())];
+            near.iter().sum::<f64>() / near.len() as f64
+        })
+        .collect();
+    for (index, (l, r)) in audio.left.iter_mut().zip(&mut audio.right).enumerate() {
+        let (at, part) = (index / step, (index % step) as f64 / step as f64);
+        let cut = cuts[at] + (cuts[at + 1] - cuts[at]) * part;
+        if cut > 0.0 {
+            let gain = db_to_linear(-cut) as f32;
+            *l *= gain;
+            *r *= gain;
+        }
+    }
+    deepest
+}
