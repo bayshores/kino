@@ -48,6 +48,8 @@ Saving or measuring a reference runs a single <=640p 12 fps Vision pass plus an 
 - **Camera motion variety**: counts slow scale-only drags vs 3D `rotateX`/`rotateY` tilts vs `< 0.45s` fast snaps vs static holds on visual media layers, flagging repetitive slow zoom drift against the reference's camera distribution.
 - **Framing, graphics & typography layout**: your graphic ratio and full-bleed title cards vs corner-clustered captions compared with the reference's shot-scale mix, `TextCard` share, `anchor_zone`, `backdrop_style`, and optical transitions.
 - **Oklab palette, optics & sound lock**: polarity, `L`, chroma, contrast deltas (`dL`, `dC`, `dK`), halation/grain, reference BPM, beat-lock ratio, beat phase ms, J/L-cut lead/trail ms vs your J/L layer count, and accent count.
+- **New pictures a second**: how often the whole frame really changes (a cut, a place, a size, the light), per stretch, beside each reference saved for its pacing. A slow camera move over one picture counts as none. `next:` opens the stretch furthest under the reference.
+- `look {mode:"versus", from:6, to:12, ref:"<name>@20"}` runs both films in rows, 6 tiles a second, up to 8 s. Without `@`, theirs starts at its busiest stretch. Name what each new picture of theirs changes, then change that in yours.
 - Every `look versus` reply ends with ready 1-call transfer ops tailored to the largest structural gaps.
 
 ## 1-call executable transfer ops

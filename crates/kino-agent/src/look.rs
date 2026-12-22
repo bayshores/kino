@@ -649,9 +649,13 @@ pub async fn handle_look(
                 doc,
                 state: &state,
             };
-            let answer = Box::pin(crate::references::look_versus(look)).await?;
-            crate::references::record_versus(svc, &project_id, rev).await?;
-            answer
+            if !input["from"].is_null() || !input["to"].is_null() {
+                Box::pin(crate::picture_pace::look_running(look, input)).await?
+            } else {
+                let answer = Box::pin(crate::references::look_versus(look)).await?;
+                crate::references::record_versus(svc, &project_id, rev).await?;
+                answer
+            }
         };
         if mode == "reference" && watch {
             let ref_file = answer

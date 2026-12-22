@@ -3132,6 +3132,7 @@ mod tests {
             shots: 6,
             strips: Vec::new(),
             no_strips: None,
+            pictures: None,
             cuts: Some(vec![1.0, 2.2, 3.1, 8.0, 9.0]),
             fps: Some(24.0),
             look: None,

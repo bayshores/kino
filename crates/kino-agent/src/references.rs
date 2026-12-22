@@ -296,6 +296,10 @@ pub(crate) struct RefRecord {
     /// Its measured cut times in seconds (records saved before kept only the shot count).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cuts: Option<Vec<f64>>,
+    /// When its picture became a really different one, in seconds (`picture_pace`); a record
+    /// saved before gets it from its file when versus asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pictures: Option<Vec<f64>>,
     /// Its frame rate, when the file says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<f64>,
@@ -677,6 +681,7 @@ struct Scan {
     shots: usize,
     cuts: Vec<f64>,
     changes: Vec<f64>,
+    pictures: Vec<f64>,
     fps: Option<f64>,
     /// The share of its frames that are dark, 2 decimals.
     dark_share: f64,
@@ -719,6 +724,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
     let mut frame = [0u8; 32 * 18];
     let mut count = 0usize;
     let mut dark = 0usize;
+    let mut pictures = crate::picture_pace::Pictures::default();
     if let Some(mut out) = child.stdout.take() {
         while out.read_exact(&mut frame).is_ok() {
             if detector
@@ -728,6 +734,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
                 break;
             }
             count += 1;
+            pictures.push(&frame);
             if is_dark_frame(&frame) {
                 dark += 1;
             }
@@ -752,6 +759,7 @@ fn scan_reference(path: &Path) -> Result<Scan, String> {
             .iter()
             .flat_map(|shot| shot.picture_changes.iter().copied())
             .collect(),
+        pictures: pictures.times(),
         fps: probe.fps.filter(|fps| *fps > 0.0),
         dark_share: round2(dark as f64 / count as f64),
         size: (f64::from(width), f64::from(height)),
@@ -834,6 +842,7 @@ pub(crate) fn measure_file(
         duration: 0.0,
         shots: 0,
         strips: Vec::new(),
+        pictures: None,
         no_strips: None,
         cuts: None,
         fps: None,
@@ -857,6 +866,7 @@ pub(crate) fn measure_file(
             .map(|cut| (cut * 1000.0).round() / 1000.0)
             .collect(),
     );
+    record.pictures = Some(scan.pictures);
     record.fps = scan.fps;
     let mut moments = strip_moments(&scan.cuts, &scan.changes);
     if moments.is_empty() {
@@ -1596,6 +1606,7 @@ async fn save_one(
                         shots: 0,
                         strips: Vec::new(),
                         no_strips: Some(why),
+                        pictures: None,
                         cuts: None,
                         fps: None,
                         look: None,
@@ -1750,7 +1761,7 @@ fn take_gate(id: &str, key: Option<&str>, take: Option<&str>) -> Result<(), Agen
     )))
 }
 
-fn ref_name(record: Option<&RefRecord>, saved: &SavedRefs, id: &str) -> String {
+pub(crate) fn ref_name(record: Option<&RefRecord>, saved: &SavedRefs, id: &str) -> String {
     let key = saved
         .keys
         .iter()
@@ -2261,6 +2272,10 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         None => Vec::new(),
     };
     let above = reference_lines(svc, project_id, rev, &doc, &cuts, state, &records).await?;
+    let paced: Vec<(String, String)> = (saved.saved.iter())
+        .filter(|id| Purpose::saved(state, id, has_footage(&doc)).pacing)
+        .map(|id| (id.clone(), name(id)))
+        .collect();
     let seen_labels = saved.seen.clone();
     // Softness and accent are light: read only beside references saved for it.
     let footage = has_footage(&doc);
@@ -2274,6 +2289,8 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     let drawn_cuts = cuts.clone();
     let programs = first.is_some_and(|scene| kino_quality::has_program(&doc, scene));
     let plan = tokio::task::spawn_blocking(move || -> Result<VersusPlan, AgentError> {
+        let (pace, slowest) =
+            crate::picture_pace::versus_pace(&media, &dir, &versus_doc, (&pid, rev), &paced)?;
         let scene_refs: Vec<&Scene> = scenes.iter().collect();
         let refs: Vec<VersusRef> = refs
             .into_iter()
@@ -2536,6 +2553,8 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
             missing,
             waiting,
             soft,
+            pace,
+            slowest,
             path,
             pool: refs.iter().any(|one| !one.moments.is_empty()),
             edit_tiles: edit_tiles_rgba,
@@ -2552,6 +2571,8 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
         missing,
         waiting,
         soft,
+        pace,
+        slowest,
         path,
         pool,
         edit_tiles,
@@ -2583,6 +2604,7 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     )];
     lines.extend(above);
     lines.extend(soft);
+    lines.extend(pace);
     if !missing.is_empty() {
         lines.push(format!(
             "not pinned, no saved reference by that key: {} (library inspire name:\"save yt:<id> as <key>\", take:\"<what this edit takes>\").",
@@ -2692,7 +2714,14 @@ pub(crate) async fn look_versus(look: VersusLook<'_>) -> Result<ToolResponse, Ag
     if !dna_deltas.is_null() {
         payload["dnaDeltas"] = dna_deltas;
     }
-    Ok(ToolResponse::ok(payload, lines.join("\n")))
+    let answer = ToolResponse::ok(payload, lines.join("\n"));
+    Ok(match slowest {
+        Some((from, to, one)) => with_call(
+            answer,
+            json!({ "tool": "look", "input": { "mode": "versus", "from": from as u32, "to": to as u32, "ref": one } }),
+        ),
+        None => answer,
+    })
 }
 
 /// The craft rows of a reference_drift finding versus reads.
@@ -2876,6 +2905,9 @@ struct VersusPlan {
     missing: Vec<String>,
     waiting: Vec<String>,
     soft: Vec<String>,
+    /// How often the picture is a new one, beside the references, and the stretch furthest apart.
+    pace: Vec<String>,
+    slowest: Option<crate::picture_pace::Next>,
     path: PathBuf,
     /// Some saved reference has moments.
     pool: bool,
@@ -3348,6 +3380,7 @@ mod tests {
                 },
             ],
             no_strips: None,
+            pictures: None,
             cuts: Some(vec![1.0, 6.0]),
             fps: Some(30.0),
             look: Some(RefLook {
@@ -3460,6 +3493,7 @@ mod tests {
                 },
             ],
             no_strips: None,
+            pictures: None,
             cuts: Some(vec![1.1, 2.4, 7.2]),
             fps: Some(24.0),
             look: None,

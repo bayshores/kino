@@ -121,6 +121,7 @@ mod op_fields;
 mod open_films;
 mod order;
 mod origin;
+mod picture_pace;
 pub mod pieces;
 mod place_sounds;
 mod pose_op;
@@ -10401,6 +10402,29 @@ done
             "{}",
             versus.text
         );
+        // The two shots of the reference are one change of picture in 2 s, and a stretch of the
+        // edit runs beside it.
+        assert!(
+            versus.text.contains("two-shots 0.5 (0.5)"),
+            "{}",
+            versus.text
+        );
+        let running = json!({ "mode": "versus", "from": 0, "to": 2, "ref": "two-shots@0" });
+        let running = look(running).await.expect("running versus");
+        assert_eq!(
+            running.data["newPictures"]["theirs"],
+            json!(0.5),
+            "{}",
+            running.text
+        );
+        assert!(
+            running
+                .text
+                .contains("two-shots 0.0 to 2.0 s: 0.5 new pictures a second, at 1.00."),
+            "{}",
+            running.text
+        );
+        assert!(running.data["images"][0]["data"].is_string());
         // Versus reads the whole video: a moment past the first scene is drawn in the next one.
         let (mut one, mut two) = (scene.clone(), scene.clone());
         (one.duration, two.duration) = (2.0, 3.0);
