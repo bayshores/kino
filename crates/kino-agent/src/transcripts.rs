@@ -525,9 +525,9 @@ fn start_language_fetch() {
     });
 }
 
-/// The model hosts a fetch may end on (`MODEL_HOSTS`).
+/// The hosts a fetch may end on (`MODEL_HOSTS`); a release file of GitHub's ends on its file host.
 fn model_host(host: &str) -> bool {
-    ["huggingface.co", "hf.co"]
+    ["huggingface.co", "hf.co", "githubusercontent.com"]
         .iter()
         .any(|h| host == *h || host.ends_with(&format!(".{h}")))
 }
@@ -566,7 +566,12 @@ pub(crate) async fn fetch_model(
         &uuid[..8]
     ));
     let result = async {
-        let mut response = reqwest::Client::new()
+        // A connection that says nothing for a minute has failed; a slow one goes on.
+        let mut response = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| e.to_string())?
             .get(spec.url)
             .send()
             .await

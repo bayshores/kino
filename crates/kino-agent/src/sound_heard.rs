@@ -13,7 +13,6 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -24,6 +23,8 @@ use kino_ml::embeddings::{CLAP_MODEL, ClapEmbedder, ClapModelPaths, decode_vecto
 use kino_ml::onnx::OnnxRuntimeManager;
 use kino_ml::transcribe::WhisperModelSpec;
 use serde_json::Value;
+
+use crate::local_models::LocalModel;
 
 /// A file this long or longer is music or a voice, not an effect: it is not heard here.
 pub(crate) const HEARD_MAX_SECONDS: f64 = 10.0;
@@ -99,7 +100,7 @@ fn measured_heard(samples: &[f32], rate: u32, vector: Option<&[f32]>) -> Option<
     })
 }
 
-/// The CLAP model's files when it is installed under `<data>/models` (never fetched).
+/// The CLAP model's files when it is under `<data>/models` (`EAR` is fetched there).
 fn clap_paths(data_dir: &Path) -> Option<ClapModelPaths> {
     let models = data_dir.join("models");
     [
@@ -110,52 +111,21 @@ fn clap_paths(data_dir: &Path) -> Option<ClapModelPaths> {
     .find(|p| p.audio_model.is_file())
 }
 
-/// CLAP's audio half in its small form (34 MB): what `ear` fetches.
-const EAR_MODEL: WhisperModelSpec<'static> = WhisperModelSpec {
-    file: "audio_model_quantized.onnx",
-    url: "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/main/onnx/audio_model_quantized.onnx",
-    bytes: 34_301_667,
-    sha256: "3fcff2c8824e7bcb83a983f2a49edab3b60cbcf4872ac70efee517355173bd1f",
+/// CLAP's audio half in its small form (34 MB): the ear model, which names what a sound is like.
+pub(crate) const EAR: LocalModel = LocalModel {
+    name: "the sound model",
+    folder: "hf/Xenova/clap-htsat-unfused",
+    setting: "KINO_MUSIC_DOWNLOAD",
+    files: &[(
+        "onnx",
+        WhisperModelSpec {
+            file: "audio_model_quantized.onnx",
+            url: "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/main/onnx/audio_model_quantized.onnx",
+            bytes: 34_301_667,
+            sha256: "3fcff2c8824e7bcb83a983f2a49edab3b60cbcf4872ac70efee517355173bd1f",
+        },
+    )],
 };
-/// The download runs or is done; one that failed is tried again by the next sound.
-static EAR_FETCH: AtomicBool = AtomicBool::new(false);
-
-/// The ear model, which names what a sound is like.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Ear {
-    Ready,
-    /// The ONNX Runtime library that runs it is not on this computer; kino cannot fetch that.
-    NoLibrary,
-    /// The model is not here; its download started now.
-    Fetching,
-    /// The model is not here and no download was started now.
-    NoModel,
-}
-
-/// Whether the ear model can be used. With its library here and the model not, its download
-/// starts in the background (never from a test, offline or with KINO_MUSIC_DOWNLOAD=0).
-pub(crate) fn ear(data_dir: &Path, no_outside: bool) -> Ear {
-    if kino_ml::onnx::discover_onnx_dylib(&[data_dir.to_path_buf()]).is_none() {
-        return Ear::NoLibrary;
-    }
-    if clap_paths(data_dir).is_some() {
-        return Ear::Ready;
-    }
-    let off = std::env::var("KINO_MUSIC_DOWNLOAD").is_ok_and(|v| v == "0");
-    if cfg!(test) || no_outside || off || EAR_FETCH.swap(true, Ordering::Relaxed) {
-        return Ear::NoModel;
-    }
-    let folder = data_dir.join("models/hf/Xenova/clap-htsat-unfused/onnx");
-    crate::background::spawn(async move {
-        if crate::transcripts::fetch_model(&folder, EAR_MODEL)
-            .await
-            .is_err()
-        {
-            EAR_FETCH.store(false, Ordering::Relaxed);
-        }
-    });
-    Ear::Fetching
-}
 
 /// The stretches of a sound the ear model hears, in seconds: all of a short one, else up to
 /// `WINDOWS` of at most 10 s around the strongest starts (`sharp_starts`), then in the longest

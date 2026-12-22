@@ -906,11 +906,12 @@ async fn save(
 /// What an agent that cannot listen needs to know: its level, what it resembles, when it hits,
 /// and how loud and how bright it is along the way.
 async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool) -> String {
-    use crate::sound_heard::{Ear, ear, nearest_sounds};
+    use crate::local_models::{NotYet, ready};
+    use crate::sound_heard::{EAR, nearest_sounds};
     let config = svc.config();
-    let ear = ear(&config.data_dir, config.no_outside);
+    let ear = ready(&EAR, config).await;
     let labels = match ear {
-        Ear::Ready => nearest_sounds(&config.data_dir, &file).await,
+        Ok(()) => nearest_sounds(&config.data_dir, &file).await,
         _ => None,
     };
     let mut parts = vec![format!("{} s at {} s", round(dur), round(at))];
@@ -919,10 +920,7 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool
         .collect();
     let clap: Vec<String> = (stretches.iter())
         .map(|one| {
-            let near: Vec<String> = (one[2].as_array().into_iter().flatten())
-                .filter_map(|pair| Some(format!("{} {}", pair[0].as_str()?, pair[1])))
-                .collect();
-            let near = near.join(", ");
+            let near = names_of(&one[2]);
             if stretches.len() == 1 && dur <= crate::sound_heard::HEARD_MAX_SECONDS {
                 return near;
             }
@@ -934,12 +932,14 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool
         parts.push(format!("nearest sounds: {}", clap.join("; ")));
     }
     match ear {
-        Ear::NoLibrary if first => parts.push(
-            "to be told the nearest sounds, `brew install onnxruntime` once (kino fetches the ear model itself)".into(),
+        Ok(()) if clap.is_empty() => parts.push(
+            "no nearest sounds: the sound model did not run. Send this same make_sound again".into(),
         ),
-        Ear::Fetching => parts.push(
-            "the ear model is being fetched (34 MB): the next make_sound names the nearest sounds".into(),
-        ),
+        Err(NotYet::Fetching(mb)) => parts.push(format!(
+            "nearest sounds: fetching the sound model ({mb} MB, once). Send this same make_sound again in a minute and this line names them"
+        )),
+        Err(NotYet::Off(why)) if first => parts.push(format!("no nearest sounds: {why}")),
+        Err(NotYet::Failed(why)) => parts.push(format!("no nearest sounds: {why}")),
         _ => {}
     }
     let measured = tokio::task::spawn_blocking(move || {
@@ -950,6 +950,25 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool
         parts.push(course);
     }
     parts.join(" | ")
+}
+
+/// The names a sound is nearest to, with how near (1 is the same); under `NAME_LEAST` a name is a
+/// guess that says nothing, so it is told as one.
+fn names_of(labels: &Value) -> String {
+    const NAME_LEAST: f64 = 0.2;
+    let all: Vec<(&str, f64)> = (labels.as_array().into_iter().flatten())
+        .filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_f64()?)))
+        .collect();
+    let near: Vec<String> = (all.iter())
+        .filter(|(_, score)| *score >= NAME_LEAST)
+        .map(|(name, score)| format!("{name} {score}"))
+        .collect();
+    match all.first() {
+        Some((name, score)) if near.is_empty() => {
+            format!("none is close (the first is {name} {score})")
+        }
+        _ => near.join(", "),
+    }
 }
 
 /// What `pic(t)` gave the code, so a sound that stays silent can be told from a still picture.
@@ -1099,6 +1118,18 @@ mod tests {
         let models = vec![("bell".to_string(), tapes["bell"].pcm.clone())];
         let (js, line) = script(&doc, code, &params, &tapes, &lists, picture, (0.0, 0.1));
         run(js, line, 4800, models)
+    }
+
+    #[test]
+    fn a_name_that_is_not_close_is_told_as_a_guess() {
+        let near = json!([["wood knock", 0.43], ["UI click", 0.2], ["riser", 0.19]]);
+        assert_eq!(names_of(&near), "wood knock 0.43, UI click 0.2");
+        let far = json!([["laser zap", 0.18], ["riser", 0.16]]);
+        assert_eq!(
+            names_of(&far),
+            "none is close (the first is laser zap 0.18)"
+        );
+        assert_eq!(names_of(&json!([])), "");
     }
 
     #[test]

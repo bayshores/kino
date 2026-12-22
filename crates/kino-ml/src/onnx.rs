@@ -5,11 +5,12 @@
 //! never burn CPU. On macOS arm64, registers CoreML EP with graceful CPU fallback.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
+use sha2::{Digest, Sha256};
 
 use crate::MlError;
 
@@ -27,6 +28,91 @@ pub const ORT_DYLIB_FILENAME: &str = "libonnxruntime.dylib";
 pub const ORT_DYLIB_FILENAME: &str = "libonnxruntime.so";
 #[cfg(target_os = "windows")]
 pub const ORT_DYLIB_FILENAME: &str = "onnxruntime.dll";
+
+/// The ONNX Runtime kino fetches itself: Microsoft's own release archive (MIT), pinned. Its minor
+/// version is the API version the `ort` crate is built for (the `api-31` feature).
+#[derive(Debug, Clone, Copy)]
+pub struct OnnxRuntimeRelease {
+    pub url: &'static str,
+    /// The archive's file name, size and hash.
+    pub archive: &'static str,
+    pub bytes: u64,
+    pub sha256: &'static str,
+    /// The library's path in the archive, its size and hash.
+    pub library: &'static str,
+    pub library_bytes: u64,
+    pub library_sha256: &'static str,
+    /// The license's path in the archive.
+    pub license: &'static str,
+}
+
+/// None where Microsoft ships no build of this version (Intel Macs: the last was 1.23).
+pub const ONNX_RUNTIME: Option<OnnxRuntimeRelease> = if cfg!(all(
+    target_os = "macos",
+    target_arch = "aarch64"
+)) {
+    Some(OnnxRuntimeRelease {
+        url: "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-osx-arm64-1.31.1.tgz",
+        archive: "onnxruntime-osx-arm64-1.31.1.tgz",
+        bytes: 36_936_435,
+        sha256: "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f",
+        library: "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib",
+        library_bytes: 44_797_256,
+        library_sha256: "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba",
+        license: "onnxruntime-osx-arm64-1.31.1/LICENSE",
+    })
+} else {
+    None
+};
+
+/// Where kino keeps the ONNX Runtime it fetched: `<data>/models/onnxruntime-1.31.1`.
+pub fn onnx_runtime_folder(data_dir: &Path) -> PathBuf {
+    data_dir.join("models/onnxruntime-1.31.1")
+}
+
+/// The data folder of the running kino, whose fetched library every manager may use.
+static DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Lets every `OnnxRuntimeManager` of this process find the library kept in this data folder.
+pub fn use_data_dir(data_dir: &Path) {
+    if let Ok(mut dir) = DATA_DIR.lock() {
+        *dir = Some(data_dir.to_path_buf());
+    }
+}
+
+/// The library kino fetched into the data folder, there or not.
+fn fetched_library() -> Option<PathBuf> {
+    let dir = DATA_DIR.lock().ok()?.clone()?;
+    Some(onnx_runtime_folder(&dir).join(ORT_DYLIB_FILENAME))
+}
+
+/// Whether a file has this SHA-256.
+pub fn has_sha256(path: &Path, sha256: &str) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).is_ok()
+        && hash.finalize()[..]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            == sha256
+}
+
+/// Whether a library's own file name (`libonnxruntime.1.22.0.dylib`, behind Homebrew's link) says
+/// it is older than `ort` can use: loading it would only fail.
+fn too_old(path: &Path) -> bool {
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let name = real
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    name.strip_prefix("libonnxruntime.1.")
+        .and_then(|rest| rest.split('.').next()?.parse::<u32>().ok())
+        .is_some_and(|minor| minor < ort::MINOR_VERSION)
+}
 
 /// Session configuration honoring kino's CPU efficiency rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +223,10 @@ pub fn onnx_dylib_candidates(extra_roots: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
 
-    // 4. Homebrew and standard macOS/Unix system library locations.
+    // 4. The one kino fetched into its data folder.
+    candidates.extend(fetched_library());
+
+    // 5. Homebrew and standard macOS/Unix system library locations.
     #[cfg(target_os = "macos")]
     {
         candidates.push(PathBuf::from("/opt/homebrew/lib").join(ORT_DYLIB_FILENAME));
@@ -160,11 +249,12 @@ pub fn onnx_dylib_candidates(extra_roots: &[PathBuf]) -> Vec<PathBuf> {
 pub fn discover_onnx_dylib(extra_roots: &[PathBuf]) -> Option<PathBuf> {
     onnx_dylib_candidates(extra_roots)
         .into_iter()
-        .find(|path| path.is_file())
+        .find(|path| path.is_file() && !too_old(path))
 }
 
 /// Process-wide cached ONNX Runtime environment (since dynamic library init is global in `ort`).
-static GLOBAL_ORT_ENV: OnceLock<Result<(PathBuf, Environment), String>> = OnceLock::new();
+/// A failure is not kept: a library fetched later can still be loaded.
+static GLOBAL_ORT_ENV: OnceLock<Environment> = OnceLock::new();
 
 /// Manages dynamic ONNX Runtime initialization and builds efficiency-capped `Session`s.
 #[derive(Debug, Clone)]
@@ -220,14 +310,14 @@ impl OnnxRuntimeManager {
                 return Ok(explicit.clone());
             }
             return Err(MlError::RuntimeUnavailable(format!(
-                "ONNX Runtime library not found at configured path {}. Set ORT_DYLIB_PATH or install onnxruntime (macOS: brew install onnxruntime).",
+                "ONNX Runtime library not found at configured path {}. Set ORT_DYLIB_PATH to an ONNX Runtime 1.31 or newer.",
                 explicit.display()
             )));
         }
 
         discover_onnx_dylib(&self.extra_search_roots).ok_or_else(|| {
             MlError::RuntimeUnavailable(format!(
-                "ONNX Runtime shared library ({ORT_DYLIB_FILENAME}) was not found. Set ORT_DYLIB_PATH, bundle it in Contents/Frameworks/, or install onnxruntime (macOS: brew install onnxruntime)."
+                "ONNX Runtime shared library ({ORT_DYLIB_FILENAME}) is not here yet. kino fetches it on the first make_sound; or set ORT_DYLIB_PATH to an ONNX Runtime 1.31 or newer."
             ))
         })
     }
@@ -235,11 +325,19 @@ impl OnnxRuntimeManager {
     /// Initialize (or reuse) the ONNX Runtime environment.
     pub fn environment(&self) -> Result<Environment, MlError> {
         let dylib_path = self.resolve_dylib_path()?;
-        if let Some(cached) = GLOBAL_ORT_ENV.get() {
-            return match cached {
-                Ok((_, env)) => Ok(env.clone()),
-                Err(msg) => Err(MlError::RuntimeUnavailable(msg.clone())),
-            };
+        if let Some(env) = GLOBAL_ORT_ENV.get() {
+            return Ok(env.clone());
+        }
+        // A file kino fetched is checked again before it is loaded; a changed one is removed, so
+        // the next use fetches it again.
+        if fetched_library().as_deref() == Some(dylib_path.as_path())
+            && !ONNX_RUNTIME.is_some_and(|own| has_sha256(&dylib_path, own.library_sha256))
+        {
+            let _ = std::fs::remove_file(&dylib_path);
+            return Err(MlError::RuntimeUnavailable(format!(
+                "ONNX Runtime at {} was not the file kino fetched, so it was removed, not loaded. The next call fetches it again.",
+                dylib_path.display()
+            )));
         }
 
         let init_result = ort::init_from(&dylib_path)
@@ -256,19 +354,9 @@ impl OnnxRuntimeManager {
                     .map_err(|err| format!("Failed to initialize ONNX Runtime environment: {err}"))
             });
 
-        match init_result {
-            Ok(env) => {
-                let _ = GLOBAL_ORT_ENV.set(Ok((dylib_path, env.clone())));
-                Ok(env)
-            }
-            Err(msg) => {
-                // Only cache the failure if we didn't specify a custom explicit path in a test.
-                if self.explicit_dylib.is_none() {
-                    let _ = GLOBAL_ORT_ENV.set(Err(msg.clone()));
-                }
-                Err(MlError::RuntimeUnavailable(msg))
-            }
-        }
+        let env = init_result.map_err(MlError::RuntimeUnavailable)?;
+        let _ = GLOBAL_ORT_ENV.set(env.clone());
+        Ok(env)
     }
 
     /// Load an ONNX model from disk with kino's efficiency defaults (2 intra threads, non-spinning,
@@ -383,6 +471,28 @@ mod tests {
             }
             other => panic!("expected RuntimeUnavailable, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_changed_fetched_library_is_removed_and_an_old_one_is_not_picked() {
+        let dir = std::env::temp_dir().join(format!("kino-ort-{}", std::process::id()));
+        let own = onnx_runtime_folder(&dir).join(ORT_DYLIB_FILENAME);
+        std::fs::create_dir_all(own.parent().expect("folder")).expect("temp dir");
+        std::fs::write(&own, b"not the library").expect("write");
+        use_data_dir(&dir);
+        assert!(onnx_dylib_candidates(&[]).contains(&own));
+        let manager = OnnxRuntimeManager::new().with_dylib_path(own.clone());
+        let said = manager.environment().unwrap_err().to_string();
+        assert!(said.contains("not loaded"), "{said}");
+        assert!(!own.exists());
+        // Homebrew's link to an older version: `ort` needs 1.31.
+        let old = dir.join("libonnxruntime.1.22.0.dylib");
+        let link = dir.join(ORT_DYLIB_FILENAME);
+        std::fs::write(&old, b"").expect("write");
+        std::os::unix::fs::symlink(&old, &link).expect("link");
+        assert!(too_old(&link) && !too_old(&dir.join("libonnxruntime.1.31.1.dylib")));
+        assert_ne!(discover_onnx_dylib(std::slice::from_ref(&dir)), Some(link));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

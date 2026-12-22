@@ -199,6 +199,22 @@ pub const SOUND_LABELS: &[(&str, &str)] = &[
     ("cartoon boing", "cartoon"),
     ("slide whistle", "cartoon"),
     ("cartoon bonk", "cartoon"),
+    ("wood knock", "foley"),
+    ("metal clang", "foley"),
+    ("rain shower", "foley"),
+    ("wind gust", "foley"),
+    ("ocean wave", "foley"),
+    ("thunder rumble", "foley"),
+    ("crackling fire", "foley"),
+    ("running engine", "foley"),
+    ("machine hum", "foley"),
+    ("alarm siren", "foley"),
+    ("clock tick", "foley"),
+    ("heartbeat", "foley"),
+    ("creaking door", "foley"),
+    ("bird chirp", "foley"),
+    ("static hiss", "glitch"),
+    ("low drone", "tonal"),
 ];
 
 pub fn label_prompt(label: &str) -> String {

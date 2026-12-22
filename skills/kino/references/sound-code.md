@@ -42,9 +42,11 @@ or crowd, a real recording is better: `library {topic:"inspire", kind:"sounds"}`
 
 ## Read the answer
 
-You cannot hear it, so the receipt says what came out: the nearest sounds by ear model (a
-sound over 10 s in up to three stretches, each with its time; without the model the project's first
-sound says how to get it), sharp starts in scene seconds, level and brightness along the time, and with `watch` the motion and light `pic` gave.
+You cannot hear it, so the receipt says what came out: the nearest sounds by ear model, each with
+how near it is (1 is the same), and a sound over 10 s in up to three stretches. That is a hint, not a
+verdict: a bell of six modes was told as a beep. The first sound fetches the model (72 MB, once): when
+the receipt says so, send the same op again in a minute. Then sharp starts in scene seconds, level and
+brightness along the time, and with `watch` the motion and light `pic` gave.
 Starts should fall on what is seen. A level that stays flat while the picture changes, or silence where
 it moves, means the numbers fed to it are too big or too small. Then see it with the rest:
 `look {mode:"audio", from?, to?, layer?}` draws the frames, every pitch of the mix under them, and a row

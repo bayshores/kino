@@ -86,6 +86,7 @@ mod line_peak;
 mod lines_heard;
 mod lip_look;
 mod lip_sync_op;
+mod local_models;
 pub mod look;
 mod look_frames;
 mod look_plan;
@@ -318,6 +319,7 @@ impl AgentService {
     /// Construct an `AgentService` around an already-opened [`Store`] and [`ServiceConfig`].
     pub fn new(store: Arc<Store>, config: ServiceConfig) -> Result<Self, AgentError> {
         let data_dir = &config.data_dir;
+        kino_ml::onnx::use_data_dir(data_dir);
         let agent_dir = data_dir.join("agent");
         let media_dir = data_dir.join("media");
         let pieces_dir = data_dir.join("pieces");

@@ -87,15 +87,20 @@ corresponding sources into `Contents/Resources/`, verifies system-only dylibs vi
 
 ## Local ONNX embeddings (optional, downloaded on first use)
 
-`crates/kino-ml` runs optional local ONNX models through the `ort` Rust crate (dynamic loading of
-`libonnxruntime.dylib` via `KINO_ORT_DYLIB_PATH`, `.local/macos-tools/dist/lib/libonnxruntime.dylib`,
-or `Contents/Frameworks/libonnxruntime.dylib` inside `kino.app`):
+`crates/kino-ml` runs optional local ONNX models through the `ort` Rust crate, which loads
+`libonnxruntime.dylib` 1.31 or newer from `KINO_ORT_DYLIB_PATH`, `Contents/Frameworks` inside
+`kino.app`, `<data>/models/onnxruntime-1.31.1`, or Homebrew. On an Apple silicon Mac without one, the
+first feature that needs it fetches Microsoft's ONNX Runtime 1.31.1 (MIT, 37 MB) into that data
+folder and keeps the library and its license. Archive and library are pinned by size and SHA-256
+(`crates/kino-ml/src/onnx.rs`); the library is hashed again before it is loaded. Microsoft makes no
+Intel Mac build of this version. `KINO_NO_OUTSIDE=1` stops every download here.
 
 - **LAION-CLAP** (`clap-htsat-unfused`, weights Apache-2.0, original code CC0) from
   `Xenova/clap-htsat-unfused` in `<data>/models/hf`. The audio half (34 MB), which names what a made
-  sound is like, is downloaded by the first `make_sound` once ONNX Runtime is here
-  (`brew install onnxruntime`); the text half, which ranks sounds by words, is put there by hand. Set `KINO_MUSIC_DOWNLOAD=0` to skip
-  downloading.
+  sound is like, is downloaded by the first `make_sound`; the text half, which ranks sounds by words,
+  is put there by hand. Set `KINO_MUSIC_DOWNLOAD=0` to skip downloading. After a change to
+  `SOUND_LABELS`, `crates/kino-ml/examples/sound_label_vectors.rs` makes
+  `assets/sound-label-vectors.json` again.
 - **SigLIP** (`google/siglip-base-patch16-224`, weights Apache-2.0) from
   `Xenova/siglip-base-patch16-224`, downloaded once on first use into `<data>/models/hf` for
   reference look embeddings. Set `KINO_LOOK_DOWNLOAD=0` to skip downloading.
