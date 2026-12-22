@@ -21,6 +21,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations, duplicate_layers};
+use kino_render_gpu::ffmpeg_pipe::FRAME_RATE_TAG;
 use kino_schema::{Animation, Document, Layer, VisibilityAnimation};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
@@ -729,8 +730,8 @@ struct Job {
     fps: f64,
     /// About how many frames are cut out (the plate samples every total / 24th).
     total: usize,
-    /// The frames [first, end) of the clip to cut out; the file's other frames are left empty, so
-    /// it keeps the clip's own length (`clip_frames`) and timing.
+    /// The frames [first, end) of the clip to cut out; the file shows nothing at other times, so
+    /// it keeps the clip's own length (`clip_frames`) and timing (`placed_part`).
     range: Option<(usize, usize)>,
     clip_frames: usize,
     engine: &'static str,
@@ -1612,8 +1613,31 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     Ok(made)
 }
 
-/// The FFmpeg that encodes the finished frames into the cut-out file. For a part of the clip it
-/// adds the empty frames before and after itself, so frame n of the file is frame n of the clip.
+/// The filter that puts a part's frames at their own times in a file as long as the clip, how many
+/// pictures that file holds, and the picture that is empty again after the part. One empty picture
+/// at the start, one after the part and one at the clip's end stand for all the empty frames, so
+/// the file costs only the part and frame n of it is still frame n of the clip.
+fn placed_part(job: &Job, (first, end): (usize, usize)) -> (String, usize, usize) {
+    let (format, empty) = match job.output {
+        Output::Matte => ("gray", "black"),
+        _ => ("yuva420p", "black@0"),
+    };
+    let lead = usize::from(first > 0);
+    let after = lead + (end - first);
+    let frames = job.clip_frames.max(end);
+    let (last, closing) = (frames - 1, (frames - end).min(2));
+    let place = format!(
+        "if(lt(N\\,{lead})\\,0\\,if(lt(N\\,{after})\\,N+{}\\,if(eq(N\\,{after})\\,{end}\\,{last})))",
+        first - lead
+    );
+    (
+        format!("format={format},tpad=start={lead}:stop=-1:color={empty},setpts={place}"),
+        after + closing,
+        after,
+    )
+}
+
+/// The FFmpeg that encodes the finished frames into the cut-out file.
 fn encoder(job: &Job) -> Result<Child, String> {
     let (w, h) = job.size;
     let (pix_in, pix_out) = match job.output {
@@ -1628,17 +1652,20 @@ fn encoder(job: &Job) -> Result<Child, String> {
         encode_cmd.arg("-r").arg(format!("{}", job.fps));
     }
     encode_cmd.args(["-i", "pipe:0", "-an", "-sn"]);
-    if let Some((first, _)) = job.range {
-        let (format, empty) = match job.output {
-            Output::Matte => ("gray", "black"),
-            _ => ("yuva420p", "black@0"),
-        };
+    if let Some(range) = job.range {
+        let (filter, pictures, after) = placed_part(job, range);
         encode_cmd
             .arg("-vf")
-            .arg(format!(
-                "format={format},tpad=start={first}:stop=-1:color={empty}"
-            ))
-            .args(["-frames:v", &job.clip_frames.to_string()]);
+            .arg(filter)
+            .args(["-frames:v", &pictures.to_string()])
+            .args(["-fps_mode", "passthrough", "-force_key_frames"])
+            .arg(format!("expr:eq(n,1)+eq(n,{after})"));
+        if job.output == Output::Matte {
+            // An MP4 says only its average rate, which the empty stretches pull down.
+            encode_cmd
+                .args(["-bf", "0", "-metadata"])
+                .arg(format!("comment={FRAME_RATE_TAG}{}", job.fps));
+        }
     }
     let keys = (job.fps.round().max(1.0) as u32).to_string();
     if !job.video {
@@ -3745,6 +3772,10 @@ mod tests {
             assert!(got.abs_diff(was) <= 2, "frame {n}: {got} for {was}");
         }
         assert_eq!((left(3), left(25)), (None, None));
+        // Only the part's 13 pictures and 3 empty ones were made, and it still plays at 10 fps.
+        let facts = kino_render_gpu::ffmpeg_pipe::probe_media(&Default::default(), &out);
+        let facts = facts.expect("probe");
+        assert_eq!((facts.frame_count, facts.fps), (Some(16), Some(10.0)));
         // A later part is read from just before it, and starts on the same picture.
         let late = Job {
             range: Some((22, 25)),

@@ -89,7 +89,7 @@ pub(crate) async fn footage(
     let owned = file.to_path_buf();
     let handle = tokio::runtime::Handle::current();
     let measured =
-        tokio::task::spawn_blocking(move || measure_video(&owned, size, helper, 0, true, &handle))
+        tokio::task::spawn_blocking(move || measure_video(&owned, size, helper, 0, None, &handle))
             .await
             .map_err(|e| format!("the footage measure stopped: {e}"))??;
     keep(file, &suffix, &measured);
@@ -111,10 +111,11 @@ pub(crate) async fn measure_helper(
 /// A footage finder scan copy's measure (the original's `measure(file, {events: false, subjects:
 /// true})`): no events, and where faces are read, where the eye goes (`saliency`) and each whole
 /// body's box (`people`) when this computer's Vision has them. Not kept: the copy is removed after
-/// its scan. One measure at a time, as `footage`.
+/// its scan. One measure at a time, as `footage`. `part` is the seconds measured: (start, length).
 pub(crate) async fn scan_measure(
     file: &Path,
     size: (f64, f64, f64),
+    part: (f64, f64),
     repo_root: Option<PathBuf>,
 ) -> Result<Value, String> {
     if let Some(refused) = too_big(file, (size.0, size.1)) {
@@ -137,7 +138,7 @@ pub(crate) async fn scan_measure(
     let owned = file.to_path_buf();
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        measure_video(&owned, size, helper, subjects, false, &handle)
+        measure_video(&owned, size, helper, subjects, Some(part), &handle)
     })
     .await
     .map_err(|e| format!("the footage measure stopped: {e}"))?
@@ -310,26 +311,25 @@ impl<'a> HelperRuns<'a> {
     }
 }
 
-/// `subjects`: the saliency and people job bits asked with the faces; `events` false skips them.
+/// `subjects`: the saliency and people job bits asked with the faces; `part` measures only that
+/// stretch (start, length) of the file, without its events.
 fn measure_video(
     file: &Path,
     (width, height, duration): (f64, f64, f64),
     helper: Option<MeasureHelper>,
     subjects: u16,
-    events: bool,
+    part: Option<(f64, f64)>,
     handle: &tokio::runtime::Handle,
 ) -> Result<Value, String> {
     let (w, h) = measure_size(width, height, SIDE);
-    let mut child = Command::new(ffmpeg())
-        .args([
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "error",
-            "-threads",
-            "2",
-            "-i",
-        ])
+    let mut command = Command::new(ffmpeg());
+    command.args(["-hide_banner", "-nostdin", "-v", "error", "-threads", "2"]);
+    if let Some((start, length)) = part {
+        command.args(["-ss", &r3(start).to_string(), "-t", &r3(length).to_string()]);
+    }
+    let from = part.map_or(0.0, |(start, _)| start);
+    let mut child = command
+        .arg("-i")
         .arg(file)
         .args(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"])
         .arg(format!("fps={FPS},scale={w}:{h}:flags=area,format=bgra"))
@@ -370,7 +370,7 @@ fn measure_video(
         });
         previous = Some(gray);
         samples
-            .push(json!({ "t": r3(index as f64 / FPS), "luma": r3(luma), "change": r3(change) }));
+            .push(json!({ "t": r3(from + index as f64 / FPS), "luma": r3(luma), "change": r3(change) }));
         if let Some(runs) = runs.as_mut() {
             let mut jobs = if index > 0 { MeasureJobs::FLOW } else { 0 };
             if index.is_multiple_of(2) {
@@ -464,7 +464,7 @@ fn measure_video(
         "version": FOOTAGE_VERSION, "duration": r3(length), "width": width, "height": height,
         "fps": FPS, "vision": vision, "samples": samples,
     });
-    if !events {
+    if part.is_some() {
         return Ok(measured);
     }
     match clip_events(file, length, (w, h)) {

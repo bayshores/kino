@@ -10187,6 +10187,18 @@ done
             { "text": "friend.", "start": 1.3, "end": 1.8, "p": 0.95 },
         ] });
         crate::audio_measure::keep(&file, &format!(".words-{model}"), &words);
+        // More chosen times than one picture holds: the rest is named, with the call that draws it.
+        let times: Vec<f64> = (0..30).map(|i| f64::from(i) / 10.0).collect();
+        let many = look(json!({ "mode": "source", "layer": "moving.mp4", "times": times })).await;
+        let many = many.expect("source at times");
+        let rest = "look {mode:\"source\", layer:\"moving.mp4\", times:[2.4, 2.5, 2.6, 2.7, 2.8, 2.9]}";
+        assert_eq!(many.next.as_deref(), Some(rest));
+        assert!(
+            many.text
+                .contains("not drawn: 6 more times (24 a picture); look {"),
+            "{}",
+            many.text
+        );
         let said = look(json!({ "mode": "source", "layer": "moving.mp4" }))
             .await
             .expect("source of one clip");
@@ -11412,7 +11424,8 @@ done
             );
             let asked = std::fs::read_to_string(&log).expect("log");
             assert!(
-                asked.contains("-S res:360") && asked.contains("--download-sections *0-6 "),
+                // The whole video is one plain download, not a stretch read through ffmpeg.
+                asked.contains("-S res:360") && !asked.contains("--download-sections"),
                 "{asked}"
             );
             let saved = crate::footage_scans::read_scan(&ws.dir, "yt-vidAAAAAAA1").expect("scan");
