@@ -1106,6 +1106,10 @@ where
             // (which the rewind takes away) fades.
             let rewind_from = rewind_mark(state);
             let mut fading = false;
+            let mut first_said = visible
+                .iter()
+                .find(|msg| msg.is_user)
+                .map(|msg| msg.id.clone());
             // A new message fades and rises in once; all of them arrive together, never one by one.
             for msg in visible {
                 let marked = rewind_from.is_some_and(|id| id == msg.id);
@@ -1123,7 +1127,18 @@ where
                             fonts,
                             on_event.clone(),
                         )
-                        .when(fading && !marked, |d| d.opacity(0.4)),
+                        .when(fading && !marked, |d| d.opacity(0.4))
+                        // A new video's prompt flies here from Home (`shell_pages.rs`).
+                        .when(
+                            first_said.take_if(|id| *id == msg.id).is_some(),
+                            |d| {
+                                let place = crate::motion::FIRST_BUBBLE_PLACE;
+                                let shown = crate::motion::place_opacity(place);
+                                d.relative()
+                                    .when(shown < 1.0, |d| d.opacity(shown))
+                                    .child(crate::motion::remember_place(place))
+                            },
+                        ),
                     )
                     .duration(crate::motion::MotionSpec::ITEM_ENTER)
                     .rise(crate::motion::MotionSpec::ITEM_RISE_PX),

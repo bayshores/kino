@@ -1208,7 +1208,10 @@ where
                     .child(duration_text),
             )
     };
-    let poster = poster.child(crate::motion::remember_place(card_picture_key(&project.id)));
+    let picture_key = card_picture_key(&project.id);
+    let poster = poster
+        .opacity(crate::motion::place_opacity(&picture_key))
+        .child(crate::motion::remember_place(picture_key));
 
     let id = project.id.clone();
     let hover_fg = theme.fg0;

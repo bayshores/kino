@@ -212,6 +212,7 @@ impl KinoWorkspaceView {
             ambient_surface: None,
             frame_size: self.stage_frame_size.clone(),
             frame_place: self.stage_frame_place.clone(),
+            picture_away: self.stage_picture_away(),
             on_event: Some(self.stage_event_handler()),
         }
     }
@@ -349,11 +350,6 @@ impl KinoWorkspaceView {
                 left_column = left_column.child(splitter);
             }
         }
-        self.page_grow_note_to =
-            (self.page_grow_note.is_some() && drawer_w > 1.0).then(|| gpui::Bounds {
-                origin: gpui::point(px(left_col_w + 16.0), px(FLOATING_HEAD_ROOM)),
-                size: gpui::size(px((drawer_w - 32.0).max(120.0)), px(48.0)),
-            });
 
         let mut row = div()
             .relative()

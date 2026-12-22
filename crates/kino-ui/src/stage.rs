@@ -162,6 +162,8 @@ pub struct StageOptions {
     pub frame_size: Rc<Cell<(f32, f32)>>,
     /// Told where the picture's top left corner sits inside the stage.
     pub frame_place: Rc<Cell<(f32, f32)>>,
+    /// The picture is still flying in from its poster (`shell_pages`): its place stays empty.
+    pub picture_away: bool,
     pub on_event: Option<StageEventHandler>,
 }
 
@@ -739,7 +741,13 @@ fn render_video_canvas(
         frame = frame.child(
             crate::motion::entrance(
                 "stage-first-frame",
-                img(image).size_full().object_fit(ObjectFit::Contain),
+                // The entrance sets its own element's opacity, so this one is a box deeper.
+                div().size_full().child(
+                    img(image)
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .when(options.picture_away, |el| el.opacity(0.0)),
+                ),
             )
             .rise(0.0),
         );

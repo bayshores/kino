@@ -18,7 +18,7 @@ use image::{Frame, RgbaImage};
 use kino_agent::swarm::SwarmWorkerStatus;
 use smallvec::smallvec;
 
-use crate::motion::{CubicBezier, REDUCED_FADE, motion_reduced};
+use crate::motion::{CubicBezier, REDUCED_FADE, SoftValue, motion_reduced};
 use crate::state::{AppScreen, AppState, DecisionKind, StageMode};
 use crate::theme::{KinoTheme, ThemeMode};
 
@@ -833,6 +833,8 @@ pub struct LightField {
     /// The picture being drawn, one at a time.
     job: Option<Task<()>>,
     drawn: Arc<Mutex<Option<FieldPicture>>>,
+    /// How far the light is up: 1, except in the app's first second (`rise_from_dark`).
+    up: SoftValue,
 }
 
 impl Default for LightField {
@@ -851,7 +853,15 @@ impl LightField {
             stack: FadeStack { items: Vec::new() },
             job: None,
             drawn: Arc::default(),
+            up: SoftValue::fade(1.0, LIGHT_FADE),
         }
+    }
+
+    /// Starts in the dark and comes up over `LIGHT_FADE` from the first drawn frame. For the
+    /// app's own window as it opens, once.
+    pub fn rise_from_dark(&mut self) {
+        self.up.snap(0.0);
+        self.up.set(1.0, crate::motion::now());
     }
 
     /// The mood `layer` shows next. The same mood again changes nothing.
@@ -940,10 +950,12 @@ impl LightField {
             window.request_animation_frame();
         }
 
+        let up = self.up.sample(window, motion_reduced(cx));
         div()
             .absolute()
             .inset_0()
             .size_full()
+            .opacity(up.clamp(0.0, 1.0))
             .children(self.stack.shown(now, length).map(|((_, image), alpha)| {
                 div()
                     .absolute()

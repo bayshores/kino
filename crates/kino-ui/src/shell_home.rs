@@ -1,18 +1,24 @@
-//! Home in the workspace: going there, drawing it, and the still copy of it (or of the videos
-//! page) that stays under a growing editor. What is on the page lives in `new_video.rs`.
+//! Home in the workspace: going there, drawing it, and where its pictures are. What is on the
+//! page lives in `new_video.rs`.
 
-use gpui::{AnyElement, App, Context, ObjectFit, Window, div, prelude::*};
+use gpui::{AnyElement, Bounds, Context, ObjectFit, Pixels, Window, div, prelude::*};
 
 use super::KinoWorkspaceView;
 use crate::input::ActiveTextField;
 use crate::new_video::render_new_video_with_motion;
-use crate::projects::{
-    ProjectsEvent, render_home_vault_sheet_with_focus, render_projects_with_focus,
-};
-use crate::state::{
-    AppScreen, AppState, NewVideoPopover, StageBackgroundMode, StageMode, StageMotionMode,
-};
+use crate::projects::{card_picture_key, render_home_vault_sheet_with_focus};
+use crate::state::{AppScreen, NewVideoPopover, StageBackgroundMode, StageMode, StageMotionMode};
 use crate::theme::KinoTheme;
+
+/// Where a video's picture is on Home or the videos page, in window coordinates, while it is
+/// drawn there: a video that opens flies out of this rectangle and flies back into it.
+///
+/// Whatever draws a video's picture on those pages gives it the child
+/// `motion::remember_place(card_picture_key(id))` and the opacity
+/// `motion::place_opacity(&card_picture_key(id))`.
+pub(super) fn poster_place(project_id: &str) -> Option<Bounds<Pixels>> {
+    crate::motion::place_on_screen(&card_picture_key(project_id))
+}
 
 impl KinoWorkspaceView {
     pub(super) fn enter_new_video(&mut self, cx: &mut Context<Self>) {
@@ -168,47 +174,5 @@ impl KinoWorkspaceView {
                 .into_any_element();
         }
         home_el
-    }
-
-    /// The page a video was opened from (Home, Home with its videos page, or the videos
-    /// page), drawn still: its controls do nothing, as it only shows while it fades away.
-    pub(super) fn render_left_page(
-        &self,
-        left: &AppState,
-        theme: &KinoTheme,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) -> AnyElement {
-        let ignore = |_: ProjectsEvent, _: &mut Window, _: &mut App| {};
-        if left.screen == AppScreen::Projects {
-            return render_projects_with_focus(left, theme, &self.fonts, viewport_w, false, ignore)
-                .into_any_element();
-        }
-        if left.home_vault_open {
-            // The videos page has replaced Home: nothing of Home shows under it.
-            return render_home_vault_sheet_with_focus(
-                left,
-                theme,
-                &self.fonts,
-                viewport_w,
-                viewport_h,
-                1.0,
-                false,
-                ignore,
-            )
-            .into_any_element();
-        }
-        render_new_video_with_motion(
-            left,
-            theme,
-            &self.fonts,
-            viewport_w,
-            viewport_h,
-            None,
-            false,
-            0.0,
-            None,
-            None,
-        )
     }
 }

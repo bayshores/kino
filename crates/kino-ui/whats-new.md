@@ -10,6 +10,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - The film fills the window, with one panel beside it
 - One soft light behind every page follows the work.
 - Slower, softer moves for pages, panels and Settings.
+- A video's picture flies from its card and back.
 - New, narrower letters across the whole app.
 - Answer kino from a Mac notification, with a picture.
 
