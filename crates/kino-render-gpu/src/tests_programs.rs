@@ -421,6 +421,23 @@ fn ink(frame: &[u8]) -> f64 {
 }
 
 #[test]
+fn tightly_set_lines_keep_the_tops_of_their_letters() {
+    let mut doc = text_stage("ONE\nONE", None);
+    let layer = &mut doc.scenes[0].layers[0];
+    (layer.font_size, layer.line_height) = (80.0, 0.6);
+    // A shadow nobody sees makes room all around, whatever the letters need.
+    let mut roomy = doc.clone();
+    let shadow = serde_json::json!({ "x": 0, "y": 0, "blur": 50, "color": "#00000000" });
+    roomy.scenes[0].layers[0].shadow = serde_json::from_value(shadow).expect("a shadow");
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let [tight, whole] = [&doc, &roomy].map(|d| ink(&draw(&mut comp, d, 0.0).expect("draws")));
+    assert!(
+        tight > 1_000.0 && (whole - tight).abs() < whole * 0.01,
+        "{tight} of {whole}"
+    );
+}
+
+#[test]
 fn text_dots_at_rest_are_the_text_and_carry_only_their_own_ink() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     let text = "AVATAR\nWAVY fj";

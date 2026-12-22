@@ -723,7 +723,7 @@ fn modifier_config(node: &RenderNode) -> Option<(ShapeModifierConfig, f64)> {
     Some((config, time))
 }
 
-fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
+fn compute_layer_padding(node: &RenderNode, fonts: Option<&FontRegistry>) -> (f32, f32) {
     let mut pad_x = 2.0_f32;
     let mut pad_y = 2.0_f32;
 
@@ -801,19 +801,19 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
         pad_x = pad_x.min(1200.0);
         pad_y = pad_y.min(1200.0);
     }
-    // Text-on-path (`arc`, `wave`, `circle`, `bezier`) can curve glyphs beyond the resting box.
+    // Letters reach past their box when lines are set tight, a font is tall or a path bends them.
     if let RenderNodeKind::Text(text_data) = &node.kind
-        && let Some(ref tp) = text_data.text_path
+        && text_data.units.is_empty()
     {
         let local_w = node.transform.width.max(1.0);
         let local_h = node.transform.height.max(1.0);
-        if let Some(ref shaped) = text_data.shaped {
+        if let Some(shaped) = text_layout(text_data, node, fonts) {
             let stroke_margin = node
                 .strokes
                 .iter()
                 .map(|s| s.width)
                 .fold(node.stroke_width, f64::max)
-                + 8.0;
+                + 2.0;
             for line in &shaped.lines {
                 for g in &line.glyphs {
                     if g.hidden {
@@ -841,7 +841,9 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
                 }
             }
         } else {
-            let reach = (tp.amplitude.abs() + text_data.font_size * 2.0) as f32;
+            let bend = (text_data.text_path.as_ref())
+                .map_or(0.0, |path| path.amplitude.abs() + text_data.font_size * 1.5);
+            let reach = (bend + text_data.font_size * 0.5) as f32;
             pad_x = pad_x.max(reach);
             pad_y = pad_y.max(reach);
         }
@@ -852,8 +854,12 @@ fn compute_layer_padding(node: &RenderNode) -> (f32, f32) {
 }
 
 /// The empty edge around a layer's box (in its own units) and the pixels per unit it is drawn at.
-pub(crate) fn raster_grid(node: &RenderNode, raster_scale: f32) -> (f32, f32, f32) {
-    let (pad_x, pad_y) = compute_layer_padding(node);
+pub(crate) fn raster_grid(
+    node: &RenderNode,
+    raster_scale: f32,
+    fonts: Option<&FontRegistry>,
+) -> (f32, f32, f32) {
+    let (pad_x, pad_y) = compute_layer_padding(node, fonts);
     let total_w = node.transform.width.max(1.0) as f32 + 2.0 * pad_x;
     let total_h = node.transform.height.max(1.0) as f32 + 2.0 * pad_y;
     // The texture never exceeds MAX_LAYER_TEXTURE_DIM.
@@ -872,7 +878,7 @@ fn rasterize_node(
 ) -> Result<RasterizedLayer, RenderError> {
     let local_w = node.transform.width.max(1.0) as f32;
     let local_h = node.transform.height.max(1.0) as f32;
-    let (pad_x, pad_y, scale) = raster_grid(node, raster_scale);
+    let (pad_x, pad_y, scale) = raster_grid(node, raster_scale, fonts);
     let total_w = local_w + 2.0 * pad_x;
     let total_h = local_h + 2.0 * pad_y;
     let px_w = (total_w * scale)

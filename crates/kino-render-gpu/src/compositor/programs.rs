@@ -739,7 +739,7 @@ fn letter_job<'a, 'c: 'a>(
         node,
         text,
         fonts: p.fonts,
-        grid: raster_grid(node, p.raster_scale),
+        grid: raster_grid(node, p.raster_scale, Some(p.fonts)),
         blur: node.blur + dof_blur_for_node(p, node),
         from_picture: earlier.is_some_and(|i| i > 0)
             || node.material.is_some()
