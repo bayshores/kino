@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -431,6 +432,17 @@ fn kept_shot_picture(library: &MediaLibrary, key: &str) -> Option<RgbaFrameBuffe
     Some(RgbaFrameBuffer::from_rgba_image(picture))
 }
 
+/// A picture kept on its own measures the folder again after this many (about 1 MiB of them).
+const PRUNE_EVERY: usize = 32;
+
+/// Keeps `cache/shots` under its limit, the pictures used longest ago first.
+fn prune_shot_pictures(library: &MediaLibrary) {
+    if let Some(root) = library.media_root().parent() {
+        let now = Utc::now().timestamp_millis().max(0) as u64;
+        let _ = CachePruner::new(root).prune_shot_pictures(None, now);
+    }
+}
+
 /// Keeps a small picture of the exact moment `ask` names (the stage drew it anyway) and gives
 /// its key. `None`: the moment cannot be evaluated.
 pub fn keep_shot_picture(
@@ -441,8 +453,15 @@ pub fn keep_shot_picture(
 ) -> Option<String> {
     let key = shot_picture_key(doc, ask.scene_index, ask.time_secs)?;
     let path = shot_picture_file(library, &key)?;
-    if !path.is_file() {
-        let _ = write_still_image(frame, &path, Some(SHOT_PICTURE_QUALITY));
+    if !path.is_file() && write_still_image(frame, &path, Some(SHOT_PICTURE_QUALITY)).is_ok() {
+        // These come one at a time as the film plays: the folder is measured now and then.
+        static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+        if WRITTEN
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_EVERY)
+        {
+            prune_shot_pictures(library);
+        }
     }
     Some(key)
 }
@@ -494,9 +513,8 @@ pub fn shot_pictures(
                 };
                 made(ask, answer);
             }
-            if wrote && let Some(root) = library.media_root().parent() {
-                let now = Utc::now().timestamp_millis().max(0) as u64;
-                let _ = CachePruner::new(root).prune_shot_pictures(None, now);
+            if wrote {
+                prune_shot_pictures(&library);
             }
             // The caller hears that the job is over before this thread waits.
             drop((next, made));

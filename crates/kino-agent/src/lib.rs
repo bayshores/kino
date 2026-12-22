@@ -151,7 +151,7 @@ mod transcripts;
 pub mod translate;
 mod treatments;
 pub mod tries;
-mod try_clips;
+pub mod try_clips;
 pub mod types;
 mod versus_pairs;
 mod viewer;
