@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::check_facts::{self, CheckFacts};
+use crate::kept_pictures::PictureFolder;
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -501,7 +502,9 @@ fn pixel_reports(
         };
         let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
             .with_external(Arc::clone(media) as _);
-        let reports = run_reports(doc, scene_id, options, fonts, Some(&provider), facts)?;
+        let shelf = PictureFolder::new(&doc.id, media.library());
+        let drawn = Some((&provider, &shelf));
+        let reports = run_reports(doc, scene_id, options, fonts, drawn, facts)?;
         // The returns scene's first and last picture, drawn by the same renderer.
         let likeness = ends.and_then(|scene| ends_likeness(&provider, scene));
         Ok(Ok((reports, likeness)))
@@ -603,7 +606,8 @@ pub(crate) fn drawn_cuts(svc: &AgentService, doc: &Document, scene: &Scene) -> V
         };
         let provider = GpuFrameProvider::with_compositor(doc.clone(), compositor)
             .with_external(Arc::clone(&media) as _);
-        kino_quality::drawn_cuts(doc, scene, &provider, rate, &PROGRAM_PROBES)
+        let shelf = PictureFolder::new(&doc.id, media.library());
+        kino_quality::drawn_cuts(doc, scene, &provider, rate, &PROGRAM_PROBES, Some(&shelf))
     })
 }
 
@@ -623,7 +627,7 @@ pub(crate) fn run_reports(
     scene_id: Option<&str>,
     options: &CheckOptions,
     fonts: &FontRegistry,
-    gpu_provider: Option<&GpuFrameProvider>,
+    drawn: Option<(&GpuFrameProvider, &PictureFolder<'_>)>,
     facts: &CheckFacts,
 ) -> Result<Vec<CheckReport>, AgentError> {
     let mut ctx = CheckContext {
@@ -632,8 +636,9 @@ pub(crate) fn run_reports(
         fonts: Some(fonts),
         ..CheckContext::default()
     };
-    if let Some(provider) = gpu_provider {
+    if let Some((provider, shelf)) = drawn {
         ctx.frame_provider = Some(provider);
+        ctx.picture_shelf = Some(shelf);
     }
     ctx.program_store = Some(&PROGRAM_PROBES);
     ctx.script_pictures = facts.script_pictures();

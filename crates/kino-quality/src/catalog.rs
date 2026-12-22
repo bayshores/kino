@@ -1958,7 +1958,7 @@ pub fn check_scene(
         } else {
             30.0
         });
-        crate::programs::probe_programs(document, &mut view, provider, rate, ctx.program_store);
+        crate::programs::probe_programs(document, &mut view, provider, rate, ctx);
     }
     let doc_waivers = document.check_waivers.as_deref().unwrap_or(&[]);
     Ok(run_quality(&view, options, ctx, doc_waivers))

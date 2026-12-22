@@ -3644,6 +3644,17 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
         .expect("crop_no_subject auto_fix");
     assert!(sug_cr.auto);
     assert_eq!(sug_cr.ops[0]["op"].as_str(), Some("frame_shot"));
+    // Lying on the clip it was cut from, it keeps that clip's framing.
+    let mut whole = scene_cr.layers[0].clone();
+    whole.id = "clip-source".to_string();
+    whole.extra.clear();
+    doc_cr.scenes[0].layers.insert(0, whole);
+    let options = CheckOptions {
+        codes: Some(vec!["crop_no_subject".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let on_clip = check_scene(&doc_cr, &doc_cr.scenes[0], &options, &ctx_cr).unwrap();
+    assert!(on_clip.auto_fixes.is_empty(), "{:?}", on_clip.auto_fixes);
 
     // 5. off_beat: 50ms near-miss snaps auto:true onto beat grid; 110ms stays auto:false.
     let run_off_beat = |start_t: f64| {
@@ -4874,4 +4885,20 @@ fn frames_that_step_to_and_fro_move_and_a_held_file_second_is_frozen() {
         json!({ "t": 1, "value": { "clipTime": 4.0 } }),
     ];
     assert!(found(held));
+}
+
+#[test]
+fn the_light_around_letters_leaves_the_letters_out() {
+    // One bright pixel of ink in the middle of a 5x5 picture whose left half is dark.
+    let mut lights = [0.2, 0.2, 0.4, 0.4, 0.4].repeat(5);
+    let mut ink = vec![false; 25];
+    (lights[12], ink[12]) = (1.0, true);
+    let around = crate::pixels::light_around(&lights, &ink, 5, 1);
+    let near = around(12).expect("a picture around it");
+    assert!(
+        (near - (3.0 * 0.2 + 5.0 * 0.4) / 8.0).abs() < 1e-9,
+        "{near}"
+    );
+    let all = crate::pixels::light_around(&lights, &[true; 25], 5, 1);
+    assert!(all(12).is_none());
 }

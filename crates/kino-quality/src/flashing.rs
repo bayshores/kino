@@ -27,9 +27,9 @@ const TOO_MANY: usize = (MAX_FLASHES + 1) * 2;
 /// The mean light (relative luminance) of each cell of one picture.
 #[derive(Debug, Clone)]
 pub(crate) struct Cells {
-    cols: usize,
-    rows: usize,
-    light: Vec<f32>,
+    pub cols: usize,
+    pub rows: usize,
+    pub light: Vec<f32>,
 }
 
 impl Cells {

@@ -252,6 +252,10 @@ pub struct StageMedia {
 }
 
 impl StageMedia {
+    pub(crate) fn library(&self) -> &MediaLibrary {
+        &self.library
+    }
+
     pub fn new(library: &MediaLibrary) -> Self {
         let entries = |n| std::num::NonZeroUsize::new(n).expect("not zero");
         Self {

@@ -542,7 +542,7 @@ fn a_cut_inside_a_program_counts_as_a_cut_and_its_picture_as_made() {
     let doc = two_pictures();
     let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
     let store = ProbeStore::new();
-    let cuts = kino_quality::drawn_cuts(&doc, &doc.scenes[0], &provider, 30.0, &store);
+    let cuts = kino_quality::drawn_cuts(&doc, &doc.scenes[0], &provider, 30.0, &store, None);
     assert_eq!(cuts, [1.0]);
 
     let mut ctx = CheckContext::new().with_frame_provider(&provider);
@@ -561,7 +561,7 @@ fn a_long_fast_montage_has_its_cuts_and_a_check_keeps_them() {
     let doc = film(vec![with_program(backdrop("#101010"), 30.0, montage)], 30.0);
     let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
     let store = ProbeStore::new();
-    let cuts = || kino_quality::drawn_cuts(&doc, &doc.scenes[0], &provider, 30.0, &store);
+    let cuts = || kino_quality::drawn_cuts(&doc, &doc.scenes[0], &provider, 30.0, &store, None);
     let first = cuts();
     assert!(first.len() > 120, "{first:?}");
     let mut ctx = CheckContext::new().with_frame_provider(&provider);
@@ -607,4 +607,156 @@ fn a_strobe_under_a_solid_picture_does_not_flash() {
     );
     let found = findings(&doc, &["flashing"]);
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// Counts what a check draws, and keeps its pictures as the agent's folder does.
+struct Counted {
+    gpu: GpuFrameProvider,
+    drawn: std::sync::atomic::AtomicUsize,
+}
+
+impl kino_quality::FrameProvider for Counted {
+    fn render_rgba(
+        &self,
+        scene: &str,
+        time: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<kino_quality::RgbaFrame, kino_quality::QualityError> {
+        self.gpu.render_rgba(scene, time, width, height)
+    }
+
+    fn render_rgba_with_options(
+        &self,
+        scene: &str,
+        time: f64,
+        request: &kino_quality::RenderFrameRequest,
+    ) -> Result<kino_quality::RgbaFrame, kino_quality::QualityError> {
+        self.drawn
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.gpu.render_rgba_with_options(scene, time, request)
+    }
+
+    fn program_times(&self) -> Vec<kino_quality::ProgramTime> {
+        self.gpu.program_times()
+    }
+}
+
+#[derive(Default)]
+struct Shelf(std::sync::Mutex<Option<Vec<u8>>>);
+
+impl kino_quality::PictureShelf for Shelf {
+    fn load(&self, _: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn keep(&self, _: &str, pictures: &[u8]) {
+        *self.0.lock().unwrap() = Some(pictures.to_vec());
+    }
+
+    fn stamp(&self, _: &str) -> u64 {
+        0
+    }
+}
+
+/// Four shots of a second: one that remembers, one that reads a hidden text, a strobe and a still.
+/// After an edit only the moments it can touch are drawn, and the check says what a fresh one says.
+#[test]
+fn after_an_edit_a_check_draws_only_what_it_touched() {
+    let shot = |id: &str, from: f64, code: &str, reads: &[(&str, &str)]| {
+        let mut layer = backdrop("#406080");
+        layer.id = id.to_string();
+        let inputs = reads.iter().map(|(a, b)| (a.to_string(), b.to_string()));
+        let made =
+            create_program_animation(code, inputs.collect(), &layer, 1.0, "fx", &BTreeMap::new());
+        let mut made = made.expect("a program");
+        (made.id, made.start) = (format!("{id}-fx"), from);
+        layer.animations.push(Animation::Effect(made));
+        for (kind, at) in [("show", from), ("hide", from + 1.0)] {
+            let value = serde_json::json!({
+                "id": format!("{id}-{kind}"), "name": kind, "kind": kind, "start": at,
+            });
+            layer
+                .animations
+                .push(serde_json::from_value(value).expect("a step"));
+        }
+        layer
+    };
+    let mut words = text("words", "Kept", 130.0, 64.0, "#ffffff");
+    words.visible = false;
+    let doc = film(
+        vec![
+            shot(
+                "sand",
+                0.0,
+                "fn step(uv: vec2f) -> vec4f { return state(uv) + vec4f(0.01 * uv.x, 0.0, 0.0, 1.0); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(state(uv).xyz, 1.0); }",
+                &[],
+            ),
+            shot(
+                "sign",
+                1.0,
+                "//! input ink\nfn paint(uv: vec2f) -> vec4f { return vec4f(ink(uv).xyz * time, 1.0); }",
+                &[("ink", "words")],
+            ),
+            shot(
+                "strobe",
+                2.0,
+                "fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(step(0.5, fract(time * 6.0))), 1.0); }",
+                &[],
+            ),
+            shot("wall", 3.0, DRIFT, &[]),
+            words,
+        ],
+        4.0,
+    );
+    let shelf = Shelf::default();
+    let check = |doc: &Document, shelf: Option<&Shelf>| {
+        let provider = Counted {
+            gpu: GpuFrameProvider::new(doc.clone()).expect("a GPU"),
+            drawn: Default::default(),
+        };
+        let mut ctx = CheckContext::new().with_frame_provider(&provider);
+        ctx.picture_shelf = shelf.map(|shelf| shelf as _);
+        let codes = [
+            "flashing",
+            "program_no_effect",
+            "program_error",
+            "held_static",
+        ];
+        let options = CheckOptions {
+            codes: Some(codes.map(String::from).to_vec()),
+            ..CheckOptions::full()
+        };
+        let report = check_scene(doc, &doc.scenes[0], &options, &ctx).expect("checks");
+        let found: Vec<String> = report.findings.iter().map(|f| format!("{f:?}")).collect();
+        (found, provider.drawn.into_inner())
+    };
+    let (first, all) = check(&doc, Some(&shelf));
+    assert!(
+        first.iter().any(|one| one.contains("flashing")),
+        "{first:?}"
+    );
+    assert_eq!(check(&doc, Some(&shelf)), (first, 0));
+
+    let edits: [(&str, fn(&mut Document)); 3] = [
+        ("a hidden text a program reads", |doc| {
+            doc.scenes[0].layers[4].text = "Changed".to_string();
+        }),
+        ("a shot that remembers", |doc| {
+            doc.scenes[0].layers[0].fill = Paint::solid("#a02020");
+        }),
+        ("the strobe stops", |doc| {
+            let Some(Animation::Effect(fx)) = doc.scenes[0].layers[2].animations.first_mut() else {
+                panic!("a program");
+            };
+            fx.code = Some(DRIFT.to_string());
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut doc = doc.clone();
+        edit(&mut doc);
+        let (kept, drawn) = check(&doc, Some(&shelf));
+        assert_eq!(kept, check(&doc, None).0, "{what}");
+        assert!(drawn > 0 && drawn < all / 2, "{what}: {drawn} of {all}");
+    }
 }

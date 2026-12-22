@@ -4126,12 +4126,13 @@ fn check_scene_for_finish(
             let provider =
                 kino_render_gpu::GpuFrameProvider::with_compositor(doc.clone(), compositor)
                     .with_external(Arc::clone(media) as _);
+            let shelf = crate::kept_pictures::PictureFolder::new(&doc.id, media.library());
             let mut reports = crate::check::run_reports(
                 doc,
                 Some(scene_id),
                 &options,
                 fonts,
-                Some(&provider),
+                Some((&provider, &shelf)),
                 facts,
             )
             .map_err(|e| e.to_string())?;

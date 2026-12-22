@@ -1455,6 +1455,8 @@ pub struct CheckContext<'a> {
     pub frame_provider: Option<&'a dyn crate::pixels::FrameProvider>,
     /// Keeps what a scene's programs were measured to do, so an unchanged scene is not drawn again.
     pub program_store: Option<&'a crate::programs::ProbeStore>,
+    /// Where the pictures drawn of programs stay for the next check.
+    pub picture_shelf: Option<&'a dyn crate::PictureShelf>,
     pub fonts: Option<&'a kino_text::FontRegistry>,
     /// Draws script layers where nothing else moves, so `held_static` sees their pictures change
     /// (`script_motion.rs`). Without it a script layer counts as still.

@@ -1093,18 +1093,72 @@ fn drawn_contrast(
         let p = pixel(frame, at);
         luminance([p[0], p[1], p[2]])
     };
-    let mut ratios: Vec<f64> = stroke_middles(&ink, width as usize)
-        .into_iter()
-        .map(|at| contrast_of(light_at(&with, at), light_at(&without, at)))
-        .collect();
-    if letters == 0 || (ratios.len() as f64) < SEEN_SHARE * letters as f64 {
+    let middles = stroke_middles(&ink, width as usize);
+    if letters == 0 || (middles.len() as f64) < SEEN_SHARE * letters as f64 {
         return Some(None);
     }
     // Echoes, trails and dust are ink beyond the letters' own area: the strongest ink is the
     // letters, and three quarters of it has to stand out.
-    ratios.sort_by(|a, b| b.total_cmp(a));
-    ratios.truncate(letters);
-    Some(Some(ratios[ratios.len() * 3 / 4]))
+    let most_stand_out = |mut ratios: Vec<f64>| {
+        ratios.sort_by(|a, b| b.total_cmp(a));
+        ratios.truncate(letters);
+        ratios.get(ratios.len() * 3 / 4).copied()
+    };
+    let lights: Vec<f64> = (0..count).map(|at| light_at(&with, at)).collect();
+    let behind = most_stand_out(
+        middles
+            .iter()
+            .map(|&at| contrast_of(lights[at], light_at(&without, at)))
+            .collect(),
+    );
+    // Letters that light the ground under them hide their own light: the eye sets them against
+    // the picture around them.
+    let around = light_around(&lights, &ink, width as usize, INK_SIZE as usize / 3);
+    let beside = most_stand_out(
+        middles
+            .iter()
+            .filter_map(|&at| Some(contrast_of(lights[at], around(at)?)))
+            .collect(),
+    );
+    Some(behind.map(|ratio| beside.map_or(ratio, |other| ratio.max(other))))
+}
+
+/// The mean light of the picture beside a pixel, within `reach` pixels and without the ink;
+/// `None` where everything near is ink.
+pub(crate) fn light_around(
+    lights: &[f64],
+    ink: &[bool],
+    width: usize,
+    reach: usize,
+) -> impl Fn(usize) -> Option<f64> {
+    // Sums over the rectangle from the corner, so every pixel costs the same whatever the reach.
+    let (stride, height) = (width + 1, lights.len() / width);
+    let mut sums = vec![(0.0f64, 0.0f64); stride * (height + 1)];
+    for y in 0..height {
+        let mut row = (0.0, 0.0);
+        for x in 0..width {
+            let at = y * width + x;
+            if !ink[at] {
+                row = (row.0 + lights[at], row.1 + 1.0);
+            }
+            let above = sums[y * stride + x + 1];
+            sums[(y + 1) * stride + x + 1] = (above.0 + row.0, above.1 + row.1);
+        }
+    }
+    move |at| {
+        let (x, y) = (at % width, at / width);
+        let (x0, x1) = (x.saturating_sub(reach), (x + reach + 1).min(width));
+        let (y0, y1) = (y.saturating_sub(reach), (y + reach + 1).min(height));
+        let corner = |x: usize, y: usize| sums[y * stride + x];
+        let (a, b, c, d) = (
+            corner(x1, y1),
+            corner(x0, y1),
+            corner(x1, y0),
+            corner(x0, y0),
+        );
+        let seen = a.1 - b.1 - c.1 + d.1;
+        (seen > 0.5).then(|| (a.0 - b.0 - c.0 + d.0) / seen)
+    }
 }
 
 /// A text a program can recolor, and when it is up.

@@ -336,6 +336,22 @@ pub fn check_crop_no_subject(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
         let Some(idx) = cropped_idx else {
             continue;
         };
+        // A part cut out of a clip that lies on it is framed by that clip: moved alone, it would
+        // leave its place in the picture.
+        let on_its_clip = item
+            .cutout_of
+            .as_deref()
+            .and_then(|id| view.item_by_id(id))
+            .is_some_and(|clip| {
+                let (part, whole) = (box_at(item, idx), box_at(clip, idx));
+                (part.x0 - whole.x0).abs() < 2.0
+                    && (part.y0 - whole.y0).abs() < 2.0
+                    && (part.x1 - whole.x1).abs() < 2.0
+                    && (part.y1 - whole.y1).abs() < 2.0
+            });
+        if on_its_clip {
+            continue;
+        }
         let t = view.times[idx];
         let has_mark = item.subject_box.is_some() || item.samples.subject.is_some();
 

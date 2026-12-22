@@ -73,6 +73,7 @@ mod inspect_lists;
 pub mod inspire;
 mod inspire_sounds;
 mod inspire_verbs;
+mod kept_pictures;
 pub mod kit_ops;
 mod layer_span;
 pub mod layout_ops;

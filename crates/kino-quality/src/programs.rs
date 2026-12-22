@@ -15,11 +15,12 @@ use kino_schema::{Animation, Document, LayerType, Scene};
 use crate::check_view::{CheckView, CheckViewOptions, ViewItem, create_check_view};
 use crate::drawn_cuts::{MOST_FILLED, cuts_in, drawn_at, missing};
 use crate::flashing::{Cells, Flashes, flashes_in};
+use crate::kept_pictures::{Kept, KeptPictures, PictureShelf};
 use crate::pixels::{
     FLASH_FINE, FLASH_WIDTH, FlashSpan, FrameProvider, RenderFrameRequest, RgbaFrame, scaled_dims,
 };
 use crate::rules::motion::still_motion_at;
-use crate::types::{QualityError, ViewEffect};
+use crate::types::{CheckContext, QualityError, ViewEffect};
 
 /// Width of the pictures compared with a program on and off.
 const COMPARE_WIDTH: u32 = 320;
@@ -345,10 +346,16 @@ struct Probe<'a> {
     /// The newest pictures of the whole scene at the comparing width: programs that play at the
     /// same time are compared at the same moments. Kept to [`KEPT_WHOLE`], the oldest out first.
     whole: Vec<(u64, RgbaFrame)>,
+    kept: Option<KeptPictures<'a>>,
 }
 
 impl<'a> Probe<'a> {
-    fn new(view: &'a CheckView, provider: &'a dyn FrameProvider, effects: &[&ViewEffect]) -> Self {
+    fn new(
+        view: &'a CheckView,
+        provider: &'a dyn FrameProvider,
+        effects: &[&ViewEffect],
+        kept: Option<KeptPictures<'a>>,
+    ) -> Self {
         let programs = effects.iter().map(|effect| ProgramFacts {
             item_id: effect.item_id.clone(),
             animation_id: effect.animation_id.clone().unwrap_or_default(),
@@ -363,6 +370,7 @@ impl<'a> Probe<'a> {
             unchecked: None,
             times: Vec::new(),
             whole: Vec::new(),
+            kept,
         }
     }
 
@@ -384,6 +392,32 @@ impl<'a> Probe<'a> {
         self.draw_showing(time, width, without, &[])
     }
 
+    /// The name [`KeptPictures`] knows a picture by, the broken programs left out.
+    fn name_of(&self, time: f64, width: u32, without: &[String], cut: &[String]) -> Option<u64> {
+        let skip: Vec<String> = without.iter().chain(&self.broken).cloned().collect();
+        let size = scaled_dims(self.view, width);
+        Some(self.kept.as_ref()?.name(time, size, &skip, cut))
+    }
+
+    /// The light of the picture's cells: all that is asked of the larger pictures flashes are
+    /// proved in, and far less to keep.
+    fn light(&mut self, time: f64, width: u32, without: &[String]) -> Option<Cells> {
+        let name = self.name_of(time, width, without, &[]);
+        if let (Some(name), Some(kept)) = (name, &mut self.kept)
+            && let Some(Kept::Light(cells)) = kept.get(name)
+        {
+            return Some(cells);
+        }
+        let broken = self.broken.len();
+        let cells = Cells::of(&self.draw_new(time, width, without, &[])?);
+        if let (Some(name), Some(kept)) = (name, &mut self.kept)
+            && self.broken.len() == broken
+        {
+            kept.put(name, Kept::Light(cells.clone()));
+        }
+        Some(cells)
+    }
+
     /// The whole scene at the comparing width.
     fn draw_whole(&mut self, time: f64) -> Option<RgbaFrame> {
         if let Some((_, frame)) = self.whole.iter().find(|(at, _)| *at == time.to_bits()) {
@@ -403,6 +437,32 @@ impl<'a> Probe<'a> {
 
     /// As [`Probe::draw`], with the pixels where `cut` programs ran out of loop turns in magenta.
     fn draw_showing(
+        &mut self,
+        time: f64,
+        width: u32,
+        without: &[String],
+        cut: &[String],
+    ) -> Option<RgbaFrame> {
+        let name = self.name_of(time, width, without, cut);
+        if let (Some(name), Some(kept)) = (name, &mut self.kept)
+            && let Some(Kept::Picture(frame, times)) = kept.get(name)
+        {
+            self.times.extend(times.into_iter().map(|t| (width, t)));
+            return Some(frame);
+        }
+        let (broken, before) = (self.broken.len(), self.times.len());
+        let frame = self.draw_new(time, width, without, cut)?;
+        if let (Some(name), Some(kept)) = (name, &mut self.kept)
+            && self.broken.len() == broken
+        {
+            let times = self.times[before..].iter().map(|(_, t)| t.clone());
+            kept.put(name, Kept::Picture(frame.clone(), times.collect()));
+        }
+        Some(frame)
+    }
+
+    /// Draws a picture, kept or not.
+    fn draw_new(
         &mut self,
         time: f64,
         width: u32,
@@ -500,7 +560,7 @@ fn confirm(probe: &mut Probe<'_>, at: usize, cost: &mut ProgramCost) {
     for _ in 0..3 {
         let before = probe.times.len();
         if probe
-            .draw(moment.0, probe.view.width.round() as u32, &[])
+            .draw_new(moment.0, probe.view.width.round() as u32, &[], &[])
             .is_none()
         {
             break;
@@ -643,6 +703,7 @@ pub fn drawn_cuts(
     provider: &dyn FrameProvider,
     rate: f64,
     store: &ProbeStore,
+    shelf: Option<&dyn PictureShelf>,
 ) -> Vec<f64> {
     if !has_program(document, scene) {
         return Vec::new();
@@ -660,7 +721,8 @@ pub fn drawn_cuts(
         return Vec::new();
     };
     let effects: Vec<&ViewEffect> = effects_of(&view).collect();
-    let mut probe = Probe::new(&view, provider, &effects);
+    let kept = shelf.and_then(|shelf| KeptPictures::new(document, &view, shelf));
+    let mut probe = Probe::new(&view, provider, &effects, kept);
     let drawn = drawn_at(&view);
     let mut on = frames_on(&view, &spans_of(&view, &effects), rate);
     on.retain(|&tick| drawn[view.frame_at(tick as f64 / rate)]);
@@ -680,13 +742,21 @@ pub fn drawn_cuts(
     if probe.unchecked.is_none() && probe.broken.is_empty() {
         keep_at(&store.cuts, key, cuts.clone());
     }
+    if let Some(kept) = probe.kept.take() {
+        kept.save();
+    }
     cuts
 }
 
 /// Measures the programs of `view`. `rate` is the output's frame rate.
-fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> ProgramReport {
+fn measure(
+    view: &CheckView,
+    provider: &dyn FrameProvider,
+    rate: f64,
+    kept: Option<KeptPictures<'_>>,
+) -> ProgramReport {
     let effects: Vec<&ViewEffect> = effects_of(view).collect();
-    let mut probe = Probe::new(view, provider, &effects);
+    let mut probe = Probe::new(view, provider, &effects, kept);
     let spans = spans_of(view, &effects);
 
     // 1. Tiny frames at the output rate.
@@ -735,6 +805,9 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
     }
 
     let flashes = flashes_of(&mut probe, &effects, &frames, rate);
+    if let Some(kept) = probe.kept.take() {
+        kept.save();
+    }
     ProgramReport {
         programs: probe.programs,
         moving,
@@ -853,10 +926,7 @@ fn flashes_of(
         let drawn: Vec<(usize, Cells)> = ticks
             .into_iter()
             .filter(|&tick| around(&stretches, tick))
-            .map_while(|tick| {
-                let frame = probe.draw(tick as f64 / rate, width, &[])?;
-                Some((tick, Cells::of(&frame)))
-            })
+            .map_while(|tick| Some((tick, probe.light(tick as f64 / rate, width, &[])?)))
             .collect();
         stretches = flashes_in(&drawn, rate);
         if width == FLASH_FINE {
@@ -900,8 +970,7 @@ fn flashes_of(
                 .collect();
             let mut drawn = Vec::with_capacity(ticks.len());
             for &tick in &ticks {
-                let frame = probe.draw(tick as f64 / rate, FLASH_FINE, &skip)?;
-                drawn.push((tick, Cells::of(&frame)));
+                drawn.push((tick, probe.light(tick as f64 / rate, FLASH_FINE, &skip)?));
             }
             Some(
                 flashes_in(&drawn, rate)
@@ -946,8 +1015,8 @@ fn flashes_of(
             });
         out.push(id(cause));
         for (tick, frame) in frames.iter_mut().filter(|f| on(cause, f.0)) {
-            if let Some(drawn) = probe.draw(*tick as f64 / rate, FLASH_FINE, &out) {
-                *frame = Cells::of(&drawn);
+            if let Some(drawn) = probe.light(*tick as f64 / rate, FLASH_FINE, &out) {
+                *frame = drawn;
             }
         }
         let left = flashes_in(&frames, rate);
@@ -1013,17 +1082,19 @@ pub fn probe_programs(
     view: &mut CheckView,
     provider: &dyn FrameProvider,
     rate: f64,
-    store: Option<&ProbeStore>,
+    ctx: &CheckContext<'_>,
 ) {
     if effects_of(view).next().is_none() || view.times.is_empty() {
         return;
     }
     // Drawn from here on: motion no longer assumes that an undrawn program moves.
     view.programs = Some(Arc::default());
+    let store = ctx.program_store;
     let key = key_of(document, &view.scene_id, rate, Some(view.fps));
     let kept = store.and_then(|store| kept_at(&store.kept, key));
     let report = kept.unwrap_or_else(|| {
-        let report = Arc::new(measure(view, provider, rate));
+        let kept = (ctx.picture_shelf).and_then(|shelf| KeptPictures::new(document, view, shelf));
+        let report = Arc::new(measure(view, provider, rate, kept));
         // A failure may come from something outside the scene (a depth map not made yet), so it is
         // asked again.
         let failed =
