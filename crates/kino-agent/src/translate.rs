@@ -290,7 +290,8 @@ const LIST_LAYER_OPS: &[&str] = &[
     "set_layer_flags",
 ];
 
-fn all_known_ops() -> Vec<String> {
+/// Every op `edit` takes, in order of name.
+pub(crate) fn all_known_ops() -> Vec<String> {
     let mut ops: Vec<String> = ENGINE_OPERATION_TYPES
         .iter()
         .chain(BLOCK_OP_TYPES.iter())
@@ -304,6 +305,15 @@ fn all_known_ops() -> Vec<String> {
     ops.sort();
     ops.dedup();
     ops
+}
+
+/// The op a word names: an op's own name in any spelling, or another word for it.
+pub(crate) fn known_op(word: &str) -> Option<String> {
+    let snake = to_snake_case(word);
+    all_known_ops()
+        .into_iter()
+        .find(|op| *op == snake)
+        .or_else(|| op_alias(&snake).map(|(op, _)| op.to_string()))
 }
 
 fn to_snake_case(raw: &str) -> String {
@@ -1197,6 +1207,110 @@ fn name_program(
     };
 }
 
+/// The layers a program's `inputs` name, on the op itself or in its nested `animation`, as ids.
+fn resolve_inputs(
+    obj: &mut Map<String, Value>,
+    resolver: &RefResolver,
+) -> Result<(), (String, Vec<String>)> {
+    if let Some(Value::Object(animation)) = obj.get_mut("animation") {
+        resolve_inputs(animation, resolver)?;
+    }
+    let Some(Value::Object(inputs)) = obj.get_mut("inputs") else {
+        return Ok(());
+    };
+    for (name, layer) in inputs {
+        let Some(raw) = layer.as_str().map(String::from) else {
+            continue;
+        };
+        let id = resolver
+            .resolve(&raw, RefKind::Layer)
+            .map_err(|e| (format!("inputs.{name}: {}", e.message), e.suggestions))?;
+        *layer = Value::String(id);
+    }
+    Ok(())
+}
+
+fn inputs_error(
+    index: usize,
+    op_type: &str,
+    message: String,
+    suggestions: Vec<String>,
+) -> TranslationError {
+    TranslationError {
+        index,
+        op_type: Some(op_type.to_string()),
+        message,
+        fix_hint: None,
+        suggestions,
+        example: None,
+        suggested_fix: None,
+    }
+}
+
+/// The id of the layer or scene a field names, when there is one.
+fn resolve_known(field: Option<&mut Value>, kind: RefKind, resolver: &RefResolver) {
+    if let Some(field) = field
+        && let Some(id) = field
+            .as_str()
+            .and_then(|raw| resolver.resolve(raw, kind).ok())
+    {
+        *field = Value::String(id);
+    }
+}
+
+/// Gives what a group, mask, component or sequence op makes its id now, and declares it, so later
+/// operations of the same edit can name it the way they name an added layer.
+fn declare_made(
+    op_type: &str,
+    obj: &mut Map<String, Value>,
+    resolver: &mut RefResolver,
+    default_scene_id: &str,
+) {
+    let chosen = |map: &mut Map<String, Value>, key: &str| {
+        map.entry(key.to_string())
+            .or_insert_with(|| Value::String(Uuid::new_v4().to_string()))
+            .as_str()
+            .map(String::from)
+    };
+    let text = |map: &Map<String, Value>, key: &str| {
+        map.get(key).and_then(Value::as_str).map(String::from)
+    };
+    let scene = text(obj, "sceneId").unwrap_or_else(|| default_scene_id.to_string());
+    if op_type == "insert_component" || op_type == "add_sequence" {
+        let source = text(obj, "componentSceneId")
+            .and_then(|id| Some(resolver.scenes().iter().find(|s| s.0 == id)?.1.to_string()));
+        let Some(props) = obj
+            .entry("properties".to_string())
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+        else {
+            return;
+        };
+        let name = text(props, "name");
+        let Some(id) = chosen(props, "id") else {
+            return;
+        };
+        if op_type == "add_sequence" {
+            resolver.declare_scene(id, name.unwrap_or_else(|| "Sequence".to_string()));
+        } else {
+            resolver.declare_layer(id, scene, name.or(source).unwrap_or_default());
+        }
+        return;
+    }
+    let name = text(obj, "name");
+    if op_type == "create_component_from_layers" {
+        let name = name.unwrap_or_else(|| "Component".to_string());
+        if let Some(id) = chosen(obj, "componentSceneId") {
+            resolver.declare_scene(id, name.clone());
+        }
+        if let Some(id) = chosen(obj, "instanceId") {
+            resolver.declare_layer(id, scene, name);
+        }
+    } else if let Some(id) = chosen(obj, "groupId") {
+        resolver.declare_layer(id, scene, name.unwrap_or_else(|| "Group".to_string()));
+    }
+}
+
 fn new_animation_id() -> String {
     format!("anim-{}", &Uuid::new_v4().to_string()[..8])
 }
@@ -2071,38 +2185,30 @@ fn translate_one_op(
     }
 
     // Resolve the layers a program reads: `inputs` on the op, or inside `properties`.
-    for path in ["/inputs", "/properties/inputs", "/animation/inputs"] {
-        if !op_type.ends_with("_animation") {
-            break;
-        }
-        let mut root = Value::Object(std::mem::take(&mut obj));
-        let mut problem = None;
-        if let Some(inputs) = root.pointer_mut(path).and_then(Value::as_object_mut) {
-            for (name, layer) in inputs {
-                let Some(raw) = layer.as_str().map(String::from) else {
-                    continue;
-                };
-                match resolver.resolve(&raw, RefKind::Layer) {
-                    Ok(id) => *layer = Value::String(id),
-                    Err(e) => {
-                        problem = Some(TranslationError {
-                            index: raw_idx,
-                            op_type: Some(op_type.clone()),
-                            message: format!("inputs.{name}: {}", e.message),
-                            fix_hint: None,
-                            suggestions: e.suggestions,
-                            example: None,
-                            suggested_fix: None,
-                        });
-                    }
-                }
-            }
-        }
-        if let Value::Object(map) = root {
-            obj = map;
-        }
-        if let Some(problem) = problem {
-            return Err(problem);
+    if op_type.ends_with("_animation") {
+        resolve_inputs(&mut obj, resolver)
+            .and_then(|()| match obj.get_mut("properties") {
+                Some(Value::Object(props)) => resolve_inputs(props, resolver),
+                _ => Ok(()),
+            })
+            .map_err(|(message, suggestions)| {
+                inputs_error(raw_idx, &op_type, message, suggestions)
+            })?;
+    }
+
+    // A parent, a component's scene and a sequence's scenes may be given by name too. One that
+    // is not there is left as written: the engine says what it needs.
+    if let Some(Value::Object(props)) = obj.get_mut("properties") {
+        resolve_known(props.get_mut("parentId"), RefKind::Layer, resolver);
+    }
+    if op_type != "create_component_from_layers" {
+        resolve_known(obj.get_mut("componentSceneId"), RefKind::Scene, resolver);
+    }
+    if op_type == "add_sequence"
+        && let Some(Value::Array(scenes)) = obj.get_mut("scenes")
+    {
+        for scene in scenes {
+            resolve_known(Some(scene), RefKind::Scene, resolver);
         }
     }
 
@@ -2313,6 +2419,9 @@ fn translate_one_op(
             // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
             for raw_anim in trailing_animations {
                 if let Value::Object(mut anim_map) = raw_anim {
+                    resolve_inputs(&mut anim_map, resolver).map_err(|(message, suggestions)| {
+                        inputs_error(raw_idx, &op_type, message, suggestions)
+                    })?;
                     let akind = shape_animation_fields(&mut anim_map, fixes).map_err(
                         |(message, suggestions)| TranslationError {
                             index: raw_idx,
@@ -2344,19 +2453,11 @@ fn translate_one_op(
             }
             return Ok(out_ops);
         }
-        // A group made with its ID (compose {footage} names it: shot-1) can be used by
-        // later operations of the same edit, as the original declares it.
-        "group_layers" | "create_mask" | "trace_image" => {
-            if let Some(gid) = obj.get("groupId").and_then(Value::as_str) {
-                let sid = obj
-                    .get("sceneId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(default_scene_id)
-                    .to_string();
-                let name = obj.get("name").and_then(Value::as_str).unwrap_or("Group");
-                resolver.declare_layer(gid.to_string(), sid, name.to_string());
-            }
-        }
+        "group_layers"
+        | "create_mask"
+        | "insert_component"
+        | "create_component_from_layers"
+        | "add_sequence" => declare_made(&op_type, &mut obj, resolver, default_scene_id),
         "update_layer" => {
             if let (Some(lid), Some(new_name)) = (
                 obj.get("layerId").and_then(Value::as_str),

@@ -553,6 +553,14 @@ fn referenced_ids(op: &Value) -> Vec<&str> {
     if kind != "create_component_from_layers" {
         ids.push(op.get("componentSceneId"));
     }
+    for inputs in ["/inputs", "/properties/inputs", "/animation/inputs"] {
+        let read = op.pointer(inputs).and_then(Value::as_object);
+        ids.extend(
+            read.into_iter()
+                .flat_map(|layers| layers.values())
+                .map(Some),
+        );
+    }
     let lists = match kind {
         "add_sequence" => vec!["scenes", "layerIds", "animationIds", "items"],
         "duck_audio" => vec!["under", "layerIds", "animationIds", "items"],
@@ -1682,6 +1690,10 @@ pub async fn handle_edit(
     });
 
     block_notes.extend(translated.notes.iter().cloned());
+    block_notes.extend(crate::op_fields::ignored_properties(
+        &working_doc,
+        &translated.operations,
+    ));
     // A face this edit named that is not loaded: the face drawn now and the one call that loads
     // it, said here rather than first at the render; a face held here, or one kino's font catalog
     // has at exactly that weight, is set at once (`faceAtCallNotes`).

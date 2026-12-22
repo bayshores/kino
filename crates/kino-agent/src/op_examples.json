@@ -1,0 +1,113 @@
+[
+{"op":"add_animation","layer":"title","preset":"preset-fade","mode":"in","start":0.2,"duration":0.5,"easing":"ease-out"}
+,{"op":"add_captions","speech":"voice","look":"clean","position":"bottom"}
+,{"op":"add_layer","layerType":"text","name":"title","properties":{"text":"Hello","x":120,"y":120,"fontSize":96,"fill":"#ffffff"},"start":0.5,"duration":3}
+,{"op":"add_scene","properties":{"name":"End card","width":1920,"height":1080,"duration":4,"background":"#111111"}}
+,{"op":"add_sequence","properties":{"name":"Whole film"},"scenes":["Scene 1","End card"],"transition":{"type":"crossfade","duration":0.5}}
+,{"op":"align","layers":["title","subtitle"],"to":"center"}
+,{"op":"align_layers","layers":["title","subtitle"],"align":"left"}
+,{"op":"apply_easing","name":"My easing","animationIds":["A1","A2"]}
+,{"op":"apply_look","look":"bold"}
+,{"op":"apply_text_effect","name":"My effect","layers":["title"],"time":0.5}
+,{"op":"board","music":"music","shots":[{"cue":0,"dur":3,"pacing":"beat_cut","media":"clip","in":2,"crop":"whole","subject":{"what":"the runner","box":[40,20,20,60]},"follow":"steady","text":{"text":"Run"},"sound":"none","move":{"none":"cut"},"why":"opens on the action"}]}
+,{"op":"borrow_rhythm","ref":"yt:dQw4w9WgXcQ","fit":true}
+,{"op":"bulk_create","scene":"Scene 1","rows":[["id","title"],["anna","Hi Anna"],["ben","Hi Ben"]]}
+,{"op":"color_filter","layer":"clip","filter":"warm","strength":0.6}
+,{"op":"compose","type":"explainer","duration":8,"beats":[{"recipe":"hook-slam","text":"Stop guessing"},{"recipe":"cta-end","text":"Try it free","transition":"push"}]}
+,{"op":"compose_footage","footage":["walk.mp4",{"media":"talk.mp4","in":12,"out":40}],"music":"song.mp3","title":"One day","duration":20}
+,{"op":"convert_to_actions","animationIds":["A1"]}
+,{"op":"convert_to_shape","layer":"card"}
+,{"op":"copy_animations","sourceAnimations":["A1"],"layers":["subtitle"],"time":0.5}
+,{"op":"copy_layers","fromProject":"My other video","layers":["logo"]}
+,{"op":"copy_scene","fromProject":"My other video","fromScene":"End card"}
+,{"op":"create_component","scene":"End card"}
+,{"op":"create_component_from_layers","layers":["title","card"],"name":"Lower third"}
+,{"op":"create_mask","layers":["photo"],"maskLayerId":"card","name":"photo in card"}
+,{"op":"cut_out","layer":"clip","output":"subject","behind":"title"}
+,{"op":"cut_speech","layer":"voice","pauses":true}
+,{"op":"deal_deck","count":3,"tags":["type"]}
+,{"op":"deblock_upscaled","layer":"clip"}
+,{"op":"delete_animation","layer":"title","animation":"A1"}
+,{"op":"delete_layer","layer":"card"}
+,{"op":"delete_scene","scene":"End card"}
+,{"op":"detach_component","layer":"badge"}
+,{"op":"detect_beats","layer":"music","rhythm":true}
+,{"op":"distribute","layers":["title","subtitle","card"],"axis":"y"}
+,{"op":"doodle","kind":"underline","name":"line","x":400,"y":620,"width":500,"height":40,"color":"#ffffff"}
+,{"op":"duck_audio","layer":"music","under":["voice"],"to":-14}
+,{"op":"duplicate_animations","animationIds":["A1"]}
+,{"op":"duplicate_layers","layers":["card"],"count":5,"layout":"grid","columns":3,"stagger":0.08}
+,{"op":"duplicate_scene","scene":"Scene 1"}
+,{"op":"fit","layers":["title"],"into":"safe"}
+,{"op":"fit_music","layer":"music","end":20}
+,{"op":"format","name":"app-demo","slots":{"name":"Orbit","headline":"Book a meeting in 10 seconds","recordings":["calendar.png"],"steps":["Pick a free slot"],"cta":"Get Orbit"}}
+,{"op":"frame","layer":"photo","rect":[25,20,50,50],"at":1,"dur":0.7}
+,{"op":"frame_shot","layer":"clip"}
+,{"op":"group_animations","animationIds":["A1","A2"],"name":"entrance"}
+,{"op":"group_layers","layers":["title","subtitle"],"name":"heading"}
+,{"op":"hatch","name":"shade","x":300,"y":300,"width":320,"height":180,"angle":45,"spacing":14,"color":"#ffffff"}
+,{"op":"import_svg","name":"mark","x":200,"y":200,"svg":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='40' fill='#ffffff'/></svg>"}
+,{"op":"insert_component","component":"Lower third","properties":{"name":"badge 2","x":120,"y":800}}
+,{"op":"isolate_voice","layer":"clip","keep":"voice"}
+,{"op":"keep_line","layer":"clip","from":5.5,"to":7.2,"dropout":true}
+,{"op":"lift_dark","layer":"clip"}
+,{"op":"make_sound","name":"door","at":0.5,"dur":2,"code":"const body = modes([[62, 1.8, 1], [104, 1.2, 0.7], [181, 0.7, 0.5], [463, 0.2, 0.4]]); const skin = noise(4); function sample(t) { return tanh(body(skin() * hit(t, 0, 0.001, 0.02)) * 2); }"}
+,{"op":"make_template","scene":"Scene 1","intro":1,"outro":1,"fields":[{"name":"headline","layer":"title","property":"text"}]}
+,{"op":"mark_subject","layer":"clip","t":1.5,"box":[40,20,20,60]}
+,{"op":"match_color","layers":["clip"],"to":"photo"}
+,{"op":"match_references","layer":"clip"}
+,{"op":"move","name":"light-sweep","layer":"title","at":1}
+,{"op":"move_layers","layers":["title"],"position":"top","parent":"heading"}
+,{"op":"multi_transform","layers":["title","card"],"action":{"kind":"move","dx":0,"dy":-60}}
+,{"op":"outline_text","layer":"title"}
+,{"op":"pen","name":"stroke","points":[[200,500],[420,440],[700,520],[960,460]],"size":18,"color":"#ffffff"}
+,{"op":"pick_variant","scene":"End card"}
+,{"op":"pin","layer":"card","to":"clip track","offset":[0,-80]}
+,{"op":"place","layers":["subtitle"],"below":"title","gap":24}
+,{"op":"place_broll","speech":"voice","clips":["clip"]}
+,{"op":"place_sounds","at":["A1","A2"]}
+,{"op":"recipe","name":"headline-reveal","text":"Plan the week","at":0.5,"dur":3}
+,{"op":"remove_brand","name":"Orbit"}
+,{"op":"remove_cue","name":"drop"}
+,{"op":"remove_mask","layer":"photo in card"}
+,{"op":"rename_animation","animation":"A1","name":"title in"}
+,{"op":"rename_project","name":"Launch film"}
+,{"op":"reorder_layer","layer":"card","to":"back"}
+,{"op":"replace_media","layer":"clip","mediaId":"talk.mp4"}
+,{"op":"reset_component_overrides","layer":"badge"}
+,{"op":"retime","scene":"Scene 1","duration":12}
+,{"op":"set_brand","name":"Orbit","colors":{"bg":"#0b0d12","text":"#ffffff","accent":"#ff5a36"},"fonts":[{"family":"Archivo","weight":800}]}
+,{"op":"set_component_overrides","layer":"badge","overrides":{"badge-text":{"text":"New"}}}
+,{"op":"set_cue","name":"drop","at":4.2}
+,{"op":"set_cues","cues":[{"name":"verse","time":0.5,"kind":"marker"},{"name":"chorus","time":2,"kind":"marker"}]}
+,{"op":"set_data","name":"hits","rows":[[0.5,300,80],[1.2,420,95]]}
+,{"op":"set_font","layers":["title","subtitle"],"family":"Archivo","weight":800}
+,{"op":"set_layer_flags","layers":["card"],"visible":false}
+,{"op":"shift","scene":"Scene 1","at":4,"by":1.5}
+,{"op":"song_move","move":"auto"}
+,{"op":"source","name":"brief","text":"The words the person sent, as they wrote them"}
+,{"op":"splatter","name":"splat","x":600,"y":300,"width":500,"height":400,"drops":14,"color":"#ff5a36"}
+,{"op":"split_image","layer":"photo","boxes":[{"name":"menu","rect":[0,0,100,12]},{"name":"chart","rect":[10,30,80,50]}]}
+,{"op":"split_layer","layer":"clip","at":2.5}
+,{"op":"stabilize","layer":"clip","smooth":1}
+,{"op":"stack","layers":["title","subtitle"],"direction":"down","gap":24}
+,{"op":"stagger_animations","items":["A1","A2"],"delay":0.12}
+,{"op":"style_text_range","layer":"title","text":"Hello","style":{"fill":"#ff5a36"}}
+,{"op":"sync_clips","layer":"clip","to":"voice"}
+,{"op":"trace_image","layer":"photo","region":[200,200,600,400],"colors":4,"name":"drawing"}
+,{"op":"track","layer":"clip","at":1.5,"point":[52,40],"name":"clip track"}
+,{"op":"transition","name":"program","out":"clip","in":"photo","at":3,"dur":0.8,"code":"fn paint(uv: vec2f) -> vec4f { return mix(from_shot(uv), to_shot(uv), smoothstep(uv.x - 0.2, uv.x + 0.2, progress * 1.4 - 0.2)); }"}
+,{"op":"ungroup_animations","animationIds":["A1","A2"]}
+,{"op":"ungroup_layer","layer":"heading"}
+,{"op":"unwaive_check","code":"contrast","target":"title"}
+,{"op":"update_animation","layer":"title","animation":"A1","properties":{"duration":0.8,"easing":"ease-in-out"}}
+,{"op":"update_animations","animationIds":["A1","A2"],"properties":{"duration":0.6}}
+,{"op":"update_layer","layer":"title","properties":{"text":"Hello again","opacity":0.9}}
+,{"op":"update_layers","layers":["title","subtitle"],"properties":{"fill":"#ffffff"}}
+,{"op":"update_project","properties":{"fps":30}}
+,{"op":"update_scene","properties":{"duration":12,"background":"#0b0d12"}}
+,{"op":"use_piece","piece":"My lower third","at":2}
+,{"op":"use_template","template":"Scene 1","name":"Monday","values":{"headline":"Hi Monday"},"duration":8}
+,{"op":"variants","scene":"Scene 1","vary":"look"}
+,{"op":"waive_check","code":"contrast","target":"title","reason":"the person asked for a quiet title"}
+]

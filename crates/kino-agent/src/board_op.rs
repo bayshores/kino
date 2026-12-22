@@ -1006,6 +1006,37 @@ fn without(op: &Value, key: &str) -> Value {
     whole
 }
 
+/// A scene nothing is built in yet (empty, or only sound) takes the length of a longer board.
+fn grow_unbuilt(doc: &mut Document, end: f64, notes: &mut Vec<String>) {
+    let Some(scene) = main_scene(doc).map(|i| &mut doc.scenes[i]) else {
+        return;
+    };
+    let end = r3(end.min(kino_schema::MAX_TIME));
+    let unbuilt = scene
+        .layers
+        .iter()
+        .all(|l| l.layer_type == LayerType::Audio);
+    if unbuilt && end > scene.duration + ONE_FRAME {
+        notes.push(format!(
+            "the scene is now {} s long, like the board (it was {} s)",
+            sec(end),
+            sec(scene.duration)
+        ));
+        scene.duration = end;
+    }
+}
+
+/// When the shots end by the times they give: a shot without `cue` follows the one before.
+fn given_end(shots: &[Value]) -> f64 {
+    let mut cursor = 0.0;
+    let mut end = 0.0_f64;
+    for shot in shots {
+        cursor = num(shot.get("cue")).unwrap_or(cursor) + num(shot.get("dur")).unwrap_or(0.0);
+        end = end.max(cursor);
+    }
+    end
+}
+
 /// board {end: seconds}: the saved board's last shot ends there; every other shot stays.
 fn end_board(
     doc: &mut Document,
@@ -1019,6 +1050,7 @@ fn end_board(
     if op.get("shots").is_some() {
         save_board(doc, &without(op, "end"), ctx, notes)?;
     }
+    grow_unbuilt(doc, end, notes);
     let old = saved_board(doc).ok_or(
         "There is no storyboard to end: save one first, edit {ops:[{op:\"board\", music, shots}]}.",
     )?;
@@ -2861,6 +2893,9 @@ fn save_board(
     let scene_index = main_scene(doc).ok_or("the board needs a scene: add_scene first.")?;
     let mut p = Problems::default();
     let sent = op.get("shots").and_then(Value::as_array);
+    if let Some(shots) = sent {
+        grow_unbuilt(doc, given_end(shots), notes);
+    }
     let scene_duration = doc.scenes[scene_index].duration;
     let frame = (
         doc.scenes[scene_index].width,

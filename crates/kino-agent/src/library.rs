@@ -18,15 +18,16 @@ use kino_blocks::{
     VIDEO_RESOLUTIONS, look_of,
 };
 use kino_ml::{AssetCatalogs, MUSIC_LANES};
-use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_quality::{RULES, TECHNIQUES};
-use kino_schema::{DOCK_LAYOUTS, builtin_stage_themes};
+use kino_schema::{DOCK_LAYOUTS, EASING_FORMS, EasingSpec, builtin_stage_themes};
 use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::blocks_bridge::BLOCK_OP_TYPES;
 use crate::inspire::handle_inspire;
-use crate::scene_ops::{SCENE_OP_TYPES, moves_library_text, scene_op_help};
+use crate::refs::closest;
+use crate::scene_ops::{moves_library_text, scene_op_help};
+use crate::translate::{all_known_ops, known_op};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
 use kino_blocks::scene::moves::sheet_named;
@@ -1447,16 +1448,17 @@ fn topic_rules(
     ))
 }
 
-fn op_signatures() -> &'static BTreeMap<String, String> {
-    static MAP: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+/// Each op's row in the field sheet: its fields, then the row's note without its brackets.
+fn op_rows() -> &'static BTreeMap<String, (String, String)> {
+    static MAP: OnceLock<BTreeMap<String, (String, String)>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut map = BTreeMap::new();
         for line in OP_FIELDS_MD.lines() {
-            let trimmed = line.trim();
-            let Some(rest) = trimmed.strip_prefix("- `") else {
-                continue;
-            };
-            let Some(body) = rest.strip_suffix('`') else {
+            let Some((body, note)) = line
+                .trim()
+                .strip_prefix("- `")
+                .and_then(|rest| rest.split_once('`'))
+            else {
                 continue;
             };
             let op_name: String = body
@@ -1464,199 +1466,86 @@ fn op_signatures() -> &'static BTreeMap<String, String> {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
             if !op_name.is_empty() && body.contains('{') {
-                map.entry(op_name).or_insert_with(|| body.to_string());
+                let note = note.trim();
+                let note = note
+                    .strip_prefix('(')
+                    .and_then(|n| n.strip_suffix(')'))
+                    .unwrap_or(note);
+                map.entry(op_name)
+                    .or_insert_with(|| (body.to_string(), note.to_string()));
             }
         }
         map
     })
 }
 
-fn minimal_op_example(op: &str, signature: &str) -> Value {
-    match op {
-        "add_layer" => json!({
-            "op": "add_layer",
-            "layerType": "text",
-            "properties": { "name": "title", "text": "Hello", "x": 120, "y": 120 }
-        }),
-        "update_layer" => json!({
-            "op": "update_layer",
-            "layer": "L1",
-            "properties": { "opacity": 0.9 }
-        }),
-        "update_layers" => json!({
-            "op": "update_layers",
-            "layers": ["L1", "L2"],
-            "properties": { "opacity": 0.9 }
-        }),
-        "delete_layer" => json!({ "op": "delete_layer", "layer": "L1" }),
-        "add_animation" => json!({
-            "op": "add_animation",
-            "layer": "L1",
-            "preset": "fade-in",
-            "start": 0.0,
-            "duration": 0.45
-        }),
-        "update_animation" => json!({
-            "op": "update_animation",
-            "layer": "L1",
-            "animation": "A1",
-            "properties": { "duration": 0.6 }
-        }),
-        "delete_animation" => json!({
-            "op": "delete_animation",
-            "layer": "L1",
-            "animation": "A1"
-        }),
-        "duck_audio" => json!({
-            "op": "duck_audio",
-            "layer": "music",
-            "under": ["voice"],
-            "to": -14
-        }),
-        "detect_beats" => json!({ "op": "detect_beats", "layer": "music" }),
-        "fit_music" => json!({ "op": "fit_music", "layer": "music" }),
-        "place_sounds" => json!({ "op": "place_sounds", "at": 0.5 }),
-        "make_sound" => json!({
-            "op": "make_sound",
-            "name": "door",
-            "at": 0.5,
-            "dur": 2.0,
-            "code": "const body = modes([[62, 1.8, 1], [104, 1.2, 0.7], [181, 0.7, 0.5], [463, 0.2, 0.4]]); const skin = noise(4); function sample(t) { return tanh(body(skin() * hit(t, 0, 0.001, 0.02)) * 2); }"
-        }),
-        "song_move" => json!({ "op": "song_move", "move": "auto" }),
-        "compose" => json!({
-            "op": "compose",
-            "beats": [{ "recipe": "title-card", "text": "Hello" }]
-        }),
-        "recipe" => json!({ "op": "recipe", "name": "title-card", "text": "Hello" }),
-        "move" => json!({ "op": "move", "name": "zoom-in", "at": 0.5 }),
-        "add_scene" => json!({
-            "op": "add_scene",
-            "properties": { "name": "Scene 2", "width": 1920, "height": 1080, "duration": 4.0, "background": "#111111" }
-        }),
-        "update_scene" => json!({
-            "op": "update_scene",
-            "properties": { "duration": 5.0 }
-        }),
-        "add_captions" => json!({ "op": "add_captions", "speech": "voice" }),
-        "set_font" => json!({ "op": "set_font", "layers": ["L1"], "family": "Inter" }),
-        "align" => json!({ "op": "align", "layers": ["L1"], "to": "center" }),
-        "distribute" => json!({ "op": "distribute", "layers": ["L1", "L2"], "axis": "x" }),
-        "stack" => json!({ "op": "stack", "layers": ["L1", "L2"], "direction": "down", "gap": 24 }),
-        "fit" => json!({ "op": "fit", "layers": ["L1"], "into": "safe" }),
-        "group_layers" => json!({ "op": "group_layers", "layers": ["L1", "L2"], "name": "Group" }),
-        "ungroup_layer" => json!({ "op": "ungroup_layer", "layer": "L1" }),
-        "duplicate_layers" => json!({ "op": "duplicate_layers", "layers": ["L1"], "offset": 24 }),
-        "reorder_layer" => json!({ "op": "reorder_layer", "layer": "L1", "to": "top" }),
-        "set_layer_flags" => json!({ "op": "set_layer_flags", "layers": ["L1"], "visible": true }),
-        "rename_project" => json!({ "op": "rename_project", "name": "My Video" }),
-        "update_project" => json!({ "op": "update_project", "properties": { "fps": 30 } }),
-        "set_data" => {
-            json!({ "op": "set_data", "name": "hits", "rows": [[0.5, 300, 80], [1.2, 420, 95]] })
-        }
-        "waive_check" => {
-            json!({ "op": "waive_check", "code": "contrast", "target": "L1", "reason": "stylistic choice" })
-        }
-        "unwaive_check" => json!({ "op": "unwaive_check", "code": "contrast", "target": "L1" }),
-        _ => {
-            // Synthesize a minimal runnable JSON object from required fields in the parsed signature.
-            let mut map = serde_json::Map::new();
-            map.insert("op".to_string(), json!(op));
-            if let Some(start) = signature.find('{')
-                && let Some(end) = signature[start..].find('}')
-            {
-                let inner = &signature[start + 1..start + end];
-                for part in inner.split(',') {
-                    let token = part.trim();
-                    if token.is_empty()
-                        || token.contains('?')
-                        || token.contains("...")
-                        || token.contains('\u{2026}')
-                    {
-                        continue;
-                    }
-                    let field = token.split([':', '|', ' ']).next().unwrap_or("").trim();
-                    if field.is_empty()
-                        || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    {
-                        continue;
-                    }
-                    let val = match field {
-                        "layers" | "layerIds" | "animationIds" | "scenes" | "items" => {
-                            json!(["L1"])
-                        }
-                        "layer" | "layerId" => json!("L1"),
-                        "animation" | "animationId" => json!("A1"),
-                        "scene" | "sceneId" => json!("s1"),
-                        "properties" | "overrides" | "style" | "slots" => json!({}),
-                        "at" | "start" | "duration" | "delay" | "time" | "from" | "to" => {
-                            json!(0.5)
-                        }
-                        "name" | "code" | "target" | "reason" | "family" | "mediaId" | "text" => {
-                            json!(format!("<{field}>"))
-                        }
-                        _ => json!(format!("<{field}>")),
-                    };
-                    map.entry(field.to_string()).or_insert(val);
-                }
-            }
-            Value::Object(map)
-        }
-    }
+/// One useful example of every op `edit` takes.
+fn op_examples() -> &'static BTreeMap<String, Value> {
+    static MAP: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        serde_json::from_str::<Vec<Value>>(include_str!("op_examples.json"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|op| Some((op["op"].as_str()?.to_string(), op)))
+            .collect()
+    })
 }
 
 fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
-    let mut all_ops: Vec<&'static str> = ENGINE_OPERATION_TYPES
-        .iter()
-        .chain(BLOCK_OP_TYPES.iter())
-        .chain(SCENE_OP_TYPES.iter())
-        .chain(crate::reach_ops::REACH_OP_TYPES.iter())
-        .chain(crate::kit_ops::KIT_OP_TYPES.iter())
-        .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
-        .copied()
-        .collect();
-    all_ops.sort_unstable();
-    all_ops.dedup();
-
+    let all_ops = all_known_ops();
     if let Some(wanted) = name {
-        let lower = wanted.to_ascii_lowercase().replace('-', "_");
-        if let Some(&matched) = all_ops.iter().find(|op| op.eq_ignore_ascii_case(&lower)) {
-            let sig = op_signatures()
-                .get(matched)
-                .cloned()
-                .unwrap_or_else(|| format!("{matched} {{scene?, layer?, ...}}"));
-            let example = minimal_op_example(matched, &sig);
-            let help = scene_op_help(matched)
-                .or_else(|| crate::reach_ops::help(matched))
-                .or_else(|| crate::layout_ops::help(matched));
-            let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
-            let kind = if is_block { "block" } else { "engine" };
-            let text = match help {
-                Some(help) => format!("{sig}\nexample: {example}\n{help}"),
-                None => format!("{sig}\nexample: {example}"),
+        let Some(matched) = known_op(wanted) else {
+            let near = closest(wanted, &all_ops, 3);
+            let hint = if near.is_empty() {
+                String::new()
+            } else {
+                format!(" Did you mean {}?", near.join(", "))
             };
-            let next = format!("edit {}", json!({ "ops": [example] }));
-            return Ok(ToolResponse::ok(
-                json!({
-                    "topic": "op",
-                    "name": matched,
-                    "kind": kind,
-                    "signature": sig,
-                    "example": example,
-                }),
-                text,
-            )
-            .with_next(next));
+            return Err(AgentError::NotFound(format!(
+                "Unknown operation \"{wanted}\".{hint}"
+            )));
+        };
+        let matched = matched.as_str();
+        let (sig, note) = op_rows()
+            .get(matched)
+            .cloned()
+            .unwrap_or_else(|| (format!("{matched} {{scene?, layer?, ...}}"), String::new()));
+        let example = op_examples()
+            .get(matched)
+            .cloned()
+            .unwrap_or_else(|| json!({ "op": matched }));
+        let help = scene_op_help(matched)
+            .or_else(|| crate::reach_ops::help(matched))
+            .or_else(|| crate::layout_ops::help(matched));
+        let is_block = BLOCK_OP_TYPES.contains(&matched) || help.is_some();
+        let kind = if is_block { "block" } else { "engine" };
+        // The answer's next line is the example, ready to send.
+        let mut text = sig.clone();
+        for more in [note.as_str(), help.unwrap_or("")] {
+            if !more.is_empty() {
+                text.push('\n');
+                text.push_str(more);
+            }
         }
-        return Err(AgentError::NotFound(format!(
-            "Unknown operation \"{wanted}\"."
-        )));
+        let next = format!("edit {}", json!({ "ops": [example] }));
+        return Ok(ToolResponse::ok(
+            json!({
+                "topic": "op",
+                "name": matched,
+                "kind": kind,
+                "signature": sig,
+                "example": example,
+            }),
+            text,
+        )
+        .with_next(next));
     }
 
     let q = search.to_ascii_lowercase();
     let matched: Vec<&str> = all_ops
-        .into_iter()
-        .filter(|op| q.is_empty() || op.to_ascii_lowercase().contains(&q))
+        .iter()
+        .map(String::as_str)
+        .filter(|op| q.is_empty() || op.contains(&q))
         .collect();
     let next_op = matched.first().copied().unwrap_or("add_layer");
     Ok(ToolResponse::ok(
@@ -1705,30 +1594,48 @@ fn topic_blocks(search: &str) -> Result<ToolResponse, AgentError> {
 
 fn topic_easings(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
     if let Some(wanted) = name {
-        let lower = wanted.to_ascii_lowercase();
-        if let Some((n, desc)) = EASINGS.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lower)) {
+        if let Some((n, desc)) = EASINGS.iter().find(|(n, _)| n.eq_ignore_ascii_case(wanted)) {
             return Ok(ToolResponse::ok(
                 json!({ "topic": "easings", "name": n, "description": desc }),
                 format!("Easing {n}: {desc}"),
             ));
         }
-        return Err(AgentError::NotFound(format!(
-            "Unknown easing \"{wanted}\"."
-        )));
+        return match EasingSpec::from_value(&json!(wanted)) {
+            Ok(EasingSpec::CubicBezier(curve)) => Ok(ToolResponse::ok(
+                json!({ "topic": "easings", "name": wanted, "curve": curve }),
+                format!("Easing {wanted}: the curve {}", json!(curve)),
+            )),
+            Ok(EasingSpec::Named(n)) => Ok(ToolResponse::ok(
+                json!({ "topic": "easings", "name": n }),
+                format!("Easing {wanted}: the same as {n}"),
+            )),
+            Err(message) => Err(AgentError::NotFound(message.to_string())),
+        };
     }
     let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = EASINGS
+    let found: Vec<&(&str, &str)> = EASINGS
         .iter()
         .filter(|(n, d)| {
             q.is_empty()
                 || n.to_ascii_lowercase().contains(&q)
                 || d.to_ascii_lowercase().contains(&q)
         })
+        .collect();
+    let items: Vec<Value> = found
+        .iter()
         .map(|(n, d)| json!({ "name": n, "description": d }))
         .collect();
+    let names: Vec<&str> = found.iter().map(|(n, _)| *n).collect();
     Ok(ToolResponse::ok(
         json!({ "topic": "easings", "easings": items }),
-        format!("{} easing(s) available.", items.len()),
+        format!(
+            "{}\nAn easing is {EASING_FORMS}",
+            if names.is_empty() {
+                format!("No kino easing has \"{search}\" in it.")
+            } else {
+                names.join(", ")
+            }
+        ),
     ))
 }
 
@@ -1755,12 +1662,11 @@ fn topic_text_effects(search: &str) -> Result<ToolResponse, AgentError> {
 
 fn topic_search(search: &str) -> Result<ToolResponse, AgentError> {
     let q = search.to_ascii_lowercase();
-    let ops: Vec<&str> = ENGINE_OPERATION_TYPES
+    let known = all_known_ops();
+    let ops: Vec<&str> = known
         .iter()
-        .chain(BLOCK_OP_TYPES.iter())
-        .chain(SCENE_OP_TYPES.iter())
-        .copied()
-        .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
+        .map(String::as_str)
+        .filter(|s| q.is_empty() || s.contains(&q))
         .take(15)
         .collect();
     let looks: Vec<&str> = LOOK_NAMES
@@ -1917,26 +1823,85 @@ mod tests {
     }
 
     #[test]
-    fn every_engine_op_has_real_field_docs_and_example() {
-        for op in ENGINE_OPERATION_TYPES {
-            let resp = topic_op(Some(op), "").expect("op doc");
-            assert!(
-                !resp.text.contains("send inside edit"),
-                "{op} returned stub: {}",
-                resp.text
-            );
-            assert!(
-                resp.text.contains('{'),
-                "{op} missing signature: {}",
-                resp.text
-            );
-            assert!(
-                resp.data["example"].is_object(),
-                "{op} missing JSON example"
-            );
-            assert_eq!(resp.data["example"]["op"], *op);
-            assert_single_json_next(resp.next.as_deref());
+    fn every_op_edit_takes_has_its_fields_and_an_example_that_translates() {
+        // The names the examples use, so each one is checked as an agent would send it.
+        use kino_schema::{Animation, LayerType, create_layer_with_id, create_scene_with_id};
+        let mut doc = kino_schema::create_document();
+        doc.scenes = ["Scene 1", "End card", "Lower third"]
+            .map(create_scene_with_id)
+            .into();
+        for scene in &mut doc.scenes {
+            scene.name = scene.id.clone();
         }
+        doc.scenes[2].is_component = true;
+        for (name, kind) in [
+            ("title", LayerType::Text),
+            ("subtitle", LayerType::Text),
+            ("card", LayerType::Rectangle),
+            ("heading", LayerType::Group),
+            ("photo in card", LayerType::Group),
+            ("photo", LayerType::Image),
+            ("clip", LayerType::Video),
+            ("music", LayerType::Audio),
+            ("voice", LayerType::Audio),
+            ("badge", LayerType::Component),
+        ] {
+            let mut layer = create_layer_with_id(kind, name);
+            layer.name = name.into();
+            if kind == LayerType::Text {
+                let fade: Animation = serde_json::from_value(json!({ "id": format!("{name}-in"),
+                    "name": "Fade", "kind": "in", "presetId": "preset-fade", "start": 0,
+                    "duration": 0.5, "easing": "ease-out", "from": {}, "to": {} }))
+                .expect("animation");
+                layer.animations.push(fade);
+            }
+            doc.scenes[0].layers.push(layer);
+        }
+        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
+        let ops = all_known_ops();
+        assert_eq!(op_examples().len(), ops.len());
+        let mut refused = Vec::new();
+        for op in &ops {
+            let resp = topic_op(Some(op), "").expect("op doc");
+            let example = &resp.data["example"];
+            assert_eq!(example["op"], json!(op));
+            assert!(
+                op_rows().contains_key(op),
+                "skills/kino/references/fields.md has no row for {op}"
+            );
+            assert!(
+                resp.next
+                    .as_ref()
+                    .is_some_and(|n| n.contains(&example.to_string())),
+                "{op}"
+            );
+            assert_single_json_next(resp.next.as_deref());
+            let mut resolver = crate::refs::RefResolver::new(&doc, &codes);
+            let translated = crate::translate::translate_operations_all(
+                &doc,
+                &mut resolver,
+                "Scene 1",
+                std::slice::from_ref(example),
+            );
+            if let Err(why) = translated {
+                refused.push(format!("{op}: {example} -> {why:?}"));
+            }
+        }
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
+        // Another word for an op answers with the op, and a row's note comes along.
+        let other = topic_op(Some("set_text"), "").expect("op");
+        assert_eq!(other.data["name"], json!("update_layer"));
+        let fade = topic_op(Some("add_animation"), "").expect("op").text;
+        assert!(
+            fade.contains("spring?") && fade.contains("easing?"),
+            "{fade}"
+        );
+        let easings = topic_easings(None, "").expect("easings").text;
+        assert!(
+            easings.contains("ease-out") && easings.contains("cubic-bezier("),
+            "{easings}"
+        );
+        assert!(topic_easings(Some("easeInOutQuad"), "").is_ok());
         // The plain text alone names the fields and their ranges.
         let scene = topic_op(Some("update_scene"), "").expect("op").text;
         assert!(scene.contains("background?") && scene.contains("letterbox?: 1.2 to 6"));
@@ -2006,35 +1971,5 @@ mod tests {
             "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), direction, framing, recording."
         ));
         assert_single_json_next(unknown.next.as_deref());
-    }
-
-    #[test]
-    fn op_examples_are_valid_objects_accepted_by_translator_where_applicable() {
-        let mut doc = kino_schema::create_document();
-        doc.scenes.push(kino_schema::create_scene_with_id("s1"));
-        let codes = crate::refs::assign_codes(&Default::default(), &doc, &Default::default());
-        let mut checked_any = 0usize;
-        for op in ENGINE_OPERATION_TYPES {
-            let resp = topic_op(Some(op), "").expect("op doc");
-            let example = &resp.data["example"];
-            assert!(example.is_object(), "{op} example must be object");
-            assert_eq!(example["op"], *op, "{op} example op mismatch");
-            // Validate self-contained creation ops directly through translate_operations_all.
-            if matches!(*op, "add_layer" | "add_scene" | "update_scene") {
-                let mut resolver = crate::refs::RefResolver::new(&doc, &codes);
-                let translated = crate::translate::translate_operations_all(
-                    &doc,
-                    &mut resolver,
-                    "s1",
-                    std::slice::from_ref(example),
-                );
-                assert!(
-                    translated.is_ok(),
-                    "{op} example failed translate_operations_all: {example} -> {translated:?}"
-                );
-                checked_any += 1;
-            }
-        }
-        assert!(checked_any >= 3);
     }
 }

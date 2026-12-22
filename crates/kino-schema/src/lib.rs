@@ -25,11 +25,11 @@ use thiserror::Error;
 
 pub use animation::{
     AmountSpec, AnimatedValues, Animation, AnimationFillMode, AnimationKey, AudioBand,
-    AudioBehavior, BehaviorSpec, ComposedAnimation, CounterAnimation, DiscreteSpec, EasingSpec,
-    EffectAnimation, FollowBehavior, Handle2D, KeepStill, LoopBehavior, LoopMode, MotionPath,
-    MotionPathPoint, OscillateBehavior, OvershootBehavior, PresetMetadata, RampBehavior,
-    RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel, SpringPhysicsSpec,
-    TextChangeAnimation, TextEffect, TextUnit, TextUnitOrder, TimedAnimation,
+    AudioBehavior, BehaviorSpec, ComposedAnimation, CounterAnimation, DiscreteSpec, EASING_FORMS,
+    EasingSpec, EffectAnimation, FollowBehavior, Handle2D, KeepStill, LoopBehavior, LoopMode,
+    MotionPath, MotionPathPoint, OscillateBehavior, OvershootBehavior, PresetMetadata,
+    RampBehavior, RandomizeBehavior, RandomizeMode, ResizeAnchor, ScatterSpec, ShadowChannel,
+    SpringPhysicsSpec, TextChangeAnimation, TextEffect, TextUnit, TextUnitOrder, TimedAnimation,
     VARIABLE_FONT_AXIS_CHANNELS, VisibilityAnimation, WaveShape, WiggleBehavior,
     animated_variable_font_axes, is_variable_font_axis_channel, variable_font_axis_bounds,
     variable_font_axis_property, variable_font_axis_tag,

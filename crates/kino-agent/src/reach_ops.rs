@@ -198,6 +198,16 @@ pub fn prepare(
     if op_type == "split_layer" || op_type == "duplicate_layers" {
         name_copies(obj, &op_type, resolver);
     }
+    // The first layer an SVG makes carries the given name: its id is chosen here so later ops of
+    // the same edit can use it.
+    if op_type == "import_svg"
+        && let Some(name) = text(&Value::Object(obj.clone()), "name")
+        && let Some(scene) = obj.get("sceneId").and_then(Value::as_str)
+    {
+        let id = uuid::Uuid::new_v4().to_string();
+        resolver.declare_layer(id.clone(), scene, name);
+        obj.insert("newId".into(), json!(id));
+    }
     if op_type == "trace_image" {
         crate::trace_op::prepare(obj, resolver);
     }
@@ -1192,7 +1202,17 @@ fn import_svg(doc: &Document, op: &Value) -> Result<Reached, String> {
         explicit_name: name.is_some(),
         name: Some(name.unwrap_or_else(|| "Imported SVG".into())),
     };
-    let imported = kino_ops::import_svg_to_layers(&svg, &options).map_err(|e| e.to_string())?;
+    let mut imported = kino_ops::import_svg_to_layers(&svg, &options).map_err(|e| e.to_string())?;
+    if let Some(id) = text(op, "newId")
+        && let Some(first) = imported.layers.iter().position(|l| l.parent_id.is_none())
+    {
+        let old = std::mem::replace(&mut imported.layers[first].id, id.clone());
+        for layer in &mut imported.layers {
+            if layer.parent_id.as_deref() == Some(old.as_str()) {
+                layer.parent_id = Some(id.clone());
+            }
+        }
+    }
     let mut next = doc.clone();
     let target = next
         .scenes
