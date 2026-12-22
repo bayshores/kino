@@ -106,6 +106,11 @@ fn clap_paths(data_dir: &Path) -> Option<ClapModelPaths> {
     .find(|p| p.audio_model.is_file())
 }
 
+/// Whether CLAP's audio half, which names what a sound is like, is installed.
+pub(crate) fn ear_installed(data_dir: &Path) -> bool {
+    clap_paths(data_dir).is_some()
+}
+
 /// Whether CLAP's text half (model and tokenizer) is installed, so words can be embedded.
 pub(crate) fn clap_text_installed(data_dir: &Path) -> bool {
     clap_paths(data_dir).is_some_and(|p| p.text_model.is_file() && p.tokenizer.is_file())
