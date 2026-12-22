@@ -144,6 +144,20 @@ fn dots_and_surfaces_at_rest_are_the_layer() {
 }
 
 #[test]
+fn every_dot_of_a_dense_picture_has_a_place_of_its_own() {
+    // One small dot on the pixel its number names: five per pixel leave next to none empty.
+    let code = "//! dots 300000\nfn scatter(d0: Dot) -> Dot {\n  var d = d0;\n  let n = floor(PLACE * 57600.0);\n  d.pos = vec3f(n % 320.0 - 99.5, floor(n / 320.0) - 79.5, 0.0);\n  d.size = 1.0;\n  d.stretch = vec2f(1.0);\n  d.image = 0.0;\n  d.color = vec4f(1.0);\n  return d;\n}";
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    for place in ["d.id", "d.pick.y", "spot(d.id).x"] {
+        let doc = stage(&code.replace("PLACE", place), &[]);
+        let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+        let lit = frame.as_chunks::<4>().0.iter().filter(|p| p[0] > 200);
+        let share = lit.count() as f64 / f64::from(W * H);
+        assert!(share > 0.97, "{place}: {share}");
+    }
+}
+
+#[test]
 fn a_state_is_the_same_however_a_frame_is_reached() {
     let doc = stage(
         "//! spill\n//! scale 1\nfn step(uv: vec2f) -> vec4f {\n  let old = was(uv - vec2f(0.004, 0.0)) * 0.98;\n  return max(old, layer(uv) * vec4f(fract(frame * 0.05)));\n}\nfn paint(uv: vec2f) -> vec4f { return vec4f(state(uv).rgb, 1.0); }",

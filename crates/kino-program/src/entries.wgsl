@@ -58,7 +58,7 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     let grid = k_u.shape.xy;
     var d = k_new_dot(i);
     d.home = (vec2f(f32(i % columns), f32(i / columns)) + 0.5) / grid;
-    if (K_INK) { d.home = k_spot(fract(d.id + f32(i) * 0.61803399)); }
+    if (K_INK) { d.home = k_spot(d.id); }
     d.color = k_shown(d.shot, k_canvas(d.home));
     d.pos = k_flat(d.home);
     d.size = size.x / grid.x;
@@ -242,12 +242,12 @@ fn k_dot_color(in: KDotOut) -> vec4f {
 }
 //@ dots
 fn k_new_dot(i: u32) -> Dot {
-    let shade = vec2f(f32(i % 4096u) + 0.5, f32(i / 4096u) + 17.0 + seed);
+    let key = vec3u(i, bitcast<u32>(seed), 0u);
     var d: Dot;
     d.index = f32(i);
     d.total = k_u.shape.w;
-    d.id = k_hash(shade);
-    d.pick = k_hash3(shade + vec2f(3.7, 51.3));
+    d.id = k_random(key).x;
+    d.pick = k_random(key + vec3u(0u, 0u, 1u));
     d.image = 1.0;
     d.fade = 1.0;
     return d;

@@ -692,8 +692,29 @@ pub(crate) async fn apply_agent_ops_all(
     // with nothing else to apply is refused.
     let mut waiting: Vec<Waiting> = Vec::new();
     let mut waiting_ids: std::collections::HashMap<String, usize> = Default::default();
+    let is_delete = |op: &Value| op.get("type").and_then(Value::as_str) == Some("delete_layer");
+    let mut deleted_to = 0;
     for (idx, op) in operations.iter().enumerate() {
+        if idx < deleted_to {
+            continue;
+        }
         let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
+        // Layers deleted in a row go together: one may be read by another (a program's input, a
+        // transition's other shot). When that fails, each is tried alone to name the one at fault.
+        if is_delete(op) {
+            let more = operations[idx..].iter().take_while(|op| is_delete(op));
+            let run = &operations[idx..idx + more.count()];
+            if run.len() > 1
+                && let Ok(applied) = apply_operations(&working_doc, run, &op_ctx)
+            {
+                working_doc = applied.document;
+                engine_ops_applied.extend(run.iter().cloned());
+                let reports = applied.reports.into_iter();
+                all_reports.extend(reports.filter_map(|r| serde_json::to_value(r).ok()));
+                deleted_to = idx + run.len();
+                continue;
+            }
+        }
         // The number the agent used for this op, from 0, as a `fix` key counts them.
         let number = sources.get(idx).copied().unwrap_or(idx);
         if referenced_ids(op).iter().any(|id| failed_ids.contains(*id)) {
@@ -2283,12 +2304,12 @@ mod tests {
             &svc,
             &json!({
                 "project": "p-ux",
-                "ops": [{ "op": "add_layer", "layerType": "text", "text": "Wait", "duration": 2.0 }]
+                "ops": [{ "op": "add_layer", "layerType": "text", "text": "Wait", "qqqqqqqq": 2.0 }]
             }),
             &caller,
         )
         .await
-        .expect("refused timing field");
+        .expect("refused unknown field");
         assert!(!no_fix.ok);
         let no_fix_next = no_fix.next.as_deref().expect("no_fix next");
         assert_eq!(

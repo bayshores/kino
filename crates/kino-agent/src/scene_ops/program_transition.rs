@@ -534,6 +534,22 @@ mod tests {
             let error = edit(json!([refused(change)])).await.expect("an answer");
             assert!(!error.ok && error.text.contains(words), "{}", error.text);
         }
+        // A name given in this edit means the new layer; both shots of a transition go in one edit.
+        let word = json!([
+            { "op": "add_layer", "layerType": "text", "name": "word", "properties": { "text": "new" } },
+            { "op": "update_layer", "layer": "word", "properties": { "opacity": 0.5 } },
+            { "op": "delete_layers", "layers": [&one.id, &two.id] },
+        ]);
+        let mut again = word.clone();
+        again.as_array_mut().expect("ops").pop();
+        for ops in [word, again] {
+            let made = edit(ops).await.expect("an answer");
+            assert!(made.ok, "{}", made.text);
+        }
+        let entry = svc.store().get_project_readonly(&project).await;
+        let doc = entry.expect("read").expect("kept").document;
+        let left: Vec<f64> = doc.scenes[0].layers.iter().map(|l| l.opacity).collect();
+        assert_eq!(left, [0.5, 0.5]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

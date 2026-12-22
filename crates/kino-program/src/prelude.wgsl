@@ -220,6 +220,15 @@ fn k_hash2(p: vec2f) -> vec2f {
     q += dot(q, q.yzx + 33.33);
     return fract((q.xx + q.yz) * q.zy);
 }
+// Three numbers in 0..1 from three whole ones, each of 16 million values: the float hashes above
+// repeat after some 16 thousand, which stacks the dots of a dense picture on top of each other.
+fn k_random(key: vec3u) -> vec3f {
+    var v = key * 1664525u + 1013904223u;
+    v += v.yzx * v.zxy;
+    v ^= v >> vec3u(16u);
+    v += v.yzx * v.zxy;
+    return vec3f(v >> vec3u(8u)) / 16777216.0;
+}
 fn k_hash3(p: vec2f) -> vec3f {
     var q = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yxz + 33.33);
@@ -272,7 +281,7 @@ fn k_fbm3(p0: vec3f) -> f32 {
 }
 fn k_flat(uv: vec2f) -> vec3f { return vec3f((uv - 0.5) * size, 0.0); }
 // A place where a picture is solid: tries of a fixed random sequence, first hit wins.
-fn k_spot_uv(id: f32, i: i32) -> vec2f { return k_hash2(vec2f(id * 8191.0 + f32(i) * 1.618, seed + f32(i) * 7.31)); }
+fn k_spot_uv(id: f32, i: i32) -> vec2f { return k_random(vec3u(bitcast<u32>(id), bitcast<u32>(seed), u32(i))).xy; }
 fn k_spot(id: f32) -> vec2f {
     var uv = vec2f(0.5);
     for (var i = 0; i < 32; i++) {

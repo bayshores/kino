@@ -1772,7 +1772,10 @@ fn translate_one_op(
             {
                 if let Some(v) = obj.remove(&k) {
                     props.entry(k.clone()).or_insert(v);
-                    fixes.push(format!("{k} -> properties.{k}"));
+                    // A layer's name reads the same in both places: nothing to learn from it.
+                    if k != "name" {
+                        fixes.push(format!("{k} -> properties.{k}"));
+                    }
                 }
             } else if op_type == "update_layer" && k == "animations" {
                 let layer_ref = obj.get("layerId").and_then(Value::as_str).unwrap_or("L1");
@@ -1796,6 +1799,7 @@ fn translate_one_op(
             } else {
                 let names: Vec<String> = LAYER_PROPERTY_NAMES
                     .iter()
+                    .filter(|n| **n != "id")
                     .map(|n| (*n).to_string())
                     .collect();
                 let near = closest(&k, &names, 3);

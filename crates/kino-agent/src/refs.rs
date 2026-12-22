@@ -381,6 +381,7 @@ pub struct RefResolver {
     layer_order: Vec<String>,
     move_ids: HashSet<String>,             // move ids taken in this batch
     layer_prefixes: Vec<(String, String)>, // <move id>- -> scene_id
+    new_layers: HashSet<String>,           // layers made earlier in this batch
 }
 
 impl RefResolver {
@@ -461,6 +462,7 @@ impl RefResolver {
             layer_order,
             move_ids: HashSet::new(),
             layer_prefixes: Vec::new(),
+            new_layers: HashSet::new(),
         }
     }
 
@@ -533,6 +535,7 @@ impl RefResolver {
     ) -> String {
         let id = id.into();
         self.removed_mut(RefKind::Layer).remove(&id);
+        self.new_layers.insert(id.clone());
         self.layers
             .insert(id.clone(), (scene_id.into(), name.into()));
         if !self.layer_order.contains(&id) {
@@ -757,6 +760,13 @@ impl RefResolver {
         let name_matches = self.match_by_name(kind, &lower);
         if name_matches.len() == 1 {
             return Ok(name_matches[0].clone());
+        }
+        // A name this edit has just given means the new layer, not an older one that shares it.
+        let mut made = name_matches
+            .iter()
+            .filter(|id| self.new_layers.contains(*id));
+        if let (Some(id), None) = (made.next(), made.next()) {
+            return Ok(id.clone());
         }
         if name_matches.len() > 1 {
             let codes: Vec<String> = name_matches.iter().map(|id| self.display_id(id)).collect();
