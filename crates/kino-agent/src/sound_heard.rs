@@ -13,6 +13,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -21,11 +22,14 @@ use kino_audio_plan::sfx::{
 };
 use kino_ml::embeddings::{CLAP_MODEL, ClapEmbedder, ClapModelPaths, decode_vector, dot};
 use kino_ml::onnx::OnnxRuntimeManager;
+use kino_ml::transcribe::WhisperModelSpec;
 use serde_json::Value;
 
 /// A file this long or longer is music or a voice, not an effect: it is not heard here.
 pub(crate) const HEARD_MAX_SECONDS: f64 = 10.0;
 const SOUND_HEARD_LIMIT: usize = 64;
+/// A longer sound is heard in this many stretches at most.
+const WINDOWS: usize = 3;
 /// The decode rate of a heard file (`decode(file, {sampleRate: 44100})`).
 const RATE: u32 = 44_100;
 /// A hearing that takes longer is given up (the answer then has no `heard`).
@@ -106,9 +110,125 @@ fn clap_paths(data_dir: &Path) -> Option<ClapModelPaths> {
     .find(|p| p.audio_model.is_file())
 }
 
-/// Whether CLAP's audio half, which names what a sound is like, is installed.
-pub(crate) fn ear_installed(data_dir: &Path) -> bool {
-    clap_paths(data_dir).is_some()
+/// CLAP's audio half in its small form (34 MB): what `ear` fetches.
+const EAR_MODEL: WhisperModelSpec<'static> = WhisperModelSpec {
+    file: "audio_model_quantized.onnx",
+    url: "https://huggingface.co/Xenova/clap-htsat-unfused/resolve/main/onnx/audio_model_quantized.onnx",
+    bytes: 34_301_667,
+    sha256: "3fcff2c8824e7bcb83a983f2a49edab3b60cbcf4872ac70efee517355173bd1f",
+};
+/// The download runs or is done; one that failed is tried again by the next sound.
+static EAR_FETCH: AtomicBool = AtomicBool::new(false);
+
+/// The ear model, which names what a sound is like.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ear {
+    Ready,
+    /// The ONNX Runtime library that runs it is not on this computer; kino cannot fetch that.
+    NoLibrary,
+    /// The model is not here; its download started now.
+    Fetching,
+    /// The model is not here and no download was started now.
+    NoModel,
+}
+
+/// Whether the ear model can be used. With its library here and the model not, its download
+/// starts in the background (never from a test, offline or with KINO_MUSIC_DOWNLOAD=0).
+pub(crate) fn ear(data_dir: &Path, no_outside: bool) -> Ear {
+    if kino_ml::onnx::discover_onnx_dylib(&[data_dir.to_path_buf()]).is_none() {
+        return Ear::NoLibrary;
+    }
+    if clap_paths(data_dir).is_some() {
+        return Ear::Ready;
+    }
+    let off = std::env::var("KINO_MUSIC_DOWNLOAD").is_ok_and(|v| v == "0");
+    if cfg!(test) || no_outside || off || EAR_FETCH.swap(true, Ordering::Relaxed) {
+        return Ear::NoModel;
+    }
+    let folder = data_dir.join("models/hf/Xenova/clap-htsat-unfused/onnx");
+    crate::background::spawn(async move {
+        if crate::transcripts::fetch_model(&folder, EAR_MODEL)
+            .await
+            .is_err()
+        {
+            EAR_FETCH.store(false, Ordering::Relaxed);
+        }
+    });
+    Ear::Fetching
+}
+
+/// The stretches of a sound the ear model hears, in seconds: all of a short one, else up to
+/// `WINDOWS` of at most 10 s around the strongest starts (`sharp_starts`), then in the longest
+/// stretches without one, in order.
+fn windows(starts: &[(usize, f32)], seconds: f64) -> Vec<(f64, f64)> {
+    if seconds <= HEARD_MAX_SECONDS {
+        return vec![(0.0, seconds)];
+    }
+    let mut strongest = starts.to_vec();
+    strongest.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (tick, _) in strongest {
+        let start = tick as f64 / 100.0;
+        if out.iter().any(|(from, to)| (*from..*to).contains(&start)) {
+            continue;
+        }
+        let mut from = (start - 0.5).min(seconds - 2.0).max(0.0);
+        let mut to = (from + HEARD_MAX_SECONDS).min(seconds);
+        for (a, b) in &out {
+            if *b <= start {
+                from = from.max(*b);
+            } else {
+                to = to.min(*a);
+            }
+        }
+        out.push((from, to));
+        if out.len() == WINDOWS {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // What is left goes to the longest stretches with no such start (wind, a drone).
+    while out.len() < WINDOWS {
+        let ends = std::iter::once(0.0).chain(out.iter().map(|w| w.1));
+        let begins = (out.iter().map(|w| w.0)).chain(std::iter::once(seconds));
+        let gaps = ends.zip(begins).enumerate();
+        let Some((index, (from, to))) = gaps
+            .filter(|(_, (from, to))| to - from >= 2.0)
+            .max_by(|a, b| (a.1.1 - a.1.0).total_cmp(&(b.1.1 - b.1.0)))
+        else {
+            break;
+        };
+        out.insert(index, (from, to.min(from + HEARD_MAX_SECONDS)));
+    }
+    out
+}
+
+/// The labels nearest each heard stretch of a sound: `[[from, to, [[label, score], ...]], ...]`,
+/// or None when the ear model did not answer.
+fn nearest_now(data_dir: &Path, file: &Path) -> Option<Value> {
+    let samples = crate::audio_measure::decode_mono_at(file, RATE).ok()?;
+    let hz = f64::from(RATE);
+    let seconds = samples.len() as f64 / hz;
+    let starts = if seconds > HEARD_MAX_SECONDS {
+        crate::sound_code::sharp_starts(&samples, RATE as usize)
+    } else {
+        Vec::new()
+    };
+    let heard: Vec<Value> = windows(&starts, seconds)
+        .into_iter()
+        .filter_map(|(from, to)| {
+            let part = (from * hz) as usize..((to * hz) as usize).min(samples.len());
+            let labels = top_labels(&clap_vector(data_dir, samples.get(part)?)?);
+            (!labels.is_empty()).then(|| serde_json::json!([from, to, labels]))
+        })
+        .collect();
+    (!heard.is_empty()).then_some(Value::Array(heard))
+}
+
+/// `nearest_now`, once per file.
+pub(crate) async fn nearest_sounds(data_dir: &Path, file: &Path) -> Option<Value> {
+    let key = format!("nearest:{}", key_of(file)?);
+    kept_or(key, data_dir, file, nearest_now).await
 }
 
 /// Whether CLAP's text half (model and tokenizer) is installed, so words can be embedded.
@@ -172,7 +292,16 @@ fn key_of(file: &Path) -> Option<String> {
 /// The heard record of a sound file on disk, measured once per size and modified time; `None`
 /// when it cannot be decoded or measured in time.
 pub(crate) async fn heard_file(data_dir: &Path, file: &Path) -> Option<Value> {
-    let key = key_of(file)?;
+    kept_or(key_of(file)?, data_dir, file, hear_now).await
+}
+
+/// The kept answer for `key`, else what `work` hears in the file now.
+async fn kept_or(
+    key: String,
+    data_dir: &Path,
+    file: &Path,
+    work: fn(&Path, &Path) -> Option<Value>,
+) -> Option<Value> {
     let kept = |key: &str| {
         KEPT.lock().ok().and_then(|list| {
             list.iter()
@@ -198,7 +327,7 @@ pub(crate) async fn heard_file(data_dir: &Path, file: &Path) -> Option<Value> {
             unsafe {
                 libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
             }
-            let _ = tx.send(hear_now(&data_dir, &path));
+            let _ = tx.send(work(&data_dir, &path));
         });
     if started.is_err() {
         return None;
@@ -217,6 +346,32 @@ pub(crate) async fn heard_file(data_dir: &Path, file: &Path) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_sound_is_heard_around_its_strongest_starts() {
+        assert_eq!(windows(&[(20, 1.0)], 4.0), [(0.0, 4.0)]);
+        // Three stretches of at most 10 s that never overlap, in order; the weakest start is left out.
+        let starts = [
+            (100, 0.4),
+            (1_250, 0.9),
+            (1_300, 0.8),
+            (2_990, 0.7),
+            (4_000, 0.3),
+        ];
+        assert_eq!(
+            windows(&starts, 41.0),
+            [(0.5, 10.5), (12.0, 22.0), (29.4, 39.4)]
+        );
+        // One right before another is cut short where the other begins.
+        assert_eq!(
+            windows(&[(700, 0.5), (1_250, 0.9)], 30.0),
+            [(6.5, 12.0), (12.0, 22.0), (22.0, 30.0)]
+        );
+        assert_eq!(
+            windows(&[], 25.0),
+            [(0.0, 10.0), (10.0, 20.0), (20.0, 25.0)]
+        );
+    }
 
     #[tokio::test]
     async fn a_short_file_is_heard_once_with_its_facts() {

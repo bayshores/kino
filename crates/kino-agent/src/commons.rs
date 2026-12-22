@@ -6,7 +6,8 @@
 //!   again, downloads it (never more than 1080p: Commons offers smaller transcodes) and adds it to
 //!   the media library with its author and license as its credit.
 //! - A refused request (HTTP 429 or 5xx, a web page instead of data, an API error) is said
-//!   plainly. A Retry-After of at most [`SHORT_WAIT_SECONDS`] is waited out once.
+//!   plainly. A busy answer is tried again after a growing wait ([`WAITS`]), or after the wait
+//!   Commons asks for when that is at most [`SHORT_WAIT_SECONDS`].
 //! - No personal details: the requests carry kino's own agent name and the search words only.
 
 use std::sync::Mutex;
@@ -21,6 +22,16 @@ const API: &str = "https://commons.wikimedia.org/w/api.php";
 const FILE_HOST: &str = "upload.wikimedia.org";
 const USER_AGENT: &str = "kino (https://github.com/bayshores/kino)";
 const SHORT_WAIT_SECONDS: u64 = 10;
+/// The seconds waited before each new try of a busy request.
+const WAITS: [u64; 4] = [1, 2, 4, 6];
+/// The most one request waits in all.
+const WAIT_IN_ALL: u64 = 20;
+/// A test waits no real seconds.
+const SECOND: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
+/// The width of a clip's small picture (one of the sizes Commons keeps ready).
+const THUMB_WIDTH: &str = "330";
+/// Sounds asked for, so that the best fits can be picked.
+const SOUNDS_ASKED: usize = 30;
 /// The words an import or search needs from each file's record.
 const PROPS: [(&str, &str); 5] = [
     ("action", "query"),
@@ -29,7 +40,7 @@ const PROPS: [(&str, &str); 5] = [
     ("viprop", "url|size|mime|extmetadata|derivatives"),
     (
         "viextmetadatafilter",
-        "LicenseShortName|LicenseUrl|Artist|Categories",
+        "LicenseShortName|LicenseUrl|Artist|Categories|ImageDescription",
     ),
 ];
 
@@ -75,6 +86,12 @@ struct CommonsFile {
     page: String,
     url: String,
     ending: &'static str,
+    /// Its description, in plain words.
+    about: String,
+    /// One word said for a dictionary, not a recording of the thing.
+    spoken_word: bool,
+    /// Its small picture, when asked for.
+    thumb: Option<String>,
 }
 
 /// An HTML field (`Artist`) as plain words.
@@ -219,6 +236,13 @@ fn file_of(page: &Value, audio: bool) -> Result<CommonsFile, &'static str> {
             .to_string(),
         url,
         ending,
+        about: plain(meta("ImageDescription")),
+        spoken_word: title.starts_with("LL-Q")
+            || meta("Categories").to_lowercase().contains("pronunciation"),
+        thumb: info
+            .get("thumburl")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -233,58 +257,91 @@ fn pages_of(body: &Value) -> Vec<&Value> {
     pages
 }
 
-/// One GET with kino's agent name; a short Retry-After is waited out once.
-async fn get(url: &str, longest: Duration) -> Result<reqwest::Response, Refused> {
+/// What one request came to when it gave nothing.
+enum Trouble {
+    /// Commons is busy for now: what to say when it stays so, and the wait it asked for.
+    Busy(Refused, Option<u64>),
+    No(Refused),
+}
+
+/// Makes a request again while Commons is busy, after a growing wait (or the wait it asked
+/// for), until [`WAITS`] is used up.
+async fn patiently<T, F>(request: impl Fn() -> F) -> Result<T, Refused>
+where
+    F: Future<Output = Result<T, Trouble>>,
+{
+    let mut waits = WAITS.iter();
+    let mut waited = 0;
+    loop {
+        let (why, after) = match request().await {
+            Ok(answer) => return Ok(answer),
+            Err(Trouble::No(why)) => return Err(why),
+            Err(Trouble::Busy(why, after)) => (why, after),
+        };
+        let Some(&wait) = waits.next() else {
+            return Err(why);
+        };
+        let wait = match after {
+            Some(asked) if asked > SHORT_WAIT_SECONDS => return Err(why),
+            Some(asked) => asked.max(wait),
+            None => wait,
+        };
+        waited += wait;
+        if waited > WAIT_IN_ALL {
+            return Err(why);
+        }
+        tokio::time::sleep(SECOND * wait as u32).await;
+    }
+}
+
+/// One GET with kino's agent name.
+async fn get_once(url: &str, longest: Duration) -> Result<reqwest::Response, Trouble> {
     let unreachable = |e: reqwest::Error| {
-        Refused(
+        Trouble::No(Refused(
             "failed",
             format!("Wikimedia Commons could not be reached ({e})."),
-        )
+        ))
     };
     let client = reqwest::Client::builder()
         .timeout(longest)
         .user_agent(USER_AGENT)
         .build()
         .map_err(unreachable)?;
-    let mut waited = false;
-    loop {
-        let response = client.get(url).send().await.map_err(unreachable)?;
-        let status = response.status().as_u16();
-        if response.status().is_success() {
-            return Ok(response);
-        }
-        let after = response
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok());
-        match after {
-            Some(wait) if !waited && wait <= SHORT_WAIT_SECONDS => {
-                waited = true;
-                tokio::time::sleep(Duration::from_secs(wait)).await;
-            }
-            Some(wait) => {
-                return Err(Refused(
-                    "rate_limited",
-                    format!(
-                        "Wikimedia Commons asked kino to wait {wait} s (HTTP {status}). Make the same call after that."
-                    ),
-                ));
-            }
-            None if status == 429 => {
-                return Err(Refused(
-                    "rate_limited",
-                    "Wikimedia Commons got too many requests (HTTP 429) and gave no wait time. Make the same call in a minute.".to_string(),
-                ));
-            }
-            None => {
-                return Err(Refused(
-                    "site_error",
-                    format!("Wikimedia Commons answered HTTP {status}. Try again later."),
-                ));
-            }
-        }
+    let response = client.get(url).send().await.map_err(unreachable)?;
+    if response.status().is_success() {
+        return Ok(response);
     }
+    let status = response.status().as_u16();
+    let after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let why = match after {
+        Some(wait) => Refused(
+            "rate_limited",
+            format!(
+                "Wikimedia Commons asked kino to wait {wait} s (HTTP {status}). Make the same call after that."
+            ),
+        ),
+        None if status == 429 => Refused(
+            "rate_limited",
+            "Wikimedia Commons got too many requests (HTTP 429) and gave no wait time. Make the same call in a minute.".to_string(),
+        ),
+        None => Refused(
+            "site_error",
+            format!("Wikimedia Commons answered HTTP {status}. Try again later."),
+        ),
+    };
+    Err(if after.is_some() || status == 429 || status >= 500 {
+        Trouble::Busy(why, after)
+    } else {
+        Trouble::No(why)
+    })
+}
+
+async fn get(url: &str, longest: Duration) -> Result<reqwest::Response, Refused> {
+    patiently(|| get_once(url, longest)).await
 }
 
 /// One API question's answer as data.
@@ -293,33 +350,81 @@ async fn ask(pairs: &[(&str, &str)]) -> Result<Value, Refused> {
         .map_err(|e| Refused("failed", format!("Bad Commons address ({e}).")))?;
     url.query_pairs_mut()
         .extend_pairs(PROPS.iter().chain(pairs));
-    let response = get(url.as_str(), Duration::from_secs(20)).await?;
+    patiently(|| ask_once(url.as_str())).await
+}
+
+async fn ask_once(url: &str) -> Result<Value, Trouble> {
+    let response = get_once(url, Duration::from_secs(20)).await?;
     let status = response.status().as_u16();
     let text = response.text().await.map_err(|e| {
-        Refused(
+        Trouble::No(Refused(
             "failed",
             format!("Wikimedia Commons stopped answering ({e})."),
-        )
+        ))
     })?;
     let body: Value = serde_json::from_str(&text).map_err(|_| {
-        Refused(
+        Trouble::No(Refused(
             "site_error",
             format!(
                 "Wikimedia Commons sent a web page instead of data (HTTP {status}). Try again later."
             ),
-        )
+        ))
     })?;
-    if let Some(error) = body.get("error") {
-        let said = error
-            .get("info")
-            .and_then(Value::as_str)
-            .unwrap_or("an error");
-        return Err(Refused(
-            "site_error",
-            format!("Wikimedia Commons answered: {said}"),
+    let Some(error) = body.get("error") else {
+        return Ok(body);
+    };
+    let word = |key: &str| error.get(key).and_then(Value::as_str);
+    let code = word("code").unwrap_or_default();
+    // Its search says "too busy" in an answer that is otherwise fine (HTTP 200).
+    if code.contains("busy") || ["maxlag", "ratelimited", "readonly"].contains(&code) {
+        return Err(Trouble::Busy(
+            Refused(
+                "rate_limited",
+                "Wikimedia Commons search stayed too busy after several tries. Make the same call in a minute.".to_string(),
+            ),
+            None,
         ));
     }
-    Ok(body)
+    Err(Trouble::No(Refused(
+        "site_error",
+        format!(
+            "Wikimedia Commons answered: {}",
+            word("info").unwrap_or("an error")
+        ),
+    )))
+}
+
+/// How well a sound fits the search: the share of its words in the title (counted twice) and in
+/// the description, then how far its length is from what is wanted. Higher is better. One spoken
+/// word, which Commons has by the thousand, comes after recordings of the thing itself.
+fn sound_fit(file: &CommonsFile, words: &[String], wanted: Option<f64>) -> (bool, u32, i64) {
+    let tokens = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let hits = |text: &str| {
+        let said = tokens(text);
+        let one = |word: &&String| {
+            // "waves" finds "wave", and "rain" finds "rainfall".
+            let stem = word.strip_suffix('s').filter(|s| s.len() > 2);
+            let stem = stem.unwrap_or(word.as_str());
+            said.iter().any(|w| w.starts_with(stem))
+        };
+        words.iter().filter(one).count() as u32
+    };
+    // Without a wanted length, anything a scene can use whole fits; a long take fits less.
+    let off = match wanted {
+        Some(wanted) => (file.seconds.max(0.05) / wanted.max(0.05)).ln().abs(),
+        None => (file.seconds / 30.0).max(1.0).ln(),
+    };
+    (
+        !file.spoken_word,
+        hits(&file.title) * 2 + hits(&file.about),
+        -(off * 100.0) as i64,
+    )
 }
 
 fn clock(seconds: f64) -> String {
@@ -379,15 +484,17 @@ pub(crate) async fn search(
         .map_or(6, |n| n.clamp(1.0, 15.0) as usize);
     let asked = format!("filetype:{} {words}", if audio { "audio" } else { "video" });
     // More than asked for: some are left out.
-    let wanted = (limit + 6).to_string();
-    let body = match ask(&[
+    let wanted = if audio { SOUNDS_ASKED } else { limit + 6 }.to_string();
+    let mut question = vec![
         ("generator", "search"),
         ("gsrnamespace", "6"),
-        ("gsrlimit", &wanted),
-        ("gsrsearch", &asked),
-    ])
-    .await
-    {
+        ("gsrlimit", wanted.as_str()),
+        ("gsrsearch", asked.as_str()),
+    ];
+    if !audio {
+        question.push(("viurlwidth", THUMB_WIDTH));
+    }
+    let body = match ask(&question).await {
         Ok(body) => body,
         Err(Refused(code, message)) => return Ok(ToolResponse::error(code, message)),
     };
@@ -395,11 +502,22 @@ pub(crate) async fn search(
     let mut files = Vec::new();
     for page in pages_of(&body) {
         match file_of(page, audio) {
-            Ok(file) if files.len() < limit => files.push(file),
+            Ok(file) => files.push(file),
             Err("AI-made") => ai += 1,
             _ => {}
         }
     }
+    if audio {
+        let number = |key: &str| crate::footage_finder::number(input.get(key));
+        let length = number("seconds").or_else(|| number("max_seconds"));
+        let words: Vec<String> = words
+            .to_lowercase()
+            .split(' ')
+            .map(str::to_string)
+            .collect();
+        files.sort_by_key(|file| std::cmp::Reverse(sound_fit(file, &words, length)));
+    }
+    files.truncate(limit);
     let left_out = match ai {
         0 => String::new(),
         n => format!(" {n} AI-made left out."),
@@ -426,11 +544,24 @@ pub(crate) async fn search(
                 "license": f.license, "author": f.author, "page": f.page })
         })
         .collect();
-    Ok(ToolResponse::ok(
+    let mut answer = ToolResponse::ok(
         json!({ "topic": topic, "query": words, "results": results }),
         lines.join("\n"),
     )
-    .with_next(import_call(files[0].page_id)))
+    .with_next(import_call(files[0].page_id));
+    let pictures = files
+        .into_iter()
+        .filter_map(|file| {
+            Some(crate::found_sheet::Found {
+                code: format!("commons:{}", file.page_id),
+                pictures: vec![file.thumb?],
+            })
+        })
+        .collect::<Vec<_>>();
+    if !pictures.is_empty() {
+        crate::found_sheet::attach(svc, input, &mut answer, pictures).await;
+    }
+    Ok(answer)
 }
 
 fn percent_decoded(text: &str) -> String {
@@ -689,6 +820,38 @@ mod tests {
             assert_eq!(file_of(&page(ai, 1280, 720), false).err(), Some("AI-made"));
         }
         assert!(!ai_made("Videos of Sora|Aircraft made in Italy"));
+    }
+
+    #[test]
+    fn sounds_rank_by_the_words_they_match_and_then_by_length() {
+        let sound = |id: u64, title: &str, about: &str, seconds: f64| {
+            let mut page = page("", 1280, 720);
+            page["pageid"] = json!(id);
+            page["title"] = json!(format!("File:{title}.wav"));
+            page["videoinfo"][0]["url"] = json!("https://upload.wikimedia.org/a/ab/s.wav");
+            page["videoinfo"][0]["duration"] = json!(seconds);
+            page["videoinfo"][0]["extmetadata"]["ImageDescription"] = json!({ "value": about });
+            file_of(&page, true).expect("kept")
+        };
+        let mut found = [
+            sound(1, "LL-Q1860 (eng)-Vealhurl-door slam", "", 1.0),
+            sound(2, "Interview", "a door is mentioned", 1800.0),
+            sound(3, "Slamming doors", "an old house", 400.0),
+            sound(4, "Door slam", "<i>one</i> wooden door", 2.0),
+        ];
+        let words = ["door".to_string(), "slams".to_string()];
+        let mut order = |wanted| -> Vec<u64> {
+            found.sort_by_key(|file| std::cmp::Reverse(sound_fit(file, &words, wanted)));
+            found.iter().map(|file| file.page_id).collect()
+        };
+        assert_eq!(order(None), [4, 3, 2, 1]);
+        // The same words: the length asked for decides.
+        found[0].about.clear();
+        let mut order = |wanted| -> u64 {
+            found.sort_by_key(|file| std::cmp::Reverse(sound_fit(file, &words, wanted)));
+            found[0].page_id
+        };
+        assert_eq!((order(Some(300.0)), order(Some(3.0))), (3, 4));
     }
 
     #[test]

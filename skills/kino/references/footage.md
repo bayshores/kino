@@ -10,7 +10,7 @@ Read when the person wants supplementary clips. kino searches Wikimedia Commons 
 {"tool":"project","action":"import","file":"F1","options":{"shots":[1,2]}}
 ```
 
-Commons answers one line per clip (`commons:<id>`, title, length, size, license, author); `project {action:"import", file:"commons:<id>"}` adds it at 1080p or less with its credit (a Commons file page or file link works too; `.ogv` becomes MP4). Files Commons marks AI-made are left out.
+Commons answers one line per clip (`commons:<id>`, title, length, size, license, author); `project {action:"import", file:"commons:<id>"}` adds it at 1080p or less with its credit (a Commons file page or file link works too; `.ogv` becomes MP4). Files Commons marks AI-made are left out. Both searches come with one picture of the results, each tile marked with its code: look before you import or scan.
 
 1. `search`: Wikimedia Commons by default, or `source:"youtube"` when asked (up to 10 videos, `F1`, `F2`...). Edits, reactions, reviews, live and members-only drop; likely edits list last. `want` is saved.
 2. `scan` (`"top"`, `"F2"` or `"yt:<id>"`): downloads a 360p copy of the parts worth seeing (8 min; its most replayed parts and the chapters your words name; `from`/`to` one stretch; `whole:true` up to 30 min), then lists the 12 best shots. A scan past about 50 s answers with progress: send the call again. Saved shots rank against the newest `want`.

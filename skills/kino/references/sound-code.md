@@ -40,9 +40,9 @@ or crowd, a real recording is better: `library {topic:"inspire", kind:"sounds"}`
 
 ## Read the answer
 
-You cannot hear it, so the receipt says what came out: the nearest sounds by ear model (when the CLAP
-model is on this Mac and the sound is at most 10 s; else it says which of the two), sharp starts in
-scene seconds, level and brightness along the time, and with `watch` the motion and light `pic` gave.
+You cannot hear it, so the receipt says what came out: the nearest sounds by ear model (a
+sound over 10 s in up to three stretches, each with its time; without the model the project's first
+sound says how to get it), sharp starts in scene seconds, level and brightness along the time, and with `watch` the motion and light `pic` gave.
 Starts should fall on what is seen. A level that stays flat while the picture changes, or silence where
 it moves, means the numbers fed to it are too big or too small. Then see it with the rest:
 `look {mode:"audio", from?, to?, layer?}` draws the frames, every pitch of the mix under them, and a row

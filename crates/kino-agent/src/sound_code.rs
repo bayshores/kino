@@ -197,12 +197,15 @@ pub(crate) async fn apply(
             let _ = write!(hex, "{byte:02x}");
             hex
         });
-    let known = (svc.media().read_all_records().unwrap_or_default())
-        .into_iter()
-        .find(|r| {
-            r.extra.get("soundKey").and_then(Value::as_str) == Some(&key)
-                && svc.media().media_path(&r.id).is_file()
-        });
+    let records = svc.media().read_all_records().unwrap_or_default();
+    // What the project's first made sound says about the ear model is not said again.
+    let first = !(records.iter()).any(|r| {
+        r.extra.contains_key("soundKey") && r.project_id.as_deref() == Some(doc.id.as_str())
+    });
+    let known = (records.into_iter()).find(|r| {
+        r.extra.get("soundKey").and_then(Value::as_str) == Some(&key)
+            && svc.media().media_path(&r.id).is_file()
+    });
     let mut notes = Vec::new();
     if let Some(picture) = &picture {
         notes.push(shown(picture, at));
@@ -227,7 +230,7 @@ pub(crate) async fn apply(
         }
     };
     let file = svc.media().media_path(&record.id);
-    notes.push(heard(svc, file, at, dur).await);
+    notes.push(heard(svc, file, at, dur, first).await);
 
     let mut kept =
         json!({ "code": code, "dur": dur, "params": params, "inputs": inputs, "watch": watch });
@@ -808,25 +811,42 @@ async fn save(
 
 /// What an agent that cannot listen needs to know: its level, what it resembles, when it hits,
 /// and how loud and how bright it is along the way.
-async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64) -> String {
-    let labels = if dur <= crate::sound_heard::HEARD_MAX_SECONDS {
-        crate::sound_heard::heard_file(&svc.config().data_dir, &file).await
-    } else {
-        None
+async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool) -> String {
+    use crate::sound_heard::{Ear, ear, nearest_sounds};
+    let config = svc.config();
+    let ear = ear(&config.data_dir, config.no_outside);
+    let labels = match ear {
+        Ear::Ready => nearest_sounds(&config.data_dir, &file).await,
+        _ => None,
     };
     let mut parts = vec![format!("{} s at {} s", round(dur), round(at))];
-    let clap = (labels.as_ref())
-        .and_then(|h| h["clap"].as_array())
-        .into_iter()
+    let stretches: Vec<&Value> = (labels.as_ref().and_then(Value::as_array).into_iter())
         .flatten()
-        .filter_map(|pair| Some(format!("{} {}", pair[0].as_str()?, pair[1])))
-        .collect::<Vec<_>>();
+        .collect();
+    let clap: Vec<String> = (stretches.iter())
+        .map(|one| {
+            let near: Vec<String> = (one[2].as_array().into_iter().flatten())
+                .filter_map(|pair| Some(format!("{} {}", pair[0].as_str()?, pair[1])))
+                .collect();
+            let near = near.join(", ");
+            if stretches.len() == 1 && dur <= crate::sound_heard::HEARD_MAX_SECONDS {
+                return near;
+            }
+            let time = |v: &Value| ((at + v.as_f64().unwrap_or(0.0)) * 10.0).round() / 10.0;
+            format!("{}-{} s {near}", time(&one[0]), time(&one[1]))
+        })
+        .collect();
     if !clap.is_empty() {
-        parts.push(format!("nearest sounds: {}", clap.join(", ")));
-    } else if dur > crate::sound_heard::HEARD_MAX_SECONDS {
-        parts.push("no nearest sounds: the ear model takes up to 10 s".to_string());
-    } else if !crate::sound_heard::ear_installed(&svc.config().data_dir) {
-        parts.push("no nearest sounds: the ear model (CLAP) is not installed".to_string());
+        parts.push(format!("nearest sounds: {}", clap.join("; ")));
+    }
+    match ear {
+        Ear::NoLibrary if first => parts.push(
+            "to be told the nearest sounds, `brew install onnxruntime` once (kino fetches the ear model itself)".into(),
+        ),
+        Ear::Fetching => parts.push(
+            "the ear model is being fetched (34 MB): the next make_sound names the nearest sounds".into(),
+        ),
+        _ => {}
     }
     let measured = tokio::task::spawn_blocking(move || {
         crate::audio_measure::decode_mono_at(&file, 24_000).map(|samples| course(&samples, at))
