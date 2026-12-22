@@ -203,10 +203,11 @@ pub(crate) fn taken_over(layer: &Layer, effect: &EffectAnimation) -> bool {
     })
 }
 
-/// The receipt's line for each program an edit added, or gave a new end, that stops while its
-/// layer is still on screen: from there on the layer is drawn as it is without it.
+/// The receipt's line for each program an edit added, or gave a new span, that stops while its
+/// layer is still on screen (from there on the layer is drawn as it is without it) or began before
+/// the layer came on, so part of it is never seen.
 pub(crate) fn early_ends(before: &Document, after: &Document) -> Vec<String> {
-    let end = |e: &EffectAnimation| (e.start + e.duration, runs_on(e), e.keep_still);
+    let end = |e: &EffectAnimation| (e.start, e.duration, runs_on(e), e.keep_still);
     let known: HashMap<&str, _> = (before.scenes.iter().flat_map(|s| &s.layers))
         .flat_map(|l| l.animations.iter())
         .filter_map(|a| match a {
@@ -217,10 +218,23 @@ pub(crate) fn early_ends(before: &Document, after: &Document) -> Vec<String> {
     let mut notes = Vec::new();
     for (scene, layer) in (after.scenes.iter()).flat_map(|s| s.layers.iter().map(move |l| (s, l))) {
         let shown = programs(layer).next().and_then(|_| seen(layer, scene));
-        let Some((_, gone)) = shown else {
+        let Some((on, gone)) = shown else {
             continue;
         };
         for effect in programs(layer) {
+            if effect.start < on - SHOWS
+                && !effect.inputs.contains_key(FROM_SHOT)
+                && known.get(effect.id.as_str()) != Some(&end(effect))
+            {
+                notes.push(format!(
+                    "{} starts at {} s but {} comes on at {} s, so its first {} s are never seen; start:\"layer\" runs it from there",
+                    effect.name,
+                    round(effect.start),
+                    layer.name,
+                    round(on),
+                    round(on - effect.start)
+                ));
+            }
             let to = effect.start + effect.duration;
             let stops = effect.keep_still == Some(KeepStill::Off)
                 && !runs_on(effect)
@@ -408,7 +422,16 @@ mod tests {
         (next.id, next.start, next.duration) = ("q".into(), 2.2, 3.8);
         assert!(early_ends(&before, &with(&[&made, &next])).is_empty());
         made.extra.insert("hold".into(), json!(true));
-        assert!(early_ends(&before, &with(&[&made])).is_empty());
+        let mut later = with(&[&made]);
+        assert!(early_ends(&before, &later).is_empty());
+        let layer = &mut later.scenes[0].layers[0];
+        layer.layer_type = LayerType::Video;
+        (layer.media_start, layer.media_duration) = (1.5, 4.0);
+        let said = early_ends(&before, &later);
+        assert!(
+            said[0].contains("its first 0.5 s are never seen"),
+            "{said:?}"
+        );
     }
 
     #[test]

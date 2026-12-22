@@ -2100,6 +2100,12 @@ fn resolve_start_value(raw: Option<&Value>, timing: &TimingContext<'_>) -> Resul
     resolve_at_value(val, timing).map_err(|e| OpsError::Operation(e.to_string()))
 }
 
+/// The second `layer` itself comes on screen, to the millisecond.
+fn comes_on(layer: &Layer, scene_duration: f64) -> f64 {
+    let (from, _) = shown_range(layer, scene_duration).unwrap_or((0.0, scene_duration));
+    (from * 1000.0).round() / 1000.0
+}
+
 /// `"layer"` and `"layer+0.4"`: seconds counted from when `layer` itself comes on screen.
 fn start_from_layer(raw: Option<&Value>, layer: &Layer, scene_duration: f64) -> Option<f64> {
     let offset = raw?.as_str()?.trim().strip_prefix("layer")?.trim();
@@ -2110,7 +2116,7 @@ fn start_from_layer(raw: Option<&Value>, layer: &Layer, scene_duration: f64) -> 
         }
         _ => return None,
     };
-    let (from, _) = shown_range(layer, scene_duration).unwrap_or((0.0, scene_duration));
+    let from = comes_on(layer, scene_duration);
     Some(((from + offset).max(0.0) * 1000.0).round() / 1000.0)
 }
 
@@ -2156,6 +2162,9 @@ pub fn add_layer_animation_with_context(
     } else {
         None
     };
+    // Left out, it starts when the layer comes on: from second 0 a later layer's would be over,
+    // or half done, before anyone sees it.
+    let start = resolved_op_start.unwrap_or_else(|| comes_on(layer, scene.duration));
 
     let mut added: Animation = if let Some(raw_val) = raw_anim_opt {
         let mut defaulted = with_animation_defaults(raw_val);
@@ -2169,6 +2178,11 @@ pub fn add_layer_animation_with_context(
             let st = start_of(Some(&raw_start))?;
             obj.insert("start".to_string(), Value::from(st));
         }
+        if raw_val.get("start").is_none()
+            && let Some(obj) = defaulted.as_object_mut()
+        {
+            obj.insert("start".to_string(), Value::from(start));
+        }
         let mut parsed: Animation = serde_json::from_value(defaulted)
             .map_err(|e| OpsError::Operation(format!("Invalid animation: {e}")))?;
         if let Animation::Effect(effect) = &mut parsed
@@ -2178,10 +2192,8 @@ pub fn add_layer_animation_with_context(
         }
         with_animation_id(&parsed, anim_id)
     } else if op.get("effect").and_then(Value::as_str) == Some(PROGRAM_EFFECT) {
-        let start = resolved_op_start.unwrap_or(0.0);
         Animation::Effect(crate::programs::create(scene, layer, op, start, anim_id)?)
     } else if let Some(effect_key) = op.get("effect").and_then(Value::as_str) {
-        let start = resolved_op_start.unwrap_or(0.0);
         let params: BTreeMap<String, Value> = op
             .get("parameters")
             .and_then(Value::as_object)
@@ -2200,7 +2212,6 @@ pub fn add_layer_animation_with_context(
             .get("preset")
             .and_then(Value::as_str)
             .unwrap_or("fade-in");
-        let start = resolved_op_start.unwrap_or(0.0);
         let mode = op.get("mode").and_then(Value::as_str);
         let params: BTreeMap<String, Value> = op
             .get("parameters")

@@ -271,8 +271,6 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
             // A font that arrives later changes the text already drawn.
             p.fonts.version().hash(&mut hash);
             p.opts.design.hash(&mut hash);
-            p.opts.blank_text.hash(&mut hash);
-            (p.out_w, p.out_h).hash(&mut hash);
             let known = hash.finish();
             p.scene_hash = Some(known);
             known
@@ -280,11 +278,13 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
     };
     let mut hash = DefaultHasher::new();
     (scene, kind, &node.id, &fx.operation_id).hash(&mut hash);
+    (p.out_w, p.out_h).hash(&mut hash);
     let change = fx.program.as_ref().is_some_and(|call| is_change(call));
+    let doc = p.shot.map(|shot| shot.doc).filter(|_| !change);
     for changed in [&p.opts.skip_effects, &p.opts.show_cut] {
-        let doc = p.shot.map(|shot| shot.doc).filter(|_| !change);
         effects_reaching(doc, &node.id, changed).hash(&mut hash);
     }
+    texts_reaching(doc, &node.id, &p.opts.blank_text).hash(&mut hash);
     (p.program_depth, &p.copies).hash(&mut hash);
     if kind == 1
         && let Some(laid) = p.camera.and_then(|c| c.laid)
@@ -297,23 +297,10 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
     hash.finish()
 }
 
-/// The effects of `changed` that can change what a program on layer `id` reads, so leaving out any
-/// other one keeps its state. A layer reaches every layer and component its own text names, and the
-/// layers inside it. What cannot be told apart counts, and so does a transition: it decides which
-/// layers are drawn at all.
-pub(crate) fn effects_reaching<'a>(
-    doc: Option<&Document>,
-    id: &str,
-    changed: &'a [String],
-) -> Vec<&'a String> {
-    let all = || changed.iter().collect();
-    if changed.is_empty() {
-        return Vec::new();
-    }
-    let Some(doc) = doc else {
-        return all();
-    };
-    let layers: Vec<(&Scene, &Layer, String)> = (doc.scenes.iter())
+/// Every layer, and whether a program on layer `id` can read it: a layer reaches every layer and
+/// component its own text names, and the layers inside it. `None` when that cannot be told.
+fn reached_from<'a>(doc: Option<&'a Document>, id: &str) -> Option<Vec<(&'a Layer, bool)>> {
+    let layers: Vec<(&Scene, &Layer, String)> = (doc?.scenes.iter())
         .flat_map(|scene| scene.layers.iter().map(move |layer| (scene, layer)))
         .map(|(scene, layer)| {
             let text = serde_json::to_string(layer).unwrap_or_default();
@@ -323,7 +310,7 @@ pub(crate) fn effects_reaching<'a>(
     let mut reached: Vec<bool> = layers.iter().map(|(_, l, _)| l.id == id).collect();
     let mut open: Vec<usize> = (0..layers.len()).filter(|&at| reached[at]).collect();
     if open.is_empty() {
-        return all();
+        return None;
     }
     while let Some(at) = open.pop() {
         let (_, from, text) = &layers[at];
@@ -338,8 +325,26 @@ pub(crate) fn effects_reaching<'a>(
             }
         }
     }
+    let known = layers.iter().zip(reached);
+    Some(known.map(|((_, layer, _), at)| (*layer, at)).collect())
+}
+
+/// The effects of `changed` that can change what a program on layer `id` reads, so leaving out any
+/// other one keeps its state. What cannot be told apart counts, and so does a transition: it
+/// decides which layers are drawn at all.
+pub(crate) fn effects_reaching<'a>(
+    doc: Option<&Document>,
+    id: &str,
+    changed: &'a [String],
+) -> Vec<&'a String> {
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    let Some(layers) = reached_from(doc, id) else {
+        return changed.iter().collect();
+    };
     let counts = |effect: &&String| {
-        let on = layers.iter().zip(&reached).find_map(|((_, layer, _), at)| {
+        let on = layers.iter().find_map(|(layer, at)| {
             let own = layer
                 .animations
                 .iter()
@@ -352,6 +357,26 @@ pub(crate) fn effects_reaching<'a>(
         })
     };
     changed.iter().filter(counts).collect()
+}
+
+/// The layers of `blank` a program on layer `id` can read, so checking whether some other text
+/// shows does not run its state again from the start.
+pub(crate) fn texts_reaching<'a>(
+    doc: Option<&Document>,
+    id: &str,
+    blank: &'a [String],
+) -> Vec<&'a String> {
+    if blank.is_empty() {
+        return Vec::new();
+    }
+    let Some(layers) = reached_from(doc, id) else {
+        return blank.iter().collect();
+    };
+    let read = |text: &&String| {
+        let on = layers.iter().find(|(layer, _)| layer.id == **text);
+        on.is_none_or(|(_, reached)| *reached)
+    };
+    blank.iter().filter(read).collect()
 }
 
 fn tree_at(p: &NodePassCtx<'_>, time: f64) -> Result<Option<Tree>, RenderError> {
@@ -990,8 +1015,39 @@ struct State {
     dots: Option<wgpu::BindGroup>,
 }
 
-/// Moves the program's state on to `target`, one step of its own clock at a time.
+/// Whether the steps of a program read a picture, which has the size of the frame being made.
+fn steps_read_pictures(ready: &ReadyProgram) -> bool {
+    let program = &ready.program;
+    // The first two are the frame's own numbers and the sampler.
+    let numbers = 0b11 | binding::STATES | (1 << binding::ROWS);
+    program.step_reads & !numbers != 0
+        || (program.step_moves | program.step_inks | program.step_rims) != 0
+        || program.header.bumps.on.is_some()
+}
+
+/// Moves the program's state on to `target`. Steps that read no picture run at the scene's own
+/// size, so a small check, a draft and the final share one state and move alike.
 fn run_steps(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    on: (&EvaluatedEffect, &ProgramCall),
+    ready: &ReadyProgram,
+    state: (u32, u32),
+    target: i64,
+) -> Result<State, RenderError> {
+    let frame = (p.out_w, p.out_h, p.raster_scale);
+    if !steps_read_pictures(ready) {
+        let whole = |side: f32| (side.round() as u32).max(1);
+        (p.out_w, p.out_h, p.raster_scale) = (whole(p.scene_w), whole(p.scene_h), 1.0);
+    }
+    let ran = run_ticks(p, enc, node, on, ready, state, target);
+    (p.out_w, p.out_h, p.raster_scale) = frame;
+    ran
+}
+
+/// One step of the program's own clock at a time, from the last one kept.
+fn run_ticks(
     p: &mut NodePassCtx<'_>,
     enc: &mut wgpu::CommandEncoder,
     node: &RenderNode,

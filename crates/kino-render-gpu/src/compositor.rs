@@ -49,7 +49,7 @@ mod programs;
 pub(crate) mod shutter;
 mod worlds;
 #[cfg(test)]
-pub(crate) use programs::effects_reaching;
+pub(crate) use programs::{effects_reaching, texts_reaching};
 
 /// Export dithering mode applied in the final finish pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

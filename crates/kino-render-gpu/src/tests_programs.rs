@@ -482,6 +482,9 @@ fn leaving_out_an_effect_restarts_only_the_states_it_reaches() {
     assert_eq!(reach("card"), ["on-dot"]);
     assert_eq!(reach("alone"), ["on-other"]);
     assert_eq!(reach("gone"), ids, "an unknown layer counts everything");
+    let blank = ["dot", "alone"].map(str::to_string);
+    let read = crate::compositor::texts_reaching(Some(&doc), "card", &blank);
+    assert_eq!(read, ["dot"], "blank text it never reads keeps its state");
 
     let without = |comp: &mut GpuCompositor, skip: &[String]| {
         let opts = RenderFrameOptions {

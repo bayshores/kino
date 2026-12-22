@@ -3,7 +3,7 @@
 
 use kino_schema::Document;
 
-use crate::compositor::GpuCompositor;
+use crate::compositor::{GpuCompositor, RenderFrameOptions};
 use crate::tests_programs::{draw, text_stage, text_stage_on};
 
 /// Position, speed (x, y, spin) and turn of each letter.
@@ -56,6 +56,39 @@ fn twelve_letters_in_a_box_come_to_rest_beside_each_other() {
         let speed = letter[2].hypot(letter[3]);
         assert!(speed < 1.0 && letter[4].abs() < 0.1, "at rest: {still:?}");
     }
+}
+
+#[test]
+fn a_small_frame_uses_the_same_simulation() {
+    let doc = text_stage("PILE UP", Some(DROP));
+    let (_, whole) = after(&doc, 1.0);
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    for width in [80, 320] {
+        let opts = RenderFrameOptions {
+            width: Some(width),
+            height: Some(width * 9 / 16),
+            ..RenderFrameOptions::default()
+        };
+        let scene = doc.scenes[0].id.as_str();
+        (comp.render_frame_rgba(&doc, scene, 1.0, &opts, None)).expect("draws");
+        // `dots_now` also holds that only one simulation is kept.
+        assert_eq!(letters(&comp), whole, "{width} wide");
+    }
+}
+
+#[test]
+fn a_jump_to_either_side_goes_on_from_the_nearest_kept_moment() {
+    let doc = text_stage("PILE UP", Some(DROP));
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    draw(&mut comp, &doc, 2.0).expect("draws");
+    let there = letters(&comp);
+    for time in [0.55, 2.0] {
+        draw(&mut comp, &doc, time).expect("draws");
+        // A GPU without a clock counts none.
+        let steps: u32 = comp.program_times().iter().map(|t| t.steps).sum();
+        assert!(steps <= 6 * 4, "{steps} steps to {time}");
+    }
+    assert_eq!(letters(&comp), there);
 }
 
 /// Letters that rain on an ellipse that slides to the right under them.

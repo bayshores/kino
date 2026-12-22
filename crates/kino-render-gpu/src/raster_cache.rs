@@ -838,8 +838,7 @@ fn compute_layer_padding(node: &RenderNode, fonts: Option<&FontRegistry>) -> (f3
                     if g.hidden {
                         continue;
                     }
-                    let placed = kino_text::outline::place_glyph_outline(g);
-                    if let Some(ink) = placed.ink_box {
+                    if let Some(ink) = kino_text::outline::placed_ink(g) {
                         let x0 = line.x + ink.x - stroke_margin;
                         let y0 = line.y + ink.y - stroke_margin;
                         let x1 = line.x + ink.x + ink.width + stroke_margin;
@@ -1633,9 +1632,8 @@ fn draw_glyph_slice(
         if glyph.outline.contours.is_empty() {
             continue;
         }
-        let placed = kino_text::outline::place_glyph_outline(glyph);
         let mut pb = PathBuilder::new();
-        for c in &placed.contours {
+        for c in &kino_text::outline::placed_contours(glyph) {
             pb.move_to(c.start[0] as f32, c.start[1] as f32);
             for seg in &c.segments {
                 pb.cubic_to(

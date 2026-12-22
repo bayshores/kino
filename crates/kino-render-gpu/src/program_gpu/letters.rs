@@ -286,9 +286,7 @@ fn ink_of(unit: &RenderTextUnit) -> Option<[f64; 4]> {
                     ..
                 },
             ) => Some([glyph.x + x, glyph.y + y, *width, *height]),
-            _ => kino_text::outline::place_glyph_outline(glyph)
-                .ink_box
-                .map(|i| [i.x, i.y, i.width, i.height]),
+            _ => kino_text::outline::placed_ink(glyph).map(|i| [i.x, i.y, i.width, i.height]),
         };
         let Some([x, y, w, h]) = ink.filter(|i| i[2] > 0.0 || i[3] > 0.0) else {
             continue;

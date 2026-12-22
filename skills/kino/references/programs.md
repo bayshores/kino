@@ -5,7 +5,7 @@ script layer. Use it whenever the idea is a thing the catalog does not have. Wri
 picture does in this film; do not start from a named effect.
 
 ```json
-{"op":"add_animation","layer":"title","effect":"program","name":"ink bleed","start":0,
+{"op":"add_animation","layer":"title","effect":"program","name":"ink bleed",
  "code":"<WGSL>","params":{"heat":2},"inputs":{"clip":"L3"}}
 ```
 
@@ -65,7 +65,7 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 
 ## What it can read
 
-- Given: `time` (seconds since its start), `progress` 0..1, `duration`, `frame`, `seed`, `size`
+- Given: `time` (seconds since its `start`; without one it starts when the layer comes on), `progress` 0..1, `duration`, `frame`, `seed`, `size`
   (this layer, scene units), `aspect`, `cell` (one pixel in uv), `copy`, `copies`.
 - uv belongs to the layer, not to the canvas: on a layer at x -329, `uv * size` is 329 px off. `on_canvas(uv)` is the
   point in scene pixels, as you place layers, and `from_canvas(vec2f(960.0, 540.0))` the uv of a scene point.

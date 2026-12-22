@@ -48,6 +48,9 @@ const KEPT_GRIDS: usize = 8;
 const KEPT_LISTS: usize = 32;
 /// Bytes of simulation states kept per compositor, oldest out first.
 const KEPT_STATE_BYTES: u64 = 384 * 1024 * 1024;
+/// A state up to this many bytes is kept ten times a second, larger ones once: a check that jumps
+/// around in time then replays a few ticks, not half a second.
+const SMALL_STATE_BYTES: u64 = 256 * 1024;
 /// Bytes of earlier and later frames kept per compositor, and the most one program's take: longer
 /// ones hold smaller frames.
 const KEPT_PASTS_BYTES: u64 = 1024 * 1024 * 1024;
@@ -970,7 +973,7 @@ impl ProgramStore {
     }
 
     /// Takes a simulation out to move it on, making it when it is new. Its state is at or before
-    /// `tick` afterwards: a jump back returns to the nearest kept copy.
+    /// `tick` afterwards: a jump goes to the nearest kept copy before it.
     pub(crate) fn take_sim(
         &mut self,
         device: &wgpu::Device,
@@ -992,9 +995,10 @@ impl ProgramStore {
             looks_back: false,
             used: 0,
         });
-        if sim.tick > tick {
-            sim.looks_back = true;
-            let back = sim.kept.range(..=tick).next_back();
+        let back = sim.kept.range(..=tick).next_back();
+        let ahead = back.is_some_and(|(at, _)| *at > sim.tick);
+        if sim.tick > tick || ahead {
+            sim.looks_back |= !ahead;
             if let Some(flock) = &sim.flock {
                 flock.return_to(enc, back.and_then(|(_, (_, _, dots))| dots.as_ref()));
             }
@@ -1014,8 +1018,8 @@ impl ProgramStore {
         sim
     }
 
-    /// Keeps a copy of the state for later jumps back: every `second` ticks, and the last few of
-    /// a state that is read a little behind.
+    /// Keeps a copy of the state for later jumps back: every `second` ticks (ten times as often when
+    /// it is small), and the last few of a state that is read a little behind.
     pub(crate) fn keep_copy(
         &self,
         device: &wgpu::Device,
@@ -1023,13 +1027,19 @@ impl ProgramStore {
         sim: &mut Sim,
         second: i64,
     ) {
-        let whole = sim.tick % second == 0;
+        let pixels = u64::from(sim.now.width) * u64::from(sim.now.height) * 16;
+        let dots = sim.flock.as_ref().map_or(0, |dots| dots.now.size());
+        let every = if pixels + dots <= SMALL_STATE_BYTES {
+            (second / 10).max(1)
+        } else {
+            second
+        };
+        let whole = sim.tick % every == 0;
         if !(whole || sim.looks_back) || sim.kept.contains_key(&sim.tick) {
             return;
         }
         let old = sim.tick - RECENT_TICKS;
-        sim.kept
-            .retain(|tick, _| *tick % second == 0 || *tick > old);
+        sim.kept.retain(|tick, _| *tick % every == 0 || *tick > old);
         let duplicate = |enc: &mut wgpu::CommandEncoder, from: &RenderTarget| {
             let to = RenderTarget::new(
                 device,

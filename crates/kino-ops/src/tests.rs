@@ -2233,6 +2233,37 @@ fn frame_shot_accepts_image_and_video_with_focus_and_no_blur_card() {
 }
 
 #[test]
+fn an_animation_without_a_start_begins_when_its_layer_comes_on() {
+    let mut doc = create_document();
+    let mut scene = create_scene_with_id("s1");
+    scene.duration = 6.0;
+    scene.layers = vec![rect_layer("L1", "Late", 100.0, 100.0, 50.0, 50.0)];
+    doc.scenes = vec![scene];
+    let paint = "fn paint(uv: vec2f) -> vec4f { return vec4f(uv, 0.0, 1.0); }";
+    let add = |id: &str, mut op: Value| {
+        op["type"] = json!("add_animation");
+        op["sceneId"] = json!("s1");
+        op["layerId"] = json!("L1");
+        op["id"] = json!(id);
+        op
+    };
+    let show = json!({ "kind": "show", "start": 2.5 });
+    let ops = [
+        add("on", json!({ "animation": show })),
+        add("a", json!({ "preset": "fade-in" })),
+        add("b", json!({ "effect": "program", "code": paint })),
+        add(
+            "c",
+            json!({ "preset": "fade-in", "start": 0.0, "noStagger": true }),
+        ),
+    ];
+    let res = apply_operations(&doc, &ops, &OperationContext::default()).expect("adds");
+    let made = &res.document.scenes[0].layers[0].animations;
+    let starts: Vec<_> = made.iter().map(|a| (a.id(), a.start())).collect();
+    assert_eq!(starts, [("on", 2.5), ("a", 2.5), ("b", 2.5), ("c", 0.0)]);
+}
+
+#[test]
 fn add_animation_resolves_semantic_anchors_and_auto_staggers_siblings() {
     let mut doc = create_document();
     doc.rhythm = Some(Rhythm {
