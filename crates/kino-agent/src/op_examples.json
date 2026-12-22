@@ -72,6 +72,7 @@
 ,{"op":"place","layers":["subtitle"],"below":"title","gap":24}
 ,{"op":"place_broll","speech":"voice","clips":["clip"]}
 ,{"op":"place_sounds","at":["A1","A2"]}
+,{"op":"pose","layer":"photo","pins":{"hip":[50,60],"knee":[52,75],"foot":[50,95]},"bones":[["hip","knee"],["knee","foot"]],"start":0.2,"duration":0.6,"to":{"foot":{"by":[8,-6]}}}
 ,{"op":"recipe","name":"headline-reveal","text":"Plan the week","at":0.5,"dur":3}
 ,{"op":"remove_brand","name":"Orbit"}
 ,{"op":"remove_cue","name":"drop"}

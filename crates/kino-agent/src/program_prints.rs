@@ -114,7 +114,9 @@ fn collect<'a>(animations: &'a [Animation], found: &mut Vec<&'a EffectAnimation>
             Animation::Effect(effect)
                 if effect.effect == PROGRAM_EFFECT
                     && effect.enabled != Some(false)
-                    && effect.code.is_some() =>
+                    // The op `pose` writes the same code for every figure: nobody's own look.
+                    && (effect.code.as_ref())
+                        .is_some_and(|code| !code.starts_with(crate::pose_op::MARK)) =>
             {
                 found.push(effect);
             }

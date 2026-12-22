@@ -28,8 +28,15 @@ use crate::AgentService;
 use crate::reach_ops::Reached;
 
 /// The footage ops that run on the kino-cutout helper (and pin, which follows a track).
-pub const FOOTAGE_OP_TYPES: &[&str] =
-    &["track", "pin", "stabilize", "cut_out", "depth", "lip_sync"];
+pub const FOOTAGE_OP_TYPES: &[&str] = &[
+    "track",
+    "pin",
+    "stabilize",
+    "cut_out",
+    "depth",
+    "lip_sync",
+    "pose",
+];
 
 /// Frames under this confidence hold the last good place.
 pub const LOW_CONFIDENCE: f64 = 0.5;
@@ -58,6 +65,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "cut_out" => crate::cutout_op::help(),
         "depth" => crate::depth_op::help(),
         "lip_sync" => crate::lip_sync_op::HELP,
+        "pose" => crate::pose_op::HELP,
         _ => return None,
     })
 }

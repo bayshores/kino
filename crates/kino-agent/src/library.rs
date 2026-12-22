@@ -73,6 +73,7 @@ const PROGRAMS_EXAMPLES_MD: &str =
     include_str!("../../../skills/kino/references/programs-examples.md");
 const DATA_LISTS_MD: &str = include_str!("../../../skills/kino/references/data-lists.md");
 const PLACES_MD: &str = include_str!("../../../skills/kino/references/places.md");
+const POSE_MD: &str = include_str!("../../../skills/kino/references/pose.md");
 const INSIDE_A_SHOT_MD: &str = include_str!("../../../skills/kino/references/inside-a-shot.md");
 const SOUND_CODE_MD: &str = include_str!("../../../skills/kino/references/sound-code.md");
 
@@ -1769,6 +1770,11 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             PLACES_MD.trim_end().to_string(),
             "edit {\"ops\":[{\"op\":\"add_layer\",\"layerType\":\"camera\",\"name\":\"eye\"},{\"op\":\"add_side\",\"side\":\"floor\",\"name\":\"ground\"},{\"op\":\"stand\",\"layer\":\"<cut-out>\",\"on\":\"ground\"}]}",
         ),
+        "pose" => (
+            "pose",
+            POSE_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"pose\",\"layer\":\"<figure>\",\"pins\":{\"head\":[50,12]},\"to\":{\"head\":{\"turn\":-15}}}]}",
+        ),
         "inside-a-shot" | "depth" => (
             "inside-a-shot",
             INSIDE_A_SHOT_MD.trim_end().to_string(),
@@ -1787,7 +1793,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         _ => (
             "workflow",
             format!(
-                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), direction, framing, recording, lip-sync (a mouth to a voice).\nOther reference docs in skills/kino/references/: {}.",
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), pose (a drawn figure that waves, looks up or walks), direction, framing, recording, lip-sync (a mouth to a voice).\nOther reference docs in skills/kino/references/: {}.",
                 OTHER_REFERENCE_GUIDES.join(", ")
             ),
             "library {\"topic\":\"guide\",\"name\":\"direction\"}",
@@ -1797,7 +1803,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "direction", "framing", "recording", "lip-sync"],
+            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "pose", "direction", "framing", "recording", "lip-sync"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),
@@ -1986,7 +1992,7 @@ mod tests {
         let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
         assert_eq!(unknown.data["name"], json!("workflow"));
         assert!(unknown.text.contains(
-            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), direction, framing, recording, lip-sync (a mouth to a voice)."
+            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), inside-a-shot (light a clip from inside, fly through a photo), places (rooms and streets you draw, with cut-out figures in them), pose (a drawn figure that waves, looks up or walks), direction, framing, recording, lip-sync (a mouth to a voice)."
         ));
         assert_single_json_next(unknown.next.as_deref());
     }
