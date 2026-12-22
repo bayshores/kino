@@ -7,15 +7,18 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-21
 
-- The side panel says what goes on in big letters
+- A video's picture flies from its card and back.
+- Settings tiles open in place; a new recorder page.
 - Home: your projects float; click them for a row.
-- The film fills the window, with one panel beside it
+- Home's Tools button opens a page of moving examples.
+- The side panel says what goes on in big letters.
+- Questions and fixes are big buttons in the panel.
+- The film fills the window, with one panel beside it.
 - Press Play and the film grows to the whole window.
+- Saving shows your shots filling up, then the film.
 - One soft light behind every page follows the work.
 - A pale green light theme, and calmer small windows.
 - Slower, softer moves for pages, panels and Settings.
-- Settings tiles open in place; a new recorder page.
-- A video's picture flies from its card and back.
 - New, narrower letters across the whole app.
 - Answer kino from a Mac notification, with a picture.
 

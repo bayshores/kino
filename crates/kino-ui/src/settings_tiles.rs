@@ -69,14 +69,14 @@ pub(crate) fn tile_face(
     match tile {
         Tile::Theme => theme_face(rect, state),
         Tile::Home => home_face(rect, state, theme),
-        Tile::Agents => agents_face(state, theme),
+        Tile::Agents => agents_face(rect, state, theme),
         Tile::Video => video_face(rect, state, theme),
         Tile::Stops => stops_face(rect, state, theme),
         Tile::Alerts => alerts_face(state, theme),
         Tile::Performance => performance_face(rect, state, theme),
         Tile::Storage => storage_face(rect, state, theme),
         Tile::Updates => updates_face(state, theme, fonts),
-        Tile::Shortcuts => shortcuts_face(theme),
+        Tile::Shortcuts => shortcuts_face(rect, theme),
     }
 }
 
@@ -243,7 +243,7 @@ fn home_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
 }
 
 /// One bar per agent app; the ones connected to kino are solid.
-fn agents_face(state: &AppState, theme: &KinoTheme) -> TileFace {
+fn agents_face(rect: Rect, state: &AppState, theme: &KinoTheme) -> TileFace {
     let c = inks(theme);
     let Some(links) = &state.connections else {
         return plain(div(), "Checking");
@@ -267,7 +267,9 @@ fn agents_face(state: &AppState, theme: &KinoTheme) -> TileFace {
     } else {
         on.join(", ")
     };
-    let bars = agents.iter().take(3).enumerate().map(|(i, &(name, on))| {
+    // As many whole bars as the tile has room for above its name.
+    let fit = ((room(rect).1 + 6.0) / 40.0).floor().clamp(1.0, 3.0) as usize;
+    let bars = agents.iter().take(fit).enumerate().map(|(i, &(name, on))| {
         let (fill, words) = match (on, i) {
             (true, 0) => (c.pale, c.on_pale),
             (true, _) => (c.blue, hex(0x0a1730)),
@@ -510,11 +512,13 @@ fn updates_face(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Ti
 }
 
 /// Six keys that work in kino; the two the words name are solid.
-fn shortcuts_face(theme: &KinoTheme) -> TileFace {
+fn shortcuts_face(rect: Rect, theme: &KinoTheme) -> TileFace {
     claim_control(ControlRole::ShortcutsAccess, "shortcuts-tile");
     let c = inks(theme);
+    // The upper row is 238 wide; the keys get narrower with the tile.
+    let fit = (room(rect).0 / 238.0).min(1.0);
     let key = |label: &'static str, w: f32, on: bool| {
-        block(w, 42.0, if on { c.pale } else { c.clear })
+        block(w * fit, 42.0, if on { c.pale } else { c.clear })
             .rounded(px(10.0))
             .text_color(if on { c.on_pale } else { ink(theme) })
             .text_size(px(16.0))

@@ -1149,6 +1149,8 @@ fn render_transport_row(
         }
     };
     let tight = width < 520.0;
+    // Beside the open panel of the smallest window the lock goes without its drawing.
+    let bare = width < 440.0;
     let quiet = |id: &'static str, label: &'static str| {
         crate::cinema::button(id, label, theme)
             .quiet()
@@ -1203,7 +1205,11 @@ fn render_transport_row(
                 (true, true) => "Locked",
             },
         )
-        .width(if tight { 92.0 } else { 124.0 })
+        .width(match (bare, tight) {
+            (true, _) => 70.0,
+            (_, true) => 92.0,
+            _ => 124.0,
+        })
         .glow(theme.ok)
         .lit(if locked { 0.55 } else { 0.0 })
         .spoken(if locked {
@@ -1211,13 +1217,17 @@ fn render_transport_row(
         } else {
             "Lock this shot, so agents leave it alone"
         })
-        .mark(crate::components::lock_clamp_mark_glide(
-            "lock-mark",
-            ink,
-            theme.ok,
-            locked,
-        ))
         .on_click(send(StageEvent::ToggleLockBeat));
+        let lock = if bare {
+            lock
+        } else {
+            lock.mark(crate::components::lock_clamp_mark_glide(
+                "lock-mark",
+                ink,
+                theme.ok,
+                locked,
+            ))
+        };
         let redo = quiet("stage-redo-beat", if tight { "Redo" } else { "Redo shot" })
             .spoken("Ask for this shot again")
             .on_click(send(StageEvent::ToggleRedoPopover));
@@ -1231,7 +1241,7 @@ fn render_transport_row(
         .h(px(TRANSPORT_ROW_H))
         .flex()
         .items_center()
-        .gap(px(16.0))
+        .gap(px(if bare { 10.0 } else { 16.0 }))
         .child(play_button("stage-play", state.playing, theme, on_event))
         .child(crate::stage_film::time_words(
             state.playhead_secs,
