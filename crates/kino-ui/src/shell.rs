@@ -355,7 +355,7 @@ pub struct KinoWorkspaceView {
     /// The rectangle the editor is growing out of (window coordinates) while it grows.
     page_grow_from: Option<gpui::Bounds<gpui::Pixels>>,
     /// The page that was left, drawn still under the growing editor while it fades.
-    page_grow_left: Option<Box<AppState>>,
+    page_grow_left: Option<Arc<AppState>>,
     /// How far the editor has grown out of `page_grow_from` (0 to 1).
     page_grow_anim: AnimatedFloat,
     /// A new video's prompt, rising from the prompt box into the Notes panel while it grows.
@@ -2600,7 +2600,7 @@ impl KinoWorkspaceView {
         if !self.state.settings.reduce_motion {
             let mut home = self.state.clone();
             home.new_video_prompt.clear();
-            self.page_grow_left = Some(Box::new(home));
+            self.page_grow_left = Some(Arc::new(home));
             self.page_grow_pending = Some(PageGrowFrom::Place(HOME_PROMPT_PLACE.to_string()));
             self.page_grow_note = (!prompt.is_empty()).then(|| prompt.clone());
         }
@@ -5105,7 +5105,7 @@ impl KinoWorkspaceView {
                         PageGrowFrom::Place(crate::projects::card_picture_key(&id))
                     });
                     self.page_grow_pending = Some(from);
-                    self.page_grow_left = Some(Box::new(self.state.clone()));
+                    self.page_grow_left = Some(Arc::new(self.state.clone()));
                     self.page_grow_note = None;
                 } else {
                     self.page_grow_pending = None;
@@ -8240,6 +8240,27 @@ mod tests {
             rect.size,
             gpui::size(px(POINTER_GROW_W), px(POINTER_GROW_H))
         );
+    }
+
+    #[gpui::test]
+    fn opening_a_video_from_home_draws_the_page_it_leaves(cx: &mut gpui::TestAppContext) {
+        let mut state = AppState::demo_populated();
+        state.stage_mode = StageMode::NewVideo;
+        let id = state.projects.first().expect("a video").id.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            KinoWorkspaceView::with_exact_state(state, BundledFonts::default(), None, cx)
+        });
+        view.update(cx, |v, cx| {
+            v.handle_projects_event(ProjectsEvent::OpenProject(id), cx);
+            cx.notify();
+        });
+        // Home still shows under the growing editor. Both have a video picker, and Home's is
+        // only a picture by now, so the one-control-per-job check (R6) must not count it.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |v, _| {
+            assert!(v.page_grow_from.is_some());
+            assert!(v.page_grow_left.is_some());
+        });
     }
 
     #[test]

@@ -147,7 +147,7 @@ impl KinoWorkspaceView {
         };
         let reduce_motion = self.state.settings.reduce_motion;
         let t = self.page_grow_anim.sample(window, reduce_motion);
-        let left = self.page_grow_left.as_deref().cloned();
+        let left = self.page_grow_left.clone();
         let (true, Some(left)) = (t < 1.0 && !reduce_motion, left) else {
             self.page_grow_from = None;
             self.page_grow_left = None;
@@ -156,7 +156,9 @@ impl KinoWorkspaceView {
             return body.into_any_element();
         };
         let left_el = crate::motion::settled_entrances(|| {
-            self.render_left_page(&left, theme, viewport_w, viewport_h)
+            crate::ui_rules::without_claims(|| {
+                self.render_left_page(&left, theme, viewport_w, viewport_h)
+            })
         });
         // Home fills the whole window under its floating top bar, while the editor's body
         // starts below the bar: lift Home by the bar so it stays where it was on screen.
