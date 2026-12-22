@@ -1275,6 +1275,48 @@ fn data_rules_and_auto_fix_op_generation() {
     assert!(rules_hit.contains("stock_copy"), "stock_copy missing");
     assert!(rules_hit.contains("pure_frame"), "pure_frame missing");
     assert!(rules_hit.contains("soft_upscale"), "soft_upscale missing");
+    // One film is one fact, judged where its pictures show: neither off the frame, nor in a cut-out
+    // that lies on its own clip.
+    let mut scene_up = scene.clone();
+    let layer = |id: &str, src: &str, width: f64, x: f64| {
+        let mut layer = scene.layers[0].clone();
+        (layer.id, layer.name) = (id.to_string(), id.to_string());
+        layer.src = format!("/api/media/{src}.png");
+        (layer.x, layer.width, layer.height) = (x, width, width * 0.75);
+        layer
+    };
+    let mut cut = layer("cut", "cut", 1000.0, 0.0);
+    cut.extra.insert("cutoutOf".to_string(), json!("lowres"));
+    scene_up.layers = vec![
+        layer("lowres", "small", 1000.0, 0.0),
+        cut,
+        layer("figure", "cut", 700.0, 1100.0),
+        layer("away", "small", 1600.0, 3000.0),
+    ];
+    let mut ctx_up = CheckContext::new();
+    for file in ["small", "cut"] {
+        let size = MediaSize {
+            width: 400.0,
+            height: 300.0,
+            is_screenshot: false,
+        };
+        let src = format!("/api/media/{file}.png");
+        ctx_up.media_sizes.insert(src, size);
+    }
+    let cut_from = ["/api/media/cut.png", "/api/media/small.png"].map(String::from);
+    ctx_up.cutouts = [cut_from.into()].into_iter().collect();
+    doc.scenes = vec![scene_up.clone()];
+    let rep_up = check_scene(&doc, &scene_up, &CheckOptions::data_only(), &ctx_up).unwrap();
+    let soft: Vec<&str> = (rep_up.findings.iter())
+        .filter(|f| f.rule == "soft_upscale")
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(soft.len(), 1, "{soft:?}");
+    assert!(
+        soft[0].contains("2.50x") && soft[0].contains("1 more layer"),
+        "{soft:?}"
+    );
+    doc.scenes = vec![scene.clone()];
 
     assert!(
         rep.auto_fixes
@@ -3772,6 +3814,43 @@ fn converted_deterministic_rules_emit_auto_true_executable_ops() {
     doc_cr.scenes[0].layers.remove(0);
     let inside = check_scene(&doc_cr, &doc_cr.scenes[0], &options, &ctx_cr).unwrap();
     assert!(inside.findings.is_empty(), "{:?}", inside.findings);
+    // A 2.39:1 film that fills the frame loses its ends to its shape, not to a mistake, whether its
+    // box or its fit crops it. A closer crop is one, and so is a marked subject cut off.
+    let wide = |width: f64, height: f64, subject: Option<Value>| {
+        let mut doc = doc_cr.clone();
+        let clip = &mut doc.scenes[0].layers[0];
+        clip.extra.clear();
+        if let Some(subject) = subject {
+            let marks = json!({ "src": clip.src, "boxes": [{ "at": 1.0, "box": subject }] });
+            clip.extra.insert("subjectBoxes".to_string(), marks);
+        }
+        (clip.width, clip.height) = (width, height);
+        (clip.x, clip.y) = ((1920.0 - width) / 2.0, (1080.0 - height) / 2.0);
+        let mut ctx = CheckContext::new();
+        let size = MediaSize {
+            width: 1920.0,
+            height: 804.0,
+            is_screenshot: false,
+        };
+        ctx.media_sizes
+            .insert("/api/media/clip.mp4".to_string(), size);
+        let report = check_scene(&doc, &doc.scenes[0], &options, &ctx).unwrap();
+        report.findings.len()
+    };
+    let left = || Some(json!([0.0, 20.0, 30.0, 60.0]));
+    let middle = Some(json!([40.0, 20.0, 20.0, 60.0]));
+    assert_eq!(
+        (wide(1920.0, 1080.0, None), wide(2579.0, 1080.0, None)),
+        (0, 0)
+    );
+    assert_eq!(
+        (wide(3353.0, 1404.0, None), wide(2579.0, 1080.0, left())),
+        (1, 1)
+    );
+    assert_eq!(
+        (wide(3353.0, 1404.0, middle), wide(1920.0, 1080.0, left())),
+        (0, 1)
+    );
 
     // 5. off_beat: 50ms near-miss snaps auto:true onto beat grid; 110ms stays auto:false.
     let run_off_beat = |start_t: f64| {

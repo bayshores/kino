@@ -1426,6 +1426,8 @@ pub struct CheckContext<'a> {
     pub deck: Option<DeckSpec>,
     pub board: Vec<BoardShot>,
     pub media_sizes: HashMap<String, MediaSize>,
+    /// The files kino cut out of another file: each one's `src` and the `src` of that file.
+    pub cutouts: HashMap<String, String>,
     pub media_names: HashMap<String, String>,
     pub media_holds: HashMap<String, MediaHolds>,
     pub speech: Vec<SpeechEntry>,

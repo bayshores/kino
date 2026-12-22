@@ -958,16 +958,20 @@ fn apply_smart_add_layer_defaults(
             let end = (start + span + added.audio_trail_s.max(0.0)).min(scene.duration);
             if end - start >= kino_audio_plan::common::BED_SECONDS && end > 0.3 {
                 let fade = ((end - start) * 0.1).clamp(0.15, 0.25);
-                added
-                    .animations
-                    .push(kino_audio_plan::common::make_volume_anim(
-                        "Auto tail fade",
-                        (end - fade).max(start),
-                        fade,
-                        "ease-out",
-                        added.volume,
-                        0.0,
-                    ));
+                let mut tail = kino_audio_plan::common::make_volume_anim(
+                    "Auto tail fade",
+                    (end - fade).max(start),
+                    fade,
+                    "ease-out",
+                    added.volume,
+                    0.0,
+                );
+                // Volume moves added later may have the song low or silent by then: the fade
+                // starts from the level it has there, never back up from full.
+                if let Animation::Custom(tail) = &mut tail {
+                    tail.from_current = Some(true);
+                }
+                added.animations.push(tail);
             }
         }
         LayerType::Camera => {

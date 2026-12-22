@@ -79,6 +79,7 @@ pub struct CheckFacts {
     pub plays_on_by_you: bool,
     pub media_sizes: BTreeMap<String, MediaSize>,
     pub media_names: BTreeMap<String, String>,
+    pub cutouts: BTreeMap<String, String>,
     pub media_holds: BTreeMap<String, MediaHolds>,
     pub media_damage: BTreeMap<String, ClipDamage>,
     pub burned_text: BTreeMap<String, BurnedTextData>,
@@ -204,6 +205,7 @@ impl CheckFacts {
         ctx.plays_on_by_you = self.plays_on_by_you;
         ctx.media_sizes = self.media_sizes.clone().into_iter().collect();
         ctx.media_names = self.media_names.clone().into_iter().collect();
+        ctx.cutouts = self.cutouts.clone().into_iter().collect();
         ctx.media_holds = self.media_holds.clone().into_iter().collect();
         ctx.media_damage = self.media_damage.clone().into_iter().collect();
         ctx.burned_text = self.burned_text.clone().into_iter().collect();
@@ -715,6 +717,16 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
             let src = layer.src.clone();
             if let Some(name) = &record.name {
                 facts.media_names.insert(src.clone(), name.clone());
+            }
+            // Of the files kino makes from another one, only a cut-out is see-through.
+            let see_through = matches!(record.mime.as_deref(), Some("video/webm" | "image/png"));
+            if let Some(from) = (record.extra.get(crate::media_import::MADE_FROM))
+                .and_then(Value::as_str)
+                .filter(|_| see_through)
+            {
+                facts
+                    .cutouts
+                    .insert(src.clone(), format!("/api/media/{from}"));
             }
             let is_video = layer.layer_type == LayerType::Video;
             let is_screenshot =
