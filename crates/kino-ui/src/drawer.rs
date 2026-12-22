@@ -51,6 +51,8 @@ thread_local! {
     static CHAT_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
     /// What the feed held when last drawn, so a new message or step can follow it down.
     static CHAT_FEED_KEY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How high the feed was when last drawn: the team or a question over it takes room away.
+    static CHAT_FEED_H: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     /// Whether the feed is pinned to the bottom (stays true unless the person scrolls up > 120px).
     static CHAT_PINNED_BOTTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Remaining frames to re-apply `scroll_to_bottom()` after a feed change so post-layout
@@ -87,7 +89,7 @@ fn step_chat_scroll_follow(
     }
 }
 
-/// Follows the Notes feed down when a message or step arrives, unless the person has scrolled
+/// Follows the Notes feed down when a message or step arrives or its room changes, unless the person has scrolled
 /// up to read (more than `CHAT_PIN_THRESHOLD_PX` from the end).
 fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
     let scroll = CHAT_SCROLL.with(|handle| handle.clone());
@@ -119,7 +121,9 @@ fn follow_chat_feed(state: &AppState) -> gpui::ScrollHandle {
         last_live,
         plan_sig,
     ));
-    let changed = CHAT_FEED_KEY.with(|last| last.replace(key)) != key;
+    let height = f32::from(scroll.bounds().size.height);
+    let resized = (CHAT_FEED_H.with(|last| last.replace(height)) - height).abs() > 0.1;
+    let changed = CHAT_FEED_KEY.with(|last| last.replace(key)) != key || resized;
     let max_offset = f32::from(scroll.max_offset().y);
     let from_end = max_offset + f32::from(scroll.offset().y);
     let pinned = CHAT_PINNED_BOTTOM.with(|p| p.get());
