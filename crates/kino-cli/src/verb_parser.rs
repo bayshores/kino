@@ -1240,7 +1240,19 @@ fn normalize_path(path: &Path) -> PathBuf {
 pub fn is_kino_import_id(value: &str) -> bool {
     let trimmed = value.trim();
     let lower = trimmed.to_ascii_lowercase();
-    for prefix in ["openverse:", "archive:", "yt:", "sfx:", "music:", "clip:"] {
+    // Found ids and web addresses are not paths: they reach import as written.
+    for prefix in [
+        "openverse:",
+        "freesound:",
+        "commons:",
+        "archive:",
+        "yt:",
+        "sfx:",
+        "music:",
+        "clip:",
+        "http://",
+        "https://",
+    ] {
         if lower.starts_with(prefix) {
             return true;
         }

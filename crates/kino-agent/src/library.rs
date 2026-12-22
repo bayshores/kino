@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::blocks_bridge::BLOCK_OP_TYPES;
-use crate::inspire::{handle_footage_search, handle_inspire};
+use crate::inspire::handle_inspire;
 use crate::scene_ops::{SCENE_OP_TYPES, moves_library_text, scene_op_help};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
@@ -320,6 +320,10 @@ pub async fn handle_library(
             }
         }
         // name:"openverse" searches Openverse instead (sound_search.rs), only with the Settings switch on.
+        // name:"commons" searches Wikimedia Commons recordings (commons.rs).
+        "sfx" if name == Some("commons") => {
+            crate::commons::search(svc, input, search, true).await
+        }
         "sfx" if name == Some("openverse") => {
             let max_seconds = input
                 .get("max_seconds")
@@ -353,7 +357,7 @@ pub async fn handle_library(
             crate::ref_said::add_to_scan(svc, input, caller, &mut answer).await;
             Ok(answer)
         }
-        "footage" => handle_footage_search(svc, input, search).await,
+        "footage" => crate::commons::search(svc, input, search, false).await,
         other => {
             let hint = closest_topic(other)
                 .map(|t| format!(" Did you mean \"{t}\"?"))

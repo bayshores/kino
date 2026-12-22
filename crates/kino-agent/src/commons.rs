@@ -1,0 +1,704 @@
+//! Wikimedia Commons footage and sound recordings.
+//!
+//! - `search(words, audio)`: freely licensed files as `commons:<page id>` lines (title, length,
+//!   size, license, author). Files Commons categories mark as AI-made are left out.
+//! - `import(svc, "commons:<id>" | a Commons file page or file link)`: reads the file's record
+//!   again, downloads it (never more than 1080p: Commons offers smaller transcodes) and adds it to
+//!   the media library with its author and license as its credit.
+//! - A refused request (HTTP 429 or 5xx, a web page instead of data, an API error) is said
+//!   plainly. A Retry-After of at most [`SHORT_WAIT_SECONDS`] is waited out once.
+//! - No personal details: the requests carry kino's own agent name and the search words only.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use crate::AgentService;
+use crate::types::{AgentError, ToolResponse};
+
+const API: &str = "https://commons.wikimedia.org/w/api.php";
+const FILE_HOST: &str = "upload.wikimedia.org";
+const USER_AGENT: &str = "kino (https://github.com/bayshores/kino)";
+const SHORT_WAIT_SECONDS: u64 = 10;
+/// The words an import or search needs from each file's record.
+const PROPS: [(&str, &str); 5] = [
+    ("action", "query"),
+    ("format", "json"),
+    ("prop", "videoinfo"),
+    ("viprop", "url|size|mime|extmetadata|derivatives"),
+    (
+        "viextmetadatafilter",
+        "LicenseShortName|LicenseUrl|Artist|Categories",
+    ),
+];
+
+/// A test's local stub in place of Commons (`KINO_COMMONS_API` too); its files are allowed.
+static API_STUB: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn stub_api(url: Option<String>) {
+    *API_STUB.lock().unwrap_or_else(|e| e.into_inner()) = url;
+}
+
+fn api() -> String {
+    API_STUB
+        .lock()
+        .ok()
+        .and_then(|stub| stub.clone())
+        .or_else(|| {
+            std::env::var("KINO_COMMONS_API")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| API.to_string())
+}
+
+/// Why Commons gave nothing: an error code and one plain sentence.
+#[derive(Debug)]
+struct Refused(&'static str, String);
+
+/// One file as kino lists and imports it.
+#[derive(Debug, Clone)]
+struct CommonsFile {
+    page_id: u64,
+    title: String,
+    seconds: f64,
+    /// Zero for a sound.
+    width: u64,
+    height: u64,
+    /// About how much the download is.
+    bytes: u64,
+    license: String,
+    license_url: String,
+    author: String,
+    page: String,
+    url: String,
+    ending: &'static str,
+}
+
+/// An HTML field (`Artist`) as plain words.
+fn plain(html: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether one of the file's Commons categories says a generator made it.
+fn ai_made(categories: &str) -> bool {
+    categories.split('|').any(|category| {
+        let lower = category.to_ascii_lowercase();
+        let words: Vec<&str> = lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has = |word: &str| words.contains(&word);
+        let made = has("generated") || has("created") || has("made");
+        let tool = has("ai") || has("sora") || has("midjourney") || has("veo") || has("runway");
+        (made && tool) || lower.contains("artificial intelligence-generated")
+    })
+}
+
+fn ending_of(url: &str) -> Option<&'static str> {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let ending = path.rsplit('.').next()?.to_ascii_lowercase();
+    ["webm", "mp4", "ogv", "ogg", "wav", "mp3", "flac"]
+        .into_iter()
+        .find(|known| *known == ending)
+}
+
+/// Fits a 1920x1080 frame, upright or on its side.
+fn within_1080p(width: u64, height: u64) -> bool {
+    width.max(height) <= 1920 && width.min(height) <= 1080
+}
+
+/// The download: for a clip the largest picture of at most 1080p (webm or mp4 before ogv), for a
+/// sound the original when kino reads it, else Commons's MP3 of it. (url, ending, w, h, bytes)
+fn pick(info: &Value, audio: bool) -> Option<(String, &'static str, u64, u64, u64)> {
+    let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let seconds = number(info, "duration");
+    let original = info.get("url").and_then(Value::as_str)?;
+    let original = original.split('?').next().unwrap_or(original);
+    let mut best: Option<((u64, bool, bool), (String, &'static str, u64, u64, u64))> = None;
+    let derived = info.get("derivatives").and_then(Value::as_array);
+    let all = std::iter::once((info, original, true)).chain(
+        derived.into_iter().flatten().filter_map(|d| {
+            d.get("src")
+                .and_then(Value::as_str)
+                .map(|src| (d, src, false))
+        }),
+    );
+    for (entry, url, is_original) in all {
+        let Some(ending) = ending_of(url) else {
+            continue;
+        };
+        let (w, h) = (number(entry, "width") as u64, number(entry, "height") as u64);
+        let fits = if audio {
+            matches!(ending, "ogg" | "wav" | "mp3" | "flac")
+        } else {
+            matches!(ending, "webm" | "mp4" | "ogv") && w > 0 && within_1080p(w, h)
+        };
+        if !fits {
+            continue;
+        }
+        let bytes = if is_original {
+            number(info, "size") as u64
+        } else {
+            (number(entry, "bandwidth") * seconds / 8.0) as u64
+        };
+        let rank = (if audio { 0 } else { w * h }, ending != "ogv", is_original);
+        if best.as_ref().is_none_or(|(top, _)| rank > *top) {
+            best = Some((rank, (url.to_string(), ending, w, h, bytes)));
+        }
+    }
+    best.map(|(_, file)| file)
+}
+
+/// The record's file, or why kino leaves it out.
+fn file_of(page: &Value, audio: bool) -> Result<CommonsFile, &'static str> {
+    let info = page
+        .pointer("/videoinfo/0")
+        .ok_or("Commons has no such file")?;
+    let meta = |key: &str| {
+        info.pointer(&format!("/extmetadata/{key}/value"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    if ai_made(meta("Categories")) {
+        return Err("AI-made");
+    }
+    let license = plain(meta("LicenseShortName"));
+    if !crate::inspire::vet_license(&license).allowed {
+        return Err("its license does not allow this use");
+    }
+    let (url, ending, width, height, bytes) =
+        pick(info, audio).ok_or("Commons offers no copy of 1080p or less that kino reads")?;
+    let title = page.get("title").and_then(Value::as_str).unwrap_or("");
+    let title = title.strip_prefix("File:").unwrap_or(title);
+    let title = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
+    let author = plain(meta("Artist"));
+    Ok(CommonsFile {
+        page_id: page.get("pageid").and_then(Value::as_u64).unwrap_or(0),
+        title: title.to_string(),
+        seconds: info.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+        width: if audio { 0 } else { width },
+        height: if audio { 0 } else { height },
+        bytes,
+        license,
+        license_url: meta("LicenseUrl").to_string(),
+        author: if author.is_empty() {
+            "unknown author".to_string()
+        } else {
+            author.chars().take(120).collect()
+        },
+        page: info
+            .get("descriptionurl")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        url,
+        ending,
+    })
+}
+
+fn pages_of(body: &Value) -> Vec<&Value> {
+    let mut pages: Vec<&Value> = body
+        .pointer("/query/pages")
+        .and_then(Value::as_object)
+        .map(|p| p.values().collect())
+        .unwrap_or_default();
+    // The search's own order.
+    pages.sort_by_key(|p| p.get("index").and_then(Value::as_u64));
+    pages
+}
+
+/// One GET with kino's agent name; a short Retry-After is waited out once.
+async fn get(url: &str, longest: Duration) -> Result<reqwest::Response, Refused> {
+    let unreachable = |e: reqwest::Error| {
+        Refused(
+            "failed",
+            format!("Wikimedia Commons could not be reached ({e})."),
+        )
+    };
+    let client = reqwest::Client::builder()
+        .timeout(longest)
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(unreachable)?;
+    let mut waited = false;
+    loop {
+        let response = client.get(url).send().await.map_err(unreachable)?;
+        let status = response.status().as_u16();
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        match after {
+            Some(wait) if !waited && wait <= SHORT_WAIT_SECONDS => {
+                waited = true;
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+            }
+            Some(wait) => {
+                return Err(Refused(
+                    "rate_limited",
+                    format!(
+                        "Wikimedia Commons asked kino to wait {wait} s (HTTP {status}). Make the same call after that."
+                    ),
+                ));
+            }
+            None if status == 429 => {
+                return Err(Refused(
+                    "rate_limited",
+                    "Wikimedia Commons got too many requests (HTTP 429) and gave no wait time. Make the same call in a minute.".to_string(),
+                ));
+            }
+            None => {
+                return Err(Refused(
+                    "site_error",
+                    format!("Wikimedia Commons answered HTTP {status}. Try again later."),
+                ));
+            }
+        }
+    }
+}
+
+/// One API question's answer as data.
+async fn ask(pairs: &[(&str, &str)]) -> Result<Value, Refused> {
+    let mut url = url::Url::parse(&api())
+        .map_err(|e| Refused("failed", format!("Bad Commons address ({e}).")))?;
+    url.query_pairs_mut()
+        .extend_pairs(PROPS.iter().chain(pairs));
+    let response = get(url.as_str(), Duration::from_secs(20)).await?;
+    let status = response.status().as_u16();
+    let text = response.text().await.map_err(|e| {
+        Refused(
+            "failed",
+            format!("Wikimedia Commons stopped answering ({e})."),
+        )
+    })?;
+    let body: Value = serde_json::from_str(&text).map_err(|_| {
+        Refused(
+            "site_error",
+            format!(
+                "Wikimedia Commons sent a web page instead of data (HTTP {status}). Try again later."
+            ),
+        )
+    })?;
+    if let Some(error) = body.get("error") {
+        let said = error
+            .get("info")
+            .and_then(Value::as_str)
+            .unwrap_or("an error");
+        return Err(Refused(
+            "site_error",
+            format!("Wikimedia Commons answered: {said}"),
+        ));
+    }
+    Ok(body)
+}
+
+fn clock(seconds: f64) -> String {
+    let whole = seconds.round().max(1.0) as u64;
+    format!("{}:{:02}", whole / 60, whole % 60)
+}
+
+fn line_of(file: &CommonsFile) -> String {
+    let title: String = file.title.chars().take(60).collect();
+    let author: String = file.author.chars().take(40).collect();
+    let picture = match file.width {
+        0 => String::new(),
+        width => format!(" {width}x{}", file.height),
+    };
+    let megabytes = (file.bytes as f64 / (1024.0 * 1024.0)).ceil().max(1.0);
+    format!(
+        "commons:{} \"{title}\" {}{picture} {megabytes} MB, {}, {author}",
+        file.page_id,
+        clock(file.seconds),
+        file.license
+    )
+}
+
+fn import_call(id: u64) -> String {
+    crate::footage_finder::call_text(
+        "project",
+        &[
+            ("action", json!("import")),
+            ("file", json!(format!("commons:{id}"))),
+        ],
+    )
+}
+
+/// `library {topic:"footage", search}` (clips) and `library {topic:"sounds", name:"commons",
+/// search}` (recordings).
+pub(crate) async fn search(
+    svc: &AgentService,
+    input: &Value,
+    words: &str,
+    audio: bool,
+) -> Result<ToolResponse, AgentError> {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let topic = if audio { "sfx" } else { "footage" };
+    let what = if audio { "recording" } else { "clip" };
+    if words.is_empty() {
+        return Err(AgentError::InvalidInput(format!(
+            "A Commons search needs words, such as search:\"ocean waves\" ({what}s)."
+        )));
+    }
+    if crate::inspire::is_offline(svc) && api() == API {
+        return Ok(ToolResponse::error(
+            "offline",
+            "kino is offline, so it does not search Wikimedia Commons. Use the person's own files.",
+        ));
+    }
+    let limit = crate::footage_finder::number(input.get("limit").or_else(|| input.get("count")))
+        .map_or(6, |n| n.clamp(1.0, 15.0) as usize);
+    let asked = format!(
+        "filetype:{} {words}",
+        if audio { "audio" } else { "video" }
+    );
+    // More than asked for: some are left out.
+    let wanted = (limit + 6).to_string();
+    let body = match ask(&[
+        ("generator", "search"),
+        ("gsrnamespace", "6"),
+        ("gsrlimit", &wanted),
+        ("gsrsearch", &asked),
+    ])
+    .await
+    {
+        Ok(body) => body,
+        Err(Refused(code, message)) => return Ok(ToolResponse::error(code, message)),
+    };
+    let mut ai = 0;
+    let mut files = Vec::new();
+    for page in pages_of(&body) {
+        match file_of(page, audio) {
+            Ok(file) if files.len() < limit => files.push(file),
+            Err("AI-made") => ai += 1,
+            _ => {}
+        }
+    }
+    let left_out = match ai {
+        0 => String::new(),
+        n => format!(" {n} AI-made left out."),
+    };
+    if files.is_empty() {
+        let text = format!(
+            "No usable Commons {what} for \"{words}\".{left_out} Commons matches file names and descriptions: try one or two plain English words."
+        );
+        return Ok(ToolResponse::ok(
+            json!({ "topic": topic, "query": words, "results": [] }),
+            text,
+        ));
+    }
+    let mut lines = vec![format!(
+        "{} Wikimedia Commons {what}(s) for \"{words}\".{left_out} Import one by its code (at most 1080p; author and license are kept as its credit):",
+        files.len()
+    )];
+    lines.extend(files.iter().map(line_of));
+    let results: Vec<Value> = files
+        .iter()
+        .map(|f| {
+            json!({ "id": format!("commons:{}", f.page_id), "title": f.title,
+                "seconds": f.seconds, "width": f.width, "height": f.height,
+                "license": f.license, "author": f.author, "page": f.page })
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": topic, "query": words, "results": results }),
+        lines.join("\n"),
+    )
+    .with_next(import_call(files[0].page_id)))
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .filter(|_| bytes[i] == b'%')
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The API question for `commons:<id>`, a Commons file page or a Commons file link.
+fn asked_file(value: &str) -> Option<(&'static str, String)> {
+    let value = value.trim();
+    if let Some((kind, id)) = value.split_once(':')
+        && kind.eq_ignore_ascii_case("commons")
+    {
+        return (!id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| ("pageids", id.to_string()));
+    }
+    let url = url::Url::parse(value).ok()?;
+    let parts: Vec<&str> = url.path_segments()?.collect();
+    let title = match (url.host_str()?, parts.as_slice()) {
+        ("commons.wikimedia.org", ["wiki", name @ ..]) => {
+            percent_decoded(&name.join("/")).strip_prefix("File:")?.to_string()
+        }
+        (FILE_HOST, ["wikipedia", "commons", "transcoded", _, _, name, ..])
+        | (FILE_HOST, ["wikipedia", "commons", _, _, name]) => percent_decoded(name),
+        _ => return None,
+    };
+    Some(("titles", format!("File:{title}")))
+}
+
+/// Whether `project import` should ask Commons for this file.
+pub(crate) fn is_file(value: &str) -> bool {
+    asked_file(value).is_some()
+}
+
+/// The downloaded file, inside its own temp folder.
+async fn download(file: &CommonsFile, limit: u64) -> Result<std::path::PathBuf, Refused> {
+    let host = |text: &str| {
+        url::Url::parse(text).ok().and_then(|u| {
+            Some(format!(
+                "{}://{}:{}",
+                u.scheme(),
+                u.host_str()?,
+                u.port_or_known_default()?
+            ))
+        })
+    };
+    let allowed = |text: &str| {
+        host(text) == host(&format!("https://{FILE_HOST}/"))
+            || (api() != API && host(text) == host(&api()))
+    };
+    if !allowed(&file.url) {
+        return Err(Refused(
+            "refused",
+            format!("commons:{} has its file outside {FILE_HOST}.", file.page_id),
+        ));
+    }
+    let mut response = get(&file.url, Duration::from_secs(600)).await?;
+    let over = || {
+        Refused(
+            "refused",
+            format!(
+                "commons:{} is over the {} MB import limit.",
+                file.page_id,
+                limit / (1024 * 1024)
+            ),
+        )
+    };
+    if !allowed(response.url().as_str()) {
+        return Err(Refused(
+            "refused",
+            format!("commons:{}'s file moved off {FILE_HOST}.", file.page_id),
+        ));
+    }
+    if response.content_length().is_some_and(|n| n > limit) {
+        return Err(over());
+    }
+    let folder = std::env::temp_dir().join(format!("kino-commons-{}", uuid::Uuid::new_v4()));
+    let target = folder.join(format!("file.{}", file.ending));
+    let written = async {
+        let failed = |e: &dyn std::fmt::Display| {
+            Refused(
+                "failed",
+                format!("commons:{} could not be downloaded ({e}).", file.page_id),
+            )
+        };
+        std::fs::create_dir_all(&folder).map_err(|e| failed(&e))?;
+        let mut out = std::fs::File::create(&target).map_err(|e| failed(&e))?;
+        let mut size = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|e| failed(&e))? {
+            size += chunk.len() as u64;
+            if size > limit {
+                return Err(over());
+            }
+            std::io::Write::write_all(&mut out, &chunk).map_err(|e| failed(&e))?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(refused) = written {
+        let _ = std::fs::remove_dir_all(&folder);
+        return Err(refused);
+    }
+    Ok(target)
+}
+
+/// `project {action:"import", file:"commons:<id>"}`.
+pub(crate) async fn import(
+    svc: &AgentService,
+    value: &str,
+    project_id: Option<String>,
+) -> Result<ToolResponse, AgentError> {
+    let again = crate::footage_finder::call_text(
+        "project",
+        &[("action", json!("import")), ("file", json!(value))],
+    );
+    let refused = |Refused(code, message): Refused| {
+        Ok(ToolResponse::error(code, message).with_next(again.clone()))
+    };
+    let Some((key, wanted)) = asked_file(value) else {
+        return refused(Refused(
+            "bad_input",
+            "A Commons file is commons:<id>, as library footage lists it.".to_string(),
+        ));
+    };
+    if crate::inspire::is_offline(svc) && api() == API {
+        return refused(Refused(
+            "offline",
+            "kino is offline, so it downloads nothing from Wikimedia Commons.".to_string(),
+        ));
+    }
+    let body = match ask(&[(key, &wanted)]).await {
+        Ok(body) => body,
+        Err(why) => return refused(why),
+    };
+    let Some(page) = pages_of(&body).into_iter().next() else {
+        return refused(Refused(
+            "not_found",
+            format!("Wikimedia Commons has no file {value}."),
+        ));
+    };
+    let audio = page
+        .pointer("/videoinfo/0/mime")
+        .and_then(Value::as_str)
+        .is_some_and(|mime| {
+            mime.starts_with("audio/")
+                || (mime == "application/ogg"
+                    && page.pointer("/videoinfo/0/width").and_then(Value::as_u64) == Some(0))
+        });
+    let file = match file_of(page, audio) {
+        Ok(file) => file,
+        Err(why) => {
+            return refused(Refused(
+                "refused",
+                format!("kino does not import {value}: {why}."),
+            ));
+        }
+    };
+    let megabytes = svc.dashboard_state().settings().limits.import_megabytes;
+    let limit = (megabytes * 1024 * 1024).min(kino_schema::MAX_UPLOAD_BYTES as u64);
+    let path = match download(&file, limit).await {
+        Ok(path) => path,
+        Err(why) => return refused(why),
+    };
+    let id = format!("commons:{}", file.page_id);
+    let line = format!(
+        "\"{}\" by {}, {} ({})",
+        file.title, file.author, file.license, file.page
+    );
+    let kept = match file.width {
+        0 => format!("{} from Wikimedia Commons", file.ending),
+        w => format!("{w}x{} {} from Wikimedia Commons", file.height, file.ending),
+    };
+    let mut fields = Map::new();
+    fields.insert(
+        "credit".into(),
+        json!({ "source": "commons", "id": id, "title": file.title, "creator": file.author,
+            "page": file.page, "license": file.license, "licenseUrl": file.license_url,
+            "line": line, "file": kept }),
+    );
+    let name: String = format!("{}.{}", file.title, file.ending)
+        .chars()
+        .take(200)
+        .collect();
+    let made = Box::pin(crate::media_import::import_media_file_with(
+        svc.media(),
+        &path,
+        Some(&name),
+        project_id.clone(),
+        fields,
+    ))
+    .await;
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    let made = made?;
+    svc.emit_event(
+        json!({ "type": "media_imported", "projectId": project_id, "media": &made.record }),
+    );
+    let text = format!(
+        "{}\ncredit kept with the file: {line} ({kept}).",
+        crate::media_import::imported_text(&made, None)
+    );
+    Ok(ToolResponse::ok(json!({ "media": &made.record }), text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(categories: &str, width: u64, height: u64) -> Value {
+        json!({ "pageid": 7, "title": "File:Waves at the light.webm", "videoinfo": [{
+            "duration": 75.0, "size": 90_000_000, "width": width, "height": height,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/W.webm?utm=1",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:W.webm",
+            "extmetadata": { "LicenseShortName": { "value": "CC BY-SA 4.0" },
+                "Artist": { "value": "<a href=\"x\">Ann &amp; Bo</a>" },
+                "Categories": { "value": categories } },
+            "derivatives": [
+                { "src": "https://upload.wikimedia.org/t/W.webm.480p.vp9.webm",
+                  "width": 854, "height": 480, "bandwidth": 100_000 },
+                { "src": "https://upload.wikimedia.org/t/W.webm.1080p.vp9.webm",
+                  "width": 1920, "height": 1080, "bandwidth": 800_000 }] }] })
+    }
+
+    #[test]
+    fn a_clip_lists_on_one_line_at_most_1080p_and_ai_made_ones_are_left_out() {
+        let file = file_of(&page("Videos of lighthouses", 3840, 2160), false).expect("kept");
+        assert_eq!(
+            line_of(&file),
+            "commons:7 \"Waves at the light\" 1:15 1920x1080 8 MB, CC BY-SA 4.0, Ann & Bo"
+        );
+        assert!(file.url.ends_with(".1080p.vp9.webm"), "{}", file.url);
+        // A 720p original is taken whole.
+        let small = file_of(&page("", 1280, 720), false).expect("kept");
+        assert_eq!(small.url, file.url, "the larger transcode wins");
+        for ai in ["AI-generated videos", "Videos created with Sora"] {
+            assert_eq!(file_of(&page(ai, 1280, 720), false).err(), Some("AI-made"));
+        }
+        assert!(!ai_made("Videos of Sora|Aircraft made in Italy"));
+    }
+
+    #[test]
+    fn a_commons_code_page_or_file_link_names_one_file() {
+        assert_eq!(asked_file("commons:42"), Some(("pageids", "42".to_string())));
+        let title = Some(("titles", "File:Big Sea.ogv".to_string()));
+        for url in [
+            "https://commons.wikimedia.org/wiki/File:Big%20Sea.ogv",
+            "https://upload.wikimedia.org/wikipedia/commons/a/ab/Big%20Sea.ogv",
+            "https://upload.wikimedia.org/wikipedia/commons/transcoded/a/ab/Big%20Sea.ogv/x.webm",
+        ] {
+            assert_eq!(asked_file(url), title, "{url}");
+        }
+        assert!(!is_file("https://example.com/a.webm") && !is_file("commons:x"));
+    }
+}

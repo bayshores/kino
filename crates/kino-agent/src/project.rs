@@ -725,6 +725,17 @@ async fn import_media(
     if let Some(imported) = crate::inspire_sounds::import(svc, file).await {
         return imported;
     }
+    // A Wikimedia Commons file (commons:<id>, its page or its file link): downloaded at 1080p
+    // at most, with its author and license as its credit.
+    if crate::commons::is_file(file) {
+        let project_id = resolve_project_id(svc, input, caller).ok();
+        return crate::commons::import(svc, file, project_id).await;
+    }
+    if file.starts_with("http://") || file.starts_with("https://") {
+        return Err(AgentError::InvalidInput(format!(
+            "kino does not download from \"{file}\": of web addresses it imports only Wikimedia Commons files. Download it, then give its full path."
+        )));
+    }
     if !Path::new(file).is_absolute() {
         return Err(AgentError::InvalidInput(format!(
             "\"{file}\" is not a file on this Mac. Give the file's full path, starting with /."
