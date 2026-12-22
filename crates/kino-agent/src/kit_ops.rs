@@ -23,6 +23,7 @@ pub const KIT_OP_TYPES: &[&str] = &[
     "match_references",
     "board",
     "match_color",
+    "match_cut",
     "isolate_voice",
 ];
 
@@ -43,6 +44,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "frame_shot" => crate::frame_shot_op::HELP,
         "board" => crate::board_op::help(),
         "match_color" => crate::color_match::HELP,
+        "match_cut" => crate::match_cut_op::HELP,
         "isolate_voice" => crate::voice_op::HELP,
         "remove_brand" => "remove_brand {name}: removes a brand kit (scenes keep their colors).",
         "source" => {
@@ -64,6 +66,7 @@ fn round(value: f64) -> f64 {
 pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
     match obj.get("type").and_then(Value::as_str) {
         Some("split_image") => {}
+        Some("match_cut") => return crate::match_cut_op::prepare(obj, resolver),
         Some("match_color") => {
             // to: the reference layer, by name or code (a ref that does not resolve is kept, so
             // apply says which layer is missing).

@@ -1586,6 +1586,22 @@ const LARGE_SHARE: f64 = 0.08;
 const POP_CHANGE: f64 = 0.5;
 const POP_TIME: f64 = 0.1;
 
+/// True when one whole shot replaces another within a frame, whatever moves after it (a matching
+/// cut eases its framing back, so it is also read as a zoom).
+fn swaps_at_once(view: &CheckView, change: &crate::techniques::ShotTransition) -> bool {
+    let idx = view.frame_at(change.at);
+    let shown = |id: &str, idx: usize| {
+        view.item_by_id(id)
+            .map_or(0.0, |item| item.samples.opacity[idx])
+    };
+    let before = idx.saturating_sub(1);
+    let after = (idx + 1).min(view.times.len() - 1);
+    shown(&change.from, before) >= 0.95
+        && shown(&change.from, after) <= 0.05
+        && shown(&change.item_id, before) <= 0.05
+        && shown(&change.item_id, after) >= 0.95
+}
+
 pub fn check_luma_jump(
     view: &CheckView,
     ctx: &CheckContext<'_>,
@@ -1618,7 +1634,12 @@ pub fn check_luma_jump(
     let cut_times: Vec<f64> = view
         .cuts()
         .into_iter()
-        .chain(trans.iter().filter(|t| t.tag == Some("cut")).map(|t| t.at))
+        .chain(
+            trans
+                .iter()
+                .filter(|t| t.tag == Some("cut") || swaps_at_once(view, t))
+                .map(|t| t.at),
+        )
         .collect();
     let flashes: Vec<f64> = techniques_used(view)
         .get("flash")

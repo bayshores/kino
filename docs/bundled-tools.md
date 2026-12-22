@@ -72,7 +72,7 @@ All six first-party Swift helpers live in `crates/kino-platform/swift/` and are 
 - **`kino-cutout`** ([kino-cutout.swift](../crates/kino-platform/swift/kino-cutout.swift)): Apple
   Vision subject/person mask generation and object tracking (`cut_out`, `track`).
 - **`kino-measure`** ([kino-measure.swift](../crates/kino-platform/swift/kino-measure.swift)):
-  Apple Vision optical flow, text recognition, feature prints, saliency, and sound classification.
+  Apple Vision optical flow, subject outlines, text recognition, feature prints, saliency, and sound classification.
 - **`kino-frames`** ([kino-frames.swift](../crates/kino-platform/swift/kino-frames.swift)):
   VideoToolbox motion blur and frame interpolation (macOS 15.4+ on Apple silicon).
 - **`kino-recorder`** ([kino-recorder.swift](../crates/kino-platform/swift/kino-recorder.swift)):

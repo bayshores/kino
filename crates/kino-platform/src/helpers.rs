@@ -67,7 +67,7 @@ impl HelperKind {
         match self {
             Self::Recorder => "1",
             Self::Cutout => "6",
-            Self::Measure => "6",
+            Self::Measure => "7",
             Self::Frames => "1",
             Self::Voice => "1",
         }
@@ -1001,6 +1001,7 @@ impl MeasureJobs {
     pub const FACES: u8 = 16;
     pub const PEOPLE: u8 = 32;
     pub const FOREGROUND: u8 = 64;
+    pub const SHAPE: u8 = 128;
 
     pub const fn new(bits: u8) -> Self {
         Self(bits)
@@ -1031,6 +1032,8 @@ pub struct MeasureAbilities {
     #[serde(default)]
     pub foreground: bool,
     #[serde(default)]
+    pub shape: bool,
+    #[serde(default)]
     pub sounds: bool,
 }
 
@@ -1051,6 +1054,8 @@ pub struct MeasureFrameAnswer {
     pub people: Option<Value>,
     #[serde(default)]
     pub foreground: Option<Value>,
+    #[serde(default)]
+    pub shape: Option<Value>,
     #[serde(default)]
     pub errors: Map<String, Value>,
 }
@@ -1382,11 +1387,11 @@ mod tests {
         let stale = HelperDiscovery::check_binary_hash(&bin, Some("0000")).unwrap();
         assert!(matches!(stale, HelperStaleness::StaleHash { .. }));
 
-        // Version check matches expected ("6") and flags older versions ("4") as stale.
+        // Version check matches expected ("7") and flags older versions ("4") as stale.
         assert!(
             HelperDiscovery::check_reported_version(
                 HelperKind::Measure,
-                "kino-measure 6",
+                "kino-measure 7",
                 sha.clone()
             )
             .is_current()

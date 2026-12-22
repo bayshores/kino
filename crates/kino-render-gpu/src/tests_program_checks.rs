@@ -341,6 +341,40 @@ fn a_program_that_switches_the_picture_in_one_frame_makes_a_cut() {
 }
 
 #[test]
+fn a_hard_cut_that_eases_its_framing_after_is_no_luma_jump() {
+    // A dark plate gives way to a light one that starts 1.35x and settles, under a title.
+    let full = [0.0, 0.0, 640.0, 360.0];
+    let mut dark = shape(LayerType::Rectangle, "dark", full, "#202020");
+    let mut light = shape(LayerType::Rectangle, "light", full, "#c0c0c0");
+    let step = |kind: &str, at: f64| {
+        let made = serde_json::json!({
+            "kind": kind, "id": format!("{kind}-{at}"), "name": "", "start": at, "enabled": true
+        });
+        serde_json::from_value::<kino_schema::Animation>(made).expect("reads")
+    };
+    dark.animations.push(step("hide", 1.0));
+    light.animations.push(step("hide", 0.0));
+    light.animations.push(step("show", 1.0));
+    let ease = serde_json::json!({
+        "kind": "in", "id": "ease", "name": "Match cut", "start": 1.0, "duration": 0.8,
+        "easing": [0.5, 0.0, 0.2, 1.0], "unit": "layer", "stagger": 0,
+        "from": { "scaleX": 1.35, "scaleY": 1.35 }, "to": { "scaleX": 1.0, "scaleY": 1.0 }
+    });
+    light
+        .animations
+        .push(serde_json::from_value(ease).expect("reads"));
+    let title = shape(
+        LayerType::Rectangle,
+        "mark",
+        [40.0, 40.0, 60.0, 20.0],
+        "#ff0000",
+    );
+    let doc = film(vec![dark, light, title], 2.0);
+    let found = findings(&doc, &["luma_jump"]);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
 fn every_flashing_span_is_in_one_finding() {
     let strobe = |from: f64| {
         format!(

@@ -571,6 +571,7 @@ pub async fn apply(
         "depth" => Box::pin(crate::depth_op::apply(svc, doc, op)).await,
         "cut_out" => Box::pin(crate::cutout_op::apply(svc, doc, op)).await,
         "match_color" => crate::color_match::apply(svc, doc, op),
+        "match_cut" => Box::pin(crate::match_cut_op::apply(svc, doc, op, fonts)).await,
         "isolate_voice" => Box::pin(crate::voice_op::apply(svc, doc, op)).await,
         t if crate::shot_fix_ops::help(t).is_some() => {
             Box::pin(crate::shot_fix_ops::apply(svc, doc, op, fonts)).await
@@ -815,7 +816,7 @@ fn round3(value: f64) -> f64 {
 
 /// The copies' times in seconds: each `at` value (seconds, "f12", "cue:x", "after:x" ...)
 /// resolved in the scene. One time alone is one copy.
-async fn copy_times(
+pub(crate) async fn copy_times(
     svc: &AgentService,
     doc: &Document,
     scene: &kino_schema::Scene,
