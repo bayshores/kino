@@ -8,8 +8,9 @@
 //! (`clap_audio`, `clap_text`, for inspire's `sounds <n>` ranking in sound_rank.rs).
 //!
 //! One hearing at a time (the shared whisper and hearing lock), on a low-priority thread, given up
-//! after `HEAR_TIMEOUT`. Each answer is kept by the file's path, size and modified time,
-//! `SOUND_HEARD_LIMIT` files at most (the oldest goes first).
+//! after `HEAR_TIMEOUT`. Each answer is kept by the file's path, size and modified time, in
+//! memory and in `cache/sound-heard.json`, `SOUND_HEARD_LIMIT` answers at most (the oldest goes
+//! first), so a sound heard before is described at once, also after kino was closed.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ use crate::local_models::LocalModel;
 
 /// A file this long or longer is music or a voice, not an effect: it is not heard here.
 pub(crate) const HEARD_MAX_SECONDS: f64 = 10.0;
-const SOUND_HEARD_LIMIT: usize = 64;
+const SOUND_HEARD_LIMIT: usize = 512;
 /// A longer sound is heard in this many stretches at most.
 const WINDOWS: usize = 3;
 /// The decode rate of a heard file (`decode(file, {sampleRate: 44100})`).
@@ -36,8 +37,76 @@ const RATE: u32 = 44_100;
 /// A hearing that takes longer is given up (the answer then has no `heard`).
 const HEAR_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Answers by `path:size:mtime`, oldest first (a file that could not be heard is tried again).
-static KEPT: Mutex<VecDeque<(String, Value)>> = Mutex::new(VecDeque::new());
+/// Answers of one data folder by `path:size:mtime`, oldest first (a file that could not be heard is
+/// tried again).
+type Kept = VecDeque<(String, Value)>;
+static KEPT: Mutex<Option<(PathBuf, Kept)>> = Mutex::new(None);
+
+/// Another kino may describe a sound in other words: its answers are left out.
+const KEPT_BY: &str = env!("CARGO_PKG_VERSION");
+
+fn kept_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("cache").join("sound-heard.json")
+}
+
+/// Uses the kept answers, read from disk the first time.
+fn with_kept<T>(data_dir: &Path, work: impl FnOnce(&mut Kept) -> T) -> T {
+    let mut slot = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !matches!(&*slot, Some((of, _)) if of == data_dir) {
+        let read = || -> Option<Kept> {
+            let bytes = std::fs::read(kept_file(data_dir)).ok()?;
+            let (by, kept): (String, Kept) = serde_json::from_slice(&bytes).ok()?;
+            (by == KEPT_BY).then_some(kept)
+        };
+        *slot = Some((data_dir.to_path_buf(), read().unwrap_or_default()));
+    }
+    work(&mut slot.as_mut().expect("just set").1)
+}
+
+/// The kept answer for a key.
+fn kept(data_dir: &Path, key: &str) -> Option<Value> {
+    with_kept(data_dir, |kept| {
+        let found = kept.iter().find(|(k, _)| k == key);
+        found.map(|(_, value)| value.clone())
+    })
+}
+
+fn keep(data_dir: &Path, key: String, value: Value) {
+    with_kept(data_dir, |kept| {
+        while kept.len() >= SOUND_HEARD_LIMIT {
+            kept.pop_front();
+        }
+        kept.push_back((key, value));
+        let file = kept_file(data_dir);
+        let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+        // A disk that takes no file only means the sound is heard again.
+        let written = (serde_json::to_vec(&(KEPT_BY, &*kept)).map_err(std::io::Error::from))
+            .and_then(|bytes| {
+                std::fs::create_dir_all(data_dir.join("cache"))?;
+                std::fs::write(&temp, bytes)?;
+                std::fs::rename(&temp, &file)
+            });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    });
+}
+
+/// Words about a sound file that `work` finds, once per file and `what`. Blocking.
+pub(crate) fn once(
+    data_dir: &Path,
+    file: &Path,
+    what: &str,
+    work: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let key = format!("{what}:{}", key_of(file)?);
+    if let Some(Value::String(found)) = kept(data_dir, &key) {
+        return Some(found);
+    }
+    let found = work()?;
+    keep(data_dir, key, Value::String(found.clone()));
+    Some(found)
+}
 /// The loaded CLAP audio model, kept while kino runs (loading it takes seconds).
 static CLAP: Mutex<Option<ClapEmbedder>> = Mutex::new(None);
 
@@ -262,7 +331,10 @@ fn key_of(file: &Path) -> Option<String> {
 /// The heard record of a sound file on disk, measured once per size and modified time; `None`
 /// when it cannot be decoded or measured in time.
 pub(crate) async fn heard_file(data_dir: &Path, file: &Path) -> Option<Value> {
-    kept_or(key_of(file)?, data_dir, file, hear_now).await
+    // Its labels come once the model is here, so it is heard again then.
+    let named = clap_paths(data_dir).is_some();
+    let key = format!("heard {named}:{}", key_of(file)?);
+    kept_or(key, data_dir, file, hear_now).await
 }
 
 /// The kept answer for `key`, else what `work` hears in the file now.
@@ -272,22 +344,15 @@ async fn kept_or(
     file: &Path,
     work: fn(&Path, &Path) -> Option<Value>,
 ) -> Option<Value> {
-    let kept = |key: &str| {
-        KEPT.lock().ok().and_then(|list| {
-            list.iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, value)| value.clone())
-        })
-    };
-    if let Some(found) = kept(&key) {
+    if let Some(found) = kept(data_dir, &key) {
         return Some(found);
     }
     let _one = crate::transcripts::HEARING.lock().await;
     // Another call may have heard it while this one waited.
-    if let Some(found) = kept(&key) {
+    if let Some(found) = kept(data_dir, &key) {
         return Some(found);
     }
-    let (data_dir, path): (PathBuf, PathBuf) = (data_dir.to_path_buf(), file.to_path_buf());
+    let (folder, path): (PathBuf, PathBuf) = (data_dir.to_path_buf(), file.to_path_buf());
     let (tx, rx) = tokio::sync::oneshot::channel();
     let started = std::thread::Builder::new()
         .name("kino-sound-heard".into())
@@ -297,19 +362,14 @@ async fn kept_or(
             unsafe {
                 libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
             }
-            let _ = tx.send(work(&data_dir, &path));
+            let _ = tx.send(work(&folder, &path));
         });
     if started.is_err() {
         return None;
     }
     // Timed out or failed: not kept, so a later call tries again.
     let heard = tokio::time::timeout(HEAR_TIMEOUT, rx).await.ok()?.ok()??;
-    if let Ok(mut list) = KEPT.lock() {
-        if list.len() >= SOUND_HEARD_LIMIT {
-            list.pop_front();
-        }
-        list.push_back((key, heard.clone()));
-    }
+    keep(data_dir, key, heard.clone());
     Some(heard)
 }
 
@@ -386,7 +446,11 @@ mod tests {
         );
         assert_eq!(heard["words"], "");
         // Kept by size and modified time: the same answer without decoding again.
-        assert_eq!(heard_file(&dir, &file).await, Some(heard));
+        assert_eq!(heard_file(&dir, &file).await, Some(heard.clone()));
+        // And on disk, for a kino started later: here the memory holds another folder's answers.
+        assert_eq!(kept(&dir.join("other"), "any"), None);
+        let key = format!("heard false:{}", key_of(&file).expect("a key"));
+        assert_eq!(kept(&dir, &key), Some(heard));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

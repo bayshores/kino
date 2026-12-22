@@ -817,8 +817,8 @@ fn compute_layer_padding(node: &RenderNode, fonts: Option<&FontRegistry>) -> (f3
                 }
             }
         }
-        pad_x = pad_x.min(1200.0);
-        pad_y = pad_y.min(1200.0);
+        pad_x = pad_x.min(MOST_TEXT_PAD);
+        pad_y = pad_y.min(MOST_TEXT_PAD);
     }
     // Letters reach past their box when lines are set tight, a font is tall or a path bends them.
     if let RenderNodeKind::Text(text_data) = &node.kind
@@ -866,10 +866,32 @@ fn compute_layer_padding(node: &RenderNode, fonts: Option<&FontRegistry>) -> (f3
             pad_x = pad_x.max(reach);
             pad_y = pad_y.max(reach);
         }
-        pad_x = pad_x.min(1200.0);
-        pad_y = pad_y.min(1200.0);
+        pad_x = pad_x.min(MOST_TEXT_PAD);
+        pad_y = pad_y.min(MOST_TEXT_PAD);
     }
     (pad_x, pad_y)
+}
+
+/// The most that letters reach past their box.
+const MOST_TEXT_PAD: f32 = 1200.0;
+
+/// The box around everything the layer's texture can hold (its own pixels: left, top, width,
+/// height). Letters are not measured for it, so theirs is as wide as can be.
+pub(crate) fn reach_of(node: &RenderNode, raster_scale: f32) -> [f64; 4] {
+    let letters = matches!(&node.kind, RenderNodeKind::Text(text) if text.units.is_empty());
+    let (pad_x, pad_y) = if letters {
+        (MOST_TEXT_PAD, MOST_TEXT_PAD)
+    } else {
+        compute_layer_padding(node, None)
+    };
+    let width = node.transform.width.max(1.0) as f32 + 2.0 * pad_x;
+    let height = node.transform.height.max(1.0) as f32 + 2.0 * pad_y;
+    // The texture ends on a whole pixel.
+    let scale = raster_scale
+        .clamp(0.1, 4.0)
+        .min(most_texture_dim(raster_scale) as f32 / width.max(height));
+    let more = 1.0 / scale;
+    [-pad_x, -pad_y, width + more, height + more].map(f64::from)
 }
 
 /// The longest side of a layer's texture. Only a layer that a program goes close to is drawn at

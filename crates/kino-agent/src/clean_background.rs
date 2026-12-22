@@ -276,9 +276,13 @@ pub(crate) fn motion_from(
     };
     let reach = reach as i32;
     let shifts = (-reach..=reach).flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)));
-    let mut to = (starts.iter().copied())
+    let starts: Vec<Homography> = (starts.iter().copied())
         .chain(shifts.map(|(dx, dy)| shift(dx, dy)))
-        .map(|to| (off_by(small_a, small_b, &to), to))
+        .collect();
+    let offs: Vec<f32> = (starts.par_iter())
+        .map(|to| off_by(small_a, small_b, to))
+        .collect();
+    let mut to = (offs.into_iter().zip(starts))
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .filter(|(off, _)| off.is_finite())?
         .1;
@@ -291,8 +295,8 @@ pub(crate) fn motion_from(
         let shape = if level == 0 || few { 6 } else { 8 };
         let used = shape + 2;
         for _ in 0..12 {
-            let mut rows: Vec<([f64; 10], f64)> = Vec::with_capacity(a.w * a.h);
-            for y in 1..a.h - 1 {
+            let row_of = |y: usize| {
+                let mut rows: Vec<([f64; 10], f64)> = Vec::with_capacity(a.w);
                 for x in 1..a.w - 1 {
                     let i = y * a.w + x;
                     if ![i, i - 1, i + 1, i - a.w, i + a.w]
@@ -327,7 +331,11 @@ pub(crate) fn motion_from(
                     (row[shape], row[shape + 1]) = (t / 255.0, 1.0);
                     rows.push((row, f64::from(v) - gain * t - offset));
                 }
-            }
+                rows
+            };
+            // In the order of the picture, so the answer is the same each time.
+            let rows: Vec<Vec<_>> = (1..a.h - 1).into_par_iter().map(row_of).collect();
+            let rows = rows.concat();
             if rows.len() < a.least {
                 return None;
             }
@@ -723,14 +731,15 @@ struct Fill {
 impl<'a> Work<'a> {
     fn new(shot: &'a Shot<'a>) -> Self {
         let (w, h, n) = (shot.w, shot.h, shot.len());
-        let measured = |i: usize| Measured::new(shot.frame(i), w, h);
+        let measured: Vec<Measured> = (0..n)
+            .into_par_iter()
+            .map(|i| Measured::new(shot.frame(i), w, h))
+            .collect();
         let mut of = vec![(0, STILL)];
-        let mut last = measured(0);
         let mut guess = STILL;
         for i in 1..n {
-            let next = measured(i);
             let (stretch, before) = of[i - 1];
-            match motion(&last, &next, &guess) {
+            match motion(&measured[i - 1], &measured[i], &guess) {
                 Some(to) => {
                     guess = to;
                     of.push((stretch, times(&to, &before)));
@@ -740,8 +749,8 @@ impl<'a> Work<'a> {
                     of.push((stretch + 1, STILL));
                 }
             }
-            last = next;
         }
+        drop(measured);
         let small = |i| Small::new(shot.frame(i), w, h);
         let mut work = Self {
             shot,
@@ -1143,7 +1152,16 @@ fn fill(
     Ok(filled)
 }
 
-/// Takes a clip's frames with their mattes one by one and gives them back without the figure, a
+/// A frame (BGRA) with its hole, from where its figure is.
+pub(crate) fn holed(bgra: &[u8], matte: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for (p, hole) in (bgra.as_chunks::<4>().0.iter()).zip(hole_of(matte, w, h)) {
+        rgba.extend([p[2], p[1], p[0], hole]);
+    }
+    rgba
+}
+
+/// Takes a clip's frames with their holes one by one and gives them back without the figure, a
 /// shot at a time. The frames of a shot wait in a file, as every one may show what another hides.
 pub(crate) struct Backdrop<'a> {
     w: usize,
@@ -1171,19 +1189,15 @@ impl<'a> Backdrop<'a> {
         }
     }
 
-    /// The next frame (BGRA) and where its figure is.
-    pub fn push(&mut self, bgra: &[u8], matte: &[u8], out: &mut dyn Write) -> Result<(), String> {
-        let mut rgba = Vec::with_capacity(bgra.len());
-        for (p, hole) in (bgra.as_chunks::<4>().0.iter()).zip(hole_of(matte, self.w, self.h)) {
-            rgba.extend([p[2], p[1], p[0], hole]);
-        }
+    /// The next frame (`holed`).
+    pub fn push(&mut self, rgba: &[u8], out: &mut dyn Write) -> Result<(), String> {
         let kept = |e: std::io::Error| format!("the frames could not be kept: {e}");
         if self.writer.is_none() {
             let file = std::fs::File::create(&self.file).map_err(kept)?;
             self.writer = Some(BufWriter::new(file));
         }
         if let Some(writer) = self.writer.as_mut() {
-            writer.write_all(&rgba).map_err(kept)?;
+            writer.write_all(rgba).map_err(kept)?;
         }
         self.waiting += 1;
         if self.waiting >= TOGETHER {
@@ -1251,18 +1265,24 @@ pub(crate) const PAINTER: LocalModel = LocalModel {
     )],
 };
 
-/// Paints with the model under a data folder, loaded when the first hole needs it.
+/// Paints with the model under a data folder. Loading it takes seconds, so that starts now, beside
+/// the frames being cut out, and the first hole waits for what is left of it.
 pub(crate) fn painter(data_dir: Result<PathBuf, String>) -> Box<Painter<'static>> {
-    let mut loaded: Option<Inpainter> = None;
+    let loading = std::thread::spawn(move || {
+        let data_dir = data_dir?;
+        let runtime = OnnxRuntimeManager::new().with_search_root(data_dir.clone());
+        let folder = data_dir.join("models").join(PAINTER.folder);
+        Inpainter::load(&runtime, &folder.join(PAINTER.files[0].1.file)).map_err(|e| e.to_string())
+    });
+    let mut loading = Some(loading);
+    let mut loaded = Err("the painting model is not loaded".to_string());
     Box::new(move |w, h, rgb, mask| {
-        let data_dir = data_dir.as_ref().map_err(Clone::clone)?;
-        if loaded.is_none() {
-            let runtime = OnnxRuntimeManager::new().with_search_root(data_dir.clone());
-            let folder = data_dir.join("models").join(PAINTER.folder);
-            let model = Inpainter::load(&runtime, &folder.join(PAINTER.files[0].1.file));
-            loaded = Some(model.map_err(|e| e.to_string())?);
+        if let Some(loading) = loading.take() {
+            loaded = loading
+                .join()
+                .unwrap_or_else(|_| Err("the painting model did not load".into()));
         }
-        let model = loaded.as_mut().ok_or("the painting model is not loaded")?;
+        let model = loaded.as_mut().map_err(|e| e.clone())?;
         model.paint(w, h, rgb, mask).map_err(|e| e.to_string())
     })
 }
@@ -1389,7 +1409,9 @@ mod tests {
                     false => [p[2], p[1], p[0], 255],
                 })
                 .collect();
-            backdrop.push(&bgra, &matte, &mut out).unwrap();
+            backdrop
+                .push(&holed(&bgra, &matte, W, H), &mut out)
+                .unwrap();
         }
         backdrop.shot_ends(&mut out).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();

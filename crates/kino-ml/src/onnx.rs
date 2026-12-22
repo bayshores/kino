@@ -350,6 +350,8 @@ impl OnnxRuntimeManager {
             .and_then(|builder| {
                 builder
                     .with_name("kino-ml")
+                    // The library reports its use to its maker unless told not to.
+                    .with_telemetry(false)
                     .build()
                     .map_err(|err| format!("Failed to initialize ONNX Runtime environment: {err}"))
             });

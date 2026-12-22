@@ -2,6 +2,8 @@
 //! refined against the picture's luma (a guided filter), a temporal median over five frames, then
 //! the agent's grow, feather and open edges. A matte is one byte a pixel, 255 inside the subject.
 
+use rayon::prelude::*;
+
 /// A matte value at or above this is subject.
 const HALF: u8 = 128;
 /// Holes up to this share of the picture inside the subject are filled (`HOLE_SHARE`).
@@ -737,19 +739,29 @@ impl<T: Clone> Steadier<T> {
         let size = self.width * self.height;
         let mut out = vec![0u8; size];
         let mut dropped = vec![0u8; size];
-        let mut count = 0u32;
-        for k in 0..size {
-            let v = c[k];
-            if a[k] == v && b[k] == v && d[k] == v && e[k] == v {
-                out[k] = v;
-                continue;
-            }
-            out[k] = median5([a[k], b[k], v, d[k], e[k]]);
-            if v >= HALF && out[k] < HALF {
-                dropped[k] = 1;
-                count += 1;
-            }
-        }
+        // Some rows on each thread.
+        let part = (self.width * self.height.div_ceil(8)).max(1);
+        let count: u32 = (out.par_chunks_mut(part))
+            .zip(dropped.par_chunks_mut(part))
+            .enumerate()
+            .map(|(n, (out, dropped))| {
+                let mut count = 0;
+                for (i, (out, dropped)) in out.iter_mut().zip(dropped).enumerate() {
+                    let k = n * part + i;
+                    let v = c[k];
+                    if a[k] == v && b[k] == v && d[k] == v && e[k] == v {
+                        *out = v;
+                        continue;
+                    }
+                    *out = median5([a[k], b[k], v, d[k], e[k]]);
+                    if v >= HALF && *out < HALF {
+                        *dropped = 1;
+                        count += 1;
+                    }
+                }
+                count
+            })
+            .sum();
         if count >= SOLID {
             let area = |j: isize| self.at(j).1 as i64;
             let extra_area = area(i) - area(i - 1).max(area(i + 1));
@@ -972,6 +984,7 @@ pub fn yuv_from_bgra(bgra: &[u8], out: &mut Vec<u8>) {
 
 /// The empty background of a still shot (`createPlateBuilder`'s steady result): planar YUV and
 /// whether each pixel was seen empty often enough.
+#[derive(Clone)]
 pub struct Plate {
     pub plate: Vec<u8>,
     pub known: Vec<u8>,

@@ -536,6 +536,10 @@ fn fly_to(
             let there: Vec<_> = (legs.iter().copied())
                 .filter(|(time, _)| shown.0 <= *time && *time <= shown.1)
                 .collect();
+            // A place that is not there then stops nothing, and asking starts a renderer.
+            if there.is_empty() {
+                continue;
+            }
             let through = blocked(shot.scene, place, &there)?;
             let mut hits = there
                 .iter()

@@ -596,6 +596,34 @@ fn what_one_frame_draws_stays_for_the_next_and_equal_layers_share_it() {
 }
 
 #[test]
+fn a_layer_off_the_canvas_is_drawn_only_while_its_shadow_reaches_in() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let mut at = |x: f64| {
+        let mut scene = create_scene_with_id("edge");
+        (scene.width, scene.height, scene.duration) = (200.0, 200.0, 1.0);
+        scene.background = Paint::solid("#ffffff");
+        let mut card = create_layer_with_id(LayerType::Rectangle, "card");
+        (card.x, card.y, card.width, card.height) = (x, 50.0, 100.0, 100.0);
+        card.fill = Paint::solid("#000000");
+        card.shadow = serde_json::from_value(json!({
+            "color": "#000000", "x": -20.0, "y": 0.0, "blur": 10.0 }))
+        .expect("a shadow");
+        scene.layers = vec![card];
+        let opts = RenderFrameOptions::default();
+        let before = comp.raster_cache().misses + comp.raster_cache().hits;
+        let picture = comp
+            .render_frame_rgba(&doc_with_scene(scene), "edge", 0.5, &opts, None)
+            .expect("draws");
+        let drawn = comp.raster_cache().misses + comp.raster_cache().hits - before;
+        (drawn, picture.iter().any(|v| *v < 250))
+    };
+    // Its box is past the right edge, its shadow is not.
+    assert_eq!(at(210.0), (1, true));
+    assert_eq!(at(260.0), (0, false));
+    assert_eq!(at(-400.0), (0, false));
+}
+
+#[test]
 fn test_gpu_shape_modifiers_change_the_outline() {
     // A square with round corners leaves its corner empty; an offset grows it past its box.
     let draw = |props: &[(&str, Value)]| {

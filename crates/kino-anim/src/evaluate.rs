@@ -201,15 +201,62 @@ pub fn animation_tree_entries(
     Ok(entries)
 }
 
+/// A leaf animation where it is stored, with its scene time and whether it and its groups are on.
+#[derive(Clone, Copy)]
+struct Leaf<'a> {
+    stored: &'a Animation,
+    offset: f64,
+    on: bool,
+}
+
+impl Leaf<'_> {
+    fn start(&self) -> f64 {
+        self.stored.start() + self.offset
+    }
+}
+
+/// The leaves of `list` in stored order, nothing copied: a film asks for them at every frame.
+fn leaves_of<'a>(
+    list: &'a [Animation],
+    enabled_only: bool,
+    (offset, enabled, depth): (f64, bool, usize),
+    leaves: &mut Vec<Leaf<'a>>,
+) -> Result<(), AnimError> {
+    if depth > MAX_ANIMATION_GROUP_DEPTH {
+        return Err(AnimError::InvalidParameter(
+            "Animation group nesting exceeds 8 levels.".to_string(),
+        ));
+    }
+    for stored in list {
+        let on = enabled && stored.is_enabled();
+        if enabled_only && !on {
+            continue;
+        }
+        if let Animation::Composed(group) = stored {
+            let inside = (offset + group.start, on, depth + 1);
+            leaves_of(&group.animations, enabled_only, inside, leaves)?;
+        } else {
+            leaves.push(Leaf { stored, offset, on });
+        }
+    }
+    Ok(())
+}
+
 /// Returns leaf animations at absolute scene times (flattening `composed` groups).
 pub fn flatten_animations(
     animations: &[Animation],
     enabled_only: bool,
 ) -> Result<Vec<Animation>, AnimError> {
-    Ok(animation_tree_entries(animations, enabled_only, false)?
-        .into_iter()
-        .map(|e| e.animation)
-        .collect())
+    let mut leaves = Vec::new();
+    leaves_of(animations, enabled_only, (0.0, true, 0), &mut leaves)?;
+    let copies = leaves.iter().map(|leaf| {
+        if leaf.offset == 0.0 && leaf.on == leaf.stored.is_enabled() {
+            leaf.stored.clone()
+        } else {
+            with_absolute_start_and_enabled(leaf.stored, leaf.offset, leaf.on)
+        }
+    });
+    Ok(copies.collect())
 }
 
 /// Returns `true` unless the operation has `enabled: false`.
@@ -232,8 +279,8 @@ pub struct OrderedVisibilityOp {
     pub index: usize,
 }
 
-fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64> {
-    let extra = match anim {
+fn kept_start(anim: &Leaf<'_>, by_id: &HashMap<&str, Leaf<'_>>) -> Option<f64> {
+    let extra = match anim.stored {
         Animation::Hide(v) | Animation::Show(v) => &v.extra,
         _ => return Some(anim.start()),
     };
@@ -247,11 +294,11 @@ fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64
         return Some(anim.start());
     }
     let hold = hold?;
-    if !matches!(hold, Animation::Hide(_)) || !hold.is_enabled() || !hold.start().is_finite() {
+    if !matches!(hold.stored, Animation::Hide(_)) || !hold.on || !hold.start().is_finite() {
         return None;
     }
     let end = match move_op {
-        Some(m) if m.is_enabled() && m.start().is_finite() => m.start(),
+        Some(m) if m.on && m.start().is_finite() => m.start(),
         _ => f64::INFINITY,
     };
     let lead = extra.get("lead").and_then(|v| v.as_f64());
@@ -271,29 +318,35 @@ fn kept_start(anim: &Animation, by_id: &HashMap<&str, &Animation>) -> Option<f64
 
 /// Enabled Hide/Show operations sorted by `(start, index)`.
 pub fn ordered_visibility_operations(animations: &[Animation]) -> Vec<OrderedVisibilityOp> {
-    let Ok(all) = flatten_animations(animations, false) else {
-        return Vec::new();
-    };
-    let by_id: HashMap<&str, &Animation> = all.iter().map(|a| (a.id(), a)).collect();
+    visibility_operations(animations, false).unwrap_or_default()
+}
+
+fn visibility_operations(
+    animations: &[Animation],
+    enabled_only: bool,
+) -> Result<Vec<OrderedVisibilityOp>, AnimError> {
+    let mut all = Vec::new();
+    leaves_of(animations, enabled_only, (0.0, true, 0), &mut all)?;
+    let shows = |leaf: &Leaf<'_>| matches!(leaf.stored, Animation::Hide(_) | Animation::Show(_));
+    if !all.iter().any(shows) {
+        return Ok(Vec::new());
+    }
+    let by_id: HashMap<&str, Leaf<'_>> = all.iter().map(|a| (a.stored.id(), *a)).collect();
     let mut ops: Vec<OrderedVisibilityOp> = all
         .iter()
         .enumerate()
-        .filter(|(_, a)| {
-            matches!(a, Animation::Hide(_) | Animation::Show(_))
-                && a.start().is_finite()
-                && a.is_enabled()
-        })
+        .filter(|(_, a)| shows(a) && a.start().is_finite() && a.on)
         .filter_map(|(index, a)| {
             let start = kept_start(a, &by_id)?;
             Some(OrderedVisibilityOp {
-                is_show: matches!(a, Animation::Show(_)),
+                is_show: matches!(a.stored, Animation::Show(_)),
                 start,
                 index,
             })
         })
         .collect();
     ops.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.index.cmp(&b.index)));
-    ops
+    Ok(ops)
 }
 
 /// Returns whether Hide/Show operations leave a layer visible at `time`.
@@ -3074,7 +3127,10 @@ pub fn layer_shows(layer: &Layer, time: f64, scene_end: Option<f64>) -> Result<b
     let playback = resolve_playback(layer, time);
     Ok(playback.visible
         && media_shown(layer, playback.time, scene_end)
-        && visible_by_operations(&enabled_animations(&layer.animations)?, playback.time))
+        && shown_by(
+            &visibility_operations(&layer.animations, true)?,
+            playback.time,
+        ))
 }
 
 /// Evaluates `layer` at scene `time` with context `ctx`.

@@ -1517,6 +1517,35 @@ fn node_behind_camera(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
     })
 }
 
+/// Nothing of the layer can reach the canvas, its shadows, strokes and letters past the box
+/// included. A blur works on the canvas's own pixels, so it brings nothing in. Copies, effects and
+/// solid bodies are not judged.
+fn off_canvas(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
+    let beyond = |quad: [f64; 4]| {
+        let size = (p.scene_w, p.scene_h);
+        let mvp = quad_mvp(node, Affine2D::IDENTITY, quad, size, p.camera.as_ref());
+        let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|[u, v]| {
+            let at = |i: usize| mvp[0][i] * u + mvp[1][i] * v + mvp[3][i];
+            [at(0), at(1), at(3)]
+        });
+        // One that reaches behind the eye can show anywhere.
+        corners.iter().all(|c| c[2] > 1e-4)
+            && [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)]
+                .iter()
+                .any(|(axis, side)| corners.iter().all(|c| c[*axis] * side > c[2]))
+    };
+    let (width, height) = (
+        node.transform.width.max(1.0),
+        node.transform.height.max(1.0),
+    );
+    beyond([0.0, 0.0, width, height])
+        && node.effects.is_empty()
+        && node.effect_preset.is_none()
+        && node.material.is_none()
+        && repeater_for_node(node).is_none()
+        && beyond(crate::raster_cache::reach_of(node, p.raster_scale))
+}
+
 /// Renders siblings from the back to the front. With a camera on, that is by where they are in its
 /// room (`ground::order_of`), each with the shadows and reflections of what stands on it.
 fn render_node_list(
@@ -1864,7 +1893,7 @@ fn render_leaf_layer(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
-    if node_behind_camera(p, node) {
+    if node_behind_camera(p, node) || off_canvas(p, node) {
         return Ok(());
     }
 
