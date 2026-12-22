@@ -526,10 +526,9 @@ pub fn render_live_stage(
             "stage-voice-caption",
         );
     }
-    // Under the window buttons, which sit over the picture's top left corner.
-    let (_, pill_top, _, pill_h) = crate::cinema::TRAFFIC_PILL;
-    let caption_left = frame_x + inset;
-    let caption_top = frame_y + pill_top + pill_h + inset;
+    // On the window buttons' line, right of their pill.
+    let caption_left = Geometry::MAC_LEFT_PAD.max(frame_x + inset);
+    let caption_top = crate::cinema::TRAFFIC_PILL.1 + 4.0;
     panel = panel.child(crate::motion::presence_keep(
         "voice-caption",
         caption,

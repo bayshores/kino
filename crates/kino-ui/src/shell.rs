@@ -82,7 +82,6 @@ mod side;
 #[path = "shell_timeline.rs"]
 mod timeline;
 
-use layout::SIDE_BY_SIDE_W;
 pub use pages::HOME_PROMPT_PLACE;
 use pages::{PageGrowFrom, page_key_of};
 use timeline::SHOT_STRIP_TOTAL_H;
@@ -355,7 +354,8 @@ pub struct KinoWorkspaceView {
     /// How far the stage has grown over the timeline and drawer (`+`): 0 = panes, 1 = stage only.
     stage_max_anim: AnimatedFloat,
     /// How open the side panel under the stage is in a narrow window (0 to 1); set on first use.
-    stacked_drawer_anim: Option<AnimatedFloat>,
+    /// What the Mac said about "Reduce transparency" when the window came to the front last.
+    mac_reduce_transparency: Option<bool>,
     vault_anim: AnimatedFloat,
     /// A video opened from Home or the videos page: where its editor grows out of, set by
     /// the click and used on the next frame.
@@ -575,7 +575,7 @@ impl KinoWorkspaceView {
             ),
             timeline_zoom_anim: AnimatedFloat::settled(1.0, MotionSpec::PANEL_GLIDE),
             stage_max_anim: AnimatedFloat::settled(initial_stage_max, MotionSpec::PANEL_GLIDE),
-            stacked_drawer_anim: None,
+            mac_reduce_transparency: None,
             vault_anim: AnimatedFloat::settled(
                 if initial_home_vault { 1.0 } else { 0.0 },
                 MotionSpec::VAULT_ENTER,
@@ -2032,6 +2032,7 @@ impl KinoWorkspaceView {
             self.state.settings.theme_mode,
             self.state.settings.reduce_transparency,
         )
+        .with_contrast(self.state.settings.increase_contrast)
     }
 
     fn focus_text_field(
@@ -6842,10 +6843,9 @@ impl KinoWorkspaceView {
                     Breakpoint::Narrow => {
                         self.render_narrow_stage(theme, viewport_w, viewport_h, window, cx)
                     }
-                    Breakpoint::Medium if viewport_w < SIDE_BY_SIDE_W => {
-                        self.render_medium_stage(theme, viewport_w, viewport_h, window, cx)
+                    Breakpoint::Medium | Breakpoint::Wide => {
+                        self.render_wide_stage(theme, viewport_w, viewport_h, window, cx)
                     }
-                    _ => self.render_wide_stage(theme, viewport_w, viewport_h, window, cx),
                 }
             }
         }
@@ -7215,6 +7215,9 @@ impl Render for KinoWorkspaceView {
                 self.save_panel_sizes_soon(cx);
             }
         }
+        if !was_active && self.window_active {
+            self.follow_mac_accessibility();
+        }
         self.schedule_viewing_send(cx);
         self.refresh_desk_sounds();
         self.refresh_sound_waves();
@@ -7315,8 +7318,17 @@ impl Render for KinoWorkspaceView {
         };
         let toast = self.sample_status_toast(window, cx);
 
+        let on_photo = is_new_video && !self.state.home_vault_open;
         let strip = (!in_editor).then(|| {
             let entity = cx.entity().clone();
+            // Home's photo is dark in both themes.
+            let theme = if on_photo {
+                KinoTheme::for_mode(ThemeMode::Dark, self.state.settings.reduce_transparency)
+                    .with_contrast(self.state.settings.increase_contrast)
+                    .over_picture()
+            } else {
+                theme
+            };
             render_page_strip(
                 &self.state,
                 &theme,
@@ -7735,7 +7747,8 @@ impl Render for KinoWorkspaceView {
         }
         // The Mac's window buttons stand in their pill on every page; full screen hides them.
         if !self.fullscreen {
-            root = root.child(crate::cinema::traffic_pill());
+            let over_picture = on_photo || self.picture_under_window_buttons();
+            root = root.child(crate::cinema::traffic_pill(&theme, over_picture));
         }
 
         self.request_wanted_poster();

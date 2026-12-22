@@ -337,10 +337,6 @@ const RED: [Ramp; 2] = [
     [0x0e0510, 0x2a0c1c, 0x5c1630, 0x94253e],
 ];
 
-const PALE_ORANGE: [Ramp; 2] = [
-    [0xf2eeea, 0xf1e2d8, 0xf1ceb9, 0xf0ba9b],
-    [0xf2edeb, 0xf0ded9, 0xefcac1, 0xeeb6a9],
-];
 const PALE_TEAL: [Ramp; 2] = [
     [0xe7f0f1, 0xd4e8eb, 0xbbdfe5, 0xa2d6de],
     [0xe8eef4, 0xd5e3f0, 0xbdd5ea, 0xa6c8e5],
@@ -353,6 +349,11 @@ const PALE_GREEN: [Ramp; 2] = [
     [0xe9f0ec, 0xd8e9df, 0xbfe2cc, 0xa5dab8],
     [0xe6eff1, 0xd3e7e9, 0xbbe0de, 0xa2d8cf],
 ];
+/// Saving and saved: greener than the mint that stands behind the edit.
+const PALE_LEAF: [Ramp; 2] = [
+    [0xe8f2e6, 0xd2ead0, 0xb3deb2, 0x97d198],
+    [0xe6f1ea, 0xcee8d8, 0xaedcc2, 0x92d0aa],
+];
 const PALE_RED: [Ramp; 2] = [
     [0xf3eceb, 0xf2dddc, 0xf1c8c8, 0xf0b3b4],
     [0xf2ecec, 0xefdcdc, 0xecc6c9, 0xe9b1b6],
@@ -362,7 +363,7 @@ const PALE_RED: [Ramp; 2] = [
 const HOME_AIR: u32 = 0x061119;
 
 /// Where the light of each mood lies. `None`: Play has no ribbon, only the film's own color.
-fn shape(mood: Mood) -> Option<Shape> {
+fn shape(mood: Mood, light: bool) -> Option<Shape> {
     let shape = |path, seed, dark, light| Shape {
         path,
         seed,
@@ -371,6 +372,23 @@ fn shape(mood: Mood) -> Option<Shape> {
         gain: DARK,
         below_video: false,
     };
+    // On the light theme the edit stands on one mint field, as in the design; what kino does is
+    // then told by the words and by the shades below for sound, questions, saving and problems.
+    if light && matches!(mood, Mood::Draft | Mood::Cut | Mood::Team) {
+        return Some(shape(
+            &[
+                [0., 900., 130., 0.5],
+                [560., 860., 130., 0.7],
+                [1050., 850., 130., 0.75],
+                [1310., 620., 130., 0.6],
+                [1330., 330., 130., 0.6],
+                [1270., 110., 140., 1.0],
+            ],
+            5.2,
+            ORANGE,
+            PALE_GREEN,
+        ));
+    }
     Some(match mood {
         Mood::Home => Shape {
             gain: DARK * 0.9,
@@ -427,7 +445,7 @@ fn shape(mood: Mood) -> Option<Shape> {
             ],
             2.6,
             ORANGE,
-            PALE_ORANGE,
+            PALE_GREEN,
         ),
         Mood::Cut => Shape {
             below_video: true,
@@ -442,7 +460,7 @@ fn shape(mood: Mood) -> Option<Shape> {
                 ],
                 0.4,
                 ORANGE,
-                PALE_ORANGE,
+                PALE_GREEN,
             )
         },
         Mood::Team => shape(
@@ -456,7 +474,7 @@ fn shape(mood: Mood) -> Option<Shape> {
             ],
             0.4,
             ORANGE,
-            PALE_ORANGE,
+            PALE_GREEN,
         ),
         Mood::Mix => Shape {
             below_video: true,
@@ -512,7 +530,7 @@ fn shape(mood: Mood) -> Option<Shape> {
             ],
             5.2,
             GREEN,
-            PALE_GREEN,
+            PALE_LEAF,
         ),
         Mood::Done => Shape {
             below_video: true,
@@ -527,7 +545,7 @@ fn shape(mood: Mood) -> Option<Shape> {
                 ],
                 5.2,
                 GREEN,
-                PALE_GREEN,
+                PALE_LEAF,
             )
         },
         Mood::Stop => shape(
@@ -654,7 +672,7 @@ fn drift(x: f32, y: f32, seed: f32) -> f32 {
 
 /// The mood's light on every grid point, in linear color.
 fn field(mood: Mood, light: bool) -> Vec<[f32; 3]> {
-    let Some(shape) = shape(mood) else {
+    let Some(shape) = shape(mood, light) else {
         return vec![linear(if light { 0xeceeed } else { 0x0c0d0e }); GRID_W * GRID_H];
     };
     let [near, far] = if light { shape.light } else { shape.dark }.map(|ramp| ramp.map(linear));
@@ -682,18 +700,20 @@ fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
         return;
     };
     let mut tint = linear_rgb(rgb);
+    let mut amount = 1.0;
     if key.light {
-        // On the light theme only the hue reaches the field, never the picture's darkness.
+        // On the light theme only the hue reaches the field, never the picture's darkness: a
+        // dark picture gives little of it instead of washing the field to white.
         let top = tint.iter().copied().fold(0.0, f32::max);
         if top < 0.004 {
             return;
         }
-        let strength = smooth(top / 0.08);
-        tint = tint.map(|v| 1.0 - (1.0 - (0.5 + 0.5 * v / top)) * strength);
+        amount = smooth(top / 0.08);
+        tint = tint.map(|v| 0.5 + 0.5 * v / top);
     } else {
-        // A bright video must not take the white text under 7:1.
+        // A bright video must not take white words in a box under 7:1.
         let bright = luminance(tint);
-        let most = 0.2;
+        let most = 0.11;
         if bright > most {
             tint = tint.map(|v| v * most / bright);
         }
@@ -704,7 +724,7 @@ fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
             let across = 0.8 + 0.2 * drift(x, y, 3.9);
             let glow = across * (0.45 + 0.55 * (-((y - 470.0) / 360.0).powi(2)).exp());
             *color = if key.light {
-                blend(*color, tint, 0.5 * glow)
+                blend(*color, tint, 0.5 * glow * amount)
             } else {
                 std::array::from_fn(|i| color[i] * 0.5 + tint[i] * 0.42 * glow)
             };
@@ -714,7 +734,7 @@ fn spill(colors: &mut [[f32; 3]], key: &FieldKey) {
         let past_bottom = (y - (bottom * SPACE_H - 60.0)).max(0.0);
         let near = 1.0 - smoother(past_right.hypot(past_bottom) / 190.0);
         *color = if key.light {
-            blend(*color, tint, near * 0.45)
+            blend(*color, tint, near * 0.3 * amount)
         } else {
             std::array::from_fn(|i| tint[i] * near * 0.36 + color[i] * (1.0 - near * 0.86))
         };
@@ -1118,32 +1138,78 @@ mod tests {
         FieldKey::new(mood, light, spill, StageRect::default())
     }
 
-    /// The least contrast of white (dark) or black (light) text anywhere on `colors`.
-    fn worst_contrast(colors: &[[f32; 3]], light: bool) -> f32 {
-        let lum = colors.iter().map(|c| luminance(*c));
-        if light {
-            (lum.fold(f32::MAX, f32::min) + 0.05) / 0.05
-        } else {
-            1.05 / (lum.fold(0.0, f32::max) + 0.05)
-        }
+    /// Contrast of `ink` on the field color `spot` with boxes of `fills` in between, one on the
+    /// other. The graphics card mixes a box in as encoded values, so this does too.
+    fn contrast_on(spot: [f32; 3], fills: &[gpui::Hsla], ink: gpui::Hsla) -> f32 {
+        let over = |under: [f32; 3], top: &gpui::Hsla| {
+            let c = top.to_rgb();
+            blend(under, [c.r, c.g, c.b], c.a)
+        };
+        let light = |c: [f32; 3]| luminance(c.map(|v| v.powf(2.2))) + 0.05;
+        let bare = spot.map(|v| v.clamp(0.0, 1.0).powf(1.0 / 2.2));
+        let paper = fills.iter().fold(bare, over);
+        let (a, b) = (light(paper), light(over(paper, &ink)));
+        a.max(b) / a.min(b)
     }
 
+    /// Every mood, in both themes, over any video, on the bare field and in every box that holds
+    /// words, also with macOS "Increase contrast" and "Reduce transparency".
     #[test]
     fn text_keeps_its_contrast_on_every_mood_whatever_the_video_shows() {
-        for mood in Mood::ALL {
-            for light in [false, true] {
-                let bare = field(mood, light);
-                for video in [None, Some([240; 3]), Some([240, 32, 16]), Some([0; 3])] {
-                    let mut colors = bare.clone();
-                    spill(&mut colors, &key(mood, light, video));
-                    let contrast = worst_contrast(&colors, light);
-                    assert!(
-                        contrast >= 7.0,
-                        "{mood:?} light={light} {video:?}: {contrast}"
-                    );
+        let mut low = Vec::new();
+        for (mood, light) in Mood::ALL.into_iter().flat_map(|m| [(m, false), (m, true)]) {
+            let mode = if light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            let bare = field(mood, light);
+            for video in [None, Some([240; 3]), Some([240, 32, 16]), Some([0; 3])] {
+                let mut colors = bare.clone();
+                spill(&mut colors, &key(mood, light, video));
+                // The spot where the theme's ink stands out least: the brightest one behind
+                // white words, the darkest one behind black words.
+                let spot = colors
+                    .into_iter()
+                    .map(|c| (luminance(c) * if light { -1.0 } else { 1.0 }, c))
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .expect("a field")
+                    .1;
+                for (solid, strong) in [(false, false), (false, true), (true, false)] {
+                    let theme = KinoTheme::for_mode(mode, solid).with_contrast(strong);
+                    let boxes = theme.boxes;
+                    let stacks: [(&str, &[gpui::Hsla]); 7] = [
+                        ("field", &[]),
+                        ("soft", &[boxes.soft]),
+                        ("shade", &[boxes.shade]),
+                        ("veil", &[boxes.veil]),
+                        ("marker", &[boxes.shade, boxes.marker]),
+                        ("bubble", &[boxes.bubble]),
+                        ("sheet", &[boxes.sheet]),
+                    ];
+                    for (name, fills) in stacks {
+                        let contrast = contrast_on(spot, fills, theme.fg0);
+                        if contrast < 7.0 {
+                            low.push(format!(
+                                "{mood:?} {mode:?} {video:?} {name} solid={solid} strong={strong}: {contrast:.2}"
+                            ));
+                        }
+                    }
                 }
             }
         }
+        // Controls straight on a film, over its whitest and its blackest spot.
+        for (mode, spot) in [ThemeMode::Dark, ThemeMode::Light]
+            .into_iter()
+            .flat_map(|m| [(m, [0.0; 3]), (m, [1.0; 3])])
+        {
+            let theme = KinoTheme::for_mode(mode, false).over_picture();
+            let contrast = contrast_on(spot, &[theme.boxes.soft], theme.fg0);
+            if contrast < 7.0 {
+                low.push(format!("{mode:?} on a film {spot:?}: {contrast:.2}"));
+            }
+        }
+        assert!(low.is_empty(), "text under 7:1:\n{}", low.join("\n"));
     }
 
     #[test]

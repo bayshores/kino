@@ -77,6 +77,30 @@ impl KinoWorkspaceView {
         }
     }
 
+    /// The film starts in the window's corner, so it lies under the window buttons.
+    pub(super) fn picture_under_window_buttons(&self) -> bool {
+        self.video_on_screen()
+            && !self.state.stage_awaiting_visuals()
+            && self.stage_melt() == Melt::Corner
+    }
+
+    /// Takes over what the person changed in macOS while another app was in front. "Increase
+    /// contrast" has no switch in kino; "Reduce transparency" has one, so here only a change on
+    /// the Mac counts.
+    pub(super) fn follow_mac_accessibility(&mut self) {
+        if self.live_bridge.is_none() {
+            return;
+        }
+        let mac = kino_platform::read_display_accessibility();
+        self.state.settings.increase_contrast = mac.increase_contrast;
+        let before = self
+            .mac_reduce_transparency
+            .replace(mac.reduce_transparency);
+        if before.is_some_and(|before| before != mac.reduce_transparency) {
+            self.state.settings.reduce_transparency = mac.reduce_transparency;
+        }
+    }
+
     /// Puts `next` in place of the melted picture and gives the old one's memory back. A frame
     /// that was drawn melted is the stage's own picture, which is given back where it is replaced.
     pub(super) fn keep_melted(&mut self, next: Option<Melted>) {
@@ -125,14 +149,12 @@ impl KinoWorkspaceView {
         let reduce = self.state.settings.reduce_motion;
         self.active_resize.is_none()
             && ![
-                Some(&self.drawer_width_anim),
-                Some(&self.timeline_height_anim),
-                Some(&self.timeline_shown_anim),
-                Some(&self.stage_max_anim),
-                self.stacked_drawer_anim.as_ref(),
+                &self.drawer_width_anim,
+                &self.timeline_height_anim,
+                &self.timeline_shown_anim,
+                &self.stage_max_anim,
             ]
             .into_iter()
-            .flatten()
             .any(|anim| anim.value_at(now, reduce).1)
     }
 }

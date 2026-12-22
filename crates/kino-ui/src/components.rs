@@ -107,7 +107,12 @@ pub fn optical_drop_shadows(
         // Only floating sheets (menus, popovers) cast a shadow.
         return match material {
             OpticalMaterial::LiquidGlass { sheet: true, .. } => vec![BoxShadow {
-                color: gpui::hsla(0.0, 0.0, 0.0, 0.45),
+                color: gpui::hsla(
+                    0.0,
+                    0.0,
+                    0.0,
+                    if theme.mode.is_dark() { 0.45 } else { 0.18 },
+                ),
                 offset: point(px(0.0), px(12.0)),
                 blur_radius: px(32.0),
                 spread_radius: px(-6.0),
@@ -502,15 +507,17 @@ pub fn paint_optical_surface(
             OpticalMaterial::LiquidGlass {
                 sheet: true,
                 over_stage: true,
-            } => (hex(0x1b1b1d), gpui::hsla(0.0, 0.0, 1.0, 0.10)),
-            OpticalMaterial::LiquidGlass { sheet: true, .. } => (theme.bg2, theme.line),
+            } => (hexa(0x0c1012f2), theme.line),
+            OpticalMaterial::LiquidGlass { sheet: true, .. } => (theme.boxes.sheet, theme.line),
             OpticalMaterial::LiquidGlass {
                 over_stage: true, ..
-            } => (hexa(0x111112e6), gpui::hsla(0.0, 0.0, 1.0, 0.10)),
-            OpticalMaterial::LiquidGlass { .. } => (clear, clear),
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire) => (theme.fg0.opacity(0.10), clear),
+            } => (hexa(0x0c1012e0), theme.line),
+            OpticalMaterial::LiquidGlass { .. } => (clear, theme.line),
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire) => {
+                (theme.fg0.opacity(0.14), theme.line)
+            }
             OpticalMaterial::AuroFlow(_) => (clear, clear),
-            OpticalMaterial::BrushedMetal => (theme.fg0.opacity(0.045), clear),
+            OpticalMaterial::BrushedMetal => (theme.fg0.opacity(0.08), theme.line),
             OpticalMaterial::SoftCapLens { .. } => (theme.fg0, clear),
         };
         if fill.a <= 0.0 && rim.a <= 0.0 {
@@ -1217,16 +1224,14 @@ pub fn liquid_glass_stage_pod(theme: &KinoTheme, radius: f32) -> Div {
 }
 
 /// The matte look's shelter behind top bar controls over the stage photo: a smoked dark fill,
-/// a faint light edge and a soft shadow, rounded to `radius` (capped so it is never a pill).
+/// and a soft shadow, rounded to `radius` (capped so it is never a pill).
 pub fn stage_shelter(radius: f32) -> Div {
     let radius = radius.min(13.0);
     div()
         .absolute()
         .inset_0()
         .rounded(px(radius))
-        .bg(hsla(225.0 / 360.0, 0.10, 0.07, 0.62))
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.085))
+        .bg(hexa(0x0b0d0ec4))
         .shadow(vec![BoxShadow {
             color: hsla(0.0, 0.0, 0.0, 0.28),
             offset: point(px(0.0), px(6.0)),
@@ -1236,32 +1241,28 @@ pub fn stage_shelter(radius: f32) -> Div {
         }])
 }
 
-/// Fill and edge of [`page_shelter`]: the raised panel color and the theme's hairline.
-fn page_shelter_colors(theme: &KinoTheme) -> (Hsla, Hsla) {
-    (theme.bg2, theme.line)
-}
-
 /// The matte look's shelter behind top bar controls off the stage photo: the same rounded box
-/// as [`stage_shelter`], flat, in the theme's raised panel color with its hairline edge.
+/// as [`stage_shelter`], in the fill of a resting button.
 pub fn page_shelter(theme: &KinoTheme, radius: f32) -> Div {
-    let (fill, edge) = page_shelter_colors(theme);
     div()
         .absolute()
         .inset_0()
         .rounded(px(radius.min(13.0)))
-        .bg(fill)
+        .bg(theme.boxes.soft)
         .border_1()
-        .border_color(edge)
+        .border_color(theme.line)
 }
 
-/// A card that is part of a page (a choice, a shot tray, a reference). Matte look: a faint
-/// flat block with no outline, so the page reads as text and space instead of boxes.
+/// A card that is part of a page (a choice, a shot tray, a reference). Matte look: a translucent
+/// block with no outline, so the page reads as text and space instead of boxes.
 pub fn page_card(theme: &KinoTheme, radius: f32) -> Div {
     if crate::theme::matte_look() {
         div()
-            .rounded(px(radius.min(10.0)))
+            .rounded(px(radius.min(16.0)))
             .relative()
-            .bg(theme.fg0.opacity(0.045))
+            .bg(theme.boxes.veil)
+            .border_1()
+            .border_color(theme.line)
     } else {
         liquid_glass_sheet(theme, radius)
     }
@@ -1894,7 +1895,7 @@ pub fn optical_glass_slider_interactive(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChipTone {
     Neutral,
-    /// Brand `#f7d417` yellow fill paired with fixed `#121212` ink (`theme.on_yellow`).
+    /// What the agent waits for, in the theme's orange.
     Yellow,
     Ok,
     Error,
@@ -1992,7 +1993,7 @@ pub fn solid_button(
     primary_button(id, label, height, theme)
 }
 
-/// Flat filled primary action (matte look): the one filled control on a screen.
+/// The main action of a page (matte look): a translucent fill (the others beside it have none) and the page's ink.
 pub fn primary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -2008,8 +2009,10 @@ pub fn primary_button(
         .px(px(14.0))
         .rounded(px(7.0))
         .relative()
-        .bg(theme.fg0)
-        .text_color(theme.bg0)
+        .bg(theme.boxes.soft)
+        .border_1()
+        .border_color(theme.line)
+        .text_color(theme.fg0)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
@@ -2019,7 +2022,7 @@ pub fn primary_button(
         .justify_center()
         .gap(px(7.0))
         .cursor_pointer()
-        .child(control_wash(7.0, true, theme))
+        .child(control_wash(7.0, false, theme))
         .child(label.into())
 }
 
@@ -2339,8 +2342,8 @@ pub fn hairline_divider(vertical: bool, soft: bool, theme: &KinoTheme) -> Div {
 pub fn card_panel(theme: &KinoTheme, glass: bool) -> Div {
     if crate::theme::matte_look() {
         return div()
-            .bg(theme.fg0.opacity(0.035))
-            .rounded(px(10.0))
+            .bg(theme.boxes.veil)
+            .rounded(px(16.0))
             .p(px(Geometry::INSET));
     }
     if glass {
@@ -2472,7 +2475,7 @@ pub fn voice_banner(
     row
 }
 
-/// Exact `18px` timeline layer row shell with sticky left name column and single hairline divider.
+/// Exact `18px` timeline layer row shell with a sticky left name column.
 pub fn timeline_row_shell(
     label: impl Into<SharedString>,
     label_w: f32,
@@ -2481,9 +2484,10 @@ pub fn timeline_row_shell(
     theme: &KinoTheme,
     fonts: &BundledFonts,
 ) -> Div {
-    let name_bg = if selected { theme.bg2 } else { theme.well };
+    let clear = transparent_black();
+    let name_bg = if selected { theme.boxes.veil } else { clear };
     let name_fg = if selected { theme.fg0 } else { theme.fg_mid };
-    let lane_bg = if selected { theme.bg1 } else { theme.well };
+    let lane_bg = if selected { theme.boxes.veil } else { clear };
 
     div()
         .w_full()
@@ -3601,7 +3605,7 @@ pub fn optical_cta_button(
                 .bg(hsla(0.0, 0.0, 1.0, 0.12))
                 .border_1()
                 .border_color(hsla(0.0, 0.0, 1.0, 0.16))
-                .text_size(px(10.5))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
                 .child("⌘↩"),
@@ -3614,15 +3618,6 @@ pub fn optical_cta_button(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn page_shelter_is_visible_and_stands_off_the_page_in_both_themes() {
-        for theme in [KinoTheme::dark(), KinoTheme::light()] {
-            let (fill, edge) = page_shelter_colors(&theme);
-            assert!(fill.a > 0.9 && edge.a > 0.05);
-            assert!((fill.l - theme.bg0.l).abs() > 0.03);
-        }
-    }
 
     #[test]
     fn slider_fraction_clamps_cleanly_at_endpoints() {

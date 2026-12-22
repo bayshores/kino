@@ -1236,6 +1236,7 @@ pub struct SettingsState {
     pub theme_preference: ThemePreference,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub increase_contrast: bool,
     // Agents
     pub selected_agent_app: String,
     pub agent_tools_read: bool,
@@ -1328,6 +1329,7 @@ impl Default for SettingsState {
             theme_preference: ThemePreference::Dark,
             reduce_motion: false,
             reduce_transparency: false,
+            increase_contrast: false,
             selected_agent_app: "Auto".to_string(),
             agent_tools_read: false,
             agent_models: std::collections::BTreeMap::new(),

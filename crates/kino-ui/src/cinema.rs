@@ -39,28 +39,25 @@ const RING: f32 = 2.0;
 
 /// Words and marks at full strength.
 pub fn ink(theme: &KinoTheme) -> Hsla {
-    if theme.mode.is_dark() {
-        hex(0xffffff)
-    } else {
-        hex(0x0b1614)
-    }
+    theme.fg0
 }
 
 /// The fill of a resting button.
 pub fn soft_fill(theme: &KinoTheme) -> Hsla {
-    if theme.mode.is_dark() {
-        hexa(0xffffff21)
-    } else {
-        hexa(0xffffff8c)
-    }
+    theme.boxes.soft
 }
 
 /// The marker of the picked option.
 fn marker_fill(theme: &KinoTheme) -> Hsla {
-    if theme.mode.is_dark() {
-        hexa(0xffffff38)
+    theme.boxes.marker
+}
+
+/// The outline of a box: drawn only under macOS "Increase contrast".
+fn outline(theme: &KinoTheme) -> Hsla {
+    if theme.increase_contrast {
+        theme.line
     } else {
-        hexa(0xffffffd9)
+        transparent_black()
     }
 }
 
@@ -529,7 +526,7 @@ impl RenderOnce for Button {
             .px(px(pad - RING))
             .rounded(px(radius))
             .border_2()
-            .border_color(transparent_black())
+            .border_color(outline(&theme))
             .bg(fill)
             .text_color(ink)
             .text_size(px(words))
@@ -831,39 +828,37 @@ impl RenderOnce for ChoiceRow {
 /// What a slab is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlabTone {
-    /// Darkens the field: composers, groups of buttons, choice rows (black 32%).
+    /// Darkens the field: composers, groups of buttons, choice rows.
     Shade,
-    /// Lifts off the field: tiles and rows (white 12%).
+    /// Lifts off the field: tiles and rows (white 11%).
     Veil,
 }
 
 /// A translucent box with 16 px corners. Set your own radius, size and padding after it.
 pub fn slab(tone: SlabTone, theme: &KinoTheme) -> Div {
-    let fill = match (tone, theme.mode.is_dark()) {
-        (SlabTone::Shade, true) => hexa(0x00000052),
-        (SlabTone::Veil, true) => hexa(0xffffff1f),
-        // Pale theme: both lift with white; a shade is the stronger one.
-        (SlabTone::Shade, false) => hexa(0xffffff99),
-        (SlabTone::Veil, false) => hexa(0xffffff73),
+    let fill = match tone {
+        SlabTone::Shade => theme.boxes.shade,
+        SlabTone::Veil => theme.boxes.veil,
     };
-    div().rounded(px(16.0)).bg(fill)
+    div()
+        .rounded(px(16.0))
+        .bg(fill)
+        .border_1()
+        .border_color(outline(theme))
 }
 
 /// What the person said, in a bubble with its tail corner at the lower right. Put it in a row that
 /// ends on the right; it is at most 248 px wide.
 pub fn bubble(words: impl IntoElement, theme: &KinoTheme) -> Div {
-    let fill = if theme.mode.is_dark() {
-        hexa(0xffffff24)
-    } else {
-        hexa(0xffffff94)
-    };
     div()
         .max_w(px(248.0))
         .px(px(14.0))
         .py(px(11.0))
         .rounded(px(16.0))
         .rounded_br(px(5.0))
-        .bg(fill)
+        .bg(theme.boxes.bubble)
+        .border_1()
+        .border_color(outline(theme))
         .text_color(ink(theme))
         .text_size(px(15.0))
         .line_height(gpui::relative(1.4))
@@ -884,10 +879,17 @@ pub fn reply(words: impl IntoElement, theme: &KinoTheme) -> Div {
 /// The place of the traffic pill in the window: left, top, width, height.
 pub const TRAFFIC_PILL: (f32, f32, f32, f32) = (14.0, 14.0, 80.0, 34.0);
 
-/// The dark pill behind the window's own close, minimize and zoom buttons, so they read on any
-/// picture. Add it to the window's root. It is the same in both themes and takes no clicks.
-pub fn traffic_pill() -> Div {
+/// The pill behind the window's own close, minimize and zoom buttons, so they read on any picture.
+/// Add it to the window's root; it takes no clicks. It is dark in both themes `over_picture`, and
+/// on the light theme's pale field it is a box like the others there.
+pub fn traffic_pill(theme: &KinoTheme, over_picture: bool) -> Div {
     let (left, top, width, height) = TRAFFIC_PILL;
+    let pale = !over_picture && !theme.mode.is_dark();
+    let (fill, edge) = if pale {
+        (theme.boxes.soft, outline(theme))
+    } else {
+        (hexa(0x0b0d0ec4), hexa(0xffffff24))
+    };
     div()
         .absolute()
         .left(px(left))
@@ -895,9 +897,9 @@ pub fn traffic_pill() -> Div {
         .w(px(width))
         .h(px(height))
         .rounded(px(height / 2.0))
-        .bg(hexa(0x0b0d0ec4))
+        .bg(fill)
         .border_1()
-        .border_color(hexa(0xffffff24))
+        .border_color(edge)
 }
 
 // ---------------------------------------------------------------------------

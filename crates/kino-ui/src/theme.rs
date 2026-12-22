@@ -246,10 +246,70 @@ pub fn panel_radius() -> f32 {
     }
 }
 
+/// Fills of the boxes that stand on the window's light (`light_field`). They are translucent, so
+/// the light shows through; under macOS "Reduce transparency" they are solid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxFills {
+    /// A resting button, and a page's main button.
+    pub soft: Hsla,
+    /// Composers, groups of buttons and choice rows.
+    pub shade: Hsla,
+    /// Tiles, cards and rows.
+    pub veil: Hsla,
+    /// The marker of the picked option, inside a `shade`.
+    pub marker: Hsla,
+    /// What the person said.
+    pub bubble: Hsla,
+    /// Menus and dialogs: nearly solid, because they cover other words.
+    pub sheet: Hsla,
+}
+
+impl BoxFills {
+    fn of(mode: ThemeMode, reduce_transparency: bool, increase_contrast: bool) -> Self {
+        let [soft, shade, veil, marker, bubble, sheet] =
+            match (mode.is_dark(), reduce_transparency, increase_contrast) {
+                (true, true, false) => [
+                    0x262c30ff, 0x14181aff, 0x202629ff, 0x3a4246ff, 0x262c30ff, 0x101314ff,
+                ],
+                (true, true, true) => [
+                    0x000000ff, 0x000000ff, 0x000000ff, 0x33393cff, 0x000000ff, 0x000000ff,
+                ],
+                (true, false, true) => [
+                    0x00000080, 0x000000a6, 0x00000080, 0xffffff33, 0x00000080, 0x050708fa,
+                ],
+                (true, false, false) => [
+                    0xffffff1c, 0x00000052, 0xffffff1c, 0xffffff34, 0xffffff1c, 0x0c1012f2,
+                ],
+                (false, true, _) => [
+                    0xffffffff, 0xffffffff, 0xf5faf8ff, 0xcfe4dcff, 0xffffffff, 0xffffffff,
+                ],
+                (false, false, true) => [
+                    0xffffffd9, 0xffffffe6, 0xffffffcc, 0xffffffff, 0xffffffe6, 0xfffffffc,
+                ],
+                (false, false, false) => [
+                    0xffffff8c, 0xffffff99, 0xffffff73, 0xffffffd9, 0xffffff94, 0xf7fbf9f5,
+                ],
+            }
+            .map(hexa);
+        Self {
+            soft,
+            shade,
+            veil,
+            marker,
+            bubble,
+            sheet,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KinoTheme {
     pub mode: ThemeMode,
     pub reduce_transparency: bool,
+    /// macOS "Increase contrast": full-strength inks and an outline round every box.
+    pub increase_contrast: bool,
+    /// Fills of the boxes that stand on the window's light.
+    pub boxes: BoxFills,
 
     // Surfaces
     pub bg0: Hsla,
@@ -257,7 +317,8 @@ pub struct KinoTheme {
     pub bg1: Hsla,
     pub bg2: Hsla,
 
-    // Hairline borders
+    // Outlines: clear in the matte look, where space and fills tell things apart, and drawn only
+    // under `increase_contrast`.
     pub line: Hsla,
     pub line_soft: Hsla,
 
@@ -267,7 +328,8 @@ pub struct KinoTheme {
     pub fg1: Hsla,
     pub fg2: Hsla,
 
-    // Brand and semantic accents (zero purple)
+    // Brand and semantic accents (zero purple). `yellow` keeps its old name but holds the warm
+    // orange that stands for "the agent works".
     pub yellow: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
@@ -398,12 +460,12 @@ pub struct KinoTheme {
 }
 
 impl KinoTheme {
-    /// Fixed hex constant for ink on `#f7d417` yellow fills (`#121212`).
+    /// Fixed hex constant for ink on warm orange fills (`#121212`).
     pub const ON_YELLOW_HEX: u32 = 0x121212;
     /// Fixed hex constant for ink on bright agent identity fills (`#121212`).
     pub const ON_WHO_HEX: u32 = 0x121212;
-    /// Brand yellow hex (`#f7d417`).
-    pub const YELLOW_HEX: u32 = 0xf7d417;
+    /// The warm orange that stands for "the agent works" (it was a yellow once).
+    pub const YELLOW_HEX: u32 = 0xff9a55;
 
     /// Dark Screening theme with frosted Tahoe glass enabled.
     pub fn dark() -> Self {
@@ -429,6 +491,47 @@ impl KinoTheme {
         theme
     }
 
+    /// The same theme under macOS "Increase contrast": full-strength inks, stronger boxes and an
+    /// outline round each of them.
+    pub fn with_contrast(mut self, increase: bool) -> Self {
+        if !increase {
+            return self;
+        }
+        self.increase_contrast = true;
+        self.boxes = BoxFills::of(self.mode, self.reduce_transparency, true);
+        self.fg0 = hex(if self.mode.is_dark() {
+            0xffffff
+        } else {
+            0x000000
+        });
+        (self.fg_mid, self.fg1, self.fg2) = (self.fg0, self.fg0, self.fg0);
+        (self.dock_ink, self.dock_ink_mid, self.dock_ink_muted) = (self.fg0, self.fg0, self.fg0);
+        (self.line, self.line_soft) = (self.fg0.opacity(0.7), self.fg0.opacity(0.45));
+        (self.glass_border, self.tahoe_glass_border) = (self.line, self.line);
+        if matte_look() {
+            self.apply_matte_inks();
+        }
+        self
+    }
+
+    /// The same theme for controls that stand on a film or a photo: their boxes hide enough
+    /// of it that words read on any picture.
+    pub fn over_picture(mut self) -> Self {
+        if !self.reduce_transparency {
+            let fill = hexa(if self.mode.is_dark() {
+                0x0b0d0ec4
+            } else {
+                0xf7fbf9cc
+            });
+            let boxes = &mut self.boxes;
+            (boxes.soft, boxes.shade, boxes.veil, boxes.bubble) = (fill, fill, fill, fill);
+        }
+        if matte_look() {
+            self.apply_matte_inks();
+        }
+        self
+    }
+
     /// Inks for flat controls: tone lives in the text, not in a filled pill.
     fn apply_matte_inks(&mut self) {
         self.sapphire_ink = self.fg0;
@@ -436,76 +539,58 @@ impl KinoTheme {
         self.redo_ink = self.needs_orange;
         self.glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
         self.stage_glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
-        self.cta_sapphire_bg = self.fg0;
-        self.cta_sapphire_bottom = self.fg0;
+        self.cta_sapphire_bg = self.boxes.soft;
+        self.cta_sapphire_bottom = self.boxes.soft;
         self.cta_sapphire_border = hsla(0.0, 0.0, 0.0, 0.0);
-        self.cta_sapphire_fg = self.bg0;
+        self.cta_sapphire_fg = self.fg0;
+        self.tahoe_glass_bg = self.boxes.sheet;
+        self.tahoe_glass_hover = self.boxes.sheet;
+        self.glass_surface = self.boxes.veil;
+        self.glass_surface_strong = self.boxes.soft;
+        self.dock_pill_bg = self.boxes.soft;
+        self.dock_pill_hover = self.boxes.bubble;
+        self.dock_pill_active = self.boxes.bubble;
     }
 
-    /// Flat neutral surfaces for the matte look in the light theme: no blue cast.
+    /// The matte look in the light theme: near-black ink on the pale field, no outlines. The four
+    /// `bg` surfaces are for the few places that must be solid.
     fn apply_matte_light(&mut self) {
-        let black = |a: f32| hsla(0.0, 0.0, 0.0, a);
-        let clear = hsla(0.0, 0.0, 0.0, 0.0);
         self.bg0 = hex(0xf6f6f7);
         self.well = hex(0xededee);
         self.bg1 = hex(0xfcfcfd);
         self.bg2 = hex(0xffffff);
-        self.line = black(0.11);
-        self.line_soft = black(0.07);
-        self.fg0 = hex(0x111113);
-        self.fg_mid = hex(0x3a3a3f);
-        self.fg1 = hex(0x66666d);
-        self.fg2 = hex(0x8a8a91);
+        self.apply_field_inks(hex(0x0b1614));
         self.accent = hex(0x1264d8);
         self.bar = hex(0x77777d);
         self.bar_active = hex(0x3c3c42);
-        self.glass_surface = black(0.035);
-        self.glass_surface_strong = black(0.06);
-        self.glass_border = black(0.10);
-        self.glass_highlight = clear;
-        self.tahoe_glass_bg = hex(0xfcfcfd);
-        self.tahoe_glass_hover = hex(0xf0f0f1);
-        self.tahoe_glass_border = black(0.10);
-        self.dock_pill_bg = black(0.04);
-        self.dock_pill_hover = black(0.07);
-        self.dock_pill_active = black(0.10);
-        self.dock_ink = hex(0x111113);
-        self.dock_ink_mid = hex(0x3a3a3f);
-        self.dock_ink_muted = hex(0x66666d);
         self.stage_plain_bg = hex(0xf6f6f7);
     }
 
-    /// Flat neutral surfaces for the matte look in the dark theme.
+    /// The matte look in the dark theme: white ink on the dark field, no outlines.
     fn apply_matte_dark(&mut self) {
-        let white = |a: f32| hsla(0.0, 0.0, 1.0, a);
-        let clear = hsla(0.0, 0.0, 0.0, 0.0);
         self.bg0 = hex(0x0c0c0d);
         self.well = hex(0x101011);
         self.bg1 = hex(0x151516);
         self.bg2 = hex(0x1b1b1d);
-        self.line = white(0.10);
-        self.line_soft = white(0.06);
-        self.fg0 = hex(0xededee);
-        self.fg_mid = hex(0xc6c6c9);
-        self.fg1 = hex(0x8e8e93);
-        self.fg2 = hex(0x636368);
+        self.apply_field_inks(hex(0xffffff));
         self.accent = hex(0x4c9dff);
         self.bar = hex(0x4a4a4f);
         self.bar_active = hex(0xa0a0a6);
-        self.glass_surface = white(0.04);
-        self.glass_surface_strong = white(0.07);
-        self.glass_border = white(0.10);
-        self.glass_highlight = clear;
-        self.tahoe_glass_bg = hex(0x171718);
-        self.tahoe_glass_hover = hex(0x1f1f21);
-        self.tahoe_glass_border = white(0.10);
-        self.dock_pill_bg = white(0.05);
-        self.dock_pill_hover = white(0.09);
-        self.dock_pill_active = white(0.13);
-        self.dock_ink = hex(0xededee);
-        self.dock_ink_mid = hex(0xc6c6c9);
-        self.dock_ink_muted = hex(0x8e8e93);
         self.stage_plain_bg = hex(0x0c0c0d);
+    }
+
+    /// Words on the light: one ink, a little lighter where something matters less, never a dim
+    /// gray. The outlines go clear.
+    fn apply_field_inks(&mut self, ink: Hsla) {
+        let clear = hsla(0.0, 0.0, 0.0, 0.0);
+        self.fg0 = ink;
+        self.fg_mid = ink.opacity(0.92);
+        self.fg1 = ink.opacity(0.84);
+        self.fg2 = ink.opacity(0.76);
+        (self.dock_ink, self.dock_ink_mid, self.dock_ink_muted) = (ink, self.fg_mid, self.fg1);
+        (self.line, self.line_soft) = (clear, clear);
+        (self.glass_border, self.tahoe_glass_border) = (clear, clear);
+        self.glass_highlight = clear;
     }
 
     fn for_mode_glass(mode: ThemeMode, reduce_transparency: bool) -> Self {
@@ -515,10 +600,10 @@ impl KinoTheme {
         let rec = hex(0xf0281c);
         let on_rec = hex(0xffffff);
         let agent_palette = [
-            hex(0xf7d417), // Agent 1: kino yellow
+            hex(0xff9a55), // Agent 1: warm orange
             hex(0x6fd3a0), // Agent 2: mint green
             hex(0x7ab8f5), // Agent 3: sky blue
-            hex(0xf5a16e), // Agent 4: warm apricot
+            hex(0xff8f92), // Agent 4: coral
         ];
 
         match mode {
@@ -561,6 +646,8 @@ impl KinoTheme {
                 Self {
                     mode,
                     reduce_transparency,
+                    increase_contrast: false,
+                    boxes: BoxFills::of(mode, reduce_transparency, false),
                     bg0: hex(0x06070b),
                     well,
                     bg1,
@@ -752,6 +839,8 @@ impl KinoTheme {
                 Self {
                     mode,
                     reduce_transparency,
+                    increase_contrast: false,
+                    boxes: BoxFills::of(mode, reduce_transparency, false),
                     bg0: hex(0xf1f2f6),
                     well,
                     bg1,
@@ -1055,7 +1144,7 @@ impl Geometry {
     pub const TEXT_CONTROL_COMPACT: f32 = 13.0;
     pub const TEXT_MONO_CLOCK: f32 = 14.0;
     pub const TEXT_MONO_META: f32 = 12.0;
-    pub const TEXT_MONO_CHIP: f32 = 11.0;
+    pub const TEXT_MONO_CHIP: f32 = 12.0;
 
     // Responsive breakpoints
     pub const BREAKPOINT_WIDE: f32 = 1160.0;
@@ -1324,11 +1413,11 @@ mod tests {
         assert_eq!(light.on_yellow, expected_ink);
         assert_eq!(dark.on_who, expected_ink);
         assert_eq!(light.on_who, expected_ink);
-        assert_eq!(dark.yellow, hex(0xf7d417));
-        assert_eq!(light.yellow, hex(0xf7d417));
+        assert_eq!(dark.yellow, hex(KinoTheme::YELLOW_HEX));
+        assert_eq!(light.yellow, hex(KinoTheme::YELLOW_HEX));
         assert_eq!(light.voice, expected_ink);
-        assert_eq!(light.voice_bg, hex(0xf7d417));
-        assert_eq!(dark.voice, hex(0xf7d417));
+        assert_eq!(light.voice_bg, hex(KinoTheme::YELLOW_HEX));
+        assert_eq!(dark.voice, hex(KinoTheme::YELLOW_HEX));
         assert_eq!(dark.voice_bg.a, 0.0);
     }
 

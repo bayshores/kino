@@ -6,7 +6,8 @@
 //! `move x y` · `down x y` · `up x y` · `click x y` · `dblclick x y` · `drag x1 y1 x2 y2`
 //! · `scroll x y dx dy` · `keys cmd-k escape` · `type some text` · `wait ms` · `shot name`
 //! · `strip name frames every_ms` · `state fixture` (this window goes on in another fixture's
-//! state, moving there as it would live) · `motion on|off` (whatever the Mac's setting is)
+//! state, moving there as it would live) · `motion on|off`,
+//! `contrast on|off`, `transparency on|off` (whatever the Mac's settings are)
 
 use std::path::Path;
 use std::sync::Arc;
@@ -48,6 +49,10 @@ pub enum DriveStep {
     State(String),
     /// Runs or stops the app's motion.
     Motion(bool),
+    /// macOS "Increase contrast".
+    Contrast(bool),
+    /// The opposite of macOS "Reduce transparency".
+    Transparency(bool),
 }
 
 /// Parses a script; returns the first bad line as the error.
@@ -79,6 +84,10 @@ pub fn parse_drive_script(source: &str) -> Result<Vec<DriveStep>, String> {
             ("type", _) if !rest.is_empty() => DriveStep::Type(rest.to_string()),
             ("shot", _) if !rest.is_empty() => DriveStep::Shot(rest.to_string()),
             ("motion", _) if rest == "on" || rest == "off" => DriveStep::Motion(rest == "on"),
+            ("contrast", _) if rest == "on" || rest == "off" => DriveStep::Contrast(rest == "on"),
+            ("transparency", _) if rest == "on" || rest == "off" => {
+                DriveStep::Transparency(rest == "on")
+            }
             ("state", _) if !rest.is_empty() => {
                 check_fixture_name(rest).map_err(|err| format!("line {}: {err}", index + 1))?;
                 DriveStep::State(rest.to_string())
@@ -313,6 +322,22 @@ pub fn drive_workspace_with(
                 })?;
                 draw(&mut cx, window)?;
             }
+            DriveStep::Contrast(on) => {
+                let on = *on;
+                with_view(&mut cx, window, move |view, cx| {
+                    view.state.settings.increase_contrast = on;
+                    cx.notify();
+                })?;
+                draw(&mut cx, window)?;
+            }
+            DriveStep::Transparency(on) => {
+                let reduce = !*on;
+                with_view(&mut cx, window, move |view, cx| {
+                    view.state.settings.reduce_transparency = reduce;
+                    cx.notify();
+                })?;
+                draw(&mut cx, window)?;
+            }
             DriveStep::Wait(ms) => {
                 pass(&mut cx, window, &clock, *ms)?;
             }
@@ -520,9 +545,12 @@ mod tests {
                 .contains("line 1")
         );
         assert_eq!(
-            parse_drive_script("motion on\nstate waiting").expect("states"),
+            parse_drive_script("motion on\ncontrast on\ntransparency off\nstate waiting")
+                .expect("states"),
             vec![
                 DriveStep::Motion(true),
+                DriveStep::Contrast(true),
+                DriveStep::Transparency(false),
                 DriveStep::State("waiting".to_string())
             ]
         );

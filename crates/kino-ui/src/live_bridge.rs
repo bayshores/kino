@@ -474,10 +474,12 @@ impl WorkspaceSyncPayload {
 
         let prev_reduce_motion = state.settings.reduce_motion;
         let prev_reduce_transparency = state.settings.reduce_transparency;
+        let prev_increase_contrast = state.settings.increase_contrast;
 
         state.settings = self.synced_settings.clone();
         state.settings.reduce_motion = prev_reduce_motion;
         state.settings.reduce_transparency = prev_reduce_transparency;
+        state.settings.increase_contrast = prev_increase_contrast;
 
         state.settings.share_links = self.share_links.clone();
         state.settings.stage_theme_id = self.stage_theme_id.clone();
@@ -1857,6 +1859,7 @@ pub fn build_clean_empty_state(
         theme_preference,
         reduce_motion: a11y.reduce_motion,
         reduce_transparency: a11y.reduce_transparency,
+        increase_contrast: a11y.increase_contrast,
         storage_path,
         storage_used_label: "0 MB".to_string(),
         ..SettingsState::default()
