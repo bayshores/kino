@@ -6,7 +6,7 @@ that comes from the material itself, and everything else serves it. How it moves
 dissolves, whole lines or word captions) comes from the references the person chose: write it
 as the style spec (the techniques reference), not from habit.
 
-Contents: Sketch several · Before you build · The story · The ideas · Copy · What check flags
+Contents: Sketch several · Before you build · The story · What to look for · Copy · What check flags
 
 ## Sketch several, on real frames
 
@@ -37,7 +37,7 @@ Contents: Sketch several · Before you build · The story · The ideas · Copy �
    words are in none of them.
 2. Read the material for the one thing only this product has: its own screen, its own log, a
    real number, a real moment, a quirk in its name.
-3. Pick **one** idea (from your sheet, or the list below for a product film) and save it on the brief:
+3. Pick **one** idea from your sheet and save it on the brief:
    `notes {action:"brief", fields:{idea:{text:"the lock screen tells it", by:"guessed"}}}`.
    Saving only the idea keeps a confirmed brief confirmed; every stop shows it as `Idea:`, so
    the person can say no to it early.
@@ -66,60 +66,20 @@ biggest moment. With a voice, its sentences are the beats.
 - Check it on the sheet: say the story back a sentence a beat. A beat you cannot say is
   missing; one that takes two sentences is overloaded.
 
-## The ideas
+## What to look for in the material
 
-Each says when it fits, the template look it replaces, and how to build it.
+These are places an idea may hide, not films to copy: used as they stand they are the next
+template. Find the thing, then ask what could happen to it that nobody has seen.
 
-**1. The product's own screen is the story.** The product has a screen people know (a lock
-screen notification, a chat, a terminal, a dashboard). Replaces: a floating mockup with a
-tagline beside it. Build: draw the real screen at full frame from the repo's own words (status
-bar, timestamps, the exact message), and let it change the way it does in use: a message
-arrives, a reply appears. No device frame needed.
-
-**2. The log is the narrator.** The product writes a record (logs, commits, a timeline, a
-receipt). Replaces: subtitles that explain. Build: a monospace list where each line cuts in
-(`animations:[{kind:"show", start}]`, no fade) at the moment it happens, with real timestamps. Hold the line that matters
-longer and give it the only color change.
-
-**3. A clock runs through it.** The story happens over time (overnight, a deadline, a commute).
-Replaces: "Step 1 / Step 2 / Step 3" cards. Build: one real time (11:00, 11:07, 11:21) in a
-fixed place; every section moves it on. The gaps between times say how fast things went.
-
-**4. One real number, where it lives.** The material has a number that matters (74% sure, 9
-minutes away, $0.02 a frame). Replaces: a big stat card ("10× faster"). Build: show it inside
-the thing that produced it (the log line, the receipt, the alert), not on its own card. One
-number per video; never round it or invent one.
-
-**5. The real artifact.** Something real was sent or made: a text thread, an email, a pull
-request, a handwritten note, a ticket. Replaces: a testimonial quote card. Build: recreate it
-exactly (sender, time, typos kept) and let the person read it; the reply is the payoff.
-
-**6. Changes that carry the eye.** There is footage or a UI with things happening (a tap, a
-frame change, a door). Replaces: one change used everywhere, all fades or all hard cuts. Build:
-pick each change for its moment and the references: a hard cut on an action
-(`{kind:"hide", start}` on one section, `{kind:"show", start}` on the next at the same time), a
-match cut (same shape or position across the cut), a dissolve between screen recordings, a
-zoom-through into a screen, a blur-through inside one place. Cut most changes plainly and
-keep one as a motif.
-
-**7. Same frame, before and after.** The product changes one thing people can see. Replaces:
-"Say goodbye to X" copy. Build: one framing, held, and the change happens in place (a cut or a
-wipe across the same image). No labels needed when the change is visible.
-
-**8. The name's own quirk.** The name has a joke or a mark (a crossed-out word, a lowercase
-style, a pun). Replaces: a logo sting with a glow. Build: set the name exactly as the repo or
-brand writes it, and make the quirk the end card's only motion (the strike lands with a hard
-cut, the missing letter drops out).
-
-**9. Real footage, held.** There is footage that is good on its own. Replaces: a title
-centered over a blur of the same video, with nothing else designed. Build: let the shot run
-sharp for a full beat; put text where the picture leaves room (a dim if contrast needs help),
-or cut to the text on its own. A designed depth blur (sharp floating clips or type in front of a
-blurred scene) is a different technique: use it when the references do.
-
-**10. Their own words.** The person or a user said something good (their message, a review,
-an issue comment). Replaces: invented testimonials and slogans. Build: their sentence, set
-plainly, attributed as it was given; it is the line the video is built around.
+- **Its own screen**: a lock screen, a chat, a terminal people know, with the repo's real words.
+- **Its own record**: a log, commits, a receipt, a timeline that can tell the story by itself.
+- **A real clock**: the gaps between real times say how fast things went.
+- **One real number**, inside the thing that produced it. Never rounded, never invented.
+- **A real artifact**: a thread, an email, a ticket, a note, with its sender, time and typos.
+- **One frame, before and after**: the framing held, the change made in place.
+- **The name's own quirk**: a crossed-out word, a lowercase style, a pun, a letter's shape.
+- **What a shot already does**: a door, a wheel, a hand that can start the next thing.
+- **Their own words**: one good sentence from the person or a user, attributed as given.
 
 ## Copy
 
