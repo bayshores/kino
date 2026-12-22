@@ -36,6 +36,7 @@ use crate::compositor::TargetPool;
 use crate::flow_gpu::FlowStore;
 use crate::fluid_gpu::Fluid;
 use crate::gpu_context::RenderTarget;
+use crate::ground_gpu::GroundPasses;
 
 /// Compiled programs kept per compositor.
 const KEPT_PROGRAMS: usize = 64;
@@ -185,6 +186,8 @@ pub(crate) struct ProgramStore {
     /// Made when a program first asks for light, focus or shutter.
     stage: Option<stage::StageStore>,
     stage_bgl: wgpu::BindGroupLayout,
+    /// Made when something first stands on a layer or a lens blurs one that runs away from it.
+    pub ground: Option<GroundPasses>,
 }
 
 /// The frames `before()` and `after()` read: rings of pictures, each on a fixed beat of the clock,
@@ -401,6 +404,7 @@ impl ProgramStore {
             close: None,
             flows: None,
             stage: None,
+            ground: None,
             stage_bgl: stage::bind_layout(device),
         }
     }

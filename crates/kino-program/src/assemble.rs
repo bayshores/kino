@@ -951,7 +951,9 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     } else {
         // How much uv changes over one pixel here, across and down.
         "    let m = k_u.to_local;
-    let depth = max((m * vec3f(c, 1.0)).z, 1e-5);
+    let depth = (m * vec3f(c, 1.0)).z;
+    // Past its horizon a floor would be behind the eye.
+    if (depth <= 1e-6) { return 0.0; }
     let x = (m[0].xy - uv * m[0].z) * k_u.res.z / depth;
     let y = (m[1].xy - uv * m[1].z) * k_u.res.w / depth;
     let pixel = max(vec2f(length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), vec2f(1e-9));

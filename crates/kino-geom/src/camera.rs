@@ -37,6 +37,9 @@ pub struct CameraState {
     pub dof_strength: f64,
     pub handheld_shake: f64,
     pub handheld_freq_hz: f64,
+    /// Moves the whole scene before the camera sees it: how a shadow or a reflection is drawn.
+    #[serde(skip)]
+    pub laid: Option<Mat4>,
 }
 
 impl Default for CameraState {
@@ -55,6 +58,7 @@ impl Default for CameraState {
             dof_strength: 0.0,
             handheld_shake: 0.0,
             handheld_freq_hz: 1.6,
+            laid: None,
         }
     }
 }
@@ -169,7 +173,8 @@ pub fn camera_view_matrix(cam: &CameraState, scene_w: f64, scene_h: f64) -> Mat4
     ]);
 
     let rot = rz.multiply(rx).multiply(ry);
-    rot.multiply(Mat4::translate(-ex, -ey, -ez))
+    let view = rot.multiply(Mat4::translate(-ex, -ey, -ez));
+    cam.laid.map_or(view, |laid| view.multiply(laid))
 }
 
 /// Builds the 4x4 perspective view-projection matrix mapping scene world coordinates
@@ -233,25 +238,46 @@ pub fn camera_project_point(
 ///
 /// Returns `0.0` when `cam.dof_strength <= 0` or when `layer_z == cam.focus_distance`.
 pub fn camera_dof_blur_px(cam: &CameraState, layer_z: f64, scene_h: f64) -> f64 {
+    let Some(lens) = camera_lens(cam, scene_h) else {
+        return 0.0;
+    };
+    let z_layer = (lens.eye_to_zero + finite_or(layer_z, 0.0)).max(lens.nearest);
+    ((z_layer - lens.focus).abs() / z_layer * lens.spread).clamp(0.0, CAMERA_MOST_BLUR_PX)
+}
+
+/// The widest Gaussian sigma a lens may give, in scene pixels.
+pub const CAMERA_MOST_BLUR_PX: f64 = 32.0;
+
+/// How a camera blurs what is out of focus.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lens {
+    /// Distance from the eye to scene depth 0.
+    pub eye_to_zero: f64,
+    /// Distance from the eye that is sharp.
+    pub focus: f64,
+    /// Sigma, in scene pixels, for a point that is out of focus by its own whole distance.
+    pub spread: f64,
+    /// Nothing counts as nearer to the eye than this.
+    pub nearest: f64,
+}
+
+/// The camera's lens, or `None` when everything is sharp.
+pub fn camera_lens(cam: &CameraState, scene_h: f64) -> Option<Lens> {
     let strength = finite_or(cam.dof_strength, 0.0).clamp(0.0, 1.0);
     if strength <= 1e-5 {
-        return 0.0;
+        return None;
     }
     let h = finite_or(scene_h, 1080.0).max(1.0);
     let d = camera_focal_distance(h, cam.fov_deg);
-    let cam_z = finite_or(cam.z, 0.0);
-    let focus_z = finite_or(cam.focus_distance, 0.0);
-    let obj_z = finite_or(layer_z, 0.0);
-
-    let z_focus = (d + focus_z - cam_z).max(d * 0.05);
-    let z_layer = (d + obj_z - cam_z).max(d * 0.05);
-    let coc_ratio = (z_layer - z_focus).abs() / z_layer;
-
+    let eye_to_zero = d - finite_or(cam.z, 0.0);
     let focal = finite_or(cam.focal_length_mm, 35.0).clamp(8.0, 400.0);
     let fstop = finite_or(cam.aperture_fstop, 2.8).clamp(0.7, 32.0);
-    let lens_factor = (focal / 35.0) * (2.8 / fstop);
-
-    (coc_ratio * lens_factor * strength * (h * 0.045)).clamp(0.0, 32.0)
+    Some(Lens {
+        eye_to_zero,
+        focus: (eye_to_zero + finite_or(cam.focus_distance, 0.0)).max(d * 0.05),
+        spread: (focal / 35.0) * (2.8 / fstop) * strength * (h * 0.045),
+        nearest: d * 0.05,
+    })
 }
 
 #[cfg(test)]

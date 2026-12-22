@@ -155,6 +155,7 @@ mod soundtrack_finder;
 mod speech_measure;
 mod stabilize_op;
 pub mod stage_media;
+mod stage_op;
 pub mod status;
 mod stop_answer;
 mod stop_ask;

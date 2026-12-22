@@ -301,6 +301,7 @@ pub(crate) fn all_known_ops() -> Vec<String> {
         .chain(crate::reach_ops::REACH_OP_TYPES.iter())
         .chain(crate::kit_ops::KIT_OP_TYPES.iter())
         .chain(crate::track_op::FOOTAGE_OP_TYPES.iter())
+        .chain(crate::stage_op::STAGE_OP_TYPES.iter())
         .map(|s| (*s).to_string())
         .collect();
     ops.sort();
@@ -587,6 +588,8 @@ fn is_known_layer_prop(key: &str) -> bool {
             | "procedural"
             | "textPath"
             | "depthCut"
+            | "stand"
+            | "flat"
             | "stemMix"
             | "audioLead"
             | "audioTrail"
@@ -1489,9 +1492,10 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
 
     // Normalize `op` -> `type`.
     if let Some(op_val) = obj.remove("op")
-        && !obj.contains_key("type")
+        && let Some(other) = obj.insert("type".to_string(), op_val.clone())
+        && other != op_val
     {
-        obj.insert("type".to_string(), op_val);
+        fixes.push(format!("type {other} left out: op says {op_val}"));
     }
 
     if let Some(name) = obj.get("type").and_then(Value::as_str).map(String::from)
@@ -1864,7 +1868,14 @@ pub fn translate_operations_all(
     let mut cutouts = crate::move_cutout::EditCutouts::default();
 
     for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
-        let shaped_list = reshape_raw(raw_op, &mut fixes, &known);
+        let made = crate::stage_op::with_its_layer(raw_op, resolver);
+        let raw_list = made
+            .as_ref()
+            .map_or(std::slice::from_ref(raw_op), |m| &m[..]);
+        let shaped_list: Vec<Value> = raw_list
+            .iter()
+            .flat_map(|raw_op| reshape_raw(raw_op, &mut fixes, &known))
+            .collect();
         for shaped in shaped_list {
             match translate_one_op(
                 doc,
@@ -2928,7 +2939,7 @@ mod tests {
         // batch must succeed without emitting a bogus error.
         let cascade_ops = vec![
             json!({ "op": "add_layer", "id": "new_card", "layerType": "rectangle" }),
-            json!({ "op": "update_layer", "layer": "new_card", "properties": { "opacity": 0.5 } }),
+            json!({ "op": "update_layer", "type": "custom", "layer": "new_card", "properties": { "opacity": 0.5 } }),
         ];
         let mut cas_resolver = RefResolver::new(&doc, &codes);
         assert!(

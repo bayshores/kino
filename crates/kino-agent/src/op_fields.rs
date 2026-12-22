@@ -81,6 +81,8 @@ pub const LAYER_PROPERTY_NAMES: &[&str] = &[
     "procedural",
     "textPath",
     "depthCut",
+    "stand",
+    "flat",
     "stemMix",
     "audioLead",
     "audioTrail",

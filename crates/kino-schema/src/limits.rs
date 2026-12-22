@@ -78,7 +78,7 @@ pub const MORPH_MIN: f64 = 0.05;
 pub const MORPH_MAX: f64 = 1.0;
 
 /// 2.5D tilt and perspective limits.
-pub const TILT_LIMIT: f64 = 89.0;
+pub const TILT_LIMIT: f64 = 90.0;
 pub const PERSPECTIVE_MIN: f64 = 100.0;
 pub const PERSPECTIVE_MAX: f64 = 100_000.0;
 pub const DEFAULT_PERSPECTIVE: f64 = 1_600.0;

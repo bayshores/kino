@@ -3476,3 +3476,36 @@ fn a_piece_of_code_is_shared_by_programs_and_changing_it_changes_them_all() {
     let undone = serde_json::to_string(&undone.document).unwrap();
     assert!(!undone.contains("wet * deep"), "{undone}");
 }
+
+#[test]
+fn a_layer_stands_on_one_beside_it_and_its_copy_on_the_copy_of_that() {
+    let mut doc = doc_with_scene("s1");
+    doc.scenes[0].layers = vec![
+        rect_layer("ground", "Floor", 0.0, 500.0, 1280.0, 200.0),
+        rect_layer("figure", "Runner", 100.0, 300.0, 80.0, 200.0),
+    ];
+    doc.scenes.push(create_scene_with_id("s2"));
+    let stand = |doc: &Document, stand: Value| {
+        let op = json!({ "type": "update_layer", "sceneId": "s1", "layerId": "figure", "properties": { "stand": stand } });
+        apply_operations(doc, &[op], &OperationContext::default())
+    };
+    let doc = stand(&doc, json!("Floor")).expect("by name").document;
+    let doc = stand(&doc, json!({ "mirror": 0.4 }))
+        .expect("a part")
+        .document;
+    let set = doc.scenes[0].layers[1].stand.clone().expect("stands");
+    assert_eq!((set.on.as_str(), set.mirror), ("ground", 0.4));
+    assert!(stand(&doc, json!("figure")).is_err(), "not on itself");
+    assert!(stand(&doc, json!("nothing")).is_err());
+
+    let both = copy_layers(&doc, "s1", &["ground".to_string(), "figure".to_string()]);
+    let pasted = paste_layers(&doc, "s2", &both.expect("copied"), None, None).expect("pasted");
+    let copies = &pasted.document.scenes[1].layers;
+    let on = copies[1]
+        .stand
+        .as_ref()
+        .expect("the copy stands")
+        .on
+        .clone();
+    assert_eq!(on, copies[0].id);
+}

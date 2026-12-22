@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::OpsError;
-use crate::animations::{fresh_animation_ids, map_animation_tree};
+use crate::animations::{fresh_animation_ids, map_animation_tree, stand_on_copies};
 use crate::clipboard::{duplicate_layers, rebase_values};
 use crate::grouping::group_layers;
 use crate::programs::relink;
@@ -639,6 +639,7 @@ pub fn duplicate_scene_in_document(
                     .parent_id
                     .as_deref()
                     .and_then(|pid| id_map.get(pid).cloned());
+                stand_on_copies(&mut copy, &id_map);
                 copy.animations = relink(
                     layer.animations.iter().map(fresh_animation_ids).collect(),
                     &id_map,

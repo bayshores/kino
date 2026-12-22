@@ -24,9 +24,9 @@ use kino_geom::prng::{Mulberry32, behavior_hash_u32};
 use kino_schema::{
     Animation, AnimationFillMode, AnimationKey, BoxStyleKind, CameraSpec, EasingSpec,
     EffectAnimation, KeepStill, Layer, LayerType, MAX_TIME, MaskMode, Paint, ResizeAnchor,
-    ScatterSpec, Scene, SceneFinish, ShadowChannel, TextLoop, TextResize, TextStyleRange, TextUnit,
-    TextUnitOrder, TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS, create_layer_with_id,
-    variable_font_axis_bounds, variable_font_axis_tag,
+    ScatterSpec, Scene, SceneFinish, ShadowChannel, StandSpec, TextLoop, TextResize,
+    TextStyleRange, TextUnit, TextUnitOrder, TimedAnimation, VARIABLE_FONT_AXIS_CHANNELS,
+    create_layer_with_id, variable_font_axis_bounds, variable_font_axis_tag,
 };
 use kino_text::{
     FontRegistry, RangeMode, RangeShape, SweepValue, TextRangeSelector, interpolate_axes,
@@ -1460,6 +1460,11 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                     | "focusDistance" | "apertureFstop" | "dofStrength" | "handheldShake"
                     | "handheldFreqHz" => {
                         if layer.layer_type != LayerType::Camera {
+                            return false;
+                        }
+                    }
+                    key if StandSpec::CHANNELS.contains(&key) => {
+                        if layer.stand.is_none() {
                             return false;
                         }
                     }
@@ -3186,6 +3191,17 @@ pub fn evaluate_layer(layer: &Layer, time: f64, ctx: &EvalContext<'_>) -> Result
         }
         if let Some(v) = read_extra("handheldFreqHz") {
             cam.handheld_freq_hz = v.clamp(0.0, 20.0);
+        }
+    }
+
+    if let Some(stand) = evaluated.stand.as_mut() {
+        for name in StandSpec::CHANNELS {
+            if let Some(now) = evaluated.extra.get(name).and_then(Value::as_f64)
+                && now.is_finite()
+                && let Some((value, [least, most])) = stand.channel(name)
+            {
+                *value = now.clamp(least, most);
+            }
         }
     }
 

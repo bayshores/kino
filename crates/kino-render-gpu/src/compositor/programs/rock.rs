@@ -51,10 +51,7 @@ pub(super) fn read_rock(
         (_, Some(time)) => {
             let tree = tree_at(p, time)?;
             let camera = p.camera;
-            p.camera = tree
-                .as_ref()
-                .and_then(|t| t.camera.as_ref())
-                .map(|c| c.state);
+            p.camera = camera_of(p, tree.as_deref());
             let rock = input_layer(node, call, &input.name, tree.as_deref(), &p.copies);
             let own = tree
                 .as_ref()

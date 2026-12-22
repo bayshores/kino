@@ -43,6 +43,7 @@ use crate::raster_cache::{
 };
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
+mod ground;
 mod programs;
 #[cfg(test)]
 pub(crate) use programs::effects_reaching;
@@ -1008,7 +1009,6 @@ impl GpuCompositor {
             taken: programs::taken_layers(&tree.nodes, &|id| {
                 !hidden.contains(id) && solo_allow.as_ref().is_none_or(|allow| allow.contains(id))
             }),
-            asked_for: false,
             copies: Vec::new(),
             tree_now: None,
         };
@@ -1416,19 +1416,23 @@ struct NodePassCtx<'a> {
     ahead: bool,
     /// Layers a running transition program draws, so they are not drawn a second time.
     taken: Rc<HashSet<String>>,
-    /// The next layer is drawn because a program asked for it, even when it is taken.
-    asked_for: bool,
     /// Which copy of each repeated group around it is being drawn: the group and the copy's number.
     copies: Vec<(String, usize)>,
     /// The scene at this frame's time, sampled when a program first reads other layers.
     tree_now: Option<Rc<RenderTree>>,
 }
 
+/// The most a lens blurs any part of the layer, in scene pixels.
 fn dof_blur_for_node(p: &NodePassCtx<'_>, node: &RenderNode) -> f64 {
     let Some(ref cam) = p.camera else {
         return 0.0;
     };
-    camera_dof_blur_px(cam, node.transform.world_z, f64::from(p.scene_h))
+    let blur = |z| camera_dof_blur_px(cam, z, f64::from(p.scene_h));
+    if !node.transform.has_tilt {
+        return blur(node.transform.world_z);
+    }
+    let corners = node.card().corners();
+    corners.iter().map(|c| blur(c[2])).fold(0.0, f64::max)
 }
 
 fn resolve_depth_frame(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<ExternalDepthFrame> {
@@ -1453,16 +1457,14 @@ fn node_behind_camera(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
     let w = f64::from(p.scene_w.max(1.0));
     let h = f64::from(p.scene_h.max(1.0));
     let d = camera_focal_distance(h, cam.fov_deg);
-    let center = node
-        .transform
-        .world_matrix
-        .transform_point(node.transform.width * 0.5, node.transform.height * 0.5);
-    let vz = camera_point_depth(cam, w, h, center.x, center.y, node.transform.world_z);
-    !vz.is_finite() || vz <= d * 0.02
+    node.card().corners().iter().all(|[x, y, z]| {
+        let vz = camera_point_depth(cam, w, h, *x, *y, *z);
+        !vz.is_finite() || vz <= d * 0.02
+    })
 }
 
-/// Renders a sibling slice in painter's order. When a 3D camera is active and siblings occupy
-/// distinct `world_z` planes, stably sorts back-to-front (largest `world_z` first).
+/// Renders siblings from the back to the front. With a camera on, that is by where they are in its
+/// room (`ground::order_of`), each with the shadows and reflections of what stands on it.
 fn render_node_list(
     p: &mut NodePassCtx<'_>,
     enc: &mut wgpu::CommandEncoder,
@@ -1470,31 +1472,24 @@ fn render_node_list(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
-    if p.camera.is_some() && nodes.len() > 1 {
-        let mut min_z = f64::INFINITY;
-        let mut max_z = f64::NEG_INFINITY;
-        for n in nodes {
-            if n.layer_type != LayerType::Camera && n.layer_type != LayerType::Audio {
-                min_z = min_z.min(n.transform.world_z);
-                max_z = max_z.max(n.transform.world_z);
-            }
-        }
-        if (max_z - min_z) > 1e-4 {
-            let mut order: Vec<usize> = (0..nodes.len()).collect();
-            order.sort_by(|&a, &b| {
-                nodes[b]
-                    .transform
-                    .world_z
-                    .total_cmp(&nodes[a].transform.world_z)
-            });
-            for idx in order {
-                render_node_into(p, enc, &nodes[idx], dest, clip)?;
-            }
-            return Ok(());
-        }
+    if p.camera.is_none() {
+        return nodes
+            .iter()
+            .try_for_each(|node| render_node_into(p, enc, node, dest, clip));
     }
-    for node in nodes {
-        render_node_into(p, enc, node, dest, clip)?;
+    let order = ground::order_of(p, nodes);
+    for &i in &order {
+        let ground = &nodes[i];
+        let standing: Vec<&RenderNode> = order
+            .iter()
+            .map(|&j| &nodes[j])
+            .filter(|n| ground::stands_on(p, n, ground))
+            .collect();
+        if standing.is_empty() {
+            render_node_into(p, enc, ground, dest, clip)?;
+        } else {
+            ground::draw(p, enc, ground, &standing, dest, clip)?;
+        }
     }
     Ok(())
 }
@@ -1523,7 +1518,12 @@ fn render_node_into(
     dest: &RenderTarget,
     clip: ClipRegion,
 ) -> Result<(), RenderError> {
-    let asked_for = std::mem::take(&mut p.asked_for);
+    if node.flat && p.camera.is_some() {
+        let camera = p.camera.take();
+        let drawn = render_node_into(p, enc, node, dest, clip);
+        p.camera = camera;
+        return drawn;
+    }
     // The shot a transition brings in may itself start from nothing.
     let change = programs::change_on(node);
     if !node.visible
@@ -1546,7 +1546,7 @@ fn render_node_into(
     ) {
         return Ok(());
     }
-    if p.hidden.contains(node.id.as_str()) || (!asked_for && p.taken.contains(&node.id)) {
+    if p.hidden.contains(node.id.as_str()) || p.taken.contains(&node.id) {
         return Ok(());
     }
     if let Some(allow) = p.solo_allow
@@ -1654,10 +1654,12 @@ fn render_node_into(
                 } else {
                     &iso_a
                 };
-                for child in &node.children {
-                    let shifted = retransform_node_subtree(child, copy_world);
-                    render_node_into(p, enc, &shifted, target_for_copy, child_clip)?;
-                }
+                let shifted: Vec<RenderNode> = node
+                    .children
+                    .iter()
+                    .map(|child| retransform_node_subtree(child, copy_world))
+                    .collect();
+                render_node_list(p, enc, &shifted, target_for_copy, child_clip)?;
                 p.copies.pop();
                 if copy.opacity < 0.999 {
                     composite_quad(
@@ -2409,7 +2411,22 @@ fn apply_post_stack(
     }
 
     // 2. Layer blur + automatic focus-distance Circle-of-Confusion DOF blur
-    let effective_blur = node.blur + dof_blur_for_node(p, node);
+    // A card that runs away from the lens is not blurred the same all over.
+    let lens = node.transform.has_tilt.then(|| ground::lens_on(p, node));
+    let lens = lens.flatten();
+    if let Some(uniforms) = &lens {
+        let ctx = p.ctx;
+        let sharp = programs::store(p).with_mips(&ctx.device, &ctx.queue, enc, &cur, fmt);
+        let target = (&nxt.view, fmt);
+        ground::passes(p).run(&ctx.device, enc, "fs_lens", uniforms, &sharp, target);
+        std::mem::swap(&mut cur, &mut nxt);
+    }
+    let focus = if lens.is_some() {
+        0.0
+    } else {
+        dof_blur_for_node(p, node)
+    };
+    let effective_blur = node.blur + focus;
     if effective_blur > 0.01 {
         let sigma = ((effective_blur as f32) * p.raster_scale).clamp(0.5, 32.0);
         encode_blur_2pass(
@@ -3851,6 +3868,50 @@ struct CachedQuadGeom {
     scale: f32,
 }
 
+/// Where a quad of the layer's own pixels (`[left, top, width, height]`) lands on the canvas: its
+/// corners as 0..1 to clip space.
+fn quad_mvp(
+    node: &RenderNode,
+    copy_matrix: Affine2D,
+    [x, y, width, height]: [f64; 4],
+    (scene_w, scene_h): (f32, f32),
+    camera: Option<&CameraState>,
+) -> [[f32; 4]; 4] {
+    let in_3d = |m: Affine2D| {
+        let [a, b, c, d, e, f] = m.0;
+        Mat4::from_rows([
+            [a, c, 0.0, e],
+            [b, d, 0.0, f],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+    };
+    let quad = in_3d(copy_matrix.multiply(Affine2D([width, 0.0, 0.0, height, x, y])));
+    let (scene_w, scene_h) = (f64::from(scene_w.max(1.0)), f64::from(scene_h.max(1.0)));
+    if let Some(cam) = camera {
+        let model = node.card().model.multiply(quad);
+        return mat4_to_f32_cols(camera_view_projection(cam, scene_w, scene_h).multiply(model));
+    }
+    let mut model = in_3d(node.transform.world_matrix).multiply(quad);
+    if let Some(tilt) = node.transform.tilt_state.as_ref()
+        && node.transform.has_tilt
+    {
+        let center = node.transform.world_matrix.transform_point(
+            node.transform.width.max(1.0) * 0.5,
+            node.transform.height.max(1.0) * 0.5,
+        );
+        model = tilt_matrix4_around_pivot(tilt, center).multiply(model);
+    }
+    // Zero Z row so tilted quads always stay at NDC z = 0.0 while preserving perspective W.
+    let ortho = Mat4::from_rows([
+        [2.0 / scene_w, 0.0, 0.0, -1.0],
+        [0.0, -2.0 / scene_h, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    mat4_to_f32_cols(ortho.multiply(model))
+}
+
 fn build_layer_mvp_with_copy(
     node: &RenderNode,
     cached: CachedQuadGeom,
@@ -3859,95 +3920,19 @@ fn build_layer_mvp_with_copy(
     scene_h: f32,
     camera: Option<&CameraState>,
 ) -> [[f32; 4]; 4] {
-    let local_w = node.transform.width.max(1.0);
-    let local_h = node.transform.height.max(1.0);
-    let (x0, y0, qw, qh) = if cached.pad_x == 0.0 && cached.pad_y == 0.0 {
-        (0.0, 0.0, local_w, local_h)
+    let quad = if cached.pad_x == 0.0 && cached.pad_y == 0.0 {
+        let t = &node.transform;
+        [0.0, 0.0, t.width.max(1.0), t.height.max(1.0)]
     } else {
         let inv_s = 1.0 / f64::from(cached.scale.max(1e-5));
-        (
+        [
             -f64::from(cached.pad_x),
             -f64::from(cached.pad_y),
             f64::from(cached.width) * inv_s,
             f64::from(cached.height) * inv_s,
-        )
+        ]
     };
-
-    let uv_to_local = Mat4::from_rows([
-        [qw, 0.0, 0.0, x0],
-        [0.0, qh, 0.0, y0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    let combined_world = node.transform.world_matrix.multiply(copy_matrix);
-    let [a, b, c, d, e, f] = combined_world.0;
-
-    if let Some(cam) = camera {
-        let wz = node.transform.world_z;
-        let world = Mat4::from_rows([
-            [a, c, 0.0, e],
-            [b, d, 0.0, f],
-            [0.0, 0.0, 1.0, wz],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        let mut model = world.multiply(uv_to_local);
-        if node.transform.has_tilt
-            && let Some(ref tilt_state) = node.transform.tilt_state
-        {
-            let center = node
-                .transform
-                .world_matrix
-                .transform_point(local_w * 0.5, local_h * 0.5);
-            let rx = tilt_state.rotate_x.clamp(-89.0, 89.0).to_radians();
-            let ry = tilt_state.rotate_y.clamp(-89.0, 89.0).to_radians();
-            let (sx, cx) = rx.sin_cos();
-            let (sy, cy) = ry.sin_cos();
-            let rot3d = Mat4::from_rows([
-                [cy, 0.0, sy, 0.0],
-                [sy * sx, cx, -cy * sx, 0.0],
-                [-sy * cx, sx, cy * cx, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ]);
-            let tilt_m = Mat4::translate(center.x, center.y, wz)
-                .multiply(rot3d)
-                .multiply(Mat4::translate(-center.x, -center.y, -wz));
-            model = tilt_m.multiply(model);
-        }
-        let vp = camera_view_projection(
-            cam,
-            f64::from(scene_w.max(1.0)),
-            f64::from(scene_h.max(1.0)),
-        );
-        return mat4_to_f32_cols(vp.multiply(model));
-    }
-
-    let world = Mat4::from_rows([
-        [a, c, 0.0, e],
-        [b, d, 0.0, f],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-
-    let mut model = world.multiply(uv_to_local);
-    if node.transform.has_tilt
-        && let Some(ref tilt_state) = node.transform.tilt_state
-    {
-        let center = node
-            .transform
-            .world_matrix
-            .transform_point(local_w * 0.5, local_h * 0.5);
-        let tilt_m = tilt_matrix4_around_pivot(tilt_state, center);
-        model = tilt_m.multiply(model);
-    }
-
-    // Zero Z row so tilted quads always stay at NDC z = 0.0 while preserving perspective W.
-    let ortho = Mat4::from_rows([
-        [2.0 / f64::from(scene_w.max(1.0)), 0.0, 0.0, -1.0],
-        [0.0, -2.0 / f64::from(scene_h.max(1.0)), 0.0, 1.0],
-        [0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    mat4_to_f32_cols(ortho.multiply(model))
+    quad_mvp(node, copy_matrix, quad, (scene_w, scene_h), camera)
 }
 
 fn build_node_box_mvp(
@@ -3956,79 +3941,9 @@ fn build_node_box_mvp(
     scene_h: f32,
     camera: Option<&CameraState>,
 ) -> [[f32; 4]; 4] {
-    let local_w = node.transform.width.max(1.0);
-    let local_h = node.transform.height.max(1.0);
-    let uv_to_local = Mat4::from_rows([
-        [local_w, 0.0, 0.0, 0.0],
-        [0.0, local_h, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    let [a, b, c, d, e, f] = node.transform.world_matrix.0;
-
-    if let Some(cam) = camera {
-        let wz = node.transform.world_z;
-        let world = Mat4::from_rows([
-            [a, c, 0.0, e],
-            [b, d, 0.0, f],
-            [0.0, 0.0, 1.0, wz],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        let mut model = world.multiply(uv_to_local);
-        if node.transform.has_tilt
-            && let Some(ref tilt_state) = node.transform.tilt_state
-        {
-            let center = node
-                .transform
-                .world_matrix
-                .transform_point(local_w * 0.5, local_h * 0.5);
-            let rx = tilt_state.rotate_x.clamp(-89.0, 89.0).to_radians();
-            let ry = tilt_state.rotate_y.clamp(-89.0, 89.0).to_radians();
-            let (sx, cx) = rx.sin_cos();
-            let (sy, cy) = ry.sin_cos();
-            let rot3d = Mat4::from_rows([
-                [cy, 0.0, sy, 0.0],
-                [sy * sx, cx, -cy * sx, 0.0],
-                [-sy * cx, sx, cy * cx, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ]);
-            let tilt_m = Mat4::translate(center.x, center.y, wz)
-                .multiply(rot3d)
-                .multiply(Mat4::translate(-center.x, -center.y, -wz));
-            model = tilt_m.multiply(model);
-        }
-        let vp = camera_view_projection(
-            cam,
-            f64::from(scene_w.max(1.0)),
-            f64::from(scene_h.max(1.0)),
-        );
-        return mat4_to_f32_cols(vp.multiply(model));
-    }
-
-    let world = Mat4::from_rows([
-        [a, c, 0.0, e],
-        [b, d, 0.0, f],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    let mut model = world.multiply(uv_to_local);
-    if node.transform.has_tilt
-        && let Some(ref tilt_state) = node.transform.tilt_state
-    {
-        let center = node
-            .transform
-            .world_matrix
-            .transform_point(local_w * 0.5, local_h * 0.5);
-        let tilt_m = tilt_matrix4_around_pivot(tilt_state, center);
-        model = tilt_m.multiply(model);
-    }
-    let ortho = Mat4::from_rows([
-        [2.0 / f64::from(scene_w.max(1.0)), 0.0, 0.0, -1.0],
-        [0.0, -2.0 / f64::from(scene_h.max(1.0)), 0.0, 1.0],
-        [0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]);
-    mat4_to_f32_cols(ortho.multiply(model))
+    let t = &node.transform;
+    let quad = [0.0, 0.0, t.width.max(1.0), t.height.max(1.0)];
+    quad_mvp(node, Affine2D::IDENTITY, quad, (scene_w, scene_h), camera)
 }
 
 fn remap_effect_center_to_canvas(u: &mut crate::effects_gpu::EffectUniforms, node_uv: [f32; 4]) {

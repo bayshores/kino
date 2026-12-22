@@ -10,6 +10,7 @@ use kino_geom::bounds::{BoundingBox, RectEdges, box_around, sized_box, union_box
 use kino_geom::camera::{CameraState, camera_with_handheld};
 use kino_geom::matrix::{Affine2D, LayerTransform, Point, layer_matrix};
 use kino_geom::modifiers::{RepeaterConfig, repeat_bounds};
+use kino_geom::room::{Card, turn_in_room};
 use kino_geom::tilt::{
     DEFAULT_PERSPECTIVE, Mat4, TiltState, has_tilt, tilt_matrix4_around_pivot, tilt_pivot,
     tilted_bounds,
@@ -17,8 +18,8 @@ use kino_geom::tilt::{
 use kino_schema::{
     Animation, BackgroundBlur, DepthCutSpec, Document, EasingSpec, FillRule, Glass, Layer,
     LayerMaterialSpec, LayerType, MaskMode, Paint, ProceduralBackdropSpec, Scene, SceneFinish,
-    Shadow, StackedShadow, StrokeAlign, StrokeSpec, TextEffect as SchemaTextEffect, TextPathSpec,
-    TextStyleRange, TextUnit, TextUnitOrder as SchemaTextUnitOrder,
+    Shadow, StackedShadow, StandSpec, StrokeAlign, StrokeSpec, TextEffect as SchemaTextEffect,
+    TextPathSpec, TextStyleRange, TextUnit, TextUnitOrder as SchemaTextUnitOrder,
 };
 use kino_text::{
     CounterOp, CounterSpec, Easing as TextEasing, FontRegistry, ShapedGlyph, ShapedText,
@@ -283,6 +284,44 @@ pub struct RenderNode {
     /// Optional monocular depth-map occlusion and depth-driven DOF settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_cut: Option<DepthCutSpec>,
+    /// The sibling it stands on, for its shadow and reflection there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<StandSpec>,
+    /// The scene's camera leaves it and everything in it alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat: bool,
+}
+
+impl RenderNode {
+    /// The layer's box as a card in the scene its camera looks at.
+    pub fn card(&self) -> Card {
+        let t = &self.transform;
+        let [a, b, c, d, e, f] = t.world_matrix.0;
+        let (width, height) = (t.width.max(1.0), t.height.max(1.0));
+        let mut model = Mat4::from_rows([
+            [a, c, 0.0, e],
+            [b, d, 0.0, f],
+            [0.0, 0.0, 1.0, t.world_z],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        if let Some(tilt) = t.tilt_state.as_ref().filter(|_| t.has_tilt) {
+            let middle = t.world_matrix.transform_point(width * 0.5, height * 0.5);
+            model = Mat4::translate(middle.x, middle.y, t.world_z)
+                .multiply(turn_in_room(tilt))
+                .multiply(Mat4::translate(-middle.x, -middle.y, -t.world_z))
+                .multiply(model);
+        }
+        Card {
+            model,
+            width,
+            height,
+        }
+    }
+
+    fn lay_flat(&mut self) {
+        self.flat = true;
+        self.children.iter_mut().for_each(Self::lay_flat);
+    }
 }
 
 /// Which drawing of a line art side file a path node shows: the one at `source_time` seconds
@@ -1710,8 +1749,9 @@ fn build_node(
     let material = state.material_spec();
     let procedural = state.procedural.clone();
     let depth_cut = state.depth_cut.clone();
+    let stand = state.stand.clone();
 
-    Ok(RenderNode {
+    let mut node = RenderNode {
         id: state.id,
         name: state.name,
         layer_type: state.layer_type,
@@ -1750,7 +1790,13 @@ fn build_node(
         material,
         procedural,
         depth_cut,
-    })
+        stand,
+        flat: false,
+    };
+    if layer.flat {
+        node.lay_flat();
+    }
+    Ok(node)
 }
 
 /// A boiling rough edge (`roughenBoil`, steps a second) draws a new seed each step; the step
@@ -1923,6 +1969,8 @@ fn build_shown(
                 material: None,
                 procedural: None,
                 depth_cut: None,
+                stand: None,
+                flat: group_layer.flat,
             };
             below.push(wrapper);
             return Ok(below);
@@ -2029,6 +2077,7 @@ fn evaluate_scene_camera(
             dof_strength: spec.dof_strength,
             handheld_shake: spec.handheld_shake,
             handheld_freq_hz: spec.handheld_freq_hz,
+            laid: None,
         };
         if !opts.design && !reduced_motion && cam_state.handheld_shake > 0.0 {
             cam_state = camera_with_handheld(cam_state, time, scene.width, scene.height);
@@ -2039,6 +2088,19 @@ fn evaluate_scene_camera(
         }));
     }
     Ok(None)
+}
+
+/// Where the scene's camera is at `time` and how it looks, when a camera layer shows then.
+pub fn scene_camera(
+    scene: &Scene,
+    time: f64,
+    fonts: Option<&FontRegistry>,
+) -> Result<Option<CameraState>, AnimError> {
+    let opts = RenderTreeOptions {
+        fonts,
+        ..RenderTreeOptions::render_default()
+    };
+    Ok(evaluate_scene_camera(scene, time, &opts, false)?.map(|camera| camera.state))
 }
 
 /// Builds the complete renderer-agnostic `RenderTree` display list for `scene_id` at `time`.

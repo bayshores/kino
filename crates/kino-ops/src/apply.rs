@@ -48,6 +48,7 @@ use crate::helpers::{
     without_waiver,
 };
 use crate::masking::{create_mask, remove_masks, validate_mask_fields};
+use crate::stand::settle_stand;
 use crate::transform::{
     ALIGNMENT_IDS, align_layers, alignment_frame, edit_layers, move_preset_animations,
 };
@@ -1426,6 +1427,12 @@ fn apply_single_operation(
                 base.id = custom_id.to_string();
             }
             normalize_phase5_layer_patch(Some(&base), &mut props, "add_layer")?;
+            settle_stand(
+                &document.scenes[scene_idx],
+                Some(&base),
+                &mut props,
+                "add_layer",
+            )?;
             validate_phase5_layer_fields(&[&base], Some(&props), "add_layer")?;
             let mut added = apply_json_patch_to_layer(&base, &props)?;
             apply_smart_add_layer_defaults(
@@ -1785,6 +1792,22 @@ fn apply_single_operation(
                 })?
                 .clone();
             normalize_phase5_layer_patch(None, &mut props, "update_layers")?;
+            if props.contains_key("stand") {
+                let scene = &document.scenes[scene_idx];
+                let mut settled: Option<Map<String, Value>> = None;
+                for layer in scene.layers.iter().filter(|l| layer_ids.contains(&l.id)) {
+                    let mut own = props.clone();
+                    settle_stand(scene, Some(layer), &mut own, "update_layers")?;
+                    if settled.as_ref().is_some_and(|first| *first != own) {
+                        return Err(OpsError::Operation(
+                            "update_layers stand: these layers stand on different things; change each with update_layer."
+                                .to_string(),
+                        ));
+                    }
+                    settled = Some(own);
+                }
+                props = settled.unwrap_or(props);
+            }
             let old_layers: HashMap<String, Layer> = {
                 let scene = &document.scenes[scene_idx];
                 let mut selected_refs = Vec::with_capacity(layer_ids.len());
@@ -2117,6 +2140,12 @@ fn apply_single_operation(
             };
             let poses = changes.remove("poses");
             normalize_phase5_layer_patch(Some(&before), &mut changes, "update_layer")?;
+            settle_stand(
+                &document.scenes[scene_idx],
+                Some(&before),
+                &mut changes,
+                "update_layer",
+            )?;
             validate_path_fill_rule(&[&before], Some(&changes), "update_layer")?;
             validate_mask_fields(&[&before], Some(&changes), "update_layer")?;
             validate_audio_cut_and_fx(&[&before], Some(&changes), "update_layer")?;

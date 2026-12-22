@@ -18,7 +18,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::OpsError;
-use crate::animations::{fresh_animation_ids, map_animation_tree, selected_animation_entries};
+use crate::animations::{
+    fresh_animation_ids, map_animation_tree, selected_animation_entries, stand_on_copies,
+};
 use crate::components::{next_scene_position, override_references, remap_component_overrides};
 use crate::grouping::{
     ancestors_of, check_masks, group_effect, group_masks, mask_targets, parent_matrix_of,
@@ -892,6 +894,7 @@ pub fn paste_layers(
                     .as_ref()
                     .and_then(|pid| ids.get(pid).cloned())
                     .or_else(|| top_parent(layer));
+                stand_on_copies(&mut next, ids);
                 next.animations = relink(
                     layer.animations.iter().map(fresh_animation_ids).collect(),
                     ids,

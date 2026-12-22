@@ -1139,6 +1139,11 @@ fn materialize_instance(
         let mut copied = source_layer.clone();
         copied.id = layer_ids[&source_layer.id].clone();
         copied.parent_id = next_parent;
+        if let Some(ground) = copied.stand.as_mut()
+            && let Some(id) = layer_ids.get(&ground.on)
+        {
+            ground.on = id.clone();
+        }
         copied.visible = visible;
         if needed && !ctx.fresh_ids {
             mark(&mut copied, source_layer.visible);

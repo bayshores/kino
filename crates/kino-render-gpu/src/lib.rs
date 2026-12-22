@@ -17,6 +17,7 @@ mod flow_gpu;
 mod fluid_gpu;
 pub mod gif_codec;
 pub mod gpu_context;
+mod ground_gpu;
 pub mod look;
 pub mod lottie;
 pub mod lut;
@@ -30,6 +31,8 @@ pub mod zip_export;
 
 #[cfg(test)]
 mod tests_gpu;
+#[cfg(test)]
+mod tests_ground;
 #[cfg(test)]
 mod tests_program_checks;
 #[cfg(test)]

@@ -10,6 +10,7 @@ pub mod modifiers;
 pub mod paint;
 pub mod path;
 pub mod prng;
+pub mod room;
 pub mod shapes;
 pub mod style;
 pub mod svg_import;

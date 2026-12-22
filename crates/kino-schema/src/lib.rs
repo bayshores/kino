@@ -60,9 +60,9 @@ pub use layer::{
     LayerRecipe, LayerRole, LayerType, LetterJitter, MAX_STEM_DROPOUT_WINDOWS,
     MAX_TEXT_PATH_POINTS, MaskMode, MediaFreeze, MediaInterpolation, MediaPitch, ParametricEq4,
     PathBounds, PlaybackWindow, ProceduralBackdropPreset, ProceduralBackdropSpec, ReverbFx,
-    SaturationFx, SidechainDuckFx, StemMixSpec, TextAlign, TextCase, TextLoop, TextPathKind,
-    TextPathSpec, TextRangeStyle, TextResize, TextStyleRange, TransientShaperFx, VerticalAlign,
-    create_layer, create_layer_with_id,
+    SaturationFx, SidechainDuckFx, StandSpec, StemMixSpec, TextAlign, TextCase, TextLoop,
+    TextPathKind, TextPathSpec, TextRangeStyle, TextResize, TextStyleRange, TransientShaperFx,
+    VerticalAlign, create_layer, create_layer_with_id,
 };
 pub use limits::*;
 pub use migrate::{migrate_document_value, migrate_layers_value, migrate_scene_value};

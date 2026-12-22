@@ -87,7 +87,8 @@ struct Placed {
 }
 
 fn place(node: &RenderNode, p: &NodePassCtx<'_>) -> Placed {
-    let mvp = build_node_box_mvp(node, p.scene_w, p.scene_h, p.camera.as_ref());
+    let camera = p.camera.filter(|_| !node.flat);
+    let mvp = build_node_box_mvp(node, p.scene_w, p.scene_h, camera.as_ref());
     // The columns of the way to the canvas: along u, along v, and the corner.
     let column = |i: usize| {
         let c = mvp[i].map(f64::from);
@@ -95,7 +96,8 @@ fn place(node: &RenderNode, p: &NodePassCtx<'_>) -> Placed {
     };
     let (mut u, mut v, mut o) = (column(0), column(1), column(3));
     let middle = (u[2] + v[2]) * 0.5 + o[2];
-    let middle = if middle.abs() < 1e-9 { 1e-9 } else { middle };
+    // Its size only: the sign says what is in front of the eye and what is behind it.
+    let middle = middle.abs().max(1e-9);
     for part in [&mut u, &mut v, &mut o] {
         *part = part.map(|x| x / middle);
     }
@@ -194,8 +196,27 @@ pub(super) fn taken_layers(
     Rc::new(out)
 }
 
+/// The camera of a scene at another time, which sees it laid the same way as now: a shadow is of
+/// what its layer reads, too.
+fn camera_of(p: &NodePassCtx<'_>, tree: Option<&RenderTree>) -> Option<CameraState> {
+    let mut camera = tree?.camera.as_ref()?.state;
+    camera.laid = p.camera.and_then(|now| now.laid);
+    Some(camera)
+}
+
+/// Whether a program on the layer reads what is behind it.
+pub(super) fn reads_behind(p: &mut NodePassCtx<'_>, node: &RenderNode) -> bool {
+    let (ctx, format) = (p.ctx, p.pool.format);
+    let calls = node.effects.iter().filter_map(|fx| fx.program.as_ref());
+    calls.into_iter().any(|call| {
+        store(p)
+            .ready(&ctx.device, &call.code, format)
+            .is_ok_and(|ready| ready.program.draw_reads & (1 << binding::BEHIND) != 0)
+    })
+}
+
 /// The store, made on first use.
-fn store<'s>(p: &'s mut NodePassCtx<'_>) -> &'s mut ProgramStore {
+pub(super) fn store<'s>(p: &'s mut NodePassCtx<'_>) -> &'s mut ProgramStore {
     let device = &p.ctx.device;
     p.programs.get_or_insert_with(|| ProgramStore::new(device))
 }
@@ -278,6 +299,12 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
         effects_reaching(doc, &node.id, changed).hash(&mut hash);
     }
     (p.program_depth, &p.copies).hash(&mut hash);
+    if kind == 1
+        && let Some(laid) = p.camera.and_then(|c| c.laid)
+    {
+        // These are pictures, so the ones of a shadow are kept apart.
+        format!("{laid:?}").hash(&mut hash);
+    }
     // A program read ahead of time keeps other states than the same one read as it is now.
     p.ahead.hash(&mut hash);
     hash.finish()
@@ -364,19 +391,19 @@ fn draw_nodes(
     nodes: &[RenderNode],
     target: &RenderTarget,
 ) -> Result<(), RenderError> {
-    let taken = taken_layers(&tree.nodes, &|_| true);
+    let mut taken = taken_layers(&tree.nodes, &|_| true);
+    if nodes.iter().any(|node| taken.contains(&node.id)) {
+        let asked_for = |id: &String| nodes.iter().any(|node| node.id == *id);
+        taken = Rc::new(taken.iter().filter(|id| !asked_for(id)).cloned().collect());
+    }
     let taken = std::mem::replace(&mut p.taken, taken);
     let kept = (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth);
     p.time = tree.time;
-    p.camera = tree.camera.as_ref().map(|c| c.state);
+    p.camera = camera_of(p, Some(tree));
     p.hidden = no_ids();
     p.solo_allow = None;
     p.program_depth += 1;
-    let drawn = nodes.iter().try_for_each(|node| {
-        p.asked_for = true;
-        render_node_into(p, enc, node, target, ClipRegion::default())
-    });
-    p.asked_for = false;
+    let drawn = render_node_list(p, enc, nodes, target, ClipRegion::default());
     (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth) = kept;
     p.taken = taken;
     drawn
@@ -592,7 +619,7 @@ fn read_inputs(
         }
         let found = input_layer(node, call, &input.name, tree, &p.copies)?;
         let kept = p.camera;
-        p.camera = tree.and_then(|t| t.camera.as_ref()).map(|c| c.state);
+        p.camera = camera_of(p, tree);
         let at = place(&found, p);
         p.camera = kept;
         frame.in_canvas[i] = at.to_canvas;

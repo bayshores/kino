@@ -70,6 +70,15 @@ pub fn map_animation_tree_ids(
     })
 }
 
+/// A copied layer stands on the copy of its ground when that was copied with it.
+pub(crate) fn stand_on_copies(layer: &mut Layer, ids: &HashMap<String, String>) {
+    if let Some(stand) = layer.stand.as_mut()
+        && let Some(id) = ids.get(&stand.on)
+    {
+        stand.on = id.clone();
+    }
+}
+
 /// Clone `animation` with fresh UUIDs for itself and every nested child.
 pub fn fresh_animation_ids(animation: &Animation) -> Animation {
     let mut copy = with_animation_id(animation, Uuid::new_v4().to_string());

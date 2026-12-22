@@ -2383,6 +2383,14 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     }
     if let Some((_, _, report)) = &subject {
         note.push_str(&format!("; {report}"));
+        let has_camera = (next.scenes.iter())
+            .filter(|s| s.id == scene_id)
+            .any(|s| (s.layers.iter()).any(|l| l.layer_type == kino_schema::LayerType::Camera));
+        if output != Output::Matte && !has_camera && reference.is_none() {
+            note.push_str(
+                "; it can leave this shot and stand in a place you draw, with a camera moving through: library {topic:\"guide\", name:\"places\"}",
+            );
+        }
     }
     if let Some(old) = &replaced {
         note.push_str(&format!(

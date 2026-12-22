@@ -45,6 +45,7 @@ pub fn is_reach_op(op_type: &str) -> bool {
     REACH_OP_TYPES.contains(&op_type)
         || crate::kit_ops::KIT_OP_TYPES.contains(&op_type)
         || crate::track_op::FOOTAGE_OP_TYPES.contains(&op_type)
+        || crate::stage_op::STAGE_OP_TYPES.contains(&op_type)
 }
 
 /// `library {topic:"op", name}` for these ops.
@@ -89,7 +90,8 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         other => {
             return crate::kit_ops::help(other)
                 .or_else(|| crate::timeline_ops::help(other))
-                .or_else(|| crate::track_op::help(other));
+                .or_else(|| crate::track_op::help(other))
+                .or_else(|| crate::stage_op::help(other));
         }
     })
 }
@@ -224,6 +226,9 @@ pub fn prepare(
             .resolve(raw, RefKind::Layer)
             .map_err(|e| e.message)?;
         obj.insert("voiceId".into(), json!(id));
+    }
+    if crate::stage_op::STAGE_OP_TYPES.contains(&op_type.as_str()) {
+        crate::stage_op::prepare(obj, resolver)?;
     }
     if op_type == "make_sound" {
         crate::sound_code::prepare(obj, resolver);
@@ -594,6 +599,7 @@ pub async fn apply(
         "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
+        "add_side" | "stand" => crate::stage_op::apply(doc, op, fonts),
         "depth" => Box::pin(crate::depth_op::apply(svc, doc, op)).await,
         "cut_out" => Box::pin(crate::cutout_op::apply(svc, doc, op)).await,
         "lip_sync" => Box::pin(crate::lip_sync_op::apply(svc, doc, op)).await,
