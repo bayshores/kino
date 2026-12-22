@@ -1061,9 +1061,17 @@ pub(crate) async fn apply_agent_ops_all(
             }
             match crate::reach_ops::apply(svc, &working_doc, op, font_registry.as_ref()).await {
                 Ok(reached) => {
+                    let mut applied = op.clone();
+                    // Its files are named now: a later op may delete the layer.
+                    if op_type == "credit"
+                        && let Ok(files) = crate::manage::credited_files(svc, &working_doc, op)
+                    {
+                        applied =
+                            json!({ "type": "credit", "credit": op["credit"], "media": files });
+                    }
                     block_notes.extend(reached.notes);
                     working_doc = reached.document;
-                    engine_ops_applied.push(op.clone());
+                    engine_ops_applied.push(applied);
                 }
                 // A cut-out a move asked for on its own is never put off.
                 Err(message)
