@@ -607,6 +607,7 @@ pub async fn apply(
         "depth" => Box::pin(crate::depth_op::apply(svc, doc, op)).await,
         "cut_out" => Box::pin(crate::cutout_op::apply(svc, doc, op)).await,
         "lip_sync" => Box::pin(crate::lip_sync_op::apply(svc, doc, op)).await,
+        "pose" => crate::pose_op::apply(svc, doc, op, fonts),
         "match_color" => crate::color_match::apply(svc, doc, op),
         "match_cut" => Box::pin(crate::match_cut_op::apply(svc, doc, op, fonts)).await,
         "isolate_voice" => Box::pin(crate::voice_op::apply(svc, doc, op)).await,

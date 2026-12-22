@@ -2918,7 +2918,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             .any(|s| (s.layers.iter()).any(|l| l.layer_type == kino_schema::LayerType::Camera));
         if output != Output::Matte && !has_camera && reference.is_none() {
             note.push_str(
-                "; it can leave this shot and stand in a place you draw, with a camera moving through: library {topic:\"guide\", name:\"places\"}",
+                "; it can leave this shot and stand in a place you draw, with a camera moving through: library {topic:\"guide\", name:\"places\"}, or name:\"drawn-places\" for one solid place with sun and haze",
             );
         }
     }
