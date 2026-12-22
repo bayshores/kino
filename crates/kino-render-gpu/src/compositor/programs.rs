@@ -364,7 +364,12 @@ fn tree_now(p: &mut NodePassCtx<'_>) -> Result<Option<Tree>, RenderError> {
     if let Some(known) = p.tree_now.as_ref().filter(|t| t.time == p.time) {
         return Ok(Some(known.clone()));
     }
-    p.tree_now = tree_at(p, p.time)?;
+    let mut tree = p.shot.map(|shot| shot.tree(p.time, p.opts, p.fonts));
+    if let (Some(Ok(tree)), Some(held)) = (&mut tree, p.held.filter(|held| held.at == p.time)) {
+        // What a program reads keeps one picture per frame too.
+        hold_media(&mut tree.nodes, held.media);
+    }
+    p.tree_now = tree.transpose()?.map(Rc::new);
     Ok(p.tree_now.clone())
 }
 
@@ -762,7 +767,7 @@ fn read_shape(
     if reads & (1 << binding::DEPTH) != 0 {
         let map = p
             .external
-            .and_then(|e| e.depth_map(&node.id, p.time))
+            .and_then(|e| e.depth_map(&node.id, p.clip_time()))
             .or_else(|| p.depth_frames.get(&Some(node.id.clone())).cloned())
             .ok_or_else(|| problem(
                     node,

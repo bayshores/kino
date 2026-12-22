@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use kino_anim::{
-    EffectKind, EvaluatedEffect, ReadyScene, RenderMediaState, RenderNode, RenderNodeKind,
-    RenderTree, RenderTreeOptions,
+    EffectKind, EvaluatedEffect, ReadyScene, RenderCamera, RenderMediaState, RenderNode,
+    RenderNodeKind, RenderTree, RenderTreeOptions,
 };
 use kino_geom::camera::{
     CameraState, camera_blur_at, camera_focal_distance, camera_point_depth, camera_view_projection,
@@ -598,7 +598,7 @@ impl GpuCompositor {
         self.ensure_targets(w, h, ColorSpace::Srgb);
         self.shutter_share = None;
         self.watched(|this| {
-            this.render_single_tree(tree, w, h, opts, external, None, true)?;
+            this.render_single_tree(tree, w, h, opts, external, None, None, true)?;
             this.read_picture(w, h)
         })
     }
@@ -665,36 +665,35 @@ impl GpuCompositor {
             180.0
         };
         let window_s = (angle / 360.0) / fps;
-        let samples = if opts.shutter_samples == 0 {
-            if shutter_deg > 1.0 && !opts.design {
+        let asked = opts.shutter_samples.clamp(0, 16);
+        let blurs = asked > 1 || (asked == 0 && shutter_deg > 1.0 && !opts.design);
+        let mut samples = 1;
+        let (mut from, mut open_s) = (time, 0.0);
+        if blurs {
+            // The shutter never crosses a cut, so every moment of the frame is of its own shot.
+            let open = (time - window_s / 2.0).max(0.0);
+            let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
+            let tree = |at: f64| shot.tree(at, opts, &self.fonts);
+            let open = shutter::until_cut(&base_tree, open, tree)?;
+            let close = shutter::until_cut(&base_tree, close, tree)?;
+            (from, open_s) = (open.time, (close.time - open.time).max(0.0));
+            if open_s > 0.0 && asked > 1 {
+                samples = asked;
+            } else if open_s > 0.0 {
                 // Only a frame that moves is drawn more than once: the reach of the fastest move
                 // while the shutter is open, in output pixels, one draw per 8 px.
-                let open = (time - window_s / 2.0).max(0.0);
-                let close = (time + window_s / 2.0).min(base_tree.duration.max(0.0));
-                let reach = if close > open {
-                    shutter::shutter_reach(
-                        &shot.tree(open, opts, &self.fonts)?,
-                        &shot.tree(close, opts, &self.fonts)?,
-                    )
-                } else {
-                    0.0
-                };
-                let px = reach * (w as f64 / base_tree.width.max(1.0));
-                if px < 0.5 {
-                    1
-                } else {
-                    ((px / SHUTTER_SAMPLE_SPACING_PX).ceil() as u32).clamp(2, MOST_AUTO_SAMPLES)
+                let px =
+                    shutter::shutter_reach(&open, &close) * (w as f64 / base_tree.width.max(1.0));
+                if px >= 0.5 {
+                    samples = ((px / SHUTTER_SAMPLE_SPACING_PX).ceil() as u32)
+                        .clamp(2, MOST_AUTO_SAMPLES);
                 }
-            } else {
-                1
             }
-        } else {
-            opts.shutter_samples.clamp(1, 16)
-        };
+        }
 
-        self.shutter_share = (samples > 1).then(|| window_s / f64::from(samples));
+        self.shutter_share = (samples > 1).then(|| open_s / f64::from(samples));
         if samples <= 1 {
-            self.render_single_tree(&base_tree, w, h, opts, external, Some(&shot), true)?;
+            self.render_single_tree(&base_tree, w, h, opts, external, Some(&shot), None, true)?;
             return Ok((w, h, false));
         }
 
@@ -712,8 +711,7 @@ impl GpuCompositor {
         let run_per_sample_finish = color_space == ColorSpace::Srgb;
 
         for s in 0..samples {
-            let frac = (s as f64 + 0.5) / samples as f64 - 0.5;
-            let sample_t = (time + frac * window_s).clamp(0.0, base_tree.duration.max(0.0));
+            let sample_t = from + (f64::from(s) + 0.5) / f64::from(samples) * open_s;
             let mut tree = shot.tree(sample_t, opts, &self.fonts)?;
             hold_media(&mut tree.nodes, &held);
             self.render_single_tree(
@@ -723,6 +721,11 @@ impl GpuCompositor {
                 opts,
                 external,
                 Some(&shot),
+                Some(Held {
+                    at: sample_t,
+                    frame: time,
+                    media: &held,
+                }),
                 run_per_sample_finish,
             )?;
 
@@ -918,6 +921,7 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
         shot: Option<&Shot<'_>>,
+        held: Option<Held<'_>>,
         run_finish: bool,
     ) -> Result<(), RenderError> {
         let color_space = self
@@ -1024,6 +1028,7 @@ impl GpuCompositor {
             }),
             copies: Vec::new(),
             tree_now: None,
+            held,
         };
 
         render_node_list(
@@ -1441,6 +1446,25 @@ struct NodePassCtx<'a> {
     copies: Vec<(String, usize)>,
     /// The scene at this frame's time, sampled when a program first reads other layers.
     tree_now: Option<Rc<RenderTree>>,
+    /// The footage of the frame, when this draw is one moment of its open shutter.
+    held: Option<Held<'a>>,
+}
+
+/// Footage keeps one picture per frame, however often an open shutter draws it.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+    /// The moment that is drawn, and the frame's own.
+    at: f64,
+    frame: f64,
+    media: &'a HashMap<&'a str, &'a RenderMediaState>,
+}
+
+impl NodePassCtx<'_> {
+    /// The moment the footage in this draw is from.
+    fn clip_time(&self) -> f64 {
+        let held = self.held.filter(|held| held.at == self.time);
+        held.map_or(self.time, |held| held.frame)
+    }
 }
 
 /// The most a lens blurs any part of the layer, in scene pixels.
@@ -1468,7 +1492,7 @@ fn runs_away(p: &NodePassCtx<'_>, node: &RenderNode) -> bool {
 fn resolve_depth_frame(p: &NodePassCtx<'_>, node: &RenderNode) -> Option<ExternalDepthFrame> {
     let dc = node.depth_cut.as_ref()?;
     if let Some(ext) = p.external
-        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.time)
+        && let Some(frame) = ext.depth_frame(dc.media_layer_id.as_deref(), p.clip_time())
     {
         return Some(frame);
     }

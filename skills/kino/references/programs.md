@@ -66,13 +66,15 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 ## What it can read
 
 - Given: `time` (seconds since its start), `progress` 0..1, `duration`, `frame`, `seed`, `size`
-  (layer, scene units), `aspect`, `cell` (one pixel in uv), `copy`, `copies`.
+  (this layer, scene units), `aspect`, `cell` (one pixel in uv), `copy`, `copies`.
+- uv belongs to the layer, not to the canvas: on a layer at x -329, `uv * size` is 329 px off. `on_canvas(uv)` is the
+  point in scene pixels, as you place layers, and `from_canvas(vec2f(960.0, 540.0))` the uv of a scene point.
 - This layer: `layer(uv)`, `layer_mirror`, `layer_wrap`, `layer_hold`, `soft(uv, radius)` blurred,
   `edge(uv)` distance to its outline in scene units (negative inside), `depth(uv)` 0 near to 1 far
   (after `depth {layer}`; lamps with shadows, fog, flying through a photo:
   [inside-a-shot](inside-a-shot.md)), `before(seconds, uv)` the layer as it was, `after` as it will be, `flow(uv)` how its picture moves.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
-  `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
+  `clip(uv)` what `clip` shows at that point of the canvas, whatever the size of either layer, `clip_fit(uv)` filling this box, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.
   `mark_edge(uv)` and `mark_fit_edge(uv)` are how far it is from the outline of the input `mark`, below 0 inside:
   `mix(edge(uv), mark_fit_edge(uv), progress)` melts this layer into it, whatever the two are.
@@ -98,7 +100,7 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
   scene could not be drawn. A final render is refused until it does.
 - `program_no_effect`: the picture is the same with it on and off. Change it until it shows, or remove it.
 - `program_slow`: over 100 ms of GPU time a frame, or its loops ran out of turns and part of the picture is cut
-  short. `//! show cut` in the code paints those pixels magenta: fewer or cheaper turns, or leave early.
+  short. `//! show cut` in the code paints those pixels magenta: fewer or cheaper turns, or leave early. (Yellow: a drawn place ran out of steps.)
 - `flashing`: more than 3 flashes a second where one patch of at least 2.8% of the frame turns brighter and
   darker together, and stops when the program is off. The worst second and the place are given. Moving grain,
   rain or knit is no flash.

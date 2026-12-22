@@ -211,6 +211,7 @@ impl GpuCompositor {
         for y in [eye, eye - FROM_HIGH] {
             let far = camera_focal_distance(tree.height, DOWN_FOV);
             tree.camera = Some(kino_anim::RenderCamera {
+                steps: None,
                 id: String::new(),
                 state: CameraState {
                     x: x - tree.width * 0.5,
@@ -241,6 +242,7 @@ impl GpuCompositor {
         let mut tree = self.only_the_place(doc, [scene_id, layer_id], time)?;
         let [pan, tilt] = kino_geom::room::looking_along(way, 0.0);
         tree.camera = Some(kino_anim::RenderCamera {
+            steps: None,
             id: String::new(),
             state: CameraState {
                 x: from[0] - tree.width * 0.5,
@@ -288,7 +290,7 @@ impl GpuCompositor {
             .get_or_insert_with(|| ProgramStore::new(&device))
             .ask_distance();
         self.watched(|this| {
-            this.render_single_tree(tree, ASKED, ASKED, &opts, external, None, false)?;
+            this.render_single_tree(tree, ASKED, ASKED, &opts, external, None, None, false)?;
             Ok(())
         })?;
         let told = self.programs.as_mut().and_then(ProgramStore::told_distance);

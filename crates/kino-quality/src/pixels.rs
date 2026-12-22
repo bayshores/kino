@@ -2541,6 +2541,9 @@ pub fn check_program_no_effect(
         .collect()
 }
 
+/// A drawn place whose rays run out of steps on less of the picture than this is left alone.
+const SHORT_RAYS: f64 = 0.01;
+
 pub fn check_program_slow(
     view: &CheckView,
     ctx: &CheckContext<'_>,
@@ -2584,12 +2587,12 @@ pub fn check_program_slow(
         )
     });
     let mut found: Vec<Finding> = found.collect();
-    let cut = |facts: &ProgramFacts| {
-        let worst = facts.cut.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        (worst.1 > 0.0).then_some(*worst)
+    let worst_of = |moments: &[(f64, f64)], from: f64| {
+        let worst = moments.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (worst.1 > from).then_some(*worst)
     };
     found.extend(report.programs.iter().filter_map(|facts| {
-        let (time, share) = cut(facts)?;
+        let (time, share) = worst_of(&facts.cut, 0.0)?;
         let share = format!("{:.1}%", (share * 100.0).max(0.1));
         let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
         Some(
@@ -2608,6 +2611,29 @@ pub fn check_program_slow(
             .with_measured(format!("{share} cut short"), "every loop finishes")
             .with_fix(FixSpec::hint(
                 "See where: put the line `//! show cut` in its code and look at that second (those pixels are magenta). Then use fewer loop turns or cheaper ones, or leave a loop early. It does not block a render.",
+            )),
+        )
+    }));
+    found.extend(report.programs.iter().filter_map(|facts| {
+        let (time, share) = worst_of(&facts.short, SHORT_RAYS)?;
+        let share = format!("{:.0}%", share * 100.0);
+        let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+        Some(
+            Finding::new(
+                "program_slow",
+                Severity::Warn,
+                format!(
+                    "The drawn place \"{}\" on {} runs out of steps on {share} of the picture at {time:.2} s: kino goes on in long steps there, so thin things may be missing.",
+                    facts.name,
+                    ctx.format_item_name(layer),
+                ),
+            )
+            .with_item(&facts.item_id)
+            .with_tween(&facts.animation_id)
+            .with_time(sec(time))
+            .with_measured(format!("{share} out of steps"), "every ray arrives")
+            .with_fix(FixSpec::hint(
+                "Make the steps longer: `//! stride 1`, multiply `solid` by less, or return the plain distance where nothing is near. A shorter `//! far` helps too. `//! show cut` in its code paints those pixels yellow. It does not block a render.",
             )),
         )
     }));

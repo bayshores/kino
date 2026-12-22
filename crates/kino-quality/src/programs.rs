@@ -93,6 +93,8 @@ pub struct ProgramFacts {
     /// Per compared moment of a program with loops: the time, and the share of the picture where
     /// they ran out of turns.
     pub cut: Vec<(f64, f64)>,
+    /// The same for a drawn place: where its rays ran out of steps.
+    pub short: Vec<(f64, f64)>,
     pub cost: Option<ProgramCost>,
 }
 
@@ -983,7 +985,7 @@ fn measure(
     // 2. Each program on and off.
     for (at, span) in spans.iter().enumerate() {
         compare(&mut probe, at, span, &frames, rate);
-        if effects[at].loops && probe.programs[at].error.is_none() {
+        if (effects[at].loops || effects[at].place) && probe.programs[at].error.is_none() {
             cut_short(&mut probe, at);
         }
     }
@@ -1096,7 +1098,8 @@ fn compare(
     }
 }
 
-/// Fills in where the loops of program `at` ran out of turns, at the first three compared moments.
+/// Fills in where the loops of program `at` ran out of turns (magenta) and the rays of a drawn
+/// place out of steps (yellow), at the first three compared moments.
 fn cut_short(probe: &mut Probe<'_>, at: usize) {
     let id = probe.programs[at].animation_id.clone();
     let times: Vec<f64> = (probe.programs[at].moments.iter().take(3))
@@ -1109,13 +1112,20 @@ fn cut_short(probe: &mut Probe<'_>, at: usize) {
         ) else {
             return;
         };
-        let changed = apart(&plain, &shown, CHANGED_LEVELS).len();
-        let share = if changed < CHANGED_PIXELS {
-            0.0
-        } else {
-            changed as f64 * 4.0 / plain.pixels.len().max(4) as f64
+        let changed = apart(&plain, &shown, CHANGED_LEVELS);
+        let pixels = shown.pixels.as_chunks::<4>().0;
+        let yellow = |at: &&usize| pixels[**at][1] / 2 > pixels[**at][2];
+        let short = changed.iter().filter(yellow).count();
+        let share = |count: usize| {
+            if count < CHANGED_PIXELS {
+                0.0
+            } else {
+                count as f64 / pixels.len().max(1) as f64
+            }
         };
-        probe.programs[at].cut.push((time, share));
+        let facts = &mut probe.programs[at];
+        facts.cut.push((time, share(changed.len() - short)));
+        facts.short.push((time, share(short)));
     }
 }
 

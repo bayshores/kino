@@ -37,6 +37,7 @@ use serde_json::Value;
 use crate::AnimError;
 use crate::components::{ExpandComponentsOptions, expand_components};
 use crate::effects::{EvaluatedEffect, effects_at};
+use crate::evaluate::STEPS_AT;
 use crate::evaluate::{
     EvalContext, OrderedVisibilityOp, RevealState, UnitGroupPosition, WipeEdges, WipeField,
     background_paint_at, enabled_animations, evaluate_layer, flatten_animations, highpass_at,
@@ -300,6 +301,11 @@ pub struct RenderNode {
 }
 
 impl RenderNode {
+    /// Which step the layer's stepped moves are on: from one to the next it jumps.
+    pub fn steps(&self) -> Option<&str> {
+        self.extra.get(STEPS_AT)?.as_str()
+    }
+
     /// The layer's box as a card in the scene its camera looks at.
     pub fn card(&self) -> Card {
         let t = &self.transform;
@@ -384,6 +390,9 @@ pub struct RenderAudioTrack {
 pub struct RenderCamera {
     pub id: String,
     pub state: CameraState,
+    /// Which step its stepped moves are on: from one to the next it jumps.
+    #[serde(skip)]
+    pub steps: Option<String>,
 }
 
 /// Top-level renderer-agnostic display-list IR for one scene at `time`.
@@ -2159,7 +2168,9 @@ fn evaluate_camera<'l>(
         if !opts.design && !reduced_motion && cam_state.handheld_shake > 0.0 {
             cam_state = camera_with_handheld(cam_state, time, width, height);
         }
+        let steps = evaluated.extra.get(STEPS_AT).and_then(Value::as_str);
         return Ok(Some(RenderCamera {
+            steps: steps.map(str::to_string),
             id: evaluated.id,
             state: cam_state,
         }));
