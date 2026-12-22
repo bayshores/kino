@@ -90,6 +90,9 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
   through optical primitives in `components.rs` (such as `paint_luminous_bezel_surface`: thin
   illuminated bezel, recessed anodized cap, GPU inset glow, calm period >= 5s). Enforced by
   `kino-ui`'s `no_cheap_gradients_or_radar_sweeps` test.
+- No small gray labels (Rule R8): never set small dimmed text beside or under a value, such as a
+  gray "of 0:46" next to the time. Give facts people need (such as the video length) full size and
+  full-strength ink; remove the rest.
 - When a tool or op changes, update `skills/kino/SKILL.md` and `skills/kino/references/fields.md`
   in the same change and keep its examples runnable (checked by `.github/workflows/ci.yml` and
   `kino-cli` op-sheet sync tests).
