@@ -22,6 +22,33 @@ pub struct Input {
     pub name: String,
 }
 
+/// The pieces of a text layer that become one dot each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Units {
+    Letters,
+    Words,
+    Lines,
+}
+
+impl Units {
+    fn named(text: &str) -> Option<Self> {
+        match text {
+            "letters" => Some(Self::Letters),
+            "words" => Some(Self::Words),
+            "lines" => Some(Self::Lines),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Letters => "letters",
+            Self::Words => "words",
+            Self::Lines => "lines",
+        }
+    }
+}
+
 /// Everything the `//!` lines declare.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
@@ -31,7 +58,9 @@ pub struct Header {
     pub dots: u32,
     /// Dots start only where the layer is solid, not on an even grid.
     pub ink: bool,
-    /// How many times `bend` draws the surface.
+    /// Each dot is one letter, word or line of a text layer; `dots` counts for nothing then.
+    pub units: Option<Units>,
+    /// How many times `bend` draws the surface, and `scatter` each of its dots.
     pub copies: u32,
     /// Squares a side of the bent surface.
     pub grid: u32,
@@ -60,6 +89,7 @@ impl Default for Header {
             inputs: Vec::new(),
             dots: 40_000,
             ink: false,
+            units: None,
             copies: 1,
             grid: 96,
             steps: 1,
@@ -76,7 +106,7 @@ impl Default for Header {
 }
 
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
-                     input <name> · dots <n> [ink] · copies <n> · grid <n> · steps <n> · rate <per second> · \
+                     input <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · rate <per second> · \
                      scale <0.1..1> · history <n> every <seconds> · lens <units> · blend add · \
                      keep layer · spill";
 
@@ -215,8 +245,18 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                 });
             }
             "dots" => {
-                out.dots = whole(line, "dots", words.next(), 1, MAX_DOTS)?;
-                out.ink = words.any(|w| w == "ink");
+                let count = words.next();
+                out.units = count.and_then(Units::named);
+                if out.units.is_none() {
+                    if count.is_some_and(|c| c.starts_with(|l: char| l.is_ascii_alphabetic())) {
+                        return Err(ProgramError::at(
+                            line,
+                            "`dots` takes a number, or letters, words or lines of a text layer",
+                        ));
+                    }
+                    out.dots = whole(line, "dots", count, 1, MAX_DOTS)?;
+                    out.ink = words.any(|w| w == "ink");
+                }
             }
             "copies" => out.copies = whole(line, "copies", words.next(), 1, 2_000)?,
             "grid" => out.grid = whole(line, "grid", words.next(), 1, 512)?,

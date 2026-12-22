@@ -144,6 +144,17 @@ pub struct RenderTextUnit {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clip_polygons: Vec<[[f64; 2]; 4]>,
     pub visible: bool,
+    /// Which string, line and word it is part of, for programs that move whole words or lines.
+    #[serde(skip)]
+    pub part_of: TextPartOf,
+}
+
+/// The string (a text change can show two at once), line and word one text unit belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextPartOf {
+    pub string: usize,
+    pub line: usize,
+    pub word: usize,
 }
 
 /// Evaluated text payload and optional shaped `TextLayout` hook.
@@ -717,6 +728,22 @@ fn legacy_text_unit_mode(flat: &[Animation]) -> TextUnit {
     TextUnit::Layer
 }
 
+/// The smallest pieces any program on the layer moves (`//! dots letters`).
+fn program_units(flat: &[Animation]) -> Option<TextUnit> {
+    flat.iter()
+        .filter_map(|a| match a {
+            Animation::Effect(e) if e.effect == crate::PROGRAM_EFFECT => e.code.as_deref(),
+            _ => None,
+        })
+        .filter_map(|code| kino_program::check(code).ok()?.units)
+        .map(|units| match units {
+            kino_program::Units::Letters => TextUnit::Letters,
+            kino_program::Units::Words => TextUnit::Words,
+            kino_program::Units::Lines => TextUnit::Lines,
+        })
+        .reduce(finer_text_unit)
+}
+
 fn text_animation_mode_for(layer: &Layer, flat: &[Animation]) -> TextUnit {
     let mut mode = legacy_text_unit_mode(flat);
     for anim in flat {
@@ -987,6 +1014,7 @@ struct EvaluatedParentTextUnit {
     strokes: Vec<StrokeSpec>,
     parent_clips: Vec<[[f64; 2]; 4]>,
     visible: bool,
+    part_of: TextPartOf,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1163,6 +1191,14 @@ fn evaluate_single_text_unit(
         strokes: unit_state.strokes.unwrap_or_default(),
         parent_clips,
         visible: unit_state.visible,
+        part_of: TextPartOf {
+            string: 0,
+            line: drawing_unit.line_index.unwrap_or(0),
+            word: containing_coarse_unit(
+                mode_cache.get(TextUnit::Words),
+                drawing_unit.source_utf16_start,
+            ),
+        },
     })
 }
 
@@ -1176,7 +1212,11 @@ fn build_per_unit_text(
     fonts: &FontRegistry,
 ) -> Result<Vec<EvaluatedParentTextUnit>, AnimError> {
     let legacy_mode = legacy_text_unit_mode(flat);
-    let base_mode = text_animation_mode_for(layer, flat);
+    let mut base_mode = text_animation_mode_for(layer, flat);
+    // A program that takes the text apart needs pieces at least as small as the ones it moves.
+    if let Some(units) = program_units(flat) {
+        base_mode = finer_text_unit(base_mode, units);
+    }
     let clip_units: Vec<TextUnit> = flat
         .iter()
         .filter_map(|a| match a {
@@ -1226,7 +1266,7 @@ fn build_per_unit_text(
 
     let root_style = layer_to_text_style(layer);
     let schedule = text_schedule_at(&root_style, &timeline_ops, clock, Some(fonts));
-    for entry in schedule {
+    for (string, entry) in schedule.into_iter().enumerate() {
         if !is_string_drawn(&entry, clock) {
             continue;
         }
@@ -1288,7 +1328,7 @@ fn build_per_unit_text(
                 (t, idx, cnt)
             });
 
-            let unit = evaluate_single_text_unit(
+            let mut unit = evaluate_single_text_unit(
                 &text_layer,
                 &str_style,
                 &str_layout,
@@ -1305,6 +1345,7 @@ fn build_per_unit_text(
                 out_fx,
                 clock,
             )?;
+            unit.part_of.string = string;
             out.push(unit);
         }
     }
@@ -1456,6 +1497,7 @@ fn build_node(
                         strokes: u.strokes,
                         clip_polygons,
                         visible: u.visible,
+                        part_of: u.part_of,
                     }
                 })
                 .collect();

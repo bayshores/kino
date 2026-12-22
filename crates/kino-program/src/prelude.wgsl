@@ -12,9 +12,9 @@ struct KinoFrame {
     undo: vec4f,
     // seconds since the program started, progress 0..1, its length in seconds, step number
     clock: vec4f,
-    // seed, output pixels per scene unit, 1 in a linear HDR scene, copies or dots
+    // seed, output pixels per scene unit, 1 in a linear HDR scene, copies
     misc: vec4f,
-    // dot columns, dot rows, camera distance in scene units, grid squares a side
+    // dot columns, dot rows, camera distance in scene units, grid squares a side (or how many dots)
     shape: vec4f,
     // 1/state width, 1/state height, history frames, seconds between them
     field: vec4f,
@@ -90,6 +90,12 @@ struct Dot {
     image: f32,
     // how much of it shows, 0..1
     fade: f32,
+    // how many dots there are; of text dots, which word and line it is in
+    total: f32,
+    word: f32,
+    line: f32,
+    // the size it starts with: a letter's ink, width and height in scene units
+    wide: vec2f,
 }
 
 fn k_begin() {

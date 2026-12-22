@@ -11,6 +11,10 @@ use bytemuck::{Pod, Zeroable};
 use kino_program::Program;
 use lru::LruCache;
 
+mod letters;
+
+pub(crate) use letters::LetterJob;
+
 use crate::RenderError;
 use crate::gpu_context::{RenderTarget, block_on_simple};
 
@@ -75,6 +79,8 @@ pub(crate) struct ReadyProgram {
     /// Dots or a bent surface: solid parts first, then see-through ones.
     pub solid: Option<wgpu::RenderPipeline>,
     pub clear: Option<wgpu::RenderPipeline>,
+    /// Where each letter of a text program ends up.
+    place: Option<wgpu::RenderPipeline>,
 }
 
 /// One simulation: its state after `tick`, and copies of it at earlier ticks.
@@ -105,6 +111,7 @@ pub(crate) struct ProgramStore {
     blank_array: wgpu::TextureView,
     ready: LruCache<(String, wgpu::TextureFormat), Arc<ReadyProgram>>,
     helpers: Helpers,
+    letters: letters::LetterStore,
     sims: HashMap<u64, Sim>,
     clock: u64,
     pasts: Vec<(u64, Past)>,
@@ -282,10 +289,11 @@ impl ProgramStore {
         Self {
             blank: empty.create_view(&wgpu::TextureViewDescriptor::default()),
             blank_array: array_view(&empty),
-            bgl,
             layout,
             sampler,
             ready: LruCache::new(NonZeroUsize::new(KEPT_PROGRAMS).unwrap_or(NonZeroUsize::MIN)),
+            letters: letters::LetterStore::new(device, &bgl),
+            bgl,
             helpers,
             sims: HashMap::new(),
             clock: 0,
@@ -321,7 +329,8 @@ impl ProgramStore {
             alpha: over.alpha,
         };
         let full = |entry: &str, format: wgpu::TextureFormat| {
-            self.pipeline(device, &module, ["vs_full", entry], format, None, None)
+            let names = ["vs_full", entry];
+            self.pipeline(device, &module, &self.layout, names, format, None, None)
         };
         let ready = ReadyProgram {
             paint: (!program.has_scatter && !program.has_bend).then(|| full("fs_paint", format)),
@@ -329,6 +338,7 @@ impl ProgramStore {
             step2: program.has_step2.then(|| full("fs_step2", STATE_FORMAT)),
             solid: None,
             clear: None,
+            place: None,
             program,
         };
         let ready = if ready.program.has_scatter || ready.program.has_bend {
@@ -338,11 +348,18 @@ impl ProgramStore {
                 ["vs_mesh", "fs_mesh_solid", "fs_mesh_clear"]
             };
             let add = ready.program.header.add;
+            let letters = ready.program.header.units.is_some();
+            let layout = if letters {
+                &self.letters.layout
+            } else {
+                &self.layout
+            };
             ReadyProgram {
                 solid: (!add).then(|| {
                     self.pipeline(
                         device,
                         &module,
+                        layout,
                         [names[0], names[1]],
                         format,
                         None,
@@ -352,11 +369,17 @@ impl ProgramStore {
                 clear: Some(self.pipeline(
                     device,
                     &module,
+                    layout,
                     [names[0], names[2]],
                     format,
                     Some(if add { light } else { over }),
                     Some(false),
                 )),
+                place: letters.then(|| {
+                    let names = ["vs_full", "fs_place"];
+                    let format = wgpu::TextureFormat::Rgba32Float;
+                    self.pipeline(device, &module, layout, names, format, None, None)
+                }),
                 ..ready
             }
         } else {
@@ -371,10 +394,12 @@ impl ProgramStore {
     }
 
     /// `solid`: `None` for a full-frame pass, or whether a 3D pass writes depth.
+    #[allow(clippy::too_many_arguments)]
     fn pipeline(
         &self,
         device: &wgpu::Device,
         module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
         [vertex, fragment]: [&str; 2],
         format: wgpu::TextureFormat,
         blend: Option<wgpu::BlendState>,
@@ -382,7 +407,7 @@ impl ProgramStore {
     ) -> wgpu::RenderPipeline {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fragment),
-            layout: Some(&self.layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module,
                 entry_point: Some(vertex),
@@ -475,6 +500,7 @@ impl ProgramStore {
     }
 
     /// Runs a helper pass from `program_passes.wgsl` into `target`.
+    #[allow(clippy::too_many_arguments)]
     fn helper(
         &mut self,
         device: &wgpu::Device,
@@ -608,14 +634,24 @@ impl ProgramStore {
         layer: &RenderTarget,
         format: wgpu::TextureFormat,
     ) -> wgpu::TextureView {
-        let levels = (32 - layer.width.min(layer.height).leading_zeros()).clamp(1, MIPS);
-        let size = [layer.width, layer.height, 1];
-        let texture = make_texture(device, "program-mips", size, levels, 1, format);
+        let texture = mipped(device, [layer.width, layer.height], MIPS, format);
         enc.copy_texture_to_texture(
             layer.texture.as_image_copy(),
             texture.as_image_copy(),
             layer.texture.size(),
         );
+        self.fill_mips(device, queue, enc, &texture)
+    }
+
+    /// Draws each smaller copy of a picture from the one above it.
+    fn fill_mips(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> wgpu::TextureView {
+        let format = texture.format();
         let level = |i: u32| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 base_mip_level: i,
@@ -623,10 +659,10 @@ impl ProgramStore {
                 ..Default::default()
             })
         };
-        for i in 1..levels {
+        for i in 1..texture.mip_level_count() {
             let grid = [
-                (layer.width >> i).max(1) as f32,
-                (layer.height >> i).max(1) as f32,
+                (texture.width() >> i).max(1) as f32,
+                (texture.height() >> i).max(1) as f32,
                 0.0,
                 0.0,
             ];
@@ -809,6 +845,18 @@ impl ProgramStore {
     }
 }
 
+/// A picture with room for smaller copies of itself, at most `most` sizes.
+fn mipped(
+    device: &wgpu::Device,
+    [width, height]: [u32; 2],
+    most: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    let levels = (32 - width.min(height).leading_zeros()).clamp(1, most);
+    let size = [width, height, 1];
+    make_texture(device, "program-mips", size, levels, 1, format)
+}
+
 fn copy(enc: &mut wgpu::CommandEncoder, from: &RenderTarget, to: &RenderTarget) {
     enc.copy_texture_to_texture(
         from.texture.as_image_copy(),
@@ -830,12 +878,15 @@ pub(crate) fn draw_full(
     pass.draw(0..3, 0..1);
 }
 
-/// Draws dots or a bent surface into `target`, with depth and smooth edges.
+/// Draws dots or a bent surface into `target`, with depth and smooth edges. Text programs also
+/// bring their letters.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_solid(
     device: &wgpu::Device,
     enc: &mut wgpu::CommandEncoder,
     ready: &ReadyProgram,
     bind: &wgpu::BindGroup,
+    letters: Option<&wgpu::BindGroup>,
     target: &RenderTarget,
     format: wgpu::TextureFormat,
     (vertices, instances): (u32, u32),
@@ -870,7 +921,13 @@ pub(crate) fn draw_solid(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    if instances == 0 {
+        return;
+    }
     pass.set_bind_group(0, bind, &[]);
+    if let Some(letters) = letters {
+        pass.set_bind_group(1, letters, &[]);
+    }
     for pipe in [&ready.solid, &ready.clear].into_iter().flatten() {
         pass.set_pipeline(pipe);
         pass.draw(0..vertices, 0..instances);

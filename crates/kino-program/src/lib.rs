@@ -10,7 +10,7 @@ mod guard;
 mod header;
 
 pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
-pub use header::{Header, Input, Param, ParamKind, read_header};
+pub use header::{Header, Input, Param, ParamKind, Units, read_header};
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,6 +25,8 @@ pub const MAX_INPUTS: usize = 4;
 pub const MAX_HISTORY: u32 = 48;
 /// How many dots one program scatters.
 pub const MAX_DOTS: u32 = 1_000_000;
+/// How many letters, words or lines one program draws, counting every copy.
+pub const MAX_LETTERS: u32 = 65_536;
 
 /// Why a program was refused, in words an agent can act on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

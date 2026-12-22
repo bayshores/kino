@@ -7,7 +7,7 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
-use crate::{MAX_CODE, ProgramError};
+use crate::{MAX_CODE, MAX_DOTS, ProgramError};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
 const ENTRIES: &str = include_str!("entries.wgsl");
@@ -62,7 +62,9 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
         }
         let used = info.get_entry_point(i);
         for (handle, global) in module.global_variables.iter() {
+            // Group 1 holds a text program's own letters, which are always there.
             if let Some(bound) = &global.binding
+                && bound.group == 0
                 && !used[handle].is_empty()
             {
                 bits |= 1 << bound.binding;
@@ -265,6 +267,18 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "dots color themselves: set `d.color` in `scatter` and drop `paint`, or add it as a second effect",
         ));
     }
+    if header.units.is_some() && !has_scatter {
+        return Err(ProgramError::new(
+            "`//! dots letters`, `words` and `lines` move with `fn scatter(d: Dot) -> Dot`: write one",
+        ));
+    }
+    if has_scatter && header.units.is_none() && header.dots.saturating_mul(header.copies) > MAX_DOTS
+    {
+        return Err(ProgramError::new(format!(
+            "{} dots times {} copies; a program draws at most {MAX_DOTS} dots",
+            header.dots, header.copies
+        )));
+    }
     if has_step2 && !has_step {
         return Err(ProgramError::new(
             "`step2` runs after `step`: write `step` too",
@@ -339,6 +353,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "step" => has_step,
             "step2" => has_step2,
             "dots" => has_scatter,
+            "tiles" => has_scatter && header.units.is_none(),
+            "letters" => has_scatter && header.units.is_some(),
             _ => has_bend,
         };
         if wanted {

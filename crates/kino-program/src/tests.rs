@@ -38,6 +38,23 @@ fn every_library_function_and_form_compiles() {
 }
 
 #[test]
+fn text_dots_know_their_word_line_and_copy() {
+    let code = "//! dots letters\n//! copies 9\nfn scatter(d0: Dot) -> Dot { var d = d0; d.pos.z -= copy * 6.0 + d.word + d.line + d.index / d.total * d.wide.x; d.fade = 1.0 - copy / copies; return d; }";
+    let program = compile(code).unwrap();
+    assert_eq!(program.header.units, Some(crate::Units::Letters));
+    // The letters' own atlas is no picture of the layer or its neighbors.
+    assert_eq!(program.draw_reads & (1 << crate::binding::BEHIND), 0);
+    assert_eq!(
+        compile("//! dots sentences\nfn scatter(d: Dot) -> Dot { return d; }")
+            .unwrap_err()
+            .line,
+        Some(1)
+    );
+    let flat = "//! dots words\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+    assert!(compile(flat).unwrap_err().message.contains("scatter"));
+}
+
+#[test]
 fn a_program_may_bring_its_own_helpers() {
     compile("const PI = 3.0;\nfn noise(p: vec2f) -> f32 { return fract(p.x); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(fbm(uv) * PI + noise(uv)); }").unwrap();
 }

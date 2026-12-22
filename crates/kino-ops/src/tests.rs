@@ -3264,6 +3264,13 @@ fn a_program_is_added_changed_copied_and_checked() {
         ),
         (update(json!({"code": "fn paint("})), "line 1"),
         (
+            add(
+                "//! dots letters\n//! param heat 0..4 = 2\nfn scatter(d: Dot) -> Dot { return d; }",
+                json!({}),
+            ),
+            "Card is not text",
+        ),
+        (
             json!({"type": "delete_layer", "sceneId": "s1", "layerId": "b"}),
             "not in this scene",
         ),

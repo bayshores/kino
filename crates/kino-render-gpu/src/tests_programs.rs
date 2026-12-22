@@ -209,3 +209,173 @@ fn a_broken_program_names_its_layer_and_line() {
         "{error}"
     );
 }
+
+/// White text with tight kerning on black, with a program on it or without one.
+fn text_stage(text: &str, code: Option<&str>) -> Document {
+    let mut doc = stage("fn paint(uv: vec2f) -> vec4f { return layer(uv); }", &[]);
+    let mut layer = create_layer_with_id(LayerType::Text, "word");
+    [layer.x, layer.y, layer.width, layer.height] = [20.0, 30.0, 280.0, 120.0];
+    layer.text = text.to_string();
+    layer.font_size = 48.0;
+    layer.font_weight = 900.0;
+    layer.letter_spacing = -3.0;
+    layer.fill = Paint::solid("#ffffff");
+    layer.animations = code
+        .map(|code| {
+            create_program_animation(code, BTreeMap::new(), &layer, 4.0, "fx", &BTreeMap::new())
+                .expect("the program's settings read")
+        })
+        .map(Animation::Effect)
+        .into_iter()
+        .collect();
+    doc.scenes[0].layers = vec![layer];
+    doc
+}
+
+fn ink(frame: &[u8]) -> f64 {
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| f64::from(p[0]))
+        .sum::<f64>()
+        / 255.0
+}
+
+#[test]
+fn text_dots_at_rest_are_the_text_and_carry_only_their_own_ink() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let text = "AVATAR\nWAVY fj";
+    let plain = draw(&mut comp, &text_stage(text, None), 1.0).expect("draws");
+    assert!(ink(&plain) > 1_000.0, "the text shows");
+    for units in ["letters", "words", "lines"] {
+        let code = format!("//! dots {units}\nfn scatter(d: Dot) -> Dot {{ return d; }}");
+        let dots = draw(&mut comp, &text_stage(text, Some(&code)), 1.0).expect("draws");
+        let worst = plain.iter().zip(&dots).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(worst <= Some(3), "{units}: off by {worst:?}");
+    }
+    // Alone, each letter shows its own ink and nothing of the ones its box reaches into.
+    let mut alone = 0.0;
+    for i in 0..12 {
+        let code = format!(
+            "//! dots letters\nfn scatter(d0: Dot) -> Dot {{ var d = d0; d.fade = select(0.0, 1.0, d.index == {i}.0 && d.total == 12.0); return d; }}"
+        );
+        let frame = draw(&mut comp, &text_stage(text, Some(&code)), 1.0).expect("draws");
+        assert!(ink(&frame) > 20.0, "letter {i}");
+        alone += ink(&frame);
+    }
+    let off = (alone / ink(&plain) - 1.0).abs();
+    assert!(off < 0.04, "the letters add up to the text: {off}");
+}
+
+#[test]
+fn a_letter_near_the_camera_is_sharp_and_the_nearest_copy_is_on_top() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let gray = |frame: &[u8]| {
+        let soft = |p: &&[u8; 4]| (25..230).contains(&p[0]);
+        frame.as_chunks::<4>().0.iter().filter(soft).count()
+    };
+    // Both show the text four times as large: its own letters, and its picture in one tile.
+    let close = |dots: &str| {
+        let code = format!(
+            "//! dots {dots}\n//! lens 400\nfn scatter(d0: Dot) -> Dot {{ var d = d0; d.pos.z = 300.0; return d; }}"
+        );
+        let mut doc = text_stage("H", Some(&code));
+        let layer = &mut doc.scenes[0].layers[0];
+        [layer.x, layer.y, layer.width, layer.height] = [140.0, 60.0, 40.0, 58.0];
+        doc
+    };
+    let letters = draw(&mut comp, &close("letters"), 1.0).expect("draws");
+    let tile = draw(&mut comp, &close("1"), 1.0).expect("draws");
+    assert!((ink(&letters) / ink(&tile) - 1.0).abs() < 0.05);
+    assert!(
+        gray(&letters) * 2 < gray(&tile),
+        "{} soft pixels against {}",
+        gray(&letters),
+        gray(&tile)
+    );
+
+    let copies = "//! dots letters\n//! copies 3\nfn scatter(d0: Dot) -> Dot {\n  var d = d0;\n  d.pos.z = -20.0 * abs(copy - 1.0);\n  d.image = 0.0;\n  d.color = vec4f(select(1.0, 0.0, copy == 1.0), select(0.0, 1.0, copy == 1.0), copies - 3.0, 1.0);\n  return d;\n}";
+    let frame = draw(&mut comp, &text_stage("H", Some(copies)), 1.0).expect("draws");
+    // Red copies lie behind: they show beside the green one and never through it.
+    let plain = draw(&mut comp, &text_stage("H", None), 1.0).expect("draws");
+    let (mut front, mut behind) = (0, 0);
+    for (now, was) in frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(plain.as_chunks::<4>().0)
+    {
+        let color = [now[0], now[1], now[2]];
+        if was[0] == 255 {
+            assert!(near(color, [0, 255, 0]), "{color:?} on top");
+            front += 1;
+        } else if near(color, [255, 0, 0]) {
+            behind += 1;
+        }
+    }
+    assert!(front > 200 && behind > 20, "{front} and {behind}");
+}
+
+#[test]
+fn text_dots_are_the_same_however_a_frame_is_reached() {
+    let doc = text_stage(
+        "TUMBLE on",
+        Some(
+            "//! dots letters\n//! copies 4\nfn scatter(d0: Dot) -> Dot { var d = d0; d.turn = d.pick * time * 3.0; d.pos += vec3f(0.0, d.word * 9.0, time * 90.0 * d.id - copy * 7.0); d.fade = 1.0 - copy * 0.2; return d; }",
+        ),
+    );
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let mut played = Vec::new();
+    for i in 0..=30 {
+        played = draw(&mut comp, &doc, f64::from(i) / 15.0).expect("draws");
+    }
+    let mut fresh = GpuCompositor::new().expect("a GPU");
+    let jumped = draw(&mut fresh, &doc, 2.0).expect("draws");
+    assert!(ink(&jumped) > 500.0);
+    assert!(played == jumped);
+}
+
+#[test]
+fn dressed_and_moving_text_keeps_its_stroke_shadow_and_letter_animation() {
+    let rise: Animation = serde_json::from_value(serde_json::json!({
+        "id": "rise", "name": "rise", "kind": "in", "start": 0.0, "duration": 1.0,
+        "easing": "linear", "unit": "letters", "stagger": 0.1, "order": "forward",
+        "from": {"y": 70.0, "opacity": 0.0}, "to": {"y": 30.0, "opacity": 1.0}
+    }))
+    .expect("an animation");
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let code = "//! dots letters\nfn scatter(d: Dot) -> Dot { return d; }";
+    let mut frames = Vec::new();
+    for (moving, code) in [
+        (false, None),
+        (false, Some(code)),
+        (true, None),
+        (true, Some(code)),
+    ] {
+        let mut doc = text_stage("WAVE two", code);
+        doc.scenes[0].background = Paint::solid("#3050a0");
+        let layer = &mut doc.scenes[0].layers[0];
+        layer.letter_spacing = 4.0;
+        (layer.stroke, layer.stroke_width) = (Paint::solid("#ff2000"), 2.0);
+        layer.shadow = Some(kino_schema::Shadow {
+            x: 5.0,
+            y: 6.0,
+            blur: 4.0,
+            ..kino_schema::Shadow::default()
+        });
+        if moving {
+            layer.animations.insert(0, rise.clone());
+        }
+        frames.push(draw(&mut comp, &doc, 0.6).expect("draws"));
+    }
+    for pair in frames.chunks(2) {
+        let worst = pair[0]
+            .iter()
+            .zip(&pair[1])
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(worst <= Some(4), "off by {worst:?}");
+    }
+    assert!(frames[1] != frames[3], "the letters still rise one by one");
+}
