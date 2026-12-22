@@ -772,6 +772,7 @@ mod tests {
             }
         }
     }
+
     #[tokio::test]
     async fn a_group_raises_its_arm_in_the_picture() {
         let _perf = crate::tests::perf_gate().read().await;
@@ -799,24 +800,38 @@ mod tests {
         let op = json!({ "sceneId": "s", "layerId": "puppet", "duration": 0.5,
             "pins": { "hip": [40, 85], "chest": [40, 49], "shoulder": [51, 49], "hand": [88, 49] },
             "bones": [["hip", "chest"], ["shoulder", "hand"]], "to": { "hand": [51, 12] } });
-        let posed = apply(&svc, &doc, &op, None).expect("posed").document;
-        let media = StageMedia::new(svc.media());
-        let mut compositor = media.compositor(&posed).expect("renderer");
-        let options = RenderFrameOptions {
-            width: Some(200),
-            height: Some(200),
-            ..Default::default()
-        };
-        let mut red = |time: f64, x: usize, y: usize| {
-            let frame = compositor
+        let draw = |shutter: f64, time: f64| {
+            let mut op = op.clone();
+            op["shutter"] = json!(shutter);
+            let posed = apply(&svc, &doc, &op, None).expect("posed").document;
+            let media = StageMedia::new(svc.media());
+            let options = RenderFrameOptions {
+                width: Some(200),
+                height: Some(200),
+                ..Default::default()
+            };
+            (media.compositor(&posed).expect("renderer"))
                 .render_frame_rgba(&posed, "s", time, &options, Some(&media))
-                .expect("a frame");
+                .expect("a frame")
+        };
+        let red = |frame: &[u8], x: usize, y: usize| {
             let at = (y * 200 + x) * 4;
             frame[at] > 200 && frame[at + 1] < 60
         };
-        assert!(red(0.0, 160, 97) && !red(0.0, 102, 40), "as drawn first");
-        assert!(!red(1.0, 160, 97) && red(1.0, 102, 40), "the arm is up");
-        assert!(red(1.0, 80, 170), "the body stays");
+        let (first, last) = (draw(0.0, 0.0), draw(0.0, 1.0));
+        assert!(
+            red(&first, 160, 97) && !red(&first, 102, 40),
+            "as drawn first"
+        );
+        assert!(!red(&last, 160, 97) && red(&last, 102, 40), "the arm is up");
+        assert!(red(&last, 80, 170), "the body stays");
+        // On its way the arm is a blur when the shutter is open.
+        let soft = |frame: Vec<u8>| {
+            let pixels = frame.as_chunks::<4>().0.iter();
+            pixels.filter(|p| (40..215).contains(&p[1])).count()
+        };
+        let (sharp, blurred) = (soft(draw(0.0, 0.25)), soft(draw(1.0, 0.25)));
+        assert!(blurred > sharp * 2, "{sharp} {blurred}");
         std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -81,4 +81,6 @@ is (`inspect` tells its x, which `stand` changed), with linear easing:
 - `look {mode:"frames"}` at eight times of the cycle and one per move. A knee that points the wrong
   way needs `bend`; a foot that stops short is farther away than its leg is long.
 - `stand` the figure on a floor ([places](places.md)): shadow and reflection move with the legs.
+- `shutter` blurs fast limbs and nearly doubles the render time of a scene like this one: 0 while
+  you work, 0.4 at the end.
 - A move with the same start and pin replaces the earlier one. `remove:true` gives the picture back.

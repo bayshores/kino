@@ -10,6 +10,7 @@
 struct Handle { a: vec2f, b: vec2f, to: vec2f, angle: f32, known: f32, z: f32 }
 var<private> held: array<Handle, 64>;
 var<private> ready: array<u32, 2>;
+var<private> ready_at: f32;
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
     let c = cos(angle);
@@ -68,6 +69,8 @@ fn at_rest(uv: vec2f) -> vec2f {
 }
 
 fn bend(uv: vec2f) -> vec3f {
+    // An open shutter asks for one corner at two times.
+    if (ready_at != time) { ready = array<u32, 2>(); ready_at = time; }
     let v = at_rest(uv);
     let many = vec2i(pose(2).xy);
     let g = clamp(uv * pose(2).xy - 0.5, vec2f(0.0), pose(2).xy - 1.0);
