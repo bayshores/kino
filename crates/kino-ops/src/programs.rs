@@ -8,7 +8,7 @@ use kino_anim::{
     PROGRAM_EFFECT, background_layer, create_program_animation, definition_of,
     normalize_parameters_of, relink_inputs,
 };
-use kino_program::{FROM_SHOT, Header, MAX_LETTERS, Units, is_shot_input};
+use kino_program::{FROM_SHOT, Header, MAX_LETTERS, MAX_SOLID_LETTERS, Units, is_shot_input};
 use kino_schema::{Animation, Document, EffectAnimation, KeepStill, Layer, LayerType, Scene};
 use serde_json::{Map, Value};
 
@@ -79,7 +79,8 @@ fn compiles(code: &str, layer: &Layer) -> Result<Arc<Header>, OpsError> {
 }
 
 /// Letters, words and lines come from a text layer, and there is a most of them to draw.
-fn check_text(units: Units, copies: u32, layer: &Layer) -> Result<(), OpsError> {
+fn check_text(units: Units, header: &Header, layer: &Layer) -> Result<(), OpsError> {
+    let copies = header.copies;
     if layer.layer_type != LayerType::Text {
         return Err(problem(format!(
             "`//! dots {}` takes a text layer apart, and {} is not text. Put the program on a text layer, or use `//! dots 40000` (even tiles) or `//! dots 40000 ink` here.",
@@ -95,6 +96,13 @@ fn check_text(units: Units, copies: u32, layer: &Layer) -> Result<(), OpsError> 
     if count as u64 * u64::from(copies) > u64::from(MAX_LETTERS) {
         return Err(problem(format!(
             "{count} {} times {copies} copies on {}; a program draws at most {MAX_LETTERS}. Use fewer copies, or words instead of letters.",
+            units.name(),
+            layer.name
+        )));
+    }
+    if header.bumps.solid > 0.0 && count > MAX_SOLID_LETTERS as usize {
+        return Err(problem(format!(
+            "{count} {} on {}; `//! solid` keeps at most {MAX_SOLID_LETTERS} apart. Use words instead of letters, or less text.",
             units.name(),
             layer.name
         )));
@@ -154,7 +162,7 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
     let code = effect.code.as_deref().unwrap_or_default();
     let header = compiles(code, layer)?;
     if let Some(units) = header.units {
-        check_text(units, header.copies, layer)?;
+        check_text(units, &header, layer)?;
     }
     if header.depth && !matches!(layer.layer_type, LayerType::Video | LayerType::Image) {
         return Err(problem(format!(

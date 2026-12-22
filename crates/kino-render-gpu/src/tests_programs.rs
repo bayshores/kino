@@ -410,6 +410,28 @@ pub(crate) fn text_stage(text: &str, code: Option<&str>) -> Document {
     doc
 }
 
+/// The same with a blue ellipse named `rock` that slides to the right, `speed` a second.
+pub(crate) fn text_stage_on(text: &str, code: &str, rock: [f64; 4], speed: f64) -> Document {
+    let mut doc = text_stage(text, None);
+    let mut under = create_layer_with_id(LayerType::Ellipse, "under");
+    [under.x, under.y, under.width, under.height] = rock;
+    under.fill = Paint::solid("#0000ff");
+    let slide = serde_json::json!({
+        "id": "slide", "name": "Slide", "kind": "custom", "start": 0.0, "duration": 4.0,
+        "easing": "linear", "from": { "x": rock[0] }, "to": { "x": rock[0] + speed * 4.0 },
+    });
+    let slide = serde_json::from_value(slide).expect("a slide");
+    under.animations = vec![slide];
+    let layers = &mut doc.scenes[0].layers;
+    let inputs = BTreeMap::from([("rock".to_string(), "under".to_string())]);
+    let made = create_program_animation(code, inputs, &layers[0], 4.0, "fx", &BTreeMap::new());
+    layers[0].animations = vec![Animation::Effect(
+        made.expect("the program's settings read"),
+    )];
+    layers.push(under);
+    doc
+}
+
 fn ink(frame: &[u8]) -> f64 {
     frame
         .as_chunks::<4>()

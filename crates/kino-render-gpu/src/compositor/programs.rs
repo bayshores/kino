@@ -10,6 +10,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+mod rock;
+
 use kino_anim::ProgramCall;
 use kino_program::{
     Edge, FROM_SHOT, Header, ParamKind, Program, TO_SHOT, Units, binding, is_shot_input,
@@ -18,7 +20,7 @@ use kino_program::{
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
 use crate::program_gpu::{
-    LetterJob, Moving, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Slot, Warp,
+    LetterJob, Moving, ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, Slot, Solid, Warp,
     check_count, crowd_cell, draw_full, draw_solid,
 };
 use crate::raster_cache::{MusicFrame, raster_grid};
@@ -33,6 +35,7 @@ const STEPS_PER_SUBMIT: i64 = 24;
 /// far from the time a GPU allows it.
 const DOTS_PER_SUBMIT: u64 = 4_000_000;
 const NEIGHBOR_COST: u64 = 8;
+const SOLID_LETTER_COST: u64 = 2_000;
 /// The state's longest side, in cells.
 const STATE_SIDES: (f32, f32) = (64.0, 2_048.0);
 
@@ -842,6 +845,7 @@ fn run_steps(
         call.start
     };
     let mut sent = None;
+    let mut before = rock::Before::default();
     let missed = p.raster_cache.missing;
     for tick in first..=target {
         let seconds = tick as f64 / rate;
@@ -886,13 +890,18 @@ fn run_steps(
         let seconds = 1.0 / (header.rate * steps as f32);
         let mut letters = None;
         let mut moving = None;
+        // What one step of the dots costs.
+        let mut cost = 0;
         if flies {
+            let solid = header.bumps.solid > 0.0;
+            let mut ink = None;
             let count = if let Some(units) = header.units {
                 let job = letter_job(p, then, fx_then, units)?;
-                let (bind, count) = store(p)
-                    .resting_letters(ctx, header.copies, &job)
+                let (bind, count, covers) = store(p)
+                    .resting_letters(ctx, (header.copies, solid), &job)
                     .map_err(|e| problem(node, e))?;
                 letters = Some(bind);
+                ink = covers.map(|covers| Solid { covers, rock: None });
                 count
             } else {
                 tile_count(header, &frame)
@@ -902,8 +911,20 @@ fn run_steps(
             let cell = crowd_cell(p.scene_w.max(p.scene_h));
             (frame.shape[3], frame.misc[3]) = (count as f32, header.copies as f32);
             frame.past[0] = cell;
-            let looks = ready.program.crowds || header.bumps.solid > 0.0;
-            work += u64::from(count) * u64::from(steps) * if looks { NEIGHBOR_COST } else { 1 };
+            if let Some(ink) = &mut ink {
+                let earlier = (tick > 0).then(|| (began + (tick - 1) as f64 / rate).max(0.0));
+                let when = (tick, earlier);
+                let on = (node, then);
+                ink.rock = rock::read_rock(p, enc, on, call, header, &tree, when, &mut before)?;
+            }
+            cost = u64::from(count)
+                * if ink.is_some() {
+                    SOLID_LETTER_COST
+                } else if ready.program.crowds || solid {
+                    NEIGHBOR_COST
+                } else {
+                    1
+                };
             moving = Some(Moving {
                 count,
                 seconds,
@@ -911,12 +932,13 @@ fn run_steps(
                 bumps: header.bumps,
                 floor,
                 walls,
+                ink,
             });
         }
         (p.time, p.camera) = kept;
         views.flow = read_moves(p, enc, node, (fx, call), header, moves, tree.time)?;
         (frame.past[2], frame.past[3]) = (seconds, header.drag);
-        for _ in 0..steps {
+        for step in 0..steps {
             if let (Some(force), Some(now2), Some(spare2)) =
                 (&ready.force, &mut sim.now2, &mut sim.spare2)
             {
@@ -954,7 +976,11 @@ fn run_steps(
                 std::mem::swap(now2, spare2);
             }
             // Last, so the dots go by the state and the liquid as they are now.
-            if let Some(moving) = &moving {
+            if let Some(moving) = &mut moving {
+                if let Some(rock) = moving.ink.as_mut().and_then(|ink| ink.rock.as_mut()) {
+                    rock.step = 1.0 / steps as f32;
+                    rock.to_come = 1.0 - (step + 1) as f32 * rock.step;
+                }
                 views.was = Some(sim.now.view.clone());
                 views.now = views.was.clone();
                 views.was2 = sim.now2.as_ref().map(|t| t.view.clone());
@@ -969,13 +995,18 @@ fn run_steps(
                     moving,
                     slot.as_ref(),
                 );
+                work += cost;
+                if work >= DOTS_PER_SUBMIT {
+                    work = 0;
+                    send(p, enc, &mut sent)?;
+                }
             }
             store(p).watch.count_step();
         }
         sim.tick = tick;
         let second = (rate.round() as i64).max(1);
         store(p).keep_copy(&ctx.device, enc, &mut sim, second);
-        if (tick - first + 1) % STEPS_PER_SUBMIT == 0 || work >= DOTS_PER_SUBMIT {
+        if (tick - first + 1) % STEPS_PER_SUBMIT == 0 {
             work = 0;
             send(p, enc, &mut sent)?;
         }

@@ -1,0 +1,90 @@
+//! Solid letters: they pile up by their ink, come to rest, and land on another layer. The scene is
+//! 320 x 180 and the text's middle is 90 above its bottom.
+
+use kino_schema::Document;
+
+use crate::compositor::GpuCompositor;
+use crate::tests_programs::{draw, text_stage, text_stage_on};
+
+/// Position, speed (x, y, spin) and turn of each letter.
+fn letters(comp: &GpuCompositor) -> Vec<[f32; 6]> {
+    let kept = comp.dots_now().into_iter().filter(|k| k[3] > 0.0);
+    kept.map(|k| [k[0], k[1], k[4], k[5], k[14], k[10]])
+        .collect()
+}
+
+fn after(doc: &Document, time: f64) -> (Vec<u8>, Vec<[f32; 6]>) {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let frame = draw(&mut comp, doc, time).expect("draws");
+    (frame, letters(&comp))
+}
+
+/// White in the columns from `x0` to `x1`; the ellipse letters land on is blue.
+fn ink(frame: &[u8], x0: usize, x1: usize) -> f64 {
+    let white = |(i, p): (usize, &[u8; 4])| {
+        let inside = (x0..x1).contains(&(i % 320));
+        if inside { f64::from(p[0]) / 255.0 } else { 0.0 }
+    };
+    let pixels = frame.as_chunks::<4>().0;
+    pixels.iter().enumerate().map(white).sum()
+}
+
+const DROP: &str = "//! dots letters\n//! steps 4\n//! solid 1\n//! bounce 0.3\n//! walls -95 95\n\
+    fn fly(d0: Dot) -> Dot { var d = d0; \
+    if (d.age == 0.0) { d.pos = vec3f(d.pos.x * 0.7, d.pos.y - 40.0, 0.0); \
+    d.vel = vec3f((d.pick.xy - 0.5) * vec2f(200.0, 80.0), 0.0); d.spin.z = (d.pick.z - 0.5) * 6.0; } \
+    d.vel.y += 500.0 * dt; return d; }";
+
+#[test]
+fn twelve_letters_in_a_box_come_to_rest_beside_each_other() {
+    let text = "PILETH\nJACKSO";
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let plain = draw(&mut comp, &text_stage(text, None), 1.0).expect("draws");
+    let doc = text_stage(text, Some(DROP));
+    let (heap, still) = after(&doc, 3.9);
+    assert_eq!(still.len(), 12);
+    let all = ink(&plain, 0, 320);
+    // Turning keeps an area, so white that is gone lies under another letter or off the scene.
+    let gone = 1.0 - ink(&heap, 0, 320) / all;
+    assert!(gone < 0.05, "{gone} of the ink is hidden");
+    let outside = ink(&heap, 0, 64) + ink(&heap, 256, 320);
+    assert!(outside < 1.0, "{outside} pixels are outside the box");
+    let turned = still.iter().filter(|l| l[5].abs() > 0.2).count();
+    assert!(turned >= 3, "some lean: {still:?}");
+    for letter in &still {
+        assert_eq!(letter[2..5], [0.0; 3], "at rest: {still:?}");
+    }
+}
+
+/// Letters that rain on an ellipse that slides to the right under them.
+fn on_a_rock() -> Document {
+    let code = "//! dots letters\n//! steps 4\n//! solid on rock\n//! input rock\n//! bounce 0.2\n//! floor 400\n\
+        fn fly(d0: Dot) -> Dot { var d = d0; if (d.age == 0.0) { d.pos.y -= 60.0; } d.vel.y += 500.0 * dt; return d; }";
+    text_stage_on("RAIN ON", code, [110.0, 100.0, 100.0, 100.0], 30.0)
+}
+
+#[test]
+fn letters_land_on_another_layer_and_a_jump_shows_the_same_frame() {
+    let doc = on_a_rock();
+    let mut played = GpuCompositor::new().expect("a GPU");
+    let mut last = Vec::new();
+    for i in 0..=12 {
+        last = draw(&mut played, &doc, f64::from(i) * 0.1).expect("draws");
+    }
+    let (there, now) = after(&doc, 1.2);
+    let bits = |all: &[[f32; 6]]| all.iter().map(|l| l.map(f32::to_bits)).collect::<Vec<_>>();
+    assert!(last == there, "a jump draws another picture");
+    assert!(bits(&letters(&played)) == bits(&now), "to the last bit");
+    // The ellipse's middle started 160, 150 and went 36 to the right; the text's middle is 160, 90.
+    let mut held = 0;
+    for l in &now {
+        let far = (l[0] - 36.0).hypot(l[1] - 60.0);
+        assert!(far > 50.0, "a letter is in the ellipse: {now:?}");
+        held += usize::from(far < 75.0 && l[1] < 40.0);
+    }
+    assert!(held >= 1, "it holds letters up: {now:?}");
+    assert!(
+        now.iter().any(|l| l[1] > 100.0),
+        "others fall past: {now:?}"
+    );
+}

@@ -14,7 +14,9 @@ use rayon::prelude::*;
 
 mod build;
 mod corners;
+mod cover;
 mod dots;
+mod ink;
 mod letters;
 mod watch;
 
@@ -22,6 +24,7 @@ pub use watch::ProgramTime;
 pub(crate) use watch::{Slot, Watch};
 
 pub(crate) use dots::{Flock, Moving, check_count, crowd_cell};
+pub(crate) use ink::{Rock, Solid};
 pub(crate) use letters::LetterJob;
 
 use crate::RenderError;

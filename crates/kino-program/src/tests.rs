@@ -245,6 +245,10 @@ fn dots_that_remember_compile_in_every_form_and_say_what_they_cannot_do() {
     // A liquid carries text dots, and `scatter` decides how they look.
     let carried = compile("//! dots letters\nfn force(uv: vec2f) -> vec2f { return uv; }\nfn fly(d0: Dot) -> Dot { var d = d0; d.vel = vec3f(stream(uv_of(d.pos)), 0.0); return d; }\nfn scatter(d0: Dot) -> Dot { var d = d0; d.fade = 1.0 - d.age; return d; }").unwrap();
     assert!(carried.has_force && carried.has_fly && !carried.crowds);
+    let rock =
+        "//! dots letters\n//! solid on rock\n//! input rock\nfn fly(d: Dot) -> Dot { return d; }";
+    let bumps = compile(rock).unwrap().header.bumps;
+    assert_eq!((bumps.on, bumps.solid), (Some(0), 1.0));
     let still = "fn scatter(d0: Dot) -> Dot { var d = d0; let dt = 2.0; d.size *= dt; return d; }";
     assert!(!compile(still).unwrap().has_fly);
 
@@ -258,6 +262,18 @@ fn dots_that_remember_compile_in_every_form_and_say_what_they_cannot_do() {
         (format!("//! dots 200001\n{fall}"), "200000"),
         (format!("//! dots 60001\n//! solid 1\n{fall}"), "60000"),
         (format!("//! dots 60001\n{look}"), "60000"),
+        (
+            rock.replace("on rock", "on hill"),
+            "line 2: `solid on` names an input",
+        ),
+        (
+            rock.replace("solid on", "solid 0 on"),
+            "are solid themselves",
+        ),
+        (
+            rock.replace("dots letters", "dots 90"),
+            "`//! dots letters`",
+        ),
         (format!("//! walls 5 -5\n{fall}"), "left one first"),
         (
             format!("{fall}\nfn paint(uv: vec2f) -> vec4f {{ return layer(uv); }}"),
