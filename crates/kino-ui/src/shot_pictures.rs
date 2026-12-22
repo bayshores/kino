@@ -50,7 +50,12 @@ pub fn get(shot_id: &str, slot: usize) -> Option<Arc<RenderImage>> {
 /// has no picture yet is `None`. While this is called, the job also makes the pictures the strip
 /// needs that no shot card has.
 pub fn film_strip(n: usize) -> Vec<Option<Arc<RenderImage>>> {
-    PICTURES.with_borrow_mut(|pictures| pictures.film_strip(n))
+    let mut strip = PICTURES.with_borrow_mut(|pictures| pictures.film_strip(n));
+    let count = strip.len().max(1) as f64;
+    for (index, place) in strip.iter_mut().enumerate().filter(|(_, p)| p.is_none()) {
+        *place = crate::fixtures::fixture_film_picture((index as f64 + 0.5) / count);
+    }
+    strip
 }
 
 /// Runs `with` on the open video's pictures (the window's own hooks).

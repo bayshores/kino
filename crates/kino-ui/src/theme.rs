@@ -1089,8 +1089,6 @@ impl Geometry {
     pub const STAGE_MIN_H_MED: f32 = 200.0;
     pub const STACKED_DRAWER_MIN_H: f32 = 180.0;
     pub const STACKED_DRAWER_MAX_H_NARROW: f32 = 600.0;
-    pub const TIMELINE_LABEL_MIN_W: f32 = 68.0;
-    pub const TIMELINE_LABEL_MAX_W: f32 = 220.0;
     pub const SPLITTER_HIT_PX: f32 = 10.0;
 
     // Slim 2-view drawer
@@ -1327,21 +1325,6 @@ impl Geometry {
         }
     }
 
-    /// Effective timeline track-label column width (`68..=min(220, 35% of available_w)`).
-    pub fn clamp_timeline_label_width(
-        requested: Option<f32>,
-        available_w: f32,
-        default_w: f32,
-    ) -> f32 {
-        let max_w =
-            (available_w * 0.35).clamp(Self::TIMELINE_LABEL_MIN_W, Self::TIMELINE_LABEL_MAX_W);
-        match requested {
-            None => default_w,
-            Some(w) if !w.is_finite() => default_w,
-            Some(w) => w.clamp(Self::TIMELINE_LABEL_MIN_W, max_w),
-        }
-    }
-
     /// Headline size formula: `clamp(26px, 1.4vw + 14px, 36px)`.
     pub fn headline_size_for_width(w: f32) -> f32 {
         (w * 0.014 + 14.0).clamp(Self::TEXT_HEADLINE_MIN, Self::TEXT_HEADLINE_MAX)
@@ -1566,24 +1549,6 @@ mod tests {
         assert_eq!(
             Geometry::clamp_stacked_drawer_height(Some(900.0), 700.0, 150.0, 20.0, 340.0, true),
             Geometry::STACKED_DRAWER_MAX_H_NARROW
-        );
-
-        // Timeline label width.
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(None, 900.0, 84.0),
-            84.0
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(20.0), 900.0, 84.0),
-            Geometry::TIMELINE_LABEL_MIN_W
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(400.0), 900.0, 84.0),
-            Geometry::TIMELINE_LABEL_MAX_W
-        );
-        assert_eq!(
-            Geometry::clamp_timeline_label_width(Some(200.0), 400.0, 68.0),
-            140.0
         );
     }
 }

@@ -9,39 +9,25 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, BorderStyle, Bounds, Corners, Div, Edges, FontWeight, MouseButton, ObjectFit,
-    PaintQuad, PathBuilder, Pixels, RenderImage, canvas, div, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size, transparent_black,
+    AnyElement, Bounds, Div, FontWeight, MouseButton, ObjectFit, Pixels, RenderImage, canvas, div,
+    img, prelude::*, px,
 };
 
 use crate::components::{
     CrystalTone, OpticalMaterial, compact_button, crystal_button, liquid_glass_sheet,
-    optical_drop_shadows, optical_surface_backdrop, paint_optical_surface, redo_prism_mark,
-    voice_banner,
+    optical_drop_shadows, optical_surface_backdrop, voice_banner,
 };
 use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
 use crate::reference::render_reference;
-use crate::state::{
-    AppState, NewVideoPopover, ReactionKind, RenderDoneCard, StageMode, TogglePlay, UndoTurn,
-    format_short_time, format_timecode,
-};
+use crate::state::{AppState, NewVideoPopover, StageMode, TogglePlay, UndoTurn, format_short_time};
 use crate::storyboard::render_storyboard_with_draft;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
-/// Height of the scrub rail inside the stage transport bar.
-pub const STAGE_SCRUB_H: f32 = 14.0;
-
-/// Height kept under the video for the transport bar on narrow windows, where the bar sits
-/// below the picture (`44px` bar plus `10px` above and below) and not over it.
+/// Height kept under the video for the transport row.
 pub const TRANSPORT_BELOW_H: f32 = 64.0;
 /// Space left and right of the transport row.
 pub const TRANSPORT_SIDE: f32 = 16.0;
-
-/// Corner radius of the stage panel.
-fn stage_panel_radius() -> f32 {
-    crate::theme::panel_radius()
-}
 
 /// Interactive events emitted by controls inside the Morphing Stage.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +44,6 @@ pub enum StageEvent {
     CancelUndo,
     CancelRender,
     ReleaseHold,
-    OpenRenders,
     AddFrameNote,
     MarkGoodFrame,
     MarkBadFrame,
@@ -118,14 +103,14 @@ pub enum StageEvent {
     FocusStoryboardNote,
     /// The scene chip: show the next scene, wrapping around (`}`).
     NextScene,
-    /// "Open when done" on the running render.
-    ToggleOpenWhenDone,
-    /// The done card: open the finished file.
-    OpenDoneRender,
-    /// The done card: show the finished file in Finder.
+    /// Play the whole film once from its first frame.
+    PlayFromStart,
+    /// Back to the editor from a film that is grown over the window.
+    LeaveFilm,
+    /// The saved film: show the finished file in Finder.
     RevealDoneRender,
-    /// The done card: put it away.
-    DismissRenderDone,
+    /// Open the panel that makes share links.
+    OpenShare,
     /// While a frame note is written, a click on the picture pins it there (0..1 of the
     /// picture's width and height).
     PinSpot(f32, f32),
@@ -139,8 +124,14 @@ pub type StageEventHandler = Arc<dyn Fn(StageEvent) + Send + Sync>;
 pub struct StageOptions {
     pub window_w: f32,
     pub compact_under_stage: bool,
-    /// Narrow windows: keep the transport bar under the picture and not over it.
-    pub transport_below_video: bool,
+    /// How far the film has grown from its place over the whole window (0 to 1).
+    pub grow: f32,
+    /// 1 = the film is the saved one: it stays at the top, with its words under it.
+    pub saved: f32,
+    /// How much of the transport row is gone (0 to 1): the film grew, or is being saved.
+    pub row_gone: f32,
+    /// Told whether the grown film leaves room above and under it.
+    pub film_bars: Rc<Cell<bool>>,
     /// Show the agent's current line as a caption on the stage (used when Director notes,
     /// which normally carries it, is closed).
     pub show_voice_caption: bool,
@@ -385,9 +376,44 @@ fn mode_panel(stage_w: f32, stage_h: f32, pad: f32) -> Div {
         .pt(px(MODE_PANEL_TOP))
 }
 
-/// Renders the `Live` stage panel: the video fills one dark rounded panel, and a glass
-/// transport bar (play, timecode, scrub rail, `Lock`, `Redo beat`) floats inside its bottom
-/// edge. On narrow windows the bar sits under the picture.
+/// Where the film sits in the stage: left, top, width and height, and whether it leaves room
+/// above and under it once it has grown. In its place it starts at the top edge; grown it covers
+/// the window when that cuts little, and else sits in the middle. A saved film stays at the top.
+fn film_place(
+    (stage_w, stage_h): (f32, f32),
+    grow: f32,
+    saved: f32,
+    (project_w, project_h): (u32, u32),
+) -> ((f32, f32, f32, f32), bool) {
+    /// Past this the film would lose too much at its sides, or at its top and bottom.
+    const MOST_CUT: f32 = 1.25;
+    let area_h = (stage_h - TRANSPORT_BELOW_H * (1.0 - grow)).max(120.0);
+    let aspect = project_w.max(1) as f32 / project_h.max(1) as f32;
+    let w = stage_w.max(160.0).min(area_h * aspect);
+    let h = w / aspect;
+    let cover = (stage_w / w).max(area_h / h);
+    let free = grow * (1.0 - saved);
+    let covers = cover <= MOST_CUT;
+    let scale = if covers {
+        1.0 + (cover - 1.0) * free
+    } else {
+        1.0
+    };
+    let (mut w, mut h) = (w * scale, h * scale);
+    let mut y = (area_h - h) * 0.5 * free;
+    if covers {
+        // It keeps to the top edge on its way to cover the window.
+        y = y.min(0.0);
+    }
+    if grow <= 0.0 {
+        // At rest the frame is asked for in whole pixels.
+        (w, h) = (w.floor(), h.floor());
+    }
+    let bars = !covers && area_h - h > 4.0 && saved < 0.5;
+    (((stage_w - w) * 0.5, y, w, h), bars)
+}
+
+/// Renders the `Live` stage: the film from the top edge, and under it the transport row.
 #[allow(clippy::too_many_arguments)]
 pub fn render_live_stage(
     state: &AppState,
@@ -399,31 +425,22 @@ pub fn render_live_stage(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> AnyElement {
-    let matte = crate::theme::matte_look();
-    let compact = options.compact_under_stage || matte;
-    let below = options.transport_below_video || matte;
-    let inset = if compact { 10.0 } else { 18.0 };
-    let bar_h = if compact { 44.0 } else { 52.0 };
-    let video_area_h = if below {
-        (stage_h - TRANSPORT_BELOW_H).max(120.0)
+    let inset = if options.compact_under_stage {
+        10.0
     } else {
-        stage_h
+        18.0
     };
-    let (frame_w, frame_h) = compute_video_frame_size(
-        stage_w,
-        video_area_h,
-        state.project.width,
-        state.project.height,
+    let ((frame_x, frame_y, frame_w, frame_h), bars) = film_place(
+        (stage_w, stage_h),
+        options.grow,
+        options.saved,
+        (state.project.width, state.project.height),
     );
-    let bar_inset = if matte { TRANSPORT_SIDE } else { inset };
-    let bar_w = (stage_w - 2.0 * bar_inset).max(200.0);
+    options.film_bars.set(bars);
+    options.frame_place.set((frame_x, frame_y));
 
-    // Controls over footage stay dark with light ink in both app themes. Under the picture
-    // (matte look) the bar sits on the window, so it follows the app theme.
+    // Controls over footage stay dark with light ink in both app themes.
     let dark_theme = KinoTheme::for_mode(ThemeMode::Dark, theme.reduce_transparency);
-    let bar_theme = if matte { *theme } else { dark_theme };
-
-    let redo_open_or_animating = state.redo_popover_open || options.redo_popover_t > 0.02;
     let redo_t = if options.redo_popover_t > 0.0 {
         options.redo_popover_t
     } else if state.redo_popover_open {
@@ -433,15 +450,11 @@ pub fn render_live_stage(
     };
     let dismiss_redo_cb = options.on_event.clone();
 
-    let frame_x = ((stage_w - frame_w) * 0.5).max(0.0);
-    let frame_y = 0.0;
-    options.frame_place.set((frame_x, frame_y));
-
-    // A video with nothing built yet has nothing to play: no bar, no scrim, until the agent's
-    // first edit, when both ease in.
+    // A video with nothing built yet has nothing to play: no row until the agent's first edit,
+    // when it eases in.
     let playable = !state.video_empty();
-    let desk_h = if below && playable {
-        video_area_h
+    let desk_h = if playable {
+        (stage_h - TRANSPORT_BELOW_H).max(120.0)
     } else {
         stage_h
     };
@@ -457,13 +470,8 @@ pub fn render_live_stage(
         .child(
             div()
                 .absolute()
-                .top_0()
-                .left_0()
-                .w(px(stage_w))
-                .h(px(video_area_h))
-                .flex()
-                .items_start()
-                .justify_center()
+                .left(px(frame_x))
+                .top(px(frame_y))
                 .when(show_prep, |d| d.opacity(0.0))
                 .child(render_video_canvas(
                     state,
@@ -475,9 +483,8 @@ pub fn render_live_stage(
                     options,
                 )),
         )
-        // While awaiting the first visual layer, the Spatial Light Table fills the full stage
-        // edge-to-edge (above the transport bar when audio is playable, otherwise full height);
-        // the first real frame cross-fades in smoothly once any visual layer exists.
+        // Until the first visual layer the desk fills the stage; the first real frame
+        // cross-fades in once any visual layer exists.
         .child(crate::motion::presence(
             "stage-material",
             show_prep,
@@ -492,24 +499,6 @@ pub fn render_live_stage(
                     .when(t < 1.0, |el| el.opacity(t))
             },
         ));
-
-    if !below && playable {
-        // Soft scrim so the glass bar reads over bright footage.
-        panel = panel.child(
-            div()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .w(px(stage_w))
-                .h(px((bar_h + inset * 2.0 + 14.0).min(stage_h)))
-                .rounded_b(px(stage_panel_radius()))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(hexa(0x00000000), 0.0),
-                    linear_color_stop(hexa(0x00000099), 1.0),
-                )),
-        );
-    }
 
     // Kept in the tree while hidden so the caption can ease in and out. The desk already shows
     // what the agent is doing, so the caption stays out of its way.
@@ -552,32 +541,28 @@ pub fn render_live_stage(
         );
     }
 
-    let mut bar_slot = div()
+    let row_shown = 1.0 - options.row_gone.clamp(0.0, 1.0);
+    if row_shown <= 0.004 {
+        return panel.into_any_element();
+    }
+    let row_w = (stage_w - 2.0 * TRANSPORT_SIDE).max(200.0);
+    let mut row = div()
         .absolute()
-        .left(px(bar_inset))
-        .bottom(px(if matte {
-            (TRANSPORT_BELOW_H - bar_h) * 0.5 - 4.0
-        } else {
-            inset
-        }))
-        .w(px(bar_w))
-        .h(px(bar_h))
-        .child(render_stage_transport_with_options(
-            state,
-            &bar_theme,
-            fonts,
-            bar_w,
-            compact,
-            options.show_safe_area,
-            options.show_grid,
-            options.show_bounds,
-            options.on_event.as_ref(),
-        ));
-    if redo_open_or_animating {
-        bar_slot = bar_slot.child(render_redo_popover(
+        .left(px(TRANSPORT_SIDE))
+        .bottom(px((TRANSPORT_BELOW_H - TRANSPORT_ROW_H) * 0.5))
+        .w(px(row_w))
+        .h(px(TRANSPORT_ROW_H))
+        .child(render_transport_row(
             state,
             theme,
-            bar_h,
+            row_w,
+            options.on_event.as_ref(),
+        ));
+    if state.redo_popover_open || options.redo_popover_t > 0.02 {
+        row = row.child(render_redo_popover(
+            state,
+            theme,
+            TRANSPORT_ROW_H,
             redo_t,
             options.on_event.as_ref(),
         ));
@@ -587,13 +572,11 @@ pub fn render_live_stage(
         .child(crate::motion::presence(
             "stage-transport",
             playable,
-            move |t| bar_slot.when(t < 1.0, |el| el.opacity(t)),
+            move |t| row.when(t * row_shown < 1.0, |el| el.opacity(t * row_shown)),
         ))
         .into_any_element()
 }
 
-/// The agent's current line in the stage's top-left corner: plain text on a flat dark block
-/// with the working meter in the matte look, a glass caption in the glass look.
 /// What the voice caption shows; kept while the caption fades out.
 #[derive(Clone)]
 struct VoiceCaption {
@@ -773,56 +756,16 @@ fn render_video_canvas(
             state, theme, frame_w, frame_h, options,
         ));
     }
-    let dock = state.voice.active_render.as_ref().map(|render| {
-        (
-            render.format_label.clone(),
-            render.progress_pct,
-            state.render_open_when_done,
-        )
-    });
-    let (dock_theme, dock_fonts) = (*theme, fonts.clone());
-    let dock_cb = options.on_event.clone();
-    let corner_top = options.corner_top.max(14.0);
-    frame = frame.child(crate::motion::presence_keep(
-        "stage-render-dock",
-        dock,
-        move |(label, pct, open_when_done), t| {
-            render_stage_render_dock(
-                &label,
-                pct,
-                open_when_done,
-                &dock_theme,
-                &dock_fonts,
-                dock_cb.as_ref(),
+    if state.scenes.len() > 1 && options.grow < 0.5 {
+        // Not over a film that plays large: nothing stands on it but the bar.
+        frame = frame.child(
+            render_scene_chip(
+                state,
+                options.corner_top.max(14.0),
+                options.on_event.clone(),
             )
-            .top(px(corner_top))
-            .when(t < 1.0, |el| el.opacity(t))
-        },
-    ));
-    // The finished render's card takes the dock's place once the dock is gone.
-    let done = state
-        .render_done
-        .clone()
-        .filter(|_| state.voice.active_render.is_none());
-    let (done_theme, done_fonts) = (*theme, fonts.clone());
-    let done_cb = options.on_event.clone();
-    frame = frame.child(crate::motion::presence_keep(
-        "stage-render-done",
-        done,
-        move |card, t| {
-            render_stage_render_done(&card, &done_theme, &done_fonts, done_cb.as_ref())
-                .top(px(corner_top))
-                .when(t < 1.0, |el| el.opacity(t))
-        },
-    ));
-    if state.scenes.len() > 1 {
-        let below_dock = state.voice.active_render.is_some() || state.render_done.is_some();
-        frame = frame.child(render_scene_chip(
-            state,
-            below_dock,
-            corner_top,
-            options.on_event.clone(),
-        ));
+            .opacity(1.0 - options.grow * 2.0),
+        );
     }
 
     frame
@@ -832,10 +775,9 @@ fn render_video_canvas(
 /// changes; a click shows the next scene.
 fn render_scene_chip(
     state: &AppState,
-    below_dock: bool,
     top: f32,
     on_event: Option<StageEventHandler>,
-) -> impl IntoElement {
+) -> gpui::Stateful<Div> {
     let count = state.scenes.len();
     let index = state.active_scene_index.min(count.saturating_sub(1));
     let name = state
@@ -844,14 +786,6 @@ fn render_scene_chip(
         .map(|scene| scene.name.as_str())
         .unwrap_or_default();
     let label = format!("{}/{count} {name}", index + 1);
-    // The chip glides down when the render dock or card takes the top corner, and back up.
-    crate::motion::tween_on("stage-scene-chip-drop", below_dock, move |drop| {
-        scene_chip(label, top + 48.0 * drop, on_event)
-    })
-}
-
-/// The chip itself, `top` pixels from the picture's top edge.
-fn scene_chip(label: String, top: f32, on_event: Option<StageEventHandler>) -> gpui::Stateful<Div> {
     div()
         .id("stage-scene-chip")
         .absolute()
@@ -1162,760 +1096,143 @@ fn render_pin_spot_overlay(
     ))
 }
 
-fn render_stage_render_dock(
-    label: &str,
-    pct: u8,
-    open_when_done: bool,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let cancel_cb = on_event.cloned();
-    let open_cb = on_event.cloned();
-    let toggle_cb = on_event.cloned();
-    let pct_clamped = pct.min(100);
-    liquid_glass_sheet(theme, 16.0)
-        .absolute()
-        .right(px(14.0))
-        .top(px(14.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .child(
-            div()
-                .id("stage-render-dock-open")
-                .cursor_pointer()
-                .child(crate::components::control_wash(999.0, false, theme))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .on_click(move |_ev, _window, _cx| {
-                    if let Some(h) = &open_cb {
-                        h(StageEvent::OpenRenders);
-                    }
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .whitespace_nowrap()
-                        .child(format!("{label}, "))
-                        // The percent ticks: its box fits "100%", so the dock keeps its width.
-                        .child(
-                            div()
-                                .w(px(time_room("100", 11.5) + 11.5 * 0.9))
-                                .child(format!("{pct_clamped}%")),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(120.0))
-                        .h(px(4.0))
-                        .rounded(px(999.0))
-                        .bg(theme.bg2)
-                        .overflow_hidden()
-                        .child({
-                            // The fill glides between progress steps instead of jumping.
-                            let accent = theme.accent;
-                            crate::motion::tween(
-                                "stage-render-dock-fill",
-                                pct_clamped as f32 / 100.0,
-                                move |done| {
-                                    div()
-                                        .h_full()
-                                        .rounded(px(999.0))
-                                        .w(px(120.0 * done))
-                                        .bg(accent)
-                                },
-                            )
-                            .duration(crate::motion::MotionSpec::STATE_TONE)
-                        }),
-                ),
-        )
-        .child(
-            compact_button(
-                "stage-render-dock-open-when-done",
-                "Open when done",
-                open_when_done,
-                theme,
-            )
-            .role(gpui::Role::Switch)
-            .aria_label("Open when done")
-            .aria_toggled(if open_when_done {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .on_click(move |_ev, _window, _cx| {
-                if let Some(h) = &toggle_cb {
-                    h(StageEvent::ToggleOpenWhenDone);
-                }
-            }),
-        )
-        .child(
-            compact_button("stage-render-dock-cancel", "Cancel", false, theme).on_click(
-                move |_ev, _window, _cx| {
-                    if let Some(h) = &cancel_cb {
-                        h(StageEvent::CancelRender);
-                    }
-                },
-            ),
-        )
-}
+/// Height of the transport row.
+const TRANSPORT_ROW_H: f32 = 38.0;
 
-/// The card a finished render leaves at the top right: the file's name, its length and size as
-/// chips, Open, Show in Finder and a close mark.
-fn render_stage_render_done(
-    card: &RenderDoneCard,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: Option<&StageEventHandler>,
-) -> gpui::Stateful<Div> {
-    let open_cb = on_event.cloned();
-    let reveal_cb = on_event.cloned();
-    let dismiss_cb = on_event.cloned();
-    let fact = |words: &str| {
-        div()
-            .px(px(7.0))
-            .py(px(2.0))
-            .rounded(px(999.0))
-            .bg(theme.bg2)
-            .text_size(px(11.0))
-            .text_color(theme.fg1)
-            .whitespace_nowrap()
-            .child(words.to_string())
-    };
-    let mut facts = div().flex().flex_row().gap(px(6.0));
-    for words in [&card.length_label, &card.size_label] {
-        if !words.is_empty() {
-            facts = facts.child(fact(words));
-        }
-    }
-    let spoken = [card.file_name(), &card.length_label, &card.size_label]
-        .iter()
-        .filter(|w| !w.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    liquid_glass_sheet(theme, 16.0)
-        .id("stage-render-done")
-        .role(gpui::Role::Status)
-        .aria_label(format!("Render done: {spoken}"))
-        .absolute()
-        .right(px(14.0))
-        .top(px(14.0))
-        .px(px(12.0))
-        .py(px(10.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .max_w(px(220.0))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .font_family(fonts.display.clone())
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child(card.file_name().to_string()),
-                )
-                .child(facts),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .child(
-                    compact_button("stage-render-done-open", "Open", true, theme)
-                        .aria_label(format!("Open {}", card.file_name()))
-                        .on_click(move |_ev, _window, _cx| {
-                            if let Some(h) = &open_cb {
-                                h(StageEvent::OpenDoneRender);
-                            }
-                        }),
-                )
-                .child(
-                    compact_button("stage-render-done-reveal", "Show in Finder", false, theme)
-                        .on_click(move |_ev, _window, _cx| {
-                            if let Some(h) = &reveal_cb {
-                                h(StageEvent::RevealDoneRender);
-                            }
-                        }),
-                )
-                .child(
-                    compact_button("stage-render-done-dismiss", "Close", false, theme).on_click(
-                        move |_ev, _window, _cx| {
-                            if let Some(h) = &dismiss_cb {
-                                h(StageEvent::DismissRenderDone);
-                            }
-                        },
-                    ),
-                ),
-        )
-}
-
-/// Scrub rail that stretches across the free middle of the transport bar: a thin groove, a
-/// light progress fill, sea-glass diamonds on locked beats and a small round handle.
-fn render_stage_scrub_bar(
-    state: &AppState,
+/// Play or Pause, with a mark that folds from one into the other.
+pub(crate) fn play_button(
+    id: &'static str,
+    playing: bool,
     theme: &KinoTheme,
     on_event: Option<&StageEventHandler>,
-) -> gpui::Stateful<Div> {
-    let dur = state.project.duration_secs.max(0.1);
-    let frac = (state.playhead_secs / dur).clamp(0.0, 1.0) as f32;
-    let locked_fracs: Vec<f32> = state
-        .locked_beats
-        .iter()
-        .take(24)
-        .map(|t| (*t / dur).clamp(0.0, 1.0) as f32)
-        .collect();
-    // Marks are in scene time: only the shown scene's marks (or ones with no scene) are ticked.
-    let shown_scene = state
-        .scenes
-        .get(state.active_scene_index)
-        .map(|s| s.id.as_str());
-    let reaction_marks: Vec<(f32, bool)> = state
-        .reactions
-        .iter()
-        .filter(|m| m.scene_id.is_empty() || Some(m.scene_id.as_str()) == shown_scene)
-        .rev()
-        .take(24)
-        .map(|m| {
-            (
-                (m.time_secs / dur).clamp(0.0, 1.0) as f32,
-                matches!(m.kind, ReactionKind::Good),
-            )
-        })
-        .collect();
-    let theme_copy = *theme;
-
-    let last_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
-    let paint_bounds = Rc::clone(&last_bounds);
-    let down_bounds = Rc::clone(&last_bounds);
-    let move_bounds = Rc::clone(&last_bounds);
-    let down_cb = on_event.cloned();
-    let move_cb = on_event.cloned();
-
-    div()
-        .id("stage-scrub-bar")
-        .flex_1()
-        .min_w(px(36.0))
-        .h(px(26.0))
-        .relative()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |event, _window, _cx| {
-            if let Some(cb) = &down_cb {
-                let f = scrub_fraction(down_bounds.get(), event.position.x, 1.0);
-                cb(StageEvent::SeekFraction(f));
-            }
-        })
-        .on_mouse_move(move |event, _window, _cx| {
-            if event.dragging()
-                && let Some(cb) = &move_cb
-            {
-                let f = scrub_fraction(move_bounds.get(), event.position.x, 1.0);
-                cb(StageEvent::SeekFraction(f));
-            }
-        })
-        .child(
-            canvas(
-                move |bounds, _window, _cx| {
-                    paint_bounds.set(Some(bounds));
-                },
-                move |bounds, (), window, _cx| {
-                    let w = f32::from(bounds.size.width).max(16.0);
-                    let h = f32::from(bounds.size.height).max(8.0);
-                    let groove_h = 4.0_f32;
-                    let groove_y = (h - groove_h) * 0.5;
-                    let quad =
-                        |x: f32, y: f32, qw: f32, qh: f32, r: f32, color: gpui::Hsla| PaintQuad {
-                            bounds: Bounds::new(
-                                point(bounds.origin.x + px(x), bounds.origin.y + px(y)),
-                                size(px(qw), px(qh)),
-                            ),
-                            corner_radii: Corners::all(px(r)),
-                            background: color.into(),
-                            border_widths: Edges::all(px(0.0)),
-                            border_color: transparent_black(),
-                            border_style: BorderStyle::Solid,
-                        };
-
-                    // 1. Groove
-                    window.paint_quad(quad(
-                        0.0,
-                        groove_y,
-                        w,
-                        groove_h,
-                        groove_h * 0.5,
-                        theme_copy.fg0.opacity(0.14),
-                    ));
-
-                    // 2. Played part (nothing painted at 0%)
-                    if frac > 0.001 {
-                        let fill_w = (w * frac).clamp(groove_h, w);
-                        window.paint_quad(quad(
-                            0.0,
-                            groove_y,
-                            fill_w,
-                            groove_h,
-                            groove_h * 0.5,
-                            theme_copy.fg0.opacity(0.9),
-                        ));
-                    }
-
-                    // 3. Reaction ticks
-                    for &(m_frac, is_good) in &reaction_marks {
-                        let mx = (m_frac * (w - 3.0)).clamp(0.0, w - 3.0);
-                        let col = if is_good {
-                            theme_copy.ok.opacity(0.9)
-                        } else {
-                            theme_copy.err.opacity(0.9)
-                        };
-                        window.paint_quad(quad(mx, groove_y - 3.0, 3.0, groove_h + 6.0, 1.5, col));
-                    }
-
-                    // 4. Sea-glass diamonds on locked beats
-                    let mid_y = bounds.origin.y + px(h * 0.5);
-                    for &b_frac in &locked_fracs {
-                        let cx_px = bounds.origin.x + px((b_frac * w).clamp(4.0, w - 4.0));
-                        let r = px(4.0);
-                        let mut pb = PathBuilder::fill();
-                        pb.move_to(point(cx_px, mid_y - r));
-                        pb.line_to(point(cx_px + r, mid_y));
-                        pb.line_to(point(cx_px, mid_y + r));
-                        pb.line_to(point(cx_px - r, mid_y));
-                        pb.close();
-                        if let Ok(path) = pb.build() {
-                            window.paint_path(path, hex(0x58e4b5));
-                        }
-                    }
-
-                    // 5. Handle
-                    let handle_d = 12.0_f32.min(h);
-                    let handle_x = ((w - handle_d) * frac).clamp(0.0, (w - handle_d).max(0.0));
-                    let handle_bounds = Bounds::new(
-                        point(
-                            bounds.origin.x + px(handle_x),
-                            bounds.origin.y + px((h - handle_d) * 0.5),
-                        ),
-                        size(px(handle_d), px(handle_d)),
-                    );
-                    paint_optical_surface(
-                        handle_bounds,
-                        999.0,
-                        OpticalMaterial::SoftCapLens { sapphire: false },
-                        true,
-                        &theme_copy,
-                        window,
-                    );
-                },
-            )
-            .size_full(),
-        )
-}
-
-#[inline]
-fn scrub_fraction(bounds: Option<Bounds<Pixels>>, pointer_x: Pixels, fallback_w: f32) -> f64 {
-    let (origin_x, w) = bounds
-        .map(|b| (f32::from(b.origin.x), f32::from(b.size.width).max(1.0)))
-        .unwrap_or((0.0, fallback_w.max(1.0)));
-    ((f32::from(pointer_x) - origin_x) / w).clamp(0.0, 1.0) as f64
-}
-
-/// Renders the stage transport bar at `width` with no overlay toggles.
-pub fn render_stage_transport(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    compact: bool,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    render_stage_transport_with_options(
-        state, theme, fonts, width, compact, false, false, false, on_event,
-    )
-}
-
-/// Renders the glass transport bar that floats inside the stage panel: play jewel and
-/// timecode on the left, the scrub rail across the middle, then `Undo` (when there is
-/// something to undo), `Lock <time>` and `Redo beat` on the right.
-/// Frame stepping stays on the Left and Right arrow keys.
-#[allow(clippy::too_many_arguments)]
-pub fn render_stage_transport_with_options(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    width: f32,
-    compact: bool,
-    _show_safe_area: bool,
-    _show_grid: bool,
-    _show_bounds: bool,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let bar_h = if compact { 44.0 } else { 52.0 };
-    let play_size = if compact { 32.0 } else { 38.0 };
-    let pill_h = if compact { 30.0 } else { 34.0 };
-    let tight = width < 520.0;
-    let very_tight = width < 405.0;
-
-    let current_tc = format_timecode(state.playhead_secs, state.project.fps);
-    let total_tc = format_timecode(state.project.duration_secs, state.project.fps);
-    let beat_time_short = format_short_time(state.playhead_secs);
-    let beat_locked = state.is_beat_locked_near(state.playhead_secs);
-
-    let matte = crate::theme::matte_look();
-    let ink = if matte { theme.fg0 } else { hex(0xffffff) };
-    let ink_quiet = if matte { theme.fg1 } else { hex(0x8c9bb4) };
-    let play_cb = on_event.cloned();
-    let play_mat = OpticalMaterial::SoftCapLens { sapphire: true };
-    let play_btn = div()
-        .id("stage-play")
-        .w(px(play_size))
-        .h(px(play_size))
-        .flex_shrink_0()
-        .rounded(px(999.0))
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .on_click(move |_ev, window, cx| {
-            if let Some(cb) = &play_cb {
-                cb(StageEvent::TogglePlay);
-            } else {
-                window.dispatch_action(Box::new(TogglePlay), cx);
-            }
-        });
-    // Matte look: no disc. The mark itself is the button, and it folds between play and pause.
-    let play_btn = if matte {
-        play_btn
-            .child(crate::components::control_wash(999.0, false, theme))
-            .child(crate::components::play_morph_mark(
-                "stage-play-mark",
-                ink,
-                state.playing,
-                16.0,
-            ))
-    } else {
-        play_btn
-            .shadow(optical_drop_shadows(play_mat, false, theme))
-            .child(optical_surface_backdrop(play_mat, 999.0, theme))
-            .child(crate::components::control_wash(999.0, true, theme))
-            .child(crate::components::play_morph_mark(
-                "stage-play-mark",
-                theme.sapphire_ink,
-                state.playing,
-                14.0,
-            ))
-    };
-
-    // The current time has a fixed width so the scrub rail does not shift while playing.
-    let tc_size = if compact { 13.5 } else { 15.0 };
-    // The room fits the project's length (the longest the clock reads), so it never changes.
-    let tc_room = time_room(&total_tc, tc_size);
-    let mut timecode = div()
-        .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_end()
-        .gap(px(6.0))
-        .font_family(fonts.display.clone())
-        .whitespace_nowrap()
-        .child(
-            div()
-                .w(px(tc_room))
-                .text_size(px(tc_size))
-                .font_weight(FontWeight::BOLD)
-                .text_color(ink)
-                .child(current_tc),
-        );
-    if !very_tight {
-        timecode = timecode.child(
-            div()
-                .pb(px(1.0))
-                .text_size(px(tc_size - 2.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink_quiet)
-                .child(format!("/ {total_tc}")),
-        );
-    }
-
-    let lock_cb = on_event.cloned();
-    let lock_label = if beat_locked { "Locked" } else { "Lock" };
-    // The time ticks while playing: it sits in a box as wide as the longest time, so the pill
-    // keeps its width.
-    let lock_time_room = time_room(&format_short_time(state.project.duration_secs), 12.5);
-    let lock_mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
-    let (lock_ink_off, lock_ink_on) = if matte {
-        (theme.fg_mid, theme.ok)
-    } else {
-        (hex(0xf4fffb), hex(0xf4fffb))
-    };
-    let lock_ink = if beat_locked {
-        lock_ink_on
-    } else {
-        lock_ink_off
-    };
-    let redo_ink = if matte { theme.fg_mid } else { hex(0xfff8ef) };
-    let lock_btn = div()
-        .id("stage-lock-beat")
-        .h(px(pill_h))
-        .px(px(if tight { 10.0 } else { 13.0 }))
-        .flex_shrink_0()
-        .rounded(px(999.0))
-        .relative()
-        .text_color(lock_ink)
-        .font_family(fonts.display.clone())
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .cursor_pointer()
-        .on_click(move |_ev, _window, _cx| {
-            if let Some(cb) = &lock_cb {
-                cb(StageEvent::ToggleLockBeat);
-            }
-        })
-        .child(optical_surface_backdrop(lock_mat, 999.0, theme))
-        .child(crate::components::control_wash(999.0, true, theme))
-        .child(crate::components::lock_clamp_mark_glide(
-            "lock-mark",
-            lock_ink_off,
-            lock_ink_on,
-            beat_locked,
+) -> crate::cinema::Button {
+    let on_event = on_event.cloned();
+    crate::cinema::button(id, if playing { "Pause" } else { "Play" }, theme)
+        .width(96.0)
+        .mark(crate::components::play_morph_mark(
+            "play-mark",
+            crate::cinema::ink(theme),
+            playing,
+            13.0,
         ))
-        .child(crate::motion::tween_on("lock-ink", beat_locked, move |t| {
-            let words = div()
-                .flex()
-                .flex_row()
-                .gap(px(4.0))
-                .child(crate::motion::text_swap("lock-label", lock_label))
-                .when(!tight, |d| {
-                    d.child(div().w(px(lock_time_room)).child(beat_time_short))
-                });
-            if t > 0.001 && t < 0.999 {
-                words.text_color(crate::motion::mix(lock_ink_off, lock_ink_on, t))
-            } else {
-                words
-            }
-        }));
-
-    let redo_cb = on_event.cloned();
-    let redo_label = if tight { "Redo" } else { "Redo beat" };
-    let redo_mat = OpticalMaterial::AuroFlow(CrystalTone::Amber);
-    let redo_btn = div()
-        .id("stage-redo-beat")
-        .h(px(pill_h))
-        .px(px(if tight { 10.0 } else { 13.0 }))
-        .flex_shrink_0()
-        .rounded(px(999.0))
-        .relative()
-        .text_color(redo_ink)
-        .font_family(fonts.display.clone())
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .cursor_pointer()
-        .on_click(move |_ev, _window, _cx| {
-            if let Some(cb) = &redo_cb {
-                cb(StageEvent::ToggleRedoPopover);
-            }
+        .on_click(move |_, window, cx| match &on_event {
+            Some(handler) => handler(StageEvent::TogglePlay),
+            None => window.dispatch_action(Box::new(TogglePlay), cx),
         })
-        .child(optical_surface_backdrop(redo_mat, 999.0, theme))
-        .child(crate::components::control_wash(999.0, true, theme))
-        .child(redo_prism_mark(redo_ink))
-        .child(redo_label);
-
-    // While an undo confirmation is open, its question takes the scrub rail's place.
-    let middle: AnyElement = if let Some(prompt) = &state.voice.inline_confirm_prompt {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if matte { theme.fg0 } else { hex(0xe5ecf6) })
-            .child(prompt.clone())
-            .into_any_element()
-    } else {
-        render_stage_scrub_bar(state, theme, on_event).into_any_element()
-    };
-
-    let bar_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: true,
-    };
-    let bar = div()
-        .w(px(width))
-        .h(px(bar_h))
-        .rounded(px(999.0))
-        .relative()
-        .when(!matte, |d| {
-            d.shadow(optical_drop_shadows(bar_mat, false, theme))
-                .pl(px((bar_h - play_size) * 0.5))
-                .pr(px((bar_h - pill_h) * 0.5))
-                .child(optical_surface_backdrop(bar_mat, 999.0, theme))
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(if tight { 8.0 } else { 12.0 }))
-        .child(play_btn)
-        .child(timecode)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .px(px(if tight { 2.0 } else { 6.0 }))
-                .flex()
-                .flex_row()
-                .items_center()
-                // The undo question and the scrub rail fade in when they trade places.
-                .child(crate::motion::key_fade(
-                    "stage-middle",
-                    state.voice.inline_confirm_prompt.is_some(),
-                    move |old, _, t| {
-                        if old.is_some() {
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .opacity(t)
-                                .child(middle)
-                                .into_any_element()
-                        } else {
-                            middle
-                        }
-                    },
-                )),
-        );
-
-    // The render dock on the picture owns Cancel while a render runs.
-    let quiet_undo = state.voice.can_undo && state.voice.inline_confirm_prompt.is_none();
-    let trailing = if state.voice.active_render.is_some()
-        || (tight && state.voice.inline_confirm_prompt.is_none())
-    {
-        None
-    } else if quiet_undo {
-        // Undo wears the same pill as Locked and Redo beat, so the three read as one group.
-        let undo_cb = on_event.cloned();
-        Some(
-            div()
-                .id("voice-undo")
-                .h(px(pill_h))
-                .px(px(13.0))
-                .flex_shrink_0()
-                .rounded(px(999.0))
-                .relative()
-                .text_color(redo_ink)
-                .font_family(fonts.display.clone())
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .whitespace_nowrap()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .on_click(move |_ev, window, cx| {
-                    if let Some(handler) = &undo_cb {
-                        handler(StageEvent::Undo);
-                    } else {
-                        window.dispatch_action(Box::new(UndoTurn), cx);
-                    }
-                })
-                .when(!matte, |d| {
-                    d.child(optical_surface_backdrop(bar_mat, 999.0, theme))
-                })
-                .child(crate::components::control_wash(999.0, true, theme))
-                .child(crate::components::undo_prism_mark(redo_ink))
-                .child("Undo")
-                .into_any_element(),
-        )
-    } else {
-        build_voice_trailing(state, theme, on_event)
-    };
-    let kind = trailing.as_ref().map(|_| trailing_kind(state));
-    let ghost_theme = *theme;
-    // New buttons fade in; buttons that go away fade out as a quiet copy.
-    // Their room grows and shrinks with the fade, so Lock and Redo glide instead of jumping.
-    let trailing_fade = crate::motion::key_fade("voice-trailing", kind, move |old, _, t| {
-        match (trailing, old.flatten()) {
-            (Some(trailing), before) => {
-                let room = if before.is_none() { t } else { 1.0 };
-                crate::motion::ease_size(
-                    "voice-trailing-room",
-                    crate::motion::SizeAxis::Width,
-                    room,
-                    div().flex_shrink_0().pr(px(8.0)).opacity(t).child(trailing),
-                )
-                .into_any_element()
-            }
-            (None, Some(old)) if t < 1.0 => crate::motion::ease_size(
-                "voice-trailing-room",
-                crate::motion::SizeAxis::Width,
-                1.0 - t,
-                div()
-                    .flex_shrink_0()
-                    .pr(px(8.0))
-                    .opacity(1.0 - t)
-                    .child(trailing_ghost(old, &ghost_theme)),
-            )
-            .into_any_element(),
-            // Out of the flow, so the bar's gap does not count it.
-            _ => div().absolute().into_any_element(),
-        }
-    });
-
-    // Undo, Locked and Redo beat sit together at the right end with one even gap.
-    bar.child(
-        div()
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            // The gap after the trailing buttons lives inside their eased room.
-            .child(trailing_fade)
-            .child(lock_btn.mr(px(8.0)))
-            .child(redo_btn),
-    )
 }
 
-/// The width a clock reading like `longest` takes at `size`, for a box that must not change width
-/// while the digits tick: digits count 0.68 em and the colon or dot 0.34 em.
-fn time_room(longest: &str, size: f32) -> f32 {
-    longest
-        .chars()
-        .map(|c| if c.is_ascii_digit() { 0.68 } else { 0.34 })
-        .sum::<f32>()
-        * size
+/// The row under the film: Play, the time, and what the person does about the shot at the
+/// playhead. While an undo is asked about, its question takes the right side.
+fn render_transport_row(
+    state: &AppState,
+    theme: &KinoTheme,
+    width: f32,
+    on_event: Option<&StageEventHandler>,
+) -> Div {
+    let send = |event: StageEvent| {
+        let on_event = on_event.cloned();
+        move |_: &gpui::ClickEvent, _: &mut gpui::Window, _: &mut gpui::App| {
+            if let Some(handler) = &on_event {
+                handler(event.clone());
+            }
+        }
+    };
+    let tight = width < 520.0;
+    let quiet = |id: &'static str, label: &'static str| {
+        crate::cinema::button(id, label, theme)
+            .quiet()
+            .glow(theme.accent)
+    };
+    let asked = state.voice.inline_confirm_prompt.clone();
+    let asking = asked.is_some();
+    let right = if let Some(question) = asked {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .pr(px(4.0))
+                    .whitespace_nowrap()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(crate::cinema::ink(theme))
+                    .child(question),
+            )
+            .child(
+                crate::cinema::button("voice-confirm-undo", "Undo", theme)
+                    .glow(theme.err)
+                    .lit(0.5)
+                    .spoken("Undo the last edit")
+                    .on_click(send(StageEvent::ConfirmUndo)),
+            )
+            .child(
+                crate::cinema::button("voice-cancel-undo", "Keep it", theme)
+                    .on_click(send(StageEvent::CancelUndo)),
+            )
+    } else {
+        let locked = state.locked_beat_here().is_some();
+        let first = if state.voice.active_render.is_some() {
+            // An agent's own render runs beside the work: it can be stopped from here.
+            Some(
+                quiet("voice-cancel-render", "Stop saving")
+                    .on_click(send(StageEvent::CancelRender)),
+            )
+        } else {
+            (state.voice.can_undo && !tight)
+                .then(|| quiet("voice-undo", "Undo").on_click(send(StageEvent::Undo)))
+        };
+        let ink = crate::cinema::ink(theme);
+        let lock = quiet(
+            "stage-lock-beat",
+            match (tight, locked) {
+                (false, false) => "Lock shot",
+                (false, true) => "Shot locked",
+                (true, false) => "Lock",
+                (true, true) => "Locked",
+            },
+        )
+        .width(if tight { 92.0 } else { 124.0 })
+        .glow(theme.ok)
+        .lit(if locked { 0.55 } else { 0.0 })
+        .spoken(if locked {
+            "Unlock this shot"
+        } else {
+            "Lock this shot, so agents leave it alone"
+        })
+        .mark(crate::components::lock_clamp_mark_glide(
+            "lock-mark",
+            ink,
+            theme.ok,
+            locked,
+        ))
+        .on_click(send(StageEvent::ToggleLockBeat));
+        let redo = quiet("stage-redo-beat", if tight { "Redo" } else { "Redo shot" })
+            .spoken("Ask for this shot again")
+            .on_click(send(StageEvent::ToggleRedoPopover));
+        crate::stage_film::button_group(theme)
+            .children(first)
+            .child(lock)
+            .child(redo)
+    };
+    div()
+        .w(px(width))
+        .h(px(TRANSPORT_ROW_H))
+        .flex()
+        .items_center()
+        .gap(px(16.0))
+        .child(play_button("stage-play", state.playing, theme, on_event))
+        .child(crate::stage_film::time_words(
+            state.playhead_secs,
+            state.project.duration_secs,
+            theme,
+        ))
+        .child(div().flex_1())
+        .child(crate::motion::key_fade(
+            "stage-right",
+            asking,
+            move |old, _, t| right.when(old.is_some(), |el| el.opacity(t)),
+        ))
 }
 
 /// 1-Tap Redo Liquid Glass Popover anchored cleanly above `Redo beat` without floating
@@ -2004,51 +1321,6 @@ fn render_redo_popover(
                 .child(format!("Redo around {ts}")),
         )
         .child(chips)
-}
-
-/// Which right-edge buttons the transport shows (see `build_voice_trailing`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TrailingKind {
-    CancelRender,
-    ConfirmUndo,
-    Undo,
-}
-
-fn trailing_kind(state: &AppState) -> TrailingKind {
-    if state.voice.active_render.is_some() {
-        TrailingKind::CancelRender
-    } else if state.voice.inline_confirm_prompt.is_some() {
-        TrailingKind::ConfirmUndo
-    } else {
-        TrailingKind::Undo
-    }
-}
-
-/// A copy of right-edge buttons that are going away, drawn while they fade out (no clicks).
-fn trailing_ghost(kind: TrailingKind, theme: &KinoTheme) -> AnyElement {
-    let h = Geometry::BTN_COMPACT_H;
-    match kind {
-        TrailingKind::CancelRender => {
-            compact_button("voice-ghost", "Cancel", false, theme).into_any_element()
-        }
-        TrailingKind::ConfirmUndo => div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(Geometry::GAP))
-            .child(crystal_button(
-                "voice-ghost",
-                "Undo",
-                CrystalTone::Amber,
-                h,
-                theme,
-            ))
-            .child(compact_button("voice-ghost-cancel", "Cancel", false, theme))
-            .into_any_element(),
-        TrailingKind::Undo => {
-            compact_button("voice-ghost", "Undo", false, theme).into_any_element()
-        }
-    }
 }
 
 /// Builds the inline right-edge button(s) inside `voice_banner` (`Cancel` during render,

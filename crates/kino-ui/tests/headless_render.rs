@@ -487,16 +487,17 @@ fn main() {
     let full_matrix = std::env::var_os("KINO_FULL_MATRIX").is_some();
     let extended_scenarios: Vec<(&str, AppState, u32, u32, ThemeMode)> = vec![
         (
-            // A running render with "Open when done" ticked.
-            "stage-render-open-when-done",
+            // A running render on the stage.
+            "stage-render-running",
             {
                 let mut s = AppState::demo_populated();
                 s.voice.active_render = Some(kino_ui::state::ActiveRender {
                     format_label: "MP4 1080p".to_string(),
                     progress_pct: 42,
-                    eta_label: "0:08".to_string(),
+                    eta_label: "about 10 seconds left".to_string(),
+                    takes_stage: true,
+                    ..Default::default()
                 });
-                s.render_open_when_done = true;
                 s
             },
             1280,

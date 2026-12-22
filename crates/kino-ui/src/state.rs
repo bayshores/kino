@@ -793,23 +793,112 @@ pub struct VoiceState {
     pub work_phase: String,
 }
 
-/// Active export/render progress displayed in Topbar `Render` and under-stage `Voice`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A render that runs now. The numbers are the engine's own; nothing is guessed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActiveRender {
     pub format_label: String,
     pub progress_pct: u8,
+    /// "about 20 seconds left"; empty while the engine cannot tell yet.
     pub eta_label: String,
+    /// Frames drawn, of `frames_total` (0 before the first frame).
+    #[serde(default)]
+    pub frames_done: u64,
+    #[serde(default)]
+    pub frames_total: u64,
+    /// The video being saved.
+    #[serde(default)]
+    pub project_id: String,
+    /// Where the file goes.
+    #[serde(default)]
+    pub path: String,
+    /// True for a final render and for one the person started: the film's pictures light up in
+    /// the timeline's place. An agent's own draft leaves the timeline alone.
+    #[serde(default)]
+    pub takes_stage: bool,
+}
+
+impl ActiveRender {
+    /// Takes over what the engine reports.
+    pub fn set_frames(&mut self, done: u64, total: u64, secs_left: Option<u64>) {
+        self.frames_done = done.min(total);
+        self.frames_total = total;
+        self.progress_pct = (self.share() * 100.0).floor() as u8;
+        self.eta_label = secs_left
+            .filter(|_| total > 0)
+            .map(time_left_words)
+            .unwrap_or_default();
+    }
+
+    /// The done part, 0 to 1.
+    pub fn share(&self) -> f32 {
+        if self.frames_total > 0 {
+            (self.frames_done as f32 / self.frames_total as f32).clamp(0.0, 1.0)
+        } else {
+            f32::from(self.progress_pct.min(100)) / 100.0
+        }
+    }
+
+    /// "62%, about 20 seconds left", as much of it as is known.
+    pub fn progress_words(&self) -> String {
+        if self.frames_total == 0 && self.progress_pct == 0 {
+            return "Getting ready".to_string();
+        }
+        match self.eta_label.as_str() {
+            "" => format!("{}%", self.progress_pct.min(100)),
+            left => format!("{}%, {left}", self.progress_pct.min(100)),
+        }
+    }
+}
+
+/// "about 20 seconds left": to the nearest 5 s under a minute, to the minute above.
+fn time_left_words(secs: u64) -> String {
+    match secs {
+        0..=4 => "a few seconds left".to_string(),
+        5..=57 => format!("about {} seconds left", (secs + 2) / 5 * 5),
+        58..=90 => "about a minute left".to_string(),
+        _ => format!("about {} minutes left", (secs + 30) / 60),
+    }
+}
+
+/// "godspeed Trailer.mp4" of a path, or the path itself.
+fn file_name_of(path: &str) -> &str {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+}
+
+/// The folder a render goes to, as people name it ("Movies"). `None` for kino's own folder of
+/// renders, which says nothing.
+pub fn render_folder(path: &str) -> Option<&str> {
+    std::path::Path::new(path)
+        .parent()
+        .and_then(|dir| dir.file_name())
+        .and_then(|name| name.to_str())
+        .filter(|name| *name != "renders")
 }
 
 /// The card a finished render leaves on the stage: open the file, show it in Finder, its size
 /// and its length.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RenderDoneCard {
     pub path: String,
     /// "4.2 MB"; empty when the size is unknown.
     pub size_label: String,
     /// "0:12"; empty when the length is unknown.
     pub length_label: String,
+    /// The film's length in seconds, when known.
+    #[serde(default)]
+    pub length_secs: Option<f64>,
+    /// "1080p"; empty when the picture size is unknown.
+    #[serde(default)]
+    pub picture_label: String,
+    /// The video that was saved; empty in older data.
+    #[serde(default)]
+    pub project_id: String,
+    /// True for a final render (see `ActiveRender::takes_stage`).
+    #[serde(default)]
+    pub is_final: bool,
 }
 
 impl RenderDoneCard {
@@ -821,16 +910,35 @@ impl RenderDoneCard {
                 .filter(|s| s.is_finite() && *s > 0.0)
                 .map(format_short_time)
                 .unwrap_or_default(),
+            length_secs: duration_secs.filter(|s| s.is_finite() && *s > 0.0),
             path,
+            ..Self::default()
         }
     }
 
     /// The file's name, shown on the card.
     pub fn file_name(&self) -> &str {
-        std::path::Path::new(&self.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&self.path)
+        file_name_of(&self.path)
+    }
+
+    /// "46 seconds, 1080p, 38 MB, in Movies": the facts that are known.
+    pub fn facts(&self) -> String {
+        let length = self.length_secs.map(|secs| match secs.round() as u64 {
+            1 => "1 second".to_string(),
+            secs @ 0..=90 => format!("{secs} seconds"),
+            _ => self.length_label.clone(),
+        });
+        [
+            length,
+            Some(self.picture_label.clone()),
+            Some(self.size_label.clone()),
+            render_folder(&self.path).map(|folder| format!("in {folder}")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|words| !words.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
     }
 }
 
@@ -877,7 +985,8 @@ pub fn format_file_size(bytes: u64) -> String {
     if b < KB * KB {
         format!("{} KB", (b / KB).round().max(1.0) as u64)
     } else if b < KB * KB * KB {
-        format!("{:.1} MB", b / (KB * KB))
+        let mb = b / (KB * KB);
+        format!("{mb:.*} MB", usize::from(mb < 10.0))
     } else {
         format!("{:.1} GB", b / (KB * KB * KB))
     }
@@ -1507,8 +1616,6 @@ pub struct PanelSizes {
     pub timeline_height: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stacked_drawer_height: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeline_label_width: Option<f32>,
 }
 
 /// Complete single-source-of-truth UI state rendered by `crates/kino-ui`.
@@ -1638,9 +1745,6 @@ pub struct AppState {
     /// Folder names in the order agents made them; videos in one folder sit together.
     #[serde(default)]
     pub folders: Vec<String>,
-    /// "Open when done" is ticked on the running render: its file opens when it finishes.
-    #[serde(default)]
-    pub render_open_when_done: bool,
     /// The card of the render that just finished (hides itself after a while).
     #[serde(default)]
     pub render_done: Option<RenderDoneCard>,
@@ -1894,6 +1998,44 @@ impl AppState {
         self.locked_beats.iter().any(|t| (*t - secs).abs() <= 0.15)
     }
 
+    /// Where the shot at `secs` starts and ends; the whole film when it has no shots.
+    pub fn shot_span_at(&self, secs: f64) -> (f64, f64) {
+        let mut start = 0.0;
+        for shot in &self.storyboard {
+            let end = start + shot.duration_secs.max(0.0);
+            if secs < end {
+                return (start, end);
+            }
+            start = end;
+        }
+        let last = self.storyboard.last().map_or(start, |s| s.duration_secs);
+        (start - last, self.project.duration_secs.max(start))
+    }
+
+    /// The locked moment inside the shot at the playhead: that shot counts as locked.
+    /// The cut or locked beat nearest `secs`, when it is at most `reach` seconds away.
+    pub fn cut_near(&self, secs: f64, reach: f64) -> Option<f64> {
+        let mut end = 0.0;
+        let cuts = self.storyboard.iter().map(|shot| {
+            end += shot.duration_secs.max(0.2);
+            end
+        });
+        cuts.chain(self.locked_beats.iter().copied())
+            .chain([0.0])
+            .map(|cut| (cut, (cut - secs).abs()))
+            .filter(|(_, far)| *far <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(cut, _)| cut)
+    }
+
+    pub fn locked_beat_here(&self) -> Option<f64> {
+        let (start, end) = self.shot_span_at(self.playhead_secs);
+        self.locked_beats
+            .iter()
+            .copied()
+            .find(|beat| (start..end).contains(beat))
+    }
+
     /// Toggles a beat lock near `secs`. Returns `true` when locked, `false` when unlocked.
     pub fn toggle_lock_beat(&mut self, secs: f64) -> bool {
         let clamped = secs.max(0.0);
@@ -2018,7 +2160,6 @@ impl AppState {
             looked_times: Vec::new(),
             projects: vec![project],
             folders: Vec::new(),
-            render_open_when_done: false,
             render_done: None,
             render_failed: None,
             pointed_range: None,
@@ -2674,6 +2815,20 @@ mod tests {
         // A missing file and no length leave the chips empty rather than wrong.
         let bare = RenderDoneCard::new("/no/such/kino-render.gif".into(), None, None);
         assert!(bare.size_label.is_empty() && bare.length_label.is_empty());
+        assert_eq!(bare.facts(), "in such");
+        assert_eq!(card.facts(), "72 seconds, 4.2 MB, in x");
+    }
+
+    #[test]
+    fn a_running_render_says_only_what_the_engine_reported() {
+        let mut render = ActiveRender::default();
+        assert_eq!(render.progress_words(), "Getting ready");
+        render.set_frames(10, 1380, None);
+        assert_eq!(render.progress_words(), "0%");
+        render.set_frames(856, 1380, Some(21));
+        assert_eq!(render.progress_words(), "62%, about 20 seconds left");
+        assert_eq!(time_left_words(150), "about 3 minutes left");
+        assert_eq!(render_folder("/a/kino/renders/x.mp4"), None);
     }
 
     #[test]
