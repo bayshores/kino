@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-22
 
+- Steer reaches your agent without restarting it.
 - Buttons are dark glass that lights where you point.
 - Start and Export use the same new button.
 - Big words play once on the picture, then leave.

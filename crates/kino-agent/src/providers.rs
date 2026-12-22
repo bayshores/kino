@@ -1,5 +1,5 @@
 //! Native Tokio subprocess and ACP JSON-RPC 2.0 providers for kino's agent backends:
-//! - `claude-code`: `claude -p --output-format stream-json --verbose` + MCP config injection
+//! - `claude-code`: `claude -p` with stream-json both ways + MCP config injection
 //! - `codex`: `codex exec --json` stream parser
 //! - `agy`: direct in-process Tokio `agy acp` JSON-RPC 2.0 client over stdin/stdout
 
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::types::AgentError;
 
@@ -68,6 +68,11 @@ impl ProviderKind {
             ProviderKind::Codex => "codex",
             ProviderKind::Agy => "agy",
         }
+    }
+
+    /// Whether kino can hand this app a note while it works, without stopping it.
+    pub const fn hears_live_notes(self) -> bool {
+        matches!(self, ProviderKind::ClaudeCode | ProviderKind::Agy)
     }
 
     /// Parse a provider kind or client label (case-insensitive).
@@ -377,7 +382,17 @@ pub fn write_claude_mcp_config(folder: &Path, mcp: &McpServerSpec) -> Result<Pat
 /// Build CLI arguments for one Claude Code turn.
 pub fn build_claude_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
     let read_mode = config.tools == ProviderToolsMode::Read;
-    let mut args = vec!["-p".to_string(), prompt.to_string()];
+    let mut args = vec!["-p".to_string()];
+    if config.stream {
+        // The prompt and any live notes arrive on stdin; the replay says when each was read.
+        args.extend([
+            "--input-format".to_string(),
+            "stream-json".to_string(),
+            "--replay-user-messages".to_string(),
+        ]);
+    } else {
+        args.push(prompt.to_string());
+    }
     if let Some(session) = &config.session {
         args.push("--resume".to_string());
         args.push(session.clone());
@@ -422,6 +437,17 @@ pub fn build_claude_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
         args.extend(["--output-format".to_string(), "json".to_string()]);
     }
     args
+}
+
+/// One message for `claude -p --input-format stream-json`: the line to write and its id.
+fn claude_input_line(text: &str) -> (String, String) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let message = json!({
+        "type": "user",
+        "uuid": id,
+        "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+    });
+    (format!("{message}\n"), id)
 }
 
 /// Parse one JSON line printed by `claude -p --output-format stream-json --verbose`.
@@ -994,6 +1020,11 @@ fn acp_stop_reason_message(label: &str, reason: &str) -> String {
 
 /// Direct in-process JSON-RPC 2.0 ACP client turn over any async read/write stream pair
 /// (real `agy acp` stdin/stdout or in-memory `tokio::io::duplex` pipes in tests).
+///
+/// A note that arrives in `notes` while the agent works goes out as another `session/prompt` in the
+/// same session. The agent then answers the earlier prompt at once and carries on with its place
+/// kept, so the turn is over when every prompt has its answer. An agent that refuses a second
+/// prompt gets the note as soon as the running one ends.
 pub async fn run_acp_turn_over_io<W, R, F>(
     writer: &mut W,
     reader: &mut R,
@@ -1001,6 +1032,7 @@ pub async fn run_acp_turn_over_io<W, R, F>(
     prompt: &str,
     mut on_event: F,
     mut cancel_rx: watch::Receiver<bool>,
+    notes: &mut NoteReceiver,
 ) -> ProviderTurnResult
 where
     W: AsyncWrite + Unpin,
@@ -1025,6 +1057,27 @@ where
         active.clear();
     };
 
+    fn prompt_params(session: Option<&str>, text: &str) -> Value {
+        json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] })
+    }
+
+    // Helper: write one JSON-RPC request and return its id.
+    async fn send_request<W2: AsyncWrite + Unpin>(
+        writer: &mut W2,
+        next_id: &mut u64,
+        method: &str,
+        params: Value,
+    ) -> Result<u64, String> {
+        let id = *next_id;
+        *next_id += 1;
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let line = format!("{request}\n");
+        let sent = writer.write_all(line.as_bytes()).await;
+        sent.map_err(|e| e.to_string())?;
+        writer.flush().await.map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
     // Helper: send a JSON-RPC request and read messages until the matching response arrives.
     #[allow(clippy::too_many_arguments)]
     async fn rpc_call<W2, R2, F2>(
@@ -1041,33 +1094,39 @@ where
         on_event: &mut F2,
         cancel_rx: &mut watch::Receiver<bool>,
         cancelled: &mut bool,
+        mut notes: Option<&mut NoteReceiver>,
     ) -> Result<Value, (Option<i64>, String)>
     where
         W2: AsyncWrite + Unpin,
         R2: AsyncBufRead + Unpin,
         F2: FnMut(ChatStreamEvent),
     {
-        let id = *next_id;
-        *next_id += 1;
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let mut line_out = serde_json::to_string(&payload).map_err(|e| (None, e.to_string()))?;
-        line_out.push('\n');
-        writer
-            .write_all(line_out.as_bytes())
+        let id = send_request(writer, next_id, method, params)
             .await
-            .map_err(|e| (None, e.to_string()))?;
-        writer.flush().await.map_err(|e| (None, e.to_string()))?;
+            .map_err(|e| (None, e))?;
+        // Requests still without an answer, each with the live note it carried.
+        let mut open: Vec<(u64, Option<String>)> = vec![(id, None)];
+        let mut held: Vec<String> = Vec::new();
+        let mut one_at_a_time = false;
 
         let mut cancel_sent = false;
-        let mut line = String::new();
+        // `read_until` keeps a half-read line when another branch wins; `read_line` loses it.
+        let mut line = Vec::new();
         loop {
-            line.clear();
             tokio::select! {
+                note = next_note(&mut notes), if !cancel_sent => {
+                    match note {
+                        Some(text) if one_at_a_time => held.push(text),
+                        Some(text) => {
+                            let params = prompt_params(session_for_cancel, &live_note(&text));
+                            let id = send_request(writer, next_id, "session/prompt", params)
+                                .await
+                                .map_err(|e| (None, e))?;
+                            open.push((id, Some(text)));
+                        }
+                        None => notes = None,
+                    }
+                }
                 changed = cancel_rx.changed(), if !cancel_sent => {
                     if changed.is_ok() && *cancel_rx.borrow() {
                         cancel_sent = true;
@@ -1086,31 +1145,58 @@ where
                         }
                     }
                 }
-                read_res = reader.read_line(&mut line) => {
+                read_res = reader.read_until(b'\n', &mut line) => {
                     let bytes = read_res.map_err(|e| (None, e.to_string()))?;
                     if bytes == 0 {
                         return Err((None, "the agent's connection closed".to_string()));
                     }
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                    let parsed = serde_json::from_slice::<Value>(&line);
+                    line.clear();
+                    let Ok(msg) = parsed else {
                         continue;
                     };
                     let has_method = msg.get("method").and_then(Value::as_str).is_some();
                     let msg_id = msg.get("id");
-                    if !has_method && let Some(resp_id) = msg_id.and_then(Value::as_u64) && resp_id == id {
+                    if !has_method
+                        && let Some(resp_id) = msg_id.and_then(Value::as_u64)
+                        && let Some(at) = open.iter().position(|(id, _)| *id == resp_id)
+                    {
+                        let (_, note) = open.remove(at);
                         if let Some(err) = msg.get("error") {
-                            let code = err.get("code").and_then(Value::as_i64);
-                            let message = err
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("the agent answered with an error")
-                                .to_string();
-                            return Err((code, message));
+                            if open.is_empty() {
+                                let code = err.get("code").and_then(Value::as_i64);
+                                let message = err
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("the agent answered with an error")
+                                    .to_string();
+                                return Err((code, message));
+                            }
+                            // Another prompt still runs: keep the refused note for when it ends.
+                            if let Some(text) = note {
+                                one_at_a_time = true;
+                                held.push(text);
+                            }
+                            continue;
                         }
-                        return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                        if !open.is_empty() {
+                            continue;
+                        }
+                        if let Some(rx) = notes.as_deref_mut() {
+                            while let Ok(text) = rx.try_recv() {
+                                held.push(text);
+                            }
+                        }
+                        if held.is_empty() || cancel_sent {
+                            return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                        }
+                        let text = std::mem::take(&mut held).join("\n\n");
+                        let params = prompt_params(session_for_cancel, &live_note(&text));
+                        let id = send_request(writer, next_id, "session/prompt", params)
+                            .await
+                            .map_err(|e| (None, e))?;
+                        open.push((id, None));
+                        continue;
                     }
                     if let Some(incoming_method) = msg.get("method").and_then(Value::as_str) {
                         let incoming_params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -1292,6 +1378,7 @@ where
         &mut on_event,
         &mut cancel_rx,
         &mut cancelled,
+        None,
     )
     .await
     {
@@ -1314,13 +1401,9 @@ where
         .unwrap_or(Value::Null);
     let can_resume = caps
         .get("sessionCapabilities")
-        .and_then(|s| s.get("resume"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let can_load = caps
-        .get("loadSession")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .and_then(|s| s.get("resume"));
+    let can_resume = acp_offers(can_resume);
+    let can_load = acp_offers(caps.get("loadSession"));
 
     let env_entries: Vec<Value> = config
         .mcp
@@ -1358,6 +1441,7 @@ where
             &mut on_event,
             &mut cancel_rx,
             &mut cancelled,
+            None,
         )
         .await
     } else {
@@ -1375,6 +1459,7 @@ where
             &mut on_event,
             &mut cancel_rx,
             &mut cancelled,
+            None,
         )
         .await;
         if let Ok(ref v) = res {
@@ -1462,6 +1547,7 @@ where
             &mut on_event,
             &mut cancel_rx,
             &mut cancelled,
+            None,
         )
         .await
         {
@@ -1493,6 +1579,7 @@ where
             &mut on_event,
             &mut cancel_rx,
             &mut cancelled,
+            None,
         )
         .await
         {
@@ -1507,10 +1594,7 @@ where
         reader,
         &mut next_id,
         "session/prompt",
-        json!({
-            "sessionId": active_session,
-            "prompt": [{ "type": "text", "text": prompt }],
-        }),
+        prompt_params(Some(&active_session), prompt),
         config.tools,
         live,
         Some(&active_session),
@@ -1519,6 +1603,7 @@ where
         &mut on_event,
         &mut cancel_rx,
         &mut cancelled,
+        Some(notes),
     )
     .await
     {
@@ -1579,6 +1664,39 @@ where
     }
 }
 
+/// Notes the person adds while a turn runs. A turn that can take them reads them from here.
+pub type NoteReceiver = mpsc::UnboundedReceiver<String>;
+
+/// The next live note, or never when this step takes none.
+async fn next_note(notes: &mut Option<&mut NoteReceiver>) -> Option<String> {
+    match notes {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A note for an agent that is in the middle of its job.
+pub fn live_note(text: &str) -> String {
+    format!(
+        "The person added this while you work:\n\n{text}\n\nKeep what is already done and the job \
+         you are on. Fold this in now, then carry on until the job is finished."
+    )
+}
+
+/// A note for an agent that had to be stopped and started again to hear it.
+pub fn restart_note(text: &str) -> String {
+    format!(
+        "You were stopped in the middle of your job so you could read this from the person:\n\n\
+         {text}\n\nKeep what is already done: check the project's current state, fold this in, \
+         then carry on until the job is finished."
+    )
+}
+
+/// Whether an ACP capability is offered: agents send either `true` or an object (`{}`).
+fn acp_offers(capability: Option<&Value>) -> bool {
+    capability.is_some_and(|v| v.is_object() || v.as_bool() == Some(true))
+}
+
 /// Detects an upstream API error banner streamed by `agy acp` as a plain text chunk (e.g.
 /// `⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.`) and returns a clean
 /// error message for the turn.
@@ -1605,12 +1723,15 @@ fn acp_streamed_error_banner(text: &str) -> Option<String> {
     ))
 }
 
-/// Run one turn for any supported provider using native Tokio subprocess I/O.
+/// Run one turn for any supported provider using native Tokio subprocess I/O. Apps that can hear
+/// the person mid-turn (`ProviderKind::hears_live_notes`) take what arrives in `notes`; what is
+/// still in `notes` afterwards was not read.
 pub async fn run_provider_turn<F>(
     config: &ProviderConfig,
     prompt: &str,
     mut on_event: F,
     mut cancel_rx: watch::Receiver<bool>,
+    notes: &mut NoteReceiver,
 ) -> Result<ProviderTurnResult, AgentError>
 where
     F: FnMut(ChatStreamEvent),
@@ -1650,9 +1771,16 @@ where
             .take()
             .ok_or_else(|| AgentError::Internal("agy acp stdout unavailable".to_string()))?;
         let mut reader = BufReader::new(stdout);
-        let result =
-            run_acp_turn_over_io(&mut stdin, &mut reader, config, prompt, on_event, cancel_rx)
-                .await;
+        let result = run_acp_turn_over_io(
+            &mut stdin,
+            &mut reader,
+            config,
+            prompt,
+            on_event,
+            cancel_rx,
+            notes,
+        )
+        .await;
         drop(stdin);
         let _ = tokio::time::timeout(Duration::from_millis(STOP_GRACE_MS), child.wait()).await;
         let _ = child.kill().await;
@@ -1668,12 +1796,13 @@ where
         ProviderKind::Agy => unreachable!(),
     };
 
+    let talks = config.kind == ProviderKind::ClaudeCode && config.stream;
     let mut cmd = Command::new(&config.program);
     cmd.args(&args)
         .current_dir(&config.cwd)
         .env_clear()
         .envs(&child_env)
-        .stdin(Stdio::null())
+        .stdin(if talks { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -1709,7 +1838,16 @@ where
 
     let mut parser = TurnStreamParser::new(config.kind);
     let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
+    // `read_until` keeps a half-read line when another branch wins; `read_line` loses it.
+    let mut line = Vec::new();
+    // A failed write means the app is gone: its exit code and stderr say why.
+    let mut stdin = child.stdin.take().filter(|_| talks);
+    if let Some(pipe) = &mut stdin {
+        let _ = pipe.write_all(claude_input_line(prompt).0.as_bytes()).await;
+    }
+    let mut unread: Vec<String> = Vec::new();
+    let mut notes_open = talks;
+    let mut cancel_open = true;
     let mut session = config.session.clone();
     let mut final_text = String::new();
     let mut final_error: Option<String> = None;
@@ -1718,20 +1856,48 @@ where
     let mut cancelled = false;
 
     loop {
-        line.clear();
         tokio::select! {
-            changed = cancel_rx.changed() => {
-                if changed.is_ok() && *cancel_rx.borrow() {
+            note = notes.recv(), if notes_open && stdin.is_some() => {
+                match (note, &mut stdin) {
+                    (Some(text), Some(pipe)) => {
+                        let (message, id) = claude_input_line(&live_note(&text));
+                        if pipe.write_all(message.as_bytes()).await.is_ok() {
+                            unread.push(id);
+                        }
+                    }
+                    _ => notes_open = false,
+                }
+            }
+            changed = cancel_rx.changed(), if cancel_open => {
+                cancel_open = changed.is_ok();
+                if cancel_open && *cancel_rx.borrow() {
                     cancelled = true;
                     let _ = child.kill().await;
                     break;
                 }
             }
-            read_res = reader.read_line(&mut line) => {
+            read_res = reader.read_until(b'\n', &mut line) => {
                 match read_res {
                     Ok(0) => break,
                     Ok(_) => {
-                        for event in parser.push(&line) {
+                        let text = String::from_utf8_lossy(&line).into_owned();
+                        line.clear();
+                        if stdin.is_some()
+                            && (text.contains("\"isReplay\"") || text.contains("\"result\""))
+                            && let Ok(message) = serde_json::from_str::<Value>(&text)
+                        {
+                            if message["isReplay"] == json!(true) {
+                                unread.retain(|id| message["uuid"] != json!(id));
+                            }
+                            if message["type"] == json!("result") {
+                                // A note that missed this answer gets its own: keep listening.
+                                if message["is_error"] != json!(true) && !unread.is_empty() {
+                                    continue;
+                                }
+                                stdin = None;
+                            }
+                        }
+                        for event in parser.push(&text) {
                             match &event {
                                 ChatStreamEvent::Session { id } => session = Some(id.clone()),
                                 ChatStreamEvent::End { ok, text, error, signed_out: so } => {
@@ -1859,6 +2025,9 @@ mod tests {
         );
 
         let args = build_claude_args(&cfg, "Make a title card");
+        // A streamed turn reads its prompt and the person's live notes from stdin.
+        assert!(args.contains(&"--replay-user-messages".to_string()));
+        assert!(!args.contains(&"Make a title card".to_string()));
         assert!(args.contains(&"--resume".to_string()));
         assert!(args.contains(&"abc-123".to_string()));
         assert!(args.contains(&"--strict-mcp-config".to_string()));
@@ -2173,7 +2342,7 @@ mod tests {
                 "id": req["id"],
                 "result": {
                     "protocolVersion": 1,
-                    "agentCapabilities": { "sessionCapabilities": { "resume": true } }
+                    "agentCapabilities": { "sessionCapabilities": { "resume": {} } }
                 }
             });
             agent_to_client
@@ -2306,6 +2475,7 @@ mod tests {
             "Build intro",
             |ev| seen.push(ev),
             rx,
+            &mut mpsc::unbounded_channel().1,
         )
         .await;
 
@@ -2326,6 +2496,117 @@ mod tests {
             e,
             ChatStreamEvent::PermissionRequest { tool_name, allowed: false, .. } if tool_name == "run_shell"
         )));
+    }
+
+    /// One in-memory `agy acp` that works on its first prompt until a note arrives. `refuses`:
+    /// it takes no second prompt while one runs.
+    async fn steer_mock_agy(refuses: bool) -> (ProviderTurnResult, Vec<String>) {
+        let (mut to_agent, from_client) = tokio::io::duplex(16 * 1024);
+        let (mut to_client, from_agent) = tokio::io::duplex(16 * 1024);
+        let (tell, mut notes) = mpsc::unbounded_channel();
+        let agent = tokio::spawn(async move {
+            let mut lines = BufReader::new(from_client).lines();
+            let mut prompts: Vec<(Value, String)> = Vec::new();
+            let mut methods = Vec::new();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                methods.push(req["method"].as_str().unwrap().to_string());
+                let mut out = Vec::new();
+                match req["method"].as_str().unwrap() {
+                    "session/new" => {
+                        out.push(json!({"id": req["id"], "result": {"sessionId": "s"}}))
+                    }
+                    "session/prompt" => {
+                        let words = req["params"]["prompt"][0]["text"].as_str().unwrap();
+                        prompts.push((req["id"].clone(), words.to_string()));
+                        let done =
+                            |id: &Value| json!({"id": id, "result": {"stopReason": "end_turn"}});
+                        match (prompts.len(), refuses) {
+                            (1, _) => tell.send("make it blue".to_string()).unwrap(),
+                            (2, true) => {
+                                out.push(json!({"id": req["id"], "error": {"code": -32603, "message": "busy"}}));
+                                out.push(done(&prompts[0].0));
+                            }
+                            (n, _) => {
+                                if !refuses {
+                                    out.push(done(&prompts[0].0));
+                                }
+                                out.push(json!({"method": "session/update", "params": {"update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": "Blue now."}}}}));
+                                out.push(done(&prompts[n - 1].0));
+                            }
+                        }
+                    }
+                    _ => out.push(json!({"id": req["id"], "result": {}})),
+                }
+                for message in out {
+                    to_client
+                        .write_all(format!("{message}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            }
+            assert!(prompts.last().unwrap().1.contains("make it blue"));
+            methods
+        });
+        let cfg = test_config(ProviderKind::Agy, Path::new("/tmp/kino-acp-test"));
+        let (_tx, rx) = watch::channel(false);
+        let mut reader = BufReader::new(from_agent);
+        let turn = run_acp_turn_over_io(
+            &mut to_agent,
+            &mut reader,
+            &cfg,
+            "Build intro",
+            |_| {},
+            rx,
+            &mut notes,
+        );
+        let result = tokio::time::timeout(Duration::from_secs(5), turn).await;
+        drop(to_agent);
+        (result.expect("the turn ended"), agent.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_live_note_joins_the_running_agy_turn_without_a_restart() {
+        for refuses in [false, true] {
+            let (result, methods) = steer_mock_agy(refuses).await;
+            assert!(result.ok, "refuses {refuses}: {:?}", result.error);
+            assert_eq!(result.text, "Blue now.");
+            assert!(!methods.contains(&"session/cancel".to_string()));
+            let prompts = methods.iter().filter(|m| *m == "session/prompt").count();
+            assert_eq!(prompts, if refuses { 3 } else { 2 });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_note_that_missed_claudes_answer_gets_its_own() {
+        let dir = std::env::temp_dir().join(format!("kino-prov-live-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = test_config(ProviderKind::ClaudeCode, &dir);
+        cfg.program = dir.join("claude-stub");
+        // Answers the first message before it reads the second, as when a note comes in late.
+        std::fs::write(
+            &cfg.program,
+            r#"#!/bin/sh
+read -r first; read -r second
+echo '{"type":"result","subtype":"success","is_error":false,"result":"One"}'
+id=$(printf '%s' "$second" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+echo "{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"$id\",\"message\":{\"content\":[]}}"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Two"}'
+cat > /dev/null
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cfg.program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (_tx, rx) = watch::channel(false);
+        let (tell, mut notes) = mpsc::unbounded_channel();
+        tell.send("make it blue".to_string()).unwrap();
+        let turn = run_provider_turn(&cfg, "Build intro", |_| {}, rx, &mut notes);
+        let result = tokio::time::timeout(Duration::from_secs(5), turn).await;
+        let result = result.expect("the turn ended").expect("stub turn");
+        assert_eq!((result.ok, result.text.as_str()), (true, "Two"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2351,7 +2632,8 @@ mod tests {
         cfg.program = script;
         let (_tx, rx) = watch::channel(false);
         let mut events = Vec::new();
-        let res = run_provider_turn(&cfg, "Say hi", |ev| events.push(ev), rx)
+        let mut none = mpsc::unbounded_channel().1;
+        let res = run_provider_turn(&cfg, "Say hi", |ev| events.push(ev), rx, &mut none)
             .await
             .expect("run stub turn");
         assert!(res.ok);
