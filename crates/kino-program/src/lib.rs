@@ -6,11 +6,13 @@
 //! its settings. This crate reads, checks and assembles that text; `kino-render-gpu` runs it.
 
 mod assemble;
+pub mod grow;
 mod guard;
 mod header;
 
 pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
-pub use header::{Header, Input, Param, ParamKind, read_header};
+pub use grow::{Form, Grown, Wish, breed, grow, mutate};
+pub use header::{Header, Input, Param, ParamKind, read_color, read_header};
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
