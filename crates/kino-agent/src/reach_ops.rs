@@ -370,6 +370,23 @@ pub async fn apply(
                 None if source.scenes.len() == 1 => Some(source.scenes[0].id.clone()),
                 None => None,
             };
+            // Programs and sounds come with the lists of numbers they read.
+            let mut with_lists = doc.clone();
+            if source.id != doc.id {
+                let copied =
+                    |s: &&kino_schema::Scene| from_scene.as_ref().is_none_or(|id| *id == s.id);
+                for scene in source.scenes.iter().filter(copied) {
+                    for name in crate::sound_code::lists_read(scene) {
+                        if doc.data_rows("", &name).is_none()
+                            && let Some(rows) = source.data_rows(&scene.id, &name)
+                        {
+                            let lists = with_lists.data_lists.get_or_insert_default();
+                            lists.insert(name, rows.into_owned());
+                        }
+                    }
+                }
+            }
+            let doc = &with_lists;
             if op_type == "copy_layers" {
                 let ids = strings(op.get("sourceLayers"))
                     .iter()

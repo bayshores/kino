@@ -83,6 +83,8 @@ pub mod binding {
     pub const PAST: u32 = 8;
     pub const INPUTS: u32 = 9;
     pub const FROM: u32 = 15;
+    /// The lists of numbers the program reads.
+    pub const ROWS: u32 = 17;
     /// Every picture a `step` leaves behind, as bits.
     pub const STATES: u32 = (1 << 4) | (1 << 5) | (1 << 13);
 }
@@ -353,6 +355,54 @@ fn check_fly(header: &Header, has_fly: bool, crowds: bool) -> Result<(), Program
     Ok(())
 }
 
+/// Reads the lists in `k_rows`: row `i` of list `n`, and what it holds at time `t` when the first
+/// number of each row is its time.
+const ROWS: &str = "fn k_row(n: i32, i: i32) -> vec4f {
+    let head = k_rows[n];
+    if (i < 0 || i >= i32(head.y)) { return vec4f(0.0); }
+    return k_rows[i32(head.x) + i];
+}
+fn k_row_at(n: i32, t: f32) -> vec4f {
+    let head = k_rows[n];
+    let first = i32(head.z);
+    let last = i32(head.y) - 1;
+    if (last < 0) { return vec4f(0.0); }
+    var low = 0;
+    var high = last;
+    while (low < high) {
+        let mid = (low + high + 1) / 2;
+        if (k_rows[first + mid].x <= t) { low = mid; } else { high = mid - 1; }
+    }
+    let a = k_rows[first + low];
+    if (low == last || t <= a.x) { return a; }
+    let b = k_rows[first + low + 1];
+    return mix(a, b, (t - a.x) / (b.x - a.x));
+}
+";
+
+/// Gives the program's own `var<private>`s their first values again, so what one moment of the
+/// shutter summed up in them does not reach the next.
+fn fresh(bare: &str) -> String {
+    let mut out = String::from("fn k_fresh() {\n");
+    for rest in bare.split("var<private>").skip(1) {
+        let Some((declared, _)) = rest.split_once(';') else {
+            continue;
+        };
+        let (left, value) = match declared.split_once('=') {
+            Some((left, value)) => (left, Some(value.trim())),
+            None => (declared, None),
+        };
+        let (name, ty) = left.split_once(':').unwrap_or((left, ""));
+        let (name, ty) = (name.trim(), ty.trim());
+        let _ = match value {
+            Some(value) => writeln!(out, "    {name} = {value};"),
+            None => writeln!(out, "    {name} = {ty}();"),
+        };
+    }
+    out.push_str("}\n");
+    out
+}
+
 /// The code that lights, focuses and blurs what the program draws.
 fn stage(light: &Light, on: &[&str], bend: bool) -> String {
     let (kind, vertex, corners) = if bend {
@@ -455,6 +505,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         .iter()
         .map(|p| &p.name)
         .chain(header.inputs.iter().map(|i| &i.name))
+        .chain(&header.data)
     {
         if GIVEN.contains(&name.as_str())
             || SHOTS.contains(&name.as_str())
@@ -462,7 +513,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             || has(name)
         {
             return Err(ProgramError::new(format!(
-                "`{name}` is already a name in this program; call the setting something else"
+                "`{name}` is already a name in this program; call the setting, input or list something else"
             )));
         }
     }
@@ -485,6 +536,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         has(name)
             || header.params.iter().any(|p| p.name == name)
             || header.inputs.iter().any(|i| i.name == name)
+            || header.data.iter().any(|d| d == name)
     };
     if header.shots && header.still.is_some() {
         return Err(ProgramError::new(
@@ -523,6 +575,16 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     }
     let crowds = has_fly && words.contains("crowd") && !has("crowd");
     check_fly(&header, has_fly, crowds)?;
+    // The shutter of dots and surfaces is the stage's; `paint` averages itself.
+    if !(has_scatter || has_bend || frozen) {
+        let open = std::mem::take(&mut header.light.shutter);
+        if open > 0.0 && !has_paint {
+            return Err(ProgramError::new(
+                "`//! shutter` averages what is drawn, and `step` or `force` run on their own clock: write a `paint` too (`fn paint(uv: vec2f) -> vec4f { return state(uv); }`)",
+            ));
+        }
+        header.open = if header.only_still { 0.0 } else { open };
+    }
     Light::check(&header, has_scatter, has_bend)?;
     if has_fly && taken("dt") {
         return Err(ProgramError::new(
@@ -556,6 +618,11 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         };
         let _ = writeln!(source, "var<private> {}: {ty};", param.name);
     }
+    // The scene second it starts at, so a list whose times are scene times is read at `AT + time`.
+    let names_start = !header.data.is_empty() && !taken("AT");
+    if names_start {
+        source.push_str("var<private> AT: f32;\n");
+    }
     source.push_str("fn k_params() {\n    k_lod = 0.0;\n");
     for (i, param) in header.params.iter().enumerate() {
         let part = match param.kind {
@@ -567,11 +634,15 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     if has_fly {
         source.push_str("    dt = k_u.past.z;\n");
     }
-    if header.light.shutter > 0.0 {
-        source.push_str("    time += k_slip;\n    progress = clamp(progress + k_slip / max(duration, 1e-6), 0.0, 1.0);\n");
+    if names_start {
+        source.push_str("    AT = k_u.box.w;\n");
+    }
+    let slips = header.light.shutter > 0.0 || header.open > 0.0;
+    if slips {
+        source.push_str("    time = max(time + k_slip, 0.0);\n    progress = clamp(progress + k_slip / max(duration, 1e-6), 0.0, 1.0);\n");
     }
     source.push_str("}\n");
-    if header.light.shutter > 0.0 {
+    if slips {
         source.push_str(
             "// how far from the frame's own time this draw is\nvar<private> k_slip: f32;\n",
         );
@@ -606,6 +677,32 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
                 }
             }
         }
+    }
+    if !header.data.is_empty() {
+        source.push_str(ROWS);
+    }
+    for (i, name) in header.data.iter().enumerate() {
+        for (named, shape) in [
+            (
+                name.clone(),
+                format!("(i: i32) -> vec4f {{ return k_row({i}, i); }}"),
+            ),
+            (
+                format!("{name}_len"),
+                format!("() -> i32 {{ return i32(k_rows[{i}].y); }}"),
+            ),
+            (
+                format!("{name}_at"),
+                format!("(t: f32) -> vec4f {{ return k_row_at({i}, t); }}"),
+            ),
+        ] {
+            if !has(&named) {
+                let _ = writeln!(source, "fn {named}{shape}");
+            }
+        }
+    }
+    if header.open > 0.0 {
+        let _ = writeln!(source, "const K_LOOKS: i32 = {};", header.light.looks);
     }
     let _ = writeln!(source, "const K_ADD: bool = {};", header.add);
     let _ = writeln!(source, "const K_SHOW_CUT: bool = {};", header.show_cut);
@@ -699,7 +796,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     for (name, body) in blocks(ENTRIES, "//@ ") {
         let wanted = match name {
             "full" => true,
-            "paint" => !has_scatter && !has_bend,
+            "paint" => !has_scatter && !has_bend && header.open <= 0.0,
+            "open" => header.open > 0.0,
             "step" => has_step || has_force,
             "step2" => has_step2,
             "force" => has_force,
@@ -713,6 +811,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         } else if wanted {
             source.push_str(&marked(body, &on));
         }
+    }
+    if header.open > 0.0 {
+        source.push_str(&fresh(&bare));
     }
     if light.any() {
         source.push_str(&stage(light, &on, has_bend));

@@ -3,6 +3,7 @@
 
 pub mod animation;
 pub mod board;
+pub mod data_lists;
 pub mod dna;
 pub mod document;
 pub mod fps;
@@ -38,6 +39,7 @@ pub use board::{
     BoardPacing, BoardShot, BoardSound, BoardSoundKeep, BoardSoundSpec, BoardSubject,
     BoardSubjectDetail, BoardText, BoardTextLine, BoardTextSpec, HoldUntil, normalize_board_value,
 };
+pub use data_lists::{MAX_DATA_LISTS, MAX_DATA_ROWS, is_list_name, read_rows};
 pub use dna::{
     AccentDna, ActDna, ActRole, CameraCurveDna, CameraMoveKind, DNA_STYLE_DIM, DirectionDna,
     DnaStyleVector, ExtractedMove, GradeActTint, GradeDna, GradePolarity, OklabBand,

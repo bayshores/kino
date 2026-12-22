@@ -3,7 +3,7 @@
 use std::str::SplitWhitespace;
 
 use crate::ProgramError;
-use crate::header::{Header, decimal};
+use crate::header::{Header, decimal, whole};
 
 /// Where the light comes from when a program does not say: above, a little left, in front.
 const USUAL_SUN: [f32; 3] = [-0.45, -0.75, 1.0];
@@ -12,8 +12,11 @@ const FLATTEST: f32 = 0.15;
 /// How far from the layer's middle the place in focus can be.
 const FAR: f32 = 100_000.0;
 
+/// The most moments of an open shutter `paint` is drawn at.
+const MAX_LOOKS: u32 = 32;
+
 pub(crate) const LINES: &str = "sun <x> <y> <z> · shadow <0..1> [softness 0..1] · \
-                                ball [roughness 0..1] · focus <z> <strength 0..1> · shutter <0..360>";
+                                ball [roughness 0..1] · focus <z> <strength 0..1> · shutter <share of a frame 0..1, or degrees> [looks 2..32]";
 
 /// Light, focus and shutter of dots and surfaces; nothing is on until a line asks for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +32,8 @@ pub struct Light {
     pub focus: Option<[f32; 2]>,
     /// How long the shutter is open, in degrees of one frame.
     pub shutter: f32,
+    /// How many moments of the open shutter `paint` is drawn at.
+    pub looks: u32,
 }
 
 impl Default for Light {
@@ -40,6 +45,7 @@ impl Default for Light {
             ball: None,
             focus: None,
             shutter: 0.0,
+            looks: 12,
         }
     }
 }
@@ -98,7 +104,14 @@ impl Light {
                 let z = decimal(line, "focus", words.next(), -FAR, FAR)?;
                 self.focus = Some([z, decimal(line, "focus", words.next(), 0.0, 1.0)?]);
             }
-            "shutter" => self.shutter = decimal(line, "shutter", words.next(), 0.0, 360.0)?,
+            "shutter" => {
+                let open = decimal(line, "shutter", words.next(), 0.0, 360.0)?;
+                // Up to 1 it is a share of the frame.
+                self.shutter = if open <= 1.0 { open * 360.0 } else { open };
+                if let Some(looks) = words.next() {
+                    self.looks = whole(line, "shutter", Some(looks), 2, MAX_LOOKS)?;
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -109,7 +122,7 @@ impl Light {
         let light = &header.light;
         if light.any() && !(dots || bend) {
             return Err(ProgramError::new(
-                "`//! sun`, `shadow`, `ball`, `focus` and `shutter` work on dots and surfaces: write `scatter`, `fly` or `bend`",
+                "`//! sun`, `shadow`, `ball` and `focus` work on dots and surfaces: write `scatter`, `fly` or `bend`",
             ));
         }
         if light.ball.is_some() && (bend || header.units.is_some()) {

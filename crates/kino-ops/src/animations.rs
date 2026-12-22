@@ -2108,6 +2108,9 @@ pub fn add_layer_animation_with_context(
 
     let mut added: Animation = if let Some(raw_val) = raw_anim_opt {
         let mut defaulted = with_animation_defaults(raw_val);
+        if let Some(data) = defaulted.get_mut("data") {
+            *data = serde_json::json!(crate::data_lists::data_names(Some(data))?);
+        }
         if let Some(obj) = defaulted.as_object_mut()
             && let Some(raw_start) = obj.get("start").cloned()
             && raw_start.is_string()
@@ -2115,8 +2118,13 @@ pub fn add_layer_animation_with_context(
             let st = resolve_start_value(Some(&raw_start), timing)?;
             obj.insert("start".to_string(), Value::from(st));
         }
-        let parsed: Animation = serde_json::from_value(defaulted)
+        let mut parsed: Animation = serde_json::from_value(defaulted)
             .map_err(|e| OpsError::Operation(format!("Invalid animation: {e}")))?;
+        if let Animation::Effect(effect) = &mut parsed
+            && let Some(code) = &mut effect.code
+        {
+            *code = crate::data_lists::with_data_lines(code, &effect.data);
+        }
         with_animation_id(&parsed, anim_id)
     } else if op.get("effect").and_then(Value::as_str) == Some(PROGRAM_EFFECT) {
         let start = resolved_op_start.unwrap_or(0.0);

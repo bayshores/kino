@@ -577,6 +577,9 @@ pub struct EvaluatedEffect {
 pub struct ProgramCall {
     pub code: String,
     pub inputs: BTreeMap<String, String>,
+    /// The lists of numbers it reads, by their names in the code.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data: BTreeMap<String, String>,
     /// Scene seconds it starts at, and how long it runs.
     pub start: f64,
     pub duration: f64,
@@ -745,6 +748,7 @@ fn sample_effect(
             Box::new(ProgramCall {
                 code: code.clone(),
                 inputs: operation.inputs.clone(),
+                data: operation.data.clone(),
                 start: operation.start,
                 duration: operation.duration,
             })
@@ -970,6 +974,7 @@ fn create_effect_from(
         to,
         code: None,
         inputs: BTreeMap::new(),
+        data: BTreeMap::new(),
         keep_still: if effect.kind == EffectKind::Ranged {
             Some(effect.keep_still.unwrap_or(KeepStill::Both))
         } else {

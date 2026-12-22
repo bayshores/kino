@@ -975,3 +975,83 @@ fn reduced_motion_holds_a_program_draws_its_still_or_leaves_the_layer_alone() {
     let half = at(&draw(&mut comp, &wild, 1.5).expect("draws"), 160, 90);
     assert!(half[0] > 40 && half[2] > 40 && half[1] < 40, "{half:?}");
 }
+
+#[test]
+fn a_program_reads_a_list_by_row_and_as_a_path_and_a_new_list_is_a_new_picture() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    // A bar for each row (how high, how green), and a white line where the light is by now.
+    let code = "//! data bars\n//! data light\nfn paint(uv: vec2f) -> vec4f {
+        if (abs(uv.x - light_at(AT + time).y) < 0.02) { return vec4f(1.0); }
+        let i = i32(uv.x * f32(bars_len()));
+        return vec4f(0.0, bars(i).y, 0.0, 1.0) * step(1.0 - bars(i).x, uv.y);
+    }";
+    let mut doc = stage(code, &[]);
+    // The program calls it `bars`; the project calls it `heights`.
+    let Animation::Effect(fx) = &mut doc.scenes[0].layers[1].animations[0] else {
+        panic!("an effect");
+    };
+    fx.data.insert("bars".into(), "heights".into());
+    let none = draw(&mut comp, &doc, 1.0).expect_err("no such list");
+    assert!(none.to_string().contains("\"heights\""), "{none}");
+    // The path is out of order on purpose.
+    let light = vec![vec![2.0, 0.6], vec![0.0, 0.2], vec![3.0, 0.9]];
+    let heights = vec![vec![0.25, 1.0], vec![0.75, 1.0]];
+    doc.data_lists = Some(BTreeMap::from([
+        ("heights".to_string(), heights),
+        ("light".to_string(), light),
+    ]));
+    let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+    let bar =
+        |frame: &[u8], u: f32, v: f32| at(frame, 40 + (120.0 * u) as u32, 40 + (80.0 * v) as u32);
+    assert!(near(bar(&frame, 0.1, 0.5), [0, 0, 0]), "a low first bar");
+    assert!(near(bar(&frame, 0.1, 0.9), [0, 255, 0]));
+    assert!(near(bar(&frame, 0.8, 0.5), [0, 255, 0]), "a high second");
+    assert!(
+        near(bar(&frame, 0.4, 0.1), [255, 255, 255]),
+        "halfway from 0.2 to 0.6 at 1 s"
+    );
+    if let Some(lists) = &mut doc.data_lists {
+        lists.insert("heights".into(), vec![vec![1.0, 0.0], vec![0.0]]);
+    }
+    let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+    assert!(near(bar(&frame, 0.8, 0.9), [0, 0, 0]), "the bar is gone");
+
+    // A simulation sums the list up tick by tick, and starts over when the list changes.
+    let mut sum = stage(
+        "//! rate 10\n//! data push\nfn step(uv: vec2f) -> vec4f { return state(uv) + vec4f(push_at(AT + time).y, 0.0, 0.0, 0.0); }
+         fn paint(uv: vec2f) -> vec4f { return vec4f(state(uv).x, 0.0, 0.0, 1.0); }",
+        &[],
+    );
+    for (each, red) in [(0.05, 128), (0.02, 51)] {
+        sum.data_lists = Some(BTreeMap::from([(
+            "push".to_string(),
+            vec![vec![0.0, each]],
+        )]));
+        let frame = draw(&mut comp, &sum, 0.95).expect("draws");
+        let is = bar(&frame, 0.5, 0.5)[0];
+        assert!(is.abs_diff(red) <= 4, "{each} ten times: {is}, not {red}");
+    }
+}
+
+#[test]
+fn an_open_shutter_averages_the_painted_picture_over_the_frame() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    // An edge that crosses 40% of the card in one frame. `seen` would add up from look to look if
+    // each did not start fresh.
+    let edge = "var<private> seen: f32 = 0.0;
+        fn paint(uv: vec2f) -> vec4f { seen += 1.0; return vec4f(vec3f(step(uv.x, 0.5 + (time - 1.0) * 12.0) * seen), 1.0); }";
+    let mut look = |line: &str| {
+        let doc = stage(&format!("{line}\n{edge}"), &[]);
+        let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+        [0.2, 0.4, 0.6, 0.8].map(|u| at(&frame, 40 + (120.0 * u) as u32, 80)[0])
+    };
+    assert_eq!(look(""), [255, 255, 0, 0]);
+    let open = look("//! shutter 1");
+    assert_eq!((open[0], open[3]), (255, 0));
+    assert!(open[1].abs_diff(191) <= 22, "open 3/4 of it: {open:?}");
+    assert!(open[2].abs_diff(64) <= 22, "open 1/4 of it: {open:?}");
+    // Half as long: the edge does not reach as far. More looks are finer steps of the same blur.
+    assert_eq!(look("//! shutter 0.4"), [255, 255, 0, 0]);
+    let fine = look("//! shutter 1 32");
+    assert!(fine[1].abs_diff(191) <= 10, "{fine:?}");
+}

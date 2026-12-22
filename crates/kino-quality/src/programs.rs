@@ -780,7 +780,7 @@ fn key_of(document: &Document, view: &CheckView, rate: f64) -> u64 {
                 .hash(&mut hash);
         }
     }
-    serde_json::to_string(&document.extra)
+    serde_json::to_string(&(&document.extra, &document.data_lists))
         .unwrap_or_default()
         .hash(&mut hash);
     (view.scene_id.as_str(), rate.to_bits(), view.fps.to_bits()).hash(&mut hash);

@@ -1,4 +1,4 @@
-//! Main transactional editing dispatcher for all 55 `ENGINE_OPERATION_TYPES`.
+//! Main transactional editing dispatcher for all 56 `ENGINE_OPERATION_TYPES`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -52,13 +52,14 @@ use crate::transform::{
     ALIGNMENT_IDS, align_layers, alignment_frame, edit_layers, move_preset_animations,
 };
 
-/// All 55 supported `ENGINE_OPERATION_TYPES`.
+/// All 56 supported `ENGINE_OPERATION_TYPES`.
 pub const ENGINE_OPERATION_TYPES: &[&str] = &[
-    // Document ops (7)
+    // Document ops (8)
     "rename_project",
     "update_project",
     "waive_check",
     "unwaive_check",
+    "set_data",
     "color_filter",
     "add_scene",
     "create_component_from_layers",
@@ -1020,7 +1021,7 @@ fn apply_single_operation(
         OpsError::Operation("Each operation must have a string type.".to_string())
     })?;
 
-    // ---- 1. Document-level operations (7) ----
+    // ---- 1. Document-level operations (8) ----
     match op_type {
         "rename_project" => {
             let name = op.get("name").and_then(Value::as_str).ok_or_else(|| {
@@ -1042,6 +1043,16 @@ fn apply_single_operation(
             let next = without_waiver(document.check_waivers.as_deref(), op)?;
             document.check_waivers = if next.is_empty() { None } else { Some(next) };
             return Ok(());
+        }
+        "set_data" => {
+            let (Some(name), Some(rows)) = (op.get("name").and_then(Value::as_str), op.get("rows"))
+            else {
+                return Err(OpsError::Operation(
+                    "set_data needs name and rows: {name: \"bites\", rows: [[1.2, 300, 80], [1.9, 420, 95]]}; rows: null removes the list."
+                        .to_string(),
+                ));
+            };
+            return crate::data_lists::set_data(document, name, rows);
         }
         "color_filter" => {
             let steps = color_filter_steps(document, op)?;
@@ -2330,7 +2341,8 @@ pub fn apply_operations(
 
     let mut batch_entrances: Vec<BatchEntrance> = Vec::new();
     for (op_index, given) in operations.iter().enumerate() {
-        for expanded in song_piece_operations(&document, given) {
+        let given = crate::data_lists::keep_rows(&mut document, given)?;
+        for expanded in song_piece_operations(&document, &given) {
             let obj = expanded.as_object().ok_or_else(|| {
                 OpsError::Operation("Each operation must be an object.".to_string())
             })?;

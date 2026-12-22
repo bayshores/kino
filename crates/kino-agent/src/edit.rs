@@ -702,6 +702,18 @@ pub(crate) async fn apply_agent_ops_all(
             continue;
         }
         let op_type = op.get("type").and_then(Value::as_str).unwrap_or("");
+        // The number the agent used for this op, from 0, as a `fix` key counts them.
+        let number = sources.get(idx).copied().unwrap_or(idx);
+        // Rows written straight into `data` are saved as lists, so every op sees names only.
+        let kept = kino_ops::keep_rows(&mut working_doc, op);
+        let op = match &kept {
+            Ok(op) => op.as_ref(),
+            Err(e) => {
+                let refused = refuse("op_failed", number, op_type, e.to_string());
+                record_refusal(&mut refusals, &mut failed_ids, refused, op);
+                continue;
+            }
+        };
         // Layers deleted in a row go together: one may be read by another (a program's input, a
         // transition's other shot). When that fails, each is tried alone to name the one at fault.
         if is_delete(op) {
@@ -718,8 +730,6 @@ pub(crate) async fn apply_agent_ops_all(
                 continue;
             }
         }
-        // The number the agent used for this op, from 0, as a `fix` key counts them.
-        let number = sources.get(idx).copied().unwrap_or(idx);
         if referenced_ids(op).iter().any(|id| failed_ids.contains(*id)) {
             // Skip downstream ops referencing an earlier failed op to avoid cascade noise.
             for id in created_ids(op) {
@@ -1281,6 +1291,7 @@ pub(crate) async fn apply_agent_ops_all(
     if !refusals.is_empty() {
         return Err(refusals);
     }
+    block_notes.extend(crate::sound_code::follow_lists(svc, doc, &mut working_doc).await);
     // Nothing else to apply: refused as before, with the cut-out's answer.
     let put: std::collections::BTreeSet<usize> = waiting
         .iter()

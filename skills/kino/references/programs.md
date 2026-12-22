@@ -54,8 +54,9 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 `//! param heat 0..4 = 2` · `//! param ink color = #e23b1e` · `//! input clip` (another layer) ·
 `//! rate 60` · `//! steps 4` (runs per tick) · `//! scale 0.5` (state size against the scene) ·
 `//! history 24 every 0.04` (frames kept for `before` and `after`) · `//! lens 1500` (camera distance: small is wide) ·
-`//! blend add` · `//! keep layer` (the layer stays under its dots) · `//! spill` ·
-`//! sun`, `shadow`, `ball`, `focus`, `shutter`: light and lens for 3D, see [programs-3d](programs-3d.md)
+`//! data bites` (a [list of rows](data-lists.md): `bites(i)`, `bites_at(t)`; do not paste tables of numbers) ·
+`//! shutter 0.5` ([motion blur](programs-more.md) inside `paint`) · `//! blend add` · `//! keep layer` (the layer stays under its dots) · `//! spill` ·
+`//! sun`, `shadow`, `ball`, `focus`: light and lens for 3D, see [programs-3d](programs-3d.md)
 
 ## What it can read
 
@@ -106,7 +107,7 @@ sheet beside the layer as it is now, and saves nothing in the project:
   energy:0..1, readable:false, colors:["#e23b1e"], seed}` and `inputs:{other:"L3"}`. Take good ones
   further: `grow:{from:"V3"}` changes one part, `grow:{from:["V3","V7"]}` crosses two, `from:"now"`
   uses the layer's program. Then `inspect` the picked one and rewrite its code for this story.
-- An entry with `code` is a whole program (`params inputs start duration from easing` as in
+- An entry with `code` is a whole program (`params inputs data start duration from easing` as in
   `add_animation`). Without code it samples the program already on the layer. `[low, high]` is a
   range, a longer list or colors are choices, `count` is how many tries it makes (6).
 - `anim:"A3"` puts the codes in that program's place instead of on top of it. `times:[0.5,1.5,3]` picks

@@ -25,6 +25,7 @@ use crate::program_gpu::{
 };
 use crate::raster_cache::{MusicFrame, raster_grid};
 
+mod lists;
 mod past;
 
 /// How deep programs may read layers that run programs themselves.
@@ -252,6 +253,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
                 serde_json::to_string(&(
                     &doc.rhythm,
                     &doc.cues,
+                    &doc.data_lists,
                     doc.board.as_ref().map(|b| &b.music),
                 ))
                 .unwrap_or_default()
@@ -544,9 +546,14 @@ fn frame_of(
         .then(|| p.external?.music(p.doc_ctx?.1, p.time))
         .flatten()
         .unwrap_or(MusicFrame::REST);
+    let began = if is_change(call) {
+        p.time - seconds
+    } else {
+        call.start
+    };
     ProgramFrame {
         res: [w, h, 1.0 / w, 1.0 / h],
-        size: [size[0], size[1], 0.0, 0.0],
+        size: [size[0], size[1], 0.0, began as f32],
         axes: at.axes,
         to_canvas: at.to_canvas,
         to_local: at.to_local,
@@ -757,12 +764,14 @@ fn letter_job<'a, 'c: 'a>(
 /// Seconds a program's own shutter is open. When the scene already draws this frame several times,
 /// that is each time's own share, so nothing is blurred twice.
 fn shutter_of(p: &NodePassCtx<'_>, header: &Header) -> f32 {
-    if header.light.shutter <= 0.0 || p.opts.design {
+    // A painted picture's, or that of dots and surfaces: a program has one of them.
+    let open = header.light.shutter.max(header.open);
+    if open <= 0.0 || p.opts.design {
         return 0.0;
     }
     match p.shutter_share {
         Some(share) => share as f32,
-        None => header.light.shutter / 360.0 / p.opts.fps.max(1.0) as f32,
+        None => open / 360.0 / p.opts.fps.max(1.0) as f32,
     }
 }
 
@@ -861,6 +870,7 @@ fn run_steps(
     let mut sent = None;
     let mut before = rock::Before::default();
     let missed = p.raster_cache.missing;
+    let lists = lists::read_lists(p, node, call, header)?;
     for tick in first..=target {
         let seconds = tick as f64 / rate;
         let tree = tree_at(p, (began + seconds).max(0.0))?
@@ -877,7 +887,10 @@ fn run_steps(
         p.time = tree.time;
         p.camera = tree.camera.as_ref().map(|c| c.state);
         let mut frame = frame_of(p, then, fx_then, call, header, (seconds, tick), state);
-        let mut views = ProgramViews::default();
+        let mut views = ProgramViews {
+            lists: lists.clone(),
+            ..ProgramViews::default()
+        };
         let needs_layer = reads & ((1 << binding::LAYER) | (1 << binding::EDGE)) != 0;
         if needs_layer || reads & (1 << binding::DEPTH) != 0 {
             let layer = draw_own(p, enc, &tree, then, (fx, call))?;
@@ -1113,6 +1126,7 @@ pub(super) fn run(
     let mut frame = frame_of(p, node, fx, call, header, (fx.time, tick), state);
     let mut views = ProgramViews {
         layer: Some(cur.view.clone()),
+        lists: lists::read_lists(p, node, call, header)?,
         ..ProgramViews::default()
     };
     let mut dots = None;
@@ -1163,6 +1177,10 @@ pub(super) fn run(
     views.inks = store(p).ink_map(device, queue, enc, &views, program.draw_inks);
 
     if let Some(paint) = &ready.paint {
+        // When the scene draws this frame several times, those looks already blur it.
+        if header.open > 0.0 && p.shutter_share.is_none() {
+            frame.size[2] = shutter_of(p, header);
+        }
         let bind = store(p).bind(device, queue, &frame, &views);
         let slot = slot(p, node, fx, false);
         draw_full(enc, paint, &bind, &out.view, slot.as_ref());

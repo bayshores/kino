@@ -174,8 +174,9 @@ fn setting_words(settings: &Map<String, Value>, varied: &[(String, Vary)]) -> St
         .join(", ")
 }
 
-const ENTRY_FIELDS: [&str; 10] = [
-    "code", "grow", "params", "inputs", "name", "count", "start", "duration", "from", "easing",
+const ENTRY_FIELDS: [&str; 11] = [
+    "code", "grow", "params", "inputs", "data", "name", "count", "start", "duration", "from",
+    "easing",
 ];
 
 /// The tries of every entry, in the order given.
@@ -258,7 +259,7 @@ fn tries_of(
                 Some(on) => {
                     let mut change = json!({ "params": settings });
                     for key in [
-                        "code", "inputs", "name", "start", "duration", "from", "easing",
+                        "code", "inputs", "data", "name", "start", "duration", "from", "easing",
                     ] {
                         if let Some(value) = entry.get(key) {
                             change[key] = value.clone();
@@ -269,7 +270,7 @@ fn tries_of(
                 None => {
                     let mut op = json!({ "op": "add_animation", "effect": PROGRAM_EFFECT, "params": settings });
                     for key in [
-                        "code", "inputs", "name", "start", "duration", "from", "easing",
+                        "code", "inputs", "data", "name", "start", "duration", "from", "easing",
                     ] {
                         if let Some(value) = entry.get(key) {
                             op[key] = value.clone();

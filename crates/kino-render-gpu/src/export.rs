@@ -761,7 +761,7 @@ where
                 total_segments = plan.len();
                 let scene_hash = format!(
                     "{}{}",
-                    stable_scene_fingerprint(scene, width, height, fps),
+                    stable_scene_fingerprint(&job.document, scene, width, height, fps),
                     job.options.quality_key()
                 );
                 let mut seg_paths = Vec::with_capacity(plan.len());
@@ -1042,12 +1042,17 @@ fn spawn_pipe_with_fallback(
 }
 
 fn stable_scene_fingerprint(
+    doc: &kino_schema::Document,
     scene: &kino_schema::Scene,
     width: u32,
     height: u32,
     fps: f64,
 ) -> String {
-    let serialized = serde_json::to_string(scene).unwrap_or_default();
+    let mut serialized = serde_json::to_string(scene).unwrap_or_default();
+    // What its programs read is part of the picture.
+    if let Some(lists) = &doc.data_lists {
+        serialized += &serde_json::to_string(lists).unwrap_or_default();
+    }
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in serialized.as_bytes() {
         hash ^= *b as u64;

@@ -1,4 +1,4 @@
-//! `make_sound {name, code, dur, at?, inputs?, watch?, params?}`: a sound the agent writes as
+//! `make_sound {name, code, dur, at?, inputs?, watch?, params?, data?}`: a sound the agent writes as
 //! JavaScript, made sample by sample in the script sandbox (no network, no files, fixed random
 //! numbers), so a video's sounds need not come from a list.
 //!
@@ -8,7 +8,7 @@
 //! -> an audio layer at `at`. The code stays on the layer (`soundCode`), so the same name with
 //! new params makes it again, and the same call gives the file made before.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -25,7 +25,7 @@ use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver, assign_codes};
 use crate::stage_media::StageMedia;
 
-pub const HELP: &str = "make_sound {name, code, dur, at?, volume?, inputs?:{key: layer|media | {layer|media, from?, to?}}, watch?: true|layer, params?:{key: number}}: a sound you write as JavaScript. code defines sample(t), called 48000 times a second in order and giving a number (-1 to 1) or [left, right], or sound(L, R), which fills both channels itself. In reach: SR, DUR, params by name, inputs by name as recordings (bell(t) is the sound at t s; bell.dur), beats, bars and cues.<name> in the sound's own seconds, and with watch pic(t): {light, motion, x, y, warm} of the picture (or of one layer) at that moment, so the sound does what the picture does. The same name again replaces the sound; leave code out to keep it and change params. library {topic:\"guide\", name:\"sound-code\"} has the kit (modes, string, convolve, room, filters) and examples.";
+pub const HELP: &str = "make_sound {name, code, dur, at?, volume?, inputs?:{key: layer|media | {layer|media, from?, to?}}, watch?: true|layer, params?:{key: number}, data?:[list]}: a sound you write as JavaScript. code defines sample(t), called 48000 times a second in order and giving a number (-1 to 1) or [left, right], or sound(L, R), which fills both channels itself. In reach: SR, DUR, params by name, inputs by name as recordings (bell(t) is the sound at t s; bell.dur), data lists by name (bites[i], bites_at(AT + t)), beats, bars and cues.<name> in the sound's own seconds, and with watch pic(t): {light, motion, x, y, warm} of the picture (or of one layer) at that moment, so the sound does what the picture does. The same name again replaces the sound; leave code out to keep it and change params. library {topic:\"guide\", name:\"sound-code\"} has the kit (modes, string, convolve, room, filters) and examples.";
 
 const KIT: &str = include_str!("sound_code/kit.js");
 const RATE: u32 = 48_000;
@@ -38,6 +38,8 @@ const ROW: usize = 2048;
 const LIMIT_MS: u64 = 30_000;
 /// The field on an audio layer that keeps the call which made its sound.
 const KEPT: &str = "soundCode";
+/// In it, which rows the sound was made from.
+const ROWS: &str = "rows";
 
 /// Chooses the new layer's id and turns the layers it names into ids.
 pub(crate) fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
@@ -109,6 +111,7 @@ pub(crate) async fn apply(
             }
         })
         .transpose()?;
+    let name = old.map_or(name, |layer| layer.name.clone());
     let before = old.and_then(|l| l.extra.get(KEPT));
     let given = |key: &str| {
         op.get(key)
@@ -156,6 +159,8 @@ pub(crate) async fn apply(
     }
     let inputs = given("inputs").unwrap_or(json!({}));
     let tapes = read_inputs(svc, scene, &inputs)?;
+    let data = kino_ops::data_names(given("data").as_ref()).map_err(|e| e.to_string())?;
+    let lists = rows_of(doc, scene, &data)?;
     let names: Vec<&String> = params.keys().chain(tapes.keys()).collect();
     if let Some(bad) = names.iter().find(|n| !is_word(n)) {
         return Err(format!(
@@ -170,7 +175,15 @@ pub(crate) async fn apply(
         }
         None => None,
     };
-    let (script, first_line) = script(doc, &code, &params, &tapes, picture.as_deref(), at, dur);
+    let (script, first_line) = script(
+        doc,
+        &code,
+        &params,
+        &tapes,
+        &lists,
+        picture.as_deref(),
+        (at, dur),
+    );
 
     let mut hash = Sha256::new();
     hash.update(&script);
@@ -216,8 +229,12 @@ pub(crate) async fn apply(
     let file = svc.media().media_path(&record.id);
     notes.push(heard(svc, file, at, dur).await);
 
-    let kept =
+    let mut kept =
         json!({ "code": code, "dur": dur, "params": params, "inputs": inputs, "watch": watch });
+    if !data.is_empty() {
+        kept["data"] = json!(data);
+        kept[ROWS] = json!(key_of(&lists));
+    }
     let mut next = place(doc, op, scene, old, &name, &record, at, dur)?;
     let layer = (next.scenes.iter_mut())
         .filter(|s| s.id == scene_id)
@@ -230,6 +247,80 @@ pub(crate) async fn apply(
         document: next,
         notes: vec![format!("sound \"{name}\": {}", notes.join(" | "))],
     })
+}
+
+type Lists = BTreeMap<String, Vec<Vec<f64>>>;
+
+/// The rows of each list a sound reads, by the name its code uses.
+fn rows_of(
+    doc: &Document,
+    scene: &Scene,
+    data: &BTreeMap<String, String>,
+) -> Result<Lists, String> {
+    let read = |(name, list): (&String, &String)| {
+        let rows = doc.data_rows(&scene.id, list).ok_or_else(|| {
+            let missing = kino_ops::missing_list(doc, name, list);
+            format!("The sound reads {missing}")
+        })?;
+        Ok((name.clone(), rows.into_owned()))
+    };
+    data.iter().map(read).collect()
+}
+
+fn key_of(lists: &Lists) -> String {
+    let digest = Sha256::digest(json!(lists).to_string());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The lists the programs and the made sounds of `scene` read.
+pub(crate) fn lists_read(scene: &Scene) -> BTreeSet<String> {
+    let mut lists = kino_ops::lists_read(scene);
+    for layer in &scene.layers {
+        let data = layer.extra.get(KEPT).and_then(|kept| kept.get("data"));
+        lists.extend(kino_ops::data_names(data).unwrap_or_default().into_values());
+    }
+    lists
+}
+
+/// Makes each sound again whose lists are not the rows it was made from.
+pub(crate) async fn follow_lists(
+    svc: &AgentService,
+    before: &Document,
+    doc: &mut Document,
+) -> Vec<String> {
+    let mut stale = Vec::new();
+    for scene in &doc.scenes {
+        for layer in &scene.layers {
+            let Some(made_from) = layer.extra.get(KEPT).and_then(|kept| kept.get(ROWS)) else {
+                continue;
+            };
+            let data = kino_ops::data_names(layer.extra[KEPT].get("data")).unwrap_or_default();
+            let now = rows_of(doc, scene, &data);
+            // Rows that were already gone, or already new, before this edit were told then.
+            let was = rows_of(before, scene, &data);
+            if now
+                .as_ref()
+                .is_ok_and(|rows| json!(key_of(rows)) != *made_from)
+                || (now.is_err() && was.is_ok())
+            {
+                stale.push((
+                    layer.name.clone(),
+                    json!({ "sceneId": scene.id, "name": layer.id }),
+                ));
+            }
+        }
+    }
+    let mut notes = Vec::new();
+    for (name, op) in stale {
+        match Box::pin(apply(svc, doc, &op, None)).await {
+            Ok(made) => {
+                *doc = made.document;
+                notes.extend(made.notes);
+            }
+            Err(e) => notes.push(format!("sound \"{name}\" stays as it was. {e}")),
+        }
+    }
+    notes
 }
 
 /// Puts the made file on the timeline: a new audio layer, or the sound of the one it replaces.
@@ -412,7 +503,8 @@ async fn watched(
             *kept = scene.clone();
         }
     }
-    let text = serde_json::to_string(&(&doc.scenes, &hide, at, dur)).unwrap_or_default();
+    let text =
+        serde_json::to_string(&(&doc.scenes, &doc.data_lists, &hide, at, dur)).unwrap_or_default();
     let key = format!("{:x}", Sha256::digest(text));
     let kept = || WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, seen)) = kept().iter().find(|(k, _)| *k == key) {
@@ -491,9 +583,9 @@ fn script(
     code: &str,
     params: &Map<String, Value>,
     tapes: &BTreeMap<String, Tape>,
+    lists: &Lists,
     picture: Option<&[Seen]>,
-    at: f64,
-    dur: f64,
+    (at, dur): (f64, f64),
 ) -> (String, usize) {
     let mut js = format!("const SR = {RATE}, DUR = {dur}, AT = {at};\n{KIT}");
     let (mut beats, mut bars) = (Vec::new(), Vec::new());
@@ -534,13 +626,17 @@ fn script(
         );
     }
     // Given as arguments, so a param may be called what the kit calls something of its own.
-    let given: Vec<String> = (tapes.keys().cloned())
-        .chain(
-            params
-                .iter()
-                .map(|(name, value)| format!("{name} = {value}")),
-        )
-        .collect();
+    let given: Vec<String> =
+        (tapes.keys().cloned())
+            .chain(
+                params
+                    .iter()
+                    .map(|(name, value)| format!("{name} = {value}")),
+            )
+            .chain(lists.iter().map(|(name, rows)| {
+                format!("{name} = {}, {name}_at = __path({name})", json!(rows))
+            }))
+            .collect();
     let _ = writeln!(js, "function __code({}) {{", given.join(", "));
     let names: Vec<&String> = tapes.keys().collect();
     let first_line = js.lines().count() + 1;
@@ -556,6 +652,17 @@ fn script(
 /// Runs the code and draws its samples: a first row that holds the peak, then left and right in
 /// turn, one 24-bit number per pixel.
 const RUN: &str = r#"
+function __path(rows) {
+  const sorted = rows.slice().sort((a, b) => a[0] - b[0]), last = sorted.length - 1;
+  return (t) => {
+    let low = 0, high = last;
+    while (low < high) { const mid = (low + high + 1) >> 1; if (sorted[mid][0] <= t) low = mid; else high = mid - 1; }
+    const a = sorted[low];
+    if (low === last || t <= a[0]) return a;
+    const b = sorted[low + 1], f = (t - a[0]) / (b[0] - a[0]);
+    return a.map((v, i) => v + ((b[i] ?? 0) - v) * f);
+  };
+}
 function __tape(bytes) {
   const pcm = new Int16Array(bytes), n = pcm.length >> 1, L = new Float32Array(n), R = new Float32Array(n);
   for (let i = 0; i < n; i += 1) { L[i] = pcm[i * 2] / 32768; R[i] = pcm[i * 2 + 1] / 32768; }
@@ -877,8 +984,9 @@ mod tests {
                     .collect(),
             },
         )]);
+        let lists = BTreeMap::from([("bites".to_string(), vec![vec![0.0, 0.25], vec![0.1, 0.75]])]);
         let models = vec![("bell".to_string(), tapes["bell"].pcm.clone())];
-        let (js, line) = script(&doc, code, &params, &tapes, picture, 0.0, 0.1);
+        let (js, line) = script(&doc, code, &params, &tapes, &lists, picture, (0.0, 0.1));
         run(js, line, 4800, models).map(|(samples, _)| samples)
     }
 
@@ -922,6 +1030,12 @@ mod tests {
             assert!((left - n as f64 / 4800.0).abs() < 1e-6, "{n}: {left}");
             assert!((right + n as f64 / 32768.0).abs() < 1e-6, "{n}: {right}");
         }
+        // A list by row, and as a path over time.
+        let listed = "function sample(t) { return [bites[1][1], bites_at(t)[1]]; }";
+        let samples = made(listed, json!({}), None).expect("a list");
+        let (row, path) = (samples[4800], samples[4801]);
+        assert!((f64::from(row) / 8_388_607.0 - 0.75).abs() < 1e-6, "{row}");
+        assert!((f64::from(path) / 8_388_607.0 - 0.5).abs() < 1e-6, "{path}");
         // The picture drives the sound: silent while nothing moves, then as loud as the motion.
         let seen = [[0.0; 5], [0.0; 5], [0.0; 5], [0.0, 0.8, 0.5, 0.5, 0.0]];
         let samples = made(
@@ -949,11 +1063,14 @@ mod tests {
             None,
         );
         assert!(blown.expect_err("not a number").contains("from 0.050 s on"));
-        let guide = include_str!("../../../skills/kino/references/sound-code.md");
+        let guide = concat!(
+            include_str!("../../../skills/kino/references/sound-code.md"),
+            include_str!("../../../skills/kino/references/data-lists.md")
+        );
         let examples: Vec<&str> = (guide.split("```js\n").skip(1))
             .filter_map(|rest| rest.split("```").next())
             .collect();
-        assert_eq!(examples.len(), 4);
+        assert_eq!(examples.len(), 5);
         for code in examples {
             if let Err(e) = made(code, json!({ "push": 2 }), Some(&seen)) {
                 panic!("{e}\n{code}");
@@ -994,7 +1111,8 @@ mod tests {
                 .await
                 .expect("read");
             let layers = saved.expect("saved").document.scenes[0].layers.clone();
-            (made.text, layers)
+            let said = format!("{}\nnext: {}", made.text, made.next.unwrap_or_default());
+            (said, layers)
         };
         let code = "const o = osc(); function sample(t) { return o(high) * hit(t, 0, 0.01, 0.2); }";
         let (said, layers) = edit(json!({ "op": "make_sound", "name": "ping", "at": 0.5,
@@ -1010,11 +1128,7 @@ mod tests {
         let look = json!({ "project": project, "mode": "audio", "to": 2 });
         let caller = CallerContext::for_channel("test");
         let drawn = (svc.call(ToolVerb::Look, look, caller).await).expect("look");
-        assert!(
-            drawn.text.contains("1 sharp starts: 0.5 s"),
-            "{}",
-            drawn.text
-        );
+        assert!(drawn.text.contains("1 sharp starts: 0.5"), "{}", drawn.text);
         assert!(drawn.data["images"][0]["data"].is_string());
 
         // The code and the place stay; the file is a new one.
@@ -1023,6 +1137,27 @@ mod tests {
         assert_eq!((layers.len(), &layers[0].id), (1, &first.id));
         assert_eq!(layers[0].media_start, 0.5);
         assert_ne!(layers[0].src, first.src);
+
+        // Rows written in the call are kept as a list; new rows make the sound again.
+        let clicks = "function sample(t) { return bites.reduce((s, [at]) => s + hit(AT + t, at, 0.001, 0.05), 0) * 0.5; }";
+        let (_, layers) = edit(
+            json!({ "op": "make_sound", "name": "clicks", "at": 1, "dur": 1,
+            "data": { "bites": [[1.2, 300], [1.6, 420]] }, "code": clicks }),
+        )
+        .await;
+        let was = layers
+            .iter()
+            .find(|l| l.name == "clicks")
+            .expect("clicks")
+            .clone();
+        let (said, layers) =
+            edit(json!({ "op": "set_data", "name": "bites", "rows": [[1.4, 300]] })).await;
+        assert!(said.contains("sound \"clicks\""), "{said}");
+        let now = layers.iter().find(|l| l.name == "clicks").expect("clicks");
+        assert_ne!(now.src, was.src);
+        let (said, _) =
+            edit(json!({ "op": "set_cues", "cues": [{ "name": "a", "time": 1 }] })).await;
+        assert!(!said.contains("sound \"clicks\""), "made once: {said}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

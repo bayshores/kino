@@ -124,6 +124,7 @@ pub fn parse_document_value(raw: Value) -> Result<Document, SchemaError> {
 
     // Document-level quality fields, shutterAngle, brands, board, sources, fps.
     normalize_quality_document_fields(doc)?;
+    crate::data_lists::normalize_data_lists(doc)?;
     normalize_shutter_angle(doc, "document.shutterAngle")?;
     if let Some(Value::Array(scenes_arr)) = doc.get_mut("scenes") {
         for (idx, s) in scenes_arr.iter_mut().enumerate() {
@@ -1659,7 +1660,7 @@ fn normalize_program(
     path: &str,
 ) -> Result<(), SchemaError> {
     if !is_program {
-        for field in ["code", "inputs"] {
+        for field in ["code", "inputs", "data"] {
             if anim.get(field).is_some_and(|v| !v.is_null()) {
                 return Err(SchemaError::validation(
                     format!("{path}.{field}"),
@@ -1680,6 +1681,22 @@ fn normalize_program(
             format!("{path}.code"),
             "must hold the program",
         ));
+    }
+    match anim.get("data") {
+        None | Some(Value::Null) => {
+            anim.remove("data");
+        }
+        Some(Value::Object(lists)) => {
+            for (name, list) in lists {
+                require_string(Some(list), &format!("{path}.data.{name}"), 128)?;
+            }
+        }
+        Some(_) => {
+            return Err(SchemaError::validation(
+                format!("{path}.data"),
+                "must be an object of names and lists",
+            ));
+        }
     }
     match anim.get("inputs") {
         None | Some(Value::Null) => {
