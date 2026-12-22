@@ -368,6 +368,8 @@ pub struct KinoWorkspaceView {
     page_grow_anim: AnimatedFloat,
     /// A new video's prompt, rising from the prompt box into the Notes panel while it grows.
     page_grow_note: Option<String>,
+    /// The last export asked for (label, format, quality), to try the same again.
+    last_export: Option<(String, String, String)>,
     /// Where that note lands (the top of the side panel), set by the layout while it grows.
     page_grow_note_to: Option<gpui::Bounds<gpui::Pixels>>,
     redo_popover_anim: AnimatedFloat,
@@ -585,6 +587,7 @@ impl KinoWorkspaceView {
             page_grow_left: None,
             page_grow_anim: AnimatedFloat::settled(1.0, MotionSpec::PAGE_GROW),
             page_grow_note: None,
+            last_export: None,
             page_grow_note_to: None,
             redo_popover_anim: AnimatedFloat::settled(
                 if initial_redo_open { 1.0 } else { 0.0 },
@@ -711,6 +714,17 @@ impl KinoWorkspaceView {
     /// Starts an export and shows its progress pill. Without the engine nothing would ever
     /// finish, so it says so instead of showing a pill that stays at 5%.
     fn begin_render(&mut self, label: String, format: String, quality: String) {
+        self.begin_render_to(label, format, quality, None);
+    }
+
+    /// As `begin_render`, into the file `out` (without a format's ending) when one is given.
+    fn begin_render_to(
+        &mut self,
+        label: String,
+        format: String,
+        quality: String,
+        out: Option<String>,
+    ) {
         if self.engine_off() {
             return;
         }
@@ -719,7 +733,21 @@ impl KinoWorkspaceView {
             progress_pct: 5,
             eta_label: "Starting".to_string(),
         });
-        self.send_bridge_cmd(UiCommand::StartRender { format, quality });
+        self.last_export = Some((
+            self.state
+                .voice
+                .active_render
+                .as_ref()
+                .map(|render| render.format_label.clone())
+                .unwrap_or_default(),
+            format.clone(),
+            quality.clone(),
+        ));
+        self.send_bridge_cmd(UiCommand::StartRender {
+            format,
+            quality,
+            out,
+        });
     }
 
     /// True when the video and its controls are showing. Keys that play, step, undo, export
@@ -5673,6 +5701,11 @@ impl KinoWorkspaceView {
         }
         self.state.status_flash = Some("Stopped agent.".to_string());
         self.send_bridge_cmd(UiCommand::StopAgent);
+        // Stop means everyone: a team works beside the agent of the conversation.
+        if crate::swarm_sheet::active_swarm_count(&self.state) > 0 {
+            self.state.swarm_steer_target = None;
+            self.send_bridge_cmd(UiCommand::StopAllSwarm);
+        }
     }
 
     fn open_rewind_picker(&mut self, direct_message_id: Option<String>) {
@@ -8172,6 +8205,7 @@ mod tests {
         let mut state = AppState::demo_populated();
         state.settings.reduce_motion = true;
         state.drawer_open = true;
+        state.crew.clear();
         state.drawer_tab = DrawerTab::Activity;
         state.studying.found = vec![crate::state::FoundRef {
             id: "yt:c".into(),
@@ -8191,9 +8225,9 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("enter").expect("enter"),
             });
         };
-        // Tab passes Export, Pause and Stop, then reaches Use, and Return presses it; the
-        // next Tab reaches No.
-        press("tab tab tab tab enter", cx);
+        // Tab passes the title, Export, Pause, Stop, Frame notes and Edits, then reaches Use,
+        // and Return presses it; the next Tab reaches No.
+        press("tab tab tab tab tab tab tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
         press("tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));

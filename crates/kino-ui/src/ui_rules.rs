@@ -987,11 +987,8 @@ mod tests {
         );
         assert!(!check_corner_frame_brackets_svg("corners.svg", bad_four_l_svg).is_empty());
         assert!(
-            !check_corner_frame_brackets_rs(
-                "desk_wordmark.rs",
-                "raw.replace(\"{TICK}\", \"#fff\")"
-            )
-            .is_empty()
+            !check_corner_frame_brackets_rs("lettering.rs", "raw.replace(\"{TICK}\", \"#fff\")")
+                .is_empty()
         );
         assert!(
             !check_corner_frame_brackets_rs("desk_view.rs", "let s = \"\u{250c} title \u{2518}\";")

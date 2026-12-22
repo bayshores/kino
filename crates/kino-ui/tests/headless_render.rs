@@ -107,11 +107,6 @@ fn main() {
         multi_prompt_queue_and_steer_renders_cleanly_dark_and_light(keep.as_deref());
         return;
     }
-    if let Some(dir) = std::env::var_os("KINO_WORDMARK_QA_DIR") {
-        let out_dir = PathBuf::from(dir);
-        kino_ui::capture_wordmark_qa_pngs(&out_dir);
-        return;
-    }
     if let Some(dir) = std::env::var_os("KINO_LETTERING_QA_DIR") {
         kino_ui::lettering::capture_lettering_qa_pngs(&PathBuf::from(dir));
         return;
