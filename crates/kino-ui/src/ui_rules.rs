@@ -177,10 +177,6 @@ mod tests {
             "PointAgentModels",
             "agent menu keeps one size: headless_render steady:agent-menu",
         ),
-        (
-            "HoverControl",
-            "top bar names float below the buttons and take no room",
-        ),
         ("HoverTool", "the tool card badge is absolutely placed"),
     ];
 

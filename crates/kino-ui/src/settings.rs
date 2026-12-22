@@ -922,7 +922,7 @@ pub(crate) fn sapphire_switch(
 ) -> Stateful<Div> {
     let key = id.into();
     let target = if checked { 1.0 } else { 0.0 };
-    let now = Instant::now();
+    let now = crate::motion::now();
     let (slide_t, still_running) = SETTINGS_SWITCH_ANIMS.with(|cell| {
         let mut map = cell.borrow_mut();
         map.sync_target(&key, target, reduce_motion);
@@ -972,7 +972,7 @@ thread_local! {
 pub(crate) fn copy_path_button(theme: &KinoTheme) -> Stateful<Div> {
     let copied = PATH_COPIED_AT
         .with(|cell| cell.get())
-        .is_some_and(|at| at.elapsed() < COPIED_HOLD);
+        .is_some_and(|at| crate::motion::since(at) < COPIED_HOLD);
     let glass = OpticalMaterial::LiquidGlass {
         sheet: false,
         over_stage: false,
@@ -1010,7 +1010,7 @@ pub(crate) fn copy_path_button(theme: &KinoTheme) -> Stateful<Div> {
 
 /// Marks the path as copied now and redraws once the "Copied" words are due to go back.
 pub(crate) fn note_path_copied(window: &mut Window, cx: &mut App) {
-    PATH_COPIED_AT.with(|cell| cell.set(Some(Instant::now())));
+    PATH_COPIED_AT.with(|cell| cell.set(Some(crate::motion::now())));
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(COPIED_HOLD).await;

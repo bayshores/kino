@@ -838,7 +838,7 @@ impl Element for SpatialTableMotion {
                     &incoming,
                     &latest_subtitle,
                     requested_wordmark,
-                    Instant::now(),
+                    crate::motion::now(),
                 );
                 let goal = Rc::clone(&st.goal);
                 ((pose, goal, running), st)
@@ -1703,7 +1703,7 @@ mod tests {
     #[test]
     fn spatial_motion_animates_with_stationary_mouse_and_halts_on_idle_and_reduce_motion() {
         let mut st = SpatialMotionState::default();
-        let t0 = Instant::now();
+        let t0 = crate::motion::now();
         let sample = vec![StreamArtifact::NoteSlip {
             key: "n1".into(),
             title: "Searching library".into(),

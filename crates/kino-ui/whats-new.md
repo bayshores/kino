@@ -7,6 +7,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 
 ## 2026-12-21
 
+- The film fills the window, with one panel beside it
 - One soft light behind every page follows the work.
 - Slower, softer moves for pages, panels and Settings.
 - New, narrower letters across the whole app.

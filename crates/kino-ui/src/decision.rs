@@ -158,6 +158,153 @@ pub fn render_decision_with_focus(
         .into_any_element()
 }
 
+/// An open question in the side panel, while the video stays on the stage: the question, then a
+/// full width button for every answer.
+pub fn render_panel_question(
+    decision: &DecisionPayload,
+    theme: &KinoTheme,
+    note_focused: bool,
+    on_event: &StageEventHandler,
+) -> Div {
+    let ink = crate::cinema::ink(theme);
+    let answer = |id: SharedString, label: String, event: StageEvent| {
+        let on_event = on_event.clone();
+        crate::cinema::button(id, label, theme)
+            .answer()
+            .wide()
+            .on_click(move |_, _, _| on_event(event.clone()))
+    };
+    let worded = |label: &Option<String>, or: &str| {
+        label
+            .clone()
+            .filter(|words| !words.trim().is_empty())
+            .unwrap_or_else(|| or.to_string())
+    };
+
+    let mut column = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .text_color(ink)
+        .child(
+            div()
+                .pb(px(6.0))
+                .text_size(px(22.0))
+                .line_height(px(28.0))
+                .font_weight(FontWeight::BOLD)
+                .child(decision.question.clone()),
+        );
+    let words = |text: String| div().pb(px(6.0)).text_size(px(14.0)).child(text);
+    if let (Some(from), Some(to)) = (decision.span_start_secs, decision.span_end_secs) {
+        column = column.child(words(format!(
+            "From {} to {}",
+            format_precise_short_time(from),
+            format_precise_short_time(to)
+        )));
+    }
+    if let Some(detail) = decision
+        .context_detail
+        .clone()
+        .filter(|detail| !detail.trim().is_empty())
+    {
+        column = column.child(words(detail));
+    }
+
+    if decision.kind == DecisionKind::TryQuestion {
+        for (idx, option) in decision.options.iter().enumerate() {
+            column = column.child(answer(
+                SharedString::from(format!("decision-answer-{}", option.id)),
+                option.title.clone(),
+                StageEvent::PickDecisionOption(idx),
+            ));
+            if !option.detail.trim().is_empty() {
+                column = column.child(words(option.detail.clone()).px(px(18.0)));
+            }
+        }
+        column = column.child(answer(
+            "decision-q-your-call".into(),
+            "Let Agent decide".to_string(),
+            StageEvent::DecisionYourCall,
+        ));
+        if let Some(label) = &decision.reject_label
+            && !label.trim().is_empty()
+        {
+            column = column.child(answer(
+                "decision-q-reject".into(),
+                label.clone(),
+                StageEvent::RejectDecision,
+            ));
+        }
+        return column;
+    }
+
+    let approval = decision.kind == DecisionKind::Approval;
+    let primary = Some(decision.primary_label.clone());
+    let primary = worded(&primary, if approval { "Allow once" } else { "Approve" });
+    let second = worded(
+        &decision.secondary_label,
+        if approval {
+            "Always allow"
+        } else {
+            "Approve with note"
+        },
+    );
+    let reject = worded(
+        &decision.reject_label,
+        if approval { "Not yet" } else { "Redo" },
+    );
+    let on_note = on_event.clone();
+    let note = crate::cinema::slab(crate::cinema::SlabTone::Shade, theme)
+        .id("decision-note-input")
+        .w_full()
+        .min_h(px(44.0))
+        .rounded(px(12.0))
+        .px(px(14.0))
+        .py(px(11.0))
+        .flex()
+        .items_center()
+        .cursor_text()
+        .text_size(px(14.0))
+        .on_click(move |_, _, _| on_note(StageEvent::FocusDecisionNote))
+        .child(render_editable_line(
+            &decision.note_text,
+            "Add a note",
+            note_focused,
+            ink,
+            theme,
+        ));
+    column = column
+        .child(note)
+        .child(answer(
+            "decision-approve".into(),
+            primary,
+            StageEvent::ApproveDecision { with_note: false },
+        ))
+        .child(answer(
+            "decision-secondary".into(),
+            second,
+            if approval {
+                StageEvent::AlwaysAllowDecision
+            } else {
+                StageEvent::ApproveDecision { with_note: true }
+            },
+        ))
+        .child(answer(
+            "decision-stop-reject".into(),
+            reject,
+            StageEvent::RejectDecision,
+        ));
+    if approval {
+        column = column.child(answer(
+            "decision-never".into(),
+            "Never".to_string(),
+            StageEvent::NeverAllowDecision,
+        ));
+    }
+    column
+}
+
 fn render_empty_decision_fallback(
     theme: &KinoTheme,
     fonts: &BundledFonts,

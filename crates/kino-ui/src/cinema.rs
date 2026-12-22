@@ -262,7 +262,7 @@ fn lit(
     let state = window.use_keyed_state("light", cx, |_, _| Lit::new(rest, glow));
     let reduce_motion = motion_reduced(cx);
     let (frame, place) = state.update(cx, |lit, _| {
-        let frame = lit.step(rest, glow, Instant::now(), reduce_motion);
+        let frame = lit.step(rest, glow, crate::motion::now(), reduce_motion);
         (frame, lit.bounds.clone())
     });
     if frame.moving {
@@ -933,7 +933,7 @@ mod tests {
             size: size(px(200.0), px(40.0)),
         });
         lit.pointer = Some(point(px(250.0), px(120.0)));
-        let mut now = Instant::now();
+        let mut now = crate::motion::now();
         let mut run = |lit: &mut Lit, over: bool, frames: u32| {
             lit.hovered = over;
             let mut last = lit.step(0.0, hex(REST_GLOW), now, false);

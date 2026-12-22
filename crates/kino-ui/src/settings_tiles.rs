@@ -1900,9 +1900,9 @@ where
     );
     // The mark turns only while kino checks or downloads; it rests otherwise.
     let turn = if checking {
-        let from = SPIN_FROM.with(|c| *c.get().get_or_insert_with(Instant::now));
+        let from = SPIN_FROM.with(|c| *c.get().get_or_insert_with(crate::motion::now));
         SPIN_FROM.with(|c| c.set(Some(from)));
-        (from.elapsed().as_secs_f32() * 0.8).fract()
+        (crate::motion::since(from).as_secs_f32() * 0.8).fract()
     } else {
         SPIN_FROM.with(|c| c.set(None));
         0.0

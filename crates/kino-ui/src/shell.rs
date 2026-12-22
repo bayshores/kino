@@ -33,12 +33,11 @@ use tokio::sync::mpsc;
 
 use crate::drawer::DrawerEvent;
 use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
+use crate::light_field::Melt;
 use crate::live_bridge::{LiveDesktopBridge, LiveEvent, UiCommand};
-use crate::motion::{
-    AnimatedChannelMap, AnimatedFloat, MotionSpec, SurfaceReveal, sample_overlay_motion,
-};
+use crate::motion::{AnimatedFloat, MotionSpec, SurfaceReveal, sample_overlay_motion};
 use crate::new_video::{PromptFocusHandler, locate_stage_theme_loop_path};
-use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_with_fullscreen};
+use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_moving};
 use crate::projects::{ProjectsEvent, render_projects_with_focus};
 use crate::settings::{SettingsEvent, render_settings_with};
 use crate::stage::{StageEvent, StageEventHandler};
@@ -66,7 +65,7 @@ use crate::tool_browser::{
     CLIP_REST, CLIP_STEP, ToolClip, browser_columns, find_tool, matching_tools, message_with_tools,
     move_cursor,
 };
-use crate::topbar::{TopbarEvent, TopbarHoverState, render_topbar_interactive};
+use crate::topbar::{TopbarEvent, render_page_strip};
 
 // Parts of this view, in flat files beside this one: `ui_rules` reads only the files right in
 // `src/`, so a `shell/` folder would skip its rules.
@@ -83,8 +82,9 @@ mod side;
 #[path = "shell_timeline.rs"]
 mod timeline;
 
+use layout::SIDE_BY_SIDE_W;
 pub use pages::HOME_PROMPT_PLACE;
-use pages::{PageGrowFrom, page_of};
+use pages::{PageGrowFrom, page_key_of};
 use timeline::SHOT_STRIP_TOTAL_H;
 
 actions!(kino_shell, [GoCrewOrAgents]);
@@ -246,7 +246,7 @@ pub struct KinoWorkspaceView {
     painter: Option<StagePainter>,
     frame_task: Option<Task<()>>,
     /// The frame asked for last: document count, frame number, drawn size and melted edges.
-    last_ask: Option<(u64, u64, (u32, u32), bool)>,
+    last_ask: Option<(u64, u64, (u32, u32), Melt)>,
     /// Pictures no longer shown, given back to the graphics chip with the next frame.
     retired_images: Vec<Arc<RenderImage>>,
     /// The soft light behind everything (see `shell_light.rs`).
@@ -326,8 +326,10 @@ pub struct KinoWorkspaceView {
     last_play_action_at: Option<Instant>,
     last_step_action_at: Option<Instant>,
     last_undo_action_at: Option<Instant>,
-    last_page_key: (AppScreen, StageMode),
-    last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool, String),
+    /// The page on screen, and whether it is Home: a question or a chosen view on the stage
+    /// is not another page.
+    last_page_key: (AppScreen, bool),
+    last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool),
     last_drawer_state: (bool, bool),
     /// Text and first-shown time of the status toast on screen, if any.
     toast_shown: Option<(String, Instant)>,
@@ -371,7 +373,6 @@ pub struct KinoWorkspaceView {
     redo_popover_anim: AnimatedFloat,
     new_video_popover_anim: AnimatedFloat,
     last_new_video_popover: NewVideoPopover,
-    hover_morphs: AnimatedChannelMap,
     overlay_enter_at: Option<Instant>,
     /// True for the frame that first shows a menu or dialog. Its animation clock restarts on
     /// the next frame, so a slow first frame cannot swallow the opening motion.
@@ -453,12 +454,11 @@ impl KinoWorkspaceView {
             }
         });
 
-        let initial_page_key = (page_of(state.screen), state.stage_mode);
+        let initial_page_key = page_key_of(&state);
         let initial_subview_key = (
             state.drawer_tab,
             state.projects_filter,
             state.projects_trash_tab,
-            state.settings.stage_theme_id.clone(),
         );
         let initial_drawer_state = (
             state.drawer_open,
@@ -599,7 +599,6 @@ impl KinoWorkspaceView {
                 MotionSpec::POPOVER_ENTER,
             ),
             last_new_video_popover: initial_new_video_popover,
-            hover_morphs: AnimatedChannelMap::new(MotionSpec::HOVER_MORPH),
             overlay_enter_at: None,
             overlay_enter_fresh: false,
             meter_task: None,
@@ -803,7 +802,7 @@ impl KinoWorkspaceView {
         self.state.new_video_popover = pop;
         self.new_video_popover_anim.animate_popover(
             pop != NewVideoPopover::None,
-            Instant::now(),
+            crate::motion::now(),
             self.state.settings.reduce_motion,
         );
     }
@@ -1501,6 +1500,7 @@ impl KinoWorkspaceView {
                     self.keep_melted(spill.map(|spill| light::Melted {
                         of: image.id,
                         image: image.clone(),
+                        melt: self.last_ask.map_or(Melt::Corner, |ask| ask.3),
                         spill,
                     }));
                     self.retired_images.extend(self.video_image.replace(image));
@@ -1580,7 +1580,7 @@ impl KinoWorkspaceView {
             shown_height,
             full_quality,
         );
-        let melt = self.state.stage_mode == StageMode::Live;
+        let melt = self.stage_melt();
         let ask = (self.document_count, frame as u64, size, melt);
         if self.last_ask == Some(ask) {
             return;
@@ -1752,7 +1752,7 @@ impl KinoWorkspaceView {
             self.state.playhead_secs,
             self.state.project.duration_secs,
             self.state.project.rev,
-            Instant::now(),
+            crate::motion::now(),
         ) {
             self.send_bridge_cmd(UiCommand::LogViewing {
                 project_id,
@@ -1889,13 +1889,13 @@ impl KinoWorkspaceView {
         }
 
         let task = cx.spawn(async move |weak, cx| {
-            let mut last = Instant::now();
+            let mut last = crate::motion::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                let dt = last.elapsed().as_secs_f64().clamp(0.001, 0.1);
-                last = Instant::now();
+                let dt = crate::motion::since(last).as_secs_f64().clamp(0.001, 0.1);
+                last = crate::motion::now();
 
                 let keep_running = weak
                     .update(cx, |this, cx| {
@@ -3073,20 +3073,13 @@ impl KinoWorkspaceView {
                     self.state.home_vault_open = false;
                     self.vault_anim.animate_vault(
                         false,
-                        Instant::now(),
+                        crate::motion::now(),
                         self.state.settings.reduce_motion,
                     );
                 } else {
                     self.enter_new_video(cx);
                 }
                 self.sync_ambient_player(cx);
-            }
-            TopbarEvent::HoverControl(key, hovered) => {
-                self.hover_morphs.set_target(
-                    key,
-                    if hovered { 1.0 } else { 0.0 },
-                    self.state.settings.reduce_motion,
-                );
             }
             TopbarEvent::ToggleProjectSwitcher => {
                 let on_home = self.state.screen == AppScreen::YourVideo
@@ -3131,6 +3124,7 @@ impl KinoWorkspaceView {
                     held: self.state.held,
                 });
             }
+            TopbarEvent::StopAgent => self.stop_active_agent(),
             TopbarEvent::ToggleShare => {
                 let was_open = matches!(self.state.overlay, OverlayState::Share)
                     || matches!(self.overlay_at_press.take(), Some(OverlayState::Share));
@@ -3157,37 +3151,6 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::Settings(SettingsSection::General);
                 self.sync_ambient_player(cx);
-            }
-            TopbarEvent::CycleStageEdition => {
-                // 7 clicks within 3 seconds unlocks a secret stage edition when Easter eggs are on.
-                let now = Instant::now();
-                self.edition_click_streak
-                    .retain(|t| now.duration_since(*t) < Duration::from_secs(3));
-                self.edition_click_streak.push(now);
-                if self.edition_click_streak.len() >= 7 && self.state.settings.easter_eggs {
-                    self.edition_click_streak.clear();
-                    self.unlock_stage_edition(
-                        "glass-refraction",
-                        "Unlocked secret edition: Glass Refraction.",
-                        cx,
-                    );
-                } else {
-                    let themes = kino_schema::builtin_stage_themes();
-                    if let Some(next_theme) = kino_schema::next_stage_edition(
-                        &themes,
-                        &self.state.settings.stage_theme_id,
-                        &self.state.settings.disabled_stages,
-                        &self.state.settings.unlocked_stages,
-                        self.state.settings.easter_eggs,
-                    ) {
-                        self.show_background(next_theme.id);
-                    }
-                    if self.state.settings.stage_mode == StageBackgroundMode::Plain {
-                        self.state.settings.stage_mode = StageBackgroundMode::Rotate;
-                    }
-                    self.sync_ambient_player(cx);
-                    self.send_settings_sync();
-                }
             }
             TopbarEvent::OpenUpdates => {
                 self.state.overlay = OverlayState::None;
@@ -3472,9 +3435,6 @@ impl KinoWorkspaceView {
             DrawerEvent::ApprovePlan => {
                 self.state.status_flash = Some("Approving plan.".to_string());
                 self.send_bridge_cmd(UiCommand::ApprovePlan);
-            }
-            DrawerEvent::StopAgent => {
-                self.stop_active_agent();
             }
             DrawerEvent::ToggleRawCalls => {
                 self.state.activity_raw_calls = !self.state.activity_raw_calls;
@@ -4632,7 +4592,7 @@ impl KinoWorkspaceView {
                 self.state.redo_popover_open = !self.state.redo_popover_open;
                 self.redo_popover_anim.animate_popover(
                     self.state.redo_popover_open,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
             }
@@ -4642,7 +4602,7 @@ impl KinoWorkspaceView {
                 self.state.redo_popover_open = false;
                 self.redo_popover_anim.animate_popover(
                     false,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
                 let msg = format!("Redo around {ts}: {reason}.");
@@ -4669,7 +4629,7 @@ impl KinoWorkspaceView {
                 self.state.redo_popover_open = false;
                 self.redo_popover_anim.animate_popover(
                     false,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
                 self.state.drawer_open = true;
@@ -4686,7 +4646,7 @@ impl KinoWorkspaceView {
                 self.state.home_vault_open = !self.state.home_vault_open;
                 self.vault_anim.animate_vault(
                     self.state.home_vault_open,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
             }
@@ -5051,7 +5011,7 @@ impl KinoWorkspaceView {
                 self.enter_new_video(cx);
                 self.vault_anim.animate_vault(
                     false,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
             }
@@ -5059,7 +5019,7 @@ impl KinoWorkspaceView {
                 self.state.home_vault_open = false;
                 self.vault_anim.animate_vault(
                     false,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
                 if self.state.screen == AppScreen::Projects {
@@ -5093,7 +5053,7 @@ impl KinoWorkspaceView {
                 self.state.home_vault_open = false;
                 self.vault_anim.animate_vault(
                     false,
-                    Instant::now(),
+                    crate::motion::now(),
                     self.state.settings.reduce_motion,
                 );
                 // Home closes the side panel; a video opened from there shows its chat again.
@@ -5197,6 +5157,20 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             SettingsEvent::PickBackground(id) => {
+                // Seven picks within 3 seconds unlock a secret background, if Easter eggs are on.
+                let now = crate::motion::now();
+                self.edition_click_streak
+                    .retain(|t| now.duration_since(*t) < Duration::from_secs(3));
+                self.edition_click_streak.push(now);
+                if self.edition_click_streak.len() >= 7 && self.state.settings.easter_eggs {
+                    self.edition_click_streak.clear();
+                    self.unlock_stage_edition(
+                        "glass-refraction",
+                        "Unlocked secret edition: Glass Refraction.",
+                        cx,
+                    );
+                    return;
+                }
                 self.state.settings.stage_mode = StageBackgroundMode::Pinned;
                 self.show_background(id);
                 self.sync_ambient_player(cx);
@@ -5522,6 +5496,8 @@ impl KinoWorkspaceView {
 
     fn handle_overlay_event(&mut self, event: OverlayEvent, cx: &mut Context<Self>) {
         match event {
+            // Rows of the title menu: `render` hands them to `handle_topbar_event`.
+            OverlayEvent::Topbar(_) => {}
             OverlayEvent::Close => {
                 self.state.overlay = OverlayState::None;
                 self.permissions_watch_task = None;
@@ -6097,7 +6073,7 @@ impl KinoWorkspaceView {
                 dir: ThemeWipeDir::Expand,
                 start_radius: 0.0,
                 last_painted_radius: 0.0,
-                started: Instant::now(),
+                started: crate::motion::now(),
                 duration: Duration::from_millis(Geometry::THEME_REVEAL_MS),
             });
         }
@@ -6138,7 +6114,7 @@ impl KinoWorkspaceView {
                             wipe.dir = ThemeWipeDir::Retract;
                             wipe.start_radius = start_radius;
                             wipe.last_painted_radius = start_radius;
-                            wipe.started = Instant::now();
+                            wipe.started = crate::motion::now();
                             wipe.duration = crate::motion::theme_wipe_duration(
                                 Geometry::THEME_REVEAL_MS,
                                 start_radius,
@@ -6156,7 +6132,7 @@ impl KinoWorkspaceView {
                         wipe.dir = ThemeWipeDir::Expand;
                         wipe.start_radius = start_radius;
                         wipe.last_painted_radius = start_radius;
-                        wipe.started = Instant::now();
+                        wipe.started = crate::motion::now();
                         wipe.duration = crate::motion::theme_wipe_duration(
                             Geometry::THEME_REVEAL_MS,
                             (reach - start_radius).max(0.0),
@@ -6198,7 +6174,7 @@ impl KinoWorkspaceView {
                 (true, wipe.origin, 0.0, wipe.dir, None)
             } else {
                 let dur = wipe.duration.as_secs_f32().max(0.001);
-                let t = wipe.started.elapsed().as_secs_f32() / dur;
+                let t = crate::motion::since(wipe.started).as_secs_f32() / dur;
                 if t >= 1.0 {
                     (true, wipe.origin, 0.0, wipe.dir, None)
                 } else {
@@ -6721,14 +6697,17 @@ impl KinoWorkspaceView {
             self.state.redo_popover_open = false;
             self.redo_popover_anim.animate_popover(
                 false,
-                Instant::now(),
+                crate::motion::now(),
                 self.state.settings.reduce_motion,
             );
             cx.notify();
         } else if self.state.home_vault_open {
             self.state.home_vault_open = false;
-            self.vault_anim
-                .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
+            self.vault_anim.animate_vault(
+                false,
+                crate::motion::now(),
+                self.state.settings.reduce_motion,
+            );
             cx.notify();
         } else if matches!(
             self.state.overlay,
@@ -6860,15 +6839,13 @@ impl KinoWorkspaceView {
                 }
 
                 match Geometry::breakpoint_for_width(viewport_w) {
-                    Breakpoint::Wide => {
-                        self.render_wide_stage(theme, viewport_w, viewport_h, body_h, window, cx)
-                    }
-                    Breakpoint::Medium => {
-                        self.render_medium_stage(theme, viewport_w, viewport_h, body_h, window, cx)
-                    }
                     Breakpoint::Narrow => {
-                        self.render_narrow_stage(theme, viewport_w, viewport_h, body_h, window, cx)
+                        self.render_narrow_stage(theme, viewport_w, viewport_h, window, cx)
                     }
+                    Breakpoint::Medium if viewport_w < SIDE_BY_SIDE_W => {
+                        self.render_medium_stage(theme, viewport_w, viewport_h, window, cx)
+                    }
+                    _ => self.render_wide_stage(theme, viewport_w, viewport_h, window, cx),
                 }
             }
         }
@@ -6926,9 +6903,17 @@ impl KinoWorkspaceView {
         if !self.meter_live || self.meter_task.is_some() {
             return;
         }
-        let step = Duration::from_millis(crate::components::WORKING_ANIM_TICK_MS);
         self.meter_task = Some(cx.spawn(async move |weak, cx| {
             loop {
+                // The side panel shows only the seconds; the stage's caption has the meter.
+                let panel_open = weak
+                    .update(cx, |this, _| this.state.drawer_open)
+                    .unwrap_or(true);
+                let step = Duration::from_millis(if panel_open {
+                    1000
+                } else {
+                    crate::components::WORKING_ANIM_TICK_MS
+                });
                 cx.background_executor().timer(step).await;
                 let keep = weak
                     .update(cx, |this, cx| {
@@ -7140,7 +7125,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<(String, f32)> {
         let text = self.state.status_flash.clone().filter(|t| !t.is_empty())?;
-        let now = Instant::now();
+        let now = crate::motion::now();
         let started = match &self.toast_shown {
             Some((shown, at)) if *shown == text => *at,
             _ => {
@@ -7278,7 +7263,7 @@ impl Render for KinoWorkspaceView {
             let prev = std::mem::replace(&mut self.last_overlay, self.state.overlay.clone());
             if matches!(self.state.overlay, OverlayState::None) {
                 if !matches!(prev, OverlayState::None) {
-                    self.closing_overlay = Some((prev, Instant::now()));
+                    self.closing_overlay = Some((prev, crate::motion::now()));
                 }
                 self.overlay_enter_at = None;
             } else {
@@ -7287,24 +7272,24 @@ impl Render for KinoWorkspaceView {
                     self.save_panel_sizes_soon(cx);
                 }
                 self.closing_overlay =
-                    (!matches!(prev, OverlayState::None)).then(|| (prev, Instant::now()));
-                self.overlay_enter_at = Some(Instant::now());
+                    (!matches!(prev, OverlayState::None)).then(|| (prev, crate::motion::now()));
+                self.overlay_enter_at = Some(crate::motion::now());
                 self.overlay_enter_fresh = true;
             }
         } else {
             self.last_overlay = self.state.overlay.clone();
             if self.overlay_enter_fresh {
                 self.overlay_enter_fresh = false;
-                self.overlay_enter_at = Some(Instant::now());
+                self.overlay_enter_at = Some(crate::motion::now());
             }
         }
 
         self.timeline_zoom_anim
-            .animate_to(self.timeline_zoom, Instant::now(), reduce_motion);
+            .animate_to(self.timeline_zoom, crate::motion::now(), reduce_motion);
         self.timeline_zoom_anim.sample(window, reduce_motion);
         let stage_max = if self.state.stage_maximized { 1.0 } else { 0.0 };
         self.stage_max_anim
-            .animate_to(stage_max, Instant::now(), reduce_motion);
+            .animate_to(stage_max, crate::motion::now(), reduce_motion);
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
 
@@ -7321,38 +7306,30 @@ impl Render for KinoWorkspaceView {
         crate::ui_rules::begin_screen_audit(audit_screen);
         // No bottom status band: project facts and checks live in Director notes, and short
         // confirmations show as a toast that leaves on its own.
-        let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
+        // The editor takes the whole window; the other pages have a strip of buttons on top.
+        let in_editor = self.state.screen == AppScreen::YourVideo && !is_new_video;
+        let body_h = if in_editor {
+            viewport_h
+        } else {
+            (viewport_h - Geometry::TOPBAR_H).max(200.0)
+        };
         let toast = self.sample_status_toast(window, cx);
 
-        let hover_state = TopbarHoverState {
-            pause: self
-                .hover_morphs
-                .sample("pause", 0.0, window, reduce_motion),
-            follow: self
-                .hover_morphs
-                .sample("follow", 0.0, window, reduce_motion),
-            timeline: self
-                .hover_morphs
-                .sample("timeline", 0.0, window, reduce_motion),
-            notes: self
-                .hover_morphs
-                .sample("notes", 0.0, window, reduce_motion),
-        };
-        let topbar_entity = cx.entity().clone();
-        let topbar = render_topbar_interactive(
-            &self.state,
-            &theme,
-            &self.fonts,
-            viewport_w,
-            self.fullscreen,
-            hover_state,
-            move |event, window, cx| {
-                topbar_entity.update(cx, |view, cx| {
-                    view.handle_topbar_event(event, window, cx);
-                    cx.notify();
-                });
-            },
-        );
+        let strip = (!in_editor).then(|| {
+            let entity = cx.entity().clone();
+            render_page_strip(
+                &self.state,
+                &theme,
+                viewport_w,
+                self.fullscreen,
+                move |event, window, cx| {
+                    entity.update(cx, |view, cx| {
+                        view.handle_topbar_event(event, window, cx);
+                        cx.notify();
+                    });
+                },
+            )
+        });
         self.toast_stage_box = None;
         let raw_body = self.render_body(&theme, viewport_w, viewport_h, body_h, window, cx);
         // The body just laid the picture out, so its size is known here.
@@ -7389,20 +7366,24 @@ impl Render for KinoWorkspaceView {
                 window,
                 reduce_motion,
             );
-            render_overlay_with_fullscreen(
+            render_overlay_moving(
                 &self.state,
                 &theme,
                 &self.fonts,
                 viewport_w,
                 viewport_h,
-                self.fullscreen,
                 &self.share_label_draft,
                 self.active_field == ActiveTextField::ShareLabel,
                 self.palette_selected_index,
                 motion.offset_y,
-                move |event, _window, cx| {
+                move |event, window, cx| {
                     overlay_entity.update(cx, |view, cx| {
-                        view.handle_overlay_event(event, cx);
+                        if let OverlayEvent::Topbar(event) = event {
+                            view.state.overlay = OverlayState::None;
+                            view.handle_topbar_event(event, window, cx);
+                        } else {
+                            view.handle_overlay_event(event, cx);
+                        }
                         cx.notify();
                     });
                 },
@@ -7436,13 +7417,12 @@ impl Render for KinoWorkspaceView {
                 } else {
                     let mut temp_state = self.state.clone();
                     temp_state.overlay = closing_state;
-                    let rendered = render_overlay_with_fullscreen(
+                    let rendered = render_overlay_moving(
                         &temp_state,
                         &theme,
                         &self.fonts,
                         viewport_w,
                         viewport_h,
-                        self.fullscreen,
                         &self.share_label_draft,
                         false,
                         self.palette_selected_index,
@@ -7749,9 +7729,13 @@ impl Render for KinoWorkspaceView {
         if is_new_video {
             root = root
                 .child(body)
-                .child(div().absolute().top_0().left_0().right_0().child(topbar));
+                .child(div().absolute().top_0().left_0().right_0().children(strip));
         } else {
-            root = root.child(topbar).child(body);
+            root = root.children(strip).child(body);
+        }
+        // The Mac's window buttons stand in their pill on every page; full screen hides them.
+        if !self.fullscreen {
+            root = root.child(crate::cinema::traffic_pill());
         }
 
         self.request_wanted_poster();
@@ -8095,14 +8079,6 @@ mod tests {
             .expect("the Seascape card is on screen");
         cx.simulate_click(card.center(), gpui::Modifiers::default());
         view.read_with(cx, |v, _| assert_eq!(kept(v), keep("seascape")));
-
-        // Home's own background button changes the kept one, so a sync does not undo it.
-        view.update_in(cx, |v, window, cx| {
-            v.handle_topbar_event(TopbarEvent::CycleStageEdition, window, cx);
-            let shown = v.state.settings.stage_theme_id.clone();
-            assert_ne!(shown, "seascape");
-            assert_eq!(kept(v), keep(&shown));
-        });
     }
 
     #[gpui::test]
@@ -8215,8 +8191,9 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("enter").expect("enter"),
             });
         };
-        // Tab reaches Use, Return presses it; the next Tab reaches No.
-        press("tab enter", cx);
+        // Tab passes Export, Pause and Stop, then reaches Use, and Return presses it; the
+        // next Tab reaches No.
+        press("tab tab tab tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(true)));
         press("tab enter", cx);
         view.read_with(cx, |v, _| assert_eq!(taste(v), Some(false)));
@@ -8490,9 +8467,8 @@ mod tests {
             let vp = window.viewport_size();
             (f32::from(vp.width), f32::from(vp.height))
         });
-        let margin = Geometry::page_margin_for_width(vw);
-        let gap = Geometry::panel_gap_for_width(vw);
-        let inner_w = (vw - 2.0 * margin).max(360.0);
+        // The editor has no page margin and no gap: the panel ends at the window's edge.
+        let (margin, gap, inner_w) = (0.0, 0.0, vw);
         let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
             Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
             _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),
@@ -8628,9 +8604,8 @@ mod tests {
             let vp = window.viewport_size();
             (f32::from(vp.width), f32::from(vp.height))
         });
-        let margin = Geometry::page_margin_for_width(vw);
-        let gap = Geometry::panel_gap_for_width(vw);
-        let inner_w = (vw - 2.0 * margin).max(360.0);
+        // The editor has no page margin and no gap: the panel ends at the window's edge.
+        let (margin, gap, inner_w) = (0.0, 0.0, vw);
         let default_drawer_w = match Geometry::breakpoint_for_width(vw) {
             Breakpoint::Wide => Geometry::clamp_drawer_width_wide(None, inner_w, gap),
             _ => Geometry::clamp_drawer_width_medium(None, inner_w, gap),

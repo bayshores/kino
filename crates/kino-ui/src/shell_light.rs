@@ -1,14 +1,12 @@
 //! The light behind the window, and the stage's picture with its edges melted into that light.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use gpui::{AnyElement, Context, ImageId, RenderImage, Window};
 
 use super::KinoWorkspaceView;
-use crate::light_field::{StageRect, mood_of};
+use crate::light_field::{Melt, StageRect, mood_of};
 use crate::stage_frames::melted_picture;
-use crate::state::StageMode;
 use crate::theme::KinoTheme;
 
 /// The stage's picture with melted edges, kept until another picture takes its place.
@@ -16,6 +14,7 @@ pub(super) struct Melted {
     /// The picture it was made from: itself for a frame that was drawn melted.
     pub of: ImageId,
     pub image: Arc<RenderImage>,
+    pub melt: Melt,
     /// The color its right and bottom edge give to the light.
     pub spill: [u8; 3],
 }
@@ -33,15 +32,26 @@ impl KinoWorkspaceView {
             self.keep_melted(None);
             return None;
         };
-        if self.state.stage_mode != StageMode::Live {
+        let melt = self.stage_melt();
+        if melt == Melt::None {
             return Some(whole);
         }
-        if let Some(kept) = self.melted.as_ref().filter(|kept| kept.of == whole.id) {
+        // A frame that was drawn melted stays until the next one is drawn.
+        if let Some(kept) = self
+            .melted
+            .as_ref()
+            .filter(|kept| kept.of == whole.id && (kept.melt == melt || kept.image.id == whole.id))
+        {
             return Some(kept.image.clone());
         }
         let size = whole.size(0);
         let made = whole.as_bytes(0).and_then(|bgra| {
-            melted_picture(size.width.0 as u32, size.height.0 as u32, bgra.to_vec())
+            melted_picture(
+                size.width.0 as u32,
+                size.height.0 as u32,
+                bgra.to_vec(),
+                melt,
+            )
         });
         let Some((image, spill)) = made else {
             return Some(whole);
@@ -49,9 +59,22 @@ impl KinoWorkspaceView {
         self.keep_melted(Some(Melted {
             of: whole.id,
             image: image.clone(),
+            melt,
             spill,
         }));
         Some(image)
+    }
+
+    /// Which edges of the picture melt: a video that fills its room's width starts in the
+    /// window's corner, any other stands in the middle.
+    pub(super) fn stage_melt(&self) -> Melt {
+        if !self.state.stage_shows_video() {
+            Melt::None
+        } else if self.stage_frame_place.get().0 > 0.5 {
+            Melt::Middle
+        } else {
+            Melt::Corner
+        }
     }
 
     /// Puts `next` in place of the melted picture and gives the old one's memory back. A frame
@@ -74,7 +97,7 @@ impl KinoWorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let film_shows = self.video_on_screen()
-            && self.state.stage_mode == StageMode::Live
+            && self.state.stage_shows_video()
             && !self.state.stage_awaiting_visuals();
         self.light.set_mood(mood_of(&self.state));
         self.light.set_spill(
@@ -98,7 +121,7 @@ impl KinoWorkspaceView {
 
     /// No panel is being dragged or glides: the video has the place it keeps.
     fn layout_at_rest(&self) -> bool {
-        let now = Instant::now();
+        let now = crate::motion::now();
         let reduce = self.state.settings.reduce_motion;
         self.active_resize.is_none()
             && ![

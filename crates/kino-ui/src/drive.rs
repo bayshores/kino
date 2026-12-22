@@ -12,7 +12,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
-use std::time::Instant;
 
 use gpui::{
     AnyWindowHandle, App, AppContext, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
@@ -203,6 +202,8 @@ pub fn drive_workspace_with(
         .map_err(|err| format!("open headless window: {err}"))?
         .into();
 
+    // Every animation follows this clock, so a strip's pictures are exact steps apart.
+    let clock = crate::motion::hold_clock();
     let mut written = Vec::new();
     draw(&mut cx, window)?;
     for step in steps {
@@ -313,7 +314,7 @@ pub fn drive_workspace_with(
                 draw(&mut cx, window)?;
             }
             DriveStep::Wait(ms) => {
-                pass(&mut cx, window, *ms)?;
+                pass(&mut cx, window, &clock, *ms)?;
             }
             DriveStep::Shot(name) => {
                 written.push(save(&mut cx, window, out_dir, name)?);
@@ -326,16 +327,16 @@ pub fn drive_workspace_with(
                 // Writing a PNG takes longer than a frame, so the frames are held in memory and
                 // written after the last one. Each file name ends with the time since the strip
                 // began, so a transition's speed can be read from the names.
-                let began = Instant::now();
+                let began = crate::motion::now();
                 let mut held = Vec::new();
                 for frame in 0..*frames {
                     // `pass` ends with a drawn frame, so only a strip's first frame needs one.
                     if frame == 0 || *every_ms == 0 {
                         draw(&mut cx, window)?;
                     } else {
-                        pass(&mut cx, window, *every_ms)?;
+                        pass(&mut cx, window, &clock, *every_ms)?;
                     }
-                    let at_ms = began.elapsed().as_millis();
+                    let at_ms = crate::motion::since(began).as_millis();
                     let image = cx
                         .capture_screenshot(window)
                         .map_err(|err| format!("capture: {err}"))?;
@@ -446,16 +447,22 @@ fn press_and_release(window: &mut gpui::Window, keystroke: Keystroke, cx: &mut A
 }
 
 /// Lets `ms` go by as it does in a real window: timers fire and the window is drawn 60 times a
-/// second, so a playing video moves on.
-fn pass(cx: &mut HeadlessAppContext, window: AnyWindowHandle, ms: u64) -> Result<(), String> {
-    let began = Instant::now();
+/// second, so a playing video moves on. The animations move by exactly `ms`; the real sleep only
+/// gives the picture and sound workers their time.
+fn pass(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    clock: &crate::motion::HeldClock,
+    ms: u64,
+) -> Result<(), String> {
     let whole = Duration::from_millis(ms);
     let mut told = Duration::ZERO;
     while told < whole {
-        sleep(Duration::from_millis(16).min(whole.saturating_sub(began.elapsed())));
-        let gone = began.elapsed().min(whole);
-        cx.advance_clock(gone - told);
-        told = gone;
+        let step = Duration::from_millis(16).min(whole - told);
+        sleep(step);
+        clock.advance(step);
+        cx.advance_clock(step);
+        told += step;
         draw(cx, window)?;
     }
     Ok(())

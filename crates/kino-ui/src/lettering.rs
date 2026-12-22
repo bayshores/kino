@@ -714,7 +714,7 @@ impl Element for Letters {
         let Some(id) = id else { return };
         let (word, ink, filled) = (self.word, self.ink, self.filled);
         let still = motion_reduced(cx);
-        let now = Instant::now();
+        let now = crate::motion::now();
         let enter = if still { REDUCED_SECS } else { ENTER_SECS };
         let leave = if still { REDUCED_SECS } else { LEAVE_SECS };
         let (pose, running) = window.with_element_state(id, |state: Option<WordState>, _| {
@@ -1264,7 +1264,13 @@ impl Element for CutLetters {
                         let mut hover =
                             state.unwrap_or_else(|| AnimatedFloat::settled(0.0, CUT_IN));
                         let (target, time) = if over { (1.0, CUT_IN) } else { (0.0, CUT_OUT) };
-                        hover.animate_to_with_curve(target, time, LINEAR, Instant::now(), still);
+                        hover.animate_to_with_curve(
+                            target,
+                            time,
+                            LINEAR,
+                            crate::motion::now(),
+                            still,
+                        );
                         (hover.sample(window, still), hover)
                     });
                 let view = window.current_view();

@@ -1,15 +1,20 @@
 //! The side panel in the workspace: how wide its box is, how it glides, and the new video's
 //! prompt that lands in it. What is inside the panel lives in `drawer.rs`.
 
-use std::time::Instant;
-
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use super::{KinoWorkspaceView, PanelResizeKind};
-use crate::drawer::{DrawerInputState, render_drawer_with};
+use crate::decision::render_panel_question;
+use crate::drawer::{DrawerInputState, render_drawer_with, render_panel_status};
 use crate::input::ActiveTextField;
 use crate::theme::{Geometry, KinoTheme};
 use crate::tool_browser::{BrowserView, ToolClip};
+use crate::topbar::render_panel_head;
+
+/// A panel lower than this has no lettering: only the state in one line.
+const PANEL_WORD_MIN_H: f32 = 520.0;
+/// From this height the lettering is as wide as the panel.
+const PANEL_WORD_FULL_H: f32 = 800.0;
 
 /// How the side panel is drawn while its box is `shown_w` wide: the width to lay it out at
 /// and its opacity. The rail keeps the box's own width; the full panel keeps `full_w` and
@@ -20,6 +25,16 @@ pub(super) fn gliding_drawer_layout(shown_w: f32, full_w: f32, rail: bool) -> (f
     } else {
         (full_w, (shown_w / full_w).clamp(0.0, 1.0))
     }
+}
+
+/// What the side panel holds and how high it is.
+#[derive(Clone, Copy)]
+pub(super) struct PanelRoom {
+    pub(super) height: f32,
+    /// The title and Export are in it; else they float over the video.
+    pub(super) head: bool,
+    /// Pause and Stop are in it; else they are in the floating row.
+    pub(super) controls: bool,
 }
 
 impl KinoWorkspaceView {
@@ -48,10 +63,10 @@ impl KinoWorkspaceView {
         } else if drawer_state != self.last_drawer_state {
             self.last_drawer_state = drawer_state;
             self.drawer_width_anim
-                .animate_to(target_w, Instant::now(), reduce_motion);
+                .animate_to(target_w, crate::motion::now(), reduce_motion);
         } else if !self
             .drawer_width_anim
-            .value_at(Instant::now(), reduce_motion)
+            .value_at(crate::motion::now(), reduce_motion)
             .1
         {
             self.drawer_width_anim.snap(target_w);
@@ -61,23 +76,24 @@ impl KinoWorkspaceView {
             .max(0.0)
     }
 
-    /// The side panel in a box whose width glides. The panel is laid out at `full_w`, the width
-    /// it opens to, and the box clips and fades it, so its text does not re-wrap on the way.
+    /// The side panel in a box whose width glides: `widths` is the width shown now and the full
+    /// width. The panel is laid out at the full one, the width it opens to, and the box clips and fades it, so its text does not re-wrap on the way.
     pub(super) fn render_gliding_drawer(
         &self,
         theme: &KinoTheme,
-        (shown_w, height): (f32, f32),
-        full_w: f32,
+        (shown_w, full_w): (f32, f32),
+        room: PanelRoom,
         body_reveal: (f32, f32),
         window: (f32, f32),
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
         let (layout_w, alpha) = gliding_drawer_layout(shown_w, full_w, rail);
-        let drawer_el = self.render_drawer_interactive(theme, layout_w, body_reveal, window, cx);
+        let drawer_el =
+            self.render_drawer_interactive(theme, layout_w, room, body_reveal, window, cx);
         div()
             .w(px(shown_w))
-            .h(px(height))
+            .h(px(room.height))
             .flex()
             .flex_shrink_0()
             .overflow_hidden()
@@ -91,8 +107,124 @@ impl KinoWorkspaceView {
             )
     }
 
-    /// `body_reveal` is the fade and rise of the view under the tabs while it changes.
+    /// The side panel: the title and Export, the agent's state, an open question, and the
+    /// conversation with the composer; or only the rail while it is folded. See
+    /// `PanelRoom` for `room`.
+    /// `body_reveal` is the fade and rise of the conversation while it changes.
     pub(super) fn render_drawer_interactive(
+        &self,
+        theme: &KinoTheme,
+        width: f32,
+        room: PanelRoom,
+        body_reveal: (f32, f32),
+        window: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rail = (self.state.drawer_idle_rail && !self.state.drawer_pinned)
+            || width <= Geometry::DRAWER_RAIL_W + 4.0;
+        let chat = self.render_chat_panel(theme, width, body_reveal, window, cx);
+        if rail {
+            return chat;
+        }
+        let compact = room.height < PANEL_WORD_MIN_H;
+        let inner_w = width - 2.0 * Geometry::PANEL_PAD;
+        // A low window keeps its room for the conversation.
+        let word_w = if room.height < PANEL_WORD_FULL_H {
+            inner_w * 0.62
+        } else {
+            inner_w
+        };
+        let entity = cx.entity().clone();
+        let mut top = div()
+            .w_full()
+            .flex_shrink_0()
+            .p(px(Geometry::PANEL_PAD))
+            .flex()
+            .flex_col()
+            .gap(px(14.0));
+        if room.head {
+            top = top.child(self.panel_head(theme, false, cx));
+        }
+        top = top.child(render_panel_status(
+            &self.state,
+            theme,
+            word_w,
+            compact,
+            room.controls,
+            move |event, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_topbar_event(event, window, cx);
+                    cx.notify();
+                });
+            },
+        ));
+        let question = self
+            .state
+            .decision
+            .as_ref()
+            .filter(|_| self.state.asks_in_panel())
+            .map(|decision| {
+                div()
+                    .id("panel-question")
+                    .w_full()
+                    // It gives way before the conversation and the composer lose their room.
+                    .flex_shrink(1.0)
+                    .min_h(px(100.0))
+                    .overflow_y_scroll()
+                    .px(px(Geometry::PANEL_PAD))
+                    .pb(px(Geometry::PANEL_PAD))
+                    .child(render_panel_question(
+                        decision,
+                        theme,
+                        self.active_field == ActiveTextField::DecisionNote,
+                        &self.stage_event_handler(),
+                    ))
+            });
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(top)
+            .children(question)
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .flex_basis(px(0.0))
+                    .min_h(px((room.height * 0.4).min(240.0)))
+                    .flex()
+                    .flex_col()
+                    .child(chat),
+            )
+            .into_any_element()
+    }
+
+    /// The title and Export; see `topbar::render_panel_head`.
+    pub(super) fn panel_head(
+        &self,
+        theme: &KinoTheme,
+        alone: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let entity = cx.entity().clone();
+        render_panel_head(
+            &self.state,
+            theme,
+            &self.fonts,
+            alone,
+            move |event, window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.handle_topbar_event(event, window, cx);
+                    cx.notify();
+                });
+            },
+        )
+    }
+
+    /// The conversation and the composer: the rest of the panel, or its folded rail.
+    fn render_chat_panel(
         &self,
         theme: &KinoTheme,
         width: f32,
@@ -137,7 +269,7 @@ impl KinoWorkspaceView {
     pub(super) fn flying_note(&self, theme: &KinoTheme) -> Option<AnyElement> {
         let from = self.page_grow_from?;
         let text = self.page_grow_note.clone()?;
-        let (t, running) = self.page_grow_anim.value_at(Instant::now(), false);
+        let (t, running) = self.page_grow_anim.value_at(crate::motion::now(), false);
         if !running {
             return None;
         }

@@ -618,6 +618,10 @@ impl WorkspaceSyncPayload {
                 if state.stage_mode != StageMode::NewVideo || !known_decision {
                     state.stage_mode = StageMode::Decision(dec.kind);
                 }
+                if !known_decision && state.asks_in_panel() {
+                    state.drawer_open = true;
+                    state.drawer_idle_rail = false;
+                }
             } else if matches!(state.stage_mode, StageMode::Decision(_))
                 || (state.stage_mode == StageMode::NewVideo && switched_project)
             {

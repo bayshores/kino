@@ -1,8 +1,6 @@
 //! Home in the workspace: going there, drawing it, and the still copy of it (or of the videos
 //! page) that stays under a growing editor. What is on the page lives in `new_video.rs`.
 
-use std::time::Instant;
-
 use gpui::{AnyElement, App, Context, ObjectFit, Window, div, prelude::*};
 
 use super::KinoWorkspaceView;
@@ -34,11 +32,14 @@ impl KinoWorkspaceView {
         self.state.stage_mode = StageMode::NewVideo;
         self.state.home_vault_open = false;
         self.state.redo_popover_open = false;
-        self.vault_anim
-            .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
+        self.vault_anim.animate_vault(
+            false,
+            crate::motion::now(),
+            self.state.settings.reduce_motion,
+        );
         self.redo_popover_anim.animate_popover(
             false,
-            Instant::now(),
+            crate::motion::now(),
             self.state.settings.reduce_motion,
         );
         self.set_new_video_popover(NewVideoPopover::None);
@@ -88,10 +89,13 @@ impl KinoWorkspaceView {
         }
         let pop_open = self.state.new_video_popover != NewVideoPopover::None;
         self.new_video_popover_anim
-            .animate_popover(pop_open, Instant::now(), reduce_motion);
+            .animate_popover(pop_open, crate::motion::now(), reduce_motion);
         let popover_t = self.new_video_popover_anim.sample(window, reduce_motion);
-        self.vault_anim
-            .animate_vault(self.state.home_vault_open, Instant::now(), reduce_motion);
+        self.vault_anim.animate_vault(
+            self.state.home_vault_open,
+            crate::motion::now(),
+            reduce_motion,
+        );
         let vault_t = self.vault_anim.sample(window, reduce_motion);
         // A playing backdrop cannot be drawn half clear, so its still picture fades instead.
         let ambient = self.current_ambient_surface().filter(|_| vault_t <= 0.01);

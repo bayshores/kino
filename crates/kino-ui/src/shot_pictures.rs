@@ -404,7 +404,7 @@ impl ShotPictures {
     }
 
     fn release(&mut self, images: impl IntoIterator<Item = Arc<RenderImage>>) {
-        let now = Instant::now();
+        let now = crate::motion::now();
         self.released
             .extend(images.into_iter().map(|image| (now, image)));
     }
@@ -412,7 +412,9 @@ impl ShotPictures {
     /// The replaced pictures nothing shows any more: give their graphics memory back.
     pub(crate) fn take_released(&mut self) -> Vec<Arc<RenderImage>> {
         self.released
-            .extract_if(.., |(since, _)| since.elapsed() >= RELEASE_AFTER)
+            .extract_if(.., |(since, _)| {
+                crate::motion::since(*since) >= RELEASE_AFTER
+            })
             .map(|(_, image)| image)
             .collect()
     }

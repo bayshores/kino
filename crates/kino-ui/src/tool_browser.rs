@@ -223,13 +223,13 @@ impl ToolClip {
             picture: Arc::new(RenderImage::new(frames)),
             still_frame: tool.still_frame.min(ends_ms.len() - 1),
             ends_ms,
-            started: Instant::now(),
+            started: crate::motion::now(),
         })
     }
 
     /// Starts the clip now, from the picture its card already shows.
     pub fn start(mut self) -> Self {
-        self.started = Instant::now();
+        self.started = crate::motion::now();
         self
     }
 
@@ -246,7 +246,7 @@ impl ToolClip {
     }
 
     pub fn now(&self) -> ClipFrame {
-        let (frame, progress) = self.at(self.started.elapsed());
+        let (frame, progress) = self.at(crate::motion::since(self.started));
         ClipFrame {
             id: self.id,
             picture: self.picture.clone(),

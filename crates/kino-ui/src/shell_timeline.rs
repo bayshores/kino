@@ -1,8 +1,6 @@
 //! The timeline in the workspace: how high its box is and what the shell hands it. What is
 //! inside it lives in `timeline.rs`.
 
-use std::time::Instant;
-
 use gpui::{AnyElement, Context, Window};
 
 use super::{KinoWorkspaceView, PanelResizeKind};
@@ -35,10 +33,10 @@ impl KinoWorkspaceView {
         } else if self.state.timeline_open != self.last_timeline_open {
             self.last_timeline_open = self.state.timeline_open;
             self.timeline_height_anim
-                .animate_to(target_h, Instant::now(), reduce_motion);
+                .animate_to(target_h, crate::motion::now(), reduce_motion);
         } else if !self
             .timeline_height_anim
-            .value_at(Instant::now(), reduce_motion)
+            .value_at(crate::motion::now(), reduce_motion)
             .1
         {
             self.timeline_height_anim.snap(target_h);
@@ -64,7 +62,7 @@ impl KinoWorkspaceView {
             self.timeline_shown_anim.snap(target);
         } else {
             self.timeline_shown_anim
-                .animate_to(target, Instant::now(), reduce_motion);
+                .animate_to(target, crate::motion::now(), reduce_motion);
         }
         self.timeline_shown_anim.sample(window, reduce_motion)
     }
@@ -101,7 +99,7 @@ impl KinoWorkspaceView {
             viewport_w,
             panel_h,
             self.timeline_zoom_anim
-                .value_at(Instant::now(), self.state.settings.reduce_motion)
+                .value_at(crate::motion::now(), self.state.settings.reduce_motion)
                 .0,
             self.state.panel_sizes.timeline_label_width,
             resizing_label,

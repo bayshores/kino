@@ -1,13 +1,11 @@
 //! Going from one page to another: noticing the change, and growing an opened video's editor
 //! out of what was clicked while the page that was left fades under it.
 
-use std::time::Instant;
-
 use gpui::{AnyElement, Window, div, prelude::*, px};
 
 use super::KinoWorkspaceView;
 use crate::motion::MotionSpec;
-use crate::state::{AppScreen, SettingsSection, StageMode};
+use crate::state::{AppScreen, AppState, SettingsSection, StageMode};
 use crate::theme::{Geometry, KinoTheme};
 
 /// What a video's editor grows out of when it opens.
@@ -69,16 +67,24 @@ pub(super) fn page_of(screen: AppScreen) -> AppScreen {
     }
 }
 
+/// What `sync_page_change` compares: the page, and whether it is Home. The stage's other modes are
+/// one page, so a question that opens or closes does not fade the video out and in.
+pub(super) fn page_key_of(state: &AppState) -> (AppScreen, bool) {
+    (
+        page_of(state.screen),
+        state.stage_mode == StageMode::NewVideo,
+    )
+}
+
 impl KinoWorkspaceView {
-    /// Starts the page and view transitions whenever the screen, stage mode, section, filter,
-    /// drawer tab or stage edition changed since the last frame. `viewport` is the window's
+    /// Starts the page and view transitions whenever the screen, filter or drawer tab
+    /// changed since the last frame. `viewport` is the window's
     /// width and height.
     pub(super) fn sync_page_change(&mut self, viewport: (f32, f32), window: &Window) {
-        let page_key = (page_of(self.state.screen), self.state.stage_mode);
+        let page_key = page_key_of(&self.state);
         if page_key != self.last_page_key {
             self.last_page_key = page_key;
-            let opens_editor =
-                page_key.0 == AppScreen::YourVideo && page_key.1 != StageMode::NewVideo;
+            let opens_editor = page_key.0 == AppScreen::YourVideo && !page_key.1;
             match self.page_grow_pending.take() {
                 // A video opened from Home or the videos page grows out of what was clicked
                 // instead of fading in.
@@ -98,7 +104,7 @@ impl KinoWorkspaceView {
                         1.0,
                         MotionSpec::PAGE_GROW,
                         crate::motion::EASE_TRAVEL,
-                        Instant::now(),
+                        crate::motion::now(),
                         false,
                     );
                 }
@@ -114,13 +120,11 @@ impl KinoWorkspaceView {
             self.state.drawer_tab,
             self.state.projects_filter,
             self.state.projects_trash_tab,
-            self.state.settings.stage_theme_id.clone(),
         );
         if subview_key != self.last_subview_key {
             let drawer_changed = subview_key.0 != self.last_subview_key.0;
             let page_sub_changed = subview_key.1 != self.last_subview_key.1
-                || subview_key.2 != self.last_subview_key.2
-                || subview_key.3 != self.last_subview_key.3;
+                || subview_key.2 != self.last_subview_key.2;
             self.last_subview_key = subview_key;
             if drawer_changed {
                 self.drawer_reveal.trigger();
@@ -160,12 +164,12 @@ impl KinoWorkspaceView {
                 self.render_left_page(&left, theme, viewport_w, viewport_h)
             })
         });
-        // Home fills the whole window under its floating top bar, while the editor's body
-        // starts below the bar: lift Home by the bar so it stays where it was on screen.
-        let lift = if left.screen == AppScreen::Projects {
-            0.0
-        } else {
+        // The editor starts at the window's top edge, as Home does; the videos page stood under
+        // its strip, so it stays where it was on screen.
+        let left_top = if left.screen == AppScreen::Projects {
             Geometry::TOPBAR_H
+        } else {
+            0.0
         };
         div()
             .flex_1()
@@ -180,8 +184,8 @@ impl KinoWorkspaceView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(-lift))
-                    .h(px(viewport_h - Geometry::TOPBAR_H + lift))
+                    .top(px(left_top))
+                    .h(px(viewport_h - left_top))
                     .opacity((1.0 - t * 1.4).max(0.0))
                     .child(left_el),
             )
@@ -199,7 +203,7 @@ impl KinoWorkspaceView {
         if self.page_grow_from.is_none() {
             return 0.0;
         }
-        match self.page_grow_anim.elapsed(Instant::now()) {
+        match self.page_grow_anim.elapsed(crate::motion::now()) {
             Some(elapsed) => {
                 crate::motion::panel_settle_left(elapsed, MotionSpec::PANEL_STAGGER * order)
             }

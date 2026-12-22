@@ -1797,6 +1797,23 @@ impl AppState {
         !self.scenes.is_empty() && self.scenes.iter().all(|s| s.empty)
     }
 
+    /// True while the stage shows the video itself. A question that only needs words or a yes
+    /// is asked in the side panel, so the video stays; picking between pictures or takes, the
+    /// reference and the storyboard need the stage.
+    pub fn stage_shows_video(&self) -> bool {
+        self.stage_mode == StageMode::Live || self.asks_in_panel()
+    }
+
+    /// True while an open question is shown in the side panel, over the conversation.
+    pub fn asks_in_panel(&self) -> bool {
+        matches!(
+            self.stage_mode,
+            StageMode::Decision(
+                DecisionKind::TryQuestion | DecisionKind::Stop | DecisionKind::Approval
+            )
+        )
+    }
+
     /// True when the active stage has no visual layers to show yet (either completely empty, or
     /// the agent is actively building and has only added audio tracks or a blank scene so far).
     pub fn stage_awaiting_visuals(&self) -> bool {

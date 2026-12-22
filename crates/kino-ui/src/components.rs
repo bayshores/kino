@@ -3207,12 +3207,12 @@ pub const WORKING_ANIM_TICK_MS: u64 = 33;
 /// Continuous elapsed seconds for live working animations (status meter, startup stage sheen,
 /// active progress shimmer). Zero allocation; driven only while the workspace schedules ticks.
 pub fn animation_clock_secs() -> f32 {
-    meter_clock().elapsed().as_secs_f32()
+    crate::motion::since(meter_clock()).as_secs_f32()
 }
 
 fn meter_clock() -> std::time::Instant {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    *START.get_or_init(std::time::Instant::now)
+    *START.get_or_init(crate::motion::now)
 }
 
 /// Bespoke cinema frame + upward beam export gate mark (zero generic download arrows).

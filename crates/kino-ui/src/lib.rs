@@ -135,10 +135,7 @@ pub use theme::{
     KinoTheme, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
 };
 pub use timeline::{TimelineEvent, render_timeline, render_timeline_with, visible_time_window};
-pub use topbar::{
-    TopbarEvent, TopbarHoverState, render_topbar, render_topbar_interactive, render_topbar_with,
-    render_topbar_with_fullscreen,
-};
+pub use topbar::{TopbarEvent, render_page_strip, render_panel_head};
 
 /// Errors returned by `kino-ui` rendering and offscreen snapshot helpers.
 #[derive(Debug, Error)]

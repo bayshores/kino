@@ -129,7 +129,7 @@ pub fn mood_of(state: &AppState) -> Mood {
             DecisionKind::Stop | DecisionKind::Approval | DecisionKind::TryQuestion => Mood::Wait,
         };
     }
-    if state.playing && state.stage_mode == StageMode::Live {
+    if state.playing && state.stage_shows_video() {
         return Mood::Play;
     }
     if has_problem(state) {
@@ -893,7 +893,7 @@ impl LightField {
         } else {
             LIGHT_FADE
         };
-        let now = Instant::now();
+        let now = crate::motion::now();
 
         let drawn = self
             .drawn
@@ -1017,6 +1017,18 @@ pub fn spill_color(rgba: &[u8], w: usize, h: usize) -> [u8; 3] {
     })
 }
 
+/// Which edges of the stage's picture melt into the light.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Melt {
+    /// None: the views that compare pictures show them whole.
+    #[default]
+    None,
+    /// The right and bottom one: the picture starts in the window's top left corner.
+    Corner,
+    /// The left one too: a square or tall video stands in the middle of its room.
+    Middle,
+}
+
 /// How many pixels of a frame `frame_w` wide melt at its right and bottom edge.
 pub fn melt_px(frame_w: usize) -> f32 {
     frame_w as f32 * MELT
@@ -1048,6 +1060,19 @@ pub fn melt_edges(
     if bottom {
         for (back, k) in melt_ramp(px_bottom, h).iter().enumerate() {
             fade_row(rgba, w, h - 1 - back, *k);
+        }
+    }
+}
+
+/// Fades the first `px` columns too, for a picture that does not start at the window's edge.
+pub fn melt_left(rgba: &mut [u8], w: usize, h: usize, px: f32) {
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let ramp = melt_ramp(px, w);
+    for row in rgba[..w * h * 4].chunks_exact_mut(w * 4) {
+        for (px, k) in row.as_chunks_mut::<4>().0.iter_mut().zip(&ramp) {
+            px[3] = scale_alpha(px[3], *k);
         }
     }
 }
@@ -1221,7 +1246,7 @@ mod tests {
 
     #[test]
     fn a_change_during_a_fade_goes_on_from_what_shows() {
-        let (start, length) = (Instant::now(), LIGHT_FADE);
+        let (start, length) = (crate::motion::now(), LIGHT_FADE);
         // What a viewer sees: each item's own value, painted over the ones below.
         let seen = |stack: &FadeStack<f32>, now: Instant| {
             stack
@@ -1310,6 +1335,9 @@ mod tests {
         assert_eq!(alpha(&film, 100, 0), 0);
         assert_eq!(alpha(&film, 100, h - 1), 0);
         assert_eq!(alpha(&film, 0, h / 2), 255);
+        melt_left(&mut film, w, h, melt_px(w));
+        assert_eq!(alpha(&film, 0, h / 2), 0);
+        assert_eq!(alpha(&film, 40, h / 2), 255);
     }
 
     /// Run by hand: `KINO_FIELD_OUT=<dir> cargo test -p kino-ui --lib light_field -- --ignored

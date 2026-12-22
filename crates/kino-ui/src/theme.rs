@@ -938,16 +938,24 @@ impl KinoTheme {
 pub struct Geometry;
 
 impl Geometry {
-    // Topbar and macOS titlebar
+    // The editor has no top bar: the video starts at the window's top left corner. Every other
+    // page keeps a strip this high for its few buttons.
     pub const TOPBAR_H: f32 = 64.0;
     /// Space between the topbar and the first panel of a page.
     pub const BODY_TOP_PAD: f32 = 16.0;
-    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (28.0, 26.0);
-    /// Left edge of the first topbar pod: page margin + traffic-light capsule + gap.
-    pub const MAC_LEFT_PAD: f32 = Self::PAGE_MARGIN + Self::TRAFFIC_POD_W + 10.0;
-    pub const MAC_LEFT_PAD_COMPACT: f32 = Self::PAGE_MARGIN_COMPACT + Self::TRAFFIC_POD_W + 8.0;
-    /// Three 14 pt window buttons from x 28 to 88, with the same 8 pt on each side.
-    pub const TRAFFIC_POD_W: f32 = 76.0;
+    /// Where macOS puts its first window button, so the three sit in the middle of
+    /// `cinema::traffic_pill` (three 14 pt buttons, 60 pt from the first to the last).
+    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (
+        crate::cinema::TRAFFIC_PILL.0 + (crate::cinema::TRAFFIC_PILL.2 - 60.0) * 0.5,
+        crate::cinema::TRAFFIC_PILL.1 + (crate::cinema::TRAFFIC_PILL.3 - 14.0) * 0.5,
+    );
+    /// Left edge of the first thing beside the window buttons: past their pill and a gap.
+    pub const MAC_LEFT_PAD: f32 =
+        crate::cinema::TRAFFIC_PILL.0 + crate::cinema::TRAFFIC_PILL.2 + 10.0;
+    /// Space between a menu's top and the top of the window: under the panel's title row.
+    pub const HEAD_MENU_TOP: f32 = 60.0;
+    /// Space between the side panel's edges and what is inside it.
+    pub const PANEL_PAD: f32 = 12.0;
 
     // Page frame: every screen keeps the same outer margin, and panels sit one gap apart.
     pub const PAGE_MARGIN: f32 = 20.0;
@@ -987,6 +995,7 @@ impl Geometry {
     pub const STAGE_MIN_W_WIDE: f32 = 440.0;
     pub const STAGE_MIN_W_MED: f32 = 360.0;
     pub const TIMELINE_MIN_H: f32 = 140.0;
+    pub const EDITOR_TIMELINE_MIN_H: f32 = 200.0;
     pub const STAGE_MIN_H_WIDE: f32 = 220.0;
     pub const STAGE_MIN_H_MED: f32 = 200.0;
     pub const STACKED_DRAWER_MIN_H: f32 = 180.0;
@@ -1092,8 +1101,6 @@ impl Geometry {
     pub fn mac_left_pad_for_width(w: f32, fullscreen: bool) -> f32 {
         if fullscreen {
             Self::page_margin_for_width(w)
-        } else if w < Self::BREAKPOINT_COMPACT_TOPBAR {
-            Self::MAC_LEFT_PAD_COMPACT
         } else {
             Self::MAC_LEFT_PAD
         }
@@ -1115,10 +1122,19 @@ impl Geometry {
         (w * 0.12).clamp(116.0, 192.0)
     }
 
-    /// Side-docked Director notes width on wide desktops: about 29% of the page's inner width
-    /// (`408px` at a `1440px` window), kept between `360px` and `460px`.
+    /// The side panel's width on wide desktops: two ninths of the window (`320px` at `1440px`),
+    /// kept between `320px` and `440px`.
     pub fn drawer_width_for_inner(inner_w: f32) -> f32 {
-        (inner_w * 0.2915).round().clamp(360.0, 460.0)
+        (inner_w * 2.0 / 9.0).round().clamp(320.0, 440.0)
+    }
+
+    /// The open timeline's height in the editor: what a 16:9 picture as wide as `left_w` and the
+    /// transport row under it leave of the window, so the picture has no gap or box around it.
+    /// A low, wide window keeps `EDITOR_TIMELINE_MIN_H`; its picture is then narrower.
+    pub fn editor_timeline_height(body_h: f32, left_w: f32) -> f32 {
+        (body_h - crate::stage::TRANSPORT_BELOW_H - left_w * 9.0 / 16.0)
+            .round()
+            .max(Self::EDITOR_TIMELINE_MIN_H)
     }
 
     /// Expanded timeline height responsive to window height.
@@ -1364,9 +1380,9 @@ mod tests {
         assert!(!Geometry::timeline_starts_open(1159.0, 760.0));
         assert!(!Geometry::timeline_starts_open(1160.0, 759.0));
 
-        assert_eq!(Geometry::drawer_width_for_inner(1400.0), 408.0);
-        assert_eq!(Geometry::drawer_width_for_inner(1120.0), 360.0);
-        assert_eq!(Geometry::drawer_width_for_inner(1960.0), 460.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1440.0), 320.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1120.0), 320.0);
+        assert_eq!(Geometry::drawer_width_for_inner(2400.0), 440.0);
         assert_eq!(Geometry::page_margin_for_width(1440.0), 20.0);
         assert_eq!(Geometry::page_margin_for_width(800.0), 14.0);
 
@@ -1384,7 +1400,7 @@ mod tests {
     #[test]
     fn panel_clamp_helpers_preserve_defaults_clamp_bounds_and_survive_tiny_windows() {
         // Wide drawer: default matches existing formula.
-        assert_eq!(Geometry::clamp_drawer_width_wide(None, 1400.0, 16.0), 408.0);
+        assert_eq!(Geometry::clamp_drawer_width_wide(None, 1440.0, 0.0), 320.0);
         // Min and max clamps on wide drawer.
         assert_eq!(
             Geometry::clamp_drawer_width_wide(Some(100.0), 1400.0, 16.0),
@@ -1401,8 +1417,8 @@ mod tests {
         );
         // NaN falls back to default.
         assert_eq!(
-            Geometry::clamp_drawer_width_wide(Some(f32::NAN), 1400.0, 16.0),
-            408.0
+            Geometry::clamp_drawer_width_wide(Some(f32::NAN), 1440.0, 0.0),
+            320.0
         );
         // Shrink then grow with same requested preference restores preferred width.
         let pref = Some(600.0);

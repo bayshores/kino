@@ -192,8 +192,6 @@ where
     let dark = theme.mode == ThemeMode::Dark;
     let snap = &state.recorder_snapshot;
     let pop_w = (window_w - 24.0).clamp(290.0, 352.0);
-    let right_edge = (Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE) + 136.0)
-        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
 
     let surface_bg = if dark { hex(0x181a1f) } else { hex(0xfafbfc) };
     let border_col = if dark {
@@ -819,8 +817,8 @@ where
             div()
                 .id("rec-popover")
                 .absolute()
-                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-                .right(px(right_edge))
+                .top(px(Geometry::HEAD_MENU_TOP))
+                .right(px(Geometry::PANEL_PAD))
                 .w(px(pop_w))
                 .p(px(14.0))
                 .rounded(px(16.0))

@@ -1172,7 +1172,7 @@ impl PulseCaret {
     /// Updates the caret's clock and returns its opacity now. Asks for frames only during a fade
     /// and keeps one timer for the next fade, so a still caret costs no frames.
     fn pulse(&self, global_id: &GlobalElementId, window: &mut Window, cx: &mut App) -> f32 {
-        let now = Instant::now();
+        let now = crate::motion::now();
         let text_key = self.text_key;
         let (opacity, wake, schedule) =
             window.with_element_state(global_id, |state: Option<CaretState>, _| {

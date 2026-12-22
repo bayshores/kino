@@ -15,6 +15,8 @@ use crate::components::{
     optical_surface_backdrop, primary_button, start_shutter_mark,
 };
 use crate::input::render_editable_multiline;
+use crate::lettering::{Ink, Word, render_word};
+use crate::light_field::{Mood, mood_of};
 use crate::live_bridge::NoteActionKind;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, CrewMember, DrawerTab, FoundRef, InspectedFrame,
@@ -23,6 +25,7 @@ use crate::state::{
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
+use crate::topbar::TopbarEvent;
 
 /// Live interactive composer state passed into `render_drawer_with`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -162,7 +165,6 @@ pub enum DrawerEvent {
     OpenNeedsItem(String),
     /// The person's answer on a note, a stopped edit or a material need.
     NoteAnswer(crate::live_bridge::NoteActionKind),
-    StopAgent,
     /// Approves the drafted plan so the agent may tick steps done and start building.
     ApprovePlan,
     /// Start the agent app again on the last note (it was not found before).
@@ -276,20 +278,11 @@ where
 
     let body = render_chat_view(state, theme, fonts, width, input, on_event.clone());
 
-    let dark = theme.mode == ThemeMode::Dark;
+    // No box of its own: the panel's column (`shell_side.rs`) stands on the light.
     let mut shell = div()
         .w_full()
-        .h_full()
+        .flex_1()
         .min_h(px(0.0))
-        .rounded(px(crate::theme::panel_radius()))
-        .bg(crate::theme::panel_base(theme))
-        .border_1()
-        .border_color(if dark {
-            hexa(0xffffff1e)
-        } else {
-            hexa(0x12161f1f)
-        })
-        .when(crate::theme::matte_look(), |d| d.border_0())
         .flex()
         .flex_col()
         .overflow_hidden();
@@ -299,6 +292,8 @@ where
     let first_need = state
         .needs_items
         .first()
+        // An open question stands above the chat already.
+        .filter(|_| !state.asks_in_panel())
         .map(|item| (item.clone(), state.needs_items.len()));
     let (need_theme, need_fonts) = (*theme, fonts.clone());
     shell = shell.child(crate::motion::presence_keep_h(
@@ -569,7 +564,141 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         .whitespace_nowrap()
 }
 
-/// Live word for the drawer header status pill while the agent is actively working.
+/// The lettering for what goes on: the word and its colors.
+fn status_word(state: &AppState) -> (Word, Ink) {
+    if state.held {
+        return (Word::HoldOn, Ink::wait());
+    }
+    match mood_of(state) {
+        Mood::Mix => (Word::MixingItUp, Ink::mix()),
+        Mood::Team => (Word::InTheKitchen, Ink::cut()),
+        Mood::Draft => (Word::GettingToWork, Ink::cut()),
+        Mood::Pick => (Word::YourCall, Ink::wait()),
+        Mood::Wait if state.decision.is_some() => (Word::YourCall, Ink::wait()),
+        Mood::Wait => (Word::HoldOn, Ink::wait()),
+        Mood::Stop => (Word::HoldOn, Ink::stop()),
+        Mood::Save => (Word::WaitForIt, Ink::done()),
+        Mood::Done => (Word::DialedIn, Ink::done()),
+        Mood::Play => (Word::WatchThis, Ink::mix()),
+        _ => (Word::CuttingItUp, Ink::cut()),
+    }
+}
+
+/// Whether an agent works, or is held: then Pause and Stop have something to act on.
+pub fn agent_can_pause(state: &AppState) -> bool {
+    state.held || state.voice.working || state.crew.iter().any(|c| c.working)
+}
+
+/// What the agent does, in one line, and how far it is: steps of the plan, or the time so far.
+fn status_line(state: &AppState) -> (String, Option<String>) {
+    let working = state.voice.working || state.crew.iter().any(|c| c.working);
+    if state.held {
+        return ("Paused".to_string(), None);
+    }
+    if state.asks_in_panel() || state.decision.is_some() {
+        return ("Waiting for your answer".to_string(), None);
+    }
+    if working {
+        let far = state
+            .plan_progress
+            .as_ref()
+            .filter(|plan| plan.total > 0)
+            .map(|plan| format!("{} of {}", (plan.done + 1).min(plan.total), plan.total))
+            .or_else(|| format_live_elapsed(state.voice.work_started_at_ms));
+        return (live_header_phase(state), far);
+    }
+    if state.agent_missing.is_some() {
+        return ("No agent".to_string(), None);
+    }
+    if mood_of(state) == Mood::Stop {
+        return ("A problem came up".to_string(), None);
+    }
+    if let Some(render) = &state.voice.active_render {
+        return (format!("Saving {}", render.format_label), None);
+    }
+    ("Ready".to_string(), None)
+}
+
+/// The panel's part under the title: the big lettering, the state in one line, and Pause and
+/// Stop while an agent works. `compact` leaves the lettering out, for a panel with little height;
+/// `show_controls` is false while Pause and Stop stand elsewhere.
+pub fn render_panel_status<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    width: f32,
+    compact: bool,
+    show_controls: bool,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    // While the panel folds away the stage's caption takes over.
+    if show_controls {
+        crate::ui_rules::claim_control(
+            crate::ui_rules::ControlRole::AgentActivityStatus,
+            "drawer-status-meter",
+        );
+    }
+    let ink = crate::cinema::ink(theme);
+    let (words, far) = status_line(state);
+    let line = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .text_size(px(18.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(
+            div()
+                .min_w(px(0.0))
+                .truncate()
+                .child(crate::motion::text_swap("chat-status-words", words)),
+        )
+        .children(far.map(|far| div().flex_shrink_0().child(far)));
+    // An open question takes the place of Pause and Stop.
+    let controls = (show_controls && agent_can_pause(state) && !state.asks_in_panel())
+        .then(|| crate::topbar::render_agent_controls(state, theme, !compact, on_event));
+    if compact {
+        return div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .child(line.flex_1())
+            .children(controls);
+    }
+    let (word, tone) = status_word(state);
+    let tone = if theme.mode == ThemeMode::Dark {
+        tone
+    } else {
+        tone.on_light()
+    };
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            // The room of the tallest word, so another word moves nothing under it.
+            div()
+                .w_full()
+                .h(px(crate::lettering::tallest_word_height(width)))
+                .flex()
+                .items_center()
+                .child(render_word("panel-word", word, width, tone, 1.0)),
+        )
+        .child(line)
+        .children(controls)
+}
+
+/// Words for the panel's state line while the agent is actively working.
 fn live_header_phase(state: &AppState) -> String {
     let phase = state.voice.work_phase.trim();
     if !phase.is_empty() {
@@ -620,79 +749,8 @@ where
 
     // Nothing can work on the note: the agent app was not found on this Mac.
     let no_agent = !state.held && !any_working && state.agent_missing.is_some();
-    // State of the work, and how many beats are locked.
-    let (status_text, dot) = if state.held {
-        ("Paused".to_string(), theme.auro_tungsten_rim)
-    } else if any_working {
-        (live_header_phase(state), theme.ok)
-    } else if no_agent {
-        ("No agent".to_string(), theme.needs_orange)
-    } else {
-        ("Ready".to_string(), quiet_ink(theme))
-    };
     let matte = crate::theme::matte_look();
-    let mode = if state.held {
-        crate::components::MeterMode::Paused
-    } else if any_working {
-        crate::components::MeterMode::Working
-    } else {
-        crate::components::MeterMode::Ready
-    };
-    let status_mark = crate::components::status_meter(mode, dot);
-    let elapsed_label = if any_working && !state.held {
-        format_live_elapsed(state.voice.work_started_at_ms)
-    } else {
-        None
-    };
-    let row_gap = if matte { 8.0 } else { 6.0 };
-    // An idle panel says nothing: the status shows only while working, paused or stuck.
-    let show_status = state.held || any_working || no_agent;
-    if show_status {
-        crate::ui_rules::claim_control(
-            crate::ui_rules::ControlRole::AgentActivityStatus,
-            "drawer-status-meter",
-        );
-    }
-    // The status chip fades in and out, and its words cross-fade between phases.
-    // The gap after it travels with it, so an empty slot adds no space.
-    let status_gap = if state.locked_beats.is_empty() {
-        0.0
-    } else {
-        row_gap
-    };
-    let mut status_chip = note_chip(0, theme, fonts)
-        .when(matte, |d| {
-            d.bg(theme.fg0.opacity(0.05))
-                .gap(px(7.0))
-                .text_color(theme.fg0)
-        })
-        .mr(px(status_gap))
-        .child(status_mark)
-        .child(crate::motion::text_swap("chat-status-words", status_text));
-    if let Some(elapsed) = elapsed_label {
-        status_chip = status_chip.child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(12.0))
-                .text_color(quiet_ink(theme))
-                .child(elapsed),
-        );
-    }
-    let mut header_left = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(row_gap))
-        .child(
-            div()
-                .flex()
-                .mr(px(-status_gap))
-                .child(crate::motion::presence_w(
-                    "chat-status",
-                    show_status,
-                    move |t| status_chip.opacity(t),
-                )),
-        );
+    let mut header_left = div().flex().flex_row().items_center();
     {
         let sea_fg = if matte {
             theme.ok
@@ -735,13 +793,10 @@ where
         || state.reviewed_turn.is_some()
         || !state.activity_filter.is_empty();
     let show_edits_toggle = !state.activity_turns.is_empty() && !state.chat_messages.is_empty();
-    // Stop stays in the header only while the user is typing (when the composer button is Send).
-    // While the composer is empty and working, the primary Stop button sits right in the composer.
-    let show_header_stop = any_working && !input.composer_text.trim().is_empty();
     // Each chip adds trailing gap only when another chip follows it, so when the right group wraps
     // onto a second line its first chip still sits flush with PANEL_INSET.
     let chip_r = if matte { 8.0 } else { 999.0 };
-    let filter_after = show_edits_toggle || show_header_stop || no_agent;
+    let filter_after = show_edits_toggle || no_agent;
     let filter_chip = note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
         .id("chat-filter-notes")
         .cursor_pointer()
@@ -763,7 +818,7 @@ where
     let turn_count = state.activity_turns.len();
     let on_edits = on_event.clone();
     let edits_icon_ink = if edits_open { theme.fg0 } else { theme.fg_mid };
-    let edits_after = show_header_stop || no_agent;
+    let edits_after = no_agent;
     let edits_chip = note_chip(if edits_open { 1 } else { 0 }, theme, fonts)
         .id("chat-toggle-edits")
         .role(gpui::Role::Button)
@@ -801,20 +856,6 @@ where
         move |t| edits_chip.when(edits_after, |d| d.mr(px(6.0))).opacity(t),
     ));
 
-    let on_stop = on_event.clone();
-    let stop_chip = note_chip(0, theme, fonts)
-        .id("chat-stop-agent")
-        .text_color(theme.fg0)
-        .cursor_pointer()
-        .child(crate::components::control_wash(chip_r, false, theme))
-        .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
-        .child("Stop");
-    header_right = header_right.child(crate::motion::presence_w(
-        "chat-stop",
-        show_header_stop,
-        move |t| stop_chip.when(no_agent, |d| d.mr(px(6.0))).opacity(t),
-    ));
-
     // No agent: try again, or set the agent app up in Settings.
     let on_retry = on_event.clone();
     let on_setup = on_event.clone();
@@ -845,7 +886,8 @@ where
         },
     ));
 
-    let header_has_content = true;
+    let header_has_content =
+        !state.locked_beats.is_empty() || show_filter || show_edits_toggle || no_agent;
     let header = div()
         .w_full()
         .flex_shrink_0()
@@ -3235,50 +3277,12 @@ where
 
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
     let has_text = !input.composer_text.trim().is_empty();
-    let show_stop = any_working && !has_text;
     let show_queue_steer = any_working && has_text;
-    let on_stop_composer = on_event.clone();
     let on_queue = on_event.clone();
     let on_steer = on_event.clone();
     // Matte look: a compact row. Tall capsules made the composer the heaviest thing on screen.
     let row_h = if matte { 32.0 } else { 46.0 };
-    let primary_btn = if show_stop {
-        let stop_mat = OpticalMaterial::AuroFlow(CrystalTone::Crimson);
-        let btn = div()
-            .id("chat-stop-composer")
-            .role(gpui::Role::Button)
-            .aria_label("Stop agent")
-            .h(px(row_h))
-            .px(px(if matte { 14.0 } else { 18.0 }))
-            .rounded(px(999.0))
-            .flex_shrink_0()
-            .relative()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(7.0))
-            .font_family(fonts.display.clone())
-            .text_size(px(if matte { 12.5 } else { 13.5 }))
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.on_rec)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                on_stop_composer(DrawerEvent::StopAgent, window, cx);
-            });
-        if matte {
-            btn.bg(theme.rec)
-                .child(crate::components::control_wash(999.0, true, theme))
-                .child("Stop")
-        } else {
-            btn.shadow(optical_drop_shadows(stop_mat, false, theme))
-                .child(optical_surface_backdrop(stop_mat, 999.0, theme))
-                .child(crate::components::control_wash(999.0, true, theme))
-                .child("Stop")
-        }
-        .into_any_element()
-    } else if show_queue_steer {
+    let primary_btn = if show_queue_steer {
         let queue_bg = if dark {
             hexa(0xffffff14)
         } else {

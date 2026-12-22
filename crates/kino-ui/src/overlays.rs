@@ -22,6 +22,8 @@ use crate::state::{
     ToggleShortcuts, ToggleTheme, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
+use crate::topbar::TopbarEvent;
+use crate::ui_rules::{ControlRole, claim_control};
 
 /// Single searchable command in the `Cmd+K` / `:` Command Palette.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,7 +239,9 @@ pub enum OverlayEvent {
     RunCommand(String),
     SelectShareRole(String),
     FocusShareLabel,
-    CreateShareLink { role: String },
+    CreateShareLink {
+        role: String,
+    },
     CopyShareLink(String),
     RevokeShareLink(String),
     SwitchProject(String),
@@ -256,6 +260,8 @@ pub enum OverlayEvent {
     StartPermissionsAutopilot,
     AdvancePermissionsAutopilot,
     RevealAppBundle,
+    /// A row of the title's menu that does what a button of the old top bar did.
+    Topbar(TopbarEvent),
 }
 
 /// One action offered in step 2 of Rewind.
@@ -440,13 +446,12 @@ pub fn render_overlay_interactive<F>(
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    render_overlay_with_fullscreen(
+    render_overlay_moving(
         state,
         theme,
         fonts,
         window_w,
         window_h,
-        false,
         share_label,
         share_label_focused,
         palette_selected,
@@ -455,16 +460,14 @@ where
     )
 }
 
-/// Renders the active overlay with explicit fullscreen awareness (for pixel-accurate anchoring
-/// of `ProjectSwitcher` beneath the macOS topbar pod).
+/// Renders the active overlay, `travel_y` pixels on its way in or out.
 #[allow(clippy::too_many_arguments)]
-pub fn render_overlay_with_fullscreen<F>(
+pub fn render_overlay_moving<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     window_w: f32,
     window_h: f32,
-    fullscreen: bool,
     share_label: &str,
     share_label_focused: bool,
     palette_selected: usize,
@@ -505,7 +508,7 @@ where
             on_event,
         )),
         OverlayState::ProjectSwitcher => Some(render_project_switcher(
-            state, window_w, fullscreen, theme, fonts, travel_y, on_event,
+            state, window_w, theme, fonts, travel_y, on_event,
         )),
         OverlayState::RenderMenu => Some(render_render_menu(
             window_w, theme, fonts, travel_y, on_event,
@@ -1404,7 +1407,6 @@ where
 fn render_project_switcher<F>(
     state: &AppState,
     window_w: f32,
-    fullscreen: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     travel_y: f32,
@@ -1413,10 +1415,7 @@ fn render_project_switcher<F>(
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let pop_w = (window_w - 16.0).clamp(248.0, 304.0);
-    // Align flush with the left edge of the `[kino Context v]` topbar pod.
-    let left_edge = Geometry::mac_left_pad_for_width(window_w, fullscreen)
-        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
+    let pop_w = (window_w - 2.0 * Geometry::PANEL_PAD).clamp(248.0, 296.0);
 
     let mut recent: Vec<&ProjectMeta> = state
         .projects
@@ -1517,7 +1516,60 @@ where
     let on_backdrop = on_event.clone();
     let on_new = on_event.clone();
     let on_all = on_event.clone();
-    let on_brief = on_event;
+    let on_brief = on_event.clone();
+    let topbar_row = |id, label, key, event: TopbarEvent| {
+        let on_event = on_event.clone();
+        switcher_action_row(id, label, key, theme, fonts, move |w, cx| {
+            on_event(OverlayEvent::Topbar(event.clone()), w, cx);
+        })
+    };
+    // What the top bar's buttons over the video did.
+    claim_control(ControlRole::FollowAgent, "topbar-follow");
+    claim_control(ControlRole::ToggleTimeline, "topbar-timeline");
+    claim_control(ControlRole::ToggleNotes, "topbar-notes");
+    claim_control(ControlRole::SettingsAccess, "topbar-settings");
+    let mut stage_views = vec![topbar_row(
+        "topbar-follow",
+        if state.follow_agent {
+            "Stop following edits"
+        } else {
+            "Follow edits"
+        },
+        Some("F"),
+        TopbarEvent::ToggleFollowAgent,
+    )];
+    if state.timeline_ready() {
+        stage_views.push(topbar_row(
+            "topbar-timeline",
+            if state.timeline_open {
+                "Hide timeline"
+            } else {
+                "Show timeline"
+            },
+            Some("3"),
+            TopbarEvent::ToggleTimeline,
+        ));
+    }
+    let panel_shown = state.drawer_open && (!state.drawer_idle_rail || state.drawer_pinned);
+    stage_views.push(topbar_row(
+        "topbar-notes",
+        if panel_shown {
+            "Hide the side panel"
+        } else {
+            "Show the side panel"
+        },
+        Some("2"),
+        TopbarEvent::ToggleDrawer,
+    ));
+    if !(state.recorder_snapshot.active || state.recording) {
+        claim_control(ControlRole::ScreenRecorder, "topbar-record");
+        stage_views.push(topbar_row(
+            "topbar-record",
+            "Record your screen",
+            None,
+            TopbarEvent::ToggleRecorderPopover,
+        ));
+    }
     let footer = div()
         .w_full()
         .px(px(6.0))
@@ -1526,6 +1578,7 @@ where
         .flex()
         .flex_col()
         .gap(px(2.0))
+        .children(stage_views)
         .child(switcher_action_row(
             "switcher-new-video",
             "New video",
@@ -1549,6 +1602,13 @@ where
             theme,
             fonts,
             move |w, cx| on_all(OverlayEvent::AllProjects, w, cx),
+        ))
+        .child(topbar_row("topbar-home", "Home", None, TopbarEvent::GoHome))
+        .child(topbar_row(
+            "topbar-settings",
+            "Settings",
+            None,
+            TopbarEvent::OpenSettings,
         ));
 
     div()
@@ -1558,13 +1618,13 @@ where
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
-        // The menu unfolds from its top left corner, under the control that opened it.
+        // The menu unfolds under the title, in the side panel's place at the window's right.
         .child(crate::motion::unfold(
             "switcher-unfold",
             overlay_glass_sheet(theme, 18.0, travel_y)
                 .absolute()
-                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-                .left(px(left_edge))
+                .top(px(Geometry::HEAD_MENU_TOP))
+                .right(px(Geometry::PANEL_PAD))
                 .w(px(pop_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(list)
@@ -1642,9 +1702,6 @@ where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let pop_w = (window_w - 16.0).clamp(248.0, 296.0);
-    // Align cleanly under the `[Export]` pod (left of the 70px `[Theme | Settings]` capsule + 8px gap).
-    let right_edge = (Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE) + 78.0)
-        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
 
     let options = EXPORT_CHOICES;
 
@@ -1701,8 +1758,8 @@ where
                 "render-menu-unfold",
                 overlay_glass_sheet(theme, 18.0, travel_y)
                     .absolute()
-                    .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-                    .right(px(right_edge))
+                    .top(px(Geometry::HEAD_MENU_TOP))
+                    .right(px(Geometry::PANEL_PAD))
                     .w(px(pop_w))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(list),

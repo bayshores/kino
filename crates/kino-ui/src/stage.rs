@@ -35,6 +35,8 @@ pub const STAGE_SCRUB_H: f32 = 14.0;
 /// Height kept under the video for the transport bar on narrow windows, where the bar sits
 /// below the picture (`44px` bar plus `10px` above and below) and not over it.
 pub const TRANSPORT_BELOW_H: f32 = 64.0;
+/// Space left and right of the transport row.
+pub const TRANSPORT_SIDE: f32 = 16.0;
 
 /// Corner radius of the stage panel.
 fn stage_panel_radius() -> f32 {
@@ -142,6 +144,9 @@ pub struct StageOptions {
     /// Show the agent's current line as a caption on the stage (used when Director notes,
     /// which normally carries it, is closed).
     pub show_voice_caption: bool,
+    /// How far under the picture's top edge its top right corner is free: the scene chip and the
+    /// export cards start there.
+    pub corner_top: f32,
     pub show_safe_area: bool,
     pub show_grid: bool,
     pub show_bounds: bool,
@@ -260,7 +265,7 @@ pub fn render_stage_with_options(
                 options.on_event.as_ref(),
             )
         }
-        StageMode::Live => render_live_stage(
+        _ if state.stage_shows_video() => render_live_stage(
             state,
             theme,
             fonts,
@@ -270,7 +275,7 @@ pub fn render_stage_with_options(
             video_image,
             &options,
         ),
-        StageMode::Decision(_) => {
+        StageMode::Live | StageMode::Decision(_) => {
             let pad = mode_panel_pad(&options);
             mode_panel(stage_w, stage_h, pad)
                 .child(render_decision_with_focus(
@@ -278,7 +283,7 @@ pub fn render_stage_with_options(
                     theme,
                     fonts,
                     stage_w - 2.0 * pad - 2.0,
-                    stage_h - 2.0 * pad - 2.0,
+                    stage_h - pad - MODE_PANEL_TOP - 2.0,
                     video_image,
                     options.decision_note_focused,
                     options.on_event.as_ref(),
@@ -288,7 +293,7 @@ pub fn render_stage_with_options(
         StageMode::Reference => {
             let pad = mode_panel_pad(&options);
             let inner_w = stage_w - 2.0 * pad - 2.0;
-            let inner_h = stage_h - 2.0 * pad - 2.0;
+            let inner_h = stage_h - pad - MODE_PANEL_TOP - 2.0;
             let voice_h = if options.compact_under_stage {
                 Geometry::VOICE_MIN_H_COMPACT
             } else {
@@ -322,7 +327,7 @@ pub fn render_stage_with_options(
         StageMode::Storyboard => {
             let pad = mode_panel_pad(&options);
             let inner_w = stage_w - 2.0 * pad - 2.0;
-            let inner_h = stage_h - 2.0 * pad - 2.0;
+            let inner_h = stage_h - pad - MODE_PANEL_TOP - 2.0;
             let voice_h = if options.compact_under_stage {
                 Geometry::VOICE_MIN_H_COMPACT
             } else {
@@ -358,6 +363,8 @@ pub fn render_stage_with_options(
     }
 }
 
+const MODE_PANEL_TOP: f32 = 56.0;
+
 fn mode_panel_pad(options: &StageOptions) -> f32 {
     if options.compact_under_stage {
         10.0
@@ -367,13 +374,15 @@ fn mode_panel_pad(options: &StageOptions) -> f32 {
 }
 
 /// Room for the decision, reference and storyboard views, at the live stage's size, so the page
-/// keeps its shape when the stage changes. The light behind the window shows through it.
+/// keeps its shape when the stage changes. The light behind the window shows through it. The
+/// views start under the window buttons and the row of the panel's title.
 fn mode_panel(stage_w: f32, stage_h: f32, pad: f32) -> Div {
     div()
         .w(px(stage_w))
         .h(px(stage_h))
         .flex_shrink_0()
         .p(px(pad))
+        .pt(px(MODE_PANEL_TOP))
 }
 
 /// Renders the `Live` stage panel: the video fills one dark rounded panel, and a glass
@@ -406,11 +415,8 @@ pub fn render_live_stage(
         state.project.width,
         state.project.height,
     );
-    let bar_w = if matte {
-        stage_w.max(200.0)
-    } else {
-        (stage_w - 2.0 * inset).max(200.0)
-    };
+    let bar_inset = if matte { TRANSPORT_SIDE } else { inset };
+    let bar_w = (stage_w - 2.0 * bar_inset).max(200.0);
 
     // Controls over footage stay dark with light ink in both app themes. Under the picture
     // (matte look) the bar sits on the window, so it follows the app theme.
@@ -428,7 +434,7 @@ pub fn render_live_stage(
     let dismiss_redo_cb = options.on_event.clone();
 
     let frame_x = ((stage_w - frame_w) * 0.5).max(0.0);
-    let frame_y = ((video_area_h - frame_h) * 0.5).max(0.0);
+    let frame_y = 0.0;
     options.frame_place.set((frame_x, frame_y));
 
     // A video with nothing built yet has nothing to play: no bar, no scrim, until the agent's
@@ -456,7 +462,7 @@ pub fn render_live_stage(
                 .w(px(stage_w))
                 .h(px(video_area_h))
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_center()
                 .when(show_prep, |d| d.opacity(0.0))
                 .child(render_video_canvas(
@@ -520,8 +526,10 @@ pub fn render_live_stage(
             "stage-voice-caption",
         );
     }
+    // Under the window buttons, which sit over the picture's top left corner.
+    let (_, pill_top, _, pill_h) = crate::cinema::TRAFFIC_PILL;
     let caption_left = frame_x + inset;
-    let caption_top = frame_y + inset;
+    let caption_top = frame_y + pill_top + pill_h + inset;
     panel = panel.child(crate::motion::presence_keep(
         "voice-caption",
         caption,
@@ -547,7 +555,7 @@ pub fn render_live_stage(
 
     let mut bar_slot = div()
         .absolute()
-        .left(px(if matte { 0.0 } else { inset }))
+        .left(px(bar_inset))
         .bottom(px(if matte {
             (TRANSPORT_BELOW_H - bar_h) * 0.5 - 4.0
         } else {
@@ -775,6 +783,7 @@ fn render_video_canvas(
     });
     let (dock_theme, dock_fonts) = (*theme, fonts.clone());
     let dock_cb = options.on_event.clone();
+    let corner_top = options.corner_top.max(14.0);
     frame = frame.child(crate::motion::presence_keep(
         "stage-render-dock",
         dock,
@@ -787,6 +796,7 @@ fn render_video_canvas(
                 &dock_fonts,
                 dock_cb.as_ref(),
             )
+            .top(px(corner_top))
             .when(t < 1.0, |el| el.opacity(t))
         },
     ));
@@ -802,6 +812,7 @@ fn render_video_canvas(
         done,
         move |card, t| {
             render_stage_render_done(&card, &done_theme, &done_fonts, done_cb.as_ref())
+                .top(px(corner_top))
                 .when(t < 1.0, |el| el.opacity(t))
         },
     ));
@@ -810,6 +821,7 @@ fn render_video_canvas(
         frame = frame.child(render_scene_chip(
             state,
             below_dock,
+            corner_top,
             options.on_event.clone(),
         ));
     }
@@ -822,6 +834,7 @@ fn render_video_canvas(
 fn render_scene_chip(
     state: &AppState,
     below_dock: bool,
+    top: f32,
     on_event: Option<StageEventHandler>,
 ) -> impl IntoElement {
     let count = state.scenes.len();
@@ -834,7 +847,7 @@ fn render_scene_chip(
     let label = format!("{}/{count} {name}", index + 1);
     // The chip glides down when the render dock or card takes the top corner, and back up.
     crate::motion::tween_on("stage-scene-chip-drop", below_dock, move |drop| {
-        scene_chip(label, 14.0 + 48.0 * drop, on_event)
+        scene_chip(label, top + 48.0 * drop, on_event)
     })
 }
 

@@ -1,11 +1,10 @@
 //! Where the stage, timeline and side panel go in wide, medium and narrow windows, and the
 //! edges between them that can be dragged.
 
-use std::time::Instant;
-
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use super::pages::PANEL_SETTLE_PX;
+use super::side::PanelRoom;
 use super::timeline::SHOT_STRIP_TOTAL_H;
 use super::{ActiveResize, KinoWorkspaceView, PanelResizeDrag, PanelResizeKind};
 use crate::input::ActiveTextField;
@@ -13,7 +12,29 @@ use crate::motion::{AnimatedFloat, MotionSpec};
 use crate::stage::{StageOptions, TRANSPORT_BELOW_H, render_stage_with_options};
 use crate::theme::{Breakpoint, Geometry, KinoTheme};
 
+/// The width from which the side panel stands beside the video; below it, it is under it.
+pub(super) const SIDE_BY_SIDE_W: f32 = 820.0;
+/// Space between the boxes of the scrolling page of a narrow window.
+const NARROW_GAP: f32 = 10.0;
+/// The room under the window's top right corner while the title and Export stand there, over the
+/// video, because the side panel is shut or under the stage.
+const FLOATING_HEAD_ROOM: f32 = 66.0;
+
+/// The side panel's own height where it stands under the stage.
+fn stacked_panel_default_h(body_h: f32) -> f32 {
+    (body_h * 0.42).clamp(240.0, 290.0)
+}
+
 impl KinoWorkspaceView {
+    /// The least height of the stage in a window where the panel stands under it.
+    fn stacked_stage_min_h(&self) -> f32 {
+        if self.state.drawer_open && (!self.state.drawer_idle_rail || self.state.drawer_pinned) {
+            180.0 + Geometry::STACKED_DRAWER_MIN_H
+        } else {
+            Geometry::STAGE_MIN_H_MED
+        }
+    }
+
     pub(super) fn apply_panel_resize(
         &mut self,
         kind: PanelResizeKind,
@@ -21,22 +42,15 @@ impl KinoWorkspaceView {
         viewport_w: f32,
         viewport_h: f32,
     ) {
-        let body_h = (viewport_h - Geometry::TOPBAR_H).max(200.0);
-        let margin = Geometry::page_margin_for_width(viewport_w);
-        let gap = Geometry::panel_gap_for_width(viewport_w);
-        let pad_top = if viewport_w >= Geometry::BREAKPOINT_WIDE {
-            Geometry::BODY_TOP_PAD
-        } else {
-            Geometry::BODY_TOP_PAD.min(margin)
-        };
-        let inner_w = (viewport_w - 2.0 * margin).max(360.0);
-        let inner_h = (body_h - pad_top - margin).max(260.0);
+        let body_h = viewport_h;
         match kind {
             PanelResizeKind::DrawerWidth => {
                 let clamped = match Geometry::breakpoint_for_width(viewport_w) {
-                    Breakpoint::Wide => Geometry::clamp_drawer_width_wide(Some(next), inner_w, gap),
+                    Breakpoint::Wide => {
+                        Geometry::clamp_drawer_width_wide(Some(next), viewport_w, 0.0)
+                    }
                     Breakpoint::Medium => {
-                        Geometry::clamp_drawer_width_medium(Some(next), inner_w, gap)
+                        Geometry::clamp_drawer_width_medium(Some(next), viewport_w, 0.0)
                     }
                     Breakpoint::Narrow => {
                         next.clamp(Geometry::DRAWER_MIN_W_MED, Geometry::DRAWER_MAX_W)
@@ -45,65 +59,37 @@ impl KinoWorkspaceView {
                 self.state.panel_sizes.drawer_width = Some(clamped);
             }
             PanelResizeKind::TimelineHeight => {
-                let clamped = match Geometry::breakpoint_for_width(viewport_w) {
-                    Breakpoint::Wide => {
-                        let default_h = Geometry::timeline_height_for_window(viewport_h);
-                        Geometry::clamp_timeline_height(
-                            Some(next),
-                            viewport_h,
-                            inner_h,
-                            gap,
-                            Geometry::STAGE_MIN_H_WIDE,
-                            default_h,
-                        )
+                let (min_stage, gap) = match Geometry::breakpoint_for_width(viewport_w) {
+                    Breakpoint::Wide => (Geometry::STAGE_MIN_H_WIDE, 0.0),
+                    Breakpoint::Medium if viewport_w >= SIDE_BY_SIDE_W => {
+                        (Geometry::STAGE_MIN_H_MED, 0.0)
                     }
-                    Breakpoint::Medium => {
-                        let default_h =
-                            Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
-                        let min_stage = if viewport_w < 820.0
-                            && self.state.drawer_open
-                            && (!self.state.drawer_idle_rail || self.state.drawer_pinned)
-                        {
-                            180.0 + Geometry::STACKED_DRAWER_MIN_H + gap
-                        } else {
-                            Geometry::STAGE_MIN_H_MED
-                        };
-                        Geometry::clamp_timeline_height(
-                            Some(next),
-                            viewport_h,
-                            inner_h,
-                            gap,
-                            min_stage,
-                            default_h,
-                        )
-                    }
-                    Breakpoint::Narrow => {
-                        let default_h = Geometry::timeline_height_for_window(viewport_h).min(240.0);
-                        Geometry::clamp_timeline_height(
-                            Some(next),
-                            viewport_h,
-                            body_h,
-                            10.0,
-                            160.0,
-                            default_h,
-                        )
-                    }
+                    Breakpoint::Medium => (self.stacked_stage_min_h(), 0.0),
+                    Breakpoint::Narrow => (160.0, NARROW_GAP),
                 };
+                let clamped = Geometry::clamp_timeline_height(
+                    Some(next),
+                    body_h,
+                    body_h,
+                    gap,
+                    min_stage,
+                    next,
+                );
                 self.state.panel_sizes.timeline_height = Some(clamped);
             }
             PanelResizeKind::StackedDrawerHeight => {
                 let default_h = if viewport_w < Geometry::BREAKPOINT_MEDIUM {
                     340.0
                 } else {
-                    (inner_h * 0.42).clamp(240.0, 290.0)
+                    stacked_panel_default_h(body_h)
                 };
                 let scrollable = viewport_w < Geometry::BREAKPOINT_MEDIUM;
                 let timeline_h = if self.state.timeline_open {
                     Geometry::clamp_timeline_height(
                         self.state.panel_sizes.timeline_height,
                         viewport_h,
-                        if scrollable { body_h } else { inner_h },
-                        if scrollable { 10.0 } else { gap },
+                        body_h,
+                        if scrollable { NARROW_GAP } else { 0.0 },
                         if scrollable {
                             160.0
                         } else {
@@ -112,7 +98,7 @@ impl KinoWorkspaceView {
                         Geometry::timeline_height_for_window(viewport_h).min(if scrollable {
                             240.0
                         } else {
-                            inner_h * 0.34
+                            body_h * 0.34
                         }),
                     )
                 } else {
@@ -120,9 +106,9 @@ impl KinoWorkspaceView {
                 };
                 let clamped = Geometry::clamp_stacked_drawer_height(
                     Some(next),
-                    if scrollable { body_h } else { inner_h },
+                    body_h,
                     timeline_h,
-                    if scrollable { 20.0 } else { gap * 2.0 },
+                    if scrollable { 2.0 * NARROW_GAP } else { 0.0 },
                     default_h,
                     scrollable,
                 );
@@ -213,6 +199,7 @@ impl KinoWorkspaceView {
             compact_under_stage: false,
             transport_below_video: false,
             show_voice_caption: false,
+            corner_top: 14.0,
             show_safe_area: self.show_safe_area,
             show_grid: self.show_grid,
             show_bounds: self.show_bounds,
@@ -229,36 +216,41 @@ impl KinoWorkspaceView {
         }
     }
 
-    /// Wide breakpoint (`w >= 1160px`): left column (`Stage + Voice + Transport + Timeline`)
-    /// paired with right-docked 3-View Drawer (`400..520px`, `32px` gap, or `36px` idle rail),
-    /// sharing the exact top edge of the video frame and bottom edge of the timeline.
+    /// Windows from `SIDE_BY_SIDE_W` up: the video starts in the window's top left corner, the
+    /// transport row and the timeline are under it, and the side panel takes the full height on
+    /// the right. No margin, gap or bar: at 1440x940 the video is 1120x630 and the panel 320.
     pub(super) fn render_wide_stage(
         &mut self,
         theme: &KinoTheme,
         viewport_w: f32,
         viewport_h: f32,
-        body_h: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reduce_motion = self.state.settings.reduce_motion;
-        let margin = Geometry::page_margin_for_width(viewport_w);
-        let gap = Geometry::panel_gap_for_width(viewport_w);
-        let pad_top = Geometry::BODY_TOP_PAD;
-        self.stage_origin = (margin, Geometry::TOPBAR_H + pad_top);
-        let inner_w = (viewport_w - 2.0 * margin).max(400.0);
-        let inner_h = (body_h - pad_top - margin).max(260.0);
-        let open_timeline_default = Geometry::timeline_height_for_window(viewport_h);
+        self.stage_origin = (0.0, 0.0);
+        let wide = viewport_w >= Geometry::BREAKPOINT_WIDE;
+        let sizes = &self.state.panel_sizes;
+        let (full_drawer_w, min_stage_h) = if wide {
+            (
+                Geometry::clamp_drawer_width_wide(sizes.drawer_width, viewport_w, 0.0),
+                Geometry::STAGE_MIN_H_WIDE,
+            )
+        } else {
+            (
+                Geometry::clamp_drawer_width_medium(sizes.drawer_width, viewport_w, 0.0),
+                Geometry::STAGE_MIN_H_MED,
+            )
+        };
         let open_timeline_h = Geometry::clamp_timeline_height(
-            self.state.panel_sizes.timeline_height,
+            sizes.timeline_height,
             viewport_h,
-            inner_h,
-            gap,
-            Geometry::STAGE_MIN_H_WIDE,
-            open_timeline_default,
+            viewport_h,
+            0.0,
+            min_stage_h,
+            Geometry::editor_timeline_height(viewport_h, viewport_w - full_drawer_w),
         );
-        let max_timeline_h =
-            Geometry::max_timeline_height(inner_h, gap, Geometry::STAGE_MIN_H_WIDE);
+        let max_timeline_h = Geometry::max_timeline_height(viewport_h, 0.0, min_stage_h);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
 
         let show_drawer = self.state.drawer_open;
@@ -270,35 +262,25 @@ impl KinoWorkspaceView {
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
-        let shown = self.timeline_shown(window, reduce_motion);
-        let timeline_h = timeline_h * keep * shown;
-        let timeline_gap = gap * keep * shown;
+        let timeline_h = timeline_h * keep * self.timeline_shown(window, reduce_motion);
+        let stage_h = (viewport_h - timeline_h).max(200.0);
 
-        // The stage takes every pixel the timeline leaves: panels fill the page frame.
-        let stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
-
-        let full_drawer_w =
-            Geometry::clamp_drawer_width_wide(self.state.panel_sizes.drawer_width, inner_w, gap);
         let drawer_w = self.side_width(full_drawer_w, window) * keep;
-
-        let side_gap = if drawer_w > 1.0 {
-            gap * (drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let left_col_w = (inner_w - side_gap - drawer_w).max(320.0);
+        let left_col_w = (viewport_w - drawer_w).max(320.0);
         self.last_timeline_w = left_col_w;
-        let toast_right = (viewport_w - (margin + left_col_w)).max(margin);
-        let toast_bottom = margin + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 14.0;
-        self.toast_stage_box = Some((margin, toast_right, toast_bottom));
+        self.toast_stage_box = Some((
+            0.0,
+            viewport_w - left_col_w,
+            timeline_h + TRANSPORT_BELOW_H + 14.0,
+        ));
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
-            Instant::now(),
+            crate::motion::now(),
             reduce_motion,
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
-        let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
+        let head_floats = !show_drawer || idle_rail || keep < 0.5;
         let picture = self.stage_picture();
         let stage_el = render_stage_with_options(
             &self.state,
@@ -308,21 +290,23 @@ impl KinoWorkspaceView {
             stage_h,
             picture,
             StageOptions {
-                compact_under_stage: false,
-                transport_below_video: false,
-                show_voice_caption: drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
+                compact_under_stage: !wide,
+                show_voice_caption: head_floats && drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
+                corner_top: if head_floats {
+                    FLOATING_HEAD_ROOM
+                } else {
+                    14.0
+                },
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
         );
         let mut left_column = div()
             .relative()
             .w(px(left_col_w))
-            .h(px(aligned_row_h))
+            .h(px(viewport_h))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .justify_between()
-            .gap(px(timeline_gap))
             .overflow_hidden()
             .child(stage_el);
         if timeline_h >= 1.0 {
@@ -360,36 +344,37 @@ impl KinoWorkspaceView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .top(px(stage_h - Geometry::SPLITTER_HIT_PX * 0.5))
                     .h(px(Geometry::SPLITTER_HIT_PX));
                 left_column = left_column.child(splitter);
             }
         }
         self.page_grow_note_to =
             (self.page_grow_note.is_some() && drawer_w > 1.0).then(|| gpui::Bounds {
-                origin: gpui::point(
-                    px(margin + left_col_w + side_gap + 16.0),
-                    px(Geometry::TOPBAR_H + pad_top + 56.0),
-                ),
+                origin: gpui::point(px(left_col_w + 16.0), px(FLOATING_HEAD_ROOM)),
                 size: gpui::size(px((drawer_w - 32.0).max(120.0)), px(48.0)),
             });
 
         let mut row = div()
             .relative()
-            .h(px(aligned_row_h))
+            .w_full()
+            .h(px(viewport_h))
             .flex()
             .flex_row()
             .items_start()
-            .justify_start()
-            .gap(px(side_gap))
+            .overflow_hidden()
             .child(left_column);
 
         if drawer_w > 1.0 {
             let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
             let drawer = self.render_gliding_drawer(
                 theme,
-                (drawer_w, aligned_row_h),
-                full_drawer_w,
+                (drawer_w, full_drawer_w),
+                PanelRoom {
+                    height: viewport_h,
+                    head: !head_floats,
+                    controls: !head_floats,
+                },
                 drawer_reveal,
                 (viewport_w, viewport_h),
                 cx,
@@ -411,8 +396,6 @@ impl KinoWorkspaceView {
                 row.child(drawer)
             };
             if show_drawer && !idle_rail && keep >= 0.99 {
-                let hit_w =
-                    (side_gap + Geometry::SPLITTER_HIT_PX * 0.5).max(Geometry::SPLITTER_HIT_PX);
                 let splitter = self
                     .render_panel_splitter(
                         "wide-drawer-splitter",
@@ -423,72 +406,67 @@ impl KinoWorkspaceView {
                         cx,
                     )
                     .absolute()
-                    .left(px(left_col_w))
+                    .left(px(left_col_w - Geometry::SPLITTER_HIT_PX * 0.5))
                     .top_0()
-                    .w(px(hit_w))
-                    .h(px(aligned_row_h));
+                    .w(px(Geometry::SPLITTER_HIT_PX))
+                    .h(px(viewport_h));
                 row = row.child(splitter);
             }
         }
-
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .px(px(margin))
-            .pt(px(pad_top))
-            .pb(px(margin))
-            .flex()
-            .items_start()
-            .justify_start()
-            .overflow_hidden()
-            .child(row)
-            .into_any_element()
+        if head_floats {
+            let rail = if keep < 0.5 { 0.0 } else { drawer_w };
+            row = row.child(self.floating_head(theme, rail, left_col_w, false, cx));
+        }
+        row.into_any_element()
     }
 
-    /// Medium breakpoint (`720px <= w < 1160px`):
-    /// - At `w >= 820px` (e.g. `900x700`), pairs the edge-locked Stage + ShotStrip/Timeline column
-    ///   beside the 3-View Drawer so the video frame, under-stage controls (`Lock`/`Redo`), shot
-    ///   strip, and full unclipped chat conversation all breathe without mismatched stacked widths.
-    /// - At `720..819px`, stacks Stage -> ShotStrip/Timeline -> Drawer in one unified width with
-    ///   consistent order and animated glides across all channels.
+    /// The title, Export and what needs the person, over the video's top right corner: for when
+    /// the side panel, their usual place, is shut, folded or under the stage. `right` is what the
+    /// panel's rail takes there.
+    fn floating_head(
+        &self,
+        theme: &KinoTheme,
+        right: f32,
+        room_w: f32,
+        panel_open: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (left, _, pill_w, _) = crate::cinema::TRAFFIC_PILL;
+        let max_w = (room_w - left - pill_w - 2.0 * Geometry::PANEL_PAD).max(200.0);
+        div()
+            .absolute()
+            .top(px(Geometry::PANEL_PAD))
+            .right(px(right + Geometry::PANEL_PAD))
+            .max_w(px(max_w))
+            .child(self.panel_head(theme, !panel_open, cx))
+    }
+
+    /// The window from `BREAKPOINT_MEDIUM` to `SIDE_BY_SIDE_W`: the video, the timeline and the
+    /// side panel under each other, all as wide as the window.
     pub(super) fn render_medium_stage(
         &mut self,
         theme: &KinoTheme,
         viewport_w: f32,
         viewport_h: f32,
-        body_h: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reduce_motion = self.state.settings.reduce_motion;
-        let gutter = Geometry::page_margin_for_width(viewport_w);
-        let pad_top = Geometry::BODY_TOP_PAD.min(gutter);
-        let inner_w = (viewport_w - 2.0 * gutter).max(360.0);
-        let inner_h = (body_h - pad_top - gutter).max(260.0);
-        let stack_gap = Geometry::panel_gap_for_width(viewport_w);
-        self.stage_origin = (gutter, Geometry::TOPBAR_H + pad_top);
-
+        self.stage_origin = (0.0, 0.0);
         let show_drawer = self.state.drawer_open;
         let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
 
         // The open timeline is drawn at exactly this height, so its bottom edge is never cut.
-        let open_timeline_default =
-            Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
-        let med_min_stage_h = if viewport_w < 820.0 && show_drawer && !idle_rail {
-            180.0 + Geometry::STACKED_DRAWER_MIN_H + stack_gap
-        } else {
-            Geometry::STAGE_MIN_H_MED
-        };
+        let min_stage_h = self.stacked_stage_min_h();
         let open_timeline_h = Geometry::clamp_timeline_height(
             self.state.panel_sizes.timeline_height,
             viewport_h,
-            inner_h,
-            stack_gap,
-            med_min_stage_h,
-            open_timeline_default,
+            viewport_h,
+            0.0,
+            min_stage_h,
+            Geometry::timeline_height_for_window(viewport_h).min(viewport_h * 0.34),
         );
-        let max_timeline_h = Geometry::max_timeline_height(inner_h, stack_gap, med_min_stage_h);
+        let max_timeline_h = Geometry::max_timeline_height(viewport_h, 0.0, min_stage_h);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
 
         // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
@@ -497,168 +475,15 @@ impl KinoWorkspaceView {
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
-        let shown = self.timeline_shown(window, reduce_motion);
-        let timeline_h = timeline_h * keep * shown;
-        let timeline_gap = stack_gap * keep * shown;
+        let timeline_h = timeline_h * keep * self.timeline_shown(window, reduce_motion);
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
-            Instant::now(),
+            crate::motion::now(),
             reduce_motion,
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
 
-        // Two-column balanced Medium layout for `w >= 820px` (fixes 900x700 clipped chat and
-        // mismatched stacked widths cleanly while locking every control to video frame edges).
-        if viewport_w >= 820.0 {
-            let side_gap = stack_gap;
-            let full_drawer_w = Geometry::clamp_drawer_width_medium(
-                self.state.panel_sizes.drawer_width,
-                inner_w,
-                side_gap,
-            );
-            let animated_drawer_w = self.side_width(full_drawer_w, window) * keep;
-
-            let max_stage_h = (inner_h - timeline_h - timeline_gap).max(200.0);
-            let drawer_reserve = if animated_drawer_w > 1.0 {
-                side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
-                    + animated_drawer_w
-            } else {
-                0.0
-            };
-            let max_left_w = (inner_w - drawer_reserve).max(360.0);
-
-            let (left_col_w, stage_h) = (max_left_w, max_stage_h);
-            self.last_timeline_w = left_col_w;
-            let toast_right = (viewport_w - (gutter + left_col_w)).max(gutter);
-            let toast_bottom = gutter + timeline_h + timeline_gap + TRANSPORT_BELOW_H + 12.0;
-            self.toast_stage_box = Some((gutter, toast_right, toast_bottom));
-            let aligned_row_h = (stage_h + timeline_gap + timeline_h).min(inner_h);
-
-            let picture = self.stage_picture();
-            let stage_el = render_stage_with_options(
-                &self.state,
-                theme,
-                &self.fonts,
-                left_col_w,
-                stage_h,
-                picture,
-                StageOptions {
-                    compact_under_stage: true,
-                    transport_below_video: false,
-                    show_voice_caption: animated_drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
-                    ..self.stage_options(viewport_w, redo_popover_t)
-                },
-            );
-            let mut left_column = div()
-                .relative()
-                .w(px(left_col_w))
-                .h(px(aligned_row_h))
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .gap(px(timeline_gap))
-                .overflow_hidden()
-                .child(stage_el);
-            if timeline_h >= 1.0 {
-                let timeline_el = self.render_timeline_interactive(
-                    theme,
-                    left_col_w,
-                    viewport_w,
-                    open_timeline_h,
-                    cx,
-                );
-                left_column = left_column.child(
-                    div()
-                        .w(px(left_col_w))
-                        .h(px(timeline_h))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .child(timeline_el),
-                );
-                if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
-                    let splitter = self
-                        .render_panel_splitter(
-                            "medium-timeline-splitter",
-                            PanelResizeKind::TimelineHeight,
-                            open_timeline_h,
-                            false,
-                            theme,
-                            cx,
-                        )
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
-                        .h(px(Geometry::SPLITTER_HIT_PX));
-                    left_column = left_column.child(splitter);
-                }
-            }
-
-            let active_gap = if animated_drawer_w > 1.0 {
-                side_gap * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut row = div()
-                .relative()
-                .h(px(aligned_row_h))
-                .flex()
-                .flex_row()
-                .items_start()
-                .justify_start()
-                .gap(px(active_gap))
-                .child(left_column);
-
-            if animated_drawer_w > 1.0 {
-                let drawer_reveal = self.drawer_reveal.sample(window, reduce_motion);
-                row = row.child(self.render_gliding_drawer(
-                    theme,
-                    (animated_drawer_w, aligned_row_h),
-                    full_drawer_w,
-                    drawer_reveal,
-                    (viewport_w, viewport_h),
-                    cx,
-                ));
-                if show_drawer && !idle_rail && keep >= 0.99 {
-                    let hit_w = (active_gap + Geometry::SPLITTER_HIT_PX * 0.5)
-                        .max(Geometry::SPLITTER_HIT_PX);
-                    let splitter = self
-                        .render_panel_splitter(
-                            "medium-drawer-splitter",
-                            PanelResizeKind::DrawerWidth,
-                            full_drawer_w,
-                            true,
-                            theme,
-                            cx,
-                        )
-                        .absolute()
-                        .left(px(left_col_w))
-                        .top_0()
-                        .w(px(hit_w))
-                        .h(px(aligned_row_h));
-                    row = row.child(splitter);
-                }
-            }
-
-            return div()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .px(px(gutter))
-                .pt(px(pad_top))
-                .pb(px(gutter))
-                .flex()
-                .items_start()
-                .justify_start()
-                .overflow_hidden()
-                .child(row)
-                .into_any_element();
-        }
-
-        // Compact Medium (`720..819px`): single centered column, consistent order:
-        // Stage -> ShotStrip/Timeline -> Drawer, all locked to one exact column width.
         let show_stacked_drawer = show_drawer && !idle_rail;
         // The panel under the stage opens and closes by height, at its full layout.
         let stacked_target = if show_stacked_drawer { 1.0 } else { 0.0 };
@@ -671,24 +496,19 @@ impl KinoWorkspaceView {
         if resizing_stacked {
             stacked_anim.snap(stacked_target);
         } else {
-            stacked_anim.animate_to(stacked_target, Instant::now(), reduce_motion);
+            stacked_anim.animate_to(stacked_target, crate::motion::now(), reduce_motion);
         }
         let stacked_open = stacked_anim.sample(window, reduce_motion) * keep;
-        let default_drawer_h = (inner_h * 0.42).clamp(240.0, 290.0);
-        let gaps_total = timeline_gap + stack_gap * stacked_open;
         let full_drawer_h = Geometry::clamp_stacked_drawer_height(
             self.state.panel_sizes.stacked_drawer_height,
-            inner_h,
+            viewport_h,
             timeline_h,
-            timeline_gap + stack_gap,
-            default_drawer_h,
+            0.0,
+            stacked_panel_default_h(viewport_h),
             false,
         );
         let drawer_h = full_drawer_h * stacked_open;
-        let (col_w, stage_h) = (
-            inner_w,
-            (inner_h - timeline_h - drawer_h - gaps_total).max(180.0),
-        );
+        let (col_w, stage_h) = (viewport_w, (viewport_h - timeline_h - drawer_h).max(180.0));
         self.last_timeline_w = col_w;
 
         self.toast_stage_box = Some((0.0, 0.0, 84.0));
@@ -702,19 +522,17 @@ impl KinoWorkspaceView {
             picture,
             StageOptions {
                 compact_under_stage: true,
-                transport_below_video: false,
                 show_voice_caption: stacked_open <= 0.001,
+                corner_top: FLOATING_HEAD_ROOM,
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
         );
         let mut col = div()
             .relative()
             .w(px(col_w))
-            .h(px(inner_h))
+            .h(px(viewport_h))
             .flex()
             .flex_col()
-            .justify_between()
-            .gap(px(timeline_gap))
             .overflow_hidden()
             .child(stage_el);
         if timeline_h >= 1.0 {
@@ -741,7 +559,7 @@ impl KinoWorkspaceView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(stage_h + timeline_gap - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .top(px(stage_h - Geometry::SPLITTER_HIT_PX * 0.5))
                     .h(px(Geometry::SPLITTER_HIT_PX));
                 col = col.child(splitter);
             }
@@ -752,6 +570,11 @@ impl KinoWorkspaceView {
             let drawer_el = self.render_drawer_interactive(
                 theme,
                 col_w,
+                PanelRoom {
+                    height: full_drawer_h,
+                    head: false,
+                    controls: show_stacked_drawer,
+                },
                 drawer_reveal,
                 (viewport_w, viewport_h),
                 cx,
@@ -784,43 +607,29 @@ impl KinoWorkspaceView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(stage_h + timeline_gap + timeline_h + stack_gap
-                        - Geometry::SPLITTER_HIT_PX * 0.5))
+                    .top(px(stage_h + timeline_h - Geometry::SPLITTER_HIT_PX * 0.5))
                     .h(px(Geometry::SPLITTER_HIT_PX));
                 col = col.child(splitter);
             }
         }
 
-        div()
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .px(px(gutter))
-            .pt(px(pad_top))
-            .pb(px(gutter))
-            .flex()
-            .items_start()
-            .justify_center()
-            .overflow_hidden()
-            .child(col)
+        col.child(self.floating_head(theme, 0.0, col_w, show_stacked_drawer, cx))
             .into_any_element()
     }
 
-    /// Narrow breakpoint (`w < 720px`): single vertical scrolling inner body while Topbar,
-    /// StatusBar, and the root window container remain completely fixed (window never scrolls).
+    /// Narrow windows (`w < 720px`): the video, timeline and side panel under each other on one
+    /// page that scrolls; the title and Export stay in the top right corner.
     pub(super) fn render_narrow_stage(
         &mut self,
         theme: &KinoTheme,
         viewport_w: f32,
         viewport_h: f32,
-        body_h: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reduce_motion = self.state.settings.reduce_motion;
-        let gutter = Geometry::page_margin_for_width(viewport_w);
-        let col_w = (viewport_w - 2.0 * gutter).max(280.0);
-        self.stage_origin = (gutter, Geometry::TOPBAR_H + 10.0);
+        let (body_h, col_w) = (viewport_h, viewport_w);
+        self.stage_origin = (0.0, 0.0);
         let under_stage_h = TRANSPORT_BELOW_H;
         let natural_frame_h = col_w * (self.state.project.height.max(1) as f32)
             / (self.state.project.width.max(1) as f32);
@@ -831,9 +640,7 @@ impl KinoWorkspaceView {
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
-        let max_frame_h = natural_frame_h
-            .min(body_h - 20.0 - under_stage_h)
-            .max(frame_h);
+        let max_frame_h = natural_frame_h.min(body_h - under_stage_h).max(frame_h);
         let frame_h = frame_h + (max_frame_h - frame_h) * (1.0 - keep);
         let stage_h = frame_h + under_stage_h;
 
@@ -842,17 +649,17 @@ impl KinoWorkspaceView {
             self.state.panel_sizes.timeline_height,
             viewport_h,
             body_h,
-            10.0,
+            NARROW_GAP,
             160.0,
             open_timeline_default,
         );
-        let max_timeline_h = Geometry::max_timeline_height(body_h, 10.0, 160.0);
+        let max_timeline_h = Geometry::max_timeline_height(body_h, NARROW_GAP, 160.0);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
         self.last_timeline_w = col_w;
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
-            Instant::now(),
+            crate::motion::now(),
             reduce_motion,
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
@@ -870,6 +677,7 @@ impl KinoWorkspaceView {
                 compact_under_stage: true,
                 transport_below_video: true,
                 show_voice_caption: !self.state.drawer_open,
+                corner_top: FLOATING_HEAD_ROOM,
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
         );
@@ -881,11 +689,9 @@ impl KinoWorkspaceView {
             .min_h(px(0.0))
             .w_full()
             .overflow_y_scroll()
-            .px(px(gutter))
-            .py(px(10.0))
             .flex()
             .flex_col()
-            .gap(px(10.0 * keep))
+            .gap(px(NARROW_GAP * keep))
             .child(stage_el);
         if timeline_h >= 1.0 {
             let timeline_el =
@@ -922,7 +728,7 @@ impl KinoWorkspaceView {
                 self.state.panel_sizes.stacked_drawer_height,
                 body_h,
                 timeline_h,
-                20.0,
+                2.0 * NARROW_GAP,
                 340.0,
                 true,
             );
@@ -930,6 +736,11 @@ impl KinoWorkspaceView {
             let drawer_el = self.render_drawer_interactive(
                 theme,
                 col_w,
+                PanelRoom {
+                    height: narrow_drawer_h,
+                    head: false,
+                    controls: true,
+                },
                 drawer_reveal,
                 (viewport_w, viewport_h),
                 cx,
@@ -962,6 +773,16 @@ impl KinoWorkspaceView {
             scroll_body = scroll_body.child(drawer_box);
         }
 
-        scroll_body.into_any_element()
+        let drawer_open = self.state.drawer_open;
+        div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(scroll_body)
+            .child(self.floating_head(theme, 0.0, col_w, drawer_open, cx))
+            .into_any_element()
     }
 }

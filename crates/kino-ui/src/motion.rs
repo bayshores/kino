@@ -20,6 +20,44 @@ use gpui::{
     Point, Position, Size, Style, Window,
 };
 
+thread_local! {
+    /// The time a drive script says it is, while one runs on this thread.
+    static SCRIPT_TIME: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The one clock of every animation in the window. It is the real time, except while a drive
+/// script runs: then it moves only by the script's own steps, so a photographed strip shows
+/// exact moments however long the pictures take. Use it instead of `Instant::now()`.
+pub fn now() -> Instant {
+    SCRIPT_TIME.get().unwrap_or_else(Instant::now)
+}
+
+/// How long ago `then` was, on the same clock as `now`.
+pub fn since(then: Instant) -> Duration {
+    now().saturating_duration_since(then)
+}
+
+/// Holds the clock on this thread for a drive script until the returned guard is dropped.
+pub(crate) fn hold_clock() -> HeldClock {
+    SCRIPT_TIME.set(Some(now()));
+    HeldClock(())
+}
+
+/// A clock that stands still between `advance` calls.
+pub(crate) struct HeldClock(());
+
+impl HeldClock {
+    pub(crate) fn advance(&self, by: Duration) {
+        SCRIPT_TIME.set(Some(now() + by));
+    }
+}
+
+impl Drop for HeldClock {
+    fn drop(&mut self) {
+        SCRIPT_TIME.set(None);
+    }
+}
+
 /// Standard ease-out curve (`cubic-bezier(0.2, 0.0, 0.0, 1.0)`): swift start, silky settle.
 pub const EASE_OUT: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
 
@@ -343,7 +381,7 @@ impl AnimatedFloat {
 
     /// Samples the current value and requests the next GPUI frame strictly while in flight.
     pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
-        let now = Instant::now();
+        let now = now();
         let (val, running) = self.value_at(now, reduce_motion);
         if running {
             window.request_animation_frame();
@@ -411,12 +449,12 @@ impl SurfaceReveal {
         }
         if self.first_frame {
             self.first_frame = false;
-            self.started_at = Some(Instant::now());
+            self.started_at = Some(now());
         }
         let Some(start) = self.started_at else {
             return (1.0, 0.0);
         };
-        let elapsed = Instant::now().saturating_duration_since(start);
+        let elapsed = now().saturating_duration_since(start);
         let (alpha, alpha_running) = sample_progress(
             elapsed,
             self.duration,
@@ -473,7 +511,7 @@ pub fn sample_overlay_motion(
     let Some(start) = started_at else {
         return (OverlayMotion::default(), false);
     };
-    let elapsed = Instant::now().saturating_duration_since(start);
+    let elapsed = now().saturating_duration_since(start);
 
     if closing {
         let leave = if is_dialog {
@@ -604,7 +642,7 @@ impl AnimatedChannelMap {
     ) {
         let key = key.into();
         let dur = self.default_duration;
-        let now = Instant::now();
+        let now = now();
         let entry = self
             .channels
             .entry(key)
@@ -622,7 +660,7 @@ impl AnimatedChannelMap {
     ) {
         let key = key.into();
         let start = self.default_start;
-        let now = Instant::now();
+        let now = now();
         let entry = self
             .channels
             .entry(key)
@@ -641,7 +679,7 @@ impl AnimatedChannelMap {
     ) {
         let key = key.into();
         let start = self.default_start;
-        let now = Instant::now();
+        let now = now();
         let entry = self
             .channels
             .entry(key)
@@ -654,7 +692,7 @@ impl AnimatedChannelMap {
         let key = key.into();
         let dur = self.default_duration;
         if let Some(entry) = self.channels.get_mut(&key) {
-            entry.animate_to(target, Instant::now(), reduce_motion);
+            entry.animate_to(target, now(), reduce_motion);
         } else {
             self.channels
                 .insert(key, AnimatedFloat::settled(target, dur));
@@ -942,7 +980,7 @@ fn track_pointer(
         cell.down = false;
     }
     let pressed = hovered && cell.down;
-    let now = Instant::now();
+    let now = now();
     let reduce_motion = motion_reduced(cx);
 
     let glide = |slot: &mut Option<AnimatedFloat>, on: bool, enter: Duration, exit: Duration| {
@@ -1189,19 +1227,13 @@ impl Element for LoopCanvas {
         let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
             let at = match (active, state.unwrap_or_default().0) {
                 (true, Some(at)) => Some(at),
-                (true, None) => Some(Instant::now()),
+                (true, None) => Some(now()),
                 (false, _) => None,
             };
             (at, ArmedAt(at))
         });
         let reduce = motion_reduced(cx);
-        let age = armed_at.map(|at| {
-            if reduce {
-                0.0
-            } else {
-                at.elapsed().as_secs_f32()
-            }
-        });
+        let age = armed_at.map(|at| if reduce { 0.0 } else { since(at).as_secs_f32() });
         if !reduce && age.is_some() {
             window.request_animation_frame();
         }
@@ -1279,7 +1311,7 @@ impl Element for SparkCanvas {
         let armed_at = window.with_element_state(id, |state: Option<ArmedAt>, _| {
             let at = match (armed, state.unwrap_or_default().0) {
                 (true, Some(at)) => Some(at),
-                (true, None) => Some(Instant::now()),
+                (true, None) => Some(now()),
                 (false, _) => None,
             };
             (at, ArmedAt(at))
@@ -1289,7 +1321,7 @@ impl Element for SparkCanvas {
             if reduce {
                 self.burst
             } else {
-                at.elapsed().as_secs_f32()
+                since(at).as_secs_f32()
             }
         });
         if !reduce && age.is_some_and(|age| age < self.burst || hover_t > 0.0) {
@@ -1379,7 +1411,7 @@ impl Element for GlideCanvas {
         let Some(id) = id else { return };
         let target = self.target;
         let duration = self.duration;
-        let now = Instant::now();
+        let now = now();
         let reduce_motion = motion_reduced(cx);
         let (value, running) = window.with_element_state(id, |state: Option<AnimatedFloat>, _| {
             let mut anim = state.unwrap_or_else(|| AnimatedFloat::settled(target, duration));
@@ -1495,7 +1527,7 @@ impl<E: gpui::Styled + IntoElement + 'static> Element for Entrance<E> {
         let progress = match global_id {
             Some(global_id) if !reduce && !self.settled => {
                 window.with_element_state(global_id, |phase: Option<EntrancePhase>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let (progress, next) = match phase {
                         None => (0.0, EntrancePhase::FirstFrame),
                         Some(EntrancePhase::FirstFrame) => (0.0, EntrancePhase::Running(now)),
@@ -1601,7 +1633,7 @@ mod tests {
         assert!(bounds_differ(from, to));
         assert!(!bounds_differ(to, at(120.3, 110.0)));
 
-        let start = Instant::now();
+        let start = now();
         assert_eq!(slide_progress(start, start), 0.0);
         assert_eq!(slide_progress(start, start + MotionSpec::SELECT_SLIDE), 1.0);
         let half = slide_progress(start, start + MotionSpec::SELECT_SLIDE / 2);
@@ -1646,7 +1678,7 @@ mod tests {
 
     #[test]
     fn animated_float_retargets_smoothly_without_jumping() {
-        let t0 = Instant::now();
+        let t0 = now();
         let mut val = AnimatedFloat::settled(0.0, Duration::from_millis(200));
         val.animate_to(100.0, t0, false);
         let (mid, running) = val.value_at(t0 + Duration::from_millis(60), false);
@@ -1667,28 +1699,19 @@ mod tests {
         let mut map = AnimatedChannelMap::new(MotionSpec::HOVER_MORPH);
         // Unseen key must start from 0.0 and smoothly animate on its very first hover.
         map.set_target("pause", 1.0, false);
-        let (mid, running) = map.value_at(
-            "pause",
-            0.0,
-            Instant::now() + Duration::from_millis(60),
-            false,
-        );
+        let (mid, running) = map.value_at("pause", 0.0, now() + Duration::from_millis(60), false);
         assert!(running);
         assert!(mid > 0.2 && mid < 1.0);
 
-        let (reduced, reduced_running) = map.value_at(
-            "pause",
-            0.0,
-            Instant::now() + Duration::from_millis(5),
-            true,
-        );
+        let (reduced, reduced_running) =
+            map.value_at("pause", 0.0, now() + Duration::from_millis(5), true);
         assert_eq!(reduced, 1.0);
         assert!(!reduced_running);
     }
 
     #[test]
     fn animated_vault_uses_asymmetric_enter_and_exit_durations() {
-        let t0 = Instant::now();
+        let t0 = now();
         let mut vault = AnimatedFloat::settled(0.0, MotionSpec::VAULT_ENTER);
         vault.animate_vault(true, t0, false);
         let (mid_open, open_run) = vault.value_at(t0 + MotionSpec::VAULT_ENTER / 2, false);
@@ -2092,7 +2115,7 @@ impl Element for SlideThumb {
             f32::from(bounds.origin.x).round() as i32,
             f32::from(bounds.origin.y).round() as i32,
         );
-        let now = Instant::now();
+        let now = now();
         let reduce_motion = motion_reduced(cx);
 
         let known = state.borrow().get(&key).copied();
@@ -2230,7 +2253,7 @@ fn glide_state(
 ) -> f32 {
     let Some(id) = id else { return target };
     let reduce_motion = motion_reduced(cx);
-    let now = Instant::now();
+    let now = now();
     let (value, running) = window.with_element_state(id, |state: Option<AnimatedFloat>, _| {
         let mut anim =
             state.unwrap_or_else(|| AnimatedFloat::settled(start.unwrap_or(target), rise.0));
@@ -2800,7 +2823,7 @@ impl Element for TextSwap {
         let (previous, progress) = match global_id {
             Some(global_id) => {
                 window.with_element_state(global_id, |state: Option<TextSwapState>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let mut state = state.unwrap_or_else(|| TextSwapState {
                         shown: text.clone(),
                         previous: None,
@@ -2941,7 +2964,7 @@ impl Element for HoverTween {
         let value = match global_id {
             Some(global_id) => {
                 window.with_element_state(global_id, |state: Option<HoverTweenState>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let mut state = state.unwrap_or(HoverTweenState {
                         amount: AnimatedFloat::settled(0.0, MotionSpec::HOVER_IN),
                         hovered: false,
@@ -3047,7 +3070,7 @@ mod state_change_tests {
 
     #[test]
     fn text_swap_runs_once_and_ends() {
-        let start = Instant::now();
+        let start = now();
         assert_eq!(text_swap_progress(start, start), (0.0, true));
         let (mid, running) = text_swap_progress(start, start + MotionSpec::TEXT_SWAP / 2);
         assert!(running && mid > 0.5 && mid < 1.0);
@@ -3211,7 +3234,7 @@ impl<K: Clone + PartialEq + 'static> Element for KeyFade<K> {
         let (previous, progress) = match global_id {
             Some(global_id) => {
                 window.with_element_state(global_id, |state: Option<KeyFadeState<K>>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let mut state = state.unwrap_or_else(|| KeyFadeState {
                         shown: key.clone(),
                         previous: None,
@@ -3278,7 +3301,7 @@ mod key_fade_tests {
 
     #[test]
     fn fade_progress_runs_for_its_duration() {
-        let start = Instant::now();
+        let start = now();
         let d = Duration::from_millis(180);
         assert_eq!(fade_progress(start, start, d), (0.0, true));
         assert_eq!(fade_progress(start, start + d, d), (1.0, false));
@@ -3860,7 +3883,7 @@ impl Element for Unfold {
         let progress = match id {
             Some(id) if !motion_reduced(cx) => {
                 window.with_element_state(id, |phase: Option<UnfoldPhase>, window| {
-                    let now = Instant::now();
+                    let now = now();
                     let (progress, next) = match phase {
                         None => (0.0, UnfoldPhase::FirstFrame),
                         Some(UnfoldPhase::FirstFrame) => (0.0, UnfoldPhase::Running(now)),
@@ -4095,7 +4118,7 @@ impl SoftValue {
 
     /// The value to draw in this frame. Asks for the next frame only while it moves.
     pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> f32 {
-        let (value, moving) = self.step(Instant::now(), reduce_motion);
+        let (value, moving) = self.step(now(), reduce_motion);
         if moving {
             window.request_animation_frame();
         }
@@ -4176,7 +4199,7 @@ impl SoftColor {
 
     /// The color to draw in this frame. Asks for the next frame only while it changes.
     pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> Hsla {
-        let (color, moving) = self.step(Instant::now(), reduce_motion);
+        let (color, moving) = self.step(now(), reduce_motion);
         if moving {
             window.request_animation_frame();
         }
@@ -4248,7 +4271,7 @@ impl SoftRect {
 
     /// The bounds to draw in this frame. Asks for the next frame only while it flies.
     pub fn sample(&mut self, window: &mut Window, reduce_motion: bool) -> Bounds<Pixels> {
-        let (bounds, moving) = self.step(Instant::now(), reduce_motion);
+        let (bounds, moving) = self.step(now(), reduce_motion);
         if moving {
             window.request_animation_frame();
         }
@@ -4363,7 +4386,7 @@ mod soft_tests {
 
     #[test]
     fn a_new_target_keeps_the_place_and_the_speed() {
-        let t0 = Instant::now();
+        let t0 = now();
         let mut value = SoftValue::new(0.0, SETTLE);
         value.set(100.0, t0);
         value.step(t0, false);
@@ -4382,7 +4405,7 @@ mod soft_tests {
 
     #[test]
     fn a_slow_first_frame_does_not_eat_the_move() {
-        let t0 = Instant::now();
+        let t0 = now();
         let mut value = SoftValue::new(0.0, SETTLE);
         value.set(1.0, t0);
         assert_eq!(
@@ -4397,7 +4420,7 @@ mod soft_tests {
 
     #[test]
     fn reduced_motion_jumps_places_and_fades_tones_within_a_tenth_of_a_second() {
-        let t0 = Instant::now();
+        let t0 = now();
         let mut place = SoftValue::new(0.0, SETTLE);
         place.set(8.0, t0);
         assert_eq!(place.step(t0, true), (8.0, false));
@@ -4412,7 +4435,7 @@ mod soft_tests {
     #[test]
     fn a_flying_rectangle_lands_on_its_target_and_a_picture_covers_it() {
         let rect = |x: f32, y: f32, w: f32, h: f32| SoftRect::join([x, y, w, h]);
-        let t0 = Instant::now();
+        let t0 = now();
         let mut flight = SoftRect::new(rect(40.0, 700.0, 320.0, 180.0), MotionSpec::TRAVEL);
         flight.set(rect(0.0, 0.0, 1104.0, 620.0), t0);
         let mut now = t0;
