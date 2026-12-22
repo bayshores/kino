@@ -11,7 +11,9 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use kino_anim::ProgramCall;
-use kino_program::{Edge, FROM_SHOT, Header, ParamKind, TO_SHOT, Units, binding, is_shot_input};
+use kino_program::{
+    Edge, FROM_SHOT, Header, ParamKind, Program, TO_SHOT, Units, binding, is_shot_input,
+};
 
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
@@ -20,6 +22,8 @@ use crate::program_gpu::{
     check_count, crowd_cell, draw_full, draw_solid,
 };
 use crate::raster_cache::{MusicFrame, raster_grid};
+
+mod past;
 
 /// How deep programs may read layers that run programs themselves.
 const MAX_NESTING: u8 = 3;
@@ -263,6 +267,8 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
     let mut hash = DefaultHasher::new();
     (scene, kind, &node.id, &fx.operation_id).hash(&mut hash);
     (p.program_depth, &p.copies).hash(&mut hash);
+    // A program read ahead of time keeps other states than the same one read as it is now.
+    p.ahead.hash(&mut hash);
     hash.finish()
 }
 
@@ -308,16 +314,14 @@ fn draw_nodes(
     drawn
 }
 
-/// Draws one shot of a transition alone on a clear canvas, as it is at the tree's time: its layers
-/// in their own order, with everything on them but the transition.
-fn draw_shot(
-    p: &mut NodePassCtx<'_>,
-    enc: &mut wgpu::CommandEncoder,
+/// The layers of one shot of a transition as they are at the tree's time, in their own order, with
+/// everything on them but the transition.
+fn shot_nodes(
     tree: &RenderTree,
     node: &RenderNode,
     (fx, call): (&EvaluatedEffect, &ProgramCall),
     side: &str,
-) -> Result<RenderTarget, RenderError> {
+) -> Result<Vec<RenderNode>, RenderError> {
     // A scene played twice has its layers twice; those inside the copy that is off do not count.
     fn collect<'t>(nodes: &'t [RenderNode], ids: &HashSet<&str>, out: &mut Vec<&'t RenderNode>) {
         for node in nodes {
@@ -327,17 +331,6 @@ fn draw_shot(
                 collect(&node.children, ids, out);
             }
         }
-    }
-    let target = RenderTarget::new(
-        &p.ctx.device,
-        p.out_w,
-        p.out_h,
-        p.pool.format,
-        "program-shot",
-    );
-    clear_rt(enc, &target);
-    if p.program_depth >= MAX_NESTING {
-        return Ok(target);
     }
     let named = call
         .inputs
@@ -352,16 +345,46 @@ fn draw_shot(
     if found.len() < ids.len() {
         return Err(problem(node, format!("a layer of its {side} is gone")));
     }
-    let shown: Vec<RenderNode> = found
-        .into_iter()
-        .map(|found| {
-            let mut shown = found.clone();
-            shown.effects.retain(|e| e.operation_id != fx.operation_id);
-            shown
-        })
-        .collect();
-    draw_nodes(p, enc, tree, &shown, &target)?;
+    let plain = |found: &RenderNode| {
+        let mut shown = found.clone();
+        shown.effects.retain(|e| e.operation_id != fx.operation_id);
+        shown
+    };
+    Ok(found.into_iter().map(plain).collect())
+}
+
+/// Draws some layers of `tree` alone on a clear canvas.
+fn draw_alone(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    tree: &RenderTree,
+    shown: &[RenderNode],
+) -> Result<RenderTarget, RenderError> {
+    let target = RenderTarget::new(
+        &p.ctx.device,
+        p.out_w,
+        p.out_h,
+        p.pool.format,
+        "program-shot",
+    );
+    clear_rt(enc, &target);
+    if p.program_depth < MAX_NESTING {
+        draw_nodes(p, enc, tree, shown, &target)?;
+    }
     Ok(target)
+}
+
+/// Draws one shot of a transition alone, as it is at the tree's time.
+fn draw_shot(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    tree: &RenderTree,
+    node: &RenderNode,
+    change: (&EvaluatedEffect, &ProgramCall),
+    side: &str,
+) -> Result<RenderTarget, RenderError> {
+    let shown = shot_nodes(tree, node, change, side)?;
+    draw_alone(p, enc, tree, &shown)
 }
 
 /// The picture a program works on: the layer with the effects before it, or the incoming shot.
@@ -556,6 +579,7 @@ fn frame_of(
         in_canvas: [SAME; 4],
         in_local: [SAME; 4],
         params,
+        times: [[0.0; 4]; kino_program::TIME_SOURCES],
     }
 }
 
@@ -657,6 +681,35 @@ fn read_moves(
         store(p).flows(device).put(key, kept);
     }
     Ok(view)
+}
+
+/// Sends the work so far to the GPU and waits for the part before it, so a long catch-up never
+/// piles up in memory. Work too heavy for the GPU ends here, not after the whole catch-up.
+fn send(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    sent: &mut Option<wgpu::SubmissionIndex>,
+) -> Result<(), RenderError> {
+    let ctx = p.ctx;
+    let next = ctx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("kino-program-steps"),
+        });
+    let waiting = Instant::now();
+    if let Some(before) = sent.take() {
+        let _ = ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(before),
+            timeout: None,
+        });
+    }
+    let done = std::mem::replace(enc, next).finish();
+    *sent = ctx.queue.submit(Some(done));
+    let watch = &mut store(p).watch;
+    if watch.is_due(waiting.elapsed()) {
+        watch.look(&ctx.device, &ctx.queue)?;
+    }
+    Ok(())
 }
 
 /// What a text program needs to take the text of `node` apart.
@@ -922,27 +975,7 @@ fn run_steps(
         store(p).keep_copy(&ctx.device, enc, &mut sim, second);
         if (tick - first + 1) % STEPS_PER_SUBMIT == 0 || work >= DOTS_PER_SUBMIT {
             work = 0;
-            let next = ctx
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("kino-program-steps"),
-                });
-            // Wait for the steps before these, so a long catch-up never piles up in memory.
-            let waiting = Instant::now();
-            if let Some(before) = sent.take() {
-                let _ = ctx.device.poll(wgpu::PollType::Wait {
-                    submission_index: Some(before),
-                    timeout: None,
-                });
-            }
-            sent = ctx
-                .queue
-                .submit(Some(std::mem::replace(enc, next).finish()));
-            // Steps too heavy for the GPU end here, not after the whole catch-up.
-            let watch = &mut store(p).watch;
-            if watch.is_due(waiting.elapsed()) {
-                watch.look(&ctx.device, &ctx.queue)?;
-            }
+            send(p, enc, &mut sent)?;
         }
     }
     let dots = sim.flock.as_ref().map(|dots| &dots.now);
@@ -956,60 +989,6 @@ fn run_steps(
         store(p).put_sim(key, sim);
     }
     Ok(state)
-}
-
-/// Fills the ring of earlier frames and returns it, with its newest frame's age and slot.
-fn read_past(
-    p: &mut NodePassCtx<'_>,
-    enc: &mut wgpu::CommandEncoder,
-    node: &RenderNode,
-    (fx, call): (&EvaluatedEffect, &ProgramCall),
-    header: &Header,
-) -> Result<(wgpu::TextureView, [f32; 4]), RenderError> {
-    let every = f64::from(header.every);
-    let count = i64::from(header.history.max(1));
-    let newest = (p.time / every + 1e-6).floor() as i64;
-    let key = state_key(p, node, fx, 1);
-    let (ctx, format) = (p.ctx, p.pool.format);
-    let size = [p.out_w, p.out_h, count as u32];
-    let mut past = store(p).take_past(&ctx.device, key, size, format);
-    let mut stale = Vec::new();
-    for tick in (newest - count + 1)..=newest {
-        let slot = tick.rem_euclid(count) as usize;
-        if past.ticks[slot] == tick {
-            continue;
-        }
-        // Before the scene there is nothing to see but its first frame.
-        let time = (tick as f64 * every).max(0.0);
-        let tree =
-            tree_at(p, time)?.ok_or_else(|| problem(node, "`before` needs the whole document"))?;
-        let missed = p.raster_cache.missing;
-        let frame = match find_here(&tree.nodes, &node.id, &p.copies) {
-            Some(then) => Some(draw_own(p, enc, &tree, &then, (fx, call))?),
-            None => None,
-        };
-        let (device, queue) = (&ctx.device, &ctx.queue);
-        store(p).keep_past(
-            device,
-            queue,
-            enc,
-            &mut past,
-            slot,
-            tick,
-            frame.as_ref(),
-            format,
-        );
-        if p.raster_cache.missing != missed {
-            stale.push(slot);
-        }
-    }
-    let age = (p.time - newest as f64 * every).max(0.0) as f32;
-    let head = newest.rem_euclid(count) as f32;
-    // A clip that was not ready is drawn again next time.
-    for slot in stale {
-        past.ticks[slot] = i64::MIN;
-    }
-    Ok((store(p).put_past(key, past), [age, head, 0.0, 0.0]))
 }
 
 /// Draws the change between two shots where the incoming layer stands in the stack.
@@ -1103,11 +1082,8 @@ pub(super) fn run(
         views.behind = Some(copy.view);
     }
     if reads & (1 << binding::PAST) != 0 {
-        let (past, place) = read_past(p, enc, node, (fx, call), header)?;
-        views.past = Some(past);
-        frame.past = place;
-        frame.field[2] = header.history.max(1) as f32;
-        frame.field[3] = header.every;
+        let into = (&mut views, &mut frame);
+        past::read_past(p, enc, node, (fx, call), program, into)?;
     }
     read_shape(p, enc, node, cur, reads, &mut views)?;
     let from = if header.shots && reads & (1 << binding::FROM) != 0 {

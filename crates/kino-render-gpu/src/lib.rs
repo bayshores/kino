@@ -36,6 +36,8 @@ mod tests_program_checks;
 mod tests_program_dots;
 #[cfg(test)]
 mod tests_programs;
+#[cfg(test)]
+mod tests_times;
 
 pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};
 pub use lut::{CubeLut, LutCache};

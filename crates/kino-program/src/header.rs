@@ -102,9 +102,11 @@ pub struct Header {
     pub swirl: f32,
     pub drag: f32,
     pub bumps: Bumps,
-    /// Earlier frames kept for `before()`, and the seconds between them.
+    /// Frames kept for `before()` (as many again for `after()`), and the seconds between them.
     pub history: u32,
     pub every: f32,
+    /// Between two kept frames the nearest one shows, instead of a mix of both.
+    pub sharp: bool,
     /// Camera distance in scene units; 0 means the default.
     pub lens: f32,
     /// Dots and surfaces add their light.
@@ -154,6 +156,7 @@ impl Default for Header {
             },
             history: 16,
             every: 1.0 / 30.0,
+            sharp: false,
             lens: 0.0,
             add: false,
             keep: false,
@@ -170,7 +173,7 @@ const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color
                      input <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                      solid <0..1> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
-                     history <n> every <seconds> · lens <units> · blend add · \
+                     history <n> every <seconds> sharp · lens <units> · blend add · \
                      keep layer · spill · transition";
 
 pub(crate) fn is_name(text: &str) -> bool {
@@ -366,8 +369,21 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             }
             "history" => {
                 out.history = whole(line, "history", words.next(), 1, MAX_HISTORY)?;
-                if words.next() == Some("every") {
-                    out.every = decimal(line, "every", words.next(), 0.005, 1.0)?;
+                while let Some(word) = words.next() {
+                    match word {
+                        "every" => {
+                            out.every = decimal(line, "every", words.next(), 0.005, 1.0)?;
+                        }
+                        "sharp" => out.sharp = true,
+                        other => {
+                            return Err(ProgramError::at(
+                                line,
+                                format!(
+                                    "`{other}` means nothing here; write `//! history <n> every <seconds> sharp`"
+                                ),
+                            ));
+                        }
+                    }
                 }
             }
             "lens" => out.lens = decimal(line, "lens", words.next(), 100.0, 100_000.0)?,

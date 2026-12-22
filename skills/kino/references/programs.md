@@ -50,7 +50,7 @@ to learn from.
 
 `//! param heat 0..4 = 2` · `//! param ink color = #e23b1e` · `//! input clip` (another layer) ·
 `//! rate 60` · `//! steps 4` (runs per tick) · `//! scale 0.5` (state size against the scene) ·
-`//! history 24 every 0.04` (for `before`) · `//! lens 1500` (camera distance: small is wide) ·
+`//! history 24 every 0.04` (frames kept for `before` and `after`) · `//! lens 1500` (camera distance: small is wide) ·
 `//! blend add` · `//! keep layer` (the layer stays under its dots) · `//! spill`
 
 ## What it can read
@@ -59,7 +59,7 @@ to learn from.
   (layer, scene units), `aspect`, `cell` (one pixel in uv), `copy`, `copies`.
 - This layer: `layer(uv)`, `layer_mirror`, `layer_wrap`, `layer_hold`, `soft(uv, radius)` blurred,
   `edge(uv)` distance to its outline in scene units (negative inside), `depth(uv)` 0 near to 1 far
-  (needs a depth map), `before(seconds, uv)` the layer as it was, `flow(uv)` how its picture moves.
+  (needs a depth map), `before(seconds, uv)` the layer as it was, `after` as it will be, `flow(uv)` how its picture moves.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
   `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(id)` a solid place in it,
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.

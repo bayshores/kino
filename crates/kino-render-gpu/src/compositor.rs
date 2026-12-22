@@ -951,6 +951,7 @@ impl GpuCompositor {
             programs: &mut self.programs,
             scene_hash: None,
             program_depth: 0,
+            ahead: false,
             taken: programs::taken_layers(&tree.nodes, &|id| {
                 !hidden.contains(id) && solo_allow.as_ref().is_none_or(|allow| allow.contains(id))
             }),
@@ -1356,6 +1357,8 @@ struct NodePassCtx<'a> {
     scene_hash: Option<u64>,
     /// How many programs deep this pass is: a program may read a layer that runs one too.
     program_depth: u8,
+    /// A program's later frames are being drawn, so what they read runs ahead of the picture.
+    ahead: bool,
     /// Layers a running transition program draws, so they are not drawn a second time.
     taken: Rc<HashSet<String>>,
     /// The next layer is drawn because a program asked for it, even when it is taken.

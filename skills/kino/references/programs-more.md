@@ -1,4 +1,4 @@
-# GPU programs: letters, motion, liquid, transitions, whole examples
+# GPU programs: letters, motion, time, liquid, transitions, whole examples
 
 Read [programs](programs.md) first: the five forms, the header lines and what a program can read.
 
@@ -61,6 +61,30 @@ y down (`flow(uv) * size` is scene units). What is at `uv` now was at `uv - flow
 - Good up to about 7% of the canvas width per 1/30 s; faster motion reads wrong or as zero. It
   is rough at the edge of a moving shape and on the first tick after a cut: `smoothstep` the length.
 - A 24 fps clip repeats some frames: those ticks read zero and the next one the whole move.
+
+## Other moments: `before` and `after`
+
+- `before(seconds, uv)` and `after(seconds, uv)` read this layer, `clip_before`, `clip_after`,
+  `clip_fit_before` and `clip_fit_after` an input `clip`; in a transition `from_shot_before`,
+  `from_shot_after`, `to_shot_before` and `to_shot_after`. In `paint`, `scatter` and `bend`, not `step`.
+- `//! history 24 every 0.04` keeps 24 frames each way, so it reaches 24 x 0.04 s = about 1 s; further
+  asks get the last one. `every` goes up to 1, `history` to 48. In between, two frames mix; add
+  `sharp` to the line to show the nearer one when a wide `every` leaves ghosts.
+- `before(time - 1.0, uv)` in one area plays to second 1 and freezes there, as far as history reaches.
+- A clip that has not started or is over holds its first or last frame.
+- Each picture's `before` and `after` count apart: at most 192 frames in all. Past about 30 at 1080p
+  they are kept smaller, so softer. A jump draws them all once; playing on draws one more of each.
+
+Slit-scan, the left edge a second old and the right edge a second ahead:
+
+```wgsl
+//! history 24 every 0.04
+fn paint(uv: vec2f) -> vec4f {
+  let away = (uv.x - 0.5) * 1.9;
+  if (away < 0.0) { return before(-away, uv); }
+  return after(away, uv);
+}
+```
 
 ## Liquid: `force`
 
