@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::inspect_lists::{self, MAX_INSPECT, Picked};
+use crate::inspect_stored::{animation_values, layer_values};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of, ref_name};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -91,7 +92,7 @@ const ANIMATIONS_LISTED: usize = 12;
 const LAYERS_IN_FULL: usize = 3;
 
 /// A layer's animations in words, one a line: code, name, kind and when they run.
-fn animation_list(layer: &Layer, codes: &kino_store::AgentCodes) -> String {
+fn animation_list(layer: &Layer, codes: &kino_store::AgentCodes, values: bool) -> String {
     let all = &layer.animations;
     if all.is_empty() {
         return "no animations".to_string();
@@ -109,7 +110,7 @@ fn animation_list(layer: &Layer, codes: &kino_store::AgentCodes) -> String {
         };
         let (start, end) = (round(anim.start()), round(crate::layer_span::end_of(anim)));
         text.push_str(&format!(
-            "\n  {} {} ({kind}) {}{}",
+            "\n  {} {} ({kind}) {}{}{}",
             code_of(anim.id(), codes).unwrap_or(anim.id()),
             anim.name(),
             if end > start {
@@ -117,7 +118,12 @@ fn animation_list(layer: &Layer, codes: &kino_store::AgentCodes) -> String {
             } else {
                 format!("at {start} s")
             },
-            if anim.is_enabled() { "" } else { ", off" }
+            if anim.is_enabled() { "" } else { ", off" },
+            if values {
+                animation_values(anim, false)
+            } else {
+                String::new()
+            }
         ));
     }
     if all.len() > ANIMATIONS_LISTED {
@@ -376,6 +382,7 @@ fn describe_targets(
     // described past that too, while the answer stays under INSPECT_CHARS; the rest are named.
     let mut left: Vec<(String, bool)> = Vec::new();
     let mut size = 0;
+    let full = picked.len() <= LAYERS_IN_FULL;
     for (index, (item, by_name)) in picked.iter().enumerate() {
         let code = code_of(item.id(), codes).unwrap_or(item.id()).to_string();
         if index >= MAX_INSPECT && (!by_name || size >= inspect_lists::INSPECT_CHARS) {
@@ -401,7 +408,7 @@ fn describe_targets(
                     None => stored,
                 };
                 out.lines.push(format!(
-                    "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2}) {}",
+                    "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2}) {}{}",
                     layer.layer_type.as_str(),
                     layer.name,
                     layer.x,
@@ -409,10 +416,15 @@ fn describe_targets(
                     layer.width,
                     layer.height,
                     layer.opacity,
-                    if picked.len() <= LAYERS_IN_FULL {
-                        animation_list(stored, codes)
+                    if full && fields.is_none() {
+                        animation_list(stored, codes, true)
                     } else {
                         format!("anims={}", stored.animations.len())
+                    },
+                    if full || fields.is_some() {
+                        layer_values(layer, fields)
+                    } else {
+                        String::new()
                     }
                 ));
                 out.layers
@@ -420,11 +432,17 @@ fn describe_targets(
             }
             Picked::Animation(layer, anim) => {
                 out.lines.push(format!(
-                    "  {code} {} ({}) on '{}' start={:.2}s",
+                    "  {code} {} ({}) on '{}' start={:.2}s end={:.2}s{}",
                     anim.kind_str(),
                     anim.name(),
                     layer.name,
-                    anim.start()
+                    anim.start(),
+                    crate::layer_span::end_of(anim),
+                    if full {
+                        animation_values(anim, true)
+                    } else {
+                        String::new()
+                    }
                 ));
                 out.animations.push(animation_summary(anim, codes));
             }
@@ -679,7 +697,7 @@ pub async fn handle_inspect(
         let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
         let at_tag = at_time.map(|t| format!(" @ {t:.2}s")).unwrap_or_default();
         let text = format!(
-            "{code} ({}) '{}'{} | pos ({:.1}, {:.1}) size {:.1}x{:.1} opacity {:.2} rot {:.1}deg | {}",
+            "{code} ({}) '{}'{} | pos ({:.1}, {:.1}) size {:.1}x{:.1} opacity {:.2} rot {:.1}deg | {}{}",
             layer.layer_type.as_str(),
             layer.name,
             at_tag,
@@ -695,8 +713,10 @@ pub async fn handle_inspect(
                     .iter()
                     .find(|l| l.id == layer_id)
                     .unwrap_or(layer),
-                &codes
-            )
+                &codes,
+                true,
+            ),
+            layer_values(layer, requested_fields.as_deref()),
         );
         return Ok(ToolResponse::ok(
             json!({

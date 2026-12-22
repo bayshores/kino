@@ -73,6 +73,7 @@ pub mod history;
 mod idea_sheet;
 pub mod inspect;
 mod inspect_lists;
+mod inspect_stored;
 pub mod inspire;
 mod inspire_sounds;
 mod inspire_verbs;
