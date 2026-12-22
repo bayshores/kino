@@ -31,6 +31,10 @@
 //                   picture's pixels in the mask. It finds drawn figures the body detector
 //                   misses (backend/footage-finder/score.mjs). Asked with 32, it runs only on
 //                   pictures where the body detector found nobody.
+//  128  lips        each face's mouth (VNDetectFaceLandmarksRequest): "box" the face, "mouth" a box
+//                   around the outer lips, "open" the gap between the inner lips as a share of
+//                   the face's height, "c" how sure Vision is, for lip sync
+//                   (crates/kino-agent/src/mouth_curve.rs)
 // (Apple's image aesthetics score is left out on purpose: measured on kino's references, it called
 // 24 of 30 good screen-recording frames "utility" pictures, so it says nothing about design.)
 // For each picture, standard output gets one JSON line: {"i": n, "flow": …, "text": […], …}.
@@ -46,7 +50,7 @@ import Foundation
 import SoundAnalysis
 import Vision
 
-let version = "6"
+let version = "7"
 let gridColumns = 16
 let gridRows = 9
 
@@ -73,7 +77,7 @@ if arguments == ["--abilities"] {
     var foreground = false
     if #available(macOS 14.0, *) { foreground = true }
     // Apple's sound classifier (SoundAnalysis, macOS 12+) for --sounds.
-    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"sounds\":\(people)}")
+    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"flow\":\(flow),\"text\":true,\"print\":true,\"saliency\":true,\"faces\":true,\"people\":\(people),\"foreground\":\(foreground),\"lips\":true,\"sounds\":\(people)}")
     exit(0)
 }
 
@@ -251,6 +255,24 @@ func instanceBoxes(_ mask: CVPixelBuffer) -> (boxes: [[Double]], cover: Double) 
     return (sorted, r3(Double(covered) / Double(max(1, w * h))))
 }
 
+/// One face's mouth: how far its inner lips are apart, measured across the line of the mouth so a
+/// tilted head counts the same.
+func lips(_ face: VNFaceObservation) -> [String: Any]? {
+    guard let marks = face.landmarks, let inner = marks.innerLips, let outer = marks.outerLips,
+          inner.pointCount >= 4, outer.pointCount >= 4 else { return nil }
+    let size = CGSize(width: width, height: height)
+    let gap = inner.pointsInImage(imageSize: size), edge = outer.pointsInImage(imageSize: size)
+    // The mouth's own line runs between the two outer points furthest apart.
+    guard let left = edge.min(by: { $0.x < $1.x }), let right = edge.max(by: { $0.x < $1.x }) else { return nil }
+    let along = CGVector(dx: right.x - left.x, dy: right.y - left.y)
+    let length = max(0.001, (along.dx * along.dx + along.dy * along.dy).squareRoot())
+    let across = gap.map { Double((-along.dy * $0.x + along.dx * $0.y) / length) }
+    let open = (across.max()! - across.min()!) / max(1, Double(face.boundingBox.height) * Double(height))
+    let xs = edge.map { Double($0.x) / Double(width) }, ys = edge.map { 1 - Double($0.y) / Double(height) }
+    let box = [r3(xs.min()!), r3(ys.min()!), r3(xs.max()! - xs.min()!), r3(ys.max()! - ys.min()!)]
+    return ["box": topLeftBox(face.boundingBox), "mouth": box, "open": (open * 10000).rounded() / 10000, "c": r3(Double(marks.confidence))]
+}
+
 let picture = UnsafeMutablePointer<UInt8>.allocate(capacity: pictureBytes)
 var jobs: UInt8 = 0
 var index = 0
@@ -389,6 +411,14 @@ while fread(&jobs, 1, 1, stdin) == 1 {
                     line["cover"] = found?.cover ?? 0
                 } catch { errors["foreground"] = error.localizedDescription }
             } else { errors["foreground"] = "the subject mask needs macOS 14 or later" }
+        }
+
+        if jobs & 128 != 0 {
+            let request = VNDetectFaceLandmarksRequest()
+            do {
+                try handler.perform([request])
+                line["lips"] = (request.results ?? []).compactMap(lips)
+            } catch { errors["lips"] = error.localizedDescription }
         }
 
         if !errors.isEmpty { line["errors"] = errors }

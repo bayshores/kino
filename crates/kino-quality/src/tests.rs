@@ -4745,3 +4745,38 @@ fn made_effects_get_no_music_advice() {
     assert_eq!(one(None), 0);
     assert_eq!(one(Some(kino_schema::LayerRole::Music)), 2);
 }
+
+#[test]
+fn frames_that_step_to_and_fro_move_and_a_held_file_second_is_frozen() {
+    let found = |keys: Vec<Value>| {
+        let (mut doc, mut scene) = make_doc_and_scene(3.0);
+        let mut clip = create_layer(LayerType::Video);
+        clip.src = "/api/media/clip.mp4".to_string();
+        (clip.width, clip.height) = (1920.0, 1080.0);
+        (clip.media_source_duration, clip.media_duration) = (10.0, 3.0);
+        clip.animations.push(
+            serde_json::from_value(json!({
+                "id": "lips", "kind": "custom", "name": "Lip sync", "start": 0, "duration": 3,
+                "easing": "linear", "from": { "clipTime": 4.0 }, "to": { "clipTime": 4.0 }, "keys": keys,
+            }))
+            .unwrap(),
+        );
+        scene.layers = vec![clip];
+        doc.scenes = vec![scene.clone()];
+        let options = CheckOptions {
+            codes: Some(vec!["frozen_footage".to_string()]),
+            ..CheckOptions::data_only()
+        };
+        let report = check_scene(&doc, &scene, &options, &CheckContext::new()).unwrap();
+        report.findings.iter().any(|f| f.rule == "frozen_footage")
+    };
+    let to_and_fro = (0..=24)
+        .map(|i| json!({ "t": i as f64 / 24.0, "value": { "clipTime": 4.0 + 0.125 * (i % 2) as f64 } }))
+        .collect();
+    assert!(!found(to_and_fro));
+    let held = vec![
+        json!({ "t": 0, "value": { "clipTime": 4.0 } }),
+        json!({ "t": 1, "value": { "clipTime": 4.0 } }),
+    ];
+    assert!(found(held));
+}

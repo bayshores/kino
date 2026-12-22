@@ -186,7 +186,7 @@ fn ffmpeg() -> PathBuf {
 }
 
 /// Reads exactly one frame; false at the end of the stream.
-fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
+pub(crate) fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
     let mut filled = 0;
     while filled < frame.len() {
         match from.read(&mut frame[filled..]) {
@@ -198,7 +198,7 @@ fn read_frame(from: &mut impl Read, frame: &mut [u8]) -> bool {
 }
 
 /// The last line FFmpeg wrote on its error stream, read on a thread of its own.
-fn error_tail(child: &mut std::process::Child) -> std::thread::JoinHandle<String> {
+pub(crate) fn error_tail(child: &mut std::process::Child) -> std::thread::JoinHandle<String> {
     let stderr = child.stderr.take();
     std::thread::spawn(move || {
         let mut text = String::new();

@@ -1,7 +1,6 @@
 # Edit op fields
 
-Every `edit` op on one line: `?` marks a field you may leave out, `|` a choice. One scene needs
-no `scene`. `library {topic:"op", name}` gives an op's full rules and an example that works.
+Every `edit` op on one line: `?` marks a field you may leave out, `|` a choice. One scene needs no `scene`. `library {topic:"op", name}` gives an op's full rules and an example that works.
 Keep in sync with kino's agent operations (checked by `cargo test -p kino-cli --test cli_tests`).
 
 Contents: Building blocks · Layers · Layout · Text · Animations · Scenes · Components · Media, sound, captions and cues · Project, copies and data · Other
@@ -64,7 +63,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bezier(0.2, 0.8, 0.2, 1)` or `[x1, y1, x2, y2]`: `library {topic:"easings"}`.
 
-- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, data?: [list] | {name: list | rows}, start?, duration?, hold?, easing?}` (a preset from `library {topic:"presets"}`, a motion spelled with from, to or keys, or a program you write: [programs](programs.md))
+- `add_animation {scene?, layer, preset, start?, mode?, parameters?, duration?, easing?, spring?: {stiffness?, damping?, mass?, initialVelocity?}, intensity?, unit?, stagger?, anchor?, ...} or {scene?, layer, animation} or {scene?, layer, from?, to? (incl. fontWght|fontWdth|fontOpsz|fontSlnt; scaleX/scaleY and rotation pivot around layer center (width/2, height/2) unless anchor is set; clipTime: the file second a video shows), keys?, easing?, spring?} or {scene?, layer, effect:"program", code:"<WGSL you write>", params?: {setting: value}, to?: {setting: value}, inputs?: {name: layer}, data?: [list] | {name: list | rows}, start?, duration?, hold?, easing?}` (a preset from `library {topic:"presets"}`, a motion spelled with from, to or keys, or a program you write: [programs](programs.md))
 - `update_animation {scene?, layer, animation, properties}`
 - `update_animations {scene?, animationIds, properties}`
 - `delete_animation {scene?, layer, animation, pair?}`
@@ -100,6 +99,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 
 - `replace_media {scene?, layer, mediaId}`
 - `sync_clips {scene?, layer, to, search? | at?}`
+- `lip_sync {scene?, layer, voice, words?, from?, to?, character?:true, mouth?: {point:[x, y] | box:[x, y, w, h], at?}}` (`character:true` only for a drawn, animated or puppet character: [lip-sync](lip-sync.md))
 - `duck_audio {scene?, layer, under, to?, fade?, fadeUp?, replace?}`
 - `isolate_voice {scene?, layer, keep?, engine?, amount?}`
 - `cut_out {scene?, layer, output?, engine?, grow?, feather?, color?, invert?, points?, exclude?, time?, above?, behind?, name?, refine?, fillHoles?, openEdges?, edge?, width?, step?, detail?, keepInside?}`

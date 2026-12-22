@@ -1146,11 +1146,12 @@ pub fn normalize_letterbox_value(value: &Value) -> Result<Option<f64>, OpsError>
 
 pub const BOARD_FOLLOW_SECONDS: f64 = 1.0;
 
-fn changes_speed(anim: &Animation) -> bool {
+/// Speed and clip time belong to the file's own frames, so a longer scene never stretches them.
+pub fn changes_speed(anim: &Animation) -> bool {
     match anim {
-        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => {
-            t.from.contains_key("speed") || t.to.contains_key("speed")
-        }
+        Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => ["speed", "clipTime"]
+            .iter()
+            .any(|key| t.from.contains_key(*key) || t.to.contains_key(*key)),
         _ => false,
     }
 }

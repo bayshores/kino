@@ -11,6 +11,7 @@ pub mod beats;
 pub mod captions;
 pub mod common;
 pub mod keep_line;
+pub mod lip_sync;
 pub mod mix;
 pub mod music;
 pub mod peaks;

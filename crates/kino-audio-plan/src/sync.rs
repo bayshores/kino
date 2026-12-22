@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 
 use kino_anim::{
-    animates_speed, changes_speed, constant_speed, effective_media_duration, is_reversed,
-    media_playback_range,
+    animates_clip_time, animates_speed, changes_speed, constant_speed, effective_media_duration,
+    is_reversed, media_playback_range,
 };
 use kino_schema::limits::{MAX_CLIP_LINKS, MAX_TIME};
 use kino_schema::{ClipLink, Document, Layer, LayerType, MediaFreeze, Scene};
@@ -1052,9 +1052,9 @@ fn clip_time(
             layer.layer_type.as_str()
         )));
     }
-    if animates_speed(layer) {
+    if animates_speed(layer) || animates_clip_time(layer) {
         return Err(AudioPlanError::Plan(format!(
-            "{} has a Speed animation, so its footage has no steady scene time; give the cue a scene time (at) or remove the Speed animation.",
+            "{} has a Speed or clip time animation, so its footage has no steady scene time; give the cue a scene time (at) or remove that animation.",
             if layer.name.is_empty() {
                 layer_id
             } else {

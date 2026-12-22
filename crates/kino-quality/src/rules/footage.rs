@@ -201,10 +201,15 @@ pub fn check_frozen_footage(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
             .iter()
             .map(|&t| media_frame_state(layer, t).source_time)
             .collect();
+        // How much of the file went by, back or forth: frames that step to and fro (lip sync) move.
         let stopped = |idx: usize| -> bool {
             let before = idx.saturating_sub(back);
             let passed = view.times[idx] - view.times[before];
-            passed > 0.0 && (source_times[idx] - source_times[before]).abs() < FREEZE_SPEED * passed
+            let moved: f64 = source_times[before..=idx]
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .sum();
+            passed > 0.0 && moved < FREEZE_SPEED * passed
         };
 
         let mut start_opt: Option<usize> = None;

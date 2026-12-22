@@ -999,6 +999,7 @@ impl MeasureJobs {
     pub const FACES: u8 = 16;
     pub const PEOPLE: u8 = 32;
     pub const FOREGROUND: u8 = 64;
+    pub const LIPS: u8 = 128;
 
     pub const fn new(bits: u8) -> Self {
         Self(bits)
@@ -1028,6 +1029,9 @@ pub struct MeasureAbilities {
     pub people: bool,
     #[serde(default)]
     pub foreground: bool,
+    /// The gap between a face's lips (version 7 and up).
+    #[serde(default)]
+    pub lips: bool,
     #[serde(default)]
     pub sounds: bool,
 }
@@ -1049,6 +1053,8 @@ pub struct MeasureFrameAnswer {
     pub people: Option<Value>,
     #[serde(default)]
     pub foreground: Option<Value>,
+    #[serde(default)]
+    pub lips: Option<Value>,
     #[serde(default)]
     pub errors: Map<String, Value>,
 }

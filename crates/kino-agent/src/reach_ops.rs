@@ -214,6 +214,15 @@ pub fn prepare(
     if op_type == "cut_out" {
         crate::cutout_op::prepare(obj, resolver)?;
     }
+    // The layer that speaks, by name or code.
+    if op_type == "lip_sync"
+        && let Some(raw) = obj.remove("voice").as_ref().and_then(Value::as_str)
+    {
+        let id = resolver
+            .resolve(raw, RefKind::Layer)
+            .map_err(|e| e.message)?;
+        obj.insert("voiceId".into(), json!(id));
+    }
     if op_type == "make_sound" {
         crate::sound_code::prepare(obj, resolver);
     }
@@ -569,6 +578,7 @@ pub async fn apply(
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
         "cut_out" => Box::pin(crate::cutout_op::apply(svc, doc, op)).await,
+        "lip_sync" => Box::pin(crate::lip_sync_op::apply(svc, doc, op)).await,
         "match_color" => crate::color_match::apply(svc, doc, op),
         "isolate_voice" => Box::pin(crate::voice_op::apply(svc, doc, op)).await,
         t if crate::shot_fix_ops::help(t).is_some() => {

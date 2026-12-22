@@ -63,6 +63,7 @@ const OP_FIELDS_MD: &str = include_str!("../../../skills/kino/references/fields.
 const GUIDE_DIRECTION_MD: &str = include_str!("../../../skills/kino/references/direction.md");
 const GUIDE_FRAMING_MD: &str = include_str!("../../../skills/kino/references/framing.md");
 const GUIDE_RECORDING_MD: &str = include_str!("../../../skills/kino/references/recording.md");
+const GUIDE_LIP_SYNC_MD: &str = include_str!("../../../skills/kino/references/lip-sync.md");
 
 /// How to write a GPU program (`library {topic:"effects", name:"program"}`).
 const PROGRAMS_MD: &str = include_str!("../../../skills/kino/references/programs.md");
@@ -1748,6 +1749,11 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             cap_guide_text(GUIDE_RECORDING_MD, GUIDE_MAX_CHARS),
             "project {\"action\":\"record\",\"options\":{\"step\":\"windows\"}}",
         ),
+        "lip-sync" | "lip_sync" | "lips" => (
+            "lip-sync",
+            GUIDE_LIP_SYNC_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"lip_sync\",\"layer\":\"<clip>\",\"voice\":\"<voice>\"}]}",
+        ),
         "programs-more" => (
             "programs-more",
             PROGRAMS_MORE_MD.trim_end().to_string(),
@@ -1781,7 +1787,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         _ => (
             "workflow",
             format!(
-                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), direction, framing, recording.\nOther reference docs in skills/kino/references/: {}.",
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), direction, framing, recording, lip-sync (a mouth to a voice).\nOther reference docs in skills/kino/references/: {}.",
                 OTHER_REFERENCE_GUIDES.join(", ")
             ),
             "library {\"topic\":\"guide\",\"name\":\"direction\"}",
@@ -1791,7 +1797,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "direction", "framing", "recording"],
+            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "direction", "framing", "recording", "lip-sync"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),
@@ -1945,7 +1951,7 @@ mod tests {
 
     #[test]
     fn topic_guide_serves_real_embedded_docs_and_valid_next() {
-        for name in ["direction", "framing", "recording"] {
+        for name in ["direction", "framing", "recording", "lip-sync"] {
             let resp = topic_guide(Some(name)).expect("guide");
             assert!(
                 !resp.text.contains("goal, audience, and look"),
@@ -1968,7 +1974,7 @@ mod tests {
         let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
         assert_eq!(unknown.data["name"], json!("workflow"));
         assert!(unknown.text.contains(
-            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), direction, framing, recording."
+            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), data-lists (one table of events for both), direction, framing, recording, lip-sync (a mouth to a voice)."
         ));
         assert_single_json_next(unknown.next.as_deref());
     }

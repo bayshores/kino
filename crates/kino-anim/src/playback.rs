@@ -16,8 +16,8 @@ use crate::components::{
     apply_component_overrides, has_overrides, merge_overrides, overrides_under,
 };
 use crate::evaluate::{
-    SpeedCurve, animates_speed, enabled_animations, flatten_animations, speed_animations, speed_at,
-    total_unit_delay,
+    SpeedCurve, animates_clip_time, animates_speed, clip_time_at, enabled_animations,
+    flatten_animations, speed_animations, speed_at, total_unit_delay,
 };
 
 /// Play ranges include their end time; anything later is outside Play.
@@ -486,6 +486,10 @@ pub fn effective_media_duration(layer: &Layer) -> f64 {
     {
         return stored;
     }
+    // Clip time keys pick each frame themselves, so the file cannot run out under them.
+    if stored.is_finite() && animates_clip_time(layer) {
+        return stored;
+    }
     let offset = finite_or(layer.media_offset, 0.0).max(0.0);
     stored.min(play_seconds_for(
         layer,
@@ -513,8 +517,24 @@ fn media_source_offset(layer: &Layer, local: f64, duration: f64, picture: bool) 
     along.max(0.0).min((span - HOLD_BEFORE_END).max(0.0))
 }
 
-/// Maps a layer clock `time` to media source time and Play visibility.
-pub fn media_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
+/// Maps a layer clock `time` to media source time and Play visibility. `clipTime` keys choose the
+/// source time when the layer has them.
+pub fn media_frame_state(layer: &Layer, time: f64) -> MediaFrameState {
+    let mut state = plain_frame_state(layer, time);
+    if animates_clip_time(layer) {
+        let shown = clip_time_at(layer, time, state.source_time);
+        let length = layer.media_source_duration;
+        state.source_time = if length > 0.0 {
+            shown.min((length - HOLD_BEFORE_END).max(0.0))
+        } else {
+            shown
+        };
+    }
+    state
+}
+
+/// The clip as its offset, speed and direction play it, before any `clipTime` keys.
+fn plain_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
     if !has_media_play(layer) {
         return MediaFrameState {
             visible: true,
@@ -580,6 +600,9 @@ pub fn media_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
 pub fn media_design_time(layer: &Layer) -> f64 {
     if !has_media_play(layer) {
         return 0.0;
+    }
+    if animates_clip_time(layer) {
+        return media_frame_state(layer, finite_or(layer.media_start, 0.0)).source_time;
     }
     let offset = finite_or(layer.media_offset, 0.0).max(0.0);
     if is_remapped(layer) {
@@ -1226,7 +1249,8 @@ pub fn video_sync_state(layer: &Layer, time: f64, design: bool, playing: bool) -
     let clock = resolve_playback(layer, time);
     let state = media_frame_state(layer, clock.time);
     let held = (clock.time - time).abs() > HELD_CLOCK_TOLERANCE;
-    let play = playing && clock.visible && state.playing && !held;
+    // Clip time keys step freely, so a player seeks to each frame instead of playing on.
+    let play = playing && clock.visible && state.playing && !held && !animates_clip_time(layer);
     with_element_rate(play, state.source_time, layer, clock.time, true)
 }
 

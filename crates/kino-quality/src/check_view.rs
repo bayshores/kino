@@ -2593,10 +2593,12 @@ pub fn create_check_view(
             }
 
             let keys = animation_keys(anim);
-            if keys
-                .iter()
-                .all(|k| matches!(k.as_str(), "volume" | "speed" | "lowpass" | "highpass"))
-            {
+            if keys.iter().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "volume" | "speed" | "clipTime" | "lowpass" | "highpass"
+                )
+            }) {
                 continue;
             }
             if let Animation::Effect(e) = anim
