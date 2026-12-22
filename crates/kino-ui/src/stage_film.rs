@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::cinema::{self, ButtonSize, SlabTone};
 use crate::lettering::{Ink, Word, render_word, word_height};
+use crate::motion::lerp;
 use crate::stage::{StageEvent, StageEventHandler, TRANSPORT_SIDE, play_button};
 use crate::state::{
     ActiveRender, AppState, ReactionKind, RenderDoneCard, format_short_time, render_folder,
@@ -253,19 +254,22 @@ fn over_film() -> KinoTheme {
 pub fn play_bar(
     parts: BarParts,
     _theme: &KinoTheme,
-    (w, _): (f32, f32),
+    (w, h): (f32, f32),
     t: f32,
     on_event: &StageEventHandler,
 ) -> impl IntoElement + use<> {
     let theme = over_film();
+    // Lower in a low window, so it stays under the film.
+    let bar_h = (h * 0.079).clamp(54.0, 74.0);
+    let foot = (h * 0.0255).clamp(10.0, 24.0);
     let bar_w = (w - 32.0).min(964.0);
     let (seek, back) = (on_event.clone(), on_event.clone());
     div()
         .absolute()
         .left(px((w - bar_w) * 0.5))
-        .bottom(px(24.0 - 8.0 * (1.0 - t)))
+        .bottom(px(foot - 8.0 * (1.0 - t)))
         .w(px(bar_w))
-        .h(px(74.0))
+        .h(px(bar_h))
         .px(px(16.0))
         .opacity(t)
         .rounded(px(18.0))
@@ -298,20 +302,29 @@ pub fn play_bar(
 
 // ---- Saving -------------------------------------------------------------------------------------
 
-const GRID_COLS: usize = 9;
 const GRID_GAP: f32 = 4.0;
 const GRID_TOP: f32 = 94.0;
 const GRID_FOOT: f32 = 52.0;
 
-/// How many rows of pictures fit under the words, and how high each is.
+/// How many pictures stand side by side: fewer where the room is narrow, so each stays readable.
+fn grid_cols(w: f32) -> usize {
+    match w {
+        w if w >= 900.0 => 9,
+        w if w >= 640.0 => 7,
+        _ => 5,
+    }
+}
+
+/// How many rows of pictures fit under the words, and how wide and high each is.
 fn grid_rows(w: f32, h: f32, aspect: f32) -> (usize, f32, f32) {
-    let cell_w = (w - 2.0 * TRANSPORT_SIDE - GRID_GAP * (GRID_COLS as f32 - 1.0)).max(90.0)
-        / GRID_COLS as f32;
+    let cols = grid_cols(w);
+    let cell_w =
+        (w - 2.0 * TRANSPORT_SIDE - GRID_GAP * (cols as f32 - 1.0)).max(90.0) / cols as f32;
     let room = (h - GRID_TOP - GRID_FOOT).max(24.0);
     // A tall film's pictures are cropped, or two of them would fill the room.
     let cell_h = (cell_w / aspect.max(1.4)).min(room);
     let rows = ((room + GRID_GAP) / (cell_h + GRID_GAP)).floor() as usize;
-    let rows = rows.clamp(1, 48 / GRID_COLS);
+    let rows = rows.clamp(1, 48 / cols);
     (rows, cell_w, cell_h)
 }
 
@@ -327,7 +340,14 @@ pub fn saving_screen(
 ) -> impl IntoElement + use<> {
     let ink = cinema::ink(theme);
     let (rows, cell_w, cell_h) = grid_rows(w, h, aspect);
-    let count = rows * GRID_COLS;
+    let cols = grid_cols(w);
+    let count = rows * cols;
+    // What is not saved yet: a dark tile on the dark light, a pale one on the pale light.
+    let (rest, faint) = if theme.mode.is_dark() {
+        (hexa(0x00000052), 0.2)
+    } else {
+        (hexa(0xffffff8c), 0.34)
+    };
     let done = share.clamp(0.0, 1.0) * count as f32;
     let radius = 5.0;
     let light = theme.ok;
@@ -335,8 +355,8 @@ pub fn saving_screen(
     let mut pictures = crate::shot_pictures::film_strip(count).into_iter();
     for row in 0..rows {
         let mut line = div().flex().gap(px(GRID_GAP));
-        for col in 0..GRID_COLS {
-            let index = row * GRID_COLS + col;
+        for col in 0..cols {
+            let index = row * cols + col;
             let lit = (done - index as f32).clamp(0.0, 1.0);
             let now = lit < 1.0 && done >= index as f32 && done > 0.0;
             let picture = pictures.next().flatten();
@@ -347,7 +367,7 @@ pub fn saving_screen(
                     .h(px(cell_h))
                     .flex_shrink_0()
                     .rounded(px(radius))
-                    .bg(hexa(0x00000052))
+                    .bg(rest)
                     .child(crate::motion::presence_keep(
                         ("saving-picture", index),
                         picture,
@@ -355,7 +375,7 @@ pub fn saving_screen(
                             crate::timeline_paint::cover_picture(picture, radius)
                                 .absolute()
                                 .inset_0()
-                                .opacity(shown * (0.2 + 0.8 * lit))
+                                .opacity(shown * lerp(faint, 1.0, lit))
                         },
                     ))
                     .child(crate::motion::tween_on(
@@ -453,9 +473,11 @@ pub fn saved_screen(
     on_event: &StageEventHandler,
 ) -> impl IntoElement + use<> {
     let ink = cinema::ink(theme);
-    let small = w < 1000.0;
+    let small = w < 1000.0 || h < 800.0;
     let side = if small { 20.0 } else { 60.0 };
-    let word_w = if small { 180.0 } else { 394.0 };
+    let word_w = if small { 240.0 } else { 394.0 };
+    // The buttons get the whole width where they would wrap beside the lettering.
+    let stacked = w < 1240.0;
     let letters = if theme.mode.is_dark() {
         Ink::done()
     } else {
@@ -470,7 +492,7 @@ pub fn saved_screen(
         .flex_wrap()
         .gap(px(10.0))
         .child(
-            cinema::button("film-play-again", "Play it again", theme)
+            cinema::button("film-play-again", "Play it", theme)
                 .size(ButtonSize::Large)
                 .glow(theme.ok)
                 // The film plays by itself first; the button lights up once it has ended.
@@ -493,17 +515,21 @@ pub fn saved_screen(
                 .size(ButtonSize::Large)
                 .on_click(event(StageEvent::LeaveFilm)),
         );
-    div()
-        .absolute()
-        .left_0()
-        .bottom(px((h * 0.075).min(70.0)))
-        .w(px(w))
-        .px(px(side))
-        .opacity(t)
+    let (beside, under) = if stacked {
+        (None, Some(buttons.pt(px(20.0))))
+    } else {
+        (Some(buttons), None)
+    };
+    let words = div()
         .flex()
-        .items_end()
+        .map(|row| {
+            if stacked {
+                row.items_center()
+            } else {
+                row.items_end()
+            }
+        })
         .gap(px(if small { 24.0 } else { 53.0 }))
-        .text_color(ink)
         .child(
             div()
                 .w(px(word_w))
@@ -521,7 +547,7 @@ pub fn saved_screen(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .pb(px(14.0))
+                .when(!stacked, |words| words.pb(px(14.0)))
                 .flex()
                 .flex_col()
                 .child(
@@ -536,13 +562,23 @@ pub fn saved_screen(
                 )
                 .child(
                     div()
-                        .pb(px(22.0))
+                        .when(!stacked, |facts| facts.pb(px(22.0)))
                         .text_size(px(19.0))
                         .line_height(px(30.0))
                         .child(card.facts()),
                 )
-                .child(buttons),
-        )
+                .children(beside),
+        );
+    div()
+        .absolute()
+        .left_0()
+        .bottom(px((h * 0.075).min(70.0)))
+        .w(px(w))
+        .px(px(side))
+        .opacity(t)
+        .text_color(ink)
+        .child(words)
+        .children(under)
 }
 
 /// A slab for a group of quiet buttons.

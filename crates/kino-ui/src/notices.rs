@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use kino_platform::notify::{
     MAX_NOTIFY_BUTTONS, Notification, NotifyAction, NotifyAnswer, NotifyButton, NotifyKind,
-    NotifyReply, notification_tag,
+    NotifyPermission, NotifyReply, notification_tag,
 };
 use serde::{Deserialize, Serialize};
 
@@ -170,6 +170,26 @@ pub struct NoticeChange {
     pub post: Vec<Notification>,
     /// Tags of questions that no longer wait, to take away if still shown.
     pub answered: Vec<String>,
+}
+
+/// The most notices kept while macOS asks whether kino may notify; older ones are dropped.
+const MAX_WAITING: usize = 8;
+
+impl NoticeChange {
+    /// Whether what is to be told has to wait: macOS did not say yet whether kino may. Then only
+    /// what still waits for the person is kept, the newest first to stay.
+    pub fn waits_for(&mut self, permission: NotifyPermission) -> bool {
+        self.post.retain(|n| !self.answered.contains(&n.tag));
+        let waits = matches!(
+            permission,
+            NotifyPermission::NotAsked | NotifyPermission::Unknown
+        );
+        if waits {
+            let old = self.post.len().saturating_sub(MAX_WAITING);
+            self.post.drain(..old);
+        }
+        waits && !self.post.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -536,6 +556,14 @@ mod tests {
         let titles: Vec<_> = told[0].buttons.iter().map(|b| b.title.as_str()).collect();
         assert_eq!(titles, ["Let it ring out", "Cut the title shorter"]);
         assert!(told[0].reply.is_some());
+        // Until macOS has asked the person, a notice waits; it is not lost.
+        let mut early = NoticeChange {
+            post: told.clone(),
+            answered: Vec::new(),
+        };
+        assert!(early.waits_for(NotifyPermission::NotAsked));
+        assert_eq!(early.post.len(), 1);
+        assert!(!early.waits_for(NotifyPermission::Allowed));
         // Another project's C1 is its own question; an answered one is taken away.
         needs[0].project_id = "p2".into();
         let (change, ..) = look(&needs, &crew);

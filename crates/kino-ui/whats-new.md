@@ -13,6 +13,8 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 - Home's Tools button opens a page of moving examples.
 - The side panel says what goes on in big letters.
 - Questions and fixes are big buttons in the panel.
+- Point at a choice and it plays on the big picture.
+- The song's beats are marked over its sound wave.
 - The film fills the window, with one panel beside it.
 - Press Play and the film grows to the whole window.
 - Saving shows your shots filling up, then the film.

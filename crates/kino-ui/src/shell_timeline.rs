@@ -20,8 +20,10 @@ impl KinoWorkspaceView {
     /// `timeline_shown` are not in it; multiply them in after.
     pub(super) fn timeline_height(&mut self, open_h: f32, max_h: f32, window: &mut Window) -> f32 {
         let reduce_motion = self.state.settings.reduce_motion;
-        // The pictures of a film being saved take the open timeline's room.
-        let open = self.state.timeline_open || self.saving_render().is_some();
+        // The pictures of a film being saved, and choices, take the open timeline's room.
+        let open = self.state.timeline_open
+            || self.saving_render().is_some()
+            || self.state.picks_on_film();
         let target_h = if open { open_h } else { SHOT_STRIP_TOTAL_H };
         let resizing_timeline = self
             .active_resize
@@ -72,7 +74,22 @@ impl KinoWorkspaceView {
             self.state.project.duration_secs,
             self.timeline_glide.track_w,
         );
-        self.timeline_zoom = (self.timeline_zoom * by).clamp(floor, 32.0);
+        self.timeline_zoom = (self.zoom_aim() * by).clamp(floor, 32.0);
+    }
+
+    /// The zoom the timeline belongs at: the person's own, or the whole film while its first
+    /// shots are laid out, so the empty ones to come are in view.
+    pub(super) fn zoom_aim(&self) -> f32 {
+        let laying_out = self.state.scenes.iter().any(|scene| scene.empty);
+        if laying_out && self.timeline_zoom == 1.0 {
+            let (secs, track_w) = (
+                self.state.project.duration_secs,
+                self.timeline_glide.track_w,
+            );
+            crate::timeline::zoom_floor(secs, track_w).max(0.2)
+        } else {
+            self.timeline_zoom
+        }
     }
 
     pub(super) fn render_timeline_interactive(
@@ -124,6 +141,7 @@ impl KinoWorkspaceView {
                 fonts: &self.fonts,
                 glide: &self.timeline_glide,
                 width: available_w,
+                open: self.film.rows.value_at(crate::motion::now()),
                 height: panel_h,
                 zoom,
                 edit: TimelineEditUi {

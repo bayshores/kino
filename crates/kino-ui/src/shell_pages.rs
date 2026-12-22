@@ -15,8 +15,8 @@ use super::{KinoWorkspaceView, rgba_to_render_image};
 use crate::motion::{self, MotionSpec, SoftRect, SoftValue};
 use crate::projects::{cached_poster, card_picture_key};
 use crate::stage::picture_rect;
-use crate::state::{AppScreen, AppState, SettingsSection, StageMode};
-use crate::theme::KinoTheme;
+use crate::state::{AppScreen, AppState, DrawerTab, SettingsSection, StageMode};
+use crate::theme::{KinoTheme, ThemeMode};
 
 /// What opens a video, said by the click and used by the next frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +80,7 @@ struct Film {
     shown: Bounds<Pixels>,
     /// The part of the still it was lifted out of. The still is not drawn there.
     hole: Bounds<Pixels>,
-    /// The stage's own picture, which covers the window buttons in what the still shows of it.
+    /// The stage's own picture, without the window buttons or a menu the still shows over it.
     clean: Option<Arc<RenderImage>>,
     /// How much of its look from the page that was left it still has.
     old_look: SoftValue,
@@ -135,6 +135,43 @@ pub(super) fn page_key_of(state: &AppState) -> (AppScreen, bool) {
     )
 }
 
+/// Everything that changes the window's layout or its colors at once. What only adds a line, such
+/// as a new message, fades in by itself.
+#[derive(Clone, PartialEq)]
+pub(super) struct Look {
+    flags: [bool; 11],
+    screen: AppScreen,
+    mode: StageMode,
+    tab: DrawerTab,
+    theme: ThemeMode,
+    question: Option<String>,
+}
+
+impl Look {
+    fn of(state: &AppState) -> Self {
+        Self {
+            flags: [
+                state.drawer_open,
+                state.drawer_idle_rail && !state.drawer_pinned,
+                state.timeline_open,
+                state.timeline_ready(),
+                super::film::film_grown(state),
+                state.voice.active_render.is_some(),
+                state.render_done.is_some(),
+                state.tools_open,
+                state.home_vault_open,
+                state.recorder_popover_open,
+                state.recording || state.recorder_snapshot.active,
+            ],
+            screen: state.screen,
+            mode: state.stage_mode,
+            tab: state.drawer_tab,
+            theme: state.settings.theme_mode,
+            question: (state.decision.as_ref()).map(|decision| decision.question.clone()),
+        }
+    }
+}
+
 fn is_editor(page: (AppScreen, bool)) -> bool {
     page.0 == AppScreen::YourVideo && !page.1
 }
@@ -178,21 +215,6 @@ fn around(whole: Bounds<Pixels>, hole: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
     .into_iter()
     .filter(|part| part.size.width > px(0.0) && part.size.height > px(0.0))
     .collect()
-}
-
-/// `radius` at the corners `part` shares with `whole`, and none where it meets other parts.
-fn shared_corners(
-    part: Bounds<Pixels>,
-    whole: Bounds<Pixels>,
-    radius: Pixels,
-) -> gpui::Corners<Pixels> {
-    let at = |shared: bool| if shared { radius } else { px(0.0) };
-    gpui::Corners {
-        top_left: at(part.origin == whole.origin),
-        top_right: at(part.top_right() == whole.top_right()),
-        bottom_right: at(part.bottom_right() == whole.bottom_right()),
-        bottom_left: at(part.bottom_left() == whole.bottom_left()),
-    }
 }
 
 fn apart(a: Bounds<Pixels>, b: Bounds<Pixels>) -> f32 {
@@ -285,6 +307,7 @@ impl KinoWorkspaceView {
             let left = std::mem::replace(&mut self.last_page_key, page_key);
             self.begin_page_move(left, page_key, opening, viewport, window, cx);
         }
+        self.dissolve_while_reduced(window, cx);
 
         let mut away = Vec::new();
         if let Some(page) = &self.page_move {
@@ -304,6 +327,36 @@ impl KinoWorkspaceView {
             }
         }
         motion::hide_places(away);
+    }
+
+    /// With Reduce Motion nothing travels, so what the window showed fades over what it shows
+    /// now, for `REDUCED_FADE`. Without it every part has a move of its own.
+    fn dissolve_while_reduced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.settings.reduce_motion {
+            self.last_look = None;
+            return;
+        }
+        let look = Look::of(&self.state);
+        let changed = self.last_look.replace(look.clone());
+        if changed.is_none_or(|before| before == look) || self.page_move.is_some() {
+            return;
+        }
+        let Some(still) = last_frame(window) else {
+            return;
+        };
+        let mut still_left = SoftValue::fade(1.0, MotionSpec::REVEAL);
+        still_left.set(0.0, motion::now());
+        self.page_move = Some(PageMove {
+            still: Some(still),
+            still_left,
+            film: None,
+            note: None,
+            opens: false,
+            drawn: 0,
+            since: None,
+            over: false,
+        });
+        cx.notify();
     }
 
     /// The move's pictures go back to the graphics chip and every place shows its own again.
@@ -447,6 +500,11 @@ impl KinoWorkspaceView {
         Some(Film::new(project, to_stage, from, None))
     }
 
+    /// This frame began a move, and its picture shows the window as it was.
+    pub(super) fn old_page_just_taken(&self) -> bool {
+        (self.page_move.as_ref()).is_some_and(|page| page.drawn == 0 && page.still.is_some())
+    }
+
     /// The stage's picture is still in the air (`StageOptions::picture_away`).
     pub(super) fn stage_picture_away(&self) -> bool {
         self.page_move
@@ -514,6 +572,16 @@ impl KinoWorkspaceView {
                 Some(film) => around(whole, film.hole),
                 None => vec![whole],
             };
+            // What the picture was lifted from is only light, which goes with the old page.
+            layer = layer.children(page.film.as_ref().map(|film| {
+                let hole = film.hole.intersect(&whole);
+                crate::light_field::patch()
+                    .left(hole.origin.x)
+                    .top(hole.origin.y)
+                    .w(hole.size.width)
+                    .h(hole.size.height)
+                    .opacity(left.min(1.0))
+            }));
             layer = layer.child(
                 div().absolute().inset_0().opacity(left.min(1.0)).child(
                     canvas(
@@ -603,10 +671,16 @@ impl KinoWorkspaceView {
                         canvas(
                             |_, _, _| (),
                             move |_, (), window, _| {
-                                // The window's picture, scaled so its `hole` fills `place`.
+                                // The picture, or the window's scaled so its `hole` fills `place`.
                                 let (w, h) =
                                     (f32::from(hole.size.width), f32::from(hole.size.height));
                                 let lifted = motion::cover_bounds(place, w, h);
+                                let corners = gpui::Corners::all(px(radius));
+                                if let Some(clean) = clean {
+                                    let _ =
+                                        window.paint_image(place, lifted, corners, clean, 0, false);
+                                    return;
+                                }
                                 let scale = f32::from(lifted.size.width) / w.max(1.0);
                                 let image = Bounds {
                                     origin: gpui::point(
@@ -618,28 +692,7 @@ impl KinoWorkspaceView {
                                         px(viewport_h * scale),
                                     ),
                                 };
-                                let corners = gpui::Corners::all(px(radius));
-                                let Some(clean) = clean else {
-                                    let _ =
-                                        window.paint_image(place, image, corners, still, 0, false);
-                                    return;
-                                };
-                                let (left, top, w, h) = crate::cinema::TRAFFIC_PILL;
-                                let buttons = whole_points(Bounds {
-                                    origin: image.origin
-                                        + gpui::point(px(left * scale), px(top * scale)),
-                                    size: gpui::size(px(w * scale), px(h * scale)),
-                                });
-                                for part in around(place, buttons) {
-                                    let still = still.clone();
-                                    let corners = shared_corners(part, place, px(radius));
-                                    let _ =
-                                        window.paint_image(part, image, corners, still, 0, false);
-                                }
-                                let buttons = buttons.intersect(&place);
-                                let square = gpui::Corners::default();
-                                let _ =
-                                    window.paint_image(buttons, lifted, square, clean, 0, false);
+                                let _ = window.paint_image(place, image, corners, still, 0, false);
                             },
                         )
                         .size_full(),

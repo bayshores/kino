@@ -13,7 +13,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, BorderStyle, Bounds, Corners, Div, Edges, ElementId, FontWeight, ObjectFit,
     PaintQuad, RenderImage, SharedString, Stateful, canvas, div, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, relative, size, transparent_black,
+    linear_gradient, point, prelude::*, px, size, transparent_black,
 };
 
 use crate::components::{
@@ -103,15 +103,8 @@ pub fn render_decision_with_focus(
     let span_bar = render_span_indicator(decision, state.project.duration_secs, theme, fonts);
 
     let body = match decision.kind {
-        DecisionKind::TrySketch | DecisionKind::Variants => render_sketch_round(
-            decision,
-            content_w,
-            stage_h,
-            video_image,
-            theme,
-            fonts,
-            on_event,
-        ),
+        // These stand under the film (`stage_choices`).
+        DecisionKind::TrySketch | DecisionKind::Variants => div(),
         DecisionKind::TryQuestion => render_question_round(decision, theme, fonts, on_event),
         DecisionKind::Stop | DecisionKind::Approval => {
             render_stop_or_approval(state, decision, note_focused, theme, fonts, on_event)
@@ -226,7 +219,25 @@ pub fn render_panel_question(
         decision.kind,
         DecisionKind::TrySketch | DecisionKind::Variants | DecisionKind::Judge | DecisionKind::Pick
     ) {
-        return column.children(agent_pick(decision).map(words));
+        let more = (decision.options.iter())
+            .filter(|option| !option.recommended && !option.detail.trim().is_empty())
+            .map(|option| format!("{}: {}", option.letter, option.detail.trim()));
+        column = column.children(agent_pick(decision).into_iter().chain(more).map(words));
+        // Two takes are compared on the stage, with their own way out.
+        let by_eye = matches!(
+            decision.kind,
+            DecisionKind::TrySketch | DecisionKind::Variants
+        );
+        let none = decision
+            .reject_label
+            .clone()
+            .filter(|label| by_eye && !label.trim().is_empty());
+        return column.children(none.map(|label| {
+            let on_event = on_event.clone();
+            crate::cinema::button("decision-reject", label, theme)
+                .wide()
+                .on_click(move |_, _, _| on_event(StageEvent::RejectDecision))
+        }));
     }
 
     if decision.kind == DecisionKind::TryQuestion {
@@ -602,439 +613,6 @@ fn pick_option_button(
                 handler(StageEvent::PickDecisionOption(idx));
             }
         })
-}
-
-fn sketch_preview_surface(
-    option: &DecisionOption,
-    idx: usize,
-    watched: bool,
-    video_image: Option<Arc<RenderImage>>,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-) -> Div {
-    let tone_bg = match idx % 3 {
-        0 => hex(0x0a0d14),
-        1 => hex(0x0d121c),
-        _ => hex(0x0b1019),
-    };
-
-    let mut surface = div()
-        .size_full()
-        .relative()
-        .bg(tone_bg)
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_center();
-
-    if watched && let Some(image) = video_image {
-        surface = surface.child(img(image).size_full().object_fit(ObjectFit::Contain));
-    } else {
-        // Distinct non-text motion composition cues inset away from the top-left badge
-        // so bars NEVER collide with [A]/[B]/[C] and zero flat yellow appears.
-        let cue = match idx % 3 {
-            0 => div()
-                .w(gpui::relative(0.58))
-                .pl(px(28.0))
-                .flex()
-                .flex_col()
-                .gap(px(7.0))
-                .child(
-                    div()
-                        .w(gpui::relative(0.76))
-                        .h(px(12.0))
-                        .rounded(px(3.0))
-                        .bg(hex(0xe8eef8)),
-                )
-                .child(
-                    div()
-                        .w(gpui::relative(0.48))
-                        .h(px(8.0))
-                        .rounded(px(3.0))
-                        .bg(hexa(0xc2cee077)),
-                )
-                .child(
-                    div()
-                        .w(gpui::relative(0.56))
-                        .h(px(4.0))
-                        .rounded(px(999.0))
-                        .bg(hex(0x58b2ff)),
-                ),
-            1 => div()
-                .w(gpui::relative(0.62))
-                .pl(px(32.0))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .w(gpui::relative(0.82))
-                        .h(px(9.0))
-                        .rounded(px(3.0))
-                        .bg(hex(0x6ec0ff)),
-                )
-                .child(
-                    div()
-                        .w(gpui::relative(0.54))
-                        .h(px(6.0))
-                        .rounded(px(3.0))
-                        .bg(hexa(0xe4ecf877)),
-                ),
-            _ => div()
-                .w(gpui::relative(0.64))
-                .pl(px(36.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(7.0))
-                        .rounded(px(3.0))
-                        .bg(hexa(0xe4ecf8aa)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(7.0))
-                        .rounded(px(3.0))
-                        .bg(hexa(0x58b2ffaa)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(7.0))
-                        .rounded(px(3.0))
-                        .bg(hexa(0xe4ecf899)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(7.0))
-                        .rounded(px(3.0))
-                        .bg(hexa(0xe4ecf855)),
-                ),
-        };
-        surface = surface.child(cue);
-    }
-
-    // Letter badge anchored cleanly at top-left of the frame.
-    surface.child(
-        div()
-            .absolute()
-            .top(px(8.0))
-            .left(px(8.0))
-            .child(letter_badge(
-                option.letter.to_string(),
-                28.0,
-                watched || option.recommended,
-                theme,
-                fonts,
-            )),
-    )
-}
-
-/// Round 4 sketch / variant layout: watched option big on the left, other options stacked
-/// on the right, each inside a sculpted Liquid Glass choice card with AuroFlow Sapphire Pick pills.
-fn render_sketch_round(
-    decision: &DecisionPayload,
-    content_w: f32,
-    stage_h: f32,
-    video_image: Option<Arc<RenderImage>>,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    if decision.options.is_empty() {
-        return div().size_full();
-    }
-
-    let watched_idx = decision.watched_index.min(decision.options.len() - 1);
-    let watched = &decision.options[watched_idx];
-    // Every option keeps its place in the list; the watched one is marked with a rim, so
-    // choosing what to watch never reorders the cards.
-    let others: Vec<(usize, &DecisionOption)> = decision.options.iter().enumerate().collect();
-
-    let narrow = content_w < 680.0 || decision.options.len() < 2;
-    let left_w = if narrow {
-        content_w
-    } else {
-        (content_w * 0.5).floor()
-    };
-    let right_w = if narrow {
-        content_w
-    } else {
-        (content_w - left_w - 14.0).max(240.0)
-    };
-    let has_reject = decision
-        .reject_label
-        .as_ref()
-        .is_some_and(|s| !s.trim().is_empty());
-    // Question, gaps, span bar and the card's own text row; plus the reject row when present.
-    let reserved_vertical = if has_reject { 250.0 } else { 206.0 };
-    let main_preview_h = if narrow {
-        (stage_h * 0.22).clamp(100.0, 156.0)
-    } else {
-        ((left_w - 20.0) * 9.0 / 16.0).min((stage_h - reserved_vertical).clamp(112.0, 186.0))
-    };
-
-    // Watched option in a crisp LiquidGlass choice card with sapphire active rim.
-    let watched_col = page_card(theme, 18.0)
-        .w(px(left_w))
-        .p(px(12.0))
-        .when(!crate::theme::matte_look(), |el| {
-            el.border_1().border_color(theme.sapphire_rim)
-        })
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        // A newly watched option's picture and words fade in over the card, which stays put.
-        .child(
-            crate::motion::entrance(
-                ("sketch-watched-preview", watched_idx),
-                div()
-                    .w_full()
-                    .h(px(main_preview_h))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(if crate::theme::matte_look() {
-                        gpui::transparent_black()
-                    } else if theme.mode == ThemeMode::Dark {
-                        hexa(0xffffff22)
-                    } else {
-                        hexa(0x12161f1e)
-                    })
-                    .overflow_hidden()
-                    .child(sketch_preview_surface(
-                        watched,
-                        watched_idx,
-                        true,
-                        video_image,
-                        theme,
-                        fonts,
-                    )),
-            )
-            .duration(crate::motion::MotionSpec::ITEM_ENTER)
-            .rise(0.0),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    crate::motion::entrance(
-                        ("sketch-watched-words", watched_idx),
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .font_family(fonts.display.clone())
-                                    .text_size(px(16.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg0)
-                                    .child(watched.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.fg1)
-                                    .child(watched.detail.clone()),
-                            ),
-                    )
-                    .duration(crate::motion::MotionSpec::ITEM_ENTER)
-                    .rise(crate::motion::MotionSpec::ITEM_RISE_PX),
-                )
-                .child(pick_option_button(
-                    watched_idx,
-                    watched,
-                    true,
-                    true,
-                    theme,
-                    on_event,
-                )),
-        );
-
-    // Other options stacked on the right: a small preview, the text, then the pick button.
-    let right_col = div()
-        .w(px(right_w))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .children(others.into_iter().map(|(idx, opt)| {
-            let watch_cb = on_event.cloned();
-            let preview_id = ElementId::Name(SharedString::from(format!("decision-watch-{idx}")));
-            let rim_radius = if crate::theme::matte_look() {
-                10.0
-            } else {
-                16.0
-            };
-            page_card(theme, 16.0)
-                .w_full()
-                .p(px(9.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(crate::components::steady_rim(
-                    SharedString::from(format!("sketch-rim-{}", opt.id)),
-                    idx == watched_idx,
-                    rim_radius,
-                    theme.sapphire_rim,
-                ))
-                .child(
-                    div()
-                        .id(preview_id)
-                        .w(px(104.0))
-                        .h(px(60.0))
-                        .flex_shrink_0()
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(if crate::theme::matte_look() {
-                            gpui::transparent_black()
-                        } else if theme.mode == ThemeMode::Dark {
-                            hexa(0xffffff1e)
-                        } else {
-                            hexa(0x12161f1e)
-                        })
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .child(crate::components::control_wash(10.0, false, theme))
-                        .hover({
-                            let border = theme.accent;
-                            move |s| s.border_color(border)
-                        })
-                        .on_click(move |_ev, _window, _cx| {
-                            if let Some(handler) = &watch_cb {
-                                handler(StageEvent::WatchDecisionOption(idx));
-                            }
-                        })
-                        .bg(if theme.mode == ThemeMode::Dark {
-                            hex(0x0b0f17)
-                        } else {
-                            hex(0xe9edf3)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(letter_badge(
-                            opt.letter.to_string(),
-                            28.0,
-                            opt.recommended,
-                            theme,
-                            fonts,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .font_family(fonts.display.clone())
-                                        .text_size(px(14.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg0)
-                                        .child(opt.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.fg1)
-                                        .child(opt.detail.clone()),
-                                ),
-                        )
-                        .child(pick_option_button(
-                            idx,
-                            opt,
-                            opt.recommended,
-                            false,
-                            theme,
-                            on_event,
-                        )),
-                )
-        }));
-
-    let main_grid = if narrow {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(watched_col)
-            .child(right_col)
-    } else {
-        div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(px(14.0))
-            .child(watched_col)
-            .child(right_col)
-    };
-
-    // At least as tall as the stage (so the reject button sits at the bottom), taller when the
-    // options need it (then the stage scrolls).
-    let mut wrapper = div()
-        .w_full()
-        .min_h(relative(1.0))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .gap(px(6.0))
-        .child(main_grid);
-
-    if let Some(reject_label) = &decision.reject_label
-        && !reject_label.trim().is_empty()
-    {
-        let cb = on_event.cloned();
-        let reject_btn = crystal_button(
-            "decision-reject",
-            reject_label.clone(),
-            CrystalTone::Neutral,
-            Geometry::BTN_COMPACT_H,
-            theme,
-        )
-        .on_click(move |_ev, _window, _cx| {
-            if let Some(handler) = &cb {
-                handler(StageEvent::RejectDecision);
-            }
-        });
-        wrapper = wrapper.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .child(reject_btn),
-        );
-    }
-
-    wrapper
 }
 
 /// Text question round (`TryQuestion`): crisp `LiquidGlass` choice rows (`min_h = 78px`) with

@@ -7,12 +7,13 @@
 //! picture in above the ones already showing. `spill_color` and `melt_edges` join the video to it:
 //! the video's own color tints the field past its edge, and its last pixels turn transparent.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, IntoElement, ObjectFit, ParentElement, RenderImage, Styled, StyledImage,
-    Task, Window, div, img,
+    AnyElement, Bounds, Context, Div, IntoElement, ObjectFit, ParentElement, RenderImage, Styled,
+    StyledImage, Task, Window, canvas, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use kino_agent::swarm::SwarmWorkerStatus;
@@ -845,9 +846,9 @@ type FieldPicture = (FieldKey, Arc<RenderImage>);
 
 /// Where the light starts to show over Home's moving picture and where it is strongest (from the
 /// top, 0 to 1), and how much of the picture it covers there.
-const VEIL_FROM: f32 = 0.4;
-const VEIL_FULL: f32 = 0.82;
-const VEIL_MOST: f32 = 0.92;
+const VEIL_FROM: f32 = 0.3;
+const VEIL_FULL: f32 = 0.78;
+const VEIL_MOST: f32 = 1.0;
 /// How much of the light lies over the whole picture while the projects stand in a row.
 const FLOOD_MOST: f32 = 0.68;
 
@@ -870,6 +871,76 @@ fn veiled(image: &RenderImage) -> Option<Arc<RenderImage>> {
         }
     }
     crate::shell::bgra_to_render_image(w, h, bgra)
+}
+
+thread_local! {
+    /// The pictures of the light that show now and how strong each is, for `soft_edge`.
+    static ON_SCREEN: RefCell<Vec<(Arc<RenderImage>, f32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The side of a box where its content fades out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+}
+
+/// The light once more over the last `depth` points of a box at `edge`, stronger toward it: what
+/// scrolls under it fades out instead of being cut. Put it last in a `relative` box. It takes no
+/// clicks. `strength` (0 to 1) is 0 where nothing is hidden behind the edge.
+pub fn soft_edge(edge: Edge, depth: f32, strength: f32) -> Div {
+    const STEPS: usize = 14;
+    let across = div().absolute();
+    let mut strip = match edge {
+        Edge::Top => across.top_0().left_0().right_0().h(px(depth)),
+        Edge::Bottom => across.bottom_0().left_0().right_0().h(px(depth)),
+        Edge::Left => across.left_0().top_0().bottom_0().w(px(depth)),
+    };
+    if strength <= 0.004 {
+        return strip;
+    }
+    let step = depth / STEPS as f32;
+    let shown = ON_SCREEN.with_borrow(Vec::clone);
+    for index in 0..STEPS {
+        // 1 at the edge, 0 inside.
+        let near = 1.0 - (index as f32 + 0.5) / STEPS as f32;
+        let part = div()
+            .absolute()
+            .opacity(near * near * (3.0 - 2.0 * near) * strength.min(1.0));
+        let at = px(index as f32 * step);
+        let part = match edge {
+            Edge::Top => part.left_0().right_0().top(at).h(px(step)),
+            Edge::Bottom => part.left_0().right_0().bottom(at).h(px(step)),
+            Edge::Left => part.top_0().bottom_0().left(at).w(px(step)),
+        };
+        strip = strip.child(part.children(shown.iter().map(light_here)));
+    }
+    strip
+}
+
+/// A box that shows the part of the light behind the window that lies there.
+pub fn patch() -> Div {
+    let shown = ON_SCREEN.with_borrow(Vec::clone);
+    div().absolute().children(shown.iter().map(light_here))
+}
+
+fn light_here((image, alpha): &(Arc<RenderImage>, f32)) -> Div {
+    let image = image.clone();
+    div().absolute().inset_0().opacity(*alpha).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let whole = Bounds {
+                    origin: gpui::Point::default(),
+                    size: window.viewport_size(),
+                };
+                let square = gpui::Corners::default();
+                let _ = window.paint_image(bounds, whole, square, image, 0, false);
+            },
+        )
+        .size_full(),
+    )
 }
 
 /// The light behind the window: the mood asked for, the pictures kept, and the fade that runs.
@@ -1076,6 +1147,12 @@ impl LightField {
         }
 
         let up = self.up.sample(window, motion_reduced(cx));
+        ON_SCREEN.with_borrow_mut(|shown| {
+            shown.clear();
+            shown.extend(
+                (self.stack.shown(now, length)).map(|((_, image), alpha)| (image.clone(), alpha)),
+            );
+        });
         div()
             .absolute()
             .inset_0()

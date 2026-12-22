@@ -10,7 +10,7 @@ use super::KinoWorkspaceView;
 use crate::home_shelf::{DRIFT_TICK, ShelfEvent, ShelfHandler};
 use crate::home_tools::ChipFlight;
 use crate::input::ActiveTextField;
-use crate::new_video::{HomeParts, home_layout, render_home_page};
+use crate::new_video::{HOME_FOOT, HomeParts, home_layout, render_home_page};
 use crate::projects::{ProjectsEvent, card_picture_key};
 use crate::state::{AppScreen, NewVideoPopover, StageBackgroundMode, StageMode, StageMotionMode};
 use crate::theme::KinoTheme;
@@ -43,6 +43,7 @@ impl KinoWorkspaceView {
         self.state.screen = AppScreen::YourVideo;
         self.state.stage_mode = StageMode::NewVideo;
         self.state.home_vault_open = false;
+        self.home_shelf.float_again();
         self.state.redo_popover_open = false;
         self.redo_popover_anim.animate_popover(
             false,
@@ -130,6 +131,8 @@ impl KinoWorkspaceView {
                 (!self.state.tools_open).then_some(&on_shelf),
             )
         });
+        // What the rows of tools fade into: the light, or the dark foot of a whole picture.
+        let foot = (over.mode != theme.mode).then(|| crate::theme::hex(HOME_FOOT));
         let tools_page = (tools > 0.01).then(|| {
             let view = BrowserView {
                 search_focused: self.active_field == ActiveTextField::ToolSearch,
@@ -145,6 +148,7 @@ impl KinoWorkspaceView {
                 &self.tool_scroll,
                 tools.clamp(0.0, 1.0),
                 home_layout(viewport_w, viewport_h, line, 1.0).prompt_top,
+                foot,
                 &over,
                 move |event, window, cx| {
                     entity.update(cx, |view, cx| {
@@ -262,7 +266,13 @@ impl KinoWorkspaceView {
             ShelfEvent::Scroll(by) => {
                 self.home_shelf.scroll(by, window.mouse_position(), now);
             }
-            ShelfEvent::Projects(event) => self.handle_projects_event(event, cx),
+            ShelfEvent::Projects(event) => {
+                // "Find a project" stands on Home itself while no picture floats there.
+                if event == ProjectsEvent::FocusSearch && !self.state.home_vault_open {
+                    self.open_project_row(None);
+                }
+                self.handle_projects_event(event, cx);
+            }
         }
         cx.notify();
     }

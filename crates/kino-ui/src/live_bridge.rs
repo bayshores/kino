@@ -55,7 +55,7 @@ use crate::state::{
     QualityCheck, QueuedChatItem, REACTION_MARK_LAG_SECS, ReactionKind, ReactionMark, RenderRecord,
     SavedRefView, SceneSummary, SettingsState, ShareLinkItem, StageBackgroundMode, StageMode,
     StageMotionMode, StopCheckpoint, StoppedEdit, StoryboardShot, StudyingView, TimelineLayer,
-    ToolCallItem, ViewerComment, VoiceState, WorkStep, format_short_time,
+    ToolCallItem, ViewerComment, VoiceState, WorkStep, format_moment, format_short_time,
 };
 use crate::theme::{ThemeMode, ThemePreference};
 
@@ -722,6 +722,8 @@ pub enum LiveEvent {
     SoundPeaks {
         src: String,
         peaks: Option<Arc<kino_audio::AudioPeaksSidecar>>,
+        /// The song's measured beats, in seconds into the file.
+        beats: Vec<f64>,
     },
     /// The picture for a video in the videos list is ready (`path` is `None` when it has no
     /// picture: every sampled frame was blank, or it could not be made).
@@ -856,6 +858,8 @@ struct BridgeRuntimeState {
     notices: Notices,
     /// Notifications to post or take away after the current command or event.
     notice_outbox: NoticeChange,
+    /// When macOS was asked whether kino may notify, until it answers.
+    notice_asked_at: Option<Instant>,
     /// Renders the person started in the window (at most `MAX_ASKED_RENDERS`, oldest dropped).
     asked_renders: VecDeque<String>,
     /// Projects whose last note found no agent app to run it, with that app's name (at most
@@ -921,13 +925,13 @@ impl DeskPeaksWorker {
         let notify = self.notify.clone();
         let in_flight = Arc::clone(&self.in_flight);
         self.rt.spawn(async move {
-            let peaks = kino_agent::audio_peaks::sound_peaks(&service, &src)
-                .await
-                .map(Arc::new);
+            let (peaks, beats) =
+                kino_agent::audio_peaks::sound_peaks_and_beats(&service, &src).await;
+            let peaks = peaks.map(Arc::new);
             if let Ok(mut set) = in_flight.lock() {
                 set.remove(&src);
             }
-            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks });
+            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks, beats });
         });
     }
 }
@@ -1417,6 +1421,7 @@ impl BridgeRuntimeState {
             elsewhere_needs: HashMap::new(),
             notices: Notices::default(),
             notice_outbox: NoticeChange::default(),
+            notice_asked_at: None,
             asked_renders: VecDeque::new(),
             agent_missing: HashMap::new(),
             asking_models: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1599,6 +1604,9 @@ impl LiveDesktopBridge {
                         let due = bridge_state.notices.due_quiet(Instant::now());
                         bridge_state.notice_outbox.post.extend(due);
                     }
+                    // Only while macOS asks whether kino may tell what already waits here.
+                    () = tokio::time::sleep(NOTICE_PERMISSION_POLL),
+                        if !bridge_state.notice_outbox.post.is_empty() => {}
                     maybe_cmd = cmd_rx.recv() => {
                         let Some(cmd) = maybe_cmd else {
                             break;
@@ -1747,10 +1755,10 @@ impl LiveDesktopBridge {
         let queue = Arc::clone(&self.event_rx);
         let notify = self.notify_tx.clone();
         self.rt.spawn(async move {
-            let peaks = kino_agent::audio_peaks::sound_peaks(&service, &src)
-                .await
-                .map(Arc::new);
-            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks });
+            let (peaks, beats) =
+                kino_agent::audio_peaks::sound_peaks_and_beats(&service, &src).await;
+            let peaks = peaks.map(Arc::new);
+            push_event(&queue, &notify, LiveEvent::SoundPeaks { src, peaks, beats });
         });
     }
 
@@ -2021,7 +2029,6 @@ pub fn build_clean_empty_state(
         recorder_selected_target_id: None,
         recorder_system_audio: true,
         recorder_mic: false,
-        recorder_mark_draft: String::new(),
         recorder_name_draft: String::new(),
         recorder_loading: false,
         recorder_error: None,
@@ -2628,6 +2635,10 @@ async fn waiting_at_launch(
 
 /// Posts what the last command or event brought and takes answered questions away. Nothing is
 /// posted with its setting off, without macOS's permission, or while kino is the front app.
+const NOTICE_PERMISSION_POLL: Duration = Duration::from_secs(1);
+/// How long a notice waits for the person to answer macOS.
+const NOTICE_WAITS: Duration = Duration::from_secs(300);
+
 fn send_notices(
     service: &Arc<AgentService>,
     rt: &tokio::runtime::Handle,
@@ -2645,10 +2656,23 @@ fn send_notices(
     if out.post.is_empty() {
         return;
     }
-    // The first thing worth telling is when macOS asks the person whether kino may.
-    if notify::notification_permission() == notify::NotifyPermission::NotAsked {
-        notify::request_notifications();
+    // The first thing worth telling is when macOS asks the person whether kino may; what is to
+    // be told waits here for the answer.
+    let permission = notify::notification_permission();
+    if out.waits_for(permission) {
+        let asked = bridge_state.notice_asked_at;
+        if permission == notify::NotifyPermission::NotAsked && asked.is_none() {
+            notify::request_notifications();
+        }
+        let asked = *bridge_state
+            .notice_asked_at
+            .get_or_insert_with(Instant::now);
+        if asked.elapsed() < NOTICE_WAITS {
+            bridge_state.notice_outbox.post = out.post;
+        }
+        return;
     }
+    bridge_state.notice_asked_at = None;
     if !notify::can_notify() {
         return;
     }
@@ -4035,7 +4059,7 @@ async fn handle_ui_command(
             let flash = match service.recorder().step(service, &stop, None, true).await {
                 Ok((data, _)) => match data.get("seconds").and_then(Value::as_f64) {
                     Some(secs) => LiveEvent::StatusFlash(format!(
-                        "Recording saved ({}s). Sent to Agent.",
+                        "Recording saved ({}s). It is in your prompt.",
                         secs.round()
                     )),
                     None => LiveEvent::StatusFlash("Nothing was recording.".to_string()),
@@ -5046,7 +5070,7 @@ async fn send_chat_message_live(
 
     let display_text = match (range, frame_time) {
         (Some((start, end)), _) => format!("[from {start:.1} to {end:.1} s] {text}"),
-        (None, Some(t)) => format!("[{}] {}", format_short_time(t), text),
+        (None, Some(t)) => format!("[{}] {}", format_moment(t), text),
         (None, None) => text.to_string(),
     };
     let project_rev = service
@@ -5094,7 +5118,7 @@ async fn send_chat_message_live(
         (AgentStart::Started(label), _, false) => format!("Sent to {label}."),
         (AgentStart::Missing(label), _, _) => format!("{label} is not set up on this Mac."),
         (AgentStart::Off, _, true) => "Steer note saved for Agent.".to_string(),
-        (AgentStart::Off, Some(t), false) => format!("Pinned note at {}.", format_short_time(t)),
+        (AgentStart::Off, Some(t), false) => format!("Pinned note at {}.", format_moment(t)),
         (AgentStart::Off, None, false) => "Message saved for Agent.".to_string(),
     };
     Ok((flash, start))
@@ -7205,7 +7229,7 @@ fn project_chat_messages(
             .unwrap_or("You")
             .to_string();
         let created = note.get("createdAt").and_then(Value::as_str).unwrap_or("");
-        let tagged = format!("[{}] {}", format_short_time(frame_time), text);
+        let tagged = format!("[{}] {}", format_moment(frame_time), text);
         if let Some(existing) = out.iter_mut().find(|m| m.text == tagged) {
             existing.frame_time_secs = Some(frame_time);
             existing.is_frame_note = true;

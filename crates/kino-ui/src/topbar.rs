@@ -33,7 +33,6 @@ pub enum TopbarEvent {
     StopAgent,
     ToggleShare,
     OpenSettings,
-    OpenAppearanceSettings,
     OpenUpdates,
     OpenCrewActivity,
     ToggleRenderMenu,

@@ -46,6 +46,11 @@ const GROW: Duration = Duration::from_millis(450);
 /// pixels a second, and pictures are drawn on whole device pixels, so more would show nothing.
 pub(crate) const DRIFT_TICK: Duration = Duration::from_millis(100);
 
+/// The pictures float for this long after they arrive, slower and slower over the last part, and
+/// then lie still: a Home that is left open draws nothing.
+const DRIFT_SECS: f32 = 9.0;
+const DRIFT_OUT_SECS: f32 = 5.0;
+
 /// Where a picture floats: middle x, middle y, width (on `BASE_W` x `BASE_H`), tilt in degrees,
 /// and whether it hangs far behind (darker and out of focus).
 struct Slot {
@@ -231,6 +236,8 @@ pub(crate) struct HomeShelf {
     /// Seconds of drift so far, and when it was last counted (`None` while it stands still).
     drift: f32,
     drift_at: Option<Instant>,
+    /// Seconds until the pictures lie still.
+    drift_left: f32,
     tilts: Vec<Tilt>,
     tilt_job: Option<Task<()>>,
     tilt_done: Arc<Mutex<Option<Tilt>>>,
@@ -248,6 +255,7 @@ impl HomeShelf {
             window: (0.0, 0.0),
             drift: 0.0,
             drift_at: None,
+            drift_left: DRIFT_SECS,
             tilts: Vec::new(),
             tilt_job: None,
             tilt_done: Arc::default(),
@@ -378,6 +386,11 @@ impl HomeShelf {
             })
     }
 
+    /// Home was just opened, or the row was closed: the pictures float for a while.
+    pub(crate) fn float_again(&mut self) {
+        self.drift_left = DRIFT_SECS;
+    }
+
     /// Whether the drift needs its own redraws now.
     pub(crate) fn drifts(&self) -> bool {
         self.drift_at.is_some() && !self.placed.is_empty()
@@ -406,16 +419,19 @@ impl HomeShelf {
 
         // The drift stops where it is and goes on from there.
         if let Some(from) = self.drift_at.take() {
-            self.drift += now
+            let passed = now
                 .saturating_duration_since(from)
                 .min(DRIFT_TICK * 3)
                 .as_secs_f32();
+            self.drift += passed * (self.drift_left / DRIFT_OUT_SECS).clamp(0.0, 1.0);
+            self.drift_left -= passed;
         }
         let floating = self
             .items
             .iter()
             .any(|item| item.slot.is_some() && item.line.value_at(now) < 0.99);
-        self.drift_at = (drifting && !reduce && floating && away < 0.99).then_some(now);
+        let drifts = drifting && !reduce && floating && away < 0.99 && self.drift_left > 0.0;
+        self.drift_at = drifts.then_some(now);
 
         let mut moving = false;
         for item in &mut self.items {
@@ -614,6 +630,8 @@ impl HomeShelf {
             // The row is built where it will stand; the pictures fly to it.
             self.rest_focused(now);
             self.anchor_x.snap(self.anchor_x.target());
+        } else {
+            self.float_again();
         }
         let to = if self.open { 1.0 } else { 0.0 };
         let center = self.focus_number().unwrap_or(0);
@@ -724,6 +742,9 @@ impl HomeShelf {
         for placed in &self.placed {
             layer = layer.child(self.picture(placed, theme, s, on_event));
         }
+        // With every project in the trash no picture floats: the way to them stands alone.
+        let nothing = self.row().next().is_none() && !state.projects.is_empty();
+        let line = if nothing { 1.0 } else { line };
         if line > 0.01 {
             layer = layer.child(
                 div()
@@ -857,7 +878,8 @@ impl HomeShelf {
                 point(ShelfEvent::Point(id.clone()), window, cx);
             });
         }
-        let named = ((placed.line - 0.8) / 0.2).clamp(0.0, 1.0) * placed.alpha;
+        // Names wait until the row almost stands, so none passes over another.
+        let named = ((placed.line - 0.92) / 0.08).clamp(0.0, 1.0) * placed.alpha;
         if named < 0.01 {
             return frame.into_any_element();
         }
@@ -914,7 +936,8 @@ impl HomeShelf {
                     ),
             );
         if let Some(on_event) = on_event.filter(|_| placed.focused && self.open) {
-            let shown = ((placed.big - 0.5) / 0.5).clamp(0.0, 1.0);
+            let stands = ((placed.line - 0.97) / 0.03).clamp(0.0, 1.0);
+            let shown = ((placed.big - 0.5) / 0.5).clamp(0.0, 1.0) * stands;
             if shown > 0.01 {
                 line = line.child(
                     div()

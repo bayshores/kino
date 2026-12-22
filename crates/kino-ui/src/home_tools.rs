@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, FontWeight, Pixels, Role, ScrollHandle, Toggled, Window, div,
+    AnyElement, App, Bounds, FontWeight, Hsla, Pixels, Role, ScrollHandle, Toggled, Window, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
 
@@ -43,12 +43,14 @@ pub(crate) fn card_place(id: &str) -> String {
     format!("home-tool-card:{id}")
 }
 
-/// The page. `t` 0 to 1 is how far it is open; `bottom` is where the prompt box begins.
+/// The page. `t` 0 to 1 is how far it is open; `bottom` is where the prompt box begins. `foot` is
+/// the color under the prompt when Home's picture hides the light there.
 pub(crate) fn render_tools_page<F>(
     view: &BrowserView,
     scroll: &ScrollHandle,
     t: f32,
     bottom: f32,
+    foot: Option<Hsla>,
     theme: &KinoTheme,
     on_event: F,
 ) -> AnyElement
@@ -229,11 +231,36 @@ where
             }),
         ));
     }
+    // Rows that go on under the prompt fade out; at the end of the list nothing hides them.
+    let hidden = f32::from(scroll.max_offset().y) + f32::from(scroll.offset().y);
+    let strength = (hidden / 24.0).clamp(0.0, 1.0) * t;
+    let list_h = (bottom - 14.0 - top).max(120.0);
+    let edge = div()
+        .absolute()
+        .left(px(left - RING - 2.0))
+        .w(px(grid + (RING + 2.0) * 2.0))
+        .top(px(top - RING - 2.0))
+        .h(px(list_h))
+        .child(match foot {
+            None => crate::light_field::soft_edge(crate::light_field::Edge::Bottom, 64.0, strength),
+            Some(color) => div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(64.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(color.opacity(0.0), 0.0),
+                    linear_color_stop(color.opacity(strength), 1.0),
+                )),
+        });
     div()
         .absolute()
         .inset_0()
         .child(head)
         .child(cards)
+        .child(edge)
         .into_any_element()
 }
 

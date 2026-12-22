@@ -20,6 +20,8 @@ use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex};
 thread_local! {
     static LAST_PANEL_SECTION: Cell<Option<SettingsSection>> = const { Cell::new(None) };
     static PANEL_RENDERED_LAST_FRAME: Cell<bool> = const { Cell::new(false) };
+    /// Where the open panel's rows are scrolled to.
+    static PANEL_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
 }
 
 /// Interactive events emitted by controls inside the `Settings` screen.
@@ -614,8 +616,53 @@ const PANEL_RADIUS: f32 = 28.0;
 /// name is past them.
 fn panel_opacity_curves(t: f32) -> (f32, f32) {
     let surface = (t * 8.0).clamp(0.0, 1.0);
-    let rows = ((t - 0.9) / 0.1).clamp(0.0, 1.0);
+    let rows = ((t - 0.6) / 0.35).clamp(0.0, 1.0);
     (surface, rows)
+}
+
+/// The panel's own surface once more over its last `depth` points, stronger toward the edge. Rows
+/// only run past the edge of a panel that has its full height, `size`.
+fn panel_fade(
+    size: (f32, f32),
+    depth: f32,
+    strength: f32,
+    base: gpui::Hsla,
+    light: gpui::Background,
+) -> Div {
+    const STEPS: usize = 12;
+    let strip = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(depth))
+        .rounded_b(px(PANEL_RADIUS))
+        .overflow_hidden();
+    if strength < 0.01 {
+        return strip;
+    }
+    let step = depth / STEPS as f32;
+    strip.children((0..STEPS).map(|index| {
+        let near = 1.0 - (index as f32 + 0.5) / STEPS as f32;
+        let up = index as f32 * step;
+        let surface = div()
+            .absolute()
+            .left_0()
+            .bottom(px(-up))
+            .w(px(size.0))
+            .h(px(size.1))
+            .rounded(px(PANEL_RADIUS))
+            .bg(base)
+            .child(div().size_full().rounded(px(PANEL_RADIUS)).bg(light));
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(up))
+            .h(px(step + 0.5))
+            .overflow_hidden()
+            .opacity(near * near * (3.0 - 2.0 * near) * strength)
+            .child(surface)
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -641,7 +688,11 @@ where
     // Keep building the last panel's rows only while it is still open or folding back.
     let body_section = match open {
         Some(section) => {
-            LAST_PANEL_SECTION.with(|cell| cell.set(Some(section)));
+            if LAST_PANEL_SECTION.with(|cell| cell.replace(Some(section))) != Some(section)
+                || !PANEL_RENDERED_LAST_FRAME.with(Cell::get)
+            {
+                PANEL_SCROLL.with(|scroll| scroll.set_offset(gpui::Point::default()));
+            }
             Some(section)
         }
         None => {
@@ -667,6 +718,7 @@ where
     let rows = std::rc::Rc::new(RefCell::new(rows));
     let on_close = on_event.clone();
     let on_done = on_event;
+    let is_open = open.is_some();
 
     crate::motion::presence_keep("settings-panel", open, move |section, t| {
         PANEL_RENDERED_LAST_FRAME.with(|cell| cell.set(true));
@@ -690,6 +742,14 @@ where
         let travel = place("name")
             .map(|name| (name, place("title").unwrap_or(name)))
             .filter(|_| growing);
+        // The rows ride along under the travelling name, so they never cross it.
+        let ride = travel.map_or((0.0, 0.0), |(from, to)| {
+            let left = |a: gpui::Pixels, b: gpui::Pixels| f32::from(a - b) * (1.0 - t);
+            (
+                left(from.origin.x, to.origin.x),
+                left(from.origin.y, to.origin.y),
+            )
+        });
 
         let header = div()
             .w_full()
@@ -732,7 +792,7 @@ where
         let glow = if theme.mode.is_dark() {
             hex(0x2b559e).opacity(0.62)
         } else {
-            hex(0x9fd8c6).opacity(0.5)
+            hex(0xa9c4f0).opacity(0.5)
         };
         // The page's own light, coming up from the lower left.
         let light = move |t: f32| {
@@ -742,10 +802,21 @@ where
                 linear_color_stop(glow.opacity(0.0), 0.62),
             )
         };
+        // Rows that go on past the panel's edge fade into it.
+        let scroll = PANEL_SCROLL.with(Clone::clone);
+        let above = -f32::from(scroll.offset().y);
+        let below = f32::from(scroll.max_offset().y) - above;
+        let hidden = move |by: f32| (by / 24.0).clamp(0.0, 1.0) * rows_t;
+        let fade = |depth: f32, strength: f32| {
+            panel_fade((panel_w, max_h), depth, strength, base, light(1.0))
+        };
+        let foot = fade(72.0, hidden(below)).bottom_0();
         let panel = div()
             .id("settings-panel")
-            .occlude()
-            .on_click(|_, _, cx| cx.stop_propagation())
+            // A panel that folds back is only a picture: the tiles under it take the clicks.
+            .when(is_open, |el| {
+                el.occlude().on_click(|_, _, cx| cx.stop_propagation())
+            })
             .relative()
             .w(px(panel_w))
             .max_h(px(max_h))
@@ -773,11 +844,19 @@ where
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .px(px(pad))
                     .pb(px(40.0))
                     .opacity(rows_t)
-                    .child(body),
-            );
+                    .child(
+                        div()
+                            .relative()
+                            .left(px(ride.0))
+                            .top(px(ride.1))
+                            .child(body),
+                    ),
+            )
+            .child(foot);
 
         let shown: AnyElement = match from {
             Some(from) => crate::motion::grow_clip(from, t, panel)
@@ -799,23 +878,25 @@ where
         });
 
         let dark = theme.mode.is_dark();
-        let scrim = hex(if dark { 0x03060c } else { 0xdfeae7 }).opacity(0.62 * t);
+        let scrim =
+            hex(if dark { 0x03060c } else { 0xdfeae7 }).opacity(if dark { 0.8 } else { 0.92 } * t);
         let on_close = on_close.clone();
         div()
             .id("settings-panel-scrim")
-            .occlude()
             .absolute()
             .inset_0()
             .bg(scrim)
             .flex()
             .items_center()
             .justify_center()
-            .on_click(move |_, window, cx| {
-                on_close(
-                    SettingsEvent::SelectSection(SettingsSection::General),
-                    window,
-                    cx,
-                );
+            .when(is_open, |el| {
+                el.occlude().on_click(move |_, window, cx| {
+                    on_close(
+                        SettingsEvent::SelectSection(SettingsSection::General),
+                        window,
+                        cx,
+                    );
+                })
             })
             .child(shown)
             .children(name)
@@ -908,7 +989,7 @@ mod tests {
     fn panel_opacity_curves_solidify_shell_before_text() {
         assert_eq!(panel_opacity_curves(0.0), (0.0, 0.0));
         assert_eq!(panel_opacity_curves(0.5), (1.0, 0.0));
-        let (shell_mid, content_mid) = panel_opacity_curves(0.95);
+        let (shell_mid, content_mid) = panel_opacity_curves(0.775);
         assert_eq!(shell_mid, 1.0);
         assert!((content_mid - 0.5).abs() < 0.01);
         assert_eq!(panel_opacity_curves(1.0), (1.0, 1.0));

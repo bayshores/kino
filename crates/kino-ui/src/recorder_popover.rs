@@ -1,17 +1,19 @@
 //! Record your screen: the page where a screen or window is picked, the small bar that stays
 //! while a recording runs, and the clock in the panel head that opens the bar.
 
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, IntoElement, Role, SharedString, Window,
-    deferred, div, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, IntoElement, ObjectFit, RenderImage, Role,
+    SharedString, Window, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
 
 use crate::cinema::{self, ButtonSize, SlabTone, ink, slab};
-use crate::input::render_editable_line;
 use crate::motion::{MotionSpec, presence_keep};
 use crate::overlays::{sheet_fill, sheet_shadow};
 use crate::settings_tiles::inks;
 use crate::state::{AppState, RecorderTargetMode, RecorderTargetOption};
+use crate::theme::ThemeMode;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex};
 
 /// Interactive events of the page, the bar and the clock.
@@ -26,7 +28,6 @@ pub enum RecorderEvent {
     ToggleSystemAudio,
     ToggleMic,
     StartRecording,
-    FocusMarkInput,
     SendMark,
     PauseResume { pause: bool },
     StopRecording,
@@ -112,7 +113,6 @@ struct Bar {
     paused: bool,
     target: String,
     marks: u64,
-    draft: String,
     error: Option<String>,
 }
 
@@ -123,7 +123,7 @@ pub fn render_recorder_popover<F>(
     fonts: &BundledFonts,
     window_w: f32,
     window_h: f32,
-    mark_focused: bool,
+    on_home: bool,
     on_event: F,
 ) -> AnyElement
 where
@@ -164,19 +164,26 @@ where
         paused: snap.paused,
         target: short_target_label(&snap.target_label, 22),
         marks: snap.marks as u64,
-        draft: state.recorder_mark_draft.clone(),
         error,
     });
 
     let (page_theme, page_fonts, on_page) = (*theme, fonts.clone(), on_event.clone());
-    let bar_theme = *theme;
+    // The bar is dark in both themes, so its red light reads the same over anything.
+    let bar_theme = KinoTheme::for_mode(ThemeMode::Dark, false);
+    // Home's rain stays behind the page; its words are light on it, so only on the dark theme.
+    let rain = page
+        .as_ref()
+        .filter(|_| on_home && theme.mode.is_dark())
+        .and_then(|_| crate::new_video::home_picture(state));
     div()
         .absolute()
         .inset_0()
         .child(
             presence_keep("recorder-page", page, move |page, t| {
+                let rain = rain.clone();
                 render_page(
                     page,
+                    rain,
                     t,
                     &page_theme,
                     &page_fonts,
@@ -188,14 +195,7 @@ where
         )
         .child(
             presence_keep("recorder-bar", bar, move |bar, t| {
-                render_bar(
-                    bar,
-                    t,
-                    &bar_theme,
-                    (window_w, window_h),
-                    mark_focused,
-                    &on_event,
-                )
+                render_bar(bar, t, &bar_theme, (window_w, window_h), on_home, &on_event)
             })
             .durations(MotionSpec::OVERLAY_ENTER, MotionSpec::OVERLAY_LEAVE),
         )
@@ -227,6 +227,7 @@ fn words(size: f32, text: impl Into<SharedString>) -> Div {
 /// stays (see `recorder_behind`).
 fn render_page<F>(
     page: Page,
+    rain: Option<Arc<RenderImage>>,
     t: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -256,7 +257,10 @@ where
                         .font_family(fonts.display.clone())
                         .font_weight(FontWeight::BOLD),
                 )
-                .child(words(20.0, "Pick what to record.")),
+                .child(words(
+                    20.0,
+                    "Pick what to record. It goes straight into your prompt.",
+                )),
         )
         .child(action(
             "rec-close",
@@ -349,6 +353,13 @@ where
         .opacity(t)
         .text_color(ink(theme))
         .font_family(fonts.ui_sans.clone())
+        .children(rain.map(|rain| {
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .child(img(rain).size_full().object_fit(ObjectFit::Cover))
+        }))
         .child(
             div()
                 .id("rec-target-scroll")
@@ -439,7 +450,8 @@ where
                     .border_color(color.opacity(t))
             },
         );
-        let screen_h = card_h - 130.0;
+        // As large as a card that is narrow lets it be.
+        let screen_h: f32 = f32::min(card_h - 130.0, (card_w - 40.0) / 1.6);
         let screen = div()
             .w(px(screen_h * 1.6))
             .h(px(screen_h))
@@ -562,14 +574,16 @@ fn render_bar<F>(
     t: f32,
     theme: &KinoTheme,
     (window_w, window_h): (f32, f32),
-    mark_focused: bool,
+    on_home: bool,
     on_event: &F,
 ) -> impl IntoElement + use<F>
 where
     F: Fn(RecorderEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let bar_w = (window_w - 32.0).min(820.0);
-    let clock_w = if bar_w < 800.0 { 130.0 } else { 190.0 };
+    // On Home it stands in the window's head, between its lights and Settings, clear of the prompt
+    // and the project pictures.
+    let bar_w = (window_w - if on_home { 220.0 } else { 32.0 }).min(720.0);
+    let (high, pad) = if on_home { (72.0, 8.0) } else { (84.0, 14.0) };
     let marks = match bar.marks {
         0 => String::new(),
         1 => ", 1 mark".to_string(),
@@ -581,11 +595,9 @@ where
         _ => bar.target.clone(),
     };
     let line = bar.error.clone().unwrap_or(format!("{doing}{marks}"));
-    let on_mark_focus = on_event.clone();
     let red = record_light();
-    let dark = theme.mode.is_dark();
     let glow = crate::motion::tween_on("rec-bar-light", !bar.paused, move |on| {
-        let light = red.opacity(if dark { 0.5 } else { 0.42 } * on);
+        let light = red.opacity(0.5 * on);
         div()
             .absolute()
             .inset_0()
@@ -604,9 +616,9 @@ where
         .top(px((1.0 - t) * 24.0))
         .opacity(t)
         .w(px(bar_w))
-        .min_h(px(84.0))
+        .min_h(px(high))
         .px(px(24.0))
-        .py(px(14.0))
+        .py(px(pad))
         .rounded(px(24.0))
         .bg(Hsla {
             a: 1.0,
@@ -622,7 +634,8 @@ where
         .child(
             div()
                 .relative()
-                .w(px(clock_w))
+                .flex_1()
+                .min_w(px(130.0))
                 .flex()
                 .flex_col()
                 .child(
@@ -636,30 +649,6 @@ where
                         .text_ellipsis()
                         .whitespace_nowrap(),
                 ),
-        )
-        .child(
-            slab(SlabTone::Shade, theme)
-                .id("rec-mark-input")
-                .relative()
-                .flex_1()
-                .min_w(px(140.0))
-                .h(px(44.0))
-                .px(px(14.0))
-                .rounded(px(12.0))
-                .text_size(px(16.0))
-                .flex()
-                .items_center()
-                .cursor_text()
-                .on_click(move |_, window, cx| {
-                    on_mark_focus(RecorderEvent::FocusMarkInput, window, cx);
-                })
-                .child(render_editable_line(
-                    &bar.draft,
-                    "Name this moment",
-                    mark_focused,
-                    ink(theme),
-                    theme,
-                )),
         )
         .child(action(
             "rec-mark-send",
@@ -681,7 +670,7 @@ where
         .child(
             action(
                 "rec-stop-save",
-                "Stop and save",
+                "Stop and use it",
                 RecorderEvent::StopRecording,
                 theme,
                 on_event,
@@ -695,7 +684,13 @@ where
         .absolute()
         .left_0()
         .right_0()
-        .bottom(px((window_h * 0.15).min(140.0)))
+        .map(|place| {
+            if on_home {
+                place.top(px(6.0))
+            } else {
+                place.bottom(px((window_h * 0.15).min(140.0)))
+            }
+        })
         .flex()
         .justify_center()
         .child(sheet)

@@ -178,6 +178,10 @@ mod tests {
             "agent menu keeps one size: headless_render steady:agent-menu",
         ),
         ("HoverTool", "the tool card badge is absolutely placed"),
+        (
+            "WatchDecisionOption",
+            "sizes come from the window alone and the outline is absolutely placed",
+        ),
     ];
 
     /// Calls whose first argument is an id that keeps motion state between frames.

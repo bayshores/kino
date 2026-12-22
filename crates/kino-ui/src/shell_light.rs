@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, ImageId, RenderImage, Window};
+use gpui::{AnyElement, Context, ImageId, RenderImage, Window, div, prelude::*};
 
 use super::KinoWorkspaceView;
 use crate::light_field::{Melt, StageFade, StageRect, mood_of};
@@ -156,7 +156,28 @@ impl KinoWorkspaceView {
                 viewport_h,
             ));
         }
-        self.light.layer(theme, window, cx)
+        let light = self.light.layer(theme, window, cx);
+        // A film that plays large has a dark room in both themes; a saved one keeps its light.
+        let now = crate::motion::now();
+        let grown = if theme.mode.is_dark() || !film_shows {
+            0.0
+        } else {
+            self.stage_max_anim.value_at(now) * (1.0 - self.film.saved.value_at(now))
+        };
+        if grown < 0.01 {
+            return light;
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .child(light)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(crate::theme::hex(0x0a0d0e).opacity(grown.min(1.0))),
+            )
+            .into_any_element()
     }
 
     /// No panel is being dragged or glides: the video has the place it keeps.

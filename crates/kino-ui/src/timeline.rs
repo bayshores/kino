@@ -445,6 +445,8 @@ pub struct TimelineFrame<'a> {
     pub fonts: &'a BundledFonts,
     pub glide: &'a TimelineGlide,
     pub width: f32,
+    /// 1 = open, 0 = folded into the strip, between while one dissolves into the other.
+    pub open: f32,
     /// Height of the open timeline: the room the layout gives it.
     pub height: f32,
     pub zoom: f32,
@@ -456,17 +458,54 @@ pub fn render_timeline<F>(frame: TimelineFrame<'_>, on_event: F) -> AnyElement
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    // Each view eases in when the timeline opens or folds, while the shell glides its height.
+    // One view dissolves into the other while the shell glides the height; both stand at the top.
+    let open = frame.open.clamp(0.0, 1.0);
+    let folded = (open < 0.996).then(|| {
+        // Off before the rows are readable, so the two never read as one.
+        let left = 1.0 - (open * 1.6).min(1.0);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .opacity(left)
+            .child(view_of(frame, false, on_event.clone()))
+    });
+    let rows = (open > 0.004).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(frame.height))
+            .opacity(((open - 0.25) / 0.75).max(0.0))
+            .child(view_of(frame, true, on_event))
+    });
+    let views = div().relative().size_full();
+    // The one that stays is on top and takes the clicks.
     if frame.state.timeline_open {
-        crate::motion::entrance("timeline-open-body", render_open_timeline(frame, on_event))
-            .rise(4.0)
-            .duration(crate::motion::MotionSpec::PANEL_GLIDE)
-            .into_any_element()
+        views.children(folded).children(rows).into_any_element()
     } else {
-        crate::motion::entrance("timeline-strip-body", render_folded(frame, on_event))
-            .rise(0.0)
-            .duration(crate::motion::MotionSpec::ITEM_ENTER)
-            .into_any_element()
+        views.children(rows).children(folded).into_any_element()
+    }
+}
+
+/// The open timeline or the strip. The one that leaves counts as no control.
+fn view_of<F>(frame: TimelineFrame<'_>, open: bool, on_event: F) -> AnyElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let build = || {
+        if open {
+            render_open_timeline(frame, on_event).into_any_element()
+        } else {
+            render_folded(frame, on_event).into_any_element()
+        }
+    };
+    if open == frame.state.timeline_open {
+        build()
+    } else {
+        crate::ui_rules::without_claims(build)
     }
 }
 
@@ -858,7 +897,13 @@ where
                         .size_full()
                         .overflow_y_scroll()
                         .child(content),
-                ),
+                )
+                // Clips that go on past the left edge fade out there; none do at the film's start.
+                .child(crate::light_field::soft_edge(
+                    crate::light_field::Edge::Left,
+                    44.0,
+                    (track.start as f32 * track.px_per_sec() / 44.0).clamp(0.0, 1.0),
+                )),
         )
         .child(over_rows(frame, track, playhead_x, rows_h))
         .child(
@@ -972,8 +1017,26 @@ fn wave_marks(
     }
 }
 
-/// Locked beats: a short mark over the song.
+/// The least points between two beat marks; a wide view shows every second or fourth beat.
+const BEAT_GAP: f32 = 9.0;
+
+/// The song's beats: a short mark each over its wave, the locked ones in color.
 fn beat_marks(sheet: &mut Sheet, state: &AppState, track: Track, y: f32, theme: &KinoTheme) {
+    let beats = &state.lanes.beats;
+    let gap = match beats.as_slice() {
+        [first, .., last] => {
+            ((last - first) / (beats.len() - 1) as f64) as f32 * track.px_per_sec()
+        }
+        _ => BEAT_GAP,
+    };
+    let every = ((BEAT_GAP / gap.max(0.01)).ceil().max(1.0) as usize).next_power_of_two();
+    let ink = cinema::ink(theme).opacity(0.6);
+    for &beat in beats.iter().step_by(every) {
+        let x = track.x(beat);
+        if x > 0.0 && x < track.width {
+            sheet.add(1.0, plain(Place::new(x - 1.0, y - 1.0, 2.0, 5.0), 0.0, ink));
+        }
+    }
     for &beat in &state.locked_beats {
         let x = track.x(beat);
         if x > 0.0 && x < track.width {

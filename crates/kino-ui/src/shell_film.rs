@@ -40,6 +40,9 @@ pub(super) struct FilmView {
     share: SoftValue,
     /// 1 = the pictures of a running render stand where the row and the timeline were.
     pub saving: SoftValue,
+    /// 1 = the timeline's rows show, 0 = its strip; and the project they belong to.
+    pub rows: SoftValue,
+    rows_of: String,
     /// The render that just ended had the timeline's place, so its film is shown.
     pub watched: bool,
 }
@@ -72,18 +75,25 @@ impl FilmView {
                 },
                 SAVING_FADE,
             ),
+            rows: SoftValue::fade(
+                if state.timeline_open { 1.0 } else { 0.0 },
+                crate::motion::MotionSpec::REVEAL,
+            ),
+            rows_of: state.project.id.clone(),
             watched: false,
         }
     }
 }
 
 /// Whether the film belongs over the whole window: it plays, was just saved, or the person made
-/// it large (`+`). A question or a menu of the row under it brings the row back.
+/// it large (`+`). A question, wherever it is asked, or a menu of the row under it brings the row
+/// and the panel back: a film that plays goes on in its corner.
 pub(super) fn film_grown(state: &AppState) -> bool {
     state.stage_shows_video()
         && !state.stage_awaiting_visuals()
         && !state.redo_popover_open
         && state.voice.inline_confirm_prompt.is_none()
+        && state.decision.is_none()
         && (state.playing || state.stage_maximized || state.render_done.is_some())
 }
 
@@ -116,9 +126,19 @@ impl KinoWorkspaceView {
             self.film.woken_at = None;
             // The button that was pressed goes away with its row: the keys stay with the window.
             window.focus(&self.focus_handle, cx);
+            if grown {
+                // So does the note field: its words are kept, and the keys drive the film.
+                self.active_field = crate::input::ActiveTextField::None;
+            }
         }
         match &self.state.voice.active_render {
             Some(render) => self.film.share.set(render.share(), at),
+            // The pictures of a saved film stay lit until they are gone.
+            None if self.film.saving.value_at(at) > 0.004 => {
+                if self.state.render_done.is_some() {
+                    self.film.share.set(1.0, at);
+                }
+            }
             None => self.film.share.snap(0.0),
         }
         // The film grows over the pictures of a render that is done: the timeline under them does
@@ -129,19 +149,30 @@ impl KinoWorkspaceView {
         } else if !covered {
             self.film.saving.set(0.0, at);
         }
+        self.film
+            .rows
+            .set(if self.state.timeline_open { 1.0 } else { 0.0 }, at);
+        if self.film.rows_of != self.state.project.id {
+            self.film.rows_of = self.state.project.id.clone();
+            self.film
+                .rows
+                .snap(if self.state.timeline_open { 1.0 } else { 0.0 });
+        }
         // These ask for the next frame while they move.
+        self.film.rows.sample(window, reduce_motion);
         self.film.saved.sample(window, reduce_motion);
         self.film.share.sample(window, reduce_motion);
         self.film.saving.sample(window, reduce_motion);
     }
 
     /// How much of the transport row and the timeline is gone (0 to 1): the film grew over them,
-    /// or its saved pictures stand there.
+    /// or a film's saved pictures or the choices stand there.
     pub(super) fn row_gone(&self) -> f32 {
         let at = now();
         let grown = (self.stage_max_anim.value_at(at) / ROW_GONE_AT).clamp(0.0, 1.0);
         // The row is out before the pictures are in, so their words never cross.
-        grown.max((self.film.saving.value_at(at) * 2.0).clamp(0.0, 1.0))
+        let taken = self.film.saving.value_at(at).max(self.choices_shown());
+        grown.max((taken * 2.0).clamp(0.0, 1.0))
     }
 
     /// The pointer moved: over a grown film that brings the bar up.
@@ -360,5 +391,22 @@ impl KinoWorkspaceView {
         self.state.stage_maximized = false;
         self.state.playing = false;
         self.sync_playback_loop(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::film_grown;
+    use crate::fixtures::fixture;
+
+    #[test]
+    fn a_question_brings_the_film_back_from_the_whole_window() {
+        let mut state = fixture("waiting").unwrap();
+        state.playing = true;
+        state.stage_maximized = true;
+        assert!(!film_grown(&state));
+        state.decision = None;
+        state.stage_mode = crate::state::StageMode::Live;
+        assert!(film_grown(&state));
     }
 }

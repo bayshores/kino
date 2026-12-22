@@ -20,7 +20,7 @@ use crate::components::{
 use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_motion;
 use crate::reference::render_reference;
-use crate::state::{AppState, NewVideoPopover, StageMode, TogglePlay, UndoTurn, format_short_time};
+use crate::state::{AppState, NewVideoPopover, StageMode, TogglePlay, UndoTurn, format_moment};
 use crate::storyboard::render_storyboard_with_draft;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -51,7 +51,6 @@ pub enum StageEvent {
     ToggleRedoPopover,
     RedoWithReason(String),
     RedoSayWhy,
-    ToggleHomeVault,
     ReturnToYourVideo,
     SubmitNewVideo,
     /// Put this tool (by id) into Home's prompt box, or take it out.
@@ -158,6 +157,8 @@ pub struct StageOptions {
     pub frame_place: Rc<Cell<(f32, f32)>>,
     /// The picture is still flying in from its poster (`shell_pages`): its place stays empty.
     pub picture_away: bool,
+    /// The picture shown before this one and how much of it is left, while it dissolves.
+    pub leaving: Option<(Arc<RenderImage>, f32)>,
     pub on_event: Option<StageEventHandler>,
 }
 
@@ -737,6 +738,16 @@ fn render_video_canvas(
             .rise(0.0),
         );
     }
+    if let Some((old, left)) = &options.leaving {
+        frame = frame.child(
+            img(old.clone())
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .opacity(*left),
+        );
+    }
 
     // Guides ease in and out when switched; each is built while hidden so it can leave.
     let grid = render_grid_overlay();
@@ -767,8 +778,10 @@ fn render_video_canvas(
             state, theme, frame_w, frame_h, options,
         ));
     }
-    if state.scenes.len() > 1 && options.grow < 0.5 {
-        // Not over a film that plays large: nothing stands on it but the bar.
+    // While the first shots arrive, their tiles say which one is on the stage.
+    let first_shots = state.scenes.iter().any(|scene| scene.empty);
+    if state.scenes.len() > 1 && !first_shots && options.grow < 0.5 && options.row_gone < 0.5 {
+        // Only while the film is edited: nothing stands on one that plays large or is saved.
         frame = frame.child(
             render_scene_chip(
                 state,
@@ -1150,7 +1163,7 @@ fn render_transport_row(
     };
     let tight = width < 520.0;
     // Beside the open panel of the smallest window the lock goes without its drawing.
-    let bare = width < 440.0;
+    let bare = width < 480.0;
     let quiet = |id: &'static str, label: &'static str| {
         crate::cinema::button(id, label, theme)
             .quiet()
@@ -1192,7 +1205,7 @@ fn render_transport_row(
                     .on_click(send(StageEvent::CancelRender)),
             )
         } else {
-            (state.voice.can_undo && !tight)
+            (state.voice.can_undo && width >= 444.0)
                 .then(|| quiet("voice-undo", "Undo").on_click(send(StageEvent::Undo)))
         };
         let ink = crate::cinema::ink(theme);
@@ -1228,13 +1241,17 @@ fn render_transport_row(
                 locked,
             ))
         };
-        let redo = quiet("stage-redo-beat", if tight { "Redo" } else { "Redo shot" })
-            .spoken("Ask for this shot again")
-            .on_click(send(StageEvent::ToggleRedoPopover));
+        let redo = quiet(
+            "stage-redo-beat",
+            if tight { "Retake" } else { "Redo shot" },
+        )
+        .spoken("Ask for this shot again")
+        .on_click(send(StageEvent::ToggleRedoPopover));
+        // While the first cut is laid out there is no finished shot to lock or ask for again.
+        let laying_out = state.scenes.iter().any(|scene| scene.empty);
         crate::stage_film::button_group(theme)
             .children(first)
-            .child(lock)
-            .child(redo)
+            .when(!laying_out, |group| group.child(lock).child(redo))
     };
     div()
         .w(px(width))
@@ -1266,7 +1283,7 @@ fn render_redo_popover(
     on_event: Option<&StageEventHandler>,
 ) -> gpui::Stateful<Div> {
     let t = progress.clamp(0.0, 1.0);
-    let ts = format_short_time(state.playhead_secs);
+    let ts = format_moment(state.playhead_secs);
     let reasons = ["Off beat", "Too slow", "Wrong feel", "New take"];
 
     let mut chips = div()

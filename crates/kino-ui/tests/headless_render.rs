@@ -93,6 +93,7 @@ fn timeline_lanes_state() -> AppState {
             vec![0.1, 0.3, 0.7, 1.0, 0.8, 0.5, 0.3, 0.2, 0.1, 0.05],
         )]
         .into(),
+        beats: Vec::new(),
     };
     s
 }

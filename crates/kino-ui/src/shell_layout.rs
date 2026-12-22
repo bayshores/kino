@@ -175,6 +175,7 @@ impl KinoWorkspaceView {
             frame_size: self.stage_frame_size.clone(),
             frame_place: self.stage_frame_place.clone(),
             picture_away: self.stage_picture_away(),
+            leaving: self.leaving_picture(),
             on_event: Some(self.stage_event_handler()),
         }
     }
@@ -243,6 +244,12 @@ impl KinoWorkspaceView {
             reduce_motion,
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
+        // The title and Export stay in the panel while it glides and come up over the video as
+        // the last of it goes, so they never jump from one place to the other.
+        let side = ((drawer_w - Geometry::DRAWER_RAIL_W)
+            / (full_drawer_w * keep.max(0.01) - Geometry::DRAWER_RAIL_W).max(1.0))
+        .clamp(0.0, 1.0);
+        let head_shown = (1.0 - side / 0.35).clamp(0.0, 1.0);
         let head_floats = !show_drawer || idle_rail;
         // The panel and the timeline are gone halfway, so they never stand over the grown film.
         let shown = (keep * 2.0 - 1.0).clamp(0.0, 1.0);
@@ -259,13 +266,11 @@ impl KinoWorkspaceView {
                 compact_under_stage: !wide,
                 show_voice_caption: head_floats
                     && keep > 0.5
-                    && drawer_w <= Geometry::DRAWER_RAIL_W + 4.0
+                    // Only once the panel's own words are gone.
+                    && (drawer_w <= 1.0
+                        || (idle_rail && drawer_w <= Geometry::DRAWER_RAIL_W + 4.0))
                     && self.agent_acts(),
-                corner_top: if head_floats {
-                    FLOATING_HEAD_ROOM
-                } else {
-                    14.0
-                },
+                corner_top: 14.0 + (FLOATING_HEAD_ROOM - 14.0) * head_shown,
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
         );
@@ -319,8 +324,10 @@ impl KinoWorkspaceView {
                 left_column = left_column.child(splitter);
             }
         }
+        let under_film = (left_col_w, open_timeline_h + TRANSPORT_BELOW_H);
         left_column = left_column
-            .child(self.film_saving(theme, (left_col_w, open_timeline_h + TRANSPORT_BELOW_H)));
+            .child(self.film_saving(theme, under_film))
+            .child(self.film_choices(theme, under_film));
 
         let mut row = div()
             .relative()
@@ -339,8 +346,8 @@ impl KinoWorkspaceView {
                 (drawer_w, full_drawer_w),
                 PanelRoom {
                     height: viewport_h,
-                    head: !head_floats,
-                    controls: !head_floats,
+                    head: true,
+                    controls: true,
                 },
                 drawer_reveal,
                 (viewport_w, viewport_h),
@@ -378,9 +385,16 @@ impl KinoWorkspaceView {
                 row = row.child(splitter);
             }
         }
-        if head_floats && shown > 0.01 {
-            let head = self.floating_head(theme, drawer_w, left_col_w, false, cx);
-            row = row.child(head.when(shown < 1.0, |el| el.opacity(shown)));
+        let head_shown = head_shown * shown;
+        if head_shown > 0.01 {
+            let mut build = || self.floating_head(theme, drawer_w, left_col_w, false, cx);
+            // The panel's own title still counts until the last of it is gone.
+            let head = if drawer_w > 1.0 && !idle_rail {
+                crate::ui_rules::without_claims(&mut build)
+            } else {
+                build()
+            };
+            row = row.child(head.when(head_shown < 1.0, |el| el.opacity(head_shown)));
         }
         row.children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
             .into_any_element()
@@ -502,7 +516,8 @@ impl KinoWorkspaceView {
                         .when(row_gone > 0.0, |el| el.opacity(1.0 - row_gone))
                         .child(timeline_el),
                 )
-                .child(self.film_saving(theme, (col_w, timeline_h)));
+                .child(self.film_saving(theme, (col_w, timeline_h)))
+                .child(self.film_choices(theme, (col_w, timeline_h)));
             if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(

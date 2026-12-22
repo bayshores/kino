@@ -22,7 +22,7 @@ use crate::motion::presence_keep_h;
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, DrawerTab, FoundRef, InspectedFrame, MaterialNeed,
     NeedsItem, NoteRow, NoteStatus, OverlayState, StageMode, StoppedEdit, StudyingView,
-    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, format_short_time,
+    ToggleDrawer, ToolCallItem, UndoTurn, WorkStep, format_moment, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 use crate::tool_browser::{BrowserView, render_tool_browser, render_tool_chips};
@@ -512,6 +512,7 @@ fn status_word(state: &AppState) -> (Word, Ink) {
         Mood::Pick | Mood::Wait => (Word::YourCall, Ink::wait()),
         Mood::Stop => (Word::HoldOn, Ink::stop()),
         Mood::Save => (Word::WaitForIt, Ink::done()),
+        Mood::Done | Mood::Play if just_saved(state) => (Word::WaitForIt, Ink::done()),
         Mood::Done | Mood::Play => (Word::WatchThis, Ink::done()),
         _ => (Word::CuttingItUp, Ink::cut()),
     }
@@ -557,6 +558,8 @@ struct StatusLine {
     opens_plan: bool,
     /// A second, lighter line of facts.
     facts: Option<String>,
+    /// The words may take a second line.
+    wraps: bool,
 }
 
 /// "46 seconds, 12 shots, no problems found": only what kino knows.
@@ -589,6 +592,18 @@ fn cut_facts(state: &AppState) -> Option<String> {
     Some(facts.join(", "))
 }
 
+/// The film being saved has the stage, with its own words and its own "Stop saving".
+fn saves_on_stage(state: &AppState) -> bool {
+    let render = state.voice.active_render.as_ref();
+    render.is_some_and(|render| render.takes_stage) && state.stage_shows_video()
+}
+
+/// Whether the film was just saved and shows over the whole window: the panel on its way out
+/// keeps the words it had.
+fn just_saved(state: &AppState) -> bool {
+    state.render_done.is_some() && state.voice.active_render.is_none() && state.stage_shows_video()
+}
+
 /// The state in words, or `None` while a question or a problem says it.
 fn status_line(state: &AppState) -> Option<StatusLine> {
     if matches!(state.stage_mode, StageMode::Decision(_)) || state.asks_in_panel() {
@@ -602,10 +617,18 @@ fn status_line(state: &AppState) -> Option<StatusLine> {
         words: words.to_string(),
         far: place.map(|(step, total)| format!("{step} of {total}")),
         opens_plan: place.is_some(),
-        facts: None,
+        ..StatusLine::default()
     };
     if state.held {
         return Some(plain("Paused"));
+    }
+    if saves_on_stage(state) || just_saved(state) {
+        // The words under the film say how far it is.
+        return Some(StatusLine {
+            words: "You can keep editing while it saves.".to_string(),
+            wraps: true,
+            ..StatusLine::default()
+        });
     }
     if let Some(render) = &state.voice.active_render {
         return Some(StatusLine {
@@ -665,15 +688,21 @@ fn status_line(state: &AppState) -> Option<StatusLine> {
     Some(line)
 }
 
+thread_local! {
+    /// Where the team's list is scrolled to.
+    static TEAM_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
+}
+
 /// The panel's part under the title: the big lettering, then the state in words with Pause and
 /// Stop while an agent works, or what went wrong with its fixes. `compact` leaves the lettering
-/// out, for a panel with little height; `show_controls` is false while Pause and Stop stand
+/// out, for a panel with little height; `team_h` is the most the team takes; `show_controls` is false while Pause and Stop stand
 /// elsewhere.
 pub fn render_panel_status<F>(
     state: &AppState,
     theme: &KinoTheme,
     width: f32,
     compact: bool,
+    team_h: f32,
     show_controls: bool,
     on_event: F,
 ) -> Div
@@ -694,7 +723,8 @@ where
     let line = status_line(state);
     let on_plan = on_event.clone();
     // An open question takes the place of Pause and Stop.
-    let controls = (show_controls && agent_can_pause(state) && !state.asks_in_panel())
+    let asks_or_saves = state.asks_in_panel() || saves_on_stage(state) || just_saved(state);
+    let controls = (show_controls && agent_can_pause(state) && !asks_or_saves)
         .then(|| crate::topbar::AgentControls::of(state));
     let on_controls = on_event.clone();
     let team = crate::panel_team::team_view(state);
@@ -704,13 +734,27 @@ where
         let rows = crate::panel_team::render_team(team, &theme, move |event, window, cx| {
             on_team(PanelEvent::Drawer(event), window, cx);
         });
+        // A low window scrolls the team; rows that go on past the edge fade into the light.
+        let scroll = TEAM_SCROLL.with(Clone::clone);
+        let below = f32::from(scroll.max_offset().y + scroll.offset().y);
+        let more = (below / 24.0).clamp(0.0, 1.0);
         part(t).child(
             div()
-                .id("panel-team-scroll")
-                .w_full()
-                // A low window scrolls the team.
-                .when(compact, |d| d.max_h(px(130.0)).overflow_y_scroll())
-                .child(rows),
+                .relative()
+                .child(
+                    div()
+                        .id("panel-team-scroll")
+                        .w_full()
+                        .max_h(px(team_h))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .child(rows),
+                )
+                .child(crate::light_field::soft_edge(
+                    crate::light_field::Edge::Bottom,
+                    28.0,
+                    more,
+                )),
         )
     });
     let problem = crate::panel_problem::problem_of(state);
@@ -840,8 +884,17 @@ where
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .truncate()
-                        .child(crate::motion::text_swap("chat-status-words", line.words)),
+                        .when(!line.wraps, |words| words.truncate())
+                        .map(|words| {
+                            if line.wraps {
+                                words.child(line.words)
+                            } else {
+                                words.child(crate::motion::text_swap(
+                                    "chat-status-words",
+                                    line.words,
+                                ))
+                            }
+                        }),
                 )
                 .children(far),
         )
@@ -1014,7 +1067,7 @@ where
         .track_scroll(&follow_chat_feed(state));
     let mut list = crate::select_text::track_drag(list)
         .flex_1()
-        .min_h(px(72.0))
+        .min_h(px(0.0))
         .w_full()
         .overflow_y_scroll()
         .px(px(Geometry::PANEL_PAD))
@@ -1267,6 +1320,20 @@ where
         .flex()
         .flex_col()
         .children(header);
+    let hidden_above = follow_chat_feed(state).offset().y < px(-1.0);
+    let list = div()
+        .relative()
+        .flex_1()
+        .min_h(px(72.0))
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(list)
+        .child(crate::light_field::soft_edge(
+            crate::light_field::Edge::Top,
+            40.0,
+            if hidden_above { 1.0 } else { 0.0 },
+        ));
     root = root.child(filter_slot).child(list);
     root.child(
         if let OverlayState::Rewind {
@@ -2531,11 +2598,11 @@ where
         note_chip(tone, theme, fonts)
             .id(SharedString::from(format!("chat-time-{}", msg.id)))
             .role(gpui::Role::Button)
-            .aria_label(format!("Go to {}", format_short_time(secs)))
+            .aria_label(format!("Go to {}", format_moment(secs)))
             .cursor_pointer()
             .child(crate::components::control_wash(10.0, false, theme))
             .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
-            .child(format!("At {}", format_short_time(secs)))
+            .child(format!("At {}", format_moment(secs)))
     });
 
     let mut right_meta = div().flex().flex_row().items_center().gap(px(8.0));
@@ -3055,13 +3122,16 @@ fn composer_hint(state: &AppState, on_frame: bool, steered: Option<&str>) -> Str
     if state.swarm_mode {
         return "What should the team make?".to_string();
     }
-    if state.decision.is_some() {
+    if state.decision.is_some() || state.open_render_failed().is_some() {
         return "Or tell me something else".to_string();
+    }
+    if state.voice.active_render.is_some() {
+        return "What should change next?".to_string();
     }
     if on_frame {
         return format!(
             "What should change at {}?",
-            format_short_time(state.playhead_secs)
+            format_moment(state.playhead_secs)
         );
     }
     "What should change?".to_string()
@@ -3100,9 +3170,9 @@ where
     let frame_label = match state.pointed_range {
         Some((start, end)) if input.comment_on_frame => crate::timeline::range_label(start, end),
         _ if input.comment_on_frame && state.pointed_spot.is_some() => {
-            format!("Pinned {}", format_short_time(state.playhead_secs))
+            format!("Pinned {}", format_moment(state.playhead_secs))
         }
-        _ => format_short_time(state.playhead_secs),
+        _ => format_moment(state.playhead_secs),
     };
     let on_model = on_event.clone();
     let on_tools = on_event.clone();
@@ -3351,7 +3421,7 @@ where
             let on_send_now = on_event.clone();
             let on_remove = on_event.clone();
             let display = match item.frame_time_secs {
-                Some(t) => format!("[{}] {}", format_short_time(t), item.text),
+                Some(t) => format!("[{}] {}", format_moment(t), item.text),
                 None => item.text.clone(),
             };
             div()

@@ -699,6 +699,11 @@ pub fn format_short_time(secs: f64) -> String {
     format!("{mins}:{rem_secs:02}")
 }
 
+/// A moment of the film as `m:ss`: the second it is in, as the clock under the film counts.
+pub fn format_moment(secs: f64) -> String {
+    format_short_time(secs.max(0.0).floor())
+}
+
 /// Metadata for a kino video project.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectMeta {
@@ -1877,9 +1882,6 @@ pub struct AppState {
     /// Record microphone audio when starting from the popover.
     #[serde(default)]
     pub recorder_mic: bool,
-    /// Inline mark label draft while recording.
-    #[serde(default)]
-    pub recorder_mark_draft: String,
     /// Optional recording name draft.
     #[serde(default)]
     pub recorder_name_draft: String,
@@ -1915,10 +1917,22 @@ impl AppState {
     }
 
     /// True while the stage shows the video itself. A question that only needs words or a yes
-    /// is asked in the side panel, so the video stays; picking between pictures or takes, the
-    /// reference and the storyboard need the stage.
+    /// is asked in the side panel, so the video stays; comparing two takes, the reference and the
+    /// storyboard need the stage.
     pub fn stage_shows_video(&self) -> bool {
-        self.stage_mode == StageMode::Live || self.asks_in_panel()
+        self.stage_mode == StageMode::Live || self.asks_in_panel() || self.picks_on_film()
+    }
+
+    /// True while the person picks one of a few made versions: they stand under the film, and the
+    /// one under the pointer plays on it.
+    pub fn picks_on_film(&self) -> bool {
+        matches!(
+            self.stage_mode,
+            StageMode::Decision(DecisionKind::TrySketch | DecisionKind::Variants)
+        ) && self
+            .decision
+            .as_ref()
+            .is_some_and(|decision| !decision.options.is_empty())
     }
 
     /// True while an open question is shown in the side panel, over the conversation.
@@ -1934,6 +1948,10 @@ impl AppState {
     /// True when the active stage has no visual layers to show yet (either completely empty, or
     /// the agent is actively building and has only added audio tracks or a blank scene so far).
     pub fn stage_awaiting_visuals(&self) -> bool {
+        if self.picks_on_film() {
+            // The choices have pictures of their own.
+            return false;
+        }
         if self.video_empty() {
             return true;
         }
@@ -1950,7 +1968,7 @@ impl AppState {
             || !self.lanes.voice.is_empty()
             || !self.lanes.captions.is_empty()
             || !self.lanes.agents.is_empty();
-        if has_timeline_items {
+        if has_timeline_items || self.picks_on_film() {
             return true;
         }
         if self.scenes.is_empty() {
@@ -2207,7 +2225,6 @@ impl AppState {
             recorder_selected_target_id: None,
             recorder_system_audio: true,
             recorder_mic: false,
-            recorder_mark_draft: String::new(),
             recorder_name_draft: String::new(),
             recorder_loading: false,
             recorder_error: None,
@@ -2880,6 +2897,7 @@ mod tests {
         assert_eq!(format_timecode(0.0, 30), "0:00.00");
         assert_eq!(format_timecode(4.5, 30), "0:04.15");
         assert_eq!(format_short_time(74.0), "1:14");
+        assert_eq!(format_moment(24.7), "0:24");
     }
 
     #[test]

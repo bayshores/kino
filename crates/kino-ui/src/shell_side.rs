@@ -131,16 +131,30 @@ impl KinoWorkspaceView {
         }
         let compact = room.height < PANEL_WORD_MIN_H;
         let inner_w = width - 2.0 * Geometry::PANEL_PAD;
-        // A low window keeps its room for the conversation.
-        let word_w = if room.height < PANEL_WORD_FULL_H {
-            inner_w * 0.62
+        // A low window keeps its room for the conversation, and for the team when there is one.
+        let low = room.height < PANEL_WORD_FULL_H;
+        let low_team = low && crate::panel_team::team_size(&self.state) > 1;
+        let word_w = match (low, low_team) {
+            (true, true) => inner_w * 0.45,
+            (true, false) => inner_w * 0.62,
+            _ => inner_w,
+        };
+        // So does it for the composer, however many agents there are.
+        let team_h = if compact {
+            130.0
+        } else if low {
+            (room.height - 500.0).max(130.0)
         } else {
-            inner_w
+            f32::INFINITY
         };
         let entity = cx.entity().clone();
         let mut top = div()
+            .id("panel-top")
             .w_full()
-            .flex_shrink_0()
+            // Whatever stands in it, the conversation and the composer keep their room.
+            .flex_shrink(1.0)
+            .min_h(px(0.0))
+            .overflow_y_scroll()
             .p(px(Geometry::PANEL_PAD))
             .flex()
             .flex_col()
@@ -153,6 +167,7 @@ impl KinoWorkspaceView {
             theme,
             word_w,
             compact,
+            team_h,
             room.controls,
             move |event, window, cx| {
                 entity.update(cx, |view, cx| {
@@ -200,7 +215,11 @@ impl KinoWorkspaceView {
                     .w_full()
                     .flex_1()
                     .flex_basis(px(0.0))
-                    .min_h(px((room.height * 0.4).min(240.0)))
+                    .min_h(px((room.height * 0.4).min(if low_team {
+                        196.0
+                    } else {
+                        240.0
+                    })))
                     .flex()
                     .flex_col()
                     .child(chat),

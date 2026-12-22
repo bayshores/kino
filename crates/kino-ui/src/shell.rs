@@ -53,7 +53,7 @@ use crate::state::{
     OpenLicenses, OpenPalette, OpenPermissions, OpenTools, OverlayState, PasteText, ReactionKind,
     ReactionMark, SelectAll, SettingsSection, StageBackgroundMode, StageMode, StageMotionMode,
     StartRender, StepBack, StepForward, ToggleDrawer, ToggleFollowAgent, TogglePlay,
-    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_moment,
 };
 use crate::statusbar::{render_crash_notice, render_status_toast_in};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
@@ -69,6 +69,8 @@ use crate::topbar::{TopbarEvent, render_page_strip};
 
 // Parts of this view, in flat files beside this one: `ui_rules` reads only the files right in
 // `src/`, so a `shell/` folder would skip its rules.
+#[path = "shell_choices.rs"]
+mod choices;
 #[path = "shell_film.rs"]
 mod film;
 #[path = "shell_home.rs"]
@@ -330,6 +332,8 @@ pub struct KinoWorkspaceView {
     /// is not another page.
     last_page_key: (AppScreen, bool),
     last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool),
+    /// What the window showed last, compared while motion is reduced (see `shell_pages.rs`).
+    last_look: Option<pages::Look>,
     last_drawer_state: (bool, bool),
     /// Text and first-shown time of the status toast on screen, if any.
     toast_shown: Option<(String, Instant)>,
@@ -355,8 +359,12 @@ pub struct KinoWorkspaceView {
     /// the whole window.
     stage_max_anim: SoftValue,
     film: film::FilmView,
+    /// The versions the agent asks the person to pick from (see `shell_choices.rs`).
+    choices: choices::ChoiceView,
     /// How much of the page is there: it leaves while the recorder's page stands in its place.
     recorder_behind: AnimatedFloat,
+    /// "Stop and use it" was clicked: the recording goes into the prompt once it is saved.
+    use_recording: bool,
     /// What the Mac said about "Reduce transparency" when the window came to the front last.
     mac_reduce_transparency: Option<bool>,
     /// How far Home is on its way to the row of projects and to the tools page (0 to 1).
@@ -480,6 +488,7 @@ impl KinoWorkspaceView {
         let initial_tools = state.tools_open;
         let initial_redo_open = state.redo_popover_open;
         let film = film::FilmView::new(&state);
+        let choices = choices::ChoiceView::new(state.picks_on_film());
         let initial_stage_max = if film::film_grown(&state) { 1.0 } else { 0.0 };
         let initial_new_video_popover = state.new_video_popover;
 
@@ -529,6 +538,7 @@ impl KinoWorkspaceView {
             viewing: crate::viewing_log::ViewingLog::default(),
             viewing_task: None,
             window_active: true,
+            choices,
             live_ambient_enabled: false,
             ambient_player: None,
             ambient_theme_id: None,
@@ -562,6 +572,7 @@ impl KinoWorkspaceView {
             last_undo_action_at: None,
             last_page_key: initial_page_key,
             last_subview_key: initial_subview_key,
+            last_look: None,
             last_drawer_state: initial_drawer_state,
             toast_shown: None,
             toast_stage_box: None,
@@ -585,6 +596,7 @@ impl KinoWorkspaceView {
             film,
             mac_reduce_transparency: None,
             recorder_behind: AnimatedFloat::settled(1.0, MotionSpec::OVERLAY_ENTER),
+            use_recording: false,
             home_line: SoftValue::new(
                 if initial_home_vault { 1.0 } else { 0.0 },
                 MotionSpec::TRAVEL,
@@ -1411,6 +1423,12 @@ impl KinoWorkspaceView {
                         self.project_active_scene();
                     }
                     self.follow_agent_save();
+                    let recorded = &self.state.recorder_snapshot;
+                    if self.use_recording && !recorded.active && recorded.last_saved_name.is_some()
+                    {
+                        self.use_recording = false;
+                        self.use_last_recording();
+                    }
                     crate::turn_review::refresh_marks(&mut self.state);
                     self.sync_ambient_player(cx);
                     self.sync_playback_loop(cx);
@@ -1427,9 +1445,9 @@ impl KinoWorkspaceView {
                     self.active_field = ActiveTextField::ChatComposer;
                     self.pending_focus_window = true;
                 }
-                LiveEvent::SoundPeaks { src, peaks } => {
+                LiveEvent::SoundPeaks { src, peaks, beats } => {
                     self.sound_peaks_job = false;
-                    self.sound_peaks.put(src, peaks);
+                    self.sound_peaks.put(src, peaks, beats, self.document_count);
                     self.sound_peaks_answers += 1;
                 }
                 LiveEvent::ListPoster {
@@ -1541,7 +1559,8 @@ impl KinoWorkspaceView {
                 spill,
             } => {
                 let shown = self.active_document.as_ref().map(|doc| doc.id.as_str());
-                if shown == Some(project_id.as_str()) {
+                if shown == Some(project_id.as_str()) && !self.choice_on_stage() {
+                    self.film_is_back();
                     self.keep_melted(spill.map(|spill| light::Melted {
                         of: image.id,
                         image: image.clone(),
@@ -1588,7 +1607,7 @@ impl KinoWorkspaceView {
     /// Asks for the frame at the playhead, at the size the stage shows it, unless it is the one
     /// asked for last. Called on every draw of the window, so nothing else has to remember to.
     fn refresh_preview_frame(&mut self) {
-        if self.active_resize.is_some() {
+        if self.active_resize.is_some() || self.choice_on_stage() {
             return;
         }
         let Some(document) = self.active_document.clone() else {
@@ -1958,16 +1977,19 @@ impl KinoWorkspaceView {
     }
 
     /// Starts or drops the zero-copy macOS `AmbientLoopPlayer` (`AVPlayerLooper` -> GPUI
-    /// `surface()`) so it runs ONLY on `NewVideo` when Reduce Motion is off.
-    fn sync_ambient_player(&mut self, cx: &mut Context<Self>) {
-        let should_play = self.live_ambient_enabled
+    /// `surface()`) so it runs ONLY on `NewVideo`, in the front window, when Reduce Motion is off.
+    fn ambient_plays(&self) -> bool {
+        self.live_ambient_enabled
+            && self.window_active
             && self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo
             && !self.state.settings.reduce_motion
             && self.state.settings.stage_motion == StageMotionMode::Ambient
-            && self.state.settings.stage_mode != StageBackgroundMode::Plain;
+            && self.state.settings.stage_mode != StageBackgroundMode::Plain
+    }
 
-        if !should_play {
+    fn sync_ambient_player(&mut self, cx: &mut Context<Self>) {
+        if !self.ambient_plays() {
             self.ambient_player = None;
             self.ambient_theme_id = None;
             self.ambient_task = None;
@@ -2001,13 +2023,7 @@ impl KinoWorkspaceView {
                             .await;
                         let keep_running = weak
                             .update(cx, |this, cx| {
-                                let active = this.live_ambient_enabled
-                                    && this.state.screen == AppScreen::YourVideo
-                                    && this.state.stage_mode == StageMode::NewVideo
-                                    && !this.state.settings.reduce_motion
-                                    && this.state.settings.stage_motion == StageMotionMode::Ambient
-                                    && this.state.settings.stage_mode != StageBackgroundMode::Plain;
-                                if !active {
+                                if !this.ambient_plays() {
                                     this.ambient_player = None;
                                     this.ambient_theme_id = None;
                                     this.ambient_task = None;
@@ -2477,12 +2493,6 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
-            ActiveTextField::RecorderMark => apply_key_down(
-                field,
-                &mut self.state.recorder_mark_draft,
-                event,
-                clipboard.as_deref(),
-            ),
         };
 
         match outcome {
@@ -2649,13 +2659,6 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder | ActiveTextField::SettingsFreesoundKey => {
                 self.active_field = ActiveTextField::None;
                 self.send_settings_sync();
-            }
-            ActiveTextField::RecorderMark => {
-                let label = std::mem::take(&mut self.state.recorder_mark_draft);
-                self.active_field = ActiveTextField::None;
-                if !label.trim().is_empty() {
-                    self.send_bridge_cmd(UiCommand::MarkRecording { label });
-                }
             }
         }
     }
@@ -3180,11 +3183,6 @@ impl KinoWorkspaceView {
                 }
                 self.sync_ambient_player(cx);
             }
-            TopbarEvent::OpenAppearanceSettings => {
-                self.state.overlay = OverlayState::None;
-                self.state.screen = AppScreen::Settings(SettingsSection::General);
-                self.sync_ambient_player(cx);
-            }
             TopbarEvent::OpenUpdates => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::Settings(SettingsSection::Updates);
@@ -3220,11 +3218,10 @@ impl KinoWorkspaceView {
                         self.state.recorder_loading = true;
                         self.send_bridge_cmd(UiCommand::ProbeRecorder);
                     }
-                } else if self.active_field == ActiveTextField::RecorderMark {
-                    self.active_field = ActiveTextField::None;
                 }
             }
             TopbarEvent::StopRecording => {
+                self.use_recording = self.state.recorder_snapshot.active;
                 self.send_bridge_cmd(UiCommand::StopRecording);
             }
             TopbarEvent::OpenNeeds => {
@@ -3508,7 +3505,7 @@ impl KinoWorkspaceView {
                     self.seek_to(secs);
                     self.state.status_flash = Some(format!(
                         "Jumped to inspected frame at {}.",
-                        format_short_time(secs)
+                        format_moment(secs)
                     ));
                 } else {
                     self.state.status_flash = Some("Opened inspected frame.".to_string());
@@ -3812,9 +3809,6 @@ impl KinoWorkspaceView {
             }
             RecorderEvent::ClosePopover => {
                 self.state.recorder_popover_open = false;
-                if self.active_field == ActiveTextField::RecorderMark {
-                    self.active_field = ActiveTextField::None;
-                }
             }
             RecorderEvent::RecheckPermissions => {
                 self.state.recorder_loading = true;
@@ -3851,6 +3845,7 @@ impl KinoWorkspaceView {
                 self.state.recorder_mic = !self.state.recorder_mic;
             }
             RecorderEvent::StartRecording => {
+                self.use_recording = false;
                 let mode = self.state.recorder_target_mode;
                 let selected_id = self
                     .state
@@ -3885,35 +3880,20 @@ impl KinoWorkspaceView {
                     name,
                 });
             }
-            RecorderEvent::FocusMarkInput => {
-                self.focus_text_field(ActiveTextField::RecorderMark, window, cx);
-            }
             RecorderEvent::SendMark => {
-                let mut label = std::mem::take(&mut self.state.recorder_mark_draft);
-                if label.trim().is_empty() {
-                    label = format!("Mark {}", self.state.recorder_snapshot.marks + 1);
-                }
+                let label = format!("Mark {}", self.state.recorder_snapshot.marks + 1);
                 self.send_bridge_cmd(UiCommand::MarkRecording { label });
             }
             RecorderEvent::PauseResume { pause } => {
                 self.send_bridge_cmd(UiCommand::PauseResumeRecording { pause });
             }
             RecorderEvent::StopRecording => {
+                self.use_recording = self.state.recorder_snapshot.active;
                 self.send_bridge_cmd(UiCommand::StopRecording);
             }
             RecorderEvent::UseLastInChat => {
-                if let Some(name) = self.state.recorder_snapshot.last_saved_name.clone() {
-                    let mention = format!("Use the screen recording \"{name}\".");
-                    if self.chat_draft.trim().is_empty() {
-                        self.chat_draft = mention;
-                    } else {
-                        self.chat_draft.push_str(&format!(" {mention}"));
-                    }
-                    self.state.recorder_popover_open = false;
-                    self.state.drawer_open = true;
-                    self.state.drawer_idle_rail = false;
-                    self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
-                }
+                self.use_last_recording();
+                self.focus_text_field(self.active_field, window, cx);
             }
             RecorderEvent::DismissLastSaved => {
                 self.state.recorder_snapshot.last_saved_name = None;
@@ -3922,6 +3902,30 @@ impl KinoWorkspaceView {
                 self.send_bridge_cmd(UiCommand::DismissLastRecording);
             }
         }
+    }
+
+    /// Names the newest recording in the prompt: Home's for a new video, else the chat's.
+    fn use_last_recording(&mut self) {
+        let Some(name) = self.state.recorder_snapshot.last_saved_name.clone() else {
+            return;
+        };
+        let on_home = self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode == StageMode::NewVideo;
+        let (draft, field) = if on_home {
+            let prompt = &mut self.state.new_video_prompt;
+            (prompt, ActiveTextField::NewVideoPrompt)
+        } else {
+            self.state.drawer_open = true;
+            self.state.drawer_idle_rail = false;
+            (&mut self.chat_draft, ActiveTextField::ChatComposer)
+        };
+        if !draft.trim().is_empty() {
+            draft.push(' ');
+        }
+        draft.push_str(&format!("Use the screen recording \"{name}\"."));
+        self.active_field = field;
+        self.pending_focus_window = true;
+        self.state.recorder_popover_open = false;
     }
 
     fn handle_timeline_event(&mut self, event: TimelineEvent, cx: &mut Context<Self>) {
@@ -4601,7 +4605,7 @@ impl KinoWorkspaceView {
                     .state
                     .locked_beat_here()
                     .unwrap_or(self.state.playhead_secs);
-                let ts = format_short_time(t);
+                let ts = format_moment(t);
                 let locked = self.state.toggle_lock_beat(t);
                 if locked {
                     self.state.status_flash = Some(format!("Locked the shot at {ts}."));
@@ -4620,7 +4624,7 @@ impl KinoWorkspaceView {
             }
             StageEvent::RedoWithReason(reason) => {
                 let t = self.state.playhead_secs;
-                let ts = format_short_time(t);
+                let ts = format_moment(t);
                 self.state.redo_popover_open = false;
                 self.redo_popover_anim.animate_popover(
                     false,
@@ -4647,7 +4651,7 @@ impl KinoWorkspaceView {
                 });
             }
             StageEvent::RedoSayWhy => {
-                let ts = format_short_time(self.state.playhead_secs);
+                let ts = format_moment(self.state.playhead_secs);
                 self.state.redo_popover_open = false;
                 self.redo_popover_anim.animate_popover(
                     false,
@@ -4663,13 +4667,6 @@ impl KinoWorkspaceView {
                 }
                 self.active_field = ActiveTextField::ChatComposer;
                 self.pending_focus_window = true;
-            }
-            StageEvent::ToggleHomeVault => {
-                if self.state.home_vault_open {
-                    self.close_project_row();
-                } else {
-                    self.open_project_row(None);
-                }
             }
             StageEvent::ReturnToYourVideo => {
                 self.state.screen = AppScreen::YourVideo;
@@ -4883,11 +4880,7 @@ impl KinoWorkspaceView {
                 self.pending_focus_window = true;
             }
             StageEvent::WatchDecisionOption(idx) => {
-                if let Some(decision) = &mut self.state.decision
-                    && idx < decision.options.len()
-                {
-                    decision.watched_index = idx;
-                }
+                self.watch_choice(idx);
             }
             StageEvent::PickDecisionOption(idx) => {
                 let picked = self
@@ -6018,7 +6011,7 @@ impl KinoWorkspaceView {
             kind,
             scene_id: self.shown_scene_id().unwrap_or_default(),
         });
-        let ts = format_short_time(t);
+        let ts = format_moment(t);
         self.state.status_flash = Some(match kind {
             ReactionKind::Good => format!("Marked {ts} good."),
             ReactionKind::Bad => format!("Marked {ts} to fix."),
@@ -6374,7 +6367,6 @@ impl KinoWorkspaceView {
             ActiveTextField::SettingsExportFolder => &mut self.state.settings.export_folder,
             ActiveTextField::SettingsFreesoundKey => &mut self.state.settings.freesound_key,
             ActiveTextField::ActivityFilter => &mut self.state.activity_filter,
-            ActiveTextField::RecorderMark => &mut self.state.recorder_mark_draft,
         })
     }
 
@@ -6699,6 +6691,10 @@ impl KinoWorkspaceView {
         } else if self.state.tools_open {
             self.close_tools(true);
             cx.notify();
+        } else if film::film_grown(&self.state) && self.state.overlay == OverlayState::None {
+            // The film over the window closes before anything under it is touched or stopped.
+            self.leave_film(cx);
+            cx.notify();
         } else if self.active_field.is_active() {
             let field = self.active_field;
             self.active_field = ActiveTextField::None;
@@ -6746,12 +6742,6 @@ impl KinoWorkspaceView {
             cx.notify();
         } else if self.state.overlay != OverlayState::None {
             self.state.overlay = OverlayState::None;
-            cx.notify();
-        } else if film::film_grown(&self.state)
-            && (self.state.stage_maximized || self.state.render_done.is_some())
-        {
-            // From a large or a saved film back to the editor.
-            self.leave_film(cx);
             cx.notify();
         } else if self.state.screen == AppScreen::YourVideo
             && self.state.voice.inline_confirm_prompt.is_some()
@@ -7070,7 +7060,18 @@ impl KinoWorkspaceView {
         )
         .into_iter()
         .take(crate::sound_waves::KEPT_FILES)
-        .find(|src| !self.sound_peaks.has(src));
+        .find(|src| !self.sound_peaks.has(src))
+        // A song's beats may be measured after its wave was read: one more look per revision.
+        .or_else(|| {
+            let music = &self.state.lanes.music_ids;
+            scene
+                .layers
+                .iter()
+                .filter(|layer| music.contains(&layer.id))
+                .map(|layer| &layer.src)
+                .find(|src| self.sound_peaks.lacks_beats(src, self.document_count))
+                .cloned()
+        });
         if let Some(src) = wanted {
             bridge.request_sound_peaks(src);
             self.sound_peaks_job = true;
@@ -7142,6 +7143,8 @@ impl KinoWorkspaceView {
         };
         self.state.lanes.waves =
             crate::sound_waves::waves_for(scene, &self.state.lanes.voice_ids, &self.sound_peaks);
+        self.state.lanes.beats =
+            crate::sound_waves::beats_for(scene, &self.state.lanes.music_ids, &self.sound_peaks);
         self.sound_waves_key = key;
     }
 
@@ -7291,7 +7294,8 @@ impl Render for KinoWorkspaceView {
         if overlay_changed {
             let prev = std::mem::replace(&mut self.last_overlay, self.state.overlay.clone());
             if matches!(self.state.overlay, OverlayState::None) {
-                if !matches!(prev, OverlayState::None) {
+                // A page that changes with it takes the menu along in its picture.
+                if !matches!(prev, OverlayState::None) && !self.old_page_just_taken() {
                     self.closing_overlay = Some((prev, crate::motion::now()));
                 }
                 self.overlay_enter_at = None;
@@ -7314,8 +7318,9 @@ impl Render for KinoWorkspaceView {
         }
 
         self.timeline_zoom_anim
-            .animate_to(self.timeline_zoom, crate::motion::now(), reduce_motion);
+            .animate_to(self.zoom_aim(), crate::motion::now(), reduce_motion);
         self.timeline_zoom_anim.sample(window, reduce_motion);
+        self.aim_choices(window, reduce_motion, cx);
         self.aim_film(window, reduce_motion, cx);
 
         let recorder_page = self.state.recorder_popover_open
@@ -7331,7 +7336,7 @@ impl Render for KinoWorkspaceView {
             reduce_motion,
         );
         // One page is gone before the other comes, so their words never stand over each other.
-        let gone_by = if recorder_page { 0.5 } else { 0.9 };
+        let gone_by = if recorder_page { 0.5 } else { 0.55 };
         let behind = ((self.recorder_behind.sample(window, reduce_motion) - gone_by)
             / (1.0 - gone_by))
             .max(0.0);
@@ -7360,14 +7365,13 @@ impl Render for KinoWorkspaceView {
         };
         let toast = self.sample_status_toast(window, cx);
 
-        let on_photo = is_new_video && !self.state.home_vault_open;
+        let on_photo = is_new_video;
         let strip = (!in_editor).then(|| {
             let entity = cx.entity().clone();
             // Home's photo is dark in both themes.
             let theme = if on_photo {
                 KinoTheme::for_mode(ThemeMode::Dark, self.state.settings.reduce_transparency)
                     .with_contrast(self.state.settings.increase_contrast)
-                    .over_picture()
             } else {
                 theme
             };
@@ -7923,7 +7927,7 @@ impl Render for KinoWorkspaceView {
             &self.fonts,
             viewport_w,
             viewport_h,
-            self.active_field == ActiveTextField::RecorderMark,
+            on_photo,
             move |event, window, cx| {
                 rec_entity.update(cx, |view, cx| {
                     view.handle_recorder_event(event, window, cx);

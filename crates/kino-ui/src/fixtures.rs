@@ -470,6 +470,9 @@ fn editor(project_id: &str, shots: &[Shot], captions: &[Span], moves: &[Span]) -
         .collect();
     s.lanes.music_ids = vec!["song".into()];
     s.lanes.waves.insert("song".into(), song_wave(total));
+    s.lanes.beats = (0..(total * 2.0) as usize)
+        .map(|i| 0.05 + i as f64 * 0.5)
+        .collect();
     s
 }
 
@@ -806,6 +809,12 @@ pub fn fixture_film_picture(share: f64) -> Option<Arc<RenderImage>> {
         shot.map(|(_, id)| id.clone())
     })?;
     fixture_shot_picture(&shot)
+}
+
+/// Snapshot runs only: the picture of the choice at `index`, the `--picture` of that shot.
+pub fn fixture_choice_picture(index: usize) -> Option<Arc<RenderImage>> {
+    let id = FILM.with_borrow(|film| film.get(index).map(|(_, id)| id.clone()))?;
+    fixture_shot_picture(&id)
 }
 
 /// Snapshot runs only: the `--picture` of the shot `shot_id`. Always `None` in a normal launch.

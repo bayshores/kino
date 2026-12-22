@@ -224,6 +224,19 @@ fn faded(poster: &Arc<RenderImage>) -> Option<Arc<RenderImage>> {
     Some(image)
 }
 
+/// Home's picture as it stands over the dark light, for a page that takes Home's place.
+pub(crate) fn home_picture(state: &AppState) -> Option<Arc<RenderImage>> {
+    if state.settings.stage_mode == StageBackgroundMode::Plain {
+        return None;
+    }
+    let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
+    faded(&assets.poster?)
+}
+
+/// What Home's picture fades into on the light theme, where the light itself is too pale for
+/// Home's words.
+pub(crate) const HOME_FOOT: u32 = 0x0d2146;
+
 fn asset_cache() -> &'static Mutex<HashMap<String, CachedStageThemeAssets>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CachedStageThemeAssets>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -628,7 +641,8 @@ pub(crate) fn render_home_page(
                     linear_color_stop(hexa(0x05070c00), 1.0),
                 ),
             ))
-            // Over the light nothing darkens the bottom; a whole picture needs it for the words.
+            // The light comes up through a picture on the dark theme; a whole one needs a dark
+            // foot for the words.
             .when(!dark, |el| {
                 el.child(
                     div()
@@ -636,11 +650,11 @@ pub(crate) fn render_home_page(
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .h(px(420.0))
+                        .h(px(height * 0.55))
                         .bg(linear_gradient(
                             180.0,
-                            linear_color_stop(hexa(0x04060a00), 0.0),
-                            linear_color_stop(hexa(0x04060acc), 1.0),
+                            linear_color_stop(crate::theme::hex(HOME_FOOT).opacity(0.0), 0.0),
+                            linear_color_stop(crate::theme::hex(HOME_FOOT), 0.62),
                         )),
                 )
             });
