@@ -5041,3 +5041,31 @@ fn a_layer_in_a_place_is_judged_where_the_camera_shows_it() {
     assert_eq!(words.len(), 1, "{words:?}");
     assert!(words[0].ends_with("in 2 more of its copies."), "{words:?}");
 }
+
+#[test]
+fn a_song_that_ends_on_kinos_own_ring_does_not_fade_mid_phrase() {
+    // A song cut 5 s before its file ends, with the fade another tool or kino's fix gave it.
+    let found = |name: &str, start: f64| {
+        let (mut doc, mut scene) = make_doc_and_scene(15.0);
+        let mut song = create_layer(LayerType::Audio);
+        song.src = "/api/media/song.mp3".to_string();
+        song.role = Some(LayerRole::Music);
+        (song.media_duration, song.media_source_duration) = (15.0, 20.0);
+        song.animations = serde_json::from_value(json!([{ "id": "f", "kind": "out", "name": name,
+            "start": start, "duration": 15.0 - start, "easing": "quart-out",
+            "from": { "volume": 1 }, "to": { "volume": 0 } }]))
+        .expect("a fade");
+        scene.layers.push(song);
+        doc.scenes = vec![scene.clone()];
+        let opts = CheckOptions {
+            codes: Some(vec!["end_on_fade".to_string()]),
+            ..CheckOptions::data_only()
+        };
+        let report = check_scene(&doc, &scene, &opts, &CheckContext::new()).unwrap();
+        report.findings.len()
+    };
+    assert_eq!(found("Fade out", 14.4), 1);
+    assert_eq!(found("Ring", 14.4), 0);
+    // A long fade is no ring, whatever its name.
+    assert_eq!(found("Ring", 12.0), 1);
+}

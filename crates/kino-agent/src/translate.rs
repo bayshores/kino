@@ -1924,6 +1924,23 @@ pub fn translate_operations(
         .map_err(|mut errors| errors.remove(0))
 }
 
+/// Each line once, in the order first said, with how often it was said.
+fn said_once(lines: Vec<String>) -> Vec<String> {
+    let mut said: Vec<(String, usize)> = Vec::new();
+    for line in lines {
+        match said.iter_mut().find(|(other, _)| *other == line) {
+            Some((_, times)) => *times += 1,
+            None => said.push((line, 1)),
+        }
+    }
+    said.into_iter()
+        .map(|(line, times)| match times {
+            1 => line,
+            _ => format!("{line} ({times} times)"),
+        })
+        .collect()
+}
+
 /// Translate a list of ergonomic agent operations and collect ALL validation errors across the
 /// batch instead of failing fast on the first invalid op.
 pub fn translate_operations_all(
@@ -1979,7 +1996,7 @@ pub fn translate_operations_all(
 
     Ok(TranslationResult {
         operations: out_ops,
-        fixes,
+        fixes: said_once(fixes),
         notes,
         sources,
         reserved_codes: resolver.reserved_codes().clone(),
@@ -3086,6 +3103,21 @@ mod tests {
             .filter_map(|op| op["animation"]["kind"].as_str())
             .collect();
         assert_eq!(kinds, ["show", "hide"], "{:?}", timed.operations);
+
+        // The same fix on many layers is one line with its count.
+        let mut clip_resolver = RefResolver::new(&doc, &codes);
+        let clip = json!({ "op": "add_layer", "layerType": "video", "src": "/api/media/a.mp4",
+            "start": 1, "duration": 2 });
+        let clips = [clip.clone(), clip.clone(), clip];
+        let many = translate_operations_all(&doc, &mut clip_resolver, "s1", &clips)
+            .expect("clips with their times");
+        assert_eq!(
+            many.fixes,
+            [
+                "start, duration -> mediaStart, mediaDuration (3 times)",
+                "src -> properties.src (3 times)"
+            ]
+        );
     }
 
     #[test]

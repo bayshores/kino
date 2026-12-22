@@ -2512,4 +2512,31 @@ fn a_made_sound_is_music_only_when_something_says_so() {
     assert!(is_music_layer(&layer, &scene, Some(false), false));
     layer.role = Some(LayerRole::Sfx);
     assert!(!is_music_layer(&layer, &scene, Some(true), false));
+
+    // Beside a song it is a second song only with the role music.
+    layer.name = "what he hits".to_string();
+    let song = make_audio_layer("b", "Song", "/api/media/song.mp3", 0.0, 20.0);
+    let map = crate::MusicMap {
+        name: "map".into(),
+        bpm: 120.0,
+        seconds: 20.0,
+        bar: 2.0,
+        phrase: crate::music::PhraseGrid { four: 0, eight: 0 },
+        lines: (0..10).map(|i| f64::from(i) * 2.0).collect(),
+        energy: vec![50; 20],
+        key: None,
+        sections: Vec::new(),
+        voice: Vec::new(),
+        vocals_measured: true,
+        chroma: None,
+    };
+    let maps = HashMap::from([layer.src.clone(), song.src.clone()].map(|src| (src, map.clone())));
+    let mut joins = |role: Option<LayerRole>| {
+        layer.role = role;
+        scene.layers = vec![layer.clone(), song.clone()];
+        crate::music::song_joins(&scene, &maps).len()
+    };
+    assert_eq!(joins(None), 0);
+    assert_eq!(joins(Some(LayerRole::Sfx)), 0);
+    assert_eq!(joins(Some(LayerRole::Music)), 1);
 }

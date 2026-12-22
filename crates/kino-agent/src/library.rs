@@ -777,7 +777,6 @@ impl FontRow {
         let named = self.family.to_lowercase().contains(word) || self.from.to_lowercase() == word;
         named
             || match word {
-                "font" | "fonts" | "typeface" | "face" => true,
                 "heavy" | "black" => class("heavy") || heaviest >= 800,
                 "bold" => class("heavy") || heaviest >= 700,
                 "light" | "thin" => lightest <= 300,
@@ -813,6 +812,30 @@ impl FontRow {
             self.classes.join(" ")
         )
     }
+}
+
+/// The faces a search finds, each with the search words it answers: the ones that answer every
+/// word, else the ones that answer most. The family named comes first; faces alike in this keep
+/// their order (kino's own, then foundries, then Google's).
+fn rank_fonts<'a, 'w>(
+    rows: &'a [FontRow],
+    q: &str,
+    words: &[&'w str],
+) -> Vec<(&'a FontRow, Vec<&'w str>)> {
+    let named = |row: &FontRow| row.family.to_lowercase() == q;
+    let mut found: Vec<(&FontRow, Vec<&str>)> = rows
+        .iter()
+        .map(|row| {
+            let met = (words.iter().copied())
+                .filter(|word| named(row) || row.answers(word))
+                .collect();
+            (row, met)
+        })
+        .collect();
+    let whole = found.iter().any(|(_, met)| met.len() == words.len());
+    found.retain(|(_, met)| !met.is_empty() && (!whole || met.len() == words.len()));
+    found.sort_by_key(|(row, met)| (!named(row), std::cmp::Reverse(met.len())));
+    found
 }
 
 /// Lines in one fonts answer.
@@ -875,16 +898,19 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
         ));
     }
     let q = search.trim().to_lowercase();
-    let words: Vec<&str> = q.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = q
+        .split([' ', ','])
+        .filter(|word| !matches!(*word, "" | "font" | "fonts" | "typeface" | "face"))
+        .collect();
     let total = rows.len();
     let google_total = total - own;
-    let mut found: Vec<&FontRow> = rows
-        .iter()
-        .take(if words.is_empty() { own } else { total })
-        .filter(|row| row.family.to_lowercase() == q || words.iter().all(|word| row.answers(word)))
-        .collect();
-    // The family named comes first; else kino's own, then foundries, then Google's.
-    found.sort_by_key(|row| row.family.to_lowercase() != q);
+    let ranked = rank_fonts(&rows, &q, &words);
+    let found: Vec<&FontRow> = if words.is_empty() {
+        rows.iter().take(own).collect()
+    } else {
+        ranked.iter().map(|(row, _)| *row).collect()
+    };
+    let partly = (ranked.first()).is_some_and(|(_, met)| met.len() < words.len());
     let listed: Vec<String> = if words.is_empty() {
         vec![
             found
@@ -894,10 +920,13 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
                 .join(", "),
         ]
     } else {
-        found
+        ranked
             .iter()
             .take(FONT_LINES)
-            .map(|row| row.line())
+            .map(|(row, met)| match partly {
+                true => format!("{} ({})", row.line(), met.join(", ")),
+                false => row.line(),
+            })
             .collect()
     };
     let shown = if words.is_empty() {
@@ -920,6 +949,10 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
         };
         format!(
             "No font family matches \"{q}\".{offline} Look words: condensed, heavy, bold, light, serif, sans, slab, mono, script, wide, display, rounded, pixel."
+        )
+    } else if partly {
+        format!(
+            "No font family matches every word of \"{q}\". The {shown} nearest, with the words each one matches:"
         )
     } else {
         format!(
@@ -1832,6 +1865,26 @@ mod tests {
         }
         assert!(!anton.answers("serif") && !anton.answers("mono") && !anton.answers("light"));
         assert_eq!(anton.line(), "Anton [Google]: condensed heavy sans 400");
+
+        // No face answers every word: the ones that answer most come first, with those words.
+        let inter = FontRow::new("Inter", "kino", "sans-serif", Vec::new(), vec![400]);
+        let slab = FontRow::new("Zilla Slab", "Google", "serif", Vec::new(), vec![400]);
+        let rows = [inter, slab, anton];
+        let ranked = |q: &str| -> Vec<(String, usize)> {
+            let words: Vec<&str> = q.split(' ').collect();
+            (rank_fonts(&rows, q, &words).iter())
+                .map(|(row, met)| (row.family.clone(), met.len()))
+                .collect()
+        };
+        let row = |family: &str, met: usize| (family.to_string(), met);
+        assert_eq!(
+            ranked("condensed heavy stencil signpainter slab"),
+            [row("Anton", 2), row("Zilla Slab", 1)]
+        );
+        // One that answers them all leaves the rest out.
+        assert_eq!(ranked("condensed heavy"), [row("Anton", 2)]);
+        assert_eq!(ranked("zilla slab"), [row("Zilla Slab", 2)]);
+        assert!(ranked("signpainter").is_empty());
     }
 
     #[test]

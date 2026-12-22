@@ -116,7 +116,7 @@ fn sec(value: f64) -> String {
 
 /// Formats a finding's target reference: its layer's name or code, the
 /// scene's background as "<scene>.background", the scene itself when it names no layer.
-fn finding_ref(f: &Finding, scene_id: &str, codes: &kino_store::AgentCodes) -> String {
+pub(crate) fn finding_ref(f: &Finding, scene_id: &str, codes: &kino_store::AgentCodes) -> String {
     match f.item_id.as_deref().or(f.layer_id.as_deref()) {
         Some(kino_anim::BACKGROUND_OWNER_ID) => {
             format!("{}.background", ref_name(scene_id, codes))
@@ -1149,7 +1149,7 @@ pub(crate) async fn final_render_blockers(
     // A real edit: a brief, and more layers than a rough pass.
     let mut report = report;
     let real = !still && crate::critique::real_edit(&state, doc);
-    append_audio_craft_findings(svc, scene, &mut report, real);
+    append_audio_craft_findings(svc, doc, scene, &mut report, real);
     let mut blocking: Vec<&Finding> = report
         .findings
         .iter()
@@ -1640,12 +1640,8 @@ pub async fn handle_check(
     // Recompute audio-craft blockers idempotently on every check report (including cached ones)
     // so off-phrase/mid-vocal/clashing song joins, mid-vocal volume chops, and uncredited local
     // scratch WAV SFX stacks block real final exports instead of slipping past as passive text.
-    let real_audio = crate::critique::real_edit(&state, &doc);
-    for report in &mut reports {
-        if let Some(scene) = doc.scenes.iter().find(|s| s.id == report.scene_id) {
-            append_audio_craft_findings(svc, scene, report, real_audio);
-        }
-    }
+    let real_edit = crate::critique::real_edit(&state, &doc);
+    append_audio_craft_to_all(svc, &doc, &mut reports, real_edit);
 
     // Optional `autoFix`: try each safe fix on a copy first and keep only the ones that remove
     // a finding without adding a worse one, then save the kept fixes in one revision.
@@ -1833,6 +1829,7 @@ pub async fn handle_check(
                     svc.keep_full_check(&project_id, rev, options.sample_fps, &facts, report);
                 }
             }
+            append_audio_craft_to_all(svc, &doc, &mut reports, real_edit);
             // The mix measured again: the places before and after, and the one call that clears
             // the places left (another check {fix:"auto"}, or one edit).
             let after_scene = mix_scene
@@ -1892,17 +1889,12 @@ pub async fn handle_check(
             ran_any = true;
             vision_any |= cached.facts.vision_ran;
             siglip_any |= cached.facts.siglip_ran;
-            for finding in kino_quality::rules::perception::check_perception(&cached.facts) {
-                match finding.severity {
-                    Severity::Error => {
-                        report.counts.error += 1;
-                        report.final_render_blocked = true;
-                    }
-                    Severity::Warn => report.counts.warn += 1,
-                    Severity::Info => report.counts.info += 1,
-                }
-                report.findings.push(finding);
-            }
+            report.add_findings(
+                kino_quality::rules::perception::check_perception(&cached.facts),
+                scene,
+                doc.check_waivers.as_deref().unwrap_or_default(),
+                real_edit,
+            );
         }
         let note = if ran_any {
             format!(
@@ -2501,28 +2493,8 @@ fn checked_record(
     record
 }
 
-const AUDIO_CRAFT_RULES: [&str; 3] = ["song_join_defect", "mid_vocal_chop", "uncredited_synth_sfx"];
-
-fn recompute_report_counts(report: &mut CheckReport, real: bool) {
-    let mut counts = kino_quality::SeverityCounts::default();
-    let mut blocked = false;
-    for f in &report.findings {
-        if f.waived {
-            counts.waived += 1;
-            continue;
-        }
-        match f.severity {
-            Severity::Error => counts.error += 1,
-            Severity::Warn => counts.warn += 1,
-            Severity::Info => counts.info += 1,
-        }
-        if blocks_final(f, real) {
-            blocked = true;
-        }
-    }
-    report.counts = counts;
-    report.final_render_blocked = blocked;
-}
+pub(crate) const AUDIO_CRAFT_RULES: [&str; 3] =
+    ["song_join_defect", "mid_vocal_chop", "uncredited_synth_sfx"];
 
 fn collect_audio_craft_findings(
     scene: &Scene,
@@ -2606,10 +2578,9 @@ fn collect_audio_craft_findings(
 
     // 2. mid_vocal_chop: abrupt volume dip (>=75% drop within <=0.6s) inside a sung vocal span.
     for layer in &scene.layers {
-        if layer.layer_type != kino_schema::LayerType::Audio
+        if !kino_audio_plan::is_music_layer(layer, scene, Some(true), false)
             || !layer.visible
             || layer.locked
-            || layer.id.starts_with("sfx-")
             || layer.volume <= 0.0
         {
             continue;
@@ -2736,15 +2707,29 @@ fn collect_audio_craft_findings(
     out
 }
 
+fn append_audio_craft_to_all(
+    svc: &AgentService,
+    doc: &Document,
+    reports: &mut [CheckReport],
+    real: bool,
+) {
+    for report in reports {
+        if let Some(scene) = doc.scenes.iter().find(|s| s.id == report.scene_id) {
+            append_audio_craft_findings(svc, doc, scene, report, real);
+        }
+    }
+}
+
 pub(crate) fn append_audio_craft_findings(
     svc: &AgentService,
+    doc: &Document,
     scene: &Scene,
     report: &mut CheckReport,
     real: bool,
 ) {
-    report
-        .findings
-        .retain(|f| !AUDIO_CRAFT_RULES.contains(&f.rule.as_str()));
+    for list in [&mut report.findings, &mut report.waived] {
+        list.retain(|f| !AUDIO_CRAFT_RULES.contains(&f.rule.as_str()));
+    }
     let maps: std::collections::HashMap<String, kino_audio_plan::MusicMap> =
         crate::music_maps::music_maps_for(svc, scene)
             .into_iter()
@@ -2752,10 +2737,8 @@ pub(crate) fn append_audio_craft_findings(
             .collect();
     let records = svc.media().read_all_records().unwrap_or_default();
     let added = collect_audio_craft_findings(scene, &maps, &records);
-    if !added.is_empty() {
-        report.findings.extend(added);
-    }
-    recompute_report_counts(report, real);
+    let waivers = doc.check_waivers.as_deref().unwrap_or_default();
+    report.add_findings(added, scene, waivers, real);
 }
 
 #[cfg(test)]
@@ -3120,6 +3103,27 @@ mod tests {
         assert!(rules.contains(&"song_join_defect"), "rules: {rules:?}");
         assert!(rules.contains(&"mid_vocal_chop"), "rules: {rules:?}");
         assert!(rules.contains(&"uncredited_synth_sfx"), "rules: {rules:?}");
+
+        // A waiver counts for them as for any other finding: open no more, no block, not stale.
+        let scene = &scene.clone();
+        let opts = CheckOptions {
+            codes: Some(vec!["safe_zone".to_string()]),
+            ..CheckOptions::data_only()
+        };
+        let clean = check_scene(&doc, scene, &opts, &CheckContext::new()).expect("a report");
+        let mut report = clean.clone();
+        report.add_findings(findings.clone(), scene, &[], true);
+        assert!(report.final_render_blocked, "{:?}", report.counts);
+        let waivers: Vec<kino_schema::CheckWaiver> = serde_json::from_value(json!(
+            AUDIO_CRAFT_RULES.map(|code| json!({ "code": code, "target": "*", "reason": "meant" }))
+        ))
+        .expect("waivers");
+        let mut report = clean;
+        report.stale_waivers = waivers.clone();
+        report.add_findings(findings.clone(), scene, &waivers, true);
+        assert_eq!(report.counts.waived, findings.len());
+        assert!(report.findings.is_empty() && !report.final_render_blocked);
+        assert!(report.stale_waivers.is_empty());
 
         // Adding credits clears uncredited_synth_sfx.
         for rec in &mut records {

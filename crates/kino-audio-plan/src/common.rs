@@ -1008,12 +1008,16 @@ const EFFECT_WORDS: [&str; 7] = [
 ];
 
 /// Whether a sound layer says it is music (`Some(true)`) or an effect (`Some(false)`): by its
-/// role `music` or `sfx`, else by a word in its name.
+/// role `music` or `sfx`, else by the `sfx-` id kino gives the effects it places, else by a word
+/// in its name.
 pub fn told_music(layer: &Layer) -> Option<bool> {
     match layer.role {
         Some(LayerRole::Music) => return Some(true),
         Some(LayerRole::Sfx) => return Some(false),
         _ => {}
+    }
+    if layer.id.starts_with("sfx-") {
+        return Some(false);
     }
     let named = |words: &[&str]| {
         layer
@@ -1030,6 +1034,12 @@ pub fn told_music(layer: &Layer) -> Option<bool> {
 /// Whether make_sound wrote the layer's sound. It is an effect until the layer says it is music.
 pub fn made_sound(layer: &Layer) -> bool {
     layer.extra.contains_key("soundCode")
+}
+
+/// Whether a sound is an effect, not a song: it says so, or make_sound wrote it and nothing says
+/// it is music. A steady beat or a saved song shape does not make it a song.
+pub fn is_effect(layer: &Layer) -> bool {
+    told_music(layer).map_or_else(|| made_sound(layer), |music| !music)
 }
 
 /// Whether a layer's role says it is an effect, so nobody is listened for in it.
@@ -1050,13 +1060,10 @@ pub fn is_music_layer(
     if layer.layer_type != LayerType::Audio || layer.src.is_empty() || !layer_enabled(layer) {
         return false;
     }
-    if let Some(told) = told_music(layer) {
-        return told;
-    }
-    if made_sound(layer) {
+    if is_effect(layer) {
         return false;
     }
-    if is_music == Some(true) {
+    if told_music(layer) == Some(true) || is_music == Some(true) {
         return true;
     }
     if has_words {

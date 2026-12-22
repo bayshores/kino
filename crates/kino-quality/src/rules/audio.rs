@@ -6,6 +6,7 @@ use kino_anim::{media_playback_range, media_sound_time, volume_at};
 use kino_audio_plan::common::{
     audible_ranges, churn_run, is_music_layer, layer_enabled, volume_turns,
 };
+use kino_audio_plan::music::planned_ending;
 use kino_audio_plan::speech::{plain_word, speech_words};
 use kino_schema::{Animation, CueKind, Layer, LayerType};
 use serde_json::json;
@@ -1365,7 +1366,8 @@ pub fn check_voice_level_spread(view: &CheckView, ctx: &CheckContext<'_>) -> Vec
     Vec::new()
 }
 
-/// `end_on_fade`: video ends on a music fade mid-phrase (>1s before file end, not on a section cue).
+/// `end_on_fade`: video ends on a music fade mid-phrase (>1s before file end, not on a section
+/// cue and not an ending kino's own ops made).
 pub fn check_end_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut out = Vec::new();
     for layer in &view.audio_layers {
@@ -1373,7 +1375,10 @@ pub fn check_end_on_fade(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findin
             continue;
         }
         let (_, end) = layer_span(layer, view.duration);
-        if (end - view.duration).abs() > 0.5 || !has_volume_fade_out(layer, end) {
+        if (end - view.duration).abs() > 0.5
+            || !has_volume_fade_out(layer, end)
+            || planned_ending(layer, end)
+        {
             continue;
         }
         let on_marker = view

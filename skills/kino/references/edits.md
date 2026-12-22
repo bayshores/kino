@@ -100,7 +100,7 @@ A second scene (from then on every op names its `scene`):
 
 ## Fonts
 
-- `library {topic:"fonts", search:"Roboto"}` finds a font (`"∞"`: by character; `"condensed heavy"`, `"slab"`, `"mono"`: by look; the answer names kino's own, foundry and Google families); `set_font` downloads it. A family you name comes
+- `library {topic:"fonts", search:"Roboto"}` finds a font (`"∞"`: by character; `"condensed heavy"`, `"slab"`, `"mono"`: by look; when no face matches every word, the nearest come first with the words each matches; the answer names kino's own, foundry and Google families); `set_font` downloads it. A family you name comes
   first (`search:"Anton condensed bold"` lists Anton first); a lone word like "big" is a look.
 - `set_font` refuses a font lacking a character; its `instead` (`edit {retry, fix:{"<n>":
   <instead>}}`) draws just those in another font.

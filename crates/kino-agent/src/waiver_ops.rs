@@ -2,11 +2,16 @@
 //! finding carries its ID, so `waive_check` and `unwaive_check` turn one into the other.
 
 use kino_anim::BACKGROUND_OWNER_ID;
-use kino_schema::Document;
+use kino_quality::{CheckReport, Finding};
+use kino_schema::{CheckWaiver, Document};
+use kino_store::{AgentCodes, AgentState};
 use serde_json::{Map, Value, json};
 
+use crate::AgentService;
+use crate::check::AUDIO_CRAFT_RULES;
+use crate::font_help::GLYPHS_RULE;
 use crate::inspect_lists::{Picked, glob_matches};
-use crate::refs::{RefKind, RefResolver};
+use crate::refs::{RefKind, RefResolver, ref_name};
 
 type Refused = (String, Vec<String>);
 
@@ -103,6 +108,134 @@ fn target_ids(
         return Err((problem.message, problem.suggestions));
     }
     Ok(globbed)
+}
+
+/// The waivers a gate of its own reads, which are no check rule's code.
+const GATE_WAIVERS: [&str; 8] = [
+    "ask_unmet",
+    "critique",
+    "needs",
+    "reference",
+    "review",
+    "spoiler",
+    "treatments",
+    "viewer",
+];
+/// Targets one line names.
+const MOST_TARGETS: usize = 8;
+
+/// A line for each target a waive_check of this edit names where no finding has its code: the
+/// waiver is saved and waives nothing, so it says where that code is now. A rule only a full
+/// check runs is judged by the last one kept, and not at all without one.
+pub(crate) fn idle_waivers(
+    svc: &AgentService,
+    (project_id, revision): (&str, u64),
+    doc: &Document,
+    state: &AgentState,
+    codes: &AgentCodes,
+    ops: &[Value],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut checked: Option<Vec<(CheckReport, Option<CheckReport>)>> = None;
+    for op in ops.iter().filter(|op| op["type"] == "waive_check") {
+        let code = op["code"].as_str().unwrap_or_default();
+        if GATE_WAIVERS.contains(&code) {
+            continue;
+        }
+        let reports = checked.get_or_insert_with(|| {
+            let facts = crate::check_facts::gather(svc, project_id, doc, state, None);
+            let real = crate::critique::real_edit(state, doc);
+            (doc.scenes.iter())
+                .filter_map(|scene| {
+                    let mut now = svc
+                        .cached_data_check(project_id, revision, doc, scene, None, &facts)
+                        .ok()?;
+                    crate::check::append_audio_craft_findings(svc, doc, scene, &mut now, real);
+                    Some((now, svc.last_full_check(project_id, &scene.id)))
+                })
+                .collect()
+        });
+        let data_rule = match kino_quality::rule_of(code) {
+            Some(rule) => !rule.needs_pixels && !rule.final_only,
+            None => AUDIO_CRAFT_RULES.contains(&code) || code == GLYPHS_RULE,
+        };
+        if !data_rule && reports.iter().any(|(_, full)| full.is_none()) {
+            continue;
+        }
+        let mut found = Vec::new();
+        for (now, full) in reports.iter() {
+            let report = if data_rule { Some(now) } else { full.as_ref() };
+            let Some(report) = report else { continue };
+            let hits = report.findings.iter().chain(&report.waived);
+            found.extend(
+                hits.filter(|f| f.rule == code)
+                    .map(|f| (f, &report.scene_id)),
+            );
+        }
+        let typed = match &op["target"] {
+            Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
+            one => Vec::from_iter(one.as_str()),
+        };
+        let idle: Vec<String> = typed
+            .into_iter()
+            .filter(|target| !found.iter().any(|(f, scene)| names(doc, scene, f, target)))
+            .map(|target| ref_name(target, codes))
+            .collect();
+        if idle.is_empty() {
+            continue;
+        }
+        let mut places: Vec<String> = Vec::new();
+        for (finding, scene) in &found {
+            let place = crate::check::finding_ref(finding, scene, codes);
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        let more = places.len().saturating_sub(MOST_TARGETS);
+        places.truncate(MOST_TARGETS);
+        let now = if places.is_empty() {
+            format!("no finding has {code} now")
+        } else {
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            format!("{code} is on {}{more}", places.join(", "))
+        };
+        lines.push(format!(
+            "waive_check {code} on {} waives nothing: {now}",
+            idle.join(", ")
+        ));
+    }
+    lines
+}
+
+/// Whether a waiver on `target` reaches the finding.
+fn names(doc: &Document, scene_id: &str, finding: &Finding, target: &str) -> bool {
+    let waiver = CheckWaiver {
+        code: finding.rule.clone(),
+        target: target.to_string(),
+        reason: String::new(),
+        detail: None,
+        extra: Default::default(),
+    };
+    let one = std::slice::from_ref(&waiver);
+    let Some(scene) = doc.scenes.iter().find(|scene| scene.id == scene_id) else {
+        return false;
+    };
+    if !kino_quality::waivers_for(finding, scene, one)
+        .used
+        .is_empty()
+    {
+        return true;
+    }
+    // An item inside a component copy answers to the layer and the copy it came from.
+    kino_quality::create_check_view(doc, scene_id, &Default::default()).is_ok_and(|view| {
+        !kino_quality::waivers_for(finding, &view, one)
+            .used
+            .is_empty()
+    })
 }
 
 #[cfg(test)]

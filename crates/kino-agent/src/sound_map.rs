@@ -861,7 +861,7 @@ fn music_block(svc: &AgentService, scene: &Scene) -> String {
         if layer.layer_type != LayerType::Audio
             || layer.src.is_empty()
             || maps.contains_key(&layer.src)
-            || layer.id.starts_with("sfx-")
+            || kino_audio_plan::common::is_effect(layer)
             || seen >= MOST_SONGS
         {
             continue;
