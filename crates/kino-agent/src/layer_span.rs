@@ -1,14 +1,26 @@
-//! When a new layer is on screen. A person says "this title from 1 s for 2 s"; the document says
-//! it with a Show and a Hide step (or, for a clip, with the time its media plays). `add_layer`
-//! takes the plain words and writes whichever fits the layer.
+//! When a layer is on screen. A person says "this title from 1 s for 2 s"; the document says it
+//! with a Show and a Hide step (or, for a clip, with the time its media plays). `add_layer` and
+//! `update_layer` take the plain words and write whichever fits the layer.
 
+use kino_anim::{effective_media_duration, has_media_play, retime_behavior, shown_range};
+use kino_schema::{Animation, Document, LayerType};
 use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::translate::time_from_text;
 
 const FROM: &[&str] = &["start", "startTime", "showAt", "at", "delay"];
 const UNTIL: &[&str] = &["end", "endTime", "hideAt", "until"];
 const LONG: &[&str] = &["duration", "dur"];
+
+/// Where a translated `update_layer` keeps the times it asks for, until `retime` sees the layer.
+const ASKED: &str = "onScreen";
+
+/// Two times this close are the same moment.
+const SAME: f64 = 0.02;
+
+/// The most animations a receipt line names.
+const NAMED: usize = 4;
 
 /// The Show and Hide steps `op` (an `add_layer`) asks for with its time words, taken out of `op`
 /// and `props`. A video or audio layer gets its media times instead, and no steps.
@@ -69,6 +81,265 @@ pub fn take(
     steps
 }
 
+/// The op that makes an empty scene long enough for the layer `ops` starts with, when its hide
+/// step (one of the next ops) comes after the scene's end.
+pub fn longer_scene(doc: &Document, ops: &[Value]) -> Option<(Value, String)> {
+    let (add, after) = ops
+        .split_first()
+        .filter(|(add, _)| add["type"] == "add_layer")?;
+    let scene = (doc.scenes.iter()).find(|s| add["sceneId"] == s.id.as_str())?;
+    if !scene.layers.is_empty() {
+        return None;
+    }
+    let end = after
+        .iter()
+        .take_while(|op| op["type"] == "add_animation")
+        .filter(|op| op["layerId"] == add["properties"]["id"])
+        .map(|op| {
+            if op["animation"].is_object() {
+                &op["animation"]
+            } else {
+                op
+            }
+        })
+        .filter(|step| step["kind"] == "hide")
+        .filter_map(|step| step["start"].as_f64())
+        .fold(0.0, f64::max);
+    (end > scene.duration).then(|| {
+        let op = json!({ "type": "update_scene", "sceneId": scene.id, "properties": { "duration": end } });
+        let note = format!(
+            "the scene is {} s long now (was {} s), for its only layer",
+            round(end),
+            round(scene.duration)
+        );
+        (op, note)
+    })
+}
+
+/// Takes the time words of an `update_layer` out of `op` and `props`, for `retime` to read once
+/// the layer is at hand.
+pub fn take_later(op: &mut Map<String, Value>, props: &mut Map<String, Value>) {
+    let mut asked = Map::new();
+    for (names, key) in [(FROM, "start"), (UNTIL, "end"), (LONG, "duration")] {
+        for name in names {
+            let Some(value) = [&*op, &*props]
+                .iter()
+                .find_map(|place| place.get(*name).and_then(seconds))
+            else {
+                continue;
+            };
+            op.remove(*name);
+            props.remove(*name);
+            asked.insert(key.into(), json!(value));
+            break;
+        }
+    }
+    if !asked.is_empty() {
+        op.insert(ASKED.into(), Value::Object(asked));
+    }
+}
+
+/// What an `update_layer` with new times becomes.
+pub struct Retimed {
+    /// The op that moves the layer in time.
+    pub times: Value,
+    /// The op's other properties, when it has any.
+    pub rest: Option<Value>,
+    pub note: String,
+}
+
+/// The times an `update_layer` asks for, on the layer as `doc` has it: its show and hide steps
+/// (or its media times) move, and the animations that started or ended with them move along.
+/// `None` when the op asks for no times.
+pub fn retime(doc: &Document, op: &Value) -> Option<Result<Retimed, String>> {
+    let asked = op.get(ASKED)?;
+    let id = op["layerId"].as_str().unwrap_or("");
+    let (scene, layer) = doc
+        .scenes
+        .iter()
+        .find_map(|s| Some((s, s.layers.iter().find(|l| l.id == id)?)))?;
+    let said = |key: &str| asked.get(key).and_then(Value::as_f64);
+    let plays = has_media_play(layer) || layer.layer_type == LayerType::Audio;
+    let steps = |show: bool| {
+        layer.animations.iter().any(|a| match a {
+            Animation::Show(_) => show && a.is_enabled(),
+            Animation::Hide(_) => !show && a.is_enabled(),
+            _ => false,
+        })
+    };
+    let (mut from, mut to) = if plays {
+        let end = layer.media_start + effective_media_duration(layer);
+        (layer.media_start, end.min(scene.duration))
+    } else {
+        shown_range(layer, scene.duration).unwrap_or((0.0, scene.duration))
+    };
+    // Without a step, the entrance and the exit say when the layer comes and goes.
+    let (mut opens, mut closes) = (plays || steps(true), plays || steps(false));
+    if !opens
+        && let Some(first) = (layer.animations.iter())
+            .filter(|a| matches!(a, Animation::In(_)))
+            .map(Animation::start)
+            .reduce(f64::min)
+    {
+        (from, opens) = (first, true);
+    }
+    if !closes
+        && let Some(last) = (layer.animations.iter())
+            .filter(|a| matches!(a, Animation::Out(_)))
+            .map(end_of)
+            .reduce(f64::max)
+    {
+        (to, closes) = (last, true);
+    }
+    let start = said("start").unwrap_or(from).max(0.0);
+    let slide = start - from;
+    let end = said("end")
+        .or(said("duration").map(|long| start + long))
+        .or(closes.then_some(to + slide));
+    if end.is_some_and(|end| end <= start) {
+        return Some(Err(format!(
+            "{} would end at {} s, before it starts at {} s: give duration, or an end after start.",
+            layer.name,
+            round(end.unwrap_or(0.0)),
+            round(start)
+        )));
+    }
+    let mut next = layer.clone();
+    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    for animation in &mut next.animations {
+        let (was, was_end) = (animation.start(), end_of(animation));
+        let at_start = (was - from).abs() < SAME;
+        let at_end = (was_end - to).abs() < SAME;
+        let leaves = matches!(animation, Animation::Out(_)) && at_end;
+        match end {
+            Some(end) if at_start && at_end && was_end > was => {
+                set_times(animation, start, Some(end - start));
+            }
+            Some(end) if (at_end && !at_start) || leaves => {
+                set_times(animation, (was + end - to).max(start), None);
+            }
+            // A layer that was simply always there may hold animations timed to the scene.
+            _ if at_start || opens || was < start => {
+                set_times(animation, (was + slide).max(0.0), None);
+            }
+            _ => {}
+        }
+        if !matches!(animation, Animation::Show(_) | Animation::Hide(_)) {
+            let same = animation.start() == was && end_of(animation) == was_end;
+            let list = if same { &mut kept } else { &mut moved };
+            list.push(animation.name().to_string());
+        }
+    }
+    let mut props = Map::new();
+    if plays {
+        props.insert("mediaStart".into(), json!(round(start)));
+        if said("end").is_some() || said("duration").is_some() {
+            let long = end.unwrap_or(to) - start;
+            props.insert("mediaDuration".into(), json!(round(long)));
+        }
+    } else {
+        let step = |kind: &str, name: &str, at: f64| {
+            serde_json::from_value::<Animation>(json!({
+                "id": format!("anim-{}", &Uuid::new_v4().to_string()[..8]),
+                "kind": kind, "name": name, "start": round(at)
+            }))
+            .ok()
+        };
+        let shown = |layer: &kino_schema::Layer| {
+            shown_range(layer, scene.duration).unwrap_or((0.0, scene.duration))
+        };
+        if (shown(&next).0 - start).abs() >= SAME {
+            next.animations.extend(step("show", "Show", start));
+        }
+        if let Some(end) = end
+            && (end - scene.duration).abs() >= SAME
+            && (shown(&next).1 - end).abs() >= SAME
+        {
+            next.animations.extend(step("hide", "Hide", end));
+        }
+    }
+    if next.animations != layer.animations {
+        props.insert("animations".into(), json!(next.animations));
+    }
+    let rest = op["properties"].as_object().filter(|p| !p.is_empty());
+    let rest = rest.map(|_| {
+        let mut rest = op.clone();
+        if let Some(rest) = rest.as_object_mut() {
+            rest.remove(ASKED);
+        }
+        rest
+    });
+    let mut note = format!(
+        "{} {} {}-{} s (was {}-{} s)",
+        layer.name,
+        if plays { "plays" } else { "is on screen" },
+        round(start),
+        round(end.unwrap_or(scene.duration)),
+        round(from),
+        round(to)
+    );
+    for (names, what) in [(moved, "moved with it"), (kept, "not moved")] {
+        if !names.is_empty() {
+            note.push_str(&format!("; {what}: {}", short_list(&names)));
+        }
+    }
+    Some(Ok(Retimed {
+        times: json!({ "type": "update_layer", "sceneId": scene.id, "layerId": id, "properties": props }),
+        rest,
+        note,
+    }))
+}
+
+fn short_list(names: &[String]) -> String {
+    let more = names.len().saturating_sub(NAMED);
+    let shown = names[..names.len() - more].join(", ");
+    if more == 0 {
+        shown
+    } else {
+        format!("{shown} +{more}")
+    }
+}
+
+/// When an animation is over, in scene seconds: its start, for one that takes no time.
+pub(crate) fn end_of(animation: &Animation) -> f64 {
+    animation.start()
+        + match animation {
+            Animation::In(a) | Animation::Out(a) | Animation::Custom(a) => a.duration,
+            Animation::Effect(a) => a.duration,
+            Animation::Counter(a) => a.duration,
+            Animation::Composed(group) => group.animations.iter().map(end_of).fold(0.0, f64::max),
+            Animation::Hide(_) | Animation::Show(_) | Animation::ChangeText(_) => 0.0,
+        }
+}
+
+fn set_times(animation: &mut Animation, start: f64, duration: Option<f64>) {
+    let start = round(start);
+    let long = duration.map(round);
+    match animation {
+        Animation::In(a) | Animation::Out(a) | Animation::Custom(a) => {
+            a.start = start;
+            if let Some(long) = long {
+                a.behavior = (a.behavior.as_ref()).map(|b| retime_behavior(b, a.duration, long));
+                a.duration = long;
+            }
+        }
+        Animation::Effect(a) => {
+            a.start = start;
+            if let Some(long) = long {
+                a.behavior = (a.behavior.as_ref()).map(|b| retime_behavior(b, a.duration, long));
+                a.duration = long;
+            }
+        }
+        Animation::Counter(a) => {
+            a.start = start;
+            a.duration = long.unwrap_or(a.duration);
+        }
+        Animation::Hide(a) | Animation::Show(a) => a.start = start,
+        Animation::ChangeText(a) => a.start = start,
+        Animation::Composed(a) => a.start = start,
+    }
+}
+
 fn seconds(value: &Value) -> Option<f64> {
     value.as_f64().or_else(|| {
         value
@@ -124,5 +395,66 @@ mod tests {
         assert!(steps.is_empty());
         assert_eq!(props, json!({ "mediaStart": 1.0, "mediaDuration": 2.0 }));
         assert!(took(json!({ "layerType": "text" })).0.is_empty());
+    }
+
+    #[test]
+    fn a_layer_already_there_moves_in_time_with_what_started_and_ended_with_it() {
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 15.0;
+        let mut water = kino_schema::create_layer_with_id(LayerType::Rectangle, "water");
+        water.name = "water".into();
+        water.animations = serde_json::from_value(json!([
+            { "kind": "show", "id": "s", "name": "Show", "start": 2 },
+            { "kind": "hide", "id": "h", "name": "Hide", "start": 5 },
+            { "kind": "in", "id": "in", "name": "Fade", "start": 2, "duration": 0.5,
+              "easing": "ease-out", "from": { "opacity": 0 }, "to": { "opacity": 1 } },
+            { "kind": "effect", "id": "p", "name": "Waves", "effect": "program", "start": 2,
+              "duration": 3, "easing": "linear", "code": "x" },
+        ]))
+        .expect("animations");
+        let mut clip = kino_schema::create_layer_with_id(LayerType::Video, "clip");
+        clip.src = "/api/media/a.mp4".into();
+        clip.media_duration = 3.0;
+        let plain = kino_schema::create_layer_with_id(LayerType::Rectangle, "plain");
+        doc.scenes[0].layers.extend([water, clip, plain]);
+        let asked = |layer: &str, words: Value| {
+            let mut op = words.as_object().cloned().expect("words");
+            take_later(&mut op, &mut Map::new());
+            op.insert("layerId".into(), json!(layer));
+            let done = retime(&doc, &Value::Object(op)).expect("times are asked for");
+            done.map(|done| (done.times["properties"].clone(), done.note))
+        };
+        let times = |props: &Value| -> Vec<(String, f64, f64)> {
+            let list: Vec<Animation> =
+                serde_json::from_value(props["animations"].clone()).expect("a list");
+            let row = |a: &Animation| (a.kind_str().to_string(), a.start(), end_of(a));
+            list.iter().map(row).collect()
+        };
+        let row = |kind: &str, from: f64, to: f64| (kind.to_string(), from, to);
+
+        let (props, note) = asked("water", json!({ "start": 6.4, "duration": 4.4 })).expect("ok");
+        assert_eq!(
+            times(&props),
+            [
+                row("show", 6.4, 6.4),
+                row("hide", 10.8, 10.8),
+                row("in", 6.4, 6.9),
+                row("effect", 6.4, 10.8)
+            ]
+        );
+        assert_eq!(
+            note,
+            "water is on screen 6.4-10.8 s (was 2-5 s); moved with it: Fade, Waves"
+        );
+        // A layer that was always there gets the steps it had none of.
+        let (props, _) = asked("plain", json!({ "startTime": 1, "end": "3s" })).expect("ok");
+        assert_eq!(
+            times(&props),
+            [row("show", 1.0, 1.0), row("hide", 3.0, 3.0)]
+        );
+        // A clip has times of its own.
+        let (props, _) = asked("clip", json!({ "start": 4, "duration": 2 })).expect("ok");
+        assert_eq!(props, json!({ "mediaStart": 4.0, "mediaDuration": 2.0 }));
+        assert!(asked("water", json!({ "start": 3, "end": 2 })).is_err());
     }
 }

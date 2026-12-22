@@ -723,6 +723,8 @@ pub(crate) enum DropWhy {
     WouldAdd(String, Option<String>),
     /// It did not reduce the scene's net blocking findings.
     NoBlockerDrop,
+    /// The time for one call's fixes ran out first.
+    NoTime,
 }
 
 /// The "not applied" lines of `dropped`, named as the agent names things (each `rule ref: why`).
@@ -745,6 +747,10 @@ pub(crate) fn dropped_lines(
                     format!("it would add {cause} on {}", name_of(on.as_deref()))
                 }
                 DropWhy::NoBlockerDrop => "it did not reduce blocking findings".to_string(),
+                DropWhy::NoTime => format!(
+                    "not tried yet ({} s went to the others); check {{fix:\"auto\"}} again goes on",
+                    crate::footage_compose::FIX_TIME.as_secs()
+                ),
             };
             format!("{rule} {}: {reason}", name_of(id.as_deref()))
         })
@@ -1016,7 +1022,16 @@ pub(crate) fn trial_fixes(
     let mut dropped = Vec::new();
     let mut reports = Vec::with_capacity(scene_ids.len());
     let mut used_pixels = false;
-    for scene_id in scene_ids {
+    let until = std::time::Instant::now() + crate::footage_compose::FIX_TIME;
+    for (index, scene_id) in scene_ids.iter().enumerate() {
+        if index > 0 && std::time::Instant::now() >= until {
+            dropped.push((
+                "fixes in".to_string(),
+                Some(scene_id.clone()),
+                DropWhy::NoTime,
+            ));
+            continue;
+        }
         let Ok(outcome) = crate::footage_compose::run_grouped_auto_fixes(
             current.clone(),
             scene_id,
@@ -1028,6 +1043,7 @@ pub(crate) fn trial_fixes(
             skip_ops,
             real,
             use_pixels,
+            until,
         ) else {
             continue;
         };
@@ -1043,6 +1059,7 @@ pub(crate) fn trial_fixes(
                     DropWhy::WouldAdd(rule, target)
                 }
                 crate::footage_compose::GroupedDropReason::NoBlockerDrop => DropWhy::NoBlockerDrop,
+                crate::footage_compose::GroupedDropReason::NoTime => DropWhy::NoTime,
             };
             dropped.push((drop.rule, drop.target_id, reason));
         }

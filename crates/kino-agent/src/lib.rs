@@ -908,6 +908,43 @@ mod tests {
         let ids = json!({ "note": layer("note").id, "tag": layer("tag").id });
         assert_eq!(program["inputs"], ids, "{program}");
 
+        // A group made as a layer, an empty scene made as long as its layer, a layer moved in
+        // time, and a group read by a program with everything in it hidden.
+        let send = async |ops: Value| {
+            let input = json!({ "project": pid, "ops": ops });
+            let caller = CallerContext::for_channel("test");
+            svc.call(ToolVerb::Edit, input, caller).await.expect("edit")
+        };
+        let said = send(json!([
+            { "op": "add_scene", "name": "water", "properties": { "id": "water", "duration": 5 } },
+            { "op": "add_layer", "scene": "water", "layerType": "text", "name": "drop", "duration": 15,
+              "properties": { "text": "drop", "x": 200, "y": 100, "visible": false } },
+            { "op": "add_layer", "scene": "water", "layerType": "text", "name": "drip",
+              "properties": { "text": "drip", "x": 200, "y": 300, "visible": false } },
+            { "op": "add_layer", "scene": "water", "layerType": "group", "name": "words",
+              "properties": { "children": ["drop", "drip"], "opacity": 0.5 } },
+            { "op": "update_layer", "layer": "drop", "properties": { "x": 10, "y": 20 } },
+            { "op": "update_layer", "layer": "drop", "start": 2, "duration": 3 },
+            { "op": "add_layer", "scene": "water", "layerType": "rectangle", "name": "sea" },
+            { "op": "add_animation", "layer": "sea", "effect": "program", "start": 0, "duration": 5,
+              "inputs": { "words": "words" }, "code": "//! input words\nfn paint(uv: vec2f) -> vec4f { return words(uv); }" },
+        ]))
+        .await;
+        for line in [
+            "the scene is 15 s long now (was 5 s)",
+            "drop is on screen 2-5 s (was 0-15 s)",
+            "add_layer group with children -> group_layers",
+            "drop is inside the group words, so its x and y count from the group's corner: in the frame it is at 210, 120",
+            "words is read by a program but draws nothing",
+        ] {
+            assert!(said.text.contains(line), "{line}: {}", said.text);
+        }
+        let look = json!({ "project": pid, "targets": ["drop"] });
+        let listed = svc.call(ToolVerb::Inspect, look, CallerContext::for_channel("test"));
+        let listed = listed.await.expect("inspect").text;
+        assert!(listed.contains("2 animations:"), "{listed}");
+        assert!(listed.contains("Hide (hide) at 5 s"), "{listed}");
+
         // A shared piece that changes in a later edit changes the program, and is read back alone.
         let new = json!([{ "op": "set_code", "name": "ink", "code": "fn ink(c: vec4f) -> vec4f { return c * 0.5; }" }]);
         for (verb, input, says) in [
@@ -920,6 +957,11 @@ mod tests {
                 ToolVerb::Inspect,
                 json!({ "project": pid, "targets": ["code:ink"] }),
                 "return c * 0.5;",
+            ),
+            (
+                ToolVerb::Library,
+                json!({ "topic": "op", "name": "velocity" }),
+                "\"op\":\"move\"",
             ),
         ] {
             let answer = svc
@@ -1559,7 +1601,7 @@ mod tests {
         let timed = edit_call(
             &svc,
             json!({ "project": pid, "ops": [
-                { "op": "update_layer", "layer": "Title", "properties": { "startTime": 3 } }
+                { "op": "update_layers", "layers": ["Title"], "properties": { "startTime": 3 } }
             ] }),
         )
         .await;
@@ -1610,7 +1652,7 @@ mod tests {
         let ops_for = |name: &str| {
             json!([
                 { "op": "add_rect", "name": name, "width": 200, "height": 100 },
-                { "op": "update_layer", "layer": name, "properties": { "startTime": 3 } }
+                { "op": "update_layers", "layers": [name], "properties": { "startTime": 3 } }
             ])
         };
         let two_ops = ops_for("Card");
@@ -1621,7 +1663,7 @@ mod tests {
         let code = bad.data["retryId"].as_str().expect("retryId").to_string();
         assert_eq!(
             bad.next.as_deref(),
-            Some(r#"library {"topic":"op","name":"update_layer"}"#)
+            Some(r#"library {"topic":"op","name":"update_layers"}"#)
         );
         // The `kino` command is a new process for every call, so the retry uses a new service.
         let fixed = edit_call(

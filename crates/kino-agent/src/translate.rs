@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use kino_anim::effects::{effect_definition, effects};
 use kino_anim::{PRESETS, PROGRAM_EFFECT, preset_definitions};
+use kino_blocks::scene::moves::sheet_named;
 use kino_ops::ENGINE_OPERATION_TYPES;
 use kino_schema::{Document, EasingSpec};
 use serde_json::{Map, Value, json};
@@ -159,44 +160,55 @@ fn non_bool_text_alias_error(
     None
 }
 
+/// Words that say when: never a slip for a field that says anything else.
+pub(crate) const WHEN_WORDS: &[&str] = &[
+    "start",
+    "startTime",
+    "end",
+    "endTime",
+    "duration",
+    "dur",
+    "delay",
+    "at",
+    "until",
+    "appear",
+    "disappear",
+    "showAt",
+    "hideAt",
+    "show",
+    "hide",
+];
+
 /// A fix is filled in only for a word that was probably meant: most letters are the same.
 fn looks_like(bad: &str, good: &str) -> bool {
     let (bad, good) = (bad.to_ascii_lowercase(), good.to_ascii_lowercase());
-    let longest = bad.len().max(good.len());
-    bad.contains(&good) || good.contains(&bad) || strsim::osa_distance(&bad, &good) * 2 <= longest
+    let (longest, shortest) = (bad.len().max(good.len()), bad.len().min(good.len()));
+    let within = (bad.contains(&good) || good.contains(&bad)) && shortest * 3 >= longest;
+    within || strsim::osa_distance(&bad, &good) * 3 <= longest
+}
+
+/// The patch `{ bad: null, good: value }`, when `bad` is surely `good` misspelled and the value
+/// is one `good` can hold.
+fn rename_patch(bad: String, good: &str, value: Value) -> Option<Map<String, Value>> {
+    let fits = good != "animations"
+        && !WHEN_WORDS.contains(&bad.as_str())
+        && looks_like(&bad, good)
+        && value_compatible_with_property(good, &value);
+    fits.then(|| {
+        let mut patch = Map::new();
+        patch.insert(bad, Value::Null);
+        patch.insert(good.to_string(), value);
+        patch
+    })
 }
 
 /// Build a `properties` rename patch `{ properties: { bad: null, good: val } }` when both the
 /// unknown property name and a closest real property name are known.
 fn property_rename_fix(props: &Map<String, Value>, suggestions: &[String]) -> Option<Value> {
-    const TIMING_WORDS: &[&str] = &[
-        "start",
-        "startTime",
-        "end",
-        "endTime",
-        "duration",
-        "delay",
-        "at",
-        "appear",
-        "disappear",
-        "showAt",
-        "hideAt",
-        "show",
-        "hide",
-    ];
     let good = suggestions.first()?;
     let bad = unknown_layer_properties(props).into_iter().next()?;
-    if good == "animations" || TIMING_WORDS.contains(&bad.as_str()) {
-        return None;
-    }
-    let orig = props.get(&bad)?.clone();
-    if !looks_like(&bad, good) || !value_compatible_with_property(good, &orig) {
-        return None;
-    }
-    let mut inner = Map::new();
-    inner.insert(bad, Value::Null);
-    inner.insert(good.clone(), orig);
-    Some(json!({ "properties": inner }))
+    let value = props.get(&bad)?.clone();
+    rename_patch(bad, good, value).map(|patch| json!({ "properties": patch }))
 }
 
 /// Build an op-field rename patch `{ bad: null, good: val }` when both are known.
@@ -207,14 +219,8 @@ fn op_field_rename_fix(
 ) -> Option<Value> {
     let good = suggestions.first()?;
     let bad = unknown_op_fields(op_type, op).into_iter().next()?;
-    let orig = op.get(&bad)?.clone();
-    if !looks_like(&bad, good) || !value_compatible_with_property(good, &orig) {
-        return None;
-    }
-    let mut patch = Map::new();
-    patch.insert(bad, Value::Null);
-    patch.insert(good.clone(), orig);
-    Some(Value::Object(patch))
+    let value = op.get(&bad)?.clone();
+    rename_patch(bad, good, value).map(Value::Object)
 }
 
 /// Error returned when an operation cannot be auto-repaired.
@@ -1468,6 +1474,63 @@ fn new_animation_id() -> String {
     format!("anim-{}", &Uuid::new_v4().to_string()[..8])
 }
 
+/// `add_layer {layerType:"group", children:[...]}` is `group_layers`, then what else it sets.
+/// The group's place and size come from its layers.
+fn group_of_children(obj: &Map<String, Value>, fixes: &mut Vec<String>) -> Option<Vec<Value>> {
+    let mut rest = obj.clone();
+    let mut props = match rest.remove("properties") {
+        Some(Value::Object(props)) => props,
+        _ => Map::new(),
+    };
+    let mut take = |key: &str| rest.remove(key).or(props.remove(key));
+    let children = ["children", "layers", "layerIds"]
+        .iter()
+        .filter_map(|key| take(key))
+        .find(|list| list.as_array().is_some_and(|l| !l.is_empty()))?;
+    let name = take("name");
+    let id = (take("groupId").or(take("id")))
+        .filter(Value::is_string)
+        .unwrap_or_else(|| json!(Uuid::new_v4().to_string()));
+    let animations = take("animations");
+    let place = ["x", "y", "width", "height"].map(&mut take);
+    for key in ["type", "layerType", "sceneId", "scene"] {
+        rest.remove(key);
+    }
+    let scene = obj.get("sceneId").or(obj.get("scene"));
+    let op = |kind: &str, mut fields: Map<String, Value>| {
+        fields.insert("type".into(), json!(kind));
+        if let Some(scene) = scene {
+            fields.insert("sceneId".into(), scene.clone());
+        }
+        Value::Object(fields)
+    };
+    let mut group = Map::from_iter([
+        ("layerIds".to_string(), children),
+        ("groupId".to_string(), id.clone()),
+    ]);
+    group.extend(name.map(|name| ("name".to_string(), name)));
+    let mut ops = vec![op("group_layers", group)];
+    props.extend(rest);
+    if !props.is_empty() {
+        props.insert("layerId".into(), id.clone());
+        ops.push(op("update_layer", props));
+    }
+    for animation in animations.iter().filter_map(Value::as_array).flatten() {
+        let mut fields = animation.as_object().cloned().unwrap_or_default();
+        fields.insert("layerId".into(), id.clone());
+        ops.push(op("add_animation", fields));
+    }
+    fixes.push(format!(
+        "add_layer group with children -> group_layers{}",
+        if place.iter().any(Option::is_some) {
+            " (its place and size come from its layers)"
+        } else {
+            ""
+        }
+    ));
+    Some(ops)
+}
+
 /// Reshape one raw agent op (aliases, nested `layer:{...}`, fanout over `layers:[...]`).
 fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Value> {
     let Some(orig) = raw.as_object() else {
@@ -1526,6 +1589,10 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                 Value::String("update_layer".to_string()),
             );
             fixes.push("op move_layer -> update_layer".to_string());
+        } else if let Some(sheet) = sheet_named(&snake.replace('_', "-")) {
+            obj.insert("type".to_string(), json!("move"));
+            obj.insert("name".to_string(), json!(sheet.name));
+            fixes.push(format!("op {name} -> move {{name:\"{}\"}}", sheet.name));
         }
     }
 
@@ -1607,6 +1674,13 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
                 fixes.push(format!("inferred layerType \"{lt}\""));
             }
         }
+    }
+
+    if op_type == "add_layer"
+        && obj.get("layerType").and_then(Value::as_str) == Some("group")
+        && let Some(ops) = group_of_children(&obj, fixes)
+    {
+        return ops;
     }
 
     // `reorder_layer {layer | layers, above | below: <layer>}` is move_layers next to a layer.
@@ -1987,8 +2061,10 @@ fn translate_one_op(
             Some(format!("Did you mean {}?", near.join(", ")))
         };
         // Another op's name alone would keep the fields written for the unknown one.
-        let suggested_fix =
-            (near.first().filter(|_| setters.is_empty())).map(|s| json!({ "op": s }));
+        let suggested_fix = (near
+            .first()
+            .filter(|s| setters.is_empty() && looks_like(&op_type, s)))
+        .map(|s| json!({ "op": s }));
         return Err(TranslationError {
             index: raw_idx,
             op_type: Some(op_type.clone()),
@@ -2163,10 +2239,12 @@ fn translate_one_op(
         let keep_top: &[&str] = if op_type == "add_layer" {
             &["type", "sceneId", "layerId", "layerType", "animations"]
         } else {
-            &["type", "sceneId", "layerId", "layerType"]
+            &["type", "sceneId", "layerId", "layerType", "onScreen"]
         };
         if op_type == "add_layer" {
             trailing_animations = layer_span::take(&mut obj, &mut props, fixes);
+        } else {
+            layer_span::take_later(&mut obj, &mut props);
         }
         let extra_keys: Vec<String> = obj
             .keys()
@@ -2219,16 +2297,15 @@ fn translate_one_op(
                 } else {
                     format!(" Did you mean {}?", near.join(", "))
                 };
-                let suggested_fix =
-                    near.first()
-                        .filter(|good| looks_like(&k, good))
-                        .and_then(|good| {
-                            let orig = obj.get(&k)?.clone();
-                            let mut patch = Map::new();
-                            patch.insert(k.clone(), Value::Null);
-                            patch.insert(good.clone(), orig);
-                            Some(Value::Object(patch))
-                        });
+                // Without a name that was surely meant, the ready-made retry leaves the field out.
+                let suggested_fix = obj.get(&k).cloned().map(|value| {
+                    let renamed = near.first().and_then(|g| rename_patch(k.clone(), g, value));
+                    Value::Object(renamed.unwrap_or_else(|| {
+                        let mut dropped = Map::new();
+                        dropped.insert(k.clone(), Value::Null);
+                        dropped
+                    }))
+                });
                 return Err(TranslationError {
                     index: raw_idx,
                     op_type: Some(op_type.clone()),
@@ -2964,6 +3041,36 @@ mod tests {
             property_rename_fix(&other_props, &["animations".to_string()]),
             None
         );
+
+        // A move's own name is the move op.
+        let ramp = json!({ "op": "velocity", "layer": "L1", "at": 0, "speeds": [3, 0.3], "times": [0, 1] });
+        let mut move_resolver = RefResolver::new(&doc, &codes);
+        let ramp = translate_operations_all(&doc, &mut move_resolver, "s1", &[ramp]);
+        let ramp = &ramp.expect("a move").operations[0];
+        assert_eq!(
+            (&ramp["type"], &ramp["name"]),
+            (&json!("move"), &json!("velocity"))
+        );
+
+        // A field is renamed only to one that means the same: never a duration to a rotation.
+        let ratio = json!({ "op": "add_layer", "layerType": "text", "text": "Hi", "ratio": 4.4 });
+        let mut far_resolver = RefResolver::new(&doc, &codes);
+        let far = translate_operations_all(&doc, &mut far_resolver, "s1", &[ratio])
+            .expect_err("not a field");
+        assert_eq!(far[0].suggested_fix, Some(json!({ "ratio": null })));
+        assert!(rename_patch("duration".into(), "rotation", json!(4.4)).is_none());
+        assert!(!looks_like("durations", "rotation"));
+
+        // A layer that is there takes the same words, kept for when the layer is at hand.
+        let mut late_resolver = RefResolver::new(&doc, &codes);
+        let late = json!({ "op": "update_layer", "layer": "L1", "start": 6.4, "duration": 4.4 });
+        let late = translate_operations_all(&doc, &mut late_resolver, "s1", &[late])
+            .expect("times on a layer that is there");
+        assert_eq!(
+            late.operations[0]["onScreen"],
+            json!({ "start": 6.4, "duration": 4.4 })
+        );
+        assert_eq!(late.operations[0]["properties"], json!({}));
 
         // A new layer's time on screen becomes a show and a hide step.
         let mut at_resolver = RefResolver::new(&doc, &codes);

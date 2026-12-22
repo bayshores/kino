@@ -20,7 +20,7 @@ use crate::doc_ops::{expand_doc_op, is_doc_op};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
 use crate::scene_ops::{SceneBuilder, is_scene_op, picked_families};
 use crate::stage_media::StageMedia;
-use crate::translate::translate_operations_all;
+use crate::translate::{WHEN_WORDS, translate_operations_all};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// How many refused edits are kept, and how large their file may grow: the oldest go first.
@@ -286,13 +286,11 @@ fn apply_fix(
                             // Merge `properties` patches without wiping untouched valid keys; strip
                             // pre-existing invalid layer property names so retrying with a valid
                             // replacement succeeds without explicitly passing `badKey: null`.
-                            let is_layer_op = matches!(
-                                patched
-                                    .get("op")
-                                    .or_else(|| patched.get("type"))
-                                    .and_then(Value::as_str),
-                                Some("add_layer" | "update_layer")
-                            );
+                            let kind = (patched.get("op"))
+                                .or_else(|| patched.get("type"))
+                                .and_then(Value::as_str);
+                            let takes_times = matches!(kind, Some("add_layer" | "update_layer"));
+                            let is_layer_op = takes_times || kind == Some("update_layers");
                             if let Some(existing_props) =
                                 patched.get_mut("properties").and_then(Value::as_object_mut)
                             {
@@ -300,7 +298,9 @@ fn apply_fix(
                                     for bad in
                                         crate::op_fields::unknown_layer_properties(existing_props)
                                     {
-                                        existing_props.remove(&bad);
+                                        if !(takes_times && WHEN_WORDS.contains(&bad.as_str())) {
+                                            existing_props.remove(&bad);
+                                        }
                                     }
                                 }
                                 for (pk, pv) in patch_props {
@@ -817,6 +817,48 @@ pub(crate) async fn apply_agent_ops_all(
             );
             continue;
         }
+        if let Some((longer, note)) =
+            crate::layer_span::longer_scene(&working_doc, &operations[idx..])
+            && let Ok(applied) =
+                apply_operations(&working_doc, std::slice::from_ref(&longer), &op_ctx)
+        {
+            working_doc = applied.document;
+            engine_ops_applied.push(longer);
+            block_notes.push(note);
+        }
+        // `update_layer {start, duration}` moves the layer in time first, then sets the rest.
+        let rest;
+        let op = match crate::layer_span::retime(&working_doc, op) {
+            None => op,
+            Some(retimed) => {
+                let applied = retimed.and_then(|retimed| {
+                    apply_operations(&working_doc, std::slice::from_ref(&retimed.times), &op_ctx)
+                        .map(|applied| (retimed, applied))
+                        .map_err(|e| e.to_string())
+                });
+                match applied {
+                    Ok((retimed, applied)) => {
+                        working_doc = applied.document;
+                        engine_ops_applied.push(retimed.times);
+                        block_notes.push(retimed.note);
+                        let Some(more) = retimed.rest else {
+                            continue;
+                        };
+                        rest = more;
+                        &rest
+                    }
+                    Err(message) => {
+                        record_refusal(
+                            &mut refusals,
+                            &mut failed_ids,
+                            refuse("op_failed", number, op_type, message),
+                            op,
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
         if is_doc_op(op_type) || is_scene_op(op_type) {
             if op_type != "pick_variant" && font_registry.is_none() {
                 let mut fonts = svc.base_fonts();
@@ -1777,6 +1819,7 @@ pub async fn handle_edit(
         &working_doc,
         &translated.operations,
     ));
+    block_notes.extend(kino_ops::empty_inputs(&entry.document, &working_doc));
     // A face this edit named that is not loaded: the face drawn now and the one call that loads
     // it, said here rather than first at the render; a face held here, or one kino's font catalog
     // has at exactly that weight, is set at once (`faceAtCallNotes`).
@@ -2205,21 +2248,7 @@ pub async fn handle_edit(
 }
 
 fn anim_duration(anim: &kino_schema::Animation) -> f64 {
-    match anim {
-        kino_schema::Animation::In(a)
-        | kino_schema::Animation::Out(a)
-        | kino_schema::Animation::Custom(a) => a.duration,
-        kino_schema::Animation::Counter(a) => a.duration,
-        kino_schema::Animation::Composed(a) => a
-            .animations
-            .iter()
-            .map(|child| (child.start() + anim_duration(child)) - a.start)
-            .fold(0.0_f64, f64::max),
-        kino_schema::Animation::Effect(a) => a.duration,
-        kino_schema::Animation::Hide(_)
-        | kino_schema::Animation::Show(_)
-        | kino_schema::Animation::ChangeText(_) => 0.0,
-    }
+    crate::layer_span::end_of(anim) - anim.start()
 }
 
 fn anim_label(anim: &kino_schema::Animation) -> String {
@@ -2543,7 +2572,7 @@ mod tests {
         let parsed: Value = serde_json::from_str(args).expect("valid json next");
         assert!(parsed.is_object());
 
-        // 3. When suggested_fix is None, refusal must NOT emit an infinite empty retry loop.
+        // 3. A field like no other is dropped by the retry: never an empty retry loop.
         let no_fix = handle_edit(
             &svc,
             &json!({
@@ -2556,9 +2585,9 @@ mod tests {
         .expect("refused unknown field");
         assert!(!no_fix.ok);
         let no_fix_next = no_fix.next.as_deref().expect("no_fix next");
-        assert_eq!(
-            no_fix_next, "library {\"topic\":\"op\",\"name\":\"add_layer\"}",
-            "must guide to op docs instead of empty retry loop"
+        assert!(
+            no_fix_next.ends_with("\"fix\":{\"0\":{\"qqqqqqqq\":null}}}"),
+            "{no_fix_next}"
         );
 
         // 4. `type` beside the op's name is the layer's type.
@@ -2629,7 +2658,7 @@ mod tests {
         let with_bad_prop = vec![json!({
             "op": "update_layer",
             "layer": "L1",
-            "properties": { "startTime": 3, "fill": "#ffffff" }
+            "properties": { "startTime": 3, "glowiness": 3, "fill": "#ffffff" }
         })];
         let (repaired, _) = apply_fix(
             &with_bad_prop,
@@ -2638,7 +2667,12 @@ mod tests {
             "E1",
         )
         .expect("repair invalid layer property");
-        assert!(repaired[0]["properties"].get("startTime").is_none());
+        assert!(repaired[0]["properties"].get("glowiness").is_none());
+        assert_eq!(
+            repaired[0]["properties"]["startTime"],
+            json!(3),
+            "a time it takes"
+        );
         assert_eq!(repaired[0]["properties"]["fill"], json!("#ffffff"));
         assert_eq!(repaired[0]["properties"]["opacity"], json!(0.5));
         assert_eq!(repaired[0]["properties"]["bogus"], json!(1));

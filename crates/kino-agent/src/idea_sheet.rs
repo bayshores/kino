@@ -518,7 +518,9 @@ pub(crate) async fn look_ideas(
                     refused.push((name, "deletes the scene".to_string()));
                     continue;
                 };
-                let seconds = one["seconds"].as_f64().filter(|s| *s > 0.0);
+                let seconds = [one, input]
+                    .iter()
+                    .find_map(|from| from["seconds"].as_f64().filter(|s| *s > 0.0));
                 let times = moments(&made, drawn, &doc, seconds);
                 ideas.push(Idea {
                     name,

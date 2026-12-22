@@ -1479,6 +1479,13 @@ fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError
                 return Ok(ToolResponse::ok(data, text)
                     .with_next(format!("library {{topic:\"op\", name:\"{first}\"}}")));
             }
+            // The guides name moves beside ops; its sheet has the call.
+            if sheet_named(wanted).is_some() {
+                return Ok(ToolResponse::ok(
+                    json!({ "topic": "moves", "move": wanted }),
+                    moves_library_text(Some(wanted)).unwrap_or_default(),
+                ));
+            }
             let near = closest(wanted, &all_ops, 3);
             let hint = if near.is_empty() {
                 String::new()

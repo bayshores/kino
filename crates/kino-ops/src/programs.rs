@@ -79,6 +79,46 @@ fn compiles(code: &str, layer: &Layer) -> Result<Arc<Header>, OpsError> {
     kino_program::check(code).map_err(|e| problem(format!("The program on {}: {e}", layer.name)))
 }
 
+/// The missing `//! input` line, when the name the code does not know is an input it was given or
+/// a layer of the scene.
+fn undeclared_input(
+    said: &str,
+    inputs: &BTreeMap<String, String>,
+    layers: &[Layer],
+) -> Option<String> {
+    let name = said
+        .split_once("no definition in scope for identifier: `")?
+        .1
+        .split('`')
+        .next()?;
+    if inputs.contains_key(name) {
+        return Some(format!(
+            " `{name}` is given in inputs; the code reads it once it has the line `//! input {name}` at its top."
+        ));
+    }
+    layers.iter().any(|l| l.name == name).then(|| {
+        format!(
+            " To read the layer {name}, put the line `//! input {name}` at the top of the code and give inputs: {{\"{name}\": \"{name}\"}}."
+        )
+    })
+}
+
+/// `compiles`, with the line that is missing when the code reads an input it does not declare.
+fn compiles_with(
+    code: &str,
+    layer: &Layer,
+    inputs: &BTreeMap<String, String>,
+    layers: &[Layer],
+) -> Result<Arc<Header>, OpsError> {
+    compiles(code, layer).map_err(|e| match e {
+        OpsError::Operation(said) => {
+            let more = undeclared_input(&said, inputs, layers).unwrap_or_default();
+            problem(said + &more)
+        }
+        other => other,
+    })
+}
+
 /// Letters, words and lines come from a text layer, and there is a most of them to draw.
 fn check_text(units: Units, header: &Header, layer: &Layer) -> Result<(), OpsError> {
     let copies = header.copies;
@@ -161,7 +201,7 @@ fn check_shots(
 /// Whether the program compiles and every layer it reads is there.
 fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<(), OpsError> {
     let code = effect.code.as_deref().unwrap_or_default();
-    let header = compiles(code, layer)?;
+    let header = compiles_with(code, layer, &effect.inputs, layers)?;
     if let Some(units) = header.units {
         check_text(units, &header, layer)?;
     }
@@ -276,16 +316,11 @@ pub fn create(
         })?;
     let data = data_names(op.get("data"))?;
     let code = with_data_lines(code, &data);
-    let header = compiles(&code, layer)?;
-    let mut made = create_program_animation(
-        &code,
-        inputs(op, scene)?,
-        layer,
-        scene.duration,
-        id,
-        &settings(op),
-    )
-    .map_err(|e| problem(format!("The program on {}: {e}", layer.name)))?;
+    let inputs = inputs(op, scene)?;
+    let header = compiles_with(&code, layer, &inputs, &scene.layers)?;
+    let mut made =
+        create_program_animation(&code, inputs, layer, scene.duration, id, &settings(op))
+            .map_err(|e| problem(format!("The program on {}: {e}", layer.name)))?;
     made.data = data;
     made.start = start;
     made.duration = op
@@ -334,7 +369,7 @@ pub(crate) fn patch(
             effect.data.retain(|name, _| code.contains(name.as_str()));
             effect.data.extend(lists);
             let code = with_data_lines(code, &effect.data);
-            compiles(&code, layer)?;
+            compiles_with(&code, layer, &effect.inputs, &[])?;
             change_code(effect, code)?;
         }
     }
@@ -412,6 +447,43 @@ pub(crate) fn program_effects(scene: &Scene) -> Vec<&EffectAnimation> {
     }
     visit(&scene.background_animations, &mut found);
     found
+}
+
+/// Groups that a program of `after` reads though every layer in them is hidden, so it reads
+/// nothing. One that was already so in `before` is not said again.
+pub fn empty_inputs(before: &Document, after: &Document) -> Vec<String> {
+    let lines = |document: &Document| -> BTreeSet<String> {
+        (document.scenes.iter())
+            .flat_map(|scene| {
+                let read = program_effects(scene).into_iter();
+                read.flat_map(|effect| effect.inputs.values())
+                    .filter_map(|id| empty_input(scene, id))
+            })
+            .collect()
+    };
+    let was = lines(before);
+    lines(after)
+        .into_iter()
+        .filter(|l| !was.contains(l))
+        .collect()
+}
+
+fn empty_input(scene: &Scene, id: &str) -> Option<String> {
+    let layers = &scene.layers;
+    let group = layers
+        .iter()
+        .find(|l| l.id == id && l.layer_type == LayerType::Group)?;
+    let inside = || layers.iter().filter(|l| l.parent_id.as_deref() == Some(id));
+    if inside().next().is_none() || inside().any(|l| l.visible) {
+        return None;
+    }
+    let names: Vec<&str> = inside().map(|l| l.name.as_str()).collect();
+    Some(format!(
+        "{name} is read by a program but draws nothing: every layer in it is hidden. To keep it out of the picture and still readable, hide the group itself: {show}, {hide}",
+        name = group.name,
+        show = serde_json::json!({"op": "update_layers", "layers": names, "properties": {"visible": true}}),
+        hide = serde_json::json!({"op": "update_layer", "layer": group.name, "properties": {"visible": false}}),
+    ))
 }
 
 /// The lists of numbers the programs of `scene` read.

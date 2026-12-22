@@ -1203,6 +1203,7 @@ fn translate_fix(
                     obj.insert("kind".to_string(), json!("effect"));
                     obj.insert("effect".to_string(), json!("directional-blur"));
                     obj.insert("name".to_string(), json!("Motion blur"));
+                    obj.entry("easing").or_insert_with(|| json!("linear"));
                     json!({
                         "op": "add_animation",
                         "layerId": layer.id,

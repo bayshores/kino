@@ -328,6 +328,17 @@ fn fill_layer_supports_color(layer_type: LayerType) -> bool {
     )
 }
 
+/// The call that makes the scene reach `start`, for a time past its end.
+fn longer_scene(start: f64, scene_duration: f64) -> String {
+    if start.is_finite() && start > scene_duration {
+        format!(
+            " Make the scene longer first: {{op:\"update_scene\", properties:{{duration:{start}}}}}."
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// Check a single animation edit/addition against layer and scene rules.
 pub fn animation_edit_problem(
     layer: &Layer,
@@ -340,13 +351,14 @@ pub fn animation_edit_problem(
         let changed = before.is_none_or(|b| (b.start() - v.start).abs() > 1e-12);
         if changed && (!v.start.is_finite() || v.start < 0.0 || v.start > scene_duration) {
             return Some(format!(
-                "{} time {} s must be between 0 and the scene duration ({scene_duration} s).",
+                "{} time {} s must be between 0 and the scene duration ({scene_duration} s).{}",
                 if matches!(after, Animation::Hide(_)) {
                     "Hide"
                 } else {
                     "Show"
                 },
-                v.start
+                v.start,
+                longer_scene(v.start, scene_duration)
             ));
         }
     }
@@ -358,8 +370,9 @@ pub fn animation_edit_problem(
         let changed = before.is_none_or(|b| (b.start() - t.start).abs() > 1e-12);
         if changed && (!t.start.is_finite() || t.start < 0.0 || t.start > scene_duration) {
             return Some(format!(
-                "Change text time {} s must be between 0 and the scene duration ({scene_duration} s).",
-                t.start
+                "Change text time {} s must be between 0 and the scene duration ({scene_duration} s).{}",
+                t.start,
+                longer_scene(t.start, scene_duration)
             ));
         }
     }
