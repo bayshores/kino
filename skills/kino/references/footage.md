@@ -23,7 +23,7 @@ Scans and clips are kept by video id and reused across projects; another project
 
 `library {"topic":"footage","kind":"model","search":"roman bust"}` finds free 3D models (statue, skull, car, shell) on Wikimedia Commons (scans, `.stl`), Smithsonian Open Access and Poly Haven (`.glb` with their colors), with one picture of them all. A line gives code, name, source, license, author, MB and triangles. Plain nouns work best, the thing last. `project {"action":"import","file":"polyhaven:marble_bust_01"}` (or `smithsonian:<id>`, `commons:<id>`, or its page) keeps the credit. Models over 64 MB are left out and counted.
 
-Then it goes into a GPU program with `models:{bust:"<its src>"}` ([drawn-places](drawn-places.md)), or a `.glb` into a script layer ([script-3d](script-3d.md)). Light it, cut it, melt it: a gray scan has a shape, the look is yours.
+Then it goes into a GPU program with `models:{bust:"<its src>"}` ([models](models.md)), or a `.glb` into a script layer ([script-3d](script-3d.md)). Light it, cut it, melt it: a gray scan has a shape, the look is yours.
 
 ## Visual words, not names
 

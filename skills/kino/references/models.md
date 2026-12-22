@@ -4,7 +4,8 @@ Read [programs](programs.md) first. A scanned statue, a skull, a shell or a car 
 light in a [drawn place](drawn-places.md), melt into letters, slice, erode, grow, or burst into dots that
 become something else. Use it to say something about the subject. A turning model says nothing.
 
-1. `project import /absolute/path/bust.glb` (64 MB at most, everything in the one file).
+1. `library {"topic":"footage","kind":"model","search":"marble bust"}` finds free ones, `project import` brings one, or
+   your own `.glb`, `.stl` or `.obj` (64 MB at most, everything in the one file).
 2. Name it in the code with `//! model bust` (4 a program), and say which file that is with `models`:
 
 ```json
@@ -78,4 +79,3 @@ Move it by taking its place away, turn it by turning `p`: `rot(angle) * p.xz`.
 - Detail finer than 1/220 of the longest side is rounded off: for a close-up of an eye, give a file of the face only.
 - Scans with holes work: a hole is closed with a thin skin. A model lying down is fixed in the code by turning `p`.
 - A missing or damaged file is a `program_error` with the reason in `check`.
-- Free scans: Smithsonian Open Access and museum files on Wikimedia Commons (CC0). Keep the credit of the others.

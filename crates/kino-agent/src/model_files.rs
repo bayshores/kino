@@ -337,7 +337,7 @@ pub fn rive_edit(src: &str, frame: Option<(f64, f64)>) -> String {
 }
 
 /// The guide that shows a program with a model in it.
-pub(crate) const MODEL_GUIDE: &str = r#"library {"topic":"guide","name":"drawn-places"}"#;
+pub(crate) const MODEL_GUIDE: &str = r#"library {"topic":"guide","name":"models"}"#;
 
 /// What an imported model is for, after "imported <name> as <src>".
 pub(crate) fn model_use(src: &str, model: &Value) -> String {

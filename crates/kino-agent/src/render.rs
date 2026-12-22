@@ -1781,22 +1781,44 @@ async fn check_and_draw(svc: &AgentService, plan: Plan, caller: &CallerContext) 
     end_without_file(svc, (&job_id, &project_id), ended).await;
 }
 
+/// How long a canceled film may take to delete its half-made files.
+const CLEARING: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// `kino render-job <id>`: makes a video another kino command handed over (`render_jobs.rs`).
-pub async fn run_handed_over(svc: &AgentService, job_id: &str) -> Result<(), AgentError> {
-    let (sent, caller) = render_jobs::take(svc, job_id).await?;
-    let watched = tokio::spawn({
-        let canceled =
-            render_jobs::canceled_elsewhere(svc.config().data_dir.clone(), job_id.to_string());
-        let job_id = job_id.to_string();
-        async move {
-            canceled.await;
-            if let Ok(map) = active_jobs().lock()
-                && let Some(ctrl) = map.get(&job_id)
-            {
-                ctrl.cancellation.cancel();
-            }
-        }
+/// False when it was canceled: a check or a frame may still be at work then, so the process ends.
+pub async fn run_handed_over(svc: &AgentService, job_id: &str) -> Result<bool, AgentError> {
+    let call = render_jobs::take(svc, job_id).await?;
+    let canceled =
+        render_jobs::canceled_elsewhere(svc.config().data_dir.clone(), job_id.to_string());
+    // A task of its own: a check that keeps its thread busy must not hold up the cancel.
+    let work = tokio::spawn({
+        let (svc, job_id) = (svc.clone(), job_id.to_string());
+        async move { make_handed_over(&svc, &job_id, call).await }
     });
+    tokio::pin!(work);
+    tokio::select! {
+        done = &mut work => {
+            let failed = |e| AgentError::Internal(format!("job {job_id}: {e}"));
+            return done.map(|()| true).map_err(failed);
+        }
+        () = canceled => {}
+    }
+    let drawing = active_jobs().lock().ok().and_then(|map| {
+        let job = map.get(job_id)?;
+        job.cancellation.cancel();
+        Some(())
+    });
+    if drawing.is_some() {
+        let _ = tokio::time::timeout(CLEARING, work).await;
+    }
+    Ok(false)
+}
+
+async fn make_handed_over(
+    svc: &AgentService,
+    job_id: &str,
+    (sent, caller): (Value, CallerContext),
+) {
     let key = render_jobs::find(svc, job_id)
         .await
         .map(|job| job["key"].clone());
@@ -1816,8 +1838,6 @@ pub async fn run_handed_over(svc: &AgentService, job_id: &str) -> Result<(), Age
     if let Some(refusal) = refusal {
         end_without_file(svc, (job_id, ""), refusal).await;
     }
-    watched.abort();
-    Ok(())
 }
 
 /// Everything one render needs, worked out from its call before anything slow runs.

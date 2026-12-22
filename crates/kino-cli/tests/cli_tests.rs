@@ -1139,6 +1139,8 @@ async fn e2e_standalone_agent_service_and_top_level_cli_dispatch() {
     // Top-level help, version, unknown command, unknown flags exit codes.
     assert_eq!(run_argv(&s(&[])).await, 0);
     assert_eq!(run_argv(&s(&["help"])).await, 0);
+    assert_eq!(run_argv(&s(&["help", "edit"])).await, 0);
+    assert_eq!(run_argv(&s(&["--data-dir", "x", "--help"])).await, 0);
     assert_eq!(run_argv(&s(&["version"])).await, 0);
     assert_eq!(run_argv(&s(&["--version"])).await, 0);
     assert_eq!(run_argv(&s(&["edit", "--help"])).await, 0);

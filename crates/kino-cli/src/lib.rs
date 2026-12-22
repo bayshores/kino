@@ -254,8 +254,13 @@ pub async fn run_argv(argv: &[String]) -> i32 {
     let first_cmd = peek_command_word(argv);
 
     if let Some(cmd) = first_cmd {
-        if cmd == "help" {
-            println!("{HELP_TEXT}");
+        if matches!(cmd.as_str(), "help" | "--help" | "-h") {
+            // `kino help edit` is `kino edit --help`.
+            let verb = argv.iter().find_map(|word| ToolVerb::parse(word));
+            println!(
+                "{}",
+                verb.map_or(HELP_TEXT.to_string(), |verb| verb_help(verb, argv))
+            );
             return 0;
         }
         if cmd == RENDER_JOB {
@@ -313,10 +318,14 @@ async fn run_render_job(argv: &[String]) -> i32 {
             .await
             .map_err(|e| e.to_string())
     };
-    let made: Result<(), String> = made.await;
+    let made: Result<bool, String> = made.await;
+    if made == Ok(false) {
+        // Nothing waits for a canceled film: what is still being checked or drawn ends with it.
+        std::process::exit(0);
+    }
     kino_agent::background::settled().await;
     match made {
-        Ok(()) => 0,
+        Ok(_) => 0,
         Err(words) => {
             eprintln!("{words}");
             1

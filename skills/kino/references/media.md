@@ -24,7 +24,7 @@ B-roll on the spoken word
   `converted to transparent webm: W x H, N frames`.
 - 3D models: `.glb`, `.stl` and `.obj`, 64 MB at most. A broken, empty or compressed one is refused
   with the reason; the answer and the media list give triangles and size (`.obj` colors are not
-  read). A GPU program takes all three ([drawn-places](drawn-places.md)), a script layer only `.glb`.
+  read). A GPU program takes all three ([models](models.md)), a script layer only `.glb`.
   None at hand: `library {"topic":"footage","kind":"model","search":"skull"}` (footage reference).
 - Log footage (flat, gray): a video tagged BT.2020 with no transfer curve, as Apple Log is, imports
   with `log:"apple-log"` in its add_layer example, which shows it as Rec.709. `log:null` shows the
