@@ -24,7 +24,7 @@ Contents: Sketch several · Before you build · The story · What to look for ·
    - The moment itself, 2 to 4 s, with the real words and any real footage: words or clip first,
      then `add_animation {effect:"program", code}`. Leave out logos, captions and the rest.
    - A second word for the program to read is a text layer with `visible:false`.
-   - Each row is spread over its own sketch: over `seconds` when the idea gives it, else its programs' `duration`,
+   - Each row is spread over its own sketch: over `seconds` when the idea (or the call, for all) gives it, else its programs' `duration`,
      else their first 4 s.
 4. **Read the sheet**: say what each row shows with its name covered. The sheet says which rows
    hardly move, name the same things, or repeat a recent video, and puts each one chance did not

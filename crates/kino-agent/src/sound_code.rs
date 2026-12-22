@@ -96,22 +96,14 @@ pub(crate) async fn apply(
     let name = text(op, "name").or(text(op, "layerId")).ok_or(
         "make_sound needs name: what the sound is, such as \"ring\". The same name again replaces it.",
     )?;
-    let old = scene
-        .layers
-        .iter()
-        .find(|l| l.id == name || l.name == name)
-        .map(|layer| {
-            if layer.layer_type == LayerType::Audio {
-                Ok(layer)
-            } else {
-                Err(format!(
-                    "\"{name}\" is a {} layer; give the sound another name.",
-                    kino_schema_name(layer)
-                ))
-            }
-        })
-        .transpose()?;
-    let name = old.map_or(name, |layer| layer.name.clone());
+    let (old, free) = sound_named(scene, &name);
+    let mut notes = Vec::new();
+    if free != name && old.is_none_or(|layer| layer.id != name) {
+        notes.push(format!(
+            "named \"{free}\", because \"{name}\" is another layer"
+        ));
+    }
+    let name = free;
     let before = old.and_then(|l| l.extra.get(KEPT));
     let given = |key: &str| {
         op.get(key)
@@ -206,7 +198,6 @@ pub(crate) async fn apply(
         r.extra.get("soundKey").and_then(Value::as_str) == Some(&key)
             && svc.media().media_path(&r.id).is_file()
     });
-    let mut notes = Vec::new();
     if let Some(picture) = &picture {
         notes.push(shown(picture, at));
     }
@@ -245,6 +236,30 @@ pub(crate) async fn apply(
         document: next,
         notes: vec![format!("sound \"{name}\": {}", notes.join(" | "))],
     })
+}
+
+/// The sound layer `name` means and its name. When another kind of layer has the name, the sound
+/// is the one called "<name> sound", there already or not.
+fn sound_named<'a>(scene: &'a Scene, name: &str) -> (Option<&'a Layer>, String) {
+    let called = |name: &str| {
+        let same = |l: &&Layer| l.id == name || l.name == name;
+        let sound = |l: &&Layer| l.layer_type == LayerType::Audio;
+        let found = scene.layers.iter().filter(same).find(sound);
+        found.or_else(|| scene.layers.iter().find(same))
+    };
+    let mut free = name.to_string();
+    let mut nth = 1;
+    loop {
+        match called(&free) {
+            None => return (None, free),
+            Some(layer) if layer.layer_type == LayerType::Audio => {
+                return (Some(layer), layer.name.clone());
+            }
+            Some(_) if nth == 1 => free = format!("{name} sound"),
+            Some(_) => free = format!("{name} sound {nth}"),
+        }
+        nth += 1;
+    }
 }
 
 type Lists = BTreeMap<String, Vec<Vec<f64>>>;
@@ -1055,13 +1070,6 @@ fn is_word(name: &str) -> bool {
         && (name.chars()).all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn kino_schema_name(layer: &Layer) -> String {
-    serde_json::to_value(layer.layer_type)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1235,6 +1243,30 @@ mod tests {
         let silent = made("function sample(t) { return 0; }", json!({}), None);
         assert!(silent.expect_err("silence").contains("silent"));
     }
+    #[test]
+    fn a_sound_named_like_another_layer_gets_a_free_name() {
+        let mut scene = kino_schema::create_scene_with_id("s1");
+        let layer = |kind, id: &str, name: &str| {
+            let mut layer = kino_schema::create_layer_with_id(kind, id);
+            layer.name = name.into();
+            layer
+        };
+        scene.layers.push(layer(LayerType::Text, "t", "ring"));
+        let named = |scene: &Scene| {
+            let (old, name) = sound_named(scene, "ring");
+            (old.map(|l| l.id.clone()), name)
+        };
+        assert_eq!(named(&scene), (None, "ring sound".to_string()));
+        // The same call again changes that sound.
+        scene
+            .layers
+            .push(layer(LayerType::Audio, "a", "ring sound"));
+        assert_eq!(
+            named(&scene),
+            (Some("a".to_string()), "ring sound".to_string())
+        );
+    }
+
     #[tokio::test]
     async fn make_sound_puts_a_sound_in_the_scene_and_the_same_name_changes_it() {
         use crate::{CallerContext, ServiceConfig, ToolVerb};

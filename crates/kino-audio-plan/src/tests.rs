@@ -952,6 +952,34 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
     };
     assert!(peak_causes(&both_hot).is_none());
 
+    // With the layers known, the effect gives way and the song keeps its level.
+    let mut scene = create_scene_with_id("mix");
+    scene.duration = 5.0;
+    scene.layers = vec![
+        make_audio_layer("song", "Song", "song.mp3", 0.0, 5.0),
+        make_audio_layer("sfx", "SFX", "sfx.wav", 0.5, 1.0),
+    ];
+    let loud_effect = PeakPlace {
+        playing: vec![
+            PeakPlayingClip {
+                layer_id: "song".into(),
+                name: Some("Song".into()),
+                peak_dbfs: Some(-6.0),
+            },
+            PeakPlayingClip {
+                layer_id: "sfx".into(),
+                name: Some("SFX".into()),
+                peak_dbfs: Some(-3.0),
+            },
+        ],
+        ..both_hot
+    };
+    let trims = crate::music::peak_trims(&scene, &[loud_effect]);
+    let turned: Vec<&str> = (trims.trimmed[0].layers.iter())
+        .map(|layer| layer.name.as_str())
+        .collect();
+    assert_eq!(turned, ["SFX"], "{:?}", trims.trimmed);
+
     let layer_for_dip = make_audio_layer("d1", "D1", "d1.mp3", 0.0, 5.0);
     let dip_anims = dip_at(&layer_for_dip, 1.0, 1.5, 0.5, 5.0).unwrap();
     assert!(!dip_anims.is_empty());

@@ -9,7 +9,7 @@ Contents: Check · Looking · Review before final · Building in order
 - Each finding says what it measured, what is required and a fix op. What a rule
   measures: `library {topic:"rules", name:"<code>"}`. The same call with a page's name (`light`,
   `blur`, `cutout`, ...) reads that page; add `search:"<word>"` for only the lines that hold it.
-- `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks (3 rounds at most): call it once. With `rules:[...]` only those rules' fixes apply. A warning's fix skips layers
+- `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks (3 rounds, 40 s at most; fixes it had no time for are named, and the same call goes on with them): call it once. With `rules:[...]` only those rules' fixes apply. A warning's fix skips layers
   your last edit moved, a waiver names or a spine beat uses.
 - First `check` ends with `Rules:`; a same-rev repeat is 1 line (`{rules:true}`: all).
 - Footage: `speech_cut` (sound reference), `soft_upscale` (drawn over 1.3x its file; block step:

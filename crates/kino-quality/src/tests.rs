@@ -2484,6 +2484,14 @@ fn held_static_offers_hold_motions_and_the_end_card_push() {
         auto: true,
         why: None,
     };
+    // Motion blur against judder is a whole animation: the engine takes it as it is.
+    let smear = FixSpec::Smear {
+        item_id: "logo".to_string(),
+        animations: vec![json!({"start": 0.5, "duration": 1.0, "from": {}, "to": {"amount": 8}})],
+        auto: true,
+    };
+    let blur = fix_ops_for(&smear, &finding, &view, &doc).ops[0]["animation"].clone();
+    serde_json::from_value::<kino_schema::Animation>(blur).expect("a whole animation");
     // Across the screen is along the turned group's y: the layer's own x stays.
     assert_eq!(
         fix_ops_for(&drift, &finding, &view, &doc).ops[0]["animation"]["to"],

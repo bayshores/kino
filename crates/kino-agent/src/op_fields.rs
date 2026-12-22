@@ -338,7 +338,7 @@ pub fn layer_property_problem(props: &Map<String, Value>) -> Option<(String, Vec
         message.push_str(" To hide a layer (its animations cannot show it): {\"visible\":false}; true shows it again.");
     }
     if timing {
-        message.push_str(" A layer that is there already takes its times from animations: {preset:\"show\", start} and {preset:\"hide\", start}, or an entrance such as {op:\"add_animation\", layer, preset:\"preset-fade\", start:3, duration:0.4}. add_layer itself takes start with duration or end.");
+        message.push_str(" When a layer is on screen: {op:\"update_layer\", layer, start:3, duration:2} (seconds; add_layer takes the same). An entrance: {op:\"add_animation\", layer, preset:\"preset-fade\", start:3, duration:0.4}.");
     }
     Some((message, suggestions))
 }
@@ -406,6 +406,10 @@ pub(crate) fn ignored_properties(doc: &Document, ops: &[Value]) -> Vec<String> {
             .filter(|l| ids.contains(&l.id))
         {
             let name = json!(layer.name);
+            if op["type"] == "update_layer" && (props.contains_key("x") || props.contains_key("y"))
+            {
+                lines.extend(place_in_frame(doc, layer));
+            }
             if !camera && props.get("z").and_then(Value::as_f64).unwrap_or(0.0) != 0.0 {
                 lines.push(format!(
                     "ignored z on {name}: it is depth for a camera layer, and there is none. Drawing order: {{op:\"reorder_layer\", layer:{name}, to:\"back\"}}"
@@ -435,6 +439,23 @@ pub(crate) fn ignored_properties(doc: &Document, ops: &[Value]) -> Vec<String> {
     }
     lines.dedup();
     lines
+}
+
+/// Where a layer inside a group sits in the frame, when that is not its own x and y.
+fn place_in_frame(doc: &Document, layer: &kino_schema::Layer) -> Option<String> {
+    let scene = (doc.scenes.iter()).find(|s| s.layers.iter().any(|l| l.id == layer.id))?;
+    let group = (scene.layers.iter()).find(|l| Some(&l.id) == layer.parent_id.as_ref())?;
+    let at = kino_ops::layer_world_box(layer, &scene.layers, &doc.scenes, None);
+    let moved = (at.left - layer.x).abs() > 0.5 || (at.top - layer.y).abs() > 0.5;
+    moved.then(|| {
+        format!(
+            "{} is inside the group {}, so its x and y count from the group's corner: in the frame it is at {}, {}",
+            layer.name,
+            group.name,
+            at.left.round(),
+            at.top.round()
+        )
+    })
 }
 
 /// Fields every op may carry, in the short and the long spelling.
@@ -570,7 +591,10 @@ mod tests {
         assert!(hidden.contains("visible"));
         let (timed, _) =
             layer_property_problem(&object(json!({ "startTime": 3 }))).expect("refused");
-        assert!(timed.contains("add_layer itself takes start"), "{timed}");
+        assert!(
+            timed.contains("update_layer\", layer, start:3, duration:2"),
+            "{timed}"
+        );
     }
 
     #[test]

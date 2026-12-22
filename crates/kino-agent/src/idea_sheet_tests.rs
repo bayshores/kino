@@ -136,7 +136,7 @@ async fn ideas_are_compared_before_the_plan_then_shown_and_built() {
     let moved = |code: &str| json!({ "op": "add_animation", "layer": "word", "effect": "program", "code": code });
     let fall = "fn paint(uv: vec2f) -> vec4f { return layer(uv - vec2f(0.0, progress * 0.6)); }";
     let ring = "fn paint(uv: vec2f) -> vec4f { return layer(uv + vec2f(0.1 * sin(uv.y * 40.0 + time * 6.0), 0.0)); }";
-    let sheet = json!({ "project": id, "mode": "variants", "inline": false, "ideas": [
+    let sheet = json!({ "project": id, "mode": "variants", "inline": false, "seconds": 2, "ideas": [
         { "name": "it falls", "ops": [words("BELL"), moved(fall)] },
         { "name": "it rings", "ops": [words("BELL"), moved(ring)] },
         { "name": "it only stands", "ops": [words("BELL")] },
@@ -151,7 +151,10 @@ async fn ideas_are_compared_before_the_plan_then_shown_and_built() {
     assert!(sheet.text.contains("nearly still"), "{}", sheet.text);
     assert!(sheet.text.contains("Not said: obvious"), "{}", sheet.text);
     assert!(sheet.text.contains("empty: blank"), "{}", sheet.text);
-    assert_eq!(listed[0]["times"].as_array().map(Vec::len), Some(5));
+    let times = listed[0]["times"].as_array().expect("times");
+    assert_eq!(times.len(), 5);
+    let last = times[4].as_f64().expect("a time");
+    assert!(last < 2.0, "seconds beside ideas counts for each: {last}");
     let layers = async || {
         let entry = service.store().get_project_readonly(&id).await;
         entry.unwrap().unwrap().document.scenes[0].layers.len()

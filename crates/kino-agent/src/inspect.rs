@@ -84,6 +84,48 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
     base
 }
 
+/// The most animations the text answer lists; the data has them all.
+const ANIMATIONS_LISTED: usize = 12;
+
+/// With more targets than this, the text answer only counts each layer's animations.
+const LAYERS_IN_FULL: usize = 3;
+
+/// A layer's animations in words, one a line: code, name, kind and when they run.
+fn animation_list(layer: &Layer, codes: &kino_store::AgentCodes) -> String {
+    let all = &layer.animations;
+    if all.is_empty() {
+        return "no animations".to_string();
+    }
+    let round = |seconds: f64| (seconds * 100.0).round() / 100.0;
+    let mut text = format!(
+        "{} animation{}:",
+        all.len(),
+        if all.len() == 1 { "" } else { "s" }
+    );
+    for anim in all.iter().take(ANIMATIONS_LISTED) {
+        let kind = match anim {
+            Animation::Effect(e) => e.effect.as_str(),
+            _ => anim.kind_str(),
+        };
+        let (start, end) = (round(anim.start()), round(crate::layer_span::end_of(anim)));
+        text.push_str(&format!(
+            "\n  {} {} ({kind}) {}{}",
+            code_of(anim.id(), codes).unwrap_or(anim.id()),
+            anim.name(),
+            if end > start {
+                format!("{start}-{end} s")
+            } else {
+                format!("at {start} s")
+            },
+            if anim.is_enabled() { "" } else { ", off" }
+        ));
+    }
+    if all.len() > ANIMATIONS_LISTED {
+        text.push_str(&format!("\n  +{} more", all.len() - ANIMATIONS_LISTED));
+    }
+    text
+}
+
 fn layer_summary(layer: &Layer, codes: &kino_store::AgentCodes) -> Value {
     let code = code_of(&layer.id, codes).unwrap_or(&layer.id);
     let anims: Vec<Value> = animation_tree_entries(&layer.animations, false, true)
@@ -359,14 +401,19 @@ fn describe_targets(
                     None => stored,
                 };
                 out.lines.push(format!(
-                    "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2})",
+                    "  {code} {} '{}' ({:.0},{:.0} {:.0}x{:.0} op={:.2}) {}",
                     layer.layer_type.as_str(),
                     layer.name,
                     layer.x,
                     layer.y,
                     layer.width,
                     layer.height,
-                    layer.opacity
+                    layer.opacity,
+                    if picked.len() <= LAYERS_IN_FULL {
+                        animation_list(stored, codes)
+                    } else {
+                        format!("anims={}", stored.animations.len())
+                    }
                 ));
                 out.layers
                     .push(project_fields(layer_summary(layer, codes), fields));
@@ -632,7 +679,7 @@ pub async fn handle_inspect(
         let code = code_of(&layer.id, &codes).unwrap_or(&layer.id);
         let at_tag = at_time.map(|t| format!(" @ {t:.2}s")).unwrap_or_default();
         let text = format!(
-            "{code} ({}) '{}'{} | pos ({:.1}, {:.1}) size {:.1}x{:.1} opacity {:.2} rot {:.1}deg | {} anim(s)",
+            "{code} ({}) '{}'{} | pos ({:.1}, {:.1}) size {:.1}x{:.1} opacity {:.2} rot {:.1}deg | {}",
             layer.layer_type.as_str(),
             layer.name,
             at_tag,
@@ -642,7 +689,14 @@ pub async fn handle_inspect(
             layer.height,
             layer.opacity,
             layer.rotation,
-            layer.animations.len()
+            animation_list(
+                scene
+                    .layers
+                    .iter()
+                    .find(|l| l.id == layer_id)
+                    .unwrap_or(layer),
+                &codes
+            )
         );
         return Ok(ToolResponse::ok(
             json!({

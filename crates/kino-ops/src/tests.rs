@@ -3322,6 +3322,13 @@ fn a_program_is_added_changed_copied_and_checked() {
         (add(code, json!({"clip": "Nope"})), "no layer \"Nope\""),
         (
             add(
+                "fn paint(uv: vec2f) -> vec4f { return clip(uv); }",
+                json!({"clip": "Clip"}),
+            ),
+            "the line `//! input clip`",
+        ),
+        (
+            add(
                 "fn paint(uv: vec2f) -> vec4f {\n return wrong;\n}",
                 json!({}),
             ),

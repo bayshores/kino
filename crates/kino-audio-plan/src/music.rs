@@ -20,9 +20,9 @@ use crate::AudioPlanError;
 use crate::beats::{BeatAnalysis, CONFIDENT, SongSection, bar_grid, bar_index_at, bar_of};
 use crate::common::{
     RemoveCuesFilter, anim_duration, anim_touches_volume, churn_run, fit_music_head,
-    is_music_layer, layer_enabled, make_cue, make_lowpass_anim, make_speed_anim, make_volume_anim,
-    median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head,
-    split_media_layer_in_place, with_cues,
+    is_music_layer, layer_enabled, made_sound, make_cue, make_lowpass_anim, make_speed_anim,
+    make_volume_anim, median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head,
+    split_media_layer_in_place, told_music, with_cues,
 };
 use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
 
@@ -112,6 +112,8 @@ const FOLLOW_REACH: f64 = 10.0;
 const FOLLOW_PIECES: usize = 40;
 const MOST_SHARE: f64 = 0.5;
 const MIN_CAUSE_FACTOR: f64 = 0.3;
+/// The most a sound effect gives way before the music under it is turned down too.
+const EFFECT_GIVES: f64 = 0.5;
 
 // ---------------------------------------------------------------- Data structures
 
@@ -6312,6 +6314,52 @@ pub fn peak_causes(place: &PeakPlace) -> Option<BTreeMap<String, f64>> {
     None
 }
 
+/// The turn-downs that keep the music: the sound effects over it give way first, and the music
+/// takes only what is left. `None` when no effect plays over music there.
+fn effects_give_way(scene: &Scene, place: &PeakPlace) -> Option<BTreeMap<String, f64>> {
+    let layer_of = |id: &str| scene.layers.iter().find(|l| l.id == id);
+    let mix = linear_from_db(place.peak_dbtp.filter(|v| v.is_finite())?);
+    let (mut effects, mut music, mut others) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for clip in &place.playing {
+        let layer = layer_of(&clip.layer_id)?;
+        let peak = linear_from_db(clip.peak_dbfs.filter(|v| v.is_finite())?);
+        if told_music(layer) == Some(false) || (told_music(layer).is_none() && made_sound(layer)) {
+            effects.insert(clip.layer_id.clone(), peak);
+        } else if is_music_layer(layer, scene, None, false) {
+            music.insert(clip.layer_id.clone(), peak);
+        } else {
+            others.insert(clip.layer_id.clone(), peak);
+        }
+    }
+    if effects.is_empty() || music.is_empty() {
+        return None;
+    }
+    let bed: f64 = music.values().sum();
+    let rest = bed + others.values().sum::<f64>();
+    // What the effects add to this peak: their peaks rarely fall on the music's own.
+    let added = mix - rest;
+    if added <= 0.0 {
+        return None;
+    }
+    let target = mix * place.factor;
+    let down = |factor: f64| (100.0 * factor).floor() / 100.0;
+    let all = |ids: &BTreeMap<String, f64>, factor: f64| -> BTreeMap<String, f64> {
+        ids.keys().map(|id| (id.clone(), factor)).collect()
+    };
+    let alone = down((target - rest) / added);
+    if alone >= EFFECT_GIVES {
+        return Some(all(&effects, alone));
+    }
+    let left = down((target - EFFECT_GIVES * added - (rest - bed)) / bed);
+    (left >= MIN_CAUSE_FACTOR).then(|| {
+        let mut turned = all(&effects, EFFECT_GIVES);
+        if left < 1.0 {
+            turned.extend(all(&music, left));
+        }
+        turned
+    })
+}
+
 /// Plan peak-limiting edits for `places` on `scene`.
 pub fn peak_trims(scene: &Scene, places: &[PeakPlace]) -> PeakTrimsResult {
     let mut ops = Vec::new();
@@ -6326,7 +6374,7 @@ pub fn peak_trims(scene: &Scene, places: &[PeakPlace]) -> PeakTrimsResult {
         if !(place.factor > 0.0 && place.factor < 1.0) {
             continue;
         }
-        let causes = peak_causes(place);
+        let causes = effects_give_way(scene, place).or_else(|| peak_causes(place));
         let ids: Vec<String> = match &causes {
             Some(map) => map.keys().cloned().collect(),
             None => {
