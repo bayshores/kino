@@ -73,7 +73,7 @@ fn reads(module: &naga::Module, info: &ModuleInfo, wanted: impl Fn(&str) -> bool
 }
 
 /// `code` with comments blanked (newlines kept, so lines still count the same).
-fn strip_comments(code: &str) -> String {
+pub(crate) fn strip_comments(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut chars = code.chars().peekable();
     let mut depth = 0_u32;

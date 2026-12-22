@@ -89,7 +89,7 @@ pub(crate) fn is_name(text: &str) -> bool {
 }
 
 /// Reads `#rgb`, `#rrggbb` or `#rrggbbaa`.
-pub(crate) fn read_color(text: &str) -> Option<[f32; 4]> {
+pub fn read_color(text: &str) -> Option<[f32; 4]> {
     let hex = text.strip_prefix('#')?;
     if !hex.is_ascii() {
         return None;

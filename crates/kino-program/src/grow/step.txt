@@ -1,0 +1,258 @@
+Step bodies: pictures that remember. `push` is the force field, in layer heights a second.
+
+//# push
+// force: carried by a slow swirling current
+fn push(p: vec2f) -> vec2f { return curl(p * [[eddies 1.5..4 of 0.3..12]] + vec2f(time * 0.15, 3.0)) * [[current! 0.12..0.3 of 0..1.5]]; }
+//# push
+// force: pulled down by gravity, in some columns more than others
+fn push(p: vec2f) -> vec2f { return vec2f(0.05 * sin(p.y * 14.0 + time * 2.0), 0.1 + 0.9 * pow(noise(vec2f(p.x * [[12..26]], 2.0)), 2.0)) * [[weight! 0.3..0.6 of 0..2]]; }
+//# push
+// force: carried around by three whirlpools that circle each other
+fn push(p: vec2f) -> vec2f {
+  var v = vec2f(0.0);
+  for (var i = 0; i < 3; i++) {
+    let k = f32(i);
+    let at = vec2f(cos(time * 0.5 + k * 2.1) * aspect * 0.32, sin(time * 0.7 + k * 2.1) * 0.3);
+    let d = p - at;
+    v += vec2f(-d.y, d.x) / (dot(d, d) + 0.02) * select(-1.0, 1.0, i == 1);
+  }
+  return v * [[spin! 0.03..0.08 of 0..0.4]];
+}
+//# push
+// force: pushed away from the outline
+fn push(p: vec2f) -> vec2f { return (uphill(back(p)) + 0.6 * (vec2f(noise(p * 7.0), noise(p * 7.0 + 31.0)) - 0.5)) * [[blow! 0.1..0.3 of -1..1.5]]; }
+//# push
+// force: pushed along the ridges of the pattern
+fn push(p: vec2f) -> vec2f { let s = slope(p); return vec2f(-s.y, s.x) * [[drift! 0.04..0.1 of 0..0.6]]; }
+//# push
+// force: blown by gusts of side wind in rows
+fn push(p: vec2f) -> vec2f {
+  let row = noise(vec2f(p.y * [[5..11]], time * 0.8)) - 0.35;
+  return vec2f(row, 0.12 * sin(p.x * 5.0 + time * 2.0)) * [[wind! 0.4..0.9 of -3..3]];
+}
+
+//# body calm
+// idea: it bleeds a stream of ink that the force carries off
+//! spill
+fn step(uv: vec2f) -> vec4f {
+  let p = plane(uv);
+  let old = was(back(p - push(p) * 0.0167)) * [[lasting 0.985..0.996 of 0.8..1]];
+  let c = pixel(uv);
+  let grain = smoothstep(0.35, 0.7, pattern(p));
+  return mix(old, vec4f(tint(c.rgb, 0.8 * grain), 1.0), c.a * when(uv) * (0.15 + 0.6 * grain));
+}
+fn paint(uv: vec2f) -> vec4f {
+  let s = state(uv);
+  let e = vec2f(4.0, 0.0) / size.x;
+  let f = vec2f(0.0, 4.0) / size.y;
+  let n = normalize(vec3f(state(uv - e).a - state(uv + e).a, state(uv - f).a - state(uv + f).a, 0.25));
+  let ink_at = vec4f(finish(s.rgb / max(s.a, 0.001), n, uv), smoothstep(0.03, 0.5, s.a));
+  let c = pixel(uv);
+  return over(vec4f(finish(c.rgb, vec3f(0.0, 0.0, 1.0), uv), c.a * (1.0 - [[0.6..1]] * when(uv) * smoothstep(0.4, 0.6, pattern(plane(uv))))), ink_at);
+}
+
+//# body
+// idea: a living pattern grows out of it, two chemicals feeding on each other
+//! spill
+//! steps 8
+//! scale 0.4
+//! param feed 0.02..0.07 = [[0.037|0.03|0.046|0.055|0.029]]
+fn step(uv: vec2f) -> vec4f {
+  let s = was(uv);
+  let x = vec2f(cell.x, 0.0);
+  let y = vec2f(0.0, cell.y);
+  let around = (was(uv + x) + was(uv - x) + was(uv + y) + was(uv - y)) * 0.25 - s;
+  let left = 1.0 - s.x;
+  let eat = left * s.y * s.y;
+  let place_for_it = smoothstep([[reach! 80..200 of 5..900]], 0.0, edge(uv));
+  let starve = feed + 0.0605 + 0.02 * (1.0 - place_for_it) + 0.002 * pattern(plane(uv));
+  let start_at = layer(uv).a * step(0.86, hash(floor(uv * size / 9.0))) * step(progress, 0.4 * when(uv) + 0.02);
+  return vec4f(s.x + 0.8 * around.x + eat - feed * s.x, clamp(s.y + 0.4 * around.y + eat - starve * s.y + start_at * 0.5, 0.0, 1.0), 0.0, 1.0);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let e = 3.0 / size;
+  let s = state(uv).y;
+  let n = normalize(vec3f(state(uv - vec2f(e.x, 0.0)).y - state(uv + vec2f(e.x, 0.0)).y, state(uv - vec2f(0.0, e.y)).y - state(uv + vec2f(0.0, e.y)).y, 0.12));
+  let c = pixel(uv);
+  let body = smoothstep(0.1, 0.18, s);
+  let own = mix(near(uv), c.rgb, c.a);
+  let grown = vec4f(finish(tint(own, 1.0 - c.a * 0.7), n, uv), body);
+  return over(grown, vec4f(tint(c.rgb, [[0.1..0.5]]), c.a));
+}
+
+//# body
+// idea: a crust grows outward from it cell by cell and keeps its year rings
+//! spill
+//! steps 3
+//! param speed 0..1 = [[0.35..0.7]]
+fn step(uv: vec2f) -> vec4f {
+  let s = was(uv);
+  if (s.a > 0.0) { return s; }
+  let c = pixel(uv);
+  if (c.a > 0.5 && abs(edge(uv)) < 6.0 && when(uv) > 0.15) { return vec4f(c.rgb, 0.05 + progress); }
+  let roll = hash3(uv * size + frame * 1.37);
+  let a = roll.x * TAU;
+  let from_there = was(uv + vec2f(cos(a), sin(a)) * cell * (1.0 + roll.z));
+  let ease = speed * (0.12 + 1.2 * pow(pattern(plane(uv)), 2.0)) * smoothstep([[reach! 120..300 of 10..900]], 40.0, abs(edge(uv)));
+  if (from_there.a > 0.0 && roll.y < ease) { return vec4f(select(from_there.rgb, c.rgb, c.a > 0.5), 0.05 + progress); }
+  return vec4f(0.0);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let s = state(uv);
+  let age = s.a * [[rings 14..30 of 1..80]];
+  let e = 3.0 / size;
+  let n = normalize(vec3f(state(uv - vec2f(e.x, 0.0)).a - state(uv + vec2f(e.x, 0.0)).a, state(uv - vec2f(0.0, e.y)).a - state(uv + vec2f(0.0, e.y)).a, 0.06));
+  let c = pixel(uv);
+  let crust = vec4f(finish(tint(s.rgb, mix(0.55, 0.0, c.a) + 0.45 * fract(age)), n, uv), step(0.001, s.a));
+  return over(crust, vec4f(finish(c.rgb, vec3f(0.0, 0.0, 1.0), uv), c.a));
+}
+
+//# body calm
+// idea: it lies under water, and rings run across the surface
+//! spill
+//! steps 3
+fn step(uv: vec2f) -> vec4f {
+  let s = was(uv);
+  let x = vec2f(cell.x, 0.0) * 1.5;
+  let y = vec2f(0.0, cell.y) * 1.5;
+  let around = (was(uv + x).x + was(uv - x).x + was(uv + y).x + was(uv - y).x) * 0.25 - s.x;
+  let drop_id = floor(time * [[drops 2..5 of 0..20]]);
+  let drop_at = (hash2(vec2f(drop_id, 4.0)) - 0.5) * vec2f(aspect, 1.0);
+  let fall = smoothstep(0.05, 0.0, length(plane(uv) - drop_at)) * step(fract(time * [[drops]]), 0.12);
+  let shore = smoothstep(9.0, 0.0, abs(edge(uv))) * sin(time * [[9..16]]) * 0.003;
+  let v = (s.y + around * 0.9 - s.x * 0.003 - (fall * 0.09 + shore * pattern(plane(uv))) * when(back(drop_at))) * 0.988;
+  return vec4f(s.x + v + around * 0.12, v, 0.0, 1.0);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let e = 5.0 / size;
+  let tilt = vec2f(state(uv + vec2f(e.x, 0.0)).x - state(uv - vec2f(e.x, 0.0)).x, state(uv + vec2f(0.0, e.y)).x - state(uv - vec2f(0.0, e.y)).x);
+  let c = pixel(back(plane(uv) + tilt * [[bend_by! 0.25..0.6 of 0..2]]));
+  let n = normalize(vec3f(-tilt * 7.0, 1.0));
+  let sheen = clamp(length(tilt) * 1.5, 0.0, 1.0);
+  return over(vec4f(finish(tint(c.rgb, sheen), n, uv), c.a), vec4f(tint(near(uv), 0.5), sheen * 0.7 * smoothstep(size.y * 0.4, 0.0, edge(uv))));
+}
+
+//# body
+// idea: its grains come loose and settle like sand, the bright ones last
+//! spill
+//! rate 120
+fn step(uv: vec2f) -> vec4f {
+  if (frame < 0.5) { let c = pixel(uv); return vec4f(c.rgb, c.a); }
+  let way = [[vec2f(0.0, 1.0)|vec2f(1.0, 0.0)|vec2f(0.0, -1.0)]];
+  let hop = 1.0 + floor(hash1(frame + 1.0) * [[haste! 2..5 of 1..16]]);
+  let at = floor(uv / cell);
+  let line_at = dot(at, way) + hop * floor(hash1(frame + 40.0) * 2.0);
+  let first = abs(floor(line_at / hop) % 2.0) < 0.5;
+  let partner = uv + way * cell * hop * select(-1.0, 1.0, first);
+  let mine = was(uv);
+  let theirs = was(partner);
+  let gate = select(partner, uv, first);
+  let loose = when(gate) * (0.3 + pattern(plane(gate))) > [[holding 0.25..0.4 of 0..1]];
+  if (!loose || any(partner < vec2f(-0.6)) || any(partner > vec2f(1.6))) { return mine; }
+  let me = mine.a * (1.6 - lum(mine.rgb));
+  let them = theirs.a * (1.6 - lum(theirs.rgb));
+  let swap = select((me < them), (me > them), first);
+  return select(mine, theirs, swap);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let s = state(uv);
+  let grain = hash(floor(uv * size / 2.0));
+  return vec4f(finish(tint(s.rgb, grain * 0.5 * when(uv)), normalize(vec3f(grain - 0.5, 0.5 - grain, 1.4)), uv), s.a);
+}
+
+//# body
+// idea: it is jelly: the force shoves it and springs pull it home
+//! spill
+//! steps 2
+fn step(uv: vec2f) -> vec4f {
+  let s = was(uv);
+  let x = vec2f(cell.x, 0.0) * 3.0;
+  let y = vec2f(0.0, cell.y) * 3.0;
+  let around = (was(uv + x).xy + was(uv - x).xy + was(uv + y).xy + was(uv - y).xy) * 0.25 - s.xy;
+  let kick = push(plane(uv)) * when(uv) * (0.4 + pattern(plane(uv))) * (0.6 + 0.4 * sin(time * 5.0));
+  let speed = (s.zw + kick * 0.05 + around * 0.35 - s.xy * [[stiff 0.004..0.015 of 0.001..0.1]]) * [[0.96..0.985]];
+  return vec4f(s.xy + speed * 0.5, speed);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let s = state(uv).xy;
+  let e = 6.0 / size;
+  let stretch = vec2f(state(uv + vec2f(e.x, 0.0)).x - state(uv - vec2f(e.x, 0.0)).x, state(uv + vec2f(0.0, e.y)).y - state(uv - vec2f(0.0, e.y)).y) * 14.0;
+  let c = pixel(back(plane(uv) - s));
+  let n = normalize(vec3f(-stretch - bevel(back(plane(uv) - s), 26.0) * 0.8, 1.0));
+  return vec4f(finish(tint(c.rgb, clamp(length(stretch) * 0.8, 0.0, 1.0)), n, uv), c.a);
+}
+
+//# body calm
+// idea: it leaves copies of itself that shrink away into the distance
+//! spill
+fn step(uv: vec2f) -> vec4f {
+  let p = plane(uv);
+  let toward = [[spot]];
+  let old = was(back(toward + rot([[spin_away! 0.004..0.02 of -0.1..0.1]] * [[1.0|-1.0]]) * (p - toward) * (1.0 + [[shrink! 0.008..0.02 of -0.05..0.08]]) - push(p) * 0.004));
+  let c = pixel(uv);
+  let stamp = c.a * step(0.5, fract(time * [[stamps 3..7 of 1..30]])) * when(uv);
+  let aged = vec4f(tint(old.rgb, 0.012), old.a * 0.996);
+  return mix(aged, vec4f(tint(c.rgb, 0.7 * hash1(floor(time * [[stamps]]))), 1.0), stamp);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let s = state(uv);
+  let c = pixel(uv);
+  let e = 3.0 / size;
+  let n = normalize(vec3f(state(uv - e).a - state(uv + e).a, state(uv - vec2f(0.0, e.y)).a - state(uv + vec2f(0.0, e.y)).a, 0.8));
+  let gone = smoothstep(0.35, 0.6, pattern(plane(uv))) * when(uv);
+  return over(vec4f(finish(c.rgb, vec3f(0.0, 0.0, 1.0), uv), c.a * (1.0 - gone)), vec4f(finish(s.rgb, n, uv), s.a * smoothstep(0.02, 0.2, s.a)));
+}
+
+//# body
+// idea: every cell overruns the neighbor one color behind it, until spirals turn
+//! spill
+//! scale 0.2
+//! rate 24
+fn step(uv: vec2f) -> vec4f {
+  let kinds = [[kinds 6..11 whole of 3..20]];
+  if (frame < 0.5) { return vec4f(floor(hash(floor(uv / cell) + 7.0) * kinds), 0.0, 0.0, 1.0); }
+  let mine = was(uv).x;
+  let next = (mine + 1.0) % kinds;
+  var beaten = 0.0;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      if (abs(was(uv + vec2f(f32(x), f32(y)) * cell).x - next) < 0.5) { beaten += 1.0; }
+    }
+  }
+  return vec4f(select(mine, next, beaten >= [[1.0|1.0|2.0]]), 0.0, 0.0, 1.0);
+}
+fn paint(uv: vec2f) -> vec4f {
+  let middle = (floor(uv / cell / 0.4) + 0.5) * cell * 0.4;
+  let level = state(uv).x / [[kinds]];
+  let far = edge(uv) - (pattern(plane(uv)) - 0.3) * [[spread! 60..160 of 0..500]] * when(uv);
+  let c = pixel(uv);
+  let own = mix(near(middle), pixel(middle).rgb, step(0.5, pixel(middle).a));
+  let grown = vec4f(finish(tint(own, level), normalize(vec3f(level - 0.5, 0.0, 1.0)), uv), smoothstep(2.0, -2.0, far));
+  return over(vec4f(finish(c.rgb, vec3f(0.0, 0.0, 1.0), uv), c.a * (1.0 - when(uv) * [[0.5..1]])), grown);
+}
+
+//# body
+// idea: it soaks into paper, the color creeping through the fibers and drying dark at its edge
+//! spill
+//! steps 4
+fn step(uv: vec2f) -> vec4f {
+  let s = was(uv);
+  let p = plane(uv);
+  let x = vec2f(cell.x, 0.0) * 1.5;
+  let y = vec2f(0.0, cell.y) * 1.5;
+  let around = (was(uv + x) + was(uv - x) + was(uv + y) + was(uv - y)) * 0.25;
+  let open_fibers = smoothstep(0.1, 0.75, pattern(p) * 0.55 + fbm(p * vec2f(9.0, 30.0)) * 0.45);
+  let c = pixel(uv);
+  let wet = c.a * when(uv) * [[soak! 0.02..0.05 of 0..0.3]];
+  let next = mix(s, around, 0.08 + 0.9 * open_fibers);
+  return mix(next, vec4f(c.rgb, 1.0), wet) * 0.9996;
+}
+fn paint(uv: vec2f) -> vec4f {
+  let s = state(uv);
+  let body = smoothstep([[0.06..0.12]], 0.16, s.a);
+  let dry_edge = body * (1.0 - smoothstep(0.16, [[dry_edge 0.3..0.5 of 0.2..1]], s.a));
+  let c = pixel(uv);
+  let own = s.rgb / max(s.a, 0.001);
+  let stain = vec4f(finish(tint(own, 0.3 + 0.7 * dry_edge), vec3f(0.0, 0.0, 1.0), uv), body * (0.45 + 0.5 * dry_edge + 0.3 * s.a));
+  return over(vec4f(finish(c.rgb, vec3f(0.0, 0.0, 1.0), uv), c.a * [[1.0|0.7]]), stain);
+}
