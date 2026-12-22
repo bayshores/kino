@@ -1859,7 +1859,7 @@ pub fn monotone_caption_layout(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec
             "< 4 consecutive text titles at the same stamp position",
         )
         .with_fix(FixSpec::hint(format!(
-            "Repetitive caption treadmill: {n} consecutive text titles are stamped at the same position ({avg_x:.0}, {avg_y:.0}). Break up the edit with full-frame kinetic typography chapter cards, varied visual hierarchy, contextual callouts near the active UI element, and clean text-free visual beats."
+            "Repetitive caption treadmill: {n} consecutive text titles are stamped at the same position ({avg_x:.0}, {avg_y:.0}). Put each line where its subject is, change how large it is with what it says, and leave shots without words."
         ))),
     ]
 }

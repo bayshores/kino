@@ -7623,8 +7623,7 @@ done
         let shown = status(pid.clone()).await.expect("status");
         let line = crate::deck_notes::deck_line(&deck);
         assert!(shown.text.lines().any(|one| one == line), "{}", shown.text);
-        // With a settled brief and its treatment picked, status deals the deck and the call's one
-        // bookkeeping write keeps it; the next status shows the same hand.
+        // Nobody is dealt a hand they did not ask for; once asked for, every status shows it.
         let fresh = create_sample_project(&svc, "Deck Status").await;
         let brief =
             json!({ "rev": 1, "confirmedRev": 1, "treatments": { "picked": { "index": 0 } } });
@@ -7632,10 +7631,15 @@ done
             .update(&fresh, |state| state.brief = Some(brief))
             .await
             .expect("brief");
+        let none = status(fresh.clone()).await.expect("status");
+        assert!(!none.text.contains("deck ("), "{}", none.text);
+        notes(json!({ "project": fresh, "action": "deck" }))
+            .await
+            .expect("asked for a deck");
         let first = status(fresh.clone()).await.expect("status");
         assert!(first.data.get(crate::deck_notes::DEALT_KEY).is_none());
         let dealt_now = svc.agent_state().read(&fresh).await.expect("state");
-        let dealt_now = dealt_now.deck.expect("status dealt a deck");
+        let dealt_now = dealt_now.deck.expect("the deck asked for");
         let line = crate::deck_notes::deck_line(&dealt_now);
         assert!(first.text.lines().any(|one| one == line), "{}", first.text);
         let second = status(fresh.clone()).await.expect("status");
@@ -7644,7 +7648,7 @@ done
             "{}",
             second.text
         );
-        // A brief read deals the deck the same way (notesBrief) and reads back with it.
+        // A brief reads back with the deck its project asked for.
         let briefed = create_sample_project(&svc, "Deck Brief").await;
         let settled =
             json!({ "rev": 1, "confirmedRev": 1, "treatments": { "picked": { "index": 0 } } });
@@ -7652,11 +7656,14 @@ done
             .update(&briefed, |state| state.brief = Some(settled))
             .await
             .expect("brief");
+        notes(json!({ "project": briefed, "action": "deck" }))
+            .await
+            .expect("asked for a deck");
         let read = notes(json!({ "project": briefed, "action": "brief" }))
             .await
             .expect("brief read");
         let kept = svc.agent_state().read(&briefed).await.expect("state");
-        let kept = kept.deck.expect("the brief read dealt a deck");
+        let kept = kept.deck.expect("the deck asked for");
         let line = crate::deck_notes::deck_line(&kept);
         assert!(read.text.lines().any(|one| one == line), "{}", read.text);
         assert_eq!(read.data["deck"]["line"], json!(line));

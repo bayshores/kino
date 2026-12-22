@@ -55,8 +55,9 @@ search:"<code>"}`. `text_slides` and `few_techniques` leave videos under 8 s alo
 
 ## The deck
 
-Once a treatment is picked (or waived), kino deals a hand: one or two techniques per group
-(transition, camera, type, texture), at most one set piece (a move). `status` shows it
+A video starts from ideas you sketch (`ideas.md`), not from cards. For a cut that needs a few
+ready-made techniques around your own moment, `notes deck` deals a hand: one or two per group
+(transition, camera, type, texture), at most one set piece (a move). From then on `status` shows it
 (`deck (seed 4821): dissolve, parallax, ...; swaps left 2`). The deal:
 
 - puts a backed spec's wants first, never an avoided tag;

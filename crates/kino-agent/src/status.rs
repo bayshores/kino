@@ -614,10 +614,13 @@ pub(crate) fn build_status_cheat_sheet(
             .to_string(),
     );
     lines.push(
-        "  craft: drive from saved RefDna (compose {from:\"dna\"}) + real screens/footage; product trailers need 3-act clarity: Act 1 hook + name, Act 2 3 feature chapters (full-frame kinetic type + 1 clear screen each), Act 3 beat-locked climax + clean end card."
+        "  craft: what people remember is made for this video, from its own subject (effect:\"program\", make_sound), with plain cuts around it; the idea decides the shape, not a standard order of hook, features and end card; footage cuts from saved RefDna (compose {from:\"dna\"}) + real screens."
             .to_string(),
     );
-    lines.push(format!("  ready next: {next_cmd}"));
+    // A long call (the idea sheet's) is in the answer's own `next:`, whole.
+    if next_cmd.len() <= 400 {
+        lines.push(format!("  ready next: {next_cmd}"));
+    }
 
     let mut text = lines.join("\n");
     if text.len() > MAX_CHEAT_SHEET_CHARS {
@@ -1996,7 +1999,11 @@ mod tests {
             "{}",
             resp.text
         );
-        assert!(resp.text.contains("3-act clarity"), "{}", resp.text);
+        assert!(
+            resp.text.contains("the idea decides the shape"),
+            "{}",
+            resp.text
+        );
         assert!(resp.text.contains("ready next:"), "{}", resp.text);
 
         let sheet = &resp.data["cheatSheet"];

@@ -2598,7 +2598,7 @@ pub(crate) fn pre_action_cheat_sheet(
             .to_string(),
     );
     lines.push(
-        "  craft: the moment people remember is a program you write (effect:\"program\"); cut real screens/footage from saved RefDna (compose {from:\"dna\"}); product trailers need 3-act clarity: Act 1 hook + name, Act 2 3 feature chapters (full-frame kinetic type + 1 clear screen each), Act 3 beat-locked climax + clean end card."
+        "  craft: what people remember is made for this video, from its own subject (effect:\"program\", make_sound), with plain cuts around it; the idea decides the shape, not a standard order of hook, features and end card; footage cuts from saved RefDna (compose {from:\"dna\"}) + real screens."
             .to_string(),
     );
 
@@ -3316,7 +3316,7 @@ mod tests {
         assert!(text.contains("layer center (w/2,h/2)"), "{text}");
         assert!(text.contains("repetitive_motion"), "{text}");
         assert!(text.contains("monotone_caption_layout"), "{text}");
-        assert!(text.contains("3-act clarity"), "{text}");
+        assert!(text.contains("the idea decides the shape"), "{text}");
         assert!(
             !text.contains("ready next:"),
             "the long ideas call is only in next: {text}"

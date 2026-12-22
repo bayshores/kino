@@ -6386,6 +6386,13 @@ mod tests {
             searches
         );
 
+        // The ideas come before the plan; once a sheet was drawn, the signature and spine are next.
+        svc.agent_state()
+            .update(&pid, |state| {
+                state.extra.insert("ideas".into(), json!({ "variants": [] }));
+            })
+            .await
+            .expect("ideas drawn");
         let st = svc
             .call(ToolVerb::Status, json!({ "project": pid }), agent.clone())
             .await

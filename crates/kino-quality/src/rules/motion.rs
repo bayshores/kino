@@ -2774,7 +2774,7 @@ pub fn assertions(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     findings
 }
 
-const REPETITIVE_MOTION_FIX: &str = "Repetitive slow zoom/drift across shots (kino already scales from layer center width/2, height/2 so do not shift x/y when zooming). Vary shot grammar every 1-2 beats: full-frame kinetic title cards, 3D tilt perspective hero shots, beat-locked snap punch-ins (0.15s ease-out then hold), framed split/inset layouts, and compose {from:\"dna\"}.";
+const REPETITIVE_MOTION_FIX: &str = "Repetitive slow zoom/drift across shots (kino already scales from layer center width/2, height/2 so do not shift x/y when zooming). Hold most shots still, and let what is in the shot move. Move the camera only where the story asks for it, in a way that fits that shot.";
 
 fn is_slow_drift_easing(easing: &EasingSpec) -> bool {
     match easing {

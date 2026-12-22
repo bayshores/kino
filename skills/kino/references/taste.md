@@ -2,7 +2,7 @@
 
 What the checks measure, and how to keep a video small.
 
-Contents: Taste · Basics and style · 3-Act Product Trailer Clarity & Shot Grammar Variety · Keep it small · Polish (what a viewer calls sloppy)
+Contents: Taste · Basics and style · Shape · Keep it small · Polish (what a viewer calls sloppy)
 
 ## Taste
 
@@ -73,22 +73,18 @@ Contents: Taste · Basics and style · 3-Act Product Trailer Clarity & Shot Gram
 - Vary the busyness every 2-bar phrase: a hold, a stutter, a beat of stillness, then a release.
   With a rhythm, `rhythm_arc` warns on 3 phrases in a row with about the same count of visual events.
 
-## 3-Act Product Trailer Clarity & Shot Grammar Variety
+## Shape
 
-- Ban Ken-Burns zoom-drift spam (`scale 1.0 -> 1.14` repeated across consecutive shots:
-  `repetitive_motion` blocks final render) and ban the bottom-left corner subtitle treadmill
-  (stamping 4+ plain titles in the same corner over a dark scrim while jumping randomly between
-  screens: `monotone_caption_layout` blocks final render).
-- Structure product trailers into clear 3-act clarity driven by saved `RefDna`
-  (`compose {from:"dna"}`):
-  - **Act 1 (Hook, 0-20%)**: Open on the product name and one crisp hook over real hero footage
-    or a focused screen reveal so viewers know what the product does within 2 seconds.
-  - **Act 2 (Chaptered Features, 20-75%)**: Build 3 distinct feature chapters. Open each chapter
-    with a full-frame kinetic title card (varying scale, layout, or polarity), then show 1 clean
-    real screen or macro crop (`screen-detail`, `cut_out`, 3D `tilt`) proving that feature.
-  - **Act 3 (Beat-Locked Climax & End Card, 75-100%)**: Escalate into the drop with varied shot
-    grammar (beat-snap punch-ins, optical transitions `whip-pan`/`whip-zoom`/`match-motion`,
-    kinetic type hits), then resolve on a clean held end card + logo.
+- The idea decides the shape. There is no standard order: hook, three features, climax and end
+  card is what every generated trailer does, so it says nothing about yours. One shot that changes
+  for 20 s, a loop, a story told backward or a single long joke are all films.
+- Test the plan on another subject. If it still works with the name swapped, the idea is missing.
+- A product film makes clear in its first seconds what the product does, with its real screens
+  (`screen-detail`, `cut_out`), and gives each thing it shows time to be understood.
+- One moment is made for this video (`ideas.md`); the shots around it are plain cuts and holds.
+- `repetitive_motion` (the same slow zoom shot after shot) and `monotone_caption_layout` (4+ plain
+  titles in one spot) block a final render: change the framing and how long shots hold, put words
+  where their subject is, and leave shots without words.
 - Never wildcard-waive (`waive_check {target:"*"}`) `off_beat` or craft gates; fix the edit.
 
 ## Keep it small

@@ -1062,17 +1062,16 @@ fn pick_open(state: &kino_store::AgentState, doc: &kino_schema::Document) -> boo
         && !picked
 }
 
+/// The project's hand of ready-made techniques, dealt again when the material changed. Only a
+/// project that asked for one (notes deck, a deck variant) has a hand: dealt to everyone, the same
+/// cards turned up in every agent's video.
 pub(crate) async fn deck_for(
     svc: &AgentService,
     project_id: &str,
     doc: &kino_schema::Document,
     state: &kino_store::AgentState,
 ) -> Option<DeckFor> {
-    let settled = state
-        .brief
-        .as_ref()
-        .is_some_and(crate::brief_save::is_settled);
-    if (state.deck.is_none() && !settled) || pick_open(state, doc) {
+    if state.deck.is_none() || pick_open(state, doc) {
         return None;
     }
     let plan = deal_plan(svc, doc, state);
