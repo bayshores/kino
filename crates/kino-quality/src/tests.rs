@@ -4781,3 +4781,43 @@ fn made_effects_get_no_music_advice() {
     assert_eq!(one(None), 0);
     assert_eq!(one(Some(kino_schema::LayerRole::Music)), 2);
 }
+
+#[test]
+fn a_cut_to_another_shot_of_the_same_file_is_no_jump_cut() {
+    let found = |cut_at: Option<f64>| {
+        let (mut doc, mut scene) = make_doc_and_scene(4.0);
+        scene.layers = [("one", 0.0, 1.0), ("two", 2.0, 6.0)]
+            .map(|(id, start, offset)| {
+                let mut clip = create_layer(LayerType::Video);
+                clip.id = id.to_string();
+                clip.src = "/api/media/clip.mp4".to_string();
+                (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 1920.0, 1080.0);
+                (clip.media_start, clip.media_offset) = (start, offset);
+                (clip.media_duration, clip.media_source_duration) = (2.0, 10.0);
+                clip
+            })
+            .to_vec();
+        doc.scenes = vec![scene.clone()];
+        let mut ctx = CheckContext::new();
+        let shot = |start, end| crate::types::SourceShotSpan {
+            start,
+            end,
+            edge_flash: false,
+        };
+        if let Some(at) = cut_at {
+            ctx.source_shots.insert(
+                "/api/media/clip.mp4".to_string(),
+                vec![shot(0.0, at), shot(at, 10.0)],
+            );
+        }
+        let opts = CheckOptions {
+            codes: Some(vec!["jump_cut".to_string()]),
+            ..CheckOptions::default()
+        };
+        check_scene(&doc, &scene, &opts, &ctx)
+            .unwrap()
+            .findings
+            .len()
+    };
+    assert_eq!((found(None), found(Some(0.5)), found(Some(5.0))), (1, 1, 0));
+}

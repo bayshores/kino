@@ -74,6 +74,7 @@ pub(crate) struct ProgramFrame {
     pub res: [f32; 4],
     pub size: [f32; 4],
     pub axes: [f32; 4],
+    pub reach: [f32; 4],
     pub to_canvas: Warp,
     pub to_local: Warp,
     pub clock: [f32; 4],

@@ -663,6 +663,28 @@ fn text_dots_at_rest_are_the_text_and_carry_only_their_own_ink() {
 }
 
 #[test]
+fn a_program_keeps_the_letters_that_stick_out_of_their_box() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let tight = |code: Option<&str>| {
+        let mut doc = text_stage("OF\nFIRE", code);
+        let layer = &mut doc.scenes[0].layers[0];
+        (layer.y, layer.height, layer.line_height) = (60.0, 70.0, 0.55);
+        doc
+    };
+    let plain = draw(&mut comp, &tight(None), 1.0).expect("draws");
+    let above = 320 * 4 * 60;
+    assert!(ink(&plain[..above]) > 50.0, "the first line starts above");
+    for code in [
+        "fn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+        "//! dots 9000\nfn scatter(d: Dot) -> Dot { return d; }",
+    ] {
+        let drawn = draw(&mut comp, &tight(Some(code)), 1.0).expect("draws");
+        let kept = ink(&drawn[..above]) / ink(&plain[..above]);
+        assert!((kept - 1.0).abs() < 0.03, "{code}: {kept}");
+    }
+}
+
+#[test]
 fn a_letter_near_the_camera_is_sharp_and_the_nearest_copy_is_on_top() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     let gray = |frame: &[u8]| {

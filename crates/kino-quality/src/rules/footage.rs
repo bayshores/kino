@@ -1017,6 +1017,12 @@ pub fn check_jump_cut(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> 
         if (mb - ma) < 0.1 {
             continue;
         }
+        // Two different shots of one file are an ordinary cut.
+        let other_shot = (a.src.as_ref().and_then(|src| ctx.source_shots.get(src)))
+            .is_some_and(|shots| shots.iter().any(|s| s.start > ma && s.start <= mb));
+        if other_shot {
+            continue;
+        }
         let ba = box_at(a, al);
         let bb = box_at(b, bf);
         let size_diff = ((bb.width() - ba.width()).abs() / ba.width().max(1.0))

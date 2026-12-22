@@ -754,7 +754,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     let x = (m[0].xy - uv * m[0].z) * k_u.res.z / depth;
     let y = (m[1].xy - uv * m[1].z) * k_u.res.w / depth;
     let pixel = max(vec2f(length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), vec2f(1e-9));
-    let d = clamp((0.5 - abs(uv - 0.5)) / pixel + 0.5, vec2f(0.0), vec2f(1.0));
+    let d = clamp((0.5 + k_u.reach.xy - abs(uv - 0.5)) / pixel + 0.5, vec2f(0.0), vec2f(1.0));
     return d.x * d.y;\n}\n"
     });
     let before = source.matches('\n').count() as u32;

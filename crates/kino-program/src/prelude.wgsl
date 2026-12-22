@@ -9,6 +9,8 @@ struct KinoFrame {
     box: vec4f,
     // its top edge and its left edge as canvas steps (0..1), as they are at its middle
     axes: vec4f,
+    // how far its letters stick out of its box, across and down, in shares of the box
+    reach: vec4f,
     // from uv to the canvas (0..1) and back, with perspective: a tilted layer keeps its own uv
     to_canvas: mat3x3f,
     to_local: mat3x3f,

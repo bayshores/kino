@@ -567,6 +567,23 @@ fn color(value: Option<&serde_json::Value>, default: [f32; 4]) -> [f32; 4] {
     }
 }
 
+/// How far a text's letters stick out of its box, in shares of the box: lines set tight, a tall
+/// font or an outline do that, and a program must not cut them off.
+fn letters_reach(
+    p: &NodePassCtx<'_>,
+    node: &RenderNode,
+    call: &ProgramCall,
+    size: [f32; 2],
+) -> [f32; 4] {
+    if is_change(call) || !matches!(node.kind, RenderNodeKind::Text(_)) {
+        return [0.0; 4];
+    }
+    // Every layer is drawn with an empty edge of 2.
+    let (across, down, _) = raster_grid(node, p.raster_scale, Some(p.fonts));
+    let share = |edge: f32, side: f32| (edge - 2.0).max(0.0) / side;
+    [share(across, size[0]), share(down, size[1]), 0.0, 0.0]
+}
+
 /// The numbers a program sees, at `seconds` since its start.
 fn frame_of(
     p: &NodePassCtx<'_>,
@@ -616,6 +633,7 @@ fn frame_of(
         res: [w, h, 1.0 / w, 1.0 / h],
         size: [size[0], size[1], 0.0, began as f32],
         axes: at.axes,
+        reach: letters_reach(p, node, call, size),
         to_canvas: at.to_canvas,
         to_local: at.to_local,
         clock: [

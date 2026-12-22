@@ -72,10 +72,12 @@ struct KDotOut {
     @location(8) @interpolate(flat) mid: vec4f, //+staged
     @location(9) @interpolate(flat) facing: vec3f, //+staged
 }
+// The dots cover the box and the letters that stick out of it.
+fn k_grown() -> vec2f { return 1.0 + 2.0 * k_u.reach.xy; }
 // What a dot is for as long as it lives.
 fn k_who(i: u32) -> Dot {
     var d = k_new_dot(i);
-    d.wide = size / k_u.shape.xy;
+    d.wide = size / k_u.shape.xy * k_grown();
     return d;
 }
 // A dot of the layer at rest.
@@ -84,12 +86,12 @@ fn k_rest(i: u32) -> Dot {
     let grid = k_u.shape.xy;
     var d = k_who(i);
     d.home = (vec2f(f32(i % columns), f32(i / columns)) + 0.5) / grid;
+    d.home += (d.home - 0.5) * 2.0 * k_u.reach.xy;
     if (K_INK) { d.home = k_spot(d.id); }
     d.color = k_shown(d.shot, k_canvas(d.home));
     d.pos = k_flat(d.home);
-    d.size = size.x / grid.x;
-    d.stretch = vec2f(1.0, (size.y / grid.y) / d.size);
-    d.wide = d.size * d.stretch;
+    d.size = d.wide.x;
+    d.stretch = vec2f(1.0, d.wide.y / d.size);
     d.round = select(0.0, 1.0, K_INK);
     d.image = select(1.0, 0.0, K_INK);
     return d;
@@ -148,7 +150,7 @@ fn k_dot_vertex(v: u32, n: u32) -> KDotOut {
 fn k_dot_color(in: KDotOut) -> vec4f {
     var c = in.color;
     if (in.look.y > 0.5) {
-        c = k_shown(in.home.z, k_canvas(in.home.xy + in.q / k_u.shape.xy)) + in.tint;
+        c = k_shown(in.home.z, k_canvas(in.home.xy + in.q / k_u.shape.xy * k_grown())) + in.tint;
         c = vec4f(max(c.rgb, vec3f(0.0)), clamp(c.a, 0.0, 1.0) * in.look.z);
     }
     c.a *= k_dot_shape(in.q, in.look.x, in.look.w);
