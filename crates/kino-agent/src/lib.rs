@@ -24,6 +24,7 @@ pub mod check;
 pub mod check_facts;
 mod clip_sounds;
 mod color_match;
+mod commons;
 pub mod connections;
 mod controls;
 pub mod crew;
@@ -47,7 +48,6 @@ mod font_catalog;
 mod font_help;
 mod font_like;
 mod fontsource;
-mod commons;
 mod footage_compose;
 mod footage_events;
 mod footage_finder;
@@ -3923,13 +3923,21 @@ mod tests {
         ))
         .await
         .expect("commons import");
-        assert_eq!(brought.data["media"]["credit"]["creator"], "Cy", "{}", brought.text);
+        assert_eq!(
+            brought.data["media"]["credit"]["creator"], "Cy",
+            "{}",
+            brought.text
+        );
         for (search, said) in [
             ("busy", "asked kino to wait 75 s (HTTP 429)"),
             ("web", "sent a web page instead of data"),
         ] {
             let refused = ask(search).await.expect("answer");
-            assert!(!refused.ok && refused.text.contains(said), "{}", refused.text);
+            assert!(
+                !refused.ok && refused.text.contains(said),
+                "{}",
+                refused.text
+            );
         }
         crate::commons::stub_api(None);
         server.abort();

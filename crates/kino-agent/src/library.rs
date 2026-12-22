@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use kino_anim::{
-    EASINGS, EFFECT_GROUPS, PRESETS, PROGRAM_EFFECT, effect_presets, effects, preset_definitions,
+    EASINGS, EFFECT_GROUPS, EffectParamSchema, PRESETS, PROGRAM_EFFECT, effect_presets, effects,
+    preset_definitions,
 };
 use kino_blocks::scene::recipes::{RECIPES, describe, recipe_names, recipe_of};
 use kino_blocks::scene::transitions::{TRANSITIONS, transition_names};
@@ -321,9 +322,7 @@ pub async fn handle_library(
         }
         // name:"openverse" searches Openverse instead (sound_search.rs), only with the Settings switch on.
         // name:"commons" searches Wikimedia Commons recordings (commons.rs).
-        "sfx" if name == Some("commons") => {
-            crate::commons::search(svc, input, search, true).await
-        }
+        "sfx" if name == Some("commons") => crate::commons::search(svc, input, search, true).await,
         "sfx" if name == Some("openverse") => {
             let max_seconds = input
                 .get("max_seconds")
@@ -621,10 +620,21 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
             .iter()
             .find(|e| e.key.eq_ignore_ascii_case(wanted) || e.label.eq_ignore_ascii_case(wanted))
         {
-            return Ok(ToolResponse::ok(
-                json!({ "topic": "effects", "effect": def }),
-                format!("Effect {} ({}) [{}]", def.key, def.label, def.group),
-            ));
+            let mut text = format!(
+                "Effect {} ({}) [{}]. Settings go in add_animation parameters:",
+                def.key, def.label, def.group
+            );
+            for param in &def.parameters {
+                text.push('\n');
+                text.push_str(&effect_param_line(param));
+            }
+            let call = json!({ "ops": [{
+                "op": "add_animation", "layer": "L1", "effect": def.key, "parameters": {}
+            }] });
+            return Ok(
+                ToolResponse::ok(json!({ "topic": "effects", "effect": def }), text)
+                    .with_next(format!("edit {call}")),
+            );
         }
         return Err(AgentError::NotFound(format!(
             "Unknown effect \"{wanted}\"."
@@ -632,7 +642,7 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
     }
 
     let q = search.to_ascii_lowercase();
-    let items: Vec<Value> = all
+    let found: Vec<_> = all
         .iter()
         .filter(|e| {
             q.is_empty()
@@ -640,6 +650,10 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
                 || e.label.to_ascii_lowercase().contains(&q)
                 || e.group.to_ascii_lowercase().contains(&q)
         })
+        .collect();
+    let keys: Vec<&str> = found.iter().map(|e| e.key.as_str()).collect();
+    let items: Vec<Value> = found
+        .iter()
         .map(|e| json!({ "key": e.key, "label": e.label, "group": e.group, "kind": e.kind }))
         .collect();
     Ok(ToolResponse::ok(
@@ -650,11 +664,37 @@ fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, Agent
             "effectPresets": effect_presets().len(),
         }),
         format!(
-            "{} effect(s) across {} groups.",
+            "{} effect(s) across {} groups: {}",
             items.len(),
-            EFFECT_GROUPS.len()
+            EFFECT_GROUPS.len(),
+            keys.join(", ")
         ),
     ))
+}
+
+/// One setting as an agent sends it: name, type or choices, range and default.
+fn effect_param_line(param: &EffectParamSchema) -> String {
+    let kind = if param.options.is_empty() {
+        format!("{:?}", param.param_type).to_ascii_lowercase()
+    } else {
+        let values: Vec<&str> = param.options.iter().map(|(v, _)| v.as_str()).collect();
+        values.join("|")
+    };
+    let mut line = format!("{}: {kind}", param.name);
+    match (param.min, param.max) {
+        (Some(min), Some(max)) => line.push_str(&format!(" {min} to {max}")),
+        (Some(min), None) => line.push_str(&format!(" from {min}")),
+        (None, Some(max)) => line.push_str(&format!(" up to {max}")),
+        (None, None) => {}
+    }
+    if !param.unit.is_empty() {
+        line.push_str(&format!(" {}", param.unit));
+    }
+    let default = param.default.to_string();
+    if !param.default.is_null() && default.len() <= 40 {
+        line.push_str(&format!(", default {default}"));
+    }
+    line
 }
 
 fn topic_presets(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
@@ -698,7 +738,13 @@ struct FontRow {
 }
 
 impl FontRow {
-    fn new(family: &str, from: &str, category: &str, stored: Vec<String>, mut weights: Vec<u16>) -> Self {
+    fn new(
+        family: &str,
+        from: &str,
+        category: &str,
+        stored: Vec<String>,
+        mut weights: Vec<u16>,
+    ) -> Self {
         let mut classes = crate::fontsource::class_tags_of(family, category);
         classes.extend(stored);
         classes.sort();
@@ -719,8 +765,7 @@ impl FontRow {
         let class = |tag: &str| self.classes.iter().any(|c| c == tag);
         let heaviest = self.weights.last().copied().unwrap_or(400);
         let lightest = self.weights.first().copied().unwrap_or(400);
-        let named = self.family.to_lowercase().contains(word)
-            || self.from.to_lowercase() == word;
+        let named = self.family.to_lowercase().contains(word) || self.from.to_lowercase() == word;
         named
             || match word {
                 "font" | "fonts" | "typeface" | "face" => true,
@@ -744,12 +789,14 @@ impl FontRow {
         let from = match self.from.as_str() {
             "kino" => "kino",
             "Google" => "Google",
-            _ => return format!(
-                "{} [{}, OFL]: {} {weights}",
-                self.family,
-                self.from,
-                self.classes.join(" ")
-            ),
+            _ => {
+                return format!(
+                    "{} [{}, OFL]: {} {weights}",
+                    self.family,
+                    self.from,
+                    self.classes.join(" ")
+                );
+            }
         };
         format!(
             "{} [{from}]: {} {weights}",
@@ -764,14 +811,32 @@ const FONT_LINES: usize = 24;
 
 async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
     let mut rows = vec![
-        FontRow::new("Inter", "kino", "sans-serif", Vec::new(), vec![400, 500, 600, 700]),
-        FontRow::new("Montserrat", "kino", "sans-serif", Vec::new(), vec![400, 500, 600, 700]),
+        FontRow::new(
+            "Inter",
+            "kino",
+            "sans-serif",
+            Vec::new(),
+            vec![400, 500, 600, 700],
+        ),
+        FontRow::new(
+            "Montserrat",
+            "kino",
+            "sans-serif",
+            Vec::new(),
+            vec![400, 500, 600, 700],
+        ),
         FontRow::new("Noto Serif", "kino", "serif", Vec::new(), vec![400, 700]),
     ];
     if let Some(cat) = load_catalogs(svc) {
         rows.extend(cat.foundry_fonts.families.iter().map(|f| {
-            let weights = f.faces.iter().map(|face| face.weight as u16).collect();
-            FontRow::new(&f.family, &f.foundry, &f.category, f.classes.clone(), weights)
+            let weights = f.faces.iter().map(|face| face.weight).collect();
+            FontRow::new(
+                &f.family,
+                &f.foundry,
+                &f.category,
+                f.classes.clone(),
+                weights,
+            )
         }));
     }
     let own = rows.len();
@@ -779,7 +844,10 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
     let (google, _) = crate::fontsource::catalog_list(&svc.config().data_dir, downloads).await;
     for f in google.iter() {
         let text = |key: &str| f[key].as_str().unwrap_or_default();
-        if rows.iter().any(|row| row.family.eq_ignore_ascii_case(text("family"))) {
+        if rows
+            .iter()
+            .any(|row| row.family.eq_ignore_ascii_case(text("family")))
+        {
             continue;
         }
         let list = |key: &str| f[key].as_array().into_iter().flatten();
@@ -789,7 +857,13 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
         let weights = list("weights")
             .filter_map(|w| w.as_u64().map(|w| w as u16))
             .collect();
-        rows.push(FontRow::new(text("family"), "Google", text("category"), classes, weights));
+        rows.push(FontRow::new(
+            text("family"),
+            "Google",
+            text("category"),
+            classes,
+            weights,
+        ));
     }
     let q = search.trim().to_lowercase();
     let words: Vec<&str> = q.split([' ', ',']).filter(|w| !w.is_empty()).collect();
@@ -798,20 +872,24 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
     let mut found: Vec<&FontRow> = rows
         .iter()
         .take(if words.is_empty() { own } else { total })
-        .filter(|row| {
-            row.family.to_lowercase() == q || words.iter().all(|word| row.answers(word))
-        })
+        .filter(|row| row.family.to_lowercase() == q || words.iter().all(|word| row.answers(word)))
         .collect();
     // The family named comes first; else kino's own, then foundries, then Google's.
     found.sort_by_key(|row| row.family.to_lowercase() != q);
     let listed: Vec<String> = if words.is_empty() {
-        vec![found
-            .iter()
-            .map(|row| row.family.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")]
+        vec![
+            found
+                .iter()
+                .map(|row| row.family.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ]
     } else {
-        found.iter().take(FONT_LINES).map(|row| row.line()).collect()
+        found
+            .iter()
+            .take(FONT_LINES)
+            .map(|row| row.line())
+            .collect()
     };
     let shown = if words.is_empty() {
         found.len()
@@ -821,7 +899,9 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
     let head = if words.is_empty() {
         let more = match google_total {
             0 => String::new(),
-            n => format!(" Also {n} Google families: search a name or a look (condensed, heavy, serif, mono, script, wide)."),
+            n => format!(
+                " Also {n} Google families: search a name or a look (condensed, heavy, serif, mono, script, wide)."
+            ),
         };
         format!("{shown} kino and foundry font families.{more}")
     } else if found.is_empty() {
@@ -829,17 +909,25 @@ async fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, A
             0 => " Google's list is not on this computer (downloads are off).",
             _ => "",
         };
-        format!("No font family matches \"{q}\".{offline} Look words: condensed, heavy, bold, light, serif, sans, slab, mono, script, wide, display, rounded, pixel.")
+        format!(
+            "No font family matches \"{q}\".{offline} Look words: condensed, heavy, bold, light, serif, sans, slab, mono, script, wide, display, rounded, pixel."
+        )
     } else {
         format!(
             "{} font family match(es) for \"{q}\"{}.",
             found.len(),
-            if found.len() > shown { format!(", first {shown}") } else { String::new() }
+            if found.len() > shown {
+                format!(", first {shown}")
+            } else {
+                String::new()
+            }
         )
     };
     let mut lines = vec![head];
     lines.extend(listed);
-    lines.push("set_font {layerIds, family, weight} downloads a catalog font when needed.".to_string());
+    lines.push(
+        "set_font {layerIds, family, weight} downloads a catalog font when needed.".to_string(),
+    );
     let items: Vec<Value> = found
         .iter()
         .take(50)
@@ -1800,6 +1888,14 @@ mod tests {
             assert_eq!(resp.data["example"]["op"], *op);
             assert_single_json_next(resp.next.as_deref());
         }
+        // The plain text alone names the fields and their ranges.
+        let scene = topic_op(Some("update_scene"), "").expect("op").text;
+        assert!(scene.contains("background?") && scene.contains("letterbox?: 1.2 to 6"));
+        let look = topic_effects(Some("color-look"), "").expect("effect").text;
+        assert!(
+            look.contains("\nlook: matte|") && look.contains("\namount: number 0 to 1"),
+            "{look}"
+        );
     }
 
     #[test]

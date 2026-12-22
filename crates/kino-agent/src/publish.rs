@@ -138,7 +138,11 @@ pub fn classify(item: &MediaRecord) -> (&'static str, Option<&'static str>) {
 /// "music" for a credit from a music library: only that is credited as "Music:".
 fn music_detail(credit: &Value) -> Option<&'static str> {
     let id = text(credit.get("id"));
-    let from = format!("{} {}", text(credit.get("source")), text(credit.get("page")));
+    let from = format!(
+        "{} {}",
+        text(credit.get("source")),
+        text(credit.get("page"))
+    );
     let known = id.starts_with("music:")
         || id.starts_with("archive:")
         || from.contains("jamendo")
@@ -429,13 +433,9 @@ pub fn credits_text(facts: &Sources) -> String {
             &e.license
         };
         let link = link(e);
-        format!(
-            "{}: \"{}\"{creator}, {license} {link}",
-            label(e),
-            e.title
-        )
-        .trim_end()
-        .to_string()
+        format!("{}: \"{}\"{creator}, {license} {link}", label(e), e.title)
+            .trim_end()
+            .to_string()
     }));
     if lines.is_empty() {
         return "No third-party sources.\n".to_string();
@@ -1246,8 +1246,14 @@ mod tests {
         ];
         // A make_sound sound is made here; a CC0 recording is listed and is not "Music:".
         for (credit, kind) in [
-            (json!({ "source": "kino", "license": "made in this project" }), "made"),
-            (json!({ "source": "commons", "license": "CC0", "id": "commons:9" }), "cc0"),
+            (
+                json!({ "source": "kino", "license": "made in this project" }),
+                "made",
+            ),
+            (
+                json!({ "source": "commons", "license": "CC0", "id": "commons:9" }),
+                "cc0",
+            ),
         ] {
             let item = record("s", "audio/wav", json!({ "credit": credit }));
             assert_eq!(classify(&item).0, kind);

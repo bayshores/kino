@@ -946,9 +946,7 @@ mod tests {
             .status()
             .is_ok_and(|s| s.success());
         if made {
-            let made = import_media_file(&library, &ogv, None, None)
-                .await
-                .unwrap();
+            let made = import_media_file(&library, &ogv, None, None).await.unwrap();
             assert_eq!(made.record.mime.as_deref(), Some("video/mp4"));
             assert_eq!(made.note.as_deref(), Some("converted to mp4"));
         } else {

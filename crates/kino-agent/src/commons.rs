@@ -127,14 +127,17 @@ fn within_1080p(width: u64, height: u64) -> bool {
     width.max(height) <= 1920 && width.min(height) <= 1080
 }
 
+/// One file Commons offers: (url, ending, width, height, bytes).
+type Download = (String, &'static str, u64, u64, u64);
+
 /// The download: for a clip the largest picture of at most 1080p (webm or mp4 before ogv), for a
-/// sound the original when kino reads it, else Commons's MP3 of it. (url, ending, w, h, bytes)
-fn pick(info: &Value, audio: bool) -> Option<(String, &'static str, u64, u64, u64)> {
+/// sound the original when kino reads it, else Commons's MP3 of it.
+fn pick(info: &Value, audio: bool) -> Option<Download> {
     let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64).unwrap_or(0.0);
     let seconds = number(info, "duration");
     let original = info.get("url").and_then(Value::as_str)?;
     let original = original.split('?').next().unwrap_or(original);
-    let mut best: Option<((u64, bool, bool), (String, &'static str, u64, u64, u64))> = None;
+    let mut best: Option<((u64, bool, bool), Download)> = None;
     let derived = info.get("derivatives").and_then(Value::as_array);
     let all = std::iter::once((info, original, true)).chain(
         derived.into_iter().flatten().filter_map(|d| {
@@ -147,7 +150,10 @@ fn pick(info: &Value, audio: bool) -> Option<(String, &'static str, u64, u64, u6
         let Some(ending) = ending_of(url) else {
             continue;
         };
-        let (w, h) = (number(entry, "width") as u64, number(entry, "height") as u64);
+        let (w, h) = (
+            number(entry, "width") as u64,
+            number(entry, "height") as u64,
+        );
         let fits = if audio {
             matches!(ending, "ogg" | "wav" | "mp3" | "flac")
         } else {
@@ -371,10 +377,7 @@ pub(crate) async fn search(
     }
     let limit = crate::footage_finder::number(input.get("limit").or_else(|| input.get("count")))
         .map_or(6, |n| n.clamp(1.0, 15.0) as usize);
-    let asked = format!(
-        "filetype:{} {words}",
-        if audio { "audio" } else { "video" }
-    );
+    let asked = format!("filetype:{} {words}", if audio { "audio" } else { "video" });
     // More than asked for: some are left out.
     let wanted = (limit + 6).to_string();
     let body = match ask(&[
@@ -466,9 +469,9 @@ fn asked_file(value: &str) -> Option<(&'static str, String)> {
     let url = url::Url::parse(value).ok()?;
     let parts: Vec<&str> = url.path_segments()?.collect();
     let title = match (url.host_str()?, parts.as_slice()) {
-        ("commons.wikimedia.org", ["wiki", name @ ..]) => {
-            percent_decoded(&name.join("/")).strip_prefix("File:")?.to_string()
-        }
+        ("commons.wikimedia.org", ["wiki", name @ ..]) => percent_decoded(&name.join("/"))
+            .strip_prefix("File:")?
+            .to_string(),
         (FILE_HOST, ["wikipedia", "commons", "transcoded", _, _, name, ..])
         | (FILE_HOST, ["wikipedia", "commons", _, _, name]) => percent_decoded(name),
         _ => return None,
@@ -690,7 +693,10 @@ mod tests {
 
     #[test]
     fn a_commons_code_page_or_file_link_names_one_file() {
-        assert_eq!(asked_file("commons:42"), Some(("pageids", "42".to_string())));
+        assert_eq!(
+            asked_file("commons:42"),
+            Some(("pageids", "42".to_string()))
+        );
         let title = Some(("titles", "File:Big Sea.ogv".to_string()));
         for url in [
             "https://commons.wikimedia.org/wiki/File:Big%20Sea.ogv",
