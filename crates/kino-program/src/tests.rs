@@ -1,4 +1,4 @@
-use crate::{ParamKind, compile};
+use crate::{DISSOLVE, ParamKind, binding, compile, still_code};
 
 #[test]
 fn a_paint_program_compiles_with_its_settings() {
@@ -187,6 +187,41 @@ fn work_that_would_hang_the_gpu_is_refused() {
         (format!("override k: f32;\n{paint}"), "override"),
     ] {
         let refused = compile(&code).expect_err(says).to_string();
+        assert!(refused.contains(says), "{refused}");
+    }
+}
+
+#[test]
+fn reduced_motion_runs_only_the_still_and_never_the_music() {
+    let code = "fn step(uv: vec2f) -> vec4f { return was(uv) + bass; }\nfn still(uv: vec2f) -> vec4f { return layer(uv); }";
+    let whole = compile(code).unwrap();
+    assert!(whole.has_step && whole.header.hears_sound && whole.header.draws_still);
+    let held = compile(&still_code(code)).unwrap();
+    assert!(!held.has_step && !held.header.hears());
+    assert_eq!(held.draw_reads & binding::STATES, 0);
+    compile(DISSOLVE).unwrap();
+    let half = "//! still 0.25\nfn paint(uv: vec2f) -> vec4f { return layer(uv) * beat; }";
+    assert_eq!(compile(half).unwrap().header.still, Some(0.25));
+    assert!(!compile(&still_code(half)).unwrap().header.hears());
+    for (code, says) in [
+        (
+            "fn step(uv: vec2f) -> vec4f { return was(uv); }\nfn still(uv: vec2f) -> vec4f { return state(uv); }",
+            "no `step` runs",
+        ),
+        (
+            "fn paint(uv: vec2f) -> vec4f { return layer(uv); }\nfn still(x: f32) -> f32 { return x; }",
+            "fn still(uv: vec2f)",
+        ),
+        (
+            "//! still 0.5\nfn paint(uv: vec2f) -> vec4f { return from_shot(uv); }",
+            "stop halfway",
+        ),
+        (
+            "//! still 2\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }",
+            "still",
+        ),
+    ] {
+        let refused = compile(code).expect_err(says).to_string();
         assert!(refused.contains(says), "{refused}");
     }
 }

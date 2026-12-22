@@ -86,6 +86,7 @@ mod mix_peaks;
 mod mix_readout;
 mod mix_store;
 pub mod model_files;
+mod moment;
 mod motion_trace;
 mod move_cutout;
 mod move_picks;

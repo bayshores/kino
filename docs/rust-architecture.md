@@ -44,7 +44,7 @@ JavaScript reference lives at git tag `archive/js-reference`).
   copy/paste) through strict validation rules.
 - **`kino-blocks`**: Expands high-level creative building blocks (recipes, looks, moves, card
   decks, and footage assembly) into standard edits.
-- **`kino-quality`**: Runs all 155 quality rules (25 errors, 84 warnings, 46 info), parallel
+- **`kino-quality`**: Runs all 161 quality rules (30 errors, 85 warnings, 46 info), parallel
   scene checks, waivers, and automatic fixes.
 
 ### Layer 2: Persistent Storage (1 crate)

@@ -32,6 +32,7 @@ use crate::doc_ops::DocExpansion;
 use crate::refs::{RefKind, RefResolver, closest, is_uuid_like};
 use crate::times::{TimeLookup, entrance_window, ids_in_document, resolve_at};
 
+mod beat_programs;
 mod move_op;
 mod program_transition;
 pub use move_op::moves_library_text;
@@ -68,7 +69,7 @@ pub fn scene_op_help(op_type: &str) -> Option<&'static str> {
             "recipe {name, scene?, id?, at?, dur?, slot?, copy or its fields (text, sub, ...), media?, look?, brand?, feel?, seed?, align?, enter?, uppercase?, hero?, box?, color?, corner?, role?, reduced?}: adds a recipe's layers (box, color and corner: callout only). at: seconds, \"f12\" (a frame), \"after:<layer or animation>\", \"with:<...>+0.1\", \"cue:<name>\" or \"auto\" (the default: when the last entrance ends). dur: seconds until it has left (left out, it stays to the end). The same id again makes it again with your changes. Between two recipes: recipe {name:\"push\"|\"cut-on-motion\"|\"mask-wipe\", out:<recipe id>, in:<recipe id>, at?}. Your own: transition {name:\"program\", code, params?, out, in, at?, dur?} joins two layers, clips or recipes with a GPU program that reads from_shot(uv) and to_shot(uv) (library {topic:\"effects\", name:\"program\"}). library {topic:\"recipes\", name} gives a recipe's fields."
         }
         "compose" => {
-            "compose {beats:[{recipe, copy fields, media?, dur?, slot?, id?, transition?, seed?, align?, enter?, hero?, region?}], duration?, format?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, reduced?, scene? or id?, name?}: a whole scene from recipes, one beat each. Composing the scene again keeps what you leave out (null removes a field) and the layers you added yourself. Example: {op:\"compose\", type:\"explainer\", duration:8, beats:[{recipe:\"hook-slam\", text:\"Stop guessing\"}, {recipe:\"cta-end\", text:\"Try it free\", transition:\"push\"}]}. compose {from:\"board\"} builds the saved storyboard instead (library {topic:\"op\", name:\"board\"}). compose {footage:[media or {media, in?, out?}], music?, voice?, treatment?: calm|story|punchy|loud, pace?: promo|velocity, accents?, cards?, cardGap?, lines?, duration?, format?, seed?, title?, end?, match?}: a whole edit from footage (moments, cuts on the beat, layouts, captions, title, end card, mix, the deck's cards), then match_references unless match:false; again replaces only what it made."
+            "compose {beats:[{recipe, copy fields, media?, dur?, slot?, id?, transition?, program?, seed?, align?, enter?, hero?, region?}], duration?, format?, look?, brand?, feel?, type?: promo|ad|clip|explainer|sting|other, seed?, reduced?, scene? or id?, name?}: a whole scene from recipes, one beat each. Composing the scene again keeps what you leave out (null removes a field) and the layers you added yourself. Example: {op:\"compose\", type:\"explainer\", duration:8, beats:[{recipe:\"hook-slam\", text:\"Stop guessing\"}, {recipe:\"cta-end\", text:\"Try it free\", transition:\"push\"}]}. Your own GPU programs: transition:{type:\"program\", code, params?, duration?} into a beat, program:{code, params?, inputs?, start?, duration?} on its clip or title. compose {from:\"board\"} builds the saved storyboard instead (library {topic:\"op\", name:\"board\"}). compose {footage:[media or {media, in?, out?}], music?, voice?, treatment?: calm|story|punchy|loud, pace?: promo|velocity, accents?, cards?, cardGap?, lines?, duration?, format?, seed?, title?, end?, match?}: a whole edit from footage (moments, cuts on the beat, layouts, captions, title, end card, mix, the deck's cards), then match_references unless match:false; again replaces only what it made."
         }
         "format" => {
             "format {name, slots:{...}, aspect?, scene? or id?, seed?}: a whole video in a ready format: its frame, length, beats, pacing, look, transitions and music cues are set; slots fill it (text, lists, imported pictures, logo or name, music, brand). Copy that needs longer than a beat's planned length makes the video longer. It is a compose scene, so variants and compose {scene} change it after. library {topic:\"formats\", name} gives the slots and an example."
@@ -1383,7 +1384,7 @@ impl SceneBuilder<'_> {
         let brand_value = brand.and_then(|brand| serde_json::to_value(brand).ok());
         let media = |name: &str| self.media(name);
         let base = existing.map_or_else(|| scene_id.clone(), id_base);
-        let made = compose_scene(
+        let mut made = compose_scene(
             &composition,
             &ComposeOptions {
                 fonts: self.fonts,
@@ -1392,7 +1393,7 @@ impl SceneBuilder<'_> {
                 faces,
                 logo: self.logo(brand)?,
                 scene_id: &base,
-                taken,
+                taken: taken.clone(),
                 suffix: "",
                 renumber: false,
                 reduced,
@@ -1400,6 +1401,7 @@ impl SceneBuilder<'_> {
             },
         )?;
 
+        let programs = beat_programs::add(&mut made, &kept, &taken, self.fonts)?;
         let video_type = text(&composition, "type").map(str::to_string);
         let mut content = composed_content(&made, reduced);
         let own = kept.len();
@@ -1450,6 +1452,7 @@ impl SceneBuilder<'_> {
         }
         notes.push(line);
         notes.extend(made.notes.clone());
+        notes.extend(programs);
         let planned = Planned {
             scene_id,
             new: existing.is_none(),
@@ -1660,6 +1663,7 @@ impl SceneBuilder<'_> {
                 None => compose(&composition),
             };
             let mut result = built.map_err(|error| refuse(format!("{title}: {error}")))?;
+            beat_programs::add(&mut result, &copies, &taken, self.fonts)?;
             taken.extend(ids_in(&result.layers));
             if let Some(deck) = deck {
                 let frame = (result.style.frame.width, result.style.frame.height);

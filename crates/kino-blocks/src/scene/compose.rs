@@ -20,18 +20,21 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 pub const ENTER_DELAY: f64 = 0.2;
+/// Seconds an agent's own transition program takes when it gives none.
+pub const PROGRAM_CHANGE: f64 = 0.8;
 pub const MAX_BEATS: usize = 12;
 pub const COMPOSITION_TYPES: [&str; 6] = ["promo", "ad", "clip", "explainer", "sting", "other"];
 const COMPOSITION_KEYS: [&str; 11] = [
     "format", "fps", "duration", "look", "brand", "feel", "type", "seed", "beats", "rhythm", "cues",
 ];
-const BEAT_KEYS: [&str; 12] = [
+const BEAT_KEYS: [&str; 13] = [
     "recipe",
     "dur",
     "copy",
     "media",
     "slot",
     "transition",
+    "program",
     "id",
     "seed",
     "align",
@@ -95,6 +98,42 @@ fn is_id(value: &Value) -> bool {
     })
 }
 
+/// How long a beat's own GPU program changes from the beat before, when its transition is one.
+fn change_seconds(transition: &Value) -> Option<f64> {
+    let transition = transition.as_object()?;
+    let given = transition.get("duration").and_then(Value::as_f64);
+    Some(given.unwrap_or(PROGRAM_CHANGE))
+}
+
+/// The shape of an agent's own GPU program on a beat. Whether its code compiles is the caller's to
+/// say: this crate does not run programs.
+fn check_program(program: &Value, place: &str, keys: &[&str]) -> Result<(), BlocksError> {
+    let shape = format!("{place} is {{{}}}", keys.join(", "));
+    let Some(fields) = program.as_object() else {
+        return refuse(format!("{shape}."));
+    };
+    if let Some(key) = fields.keys().find(|key| !keys.contains(&key.as_str())) {
+        return refuse(format!("{shape}; it has no field \"{key}\"."));
+    }
+    if !given(fields, "code")
+        .is_some_and(|code| code.as_str().is_some_and(|c| !c.trim().is_empty()))
+    {
+        return refuse(format!("{place} needs code: the WGSL text of the program."));
+    }
+    for key in ["params", "inputs"] {
+        if given(fields, key).is_some_and(|value| !value.is_object()) {
+            return refuse(format!("{place} {key} is an object of names and values."));
+        }
+    }
+    if given(fields, "start").is_some_and(|start| !between(start, 0.0, 600.0)) {
+        return refuse(format!("{place} start is seconds after the beat begins."));
+    }
+    if given(fields, "duration").is_some_and(|length| !between(length, 0.05, 600.0)) {
+        return refuse(format!("{place} duration is seconds, 0.05 or more."));
+    }
+    Ok(())
+}
+
 fn read_beat(raw: &Value, index: usize, ids: &mut BTreeSet<String>) -> Result<Value, BlocksError> {
     let place = format!("beat {}", index + 1);
     let Some(beat) = raw.as_object() else {
@@ -124,15 +163,27 @@ fn read_beat(raw: &Value, index: usize, ids: &mut BTreeSet<String>) -> Result<Va
         return refuse(format!("{place} dur is seconds from 0.5 to 120."));
     }
     if let Some(transition) = given(beat, "transition") {
-        if !one_of(transition, &TRANSITIONS.map(|(name, _)| name)) {
+        if transition.is_object() {
+            let place = format!("{place} transition");
+            if transition["type"] != "program" {
+                return refuse(format!(
+                    "{place} as an object is {{type:\"program\", code, params, duration}}."
+                ));
+            }
+            check_program(transition, &place, &["type", "code", "params", "duration"])?;
+        } else if !one_of(transition, &TRANSITIONS.map(|(name, _)| name)) {
             return refuse(format!(
-                "{place} transition must be one of {}.",
+                "{place} transition must be {{type:\"program\", code}} or one of {}.",
                 transition_names()
             ));
         }
         if index == 0 {
             return refuse("The first beat has nothing to change from, so it takes no transition.");
         }
+    }
+    if let Some(program) = given(beat, "program") {
+        let keys = ["code", "params", "inputs", "start", "duration"];
+        check_program(program, &format!("{place} program"), &keys)?;
     }
     if let Some(id) = given(beat, "id") {
         if !is_id(id) {
@@ -769,9 +820,19 @@ pub fn compose_scene_with_timing(
         } else {
             made.least
         };
+        // A program's change also covers the end of the beat before, and nobody reads during one.
+        let after = beats
+            .get(index + 1)
+            .and_then(|next| next.get("transition"))
+            .and_then(change_seconds);
         let overlap_pad = given(beat, "transition")
             .and_then(Value::as_str)
-            .map_or(0.0, optical_overlap_seconds);
+            .map_or(0.0, optical_overlap_seconds)
+            + (given(beat, "transition")
+                .and_then(change_seconds)
+                .unwrap_or(0.0)
+                + after.unwrap_or(0.0))
+                / 2.0;
         let least = up_to_frame(ENTER_DELAY + read + 0.1 + overlap_pad);
         let mut dur = given(beat, "dur").and_then(Value::as_f64);
         if let Some(given_dur) = dur.filter(|d| *d < least - 1e-6) {
@@ -821,7 +882,12 @@ pub fn compose_scene_with_timing(
     let mut timed = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let (start, end) = (bounds[index], bounds[index + 1]);
-        let enter_delay = enter_delays.get(index).copied().unwrap_or(ENTER_DELAY);
+        // A program changes between two pictures, so the arriving one has to be there: it enters
+        // early, unseen, and is nearly in place halfway through the change.
+        let enter_delay = match entry.beat.get("transition").and_then(change_seconds) {
+            Some(change) => (-change / 2.0 - ENTER_DELAY).max(-start),
+            None => enter_delays.get(index).copied().unwrap_or(ENTER_DELAY),
+        };
         let name = entry.definition.name;
         let mut made = run_beat(
             entry.definition,

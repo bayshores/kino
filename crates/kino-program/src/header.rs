@@ -87,6 +87,12 @@ pub struct Header {
     pub shots: bool,
     /// It reads `depth`, which only a clip or a picture has.
     pub depth: bool,
+    /// Where its clock stops under reduced motion (`//! still 0.5`), as a share of its length.
+    pub still: Option<f32>,
+    /// It has a `fn still`, drawn in place of everything else under reduced motion.
+    pub draws_still: bool,
+    /// This text is the reduced motion version (`still::still_code`).
+    pub only_still: bool,
     /// The code reads how the sound is now: bass, mids, treble, loud, hit or band.
     pub hears_sound: bool,
     /// The code reads where the beat is: beat, bar or beats.
@@ -123,6 +129,9 @@ impl Default for Header {
             spill: false,
             shots: false,
             depth: false,
+            still: None,
+            draws_still: false,
+            only_still: false,
             hears_sound: false,
             hears_beat: false,
         }
@@ -133,7 +142,7 @@ const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color
                      input <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                      history <n> every <seconds> · lens <units> · blend add · \
-                     keep layer · spill · transition";
+                     keep layer · spill · transition · still <0..1>";
 
 pub(crate) fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
@@ -306,6 +315,8 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             "keep" => out.keep = true,
             "spill" => out.spill = true,
             "transition" => out.shots = true,
+            "still" => out.still = Some(decimal(line, "still", words.next(), 0.0, 1.0)?),
+            "only" if words.next() == Some("still") => out.only_still = true,
             other => {
                 return Err(ProgramError::at(
                     line,

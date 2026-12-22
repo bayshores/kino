@@ -84,6 +84,33 @@ fn paint(uv: vec2f) -> vec4f {
 }
 ```
 
+## Programs in `compose`, and reduced motion
+
+A beat takes your code for its change, and for its own clip, picture or title. Both are saved with the
+beat, so composing the scene again keeps them:
+
+```json
+{"op":"compose","duration":7,"beats":[
+ {"recipe":"hook-slam","id":"hook","text":"Stop guessing","program":{"code":"<WGSL>","params":{"high":0.3}}},
+ {"recipe":"cta-end","text":"Try it free","transition":{"type":"program","code":"<WGSL>","duration":0.6}}]}
+```
+
+- `program` runs for the whole beat, or from `start` (seconds after the beat begins) for `duration`.
+  `inputs` name a layer or a beat's id. The change is centered on the cut (0.8 s unless given).
+
+With reduced motion a program does not run. Say what is drawn instead, or the layer is shown as it is:
+`//! still 0.5` holds the program at half of its `progress`, and `fn still(uv: vec2f) -> vec4f` draws its
+own picture (it cannot read `state` or `was`). A transition becomes a short dissolve. A title that
+sways, and holds a gentle bend when motion is reduced:
+
+```wgsl
+//! spill
+//! param high 0..1 = 0.12
+fn wave(uv: vec2f, t: f32) -> vec4f { return layer(uv + vec2f(0.0, sin(uv.x * 7.0 + t) * high)); }
+fn paint(uv: vec2f) -> vec4f { return wave(uv, time * 4.0); }
+fn still(uv: vec2f) -> vec4f { return wave(uv, 0.0); }
+```
+
 ## Fragments
 
 Datamosh, the last shot dragged in blocks by this one's motion (`inputs:{"old":"L2"}`):

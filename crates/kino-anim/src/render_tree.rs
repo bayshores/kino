@@ -45,6 +45,7 @@ use crate::playback::{
     MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
     media_sound_time, resolve_playback,
 };
+use crate::still::hold_programs;
 
 /// Options controlling `build_render_tree`.
 #[derive(Default)]
@@ -2061,11 +2062,16 @@ pub fn build_render_tree_for_scene_with_reduced_motion(
     opts: &RenderTreeOptions<'_>,
     reduced_motion: bool,
 ) -> Result<RenderTree, AnimError> {
-    let drawn = if !opts.design && opts.include_finish {
+    let mut drawn = if !opts.design && opts.include_finish {
         with_scene_finish(scene)
     } else {
         scene.clone()
     };
+    if reduced_motion {
+        for layer in &mut drawn.layers {
+            hold_programs(&mut layer.animations);
+        }
+    }
     let background = background_paint_at(&drawn, time, opts.design)?;
     let (items, roots) = build_layer_hierarchy(&drawn.layers)?;
     let mut audio_tracks = Vec::new();

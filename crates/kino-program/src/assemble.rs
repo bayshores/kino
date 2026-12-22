@@ -7,6 +7,7 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, read_header};
+use crate::still::{ONLY_STILL, STILL_SHAPE, still_code};
 use crate::{MAX_CODE, MAX_DOTS, ProgramError, is_shot_input};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
@@ -57,6 +58,8 @@ pub mod binding {
     pub const PAST: u32 = 8;
     pub const INPUTS: u32 = 9;
     pub const FROM: u32 = 15;
+    /// Every picture a `step` leaves behind, as bits.
+    pub const STATES: u32 = (1 << 4) | (1 << 5) | (1 << 13);
 }
 
 /// Whether a dot's `shot` is used, which only a transition has.
@@ -243,10 +246,10 @@ const MAX_WORK: u64 = 100_000;
 
 /// Reads, checks and assembles one program.
 pub fn compile(code: &str) -> Result<Program, ProgramError> {
-    if code.len() > MAX_CODE {
+    let long = code.strip_suffix(ONLY_STILL).unwrap_or(code).len();
+    if long > MAX_CODE {
         return Err(ProgramError::new(format!(
-            "{} characters; a program holds at most {MAX_CODE}",
-            code.len()
+            "{long} characters; a program holds at most {MAX_CODE}"
         )));
     }
     let mut header = read_header(code)?;
@@ -287,9 +290,21 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             )));
         }
     }
-    let (has_paint, has_step, has_step2) = (has("paint"), has("step"), has("step2"));
-    let (has_scatter, has_bend, has_force) = (has("scatter"), has("bend"), has("force"));
-    if !(has_paint || has_step || has_force || has_scatter || has_bend) {
+    header.draws_still = has("still");
+    // The reduced motion version of a program with a `fn still` runs nothing but that.
+    let frozen = header.only_still && header.draws_still;
+    let runs = |name: &str| !frozen && has(name);
+    let (has_paint, has_step, has_step2) = (runs("paint"), runs("step"), runs("step2"));
+    let (has_scatter, has_bend, has_force) = (runs("scatter"), runs("bend"), runs("force"));
+    if frozen {
+        header.units = None;
+    }
+    if header.shots && header.still.is_some() {
+        return Err(ProgramError::new(
+            "a transition cannot stop halfway: write `fn still(uv: vec2f) -> vec4f` for reduced motion, or leave out `//! still` and it becomes a short dissolve",
+        ));
+    }
+    if !(frozen || has_paint || has_step || has_force || has_scatter || has_bend) {
         return Err(ProgramError::new(format!("a program needs {SHAPES}")));
     }
     if has_scatter && has_bend {
@@ -393,7 +408,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     if flows {
         source.push_str(FLOWS);
     }
-    let own_paint = has_paint || has_scatter || has_bend;
+    let own_paint = frozen || has_paint || has_scatter || has_bend;
     if !own_paint {
         source.push_str(if flows {
             "fn paint(uv: vec2f) -> vec4f { return layer(origin(uv)); }\n"
@@ -439,7 +454,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "letters" => has_scatter && header.units.is_some(),
             _ => has_bend,
         };
-        if wanted {
+        if wanted && frozen {
+            source.push_str(&body.replace("paint(uv)", "still(uv)"));
+        } else if wanted {
             source.push_str(body);
         }
     }
@@ -450,7 +467,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
                 ProgramError::at(l - before, message)
             }
             Some(l) if l > before + own_lines => ProgramError::new(format!(
-                "a function has the wrong shape; write {SHAPES} ({message})"
+                "a function has the wrong shape; write {} ({message})",
+                if frozen { STILL_SHAPE } else { SHAPES }
             )),
             _ => ProgramError::new(message),
         }
@@ -502,9 +520,18 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             )));
         }
     }
+    if frozen && draw_reads & binding::STATES != 0 {
+        return Err(ProgramError::new(
+            "`still` cannot read `state` or `was`: under reduced motion no `step` runs",
+        ));
+    }
+    if header.draws_still && !frozen {
+        compile(&still_code(code))?;
+    }
     header.depth = (step_reads | draw_reads) & (1 << binding::DEPTH) != 0;
-    header.hears_sound = uses(&SOUND);
-    header.hears_beat = uses(&BEAT);
+    // Held still, it does not move with the music either.
+    header.hears_sound = !header.only_still && uses(&SOUND);
+    header.hears_beat = !header.only_still && uses(&BEAT);
     Ok(Program {
         has_step: has_step || has_force,
         has_step2,

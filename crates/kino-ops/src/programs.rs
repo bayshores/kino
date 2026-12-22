@@ -203,7 +203,8 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
 }
 
 /// Builds the effect of one `add_animation {effect:"program", code, params?, inputs?}`.
-pub(crate) fn create(
+/// The program effect an op or a beat asks for, checked against the scene it will play in.
+pub fn create(
     scene: &Scene,
     layer: &Layer,
     op: &Map<String, Value>,

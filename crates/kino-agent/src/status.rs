@@ -1270,7 +1270,19 @@ pub async fn handle_status(
         doc: Some(doc.as_ref()),
         picture: &picture,
     };
-    let (direction, step, call) = status_move(&state, &video, stop);
+    let (direction, mut step, call) = status_move(&state, &video, stop);
+    // The cut is there and nothing else is wrong: the main moment gets a move of its own before the
+    // stops that show the cut. The usual step stays in the line, so declining it is one read away.
+    let shows_the_cut = call.as_ref().is_none_or(|call| {
+        let id = call["input"]["id"].as_str();
+        call["input"]["action"] == "checkpoint" && matches!(id, Some("rough" | "color" | "sound"))
+    });
+    let moment = (shows_the_cut && !hold.on && waiting.is_none() && err_count == 0)
+        .then(|| crate::moment::plain_moment(doc, focus, &state, &codes))
+        .flatten();
+    if let Some(moment) = &moment {
+        step = format!("{}; then {step}", moment.step());
+    }
     lines.push(direction);
     lines.push(format!("step: {step}"));
 
@@ -1307,6 +1319,8 @@ pub async fn handle_status(
     // Every emitted `next:` is strictly ONE valid-JSON executable call.
     let next = if hold.on {
         "inspect {}".to_string()
+    } else if let Some(moment) = &moment {
+        moment.call()
     } else if let Some(call) = &call {
         crate::brief_save::call_text(call)
     } else if let Some(stop) = &waiting {
