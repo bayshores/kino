@@ -485,12 +485,38 @@ fn person_call(state: &AgentState, scene_id: &str, rev: u64) -> Option<(u64, boo
     let stop = state.stops.iter().rev().find(|s| {
         s["kind"] == "critique" && s["scene"] == scene_id && s["rev"].as_u64().unwrap_or(0) >= rev
     })?;
+    // A stop nobody saw is no answer about the lines.
+    if stop["answer"]["read_as"] == crate::stop_answer::NO_PERSON {
+        return None;
+    }
     (stop["status"] == "answered").then(|| {
         (
             stop["rev"].as_u64().unwrap_or(0),
             stop["answer"]["read_as"] == "redo",
         )
     })
+}
+
+/// The latest critic round's lines the person decides (the ones that would cut a designed moment,
+/// and the P0 lines still open), for the critique stop: (scene id, lines), or None when none is.
+pub(crate) fn lines_to_ask(
+    state: &AgentState,
+    doc: &Document,
+    scene: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let scene = match scene {
+        Some(name) => doc.scenes.iter().find(|s| s.id == name || s.name == name)?,
+        None => crate::scene_ops::default_scene(doc)?,
+    };
+    let record = critique_of(state, &scene.id);
+    let latest = record.last.or_else(|| record.rounds.last().cloned())?;
+    let lines: Vec<String> = latest["lines"]
+        .as_array()?
+        .iter()
+        .filter(|l| (l["ask"] == true || blocks_render(l)) && stale_reason(l, scene).is_none())
+        .map(line_text)
+        .collect();
+    (!lines.is_empty()).then(|| (scene.id.clone(), lines))
 }
 
 fn waived(doc: &Document, scene_id: &str) -> bool {

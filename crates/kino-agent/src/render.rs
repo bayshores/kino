@@ -1358,11 +1358,99 @@ async fn action_cancel(svc: &AgentService, input: &Value) -> Result<ToolResponse
     .with_events(vec![event]))
 }
 
+/// The call with each of its `options` also beside `quality`, where the rest of the render reads
+/// them; a field given beside `quality` wins. (`options.quality` is a picture's own 1 to 100.)
+fn with_options_lifted(input: &Value) -> Value {
+    let mut lifted = input.clone();
+    if let (Some(options), Some(fields)) = (
+        input.get("options").and_then(Value::as_object),
+        lifted.as_object_mut(),
+    ) {
+        for (key, value) in options.iter().filter(|(key, _)| *key != "quality") {
+            if fields.get(key).is_none_or(Value::is_null) {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    lifted
+}
+
+/// How an mp4 is encoded: the call's `videoQuality` and `videoEncoder`, else the person's export
+/// settings. A final is "high" (twice the bitrate, for grain) unless they chose small files.
+fn encoding(
+    input: &Value,
+    is_final: bool,
+    settings: &kino_schema::ExportSettings,
+) -> Result<(VideoQuality, VideoEncoder), AgentError> {
+    let given = |key: &str| input.get(key).filter(|v| !v.is_null()).cloned();
+    let quality = match given("videoQuality") {
+        Some(value) => serde_json::from_value(value).map_err(|_| {
+            AgentError::InvalidInput("videoQuality is \"small\", \"standard\" or \"high\".".into())
+        })?,
+        None if is_final && settings.video_quality == VideoQuality::Standard => VideoQuality::High,
+        None => settings.video_quality,
+    };
+    let encoder = match given("videoEncoder") {
+        Some(value) => serde_json::from_value(value).map_err(|_| {
+            AgentError::InvalidInput(
+                "videoEncoder is \"auto\", \"software\", \"videotoolbox\", \"nvenc\", \"qsv\", \"amf\" or \"vaapi\".".into(),
+            )
+        })?,
+        None => settings.video_encoder,
+    };
+    Ok((quality, encoder))
+}
+
+/// The files this project's renders wrote, newest last: path, size and modified time.
+const WRITTEN: &str = "rendersWritten";
+const MAX_WRITTEN: usize = 40;
+
+/// A file as it is on disk now, to tell later whether anybody changed it.
+fn file_mark(path: &Path) -> Option<Value> {
+    let meta = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    let changed = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH);
+    let path = fs::canonicalize(path).ok()?;
+    Some(json!({ "path": path, "size": meta.len(), "modified": changed.ok()?.as_nanos() as u64 }))
+}
+
+/// True for a file one of this project's own renders wrote and nobody changed since: the next
+/// render may replace it without asking.
+fn own_unchanged(state: &kino_store::AgentState, path: &Path) -> bool {
+    let written = state.extra.get(WRITTEN).and_then(Value::as_array);
+    file_mark(path).is_some_and(|now| written.is_some_and(|list| list.contains(&now)))
+}
+
+fn remember_written(state: &mut kino_store::AgentState, mark: Value) {
+    let mut list = match state.extra.remove(WRITTEN) {
+        Some(Value::Array(list)) => list,
+        _ => Vec::new(),
+    };
+    list.retain(|old| old["path"] != mark["path"]);
+    list.push(mark);
+    let over = list.len().saturating_sub(MAX_WRITTEN);
+    list.drain(..over);
+    state.extra.insert(WRITTEN.into(), Value::Array(list));
+}
+
+/// The first name beside `path` that no file has: cut-2.mp4, cut-3.mp4, ...
+fn free_name(path: &Path) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let end = path
+        .extension()
+        .map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem}-{n}{end}")))
+        .find(|name| !name.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 async fn action_queue(
     svc: &AgentService,
     input: &Value,
     caller: &CallerContext,
 ) -> Result<ToolResponse, AgentError> {
+    let sent = input;
+    let input = &with_options_lifted(input);
     let project_id = resolve_project_id(svc, input, caller)?;
     let entry = svc
         .store()
@@ -1529,6 +1617,13 @@ async fn action_queue(
         let state = svc.agent_state().read(&project_id).await?;
         let waived = crate::final_gates::waived_note_for(svc, &project_id, rev, &doc, &state);
         open_notes.insert_str(0, &waived);
+        let unseen = crate::stops::unseen_stops(&state);
+        if !unseen.is_empty() {
+            open_notes.push_str(&format!(
+                "\nNo person saw: {}. Say so in your last message.",
+                unseen.join(", ")
+            ));
+        }
     }
     // The needs gate runs before the reference gate: checks what the user was asked
     // for and not answered, sent or made yet.
@@ -1704,14 +1799,13 @@ async fn action_queue(
     options.project_name = Some(doc.name.clone());
     options.revision = Some(rev);
     options.segment_cache_dir = Some(seg_cache_dir);
-    options.video_encoder = VideoEncoder::Auto;
+    (options.video_quality, options.video_encoder) = encoding(
+        input,
+        quality_tier == RenderQualityTier::Final,
+        &svc.dashboard_state().settings().exports,
+    )?;
     // A final video is decoded again and audited against its expected frames.
     options.audit_final_output = quality_tier == RenderQualityTier::Final;
-    options.video_quality = if quality_tier == RenderQualityTier::Final {
-        VideoQuality::High
-    } else {
-        VideoQuality::Standard
-    };
     if let Some(dir_str) = input.get("direction").and_then(Value::as_str) {
         options.playback_direction = match dir_str.to_ascii_lowercase().as_str() {
             "reverse" => PlaybackDirection::Reverse,
@@ -1755,7 +1849,10 @@ async fn action_queue(
             asks.push(final_ask);
         }
     }
-    if output_path.exists() {
+    // A file this project's own render wrote, unchanged since, is simply replaced.
+    let taken = output_path.exists()
+        && !own_unchanged(&svc.agent_state().read(&project_id).await?, &output_path);
+    if taken {
         asks.push(crate::approvals::ask(
             "overwrite-export",
             format!("overwriting {} with rev {rev}", output_path.display()),
@@ -1763,18 +1860,32 @@ async fn action_queue(
         ));
     }
     if !asks.is_empty()
-        && let Some(waiting) = crate::approvals::approval_for(
+        && let Some(mut waiting) = crate::approvals::approval_for(
             svc,
             caller,
             asks,
             Some(&project_id),
             crate::types::ToolVerb::Render,
-            input,
+            sent,
             Some(rev),
         )
         .await?
     {
-        return Ok(waiting);
+        let old = if taken {
+            "; the file there is the old one"
+        } else {
+            ""
+        };
+        waiting.text = format!("Nothing was rendered{old}. {}", waiting.text);
+        if taken {
+            let free = free_name(&output_path);
+            waiting.text.push_str(&format!(
+                "\nTo render now without asking, use a free name: out:\"{}\".",
+                free.display()
+            ));
+            waiting.data["freeName"] = json!(free);
+        }
+        return Ok(waiting.with_exit_code(1));
     }
 
     // Compute ETA estimate from recent finished samples.
@@ -1940,6 +2051,17 @@ async fn action_queue(
                         Err(e) => artifact
                             .warnings
                             .push(format!("credits file not written: {e}")),
+                    }
+                }
+                if let Some(mark) = file_mark(&artifact.output_path) {
+                    let kept = svc_bg
+                        .agent_state()
+                        .update(&project_id_bg, |state| remember_written(state, mark))
+                        .await;
+                    if let Err(e) = kept {
+                        artifact.warnings.push(format!(
+                            "kino will ask before it renders over this file: {e}"
+                        ));
                     }
                 }
                 if record_house
@@ -2284,7 +2406,8 @@ fn credit_sources(
             options.to_secs.unwrap_or(scene.duration),
         )
     });
-    sources_of(doc, &media, &[scene.id.as_str()], range)
+    let catalog = crate::font_catalog::kept_licenses(&svc.config().data_dir);
+    sources_of(doc, &media, &catalog, &[scene.id.as_str()], range)
 }
 
 /// Write a file only its owner can read (a credits file names what the video plays).
@@ -2505,6 +2628,46 @@ fn output_file(path: PathBuf, format: ExportOutputFormat, project: &str) -> Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_and_the_persons_settings_choose_how_an_mp4_is_encoded() {
+        let mut settings = kino_schema::ExportSettings::default();
+        let of = |input: Value, is_final, settings: &kino_schema::ExportSettings| {
+            encoding(&with_options_lifted(&input), is_final, settings).map_err(|e| e.to_string())
+        };
+        let auto = VideoEncoder::Auto;
+        // A final keeps twice the bitrate (grain needs it); a draft is standard.
+        assert_eq!(
+            of(json!({}), true, &settings),
+            Ok((VideoQuality::High, auto))
+        );
+        assert_eq!(
+            of(json!({}), false, &settings),
+            Ok((VideoQuality::Standard, auto))
+        );
+        let asked =
+            json!({ "options": { "videoQuality": "standard", "videoEncoder": "software" } });
+        assert_eq!(
+            of(asked, true, &settings),
+            Ok((VideoQuality::Standard, VideoEncoder::Software))
+        );
+        let wrong = of(json!({ "videoQuality": "best" }), true, &settings);
+        assert!(wrong.unwrap_err().contains("small"));
+        settings.video_quality = VideoQuality::Small;
+        assert_eq!(
+            of(json!({}), true, &settings),
+            Ok((VideoQuality::Small, auto))
+        );
+        // Every option reaches the render; one beside quality wins, and a picture's own quality
+        // is not the render's.
+        let lifted = with_options_lifted(&json!({ "fps": 24, "quality": "final",
+            "options": { "duration": 1, "fps": 60, "quality": 80 } }));
+        assert_eq!(
+            (&lifted["duration"], &lifted["fps"]),
+            (&json!(1), &json!(24))
+        );
+        assert_eq!(lifted["quality"], "final");
+    }
 
     #[test]
     fn an_open_gate_folds_into_its_first_sentence() {

@@ -1120,7 +1120,7 @@ pub(crate) fn plan_page(
         };
         format!("more: {which} on page {}", page + 1)
     } else {
-        "step: ask the person (notes checkpoint board)".to_string()
+        ASK_BOARD.to_string()
     };
     let next = if page < pages {
         format!("look {{mode:\"board\", page:{}}}", page + 1)
@@ -1234,6 +1234,9 @@ fn pace_and_bank_lines(
     lines
 }
 
+/// The last page's step.
+const ASK_BOARD: &str = "step: ask the person (notes checkpoint board)";
+
 /// `look {mode:"board", page?}`. Page 1 of a board with shots also says where the picked heroes
 /// are in the edit (kept moments only). A read-only look: nothing is written to the project.
 pub(crate) async fn look_board(
@@ -1300,7 +1303,19 @@ pub(crate) async fn look_board(
     for (key, value) in plan.data.as_object().into_iter().flatten() {
         data[key] = value.clone();
     }
-    Ok(ToolResponse::ok(data, text).with_next(plan.next))
+    // The last page leads to asking the person; while references still count, to those first.
+    let mut next = plan.next;
+    if next.starts_with("notes")
+        && let Some(first) = crate::order::references_first(state, doc)
+    {
+        text = text.replacen(
+            ASK_BOARD,
+            &format!("step: {}, then ask board", first.step),
+            1,
+        );
+        next = format!("{} {}", first.tool, first.input);
+    }
+    Ok(ToolResponse::ok(data, text).with_next(next))
 }
 
 #[cfg(test)]

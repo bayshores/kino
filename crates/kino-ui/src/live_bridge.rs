@@ -7484,7 +7484,7 @@ fn extract_plan_progress(state: &AgentState) -> Option<PlanProgress> {
         s.get("kind").and_then(Value::as_str) == Some("board")
             && matches!(
                 s.get("status").and_then(Value::as_str),
-                Some("approved" | "approved_with_notes" | "allowed")
+                Some("approved" | "approved_with_notes" | "allowed" | "no_person")
             )
     });
     let has_brief = state.brief.as_ref().is_some_and(|b| {

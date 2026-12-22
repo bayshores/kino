@@ -1583,15 +1583,15 @@ fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn ask_next(id: &str, rev: u64) -> String {
+pub(crate) fn ask_next(id: &str, rev: u64) -> String {
     format!(
-        "it waits in kino (Approve, Approve with note, Redo): tell the person in one line, then notes {{action:\"wait\", id:\"{id}\"}}. A reply in chat instead: notes {{action:\"answer\", id:\"{id}\", rev:{rev}, words, read_as}}."
+        "it waits in kino (Approve, Approve with note, Redo): tell the person in one line, then notes {{action:\"wait\", id:\"{id}\"}}. A reply in chat instead: notes {{action:\"answer\", id:\"{id}\", rev:{rev}, words, read_as}}. Only when your task says nobody can answer: read_as:\"no_person\", with that line of it as words."
     )
 }
 
 /// A line the full check kept for revision `rev` (`cropLine` and `askLine` when
 /// `checked.rev` matches the stop's revision), or "".
-fn checked_line(state: &AgentState, rev: u64, key: &str) -> String {
+pub(crate) fn checked_line(state: &AgentState, rev: u64, key: &str) -> String {
     state
         .checked
         .as_ref()
@@ -1675,6 +1675,22 @@ fn board_waiting(
     counts["listed"] = json!(listed);
     counts["flagged"] = json!(flagged);
     waiting_answer(&id, rev, &ask, Some(counts), &round["styleFrame"])
+}
+
+/// A checkpoint sent while another stop (`round`) waits: that one first.
+pub(crate) fn other_waits(round: &Value) -> Stepped {
+    let id = round["id"].as_str().unwrap_or("");
+    let kind = round["kind"].as_str().unwrap_or("");
+    let label = crate::stops::label_of(kind);
+    let wait = format!("notes {}", json!({ "action": "wait", "id": id }));
+    let next = format!(
+        "Nothing was changed. {id} ({label}) waits for the person in kino: {wait}. Reads, look, check and notes still work."
+    );
+    Stepped {
+        text: next.clone(),
+        data: json!({ "waiting": id, "kind": kind, "next": next }),
+        next: wait,
+    }
 }
 
 /// A waiting board's answer (waitingAnswer). A round with a style frame (`frame`, the facts
@@ -1783,22 +1799,7 @@ pub(crate) fn checkpoint_step(
             }
             return Ok(board_waiting(state, index, board, &facts, given));
         }
-        let label = match kind.as_str() {
-            "rough" => "rough cut",
-            "color" => "color pass",
-            "sound" => "sound pass",
-            "critique" => "critic's open lines",
-            other => other,
-        };
-        let next = format!(
-            "Nothing was changed. {id} ({label}) waits for the person in kino: notes {{action:\"wait\", id:\"{id}\"}}. Reads, look, check and notes still work."
-        );
-        let data = json!({ "waiting": id, "kind": kind, "next": next });
-        return Ok(Stepped {
-            text: data.to_string(),
-            data,
-            next: String::new(),
-        });
+        return Ok(other_waits(round));
     }
     board_checkpoint(state, doc, rev, work, given, &facts, (allowed, by))
 }

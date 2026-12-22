@@ -6,7 +6,7 @@
 //! A reference saved from a video file on this Mac gets frame strips: 6 frames 1/12 s apart from
 //! 0.25 s before each cut or picture change, 240 px wide, one ffmpeg run at a time. A YouTube
 //! reference is downloaded once with yt-dlp (`crate::ref_fetch`) and studied the same way; offline
-//! (no_outside) it is saved with its take but no strips. Records and strips live under
+//! (no_outside) or when the download fails it is not saved. Records and strips live under
 //! `<data_dir>/inspire/`; at most `KEPT_RECORDS` references keep them, the oldest deleted first.
 //! A project's saved list is in its agent state.
 
@@ -524,21 +524,75 @@ fn clean_take(text: &str) -> String {
         .to_string()
 }
 
-/// A take names structure, pacing, type, transitions or sound, in 3 words or more.
-fn take_says_what(take: &str) -> bool {
-    const WORDS: [&str; 7] = [
-        "structure",
-        "pacing",
-        "type",
-        "typography",
-        "transition",
-        "transitions",
-        "sound",
+/// A take with the part of the edit it is about in front (structure, pacing, type, transitions or
+/// sound): kept as it is when it names one, else sorted by its words, structure when none tells.
+fn sorted_take(take: &str) -> String {
+    const PARTS: [(&str, &[&str]); 4] = [
+        (
+            "transitions",
+            &[
+                "transition",
+                "wipe",
+                "wipes",
+                "dissolve",
+                "dissolves",
+                "morph",
+                "morphs",
+                "whip",
+            ],
+        ),
+        (
+            "type",
+            &[
+                "typography",
+                "font",
+                "fonts",
+                "typeface",
+                "lettering",
+                "text",
+                "title",
+                "titles",
+                "caption",
+                "captions",
+                "words",
+            ],
+        ),
+        (
+            "pacing",
+            &[
+                "pace", "cut", "cuts", "cutting", "rhythm", "beat", "beats", "tempo", "fast",
+                "slow", "speed", "hold", "holds",
+            ],
+        ),
+        (
+            "sound",
+            &[
+                "music", "song", "audio", "sfx", "sounds", "voice", "foley", "silence", "mix",
+            ],
+        ),
     ];
-    take.split_whitespace().count() >= 3
-        && take
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| WORDS.contains(&word.to_ascii_lowercase().as_str()))
+    let words: Vec<String> = take
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let says = |word: &str| words.iter().any(|one| one == word);
+    if says("structure") || PARTS.iter().any(|(part, _)| says(part)) {
+        return take.to_string();
+    }
+    let part = PARTS
+        .iter()
+        .find(|(_, known)| known.iter().any(|word| says(word)))
+        .map_or("structure", |(part, _)| *part);
+    format!("{part}: {take}")
+}
+
+/// The input of the one call that saves these references.
+pub(crate) fn save_input(ids: &[String]) -> Value {
+    json!({
+        "topic": "inspire",
+        "name": format!("save {}", ids.join(" ")),
+        "take": "<what this edit takes from them: structure, pacing, type, transitions or sound>",
+    })
 }
 
 /// Up to `count` items spread evenly over a list.
@@ -1312,12 +1366,118 @@ fn call_text(tool: &str, input: Value) -> String {
     format!("{tool} {input}")
 }
 
-/// `library {topic:"inspire", name:"save <ref> [as <key>]" | "unsave <ref>", take}`.
+/// The references of `save yt:<a> yt:<b>`, or None for one reference (a path may hold spaces, and
+/// a key belongs to one).
+fn several_refs(name: &str) -> Option<Vec<String>> {
+    let rest = name.strip_prefix("save ")?.trim();
+    if rest.contains(" as ") || local_path(rest).is_some() {
+        return None;
+    }
+    let mut refs: Vec<String> = Vec::new();
+    for one in rest
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|one| !one.is_empty() && *one != "and")
+    {
+        extract_ref_id(one)?;
+        if !refs.iter().any(|have| have == one) {
+            refs.push(one.to_string());
+        }
+    }
+    (refs.len() > 1).then_some(refs)
+}
+
+/// `library {topic:"inspire", name:"save <ref> [as <key>]" | "save <ref> <ref>" | "unsave <ref>",
+/// take}`. Several references share the take, or each has its own, split by "|".
 pub(crate) async fn handle_save(
     svc: &AgentService,
     caller: &CallerContext,
     input: &Value,
     name: &str,
+) -> Result<ToolResponse, AgentError> {
+    let Some(refs) = several_refs(name) else {
+        return save_one(svc, caller, input, name, &[]).await;
+    };
+    let take = input["take"].as_str().unwrap_or("");
+    let own: Vec<&str> = take.split('|').map(str::trim).collect();
+    let mut answers = Vec::new();
+    for (at, one) in refs.iter().enumerate() {
+        let mut input = input.clone();
+        if own.len() == refs.len() {
+            input["take"] = json!(own[at]);
+        }
+        let others: Vec<String> = refs.iter().filter_map(|one| extract_ref_id(one)).collect();
+        answers.push(save_one(svc, caller, &input, &format!("save {one}"), &others).await?);
+    }
+    let text = answers
+        .iter()
+        .map(|answer| answer.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // A reference that could not be saved names the call that saves another: that comes first.
+    let next = (answers.iter().find(|answer| !answer.ok))
+        .or(answers.first())
+        .and_then(|answer| answer.next.clone());
+    let mut both = match answers.iter().rposition(|answer| answer.ok) {
+        Some(at) => answers.swap_remove(at),
+        None => answers.swap_remove(0),
+    };
+    both.text = text;
+    both.next = next;
+    Ok(both)
+}
+
+/// The refusal of a save whose video could not be downloaded: nothing was saved, and the next
+/// result of the project's searches that was not tried yet, with the same take.
+fn not_downloaded(
+    data_dir: &Path,
+    state: &AgentState,
+    id: &str,
+    why: &str,
+    take: Option<&str>,
+    others: &[String],
+) -> ToolResponse {
+    let saved = saved_refs(state).saved;
+    let failed = |id: &str| read_record(data_dir, id).is_some_and(|r| r.no_strips.is_some());
+    let another = (state.extra.get("refSearches").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter(|search| search["kind"] != "sounds")
+        .flat_map(|search| search["ids"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .find(|one| {
+            *one != id
+                && !others.iter().any(|other| other == one)
+                && !saved.iter().any(|have| have == one)
+                && !failed(one)
+        });
+    let input = match another {
+        Some(one) => json!({ "topic": "inspire", "name": format!("save {one}"), "take": take }),
+        None => json!({ "topic": "inspire", "search": DEFAULT_SEARCH }),
+    };
+    let or = if another.is_some() {
+        "Another result of your search is next."
+    } else {
+        "Search again and save another one."
+    };
+    ToolResponse::error(
+        "reference_unavailable",
+        format!(
+            "{id} was not saved, kino has no frame of it ({}). {or}",
+            why.trim_end_matches('.')
+        ),
+    )
+    .with_next(call_text("library", input))
+}
+
+/// One save or unsave. `others` are the references the same call saves too: choosing several of a
+/// search's results is comparing them.
+async fn save_one(
+    svc: &AgentService,
+    caller: &CallerContext,
+    input: &Value,
+    name: &str,
+    others: &[String],
 ) -> Result<ToolResponse, AgentError> {
     let (unsave, rest) = match name.strip_prefix("unsave ") {
         Some(rest) => (true, rest.trim()),
@@ -1380,10 +1540,14 @@ pub(crate) async fn handle_save(
         .get("take")
         .and_then(Value::as_str)
         .map(clean_take)
-        .filter(|take| !take.is_empty());
+        .filter(|take| !take.is_empty())
+        .map(|take| sorted_take(&take));
     if !saved.saved.contains(&id) && caller.channel != "desktop" && caller.approved.is_none() {
         // An agent's new save comes after comparing (the original's saveGate), then its take.
-        if let Some((message, call)) = crate::order::compare_refusal(&state, &entry.document, &id) {
+        if others.is_empty()
+            && let Some((message, call)) =
+                crate::order::compare_refusal(&state, &entry.document, &id)
+        {
             let mut refused = ToolResponse::error("bad_input", message);
             refused.data["nextCall"] = call;
             return Ok(refused);
@@ -1429,6 +1593,19 @@ pub(crate) async fn handle_save(
                 }
             };
             write_record(&data_dir, &record)?;
+            if let Some(why) = record.no_strips.as_deref()
+                && !strips_ready(&record)
+                && !saved.saved.contains(&id)
+            {
+                return Ok(not_downloaded(
+                    &data_dir,
+                    &state,
+                    &id,
+                    why,
+                    take.as_deref(),
+                    others,
+                ));
+            }
             record
         }
     };
@@ -1532,7 +1709,6 @@ fn take_gate(id: &str, key: Option<&str>, take: Option<&str>) -> Result<(), Agen
     match take {
         None => faults.push("a save says what this edit takes from it (one line; status, the study and look versus show it back)"),
         Some(_) if placeholder => faults.push("the take still has a <...> to fill in with your own words"),
-        Some(t) if !take_says_what(t) => faults.push("a take names one of structure, pacing, type, transitions or sound and says what the edit takes, in a few words"),
         Some(_) => {}
     }
     if faults.is_empty() {
@@ -2776,11 +2952,23 @@ fn saved_before_build(state: &AgentState, saved: &[String]) -> bool {
     early("saved") || early("studied")
 }
 
-/// The final gate's step when no saved reference counts: the waiver call.
+/// The final gate's step when the video was built with no reference saved or studied first, so
+/// none saved now can count: the waiver call, whose reason is what happened.
 pub(crate) fn built_before_references(state: &AgentState) -> Option<Value> {
     let saved = saved_refs(state).saved;
-    (!saved.is_empty() && !saved_before_build(state, &saved)).then(|| {
-        json!({ "tool": "edit", "input": { "ops": [{ "op": "waive_check", "code": REFERENCE_WAIVER, "target": "*", "reason": "<built before the references; the person knows>" }] } })
+    let none_early = || {
+        let first = &state.extra["firstBuild"];
+        ["saved", "studied"]
+            .iter()
+            .all(|key| first[*key].as_array().is_none_or(Vec::is_empty))
+    };
+    let late = if saved.is_empty() {
+        state.extra.contains_key("firstBuild") && none_early()
+    } else {
+        !saved_before_build(state, &saved)
+    };
+    late.then(|| {
+        json!({ "tool": "edit", "input": { "ops": [{ "op": "waive_check", "code": REFERENCE_WAIVER, "target": "*", "reason": "built before any reference was saved" }] } })
     })
 }
 
@@ -2821,11 +3009,13 @@ pub(crate) async fn reference_gate(
     }
     let skip = "A deliberate skip: edit waive_check {code:\"reference\", target:\"*\", reason}. A draft render is allowed now.";
     let state = svc.agent_state().read(project_id).await?;
+    let late = built_before_references(&state);
     if saved_refs(&state).saved.is_empty() {
         if scene.duration < REFERENCE_SKIP_UNDER {
             return Ok(Ok(String::new()));
         }
-        return Ok(Err(ToolResponse::error(
+        if late.is_none() {
+            return Ok(Err(ToolResponse::error(
             "reference_needed",
             format!(
                 "No saved reference edits: a final render needs {REFERENCES_WANTED}+ reference edits like this one, saved and studied, so the video is held to something finished."
@@ -2834,21 +3024,22 @@ pub(crate) async fn reference_gate(
         .with_next(format!(
             "library {{topic:\"inspire\", search:\"{DEFAULT_SEARCH}\"}}, then library {{topic:\"inspire\", name:\"save yt:<id>\", take:\"<what this edit takes from it>\"}}; save {REFERENCES_WANTED}, study their strips, then render final again. {skip}"
         ))));
+        }
     }
     // A briefed video: only references saved before its first build, or studied before it, held
     // the edit to something finished. Ones saved afterwards to pass this gate do not count.
-    if let Some(call) = built_before_references(&state) {
+    if let Some(call) = late {
         let first = &state.extra["firstBuild"];
         let mut refused = ToolResponse::error(
             "reference_needed",
             format!(
-                "References saved after building do not count: none of the {} saved was saved or studied before the first build (rev {}), so none shaped this edit.",
-                saved_refs(&state).saved.len(),
+                "This edit was built without references: none was saved or studied before the first build (rev {}), and one saved now does not count.",
                 first["rev"]
             ),
         )
         .with_next(format!(
-            "Tell the person the edit was built without references. {skip}"
+            "{} (say it in your last message too). A draft render is allowed now.",
+            crate::brief_save::call_text(&call)
         ));
         refused.data["nextCall"] = call;
         return Ok(Err(refused));
@@ -2925,10 +3116,27 @@ mod tests {
             "{none}"
         );
         assert!(none.contains("a save says what this edit takes"), "{none}");
-        let vague = take_gate("yt:abc", None, Some("nice"))
-            .unwrap_err()
-            .to_string();
-        assert!(vague.contains("names one of structure, pacing"), "{vague}");
+        // Plain words are sorted by kino, not refused.
+        for (said, kept) in [
+            ("nice", "structure: nice"),
+            ("hard cuts on the snare", "pacing: hard cuts on the snare"),
+            ("big serif titles", "type: big serif titles"),
+            (
+                "the foley under the hands",
+                "sound: the foley under the hands",
+            ),
+            ("pacing: slow holds", "pacing: slow holds"),
+        ] {
+            assert_eq!(sorted_take(said), kept);
+        }
+        assert_eq!(
+            several_refs("save yt:ePwOqvJm1ec, yt:F_lQqcT2mVo"),
+            Some(vec![
+                "yt:ePwOqvJm1ec".to_string(),
+                "yt:F_lQqcT2mVo".to_string()
+            ])
+        );
+        assert_eq!(several_refs("save yt:ePwOqvJm1ec as launch"), None);
         assert_eq!(
             clean_take("  big   type,  hard cuts. "),
             "big type,  hard cuts".replace("  ", " ")
@@ -2966,6 +3174,15 @@ mod tests {
         );
         let call = built_before_references(&state).expect("saved after the build");
         assert_eq!(call["input"]["ops"][0]["code"], REFERENCE_WAIVER);
+        // Built with none at all: saving now would not count either, so it is the same step.
+        state.extra.insert(
+            "firstBuild".to_string(),
+            json!({ "rev": 3, "saved": [], "studied": [] }),
+        );
+        state
+            .extra
+            .insert(STATE_KEY.to_string(), json!({ "saved": [], "studied": [] }));
+        assert_eq!(built_before_references(&state), Some(call));
     }
 
     #[test]

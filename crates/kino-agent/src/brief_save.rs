@@ -339,7 +339,9 @@ fn closest_sentence(quote: &str, texts: &[String]) -> String {
 
 /// What the person said outside the brief's messages: their stop answers and the notes they typed.
 pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
-    let stops = state.stops.iter().filter_map(|round| {
+    // A stop no person saw holds the task's words, not a person's answer.
+    let answered = state.stops.iter().filter(|round| !unseen(round));
+    let stops = answered.filter_map(|round| {
         let answer = &round["answer"];
         answer
             .as_str()
@@ -355,6 +357,11 @@ pub(crate) fn said_elsewhere(state: &AgentState) -> Vec<String> {
         .chain(notes)
         .filter(|w| !w.trim().is_empty())
         .collect()
+}
+
+/// A stop that went on without a person.
+fn unseen(round: &Value) -> bool {
+    round["status"] == crate::stops::NO_PERSON_STATUS
 }
 
 /// What the person is known to have said, for the quote check.
@@ -1639,7 +1646,7 @@ pub(crate) fn reply_count(state: &AgentState) -> (usize, usize, usize, usize) {
     let stops = state
         .stops
         .iter()
-        .filter(|round| truthy(&round["answer"]))
+        .filter(|round| truthy(&round["answer"]) && !unseen(round))
         .count();
     (
         log.len() + stops,
@@ -1880,6 +1887,19 @@ pub(crate) fn next_move(
     // reference study -> 3-way sound audition (when music is picked/imported) -> A/B/C sketches
     // (wait for the person's pick) -> storyboard approval -> build and remaining Stops checkpoints.
     if crate::order::is_minimal_brief(state) {
+        // Only references saved before the first build count: they come before the sketches, the
+        // storyboard and the build, unless the person has something to answer.
+        let asked = crate::stops::waiting_stop(state).is_some()
+            || (state.extra.get("tries").and_then(Value::as_array))
+                .is_some_and(|rounds| rounds.iter().any(|round| round["status"] == "waiting"));
+        if !asked
+            && let Some(first) = video
+                .doc
+                .and_then(|doc| crate::order::references_first(state, doc))
+        {
+            let call = json!({ "tool": first.tool, "input": first.input });
+            return (first.step, Some(call));
+        }
         if video.layers() == 0 {
             let has_music = state
                 .extra

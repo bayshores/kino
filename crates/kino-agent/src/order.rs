@@ -538,7 +538,7 @@ pub(crate) fn compare_refusal(
         format!(" ({})", unread.join(", "))
     };
     let message = format!(
-        "{} first: nothing was compared yet ({done} of {need} results read, and no second search with results of its own). Search again with other words, or read {need} of the results{listed}, then save the 2 that fit this edit.",
+        "{} first: nothing was compared yet ({done} of {need} results read, and no second search with results of its own). Search again with other words, or read {need} of the results{listed}; or choose the 2 that fit this edit and save both in one call: name:\"save {id} yt:<id>\".",
         call_text(compare.tool, &compare.input)
     );
     Some((message, compare.next_call()))
@@ -550,6 +550,49 @@ pub(crate) fn is_minimal_brief(state: &AgentState) -> bool {
         .brief
         .as_ref()
         .is_some_and(|b| b.get("autoSeeded").and_then(Value::as_bool) == Some(true))
+}
+
+/// The references step of a briefed video that has built nothing yet: only references saved before
+/// the first build count for the final render, so it comes before sketches, the storyboard and the
+/// build. A search, then one call that saves the two it chose. None once 2 are saved, after the
+/// first build, under 5 s or with references waived.
+pub(crate) fn references_first(state: &AgentState, doc: &Document) -> Option<Step> {
+    let saved = crate::references::saved_refs(state).saved;
+    if !brief_saved(state)
+        || saved.len() >= REFERENCES_WANTED
+        || state.extra.contains_key("firstBuild")
+        || seconds_of(doc) < REFERENCE_SKIP_UNDER
+        || waived(doc, "reference")
+    {
+        return None;
+    }
+    let left = REFERENCES_WANTED - saved.len();
+    let plural = if left == 1 { "" } else { "s" };
+    let found: Vec<String> = distinct_searches(state)
+        .iter()
+        .rev()
+        .flat_map(ids_of)
+        .filter(|id| !saved.contains(id))
+        .take(left)
+        .collect();
+    if found.len() == left {
+        return Some(Step::new(
+            format!(
+                "save the {left} reference{plural} that fit this edit best, before the first build (later ones do not count)"
+            ),
+            "library",
+            crate::references::save_input(&found),
+        ));
+    }
+    let search = reference_searches(state, &song_title(state))
+        .map_or_else(|| "<an edit like yours>".to_string(), |found| found.search);
+    Some(Step::new(
+        format!(
+            "find {left} reference{plural} and save them before the first build (later ones do not count)"
+        ),
+        "library",
+        json!({ "topic": "inspire", "search": search }),
+    ))
 }
 
 /// The parts of the order still open, without the person's message: find 2 references, then
@@ -565,23 +608,7 @@ fn open_parts(state: &AgentState, doc: &Document, picture: Picture) -> Vec<Step>
         if waived(doc, "reference") {
             return Vec::new();
         }
-        let saved = crate::references::saved_refs(state);
-        if saved.saved.len() < crate::references::REFERENCES_WANTED {
-            let song = song_title(state);
-            let query = reference_searches(state, &song)
-                .map(|found| found.search)
-                .unwrap_or_else(|| "<an edit like yours>".to_string());
-            let left = crate::references::REFERENCES_WANTED - saved.saved.len();
-            return vec![Step::new(
-                format!(
-                    "study {left} reference{} to ground look, pacing and type (or go straight to sketches / compose)",
-                    if left == 1 { "" } else { "s" }
-                ),
-                "library",
-                json!({ "topic": "inspire", "search": query }),
-            )];
-        }
-        return Vec::new();
+        return references_first(state, doc).into_iter().collect();
     }
     let mut open = if waived(doc, "reference") {
         Vec::new()
@@ -1324,11 +1351,11 @@ pub(crate) fn board_stop_applies(
 
 /// The stops a video meets, in order, and the ones "stop asking"
 /// switches off.
-const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
-const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
+pub(crate) const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
+pub(crate) const SWITCHABLE: [&str; 3] = ["rough", "color", "sound"];
 
 /// The person's "stop asking" is on: given and not undone (stopAskingOn).
-fn stop_asking_on(state: &AgentState) -> bool {
+pub(crate) fn stop_asking_on(state: &AgentState) -> bool {
     state
         .stop_asking
         .as_ref()
@@ -1340,7 +1367,7 @@ fn stop_asking_on(state: &AgentState) -> bool {
 /// brief's controls let through only while they still say "go"; one allowed in the chat only
 /// while "stop asking" is on; "stop asking" itself passes only rough, color and sound. This app
 /// stores an answer as approved or approved_with_notes with its readAs, the original as answered.
-fn round_passed(state: &AgentState, round: &Value) -> bool {
+pub(crate) fn round_passed(state: &AgentState, round: &Value) -> bool {
     let kind = round["kind"].as_str().unwrap_or("");
     if kind == "board" {
         let standing = state
@@ -1367,6 +1394,10 @@ fn round_passed(state: &AgentState, round: &Value) -> bool {
                 .is_some_and(|covered| round_passed(state, covered)),
             by => by != "chat" || stop_asking_on(state),
         };
+    }
+    // Nobody could answer: the work goes on, and every answer says no person saw it.
+    if status == crate::stops::NO_PERSON_STATUS {
+        return true;
     }
     let read = round["answer"]["read_as"]
         .as_str()
@@ -1784,7 +1815,14 @@ pub(crate) fn refuse_before_board(
             "Nothing was built: the storyboard comes before the cut, so the person can still change it. Next: {}.",
             gate.step
         ),
-        format!("Importing media, the board op, library, look, notes and inspect work now.{hear}"),
+        format!(
+            "{}Importing media, the board op, library, look, notes and inspect work now.{hear}",
+            references_first(state, after).map_or_else(String::new, |step| format!(
+                "Before it, {}: {}. ",
+                step.step,
+                call_text(step.tool, &step.input)
+            ))
+        ),
         &gate,
     ))
 }
@@ -1889,8 +1927,25 @@ mod tests {
             "compare: search again (1 of 3 read)"
         );
         let (message, call) = compare_refusal(&state, &doc, "yt:b").unwrap();
-        assert!(message.ends_with("first: nothing was compared yet (1 of 3 results read, and no second search with results of its own). Search again with other words, or read 3 of the results (library {topic:\"inspire\", name:\"yt:b\"}, library {topic:\"inspire\", name:\"yt:c\"}), then save the 2 that fit this edit."), "{message}");
+        assert!(message.ends_with("first: nothing was compared yet (1 of 3 results read, and no second search with results of its own). Search again with other words, or read 3 of the results (library {topic:\"inspire\", name:\"yt:b\"}, library {topic:\"inspire\", name:\"yt:c\"}); or choose the 2 that fit this edit and save both in one call: name:\"save yt:b yt:<id>\"."), "{message}");
         assert_eq!(call["tool"], "library");
+        // After the brief the next step is the references, before the first build: a search, then
+        // one call that saves two of what it found. Once something is built it is too late.
+        let first = references_first(&state, &doc).unwrap();
+        assert_eq!(first.input["name"], "save yt:a yt:b");
+        assert!(
+            first.step.contains("before the first build"),
+            "{}",
+            first.step
+        );
+        let (mut fresh, _) = briefed(10.0);
+        let search = references_first(&fresh, &doc).unwrap();
+        assert_eq!(search.input["topic"], "inspire");
+        assert!(search.input["search"].is_string());
+        fresh
+            .extra
+            .insert("firstBuild".into(), json!({ "saved": [] }));
+        assert!(references_first(&fresh, &doc).is_none());
         // A second search that found something new, or 3 reads, ends it.
         let mut later = state.clone();
         later

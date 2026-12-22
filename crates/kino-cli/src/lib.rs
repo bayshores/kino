@@ -38,7 +38,7 @@ kino: make motion videos from the command line or an AI agent.
 
   kino status                          open project outline, Pre-Action Cheat Sheet, plan and inbox
   kino library inspire search=\"editorial launch film\"   search vetted references into RefDna
-  kino library inspire name=\"save yt:tgEWNHVbk3U\"       extract 7-signal Vision + Oklab + CLAP RefDna
+  kino library inspire name=\"save yt:tgEWNHVbk3U\" take=\"short cuts, one long hold\"   study one into RefDna
   kino notes try auto=true             render 3 contrasting 6s sketches (or kind=sound to audition audio)
   kino look try                        inspect rendered sketch frames before picking
   kino edit '[{\"op\":\"compose\",\"from\":\"dna\",\"ref\":\"yt:tgEWNHVbk3U\",\"footage\":[\"M1\",\"M2\"]}]'

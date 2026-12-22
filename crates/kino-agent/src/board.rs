@@ -65,7 +65,11 @@ pub struct RevisionLine {
 
 // The readings that pass a stop, and the stops after the storyboard whose answer supersedes its
 // lapse; after one, only these still lapse the board (the person would not recognize the video).
-const PASSING_READS: [&str; 2] = ["approve", "approve with notes"];
+const PASSING_READS: [&str; 3] = [
+    "approve",
+    "approve with notes",
+    crate::stop_answer::NO_PERSON,
+];
 const LATER_KINDS: [&str; 3] = ["rough", "color", "sound"];
 static MAJOR: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
     regex_lite::Regex::new(r"music|shot order changed|removed|added|media changed|sound changed")
@@ -493,7 +497,7 @@ fn read_of(round: &Value) -> Option<&str> {
 /// approve with notes (this app stores those as approved and approved_with_notes).
 fn round_passed(round: &Value) -> bool {
     match round["status"].as_str().unwrap_or("") {
-        "allowed" | "approved" | "approved_with_notes" => true,
+        "allowed" | "approved" | "approved_with_notes" | crate::stops::NO_PERSON_STATUS => true,
         "answered" => read_of(round).is_some_and(|read| PASSING_READS.contains(&read)),
         _ => false,
     }

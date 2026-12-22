@@ -1321,7 +1321,24 @@ pub async fn handle_inspire(
         text.push('\n');
         text.push_str(&line);
     }
-    Ok(ToolResponse::ok(
+    // The call that saves two of them, while the project still needs references.
+    let next = match crate::look::resolve_project_id(svc, input, caller) {
+        Ok(project_id) if target.is_none() => {
+            let state = svc.agent_state().read(&project_id).await?;
+            let saved = crate::references::saved_refs(&state).saved;
+            let ids: Vec<String> = results
+                .iter()
+                .filter(|one| one["doubt"].as_array().is_none_or(Vec::is_empty))
+                .filter_map(|one| one["id"].as_str().map(String::from))
+                .filter(|id| !saved.contains(id))
+                .take(crate::references::REFERENCES_WANTED.saturating_sub(saved.len()))
+                .collect();
+            (!ids.is_empty() && !state.extra.contains_key("firstBuild"))
+                .then(|| format!("library {}", crate::references::save_input(&ids)))
+        }
+        _ => None,
+    };
+    let mut answer = ToolResponse::ok(
         json!({
             "topic": "inspire",
             "offline": false,
@@ -1329,7 +1346,14 @@ pub async fn handle_inspire(
             "refs": results,
         }),
         text,
-    ))
+    );
+    if let Some(next) = next {
+        answer
+            .text
+            .push_str("\nSave the 2 that fit this edit in one call, before the first build.");
+        answer = answer.with_next(next);
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]

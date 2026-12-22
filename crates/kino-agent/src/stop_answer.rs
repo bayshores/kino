@@ -32,7 +32,17 @@ pub(crate) const WORDS_LIMIT: usize = 2000;
 /// An answer sooner than this after the ask was not read by anyone (ANSWER_GAP_MS).
 const ANSWER_GAP_MS: i64 = 5000;
 /// How the agent may read a reply (READ_AS).
-const READ_AS: [&str; 4] = ["approve", "approve with notes", "redo", "stop asking"];
+const READ_AS: [&str; 5] = [
+    "approve",
+    "approve with notes",
+    "redo",
+    "stop asking",
+    NO_PERSON,
+];
+/// Nobody can answer (the task says so): the work goes on and the stop is kept as not seen.
+pub(crate) const NO_PERSON: &str = "no person";
+/// A line of a task that says so has at least this many words; "ok" or "go on" is a reply.
+const NO_PERSON_WORDS: usize = 4;
 const SILENT: &str = "silent by the person's call";
 pub(crate) const DECIDE_BOARD: &str = "decide each, write your decisions in calls and empty open (edit board), then ask again: notes checkpoint {id:\"board\", fresh}.";
 
@@ -107,7 +117,8 @@ pub(crate) async fn notes_answer(
             };
             // A stop that passed: the state as saved, for the final gates after it.
             let passed = matches!(&answered, Ok(answered) if answered.data["passed"] == true);
-            if passed && state.plan.approved_at.is_none() {
+            let nobody = read_as_words(&input["read_as"]) == NO_PERSON;
+            if passed && !nobody && state.plan.approved_at.is_none() {
                 state.plan.approved_at = Some(chrono::Utc::now().to_rfc3339());
             }
             (answered, passed.then(|| state.clone()))
@@ -167,7 +178,7 @@ pub(crate) async fn notes_answer(
             "type": "stop_answered",
             "projectId": project_id,
             "id": stop,
-            "approved": answered.data["passed"] == true,
+            "approved": answered.data["passed"] == true && answered.data["read_as"] != NO_PERSON,
         });
         svc.emit_event(event.clone());
         events.push(event);
@@ -396,6 +407,9 @@ pub(crate) fn your_call_answer(
 /// How an answered round passed (howPassed), for the refusal of a second answer.
 pub(crate) fn how_passed(round: &Value) -> String {
     let status = round["status"].as_str().unwrap_or("");
+    if status == crate::stops::NO_PERSON_STATUS {
+        return format!("{}, {}", crate::stops::UNSEEN, clock(&round["answeredAt"]));
+    }
     if status == "allowed" {
         let at = if round["allowedAt"].is_null() {
             &round["askedAt"]
@@ -738,6 +752,31 @@ async fn reframe_board_to(
     ))
 }
 
+/// Why a stop cannot go on as "nobody can answer", or None: the words are too short to be the
+/// task's own line, or a person already answered a stop of this video in kino.
+fn refuse_no_person(state: &AgentState, words: &str) -> Option<Refusal> {
+    if let Some(seen) = state.stops.iter().rev().find(|round| {
+        let via = round["via"]
+            .as_str()
+            .or_else(|| round["answer"]["via"].as_str());
+        matches!(via, Some("dashboard" | "desktop"))
+    }) {
+        return Some(Refusal::new(
+            "bad_input",
+            format!(
+                "A person answered {} in kino, so there is somebody to ask: notes {{action:\"wait\"}}.",
+                seen["id"].as_str().unwrap_or("a stop")
+            ),
+        ));
+    }
+    (words.split_whitespace().count() < NO_PERSON_WORDS).then(|| {
+        Refusal::new(
+            "bad_input",
+            "no_person needs words: the line of your task that says nobody can answer, word for word. With a person there, wait for their answer.",
+        )
+    })
+}
+
 fn answer_step(
     state: &mut AgentState,
     input: &Value,
@@ -801,7 +840,12 @@ fn answer_step(
     // This app's answered rounds: approved, approved with notes and rejected (a redo).
     if matches!(
         status,
-        "answered" | "allowed" | "approved" | "approved_with_notes" | "rejected"
+        "answered"
+            | "allowed"
+            | "approved"
+            | "approved_with_notes"
+            | "rejected"
+            | crate::stops::NO_PERSON_STATUS
     ) {
         let passed = how_passed(&round).replace("allowed by the person's settings", "allowed");
         return Err(Refusal::new(
@@ -865,11 +909,15 @@ fn answer_step(
     if !READ_AS.contains(&read_as.as_str()) {
         let mut refused = Refusal::new(
             "bad_input",
-            "read_as is approve, approve with notes, redo or stop asking: how you read their reply.",
+            "read_as is approve, approve with notes, redo or stop asking (how you read their reply), or no_person when your task says nobody can answer (words: that line of the task).",
         );
         if let Some(near) = closest_read(&read_as) {
             refused = refused.with("didYouMean", json!(near));
         }
+        return Err(refused);
+    }
+    let nobody = read_as == NO_PERSON;
+    if nobody && let Some(refused) = refuse_no_person(state, words) {
         return Err(refused);
     }
     // A round this app asked with the notes stop action has no revision: nothing to compare.
@@ -909,6 +957,7 @@ fn answer_step(
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
     let waited = asked_at.map(|at| (now - at.with_timezone(&Utc)).num_milliseconds());
     if let Some(waited) = waited
+        && !nobody
         && waited < ANSWER_GAP_MS
     {
         let seconds = waited.max(0) / 1000;
@@ -962,6 +1011,7 @@ fn answer_step(
         stored["status"] = json!(match read_as.as_str() {
             "approve with notes" => "approved_with_notes",
             "redo" => "rejected",
+            NO_PERSON => crate::stops::NO_PERSON_STATUS,
             _ => "approved",
         });
         stored["answer"] = json!(words);
@@ -1026,12 +1076,15 @@ fn answer_step(
         "redo" => format!(
             "say \"Read as: redo (<what>)\" in one line; fix only what they named{which}, {check_first}then ask again: notes {{action:\"checkpoint\", id:\"{kind}\"}}."
         ),
+        NO_PERSON => "go on. Your last message says which stops no person saw.".to_string(),
         _ => "say in one line that you go on without stopping for rough, color and sound; go on."
             .to_string(),
     };
     // The critique stop: a fix is made once (no critic round after), a keep stands as their waiver.
     let said = if kind == "critique" {
-        if read_as == "redo" {
+        if nobody {
+            "leave those lines as they are and go on; your last message names them.".to_string()
+        } else if read_as == "redo" {
             "make each change they asked for (only those), then check and go on: their answer clears the lines.".to_string()
         } else {
             "the lines stay as they are, in their words; go on to the final render.".to_string()
@@ -1039,9 +1092,13 @@ fn answer_step(
     } else {
         next
     };
-    let mut lines = vec![format!(
-        "{id} {kind}: {read_as}, recorded {after_seconds} s after asking \u{b7} replies {count} of {limit}"
-    )];
+    let mut lines = vec![if nobody {
+        format!("{id} {kind}: {}, never approved.", crate::stops::UNSEEN)
+    } else {
+        format!(
+            "{id} {kind}: {read_as}, recorded {after_seconds} s after asking \u{b7} replies {count} of {limit}"
+        )
+    }];
     if read_as == "stop asking" {
         lines.push("rough, color and sound are set to allow for this video (set in chat, recorded by the agent; the person can undo it in kino).".to_string());
     }
@@ -1065,7 +1122,7 @@ fn answer_step(
         "kind": kind,
         "rev": round["rev"],
         "read_as": read_as,
-        "passed": matches!(read_as.as_str(), "approve" | "approve with notes" | "stop asking"),
+        "passed": matches!(read_as.as_str(), "approve" | "approve with notes" | "stop asking" | NO_PERSON),
         "afterSeconds": after_seconds,
         "replies": { "count": count, "limit": limit, "questions": questions, "playbacks": playbacks, "stops": stops },
         "next": said,

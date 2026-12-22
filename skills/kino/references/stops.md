@@ -9,13 +9,14 @@ Contents: Stops · Asking · Their answer · Fresh-eyes check · After the story
 At a stop you show the person the work and wait. In order: `board` (the storyboard: from 8 s,
 footage or graphics only), `rough`, `color` and `sound` (from 15 s). The person sets each to ask
 or allow, and those lengths. Ask the storyboard before you build, the others when that pass is
-done: `notes {action:"checkpoint", id:"rough"}`. kino answers one of:
+done: `notes {action:"checkpoint", id:"rough"}` (`kind` or `stop` mean the same as `id`;
+`critique` asks about a scene's open critic lines). kino answers one of:
 - `skipped`, `allowed` (their settings let it pass: say in one line what you checked) or
   `passed` (unchanged since it passed): go on.
 - `waiting_for_you` with `id` (C1) and `ask`: the person decides (even if their settings
   allow it, while the ask holds a treatment pick or guessed bans).
-- refused: `brief_first`, `check_first`, `out_of_order` (ask the stop it names first),
-  `ask_limit`; for the storyboard `board_first`, `board_gap` or `open_items` (storyboard reference).
+- refused: `brief_first`, or `bad_input` for a name that is no stop (nothing is made); for the
+  storyboard `board_first`, `board_gap` or `open_items` (storyboard reference).
 
 Before you ask (not the storyboard): a full `check` (no `scene`, no rule list) of this
 revision with 0 errors, and your own `look`. "It looks right" is not a check.
@@ -51,6 +52,11 @@ revision with 0 errors, and your own `look`. "It looks right" is not a check.
 - After a redo, fix only what they named, `check`, and ask that stop again (a new id).
 - An answer in kino shows in your inbox (`answered`): do not record it again. `reopened`: your
   reading was wrong; ask that stop again. A later stop that waited closes.
+- Nobody there: only when your task itself says no person can answer during this run, record that
+  line word for word: `notes {action:"answer", id:"C1", rev:4, words:"<that line of the task>",
+  read_as:"no_person"}`. The work goes on, and status, the board and the final render's receipt say
+  "not seen by a person", never approved: repeat which stops in your last message. Refused once a
+  person has answered a stop in kino. Never record `approve` for a stop nobody saw.
 - "stop asking" counts only on the stop whose ask offers it (the first of rough, color and
   sound): those three then pass for this video, never the storyboard or an approval.
 - `Q…` ids are approvals: record a chat yes/no with `notes answer`. Each answer counts toward
