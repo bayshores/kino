@@ -1334,6 +1334,36 @@ fn topic_techniques(name: Option<&str>, search: &str) -> Result<ToolResponse, Ag
     ))
 }
 
+/// The long rules behind some fields (light, blur, pen, cut-outs, ...), each named page with its
+/// recipes.
+fn field_pages() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("field_pages.md")
+        .split("\n## ")
+        .skip(1)
+        .filter_map(|page| page.split_once(": ").map(|(name, _)| (name, page)))
+}
+
+fn field_page(wanted: &str) -> Option<&'static str> {
+    let wanted = wanted.replace('_', "-");
+    field_pages()
+        .find(|(name, _)| name.eq_ignore_ascii_case(&wanted))
+        .map(|(_, page)| page)
+}
+
+/// A page whole, or only its lines that hold the searched word.
+fn page_parts(page: &str, search: &str) -> String {
+    let word = search.trim().to_ascii_lowercase();
+    let mut lines = page.trim().lines();
+    let title = lines.next().unwrap_or_default();
+    let found: Vec<&str> = lines
+        .filter(|line| !line.is_empty() && line.to_ascii_lowercase().contains(&word))
+        .collect();
+    if word.is_empty() || found.is_empty() {
+        return page.trim().to_string();
+    }
+    format!("{title}\n{}", found.join("\n"))
+}
+
 fn topic_rules(
     input: &Value,
     name: Option<&str>,
@@ -1356,8 +1386,18 @@ fn topic_rules(
                 format!("Rule {} [{:?}]: {}", rule.code, rule.severity, rule.summary),
             ));
         }
+        if let Some(page) = field_page(wanted) {
+            return Ok(ToolResponse::ok(
+                json!({ "topic": "rules", "page": wanted }),
+                page_parts(page, search),
+            ));
+        }
         return Err(AgentError::NotFound(format!(
-            "Unknown quality rule \"{wanted}\"."
+            "Unknown rule or page \"{wanted}\". Pages: {}. Rules: library {{topic:\"rules\", search:\"<word>\"}}.",
+            field_pages()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+                .join(", ")
         )));
     }
 

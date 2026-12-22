@@ -102,7 +102,6 @@ the file itself. The `kino` command resolves a relative path or `~`.
   `library {topic:"inspire", name:"measure <id>"}`).
 - Final video audits compare each decoded frame with its renderer frame and measure audio;
   unsupported checks are explicit. GIF can merge frames; PNG ZIPs have no timing metadata.
-  Details: `library {topic:"rules",name:"render"}`.
 - It also compares each decoded frame with the renderer frames beside it.
   When 8 or more frames in a row look like a neighbour, the file runs a frame early or late
   (a frame was dropped or repeated) and the render fails, naming the first and last frame.

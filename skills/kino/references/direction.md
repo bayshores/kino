@@ -104,7 +104,7 @@ studied reference prints a `skeleton:` line (its shots, holds, fast runs and cha
   set of treatments; without a pick the pick is yours, with why.
 - The receipt prints per sketch: render seconds per sketch second, picture changes, median
   shot (beside the saved references'), lettering share, LUFS and top colors, then the closest
-  pair. Facts: kino never warns on them. Details: `library {topic:"rules", name:"sketches"}`.
+  pair. Facts: kino never warns on them.
 
 ## Replies
 

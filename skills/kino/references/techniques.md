@@ -39,8 +39,8 @@ banned it. Other gates never change with the spec.
 
 ## What check measures
 
-Warnings; each fix names techniques that fit. Limits: `library {topic:"rules", name:"quality",
-search:"<code>"}`. `text_slides` and `few_techniques` leave videos under 8 s alone.
+Warnings; each fix names techniques that fit. What one measures: `library {topic:"rules",
+name:"<code>"}`. `text_slides` and `few_techniques` leave videos under 8 s alone.
 
 - `text_slides`: text over a still or dimmed footage for over 25% of the video.
 - `few_techniques`: a flat edit with no designed device (cuts and holds do not count).

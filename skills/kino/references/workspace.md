@@ -30,7 +30,7 @@ Copying between projects, many variants from a CSV, imports, and workspace actio
 - Project files: `project import /absolute/file.motion` (or `.json`) migrates into a new file.
 - Workspace actions: `project {action:"manage", id, options:{resource, action, ...}}`.
   Resources: projects, templates, folders, trash, comments, shares, easings, effects, pieces, media,
-  document, csv, exports. Load `library {topic:"rules", name:"workspace"}` for exact fields first.
+  document, csv, exports.
 - Pieces (reuse across projects): `options:{resource:"pieces", action:"save", name, layers:["title","card"]}`
   (or `scene:"s1"`) keeps layers or a scene with animations, components, media and fonts, even after
   the source project is deleted; `list` is one short line each. `edit {op:"use_piece", piece, scene?,

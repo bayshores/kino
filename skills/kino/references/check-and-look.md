@@ -6,9 +6,9 @@ Contents: Check · Looking · Review before final · Building in order
 
 ## Check
 
-- Each finding says what it measured, what is required and a fix op. A rule's exact limits:
-  `library {topic:"rules", name:"quality", search:"<code>"}`. A topic too long for one answer
-  comes back cut with the lines left: `search` reads the lines that mention a word.
+- Each finding says what it measured, what is required and a fix op. What a rule
+  measures: `library {topic:"rules", name:"<code>"}`. The same call with a page's name (`light`,
+  `blur`, `cutout`, ...) reads that page; add `search:"<word>"` for only the lines that hold it.
 - `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks (3 rounds at most): call it once. With `rules:[...]` only those rules' fixes apply. A warning's fix skips layers
   your last edit moved, a waiver names or a spine beat uses.
 - First `check` ends with `Rules:`; a same-rev repeat is 1 line (`{rules:true}`: all).
