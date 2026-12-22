@@ -2,12 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 use naga::valid::{Capabilities, GlobalUse, ModuleInfo, ValidationFlags, Validator};
 
 use crate::guard::limit_loops;
 use crate::header::{Header, ParamKind, Units, read_header};
 use crate::light::Light;
+use crate::own::{self, Declared, Kind};
 use crate::still::{ONLY_STILL, STILL_SHAPE, still_code};
 use crate::times::Times;
 use crate::{
@@ -19,6 +21,7 @@ const ENTRIES: &str = include_str!("entries.wgsl");
 const FLY: &str = include_str!("fly.wgsl");
 const STAGE: &str = include_str!("stage.wgsl");
 const WORLD: &str = include_str!("world.wgsl");
+const ROAMS: &str = include_str!("roams.wgsl");
 const MODELS: &str = include_str!("models.wgsl");
 
 /// Shader operations one pixel gets in total for the turns of all loops of a program: about a
@@ -31,9 +34,11 @@ const GIVEN: [&str; 21] = [
     "treble", "loud", "hit", "beat", "bar", "beats", "copy", "copies", "normal", "place", "front",
 ];
 /// The two pictures of a transition; a program that names one is a transition.
-const SHOTS: [&str; 8] = [
+const SHOTS: [&str; 10] = [
     "from_shot",
     "to_shot",
+    "from_shot_mirror",
+    "to_shot_mirror",
     "soft_from",
     "soft_to",
     "from_shot_before",
@@ -47,6 +52,11 @@ const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f,
                       fn force(uv: vec2f) -> vec2f, \
                       fn scatter(d: Dot) -> Dot, fn fly(d: Dot) -> Dot, fn bend(uv: vec2f) -> vec3f \
                       or fn solid(p: vec3f) -> f32";
+/// The functions of a program that kino's code calls: these keep their names.
+const HOOKS: [&str; 15] = [
+    "paint", "step", "step2", "force", "scatter", "fly", "bend", "solid", "skin", "sky", "air",
+    "sun", "look", "still", "wall",
+];
 /// What a drawn place can be made of; only `solid` has to be there.
 const PLACES: &str = "fn solid(p: vec3f) -> f32, fn skin(p: vec3f, n: vec3f) -> vec4f, \
                       fn sky(dir: vec3f) -> vec4f, fn air(p: vec3f) -> vec4f, \
@@ -84,51 +94,10 @@ pub struct Program {
     pub draw_rims: u32,
     /// The pictures the drawing functions read at other moments.
     pub times: Times,
+    /// The pictures they may read past the canvas: bit 0 this layer's, then each input's, then the
+    /// leaving shot's.
+    pub roams: u32,
 }
-
-/// WGSL's functions that a program's setting, input or function is easily named after.
-const WGSL_OWN: [&str; 40] = [
-    "abs",
-    "acos",
-    "all",
-    "any",
-    "asin",
-    "atan",
-    "ceil",
-    "clamp",
-    "cos",
-    "cross",
-    "degrees",
-    "distance",
-    "dot",
-    "exp",
-    "floor",
-    "fract",
-    "length",
-    "log",
-    "max",
-    "min",
-    "mix",
-    "modf",
-    "normalize",
-    "pow",
-    "radians",
-    "reflect",
-    "refract",
-    "round",
-    "saturate",
-    "select",
-    "sign",
-    "sin",
-    "smoothstep",
-    "sqrt",
-    "step",
-    "tan",
-    "tanh",
-    "transpose",
-    "trunc",
-    "exp2",
-];
 
 /// Binding numbers in prelude.wgsl.
 pub mod binding {
@@ -150,6 +119,8 @@ pub mod binding {
     pub const MODEL_FAR: u32 = 23;
     pub const MODEL_COLOR: u32 = 24;
     pub const MODEL_ROWS: u32 = 25;
+    /// The pictures with what lies around the canvas.
+    pub const AROUND: u32 = 26;
     /// Every picture a `step` leaves behind, as bits.
     pub const STATES: u32 = (1 << 4) | (1 << 5) | (1 << 13);
 }
@@ -326,6 +297,107 @@ fn blocks<'a>(text: &'a str, mark: &str) -> Vec<(&'a str, &'a str)> {
         .filter_map(|block| block.split_once('\n'))
         .map(|(name, body)| (name.trim(), body))
         .collect()
+}
+
+/// Every name kino's own code has at its top level, whichever parts of it a program gets.
+fn kinos() -> &'static BTreeSet<&'static str> {
+    static ALL: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut out: BTreeSet<&str> = ["AT", "K_LOOKS", "surface"].into();
+        for text in [
+            PRELUDE, ENTRIES, FLY, STAGE, WORLD, MODELS, ROWS, CURVES, BOXES, FLOWS, ROAMS,
+        ] {
+            let bare: &'static str = Box::leak(strip_comments(text).into_boxed_str());
+            out.extend(words_and_names(bare).1.iter().map(|(_, name)| *name));
+        }
+        // They move and light what the program draws, so it takes them as they are.
+        out.remove("Dot");
+        out.remove("Spot");
+        out
+    })
+}
+
+/// Names that stand for two things, or for what only kino can give. All of them in one answer.
+fn check_names(
+    code: &str,
+    header: &Header,
+    names: &[(u32, &str)],
+    draws_dots: bool,
+) -> Result<(), ProgramError> {
+    let mut said: Vec<String> = Vec::new();
+    let mut first = None;
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for (what, name) in header.settings() {
+        if SHOTS.contains(&name) || is_shot_input(name) {
+            said.push(format!(
+                "the {what} `{name}` is called like a shot of a transition"
+            ));
+        } else if what == "input" && name == "layer" {
+            said.push("the input `layer` is called like the layer the program is on".into());
+        } else if let Some((other, _)) = seen.iter().find(|(_, known)| *known == name) {
+            said.push(format!("`{name}` is the {other} and the {what}"));
+        } else if let Some((line, _)) = names.iter().find(|(_, own)| *own == name) {
+            said.push(format!(
+                "`{name}` is the {what} and is declared again on {}",
+                pieces::place(code, *line)
+            ));
+        }
+        seen.push((what, name));
+    }
+    let kinds = [
+        ("Dot", draws_dots),
+        ("Spot", names.iter().any(|(_, n)| *n == "look")),
+    ];
+    for (line, name) in names {
+        if kinds.contains(&(*name, true)) {
+            first = first.or(Some(*line));
+            said.push(format!(
+                "`{name}` ({}) is what kino hands this program",
+                pieces::place(code, *line)
+            ));
+        }
+    }
+    if said.is_empty() {
+        return Ok(());
+    }
+    let all = format!("{}: give each its own name", said.join("; "));
+    Err(match first {
+        Some(line) if said.len() == 1 => ProgramError::at(line, all),
+        _ => ProgramError::new(all),
+    })
+}
+
+/// `code` and the same without comments, with the names that kino or WGSL also has marked.
+fn own_text(code: &str, bare: &str, names: &[(u32, &str)], header: &Header) -> (String, String) {
+    let starts = pieces::starts(code);
+    let mut declared = own::kinds(bare, names, &starts);
+    declared.retain(|one| !(one.kind == Kind::Function && HOOKS.contains(&one.name)));
+    for (at, line) in code.lines().enumerate() {
+        let mut words = line
+            .trim_start()
+            .strip_prefix("//!")
+            .unwrap_or("")
+            .split_whitespace();
+        let (Some(_), Some(name)) = (words.next(), words.next()) else {
+            continue;
+        };
+        for (what, _) in header.settings().filter(|(_, known)| *known == name) {
+            declared.push(Declared {
+                name,
+                part: own::part_of(&starts, at as u32 + 1),
+                kind: if what == "setting" {
+                    Kind::Value
+                } else {
+                    Kind::Function
+                },
+            });
+        }
+    }
+    let known = (kinos(), &GIVEN[..]);
+    (
+        own::renamed(code, &declared, &starts, known),
+        own::renamed(bare, &declared, &starts, known),
+    )
 }
 
 /// `step` is also a WGSL built-in, so a program's own `fn step` gets another name on the way in.
@@ -624,7 +696,7 @@ fn stage(light: &Light, on: &[&str], bend: bool) -> String {
 }
 
 /// The code that sends rays into a place, with what the program does not say itself.
-fn world(header: &Header, has: &dyn Fn(&str) -> bool, taken: &dyn Fn(&str) -> bool) -> String {
+fn world(header: &Header, has: &dyn Fn(&str) -> bool) -> String {
     let light = &header.light;
     let far = header.far.unwrap_or_default();
     let [r, g, b] = light.color.unwrap_or([1.0, 0.96, 0.89]);
@@ -660,12 +732,75 @@ fn world(header: &Header, has: &dyn Fn(&str) -> bool, taken: &dyn Fn(&str) -> bo
             out.push_str(body);
         }
     }
-    for (name, body) in blocks(WORLD, "//# ") {
-        if !taken(name) {
-            out.push_str(body);
-        }
+    for (_, body) in blocks(WORLD, "//# ") {
+        out.push_str(body);
     }
     out
+}
+
+/// Which pictures the program may read past the canvas (`Program::roams`): any it reads at another
+/// place than the pixel's own. `moves` says that its dots or its surface carry the layer about.
+fn roaming(bare: &str, header: &Header, taken: &dyn Fn(&str) -> bool, moves: bool) -> u32 {
+    // `uv` is the pixel's own place only where nothing else is called that.
+    let one = bare.matches("uv: vec2f").count() + bare.matches("uv : vec2f").count() < 2
+        && !bare.contains("var uv")
+        && !bare.contains("let uv");
+    let reads = |name: &str, anywhere: bool| {
+        let calls = bare.match_indices(name).any(|(at, _)| {
+            let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+            let rest = bare[at + name.len()..].trim_start();
+            let Some(given) = rest
+                .strip_prefix('(')
+                .filter(|_| !bare[..at].ends_with(word))
+            else {
+                return false;
+            };
+            anywhere
+                || !one
+                || !given
+                    .trim_start()
+                    .trim_start_matches("uv")
+                    .trim_start()
+                    .starts_with(')')
+        });
+        calls && !taken(name)
+    };
+    let layer = moves
+        || reads("layer", false)
+        || reads("to_shot", false)
+        || [
+            "layer_mirror",
+            "layer_wrap",
+            "layer_hold",
+            "layer_wide",
+            "origin",
+            "to_shot_mirror",
+        ]
+        .iter()
+        .any(|name| reads(name, true));
+    let mut found = u32::from(layer);
+    for (i, input) in header.inputs.iter().enumerate() {
+        let name = &input.name;
+        let more = ["fit", "fit_mirror", "mirror", "wide", "fit_wide"];
+        // An input's own name is a setting of the program's.
+        let plain = format!("{name}(");
+        let away = bare.match_indices(&plain).any(|(at, _)| {
+            let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+            let own = bare[at + plain.len()..].starts_with("uv)");
+            !bare[..at].ends_with(word) && !(one && own)
+        });
+        if away
+            || more
+                .iter()
+                .any(|what| reads(&format!("{name}_{what}"), true))
+        {
+            found |= 2 << i;
+        }
+    }
+    if header.shots && (moves || reads("from_shot", false) || reads("from_shot_mirror", true)) {
+        found |= 1 << crate::LEAVING;
+    }
+    found
 }
 
 /// What reads the program's 3D objects. Dots and bent surfaces count z toward the viewer, a drawn
@@ -725,10 +860,25 @@ fn shapes_called(message: &str, line: &str) -> String {
         })
         .take(3)
         .collect();
-    match shapes.is_empty() {
-        true => String::new(),
-        false => format!("; kino's own: `{}`", shapes.join("`, `")),
+    if shapes.is_empty() {
+        return String::new();
     }
+    let mut said = format!("; kino's own: `{}`", shapes.join("`, `"));
+    // What takes a place in space where these take one in the picture.
+    let deeper = [
+        ("hash(", "hash31(p: vec3f) -> f32"),
+        ("hash2(", "hash33(p: vec3f) -> vec3f"),
+        ("hash3(", "hash33(p: vec3f) -> vec3f"),
+        ("noise(", "noise3(p: vec3f) -> f32"),
+        ("fbm(", "fbm3(p: vec3f) -> f32"),
+    ];
+    let meant = |(flat, _): &&(&str, &str)| shapes.iter().any(|shape| shape.starts_with(flat));
+    if message.contains("vec3")
+        && let Some((_, deep)) = deeper.iter().find(meant)
+    {
+        let _ = write!(said, "; for a vec3f: `{deep}`");
+    }
+    said
 }
 
 /// What to do when `name` is declared twice and one of the two is in a shared piece.
@@ -791,7 +941,10 @@ fn plain_words(text: &str) -> String {
 
 /// Reads, checks and assembles one program. A mistake in a piece it uses is named by the piece.
 pub fn compile(code: &str) -> Result<Program, ProgramError> {
-    whole(code).map_err(|error| pieces::placed(code, error))
+    whole(code).map_err(|mut error| {
+        error.message = own::shown(&error.message);
+        pieces::placed(code, error)
+    })
 }
 
 fn whole(code: &str) -> Result<Program, ProgramError> {
@@ -820,65 +973,16 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             format!("no `@` lines: kino supplies the entry points and textures. Write {SHAPES}"),
         ));
     }
-    header.shots |= SHOTS.iter().any(|name| words.contains(name)) || sets_shot(&bare);
-    let kept =
-        |name: &str| GIVEN.contains(&name) || SHOTS.contains(&name) || name.starts_with("k_");
-    let mut clashes: Vec<&(u32, &str)> = names.iter().filter(|(_, name)| kept(name)).collect();
-    if let Some((line, first)) = clashes.first() {
-        let line = *line;
-        let mut message = format!("`{first}` is kino's own name; pick another");
-        clashes.retain(|(_, name)| name != first);
-        if !clashes.is_empty() {
-            let mut rest: Vec<String> = Vec::new();
-            for (line, name) in clashes {
-                if !rest.iter().any(|r| r.starts_with(&format!("`{name}`"))) {
-                    rest.push(format!("`{name}` ({})", pieces::place(code, *line)));
-                }
-            }
-            let _ = write!(message, ". So are {}", rest.join(", "));
-        }
-        return Err(ProgramError::at(line, message));
-    }
     let has = |name: &str| names.iter().any(|(_, n)| *n == name);
-    for name in header
-        .params
-        .iter()
-        .map(|p| &p.name)
-        .chain(header.inputs.iter().map(|i| &i.name))
-        .chain(&header.data)
-        .chain(&header.models)
-    {
-        if GIVEN.contains(&name.as_str())
-            || SHOTS.contains(&name.as_str())
-            || is_shot_input(name)
-            || has(name)
-        {
-            return Err(ProgramError::new(format!(
-                "`{name}` is already a name in this program; call the setting, input, list or model something else"
-            )));
-        }
-    }
-    if let Some(name) = (header.models.iter()).find(|m| header.inputs.iter().any(|i| i.name == **m))
-    {
-        return Err(ProgramError::new(format!(
-            "`{name}` is an input and a model; give one of them another name"
-        )));
-    }
+    header.shots |= SHOTS.iter().any(|name| words.contains(name) && !has(name)) || sets_shot(&bare);
+    let draws_dots = has("scatter") || has("fly");
+    check_names(code, &header, &names, draws_dots)?;
     header.boxes = boxes_read(&header, &words, &|name: &str| {
-        has(name)
-            || header.params.iter().any(|p| p.name == name)
-            || header.inputs.iter().any(|i| i.name == name)
-            || header.data.iter().any(|d| d == name)
-            || header.models.iter().any(|m| m == name)
+        has(name) || header.settings().any(|(_, known)| known == name)
     });
-    if !header.boxes.is_empty()
-        && let Some((line, _)) = names.iter().find(|(_, name)| *name == "Box")
-    {
-        return Err(ProgramError::at(
-            *line,
-            "`Box` is what kino's boxes of letters, words and lines are; pick another name",
-        ));
-    }
+    // From here on the program's own names cannot meet kino's.
+    let (code_in, bare_in) = own_text(code, &bare, &names, &header);
+    let inside = |name: &str| own::inner(name, kinos());
     header.draws_still = has("still");
     // The reduced motion version of a program with a `fn still` runs nothing but that.
     let frozen = header.only_still && header.draws_still;
@@ -897,13 +1001,6 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         header.far = None;
         header.bumps = Header::default().bumps;
     }
-    let taken = |name: &str| {
-        has(name)
-            || header.params.iter().any(|p| p.name == name)
-            || header.inputs.iter().any(|i| i.name == name)
-            || header.data.iter().any(|d| d == name)
-            || header.models.iter().any(|m| m == name)
-    };
     if header.shots && header.still.is_some() {
         return Err(ProgramError::new(
             "a transition cannot stop halfway: write `fn still(uv: vec2f) -> vec4f` for reduced motion, or leave out `//! still` and it becomes a short dissolve",
@@ -966,17 +1063,13 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             "a transition covers the picture with `paint`, `scatter`, `fly` or `bend`: `solid` draws a place of its own",
         ));
     }
-    if has_fly && taken("dt") {
-        return Err(ProgramError::new(
-            "`dt` is kino's own name beside `fly`: the seconds one step takes; pick another",
-        ));
-    }
     if has_step2 && !has_step {
         return Err(ProgramError::new(
             "`step2` runs after `step`: write `step` too",
         ));
     }
 
+    let taken = |name: &str| has(name) || header.settings().any(|(_, known)| known == name);
     let fixed_end = PRELUDE.find("//# ").unwrap_or(PRELUDE.len());
     let mut source = String::with_capacity(PRELUDE.len() + ENTRIES.len() + code.len() + 2_048);
     let fields = if has_fly || idle_fly {
@@ -984,9 +1077,27 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     } else {
         ""
     };
-    source.push_str(&PRELUDE[..fixed_end].replace("    //+ fly\n", fields));
+    let fixed = PRELUDE[..fixed_end].replace("    //+ fly\n", fields);
+    // A drawn place has its pictures whole.
+    let moves = (has_scatter || has_bend) && header.units.is_none() || has_force && !has_step;
+    let roams = match has_world {
+        true => 0,
+        false => roaming(&bare, &header, &taken, moves),
+    };
+    if roams == 0 {
+        source.push_str(&fixed);
+    } else {
+        let plain = ["fn k_there(", "fn k_held(", "fn k_tap("];
+        for line in fixed.lines() {
+            if !plain.iter().any(|name| line.starts_with(name)) {
+                source.push_str(line);
+                source.push('\n');
+            }
+        }
+        source.push_str(ROAMS);
+    }
     for (name, body) in blocks(PRELUDE, "//# ") {
-        if !taken(name) {
+        if !(HOOKS.contains(&name) && has(name)) {
             source.push_str(body);
         }
     }
@@ -996,28 +1107,26 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             ParamKind::Number { .. } => "f32",
             ParamKind::Color { .. } => "vec4f",
         };
-        let _ = writeln!(source, "var<private> {}: {ty};", param.name);
+        let _ = writeln!(source, "var<private> {}: {ty};", inside(&param.name));
     }
-    // The scene second it starts at: `AT + time` is the second of the scene. A program that names
-    // something of its own `AT` keeps that.
-    let names_start = !taken("AT");
-    if names_start {
-        source.push_str("var<private> AT: f32;\n");
-    }
+    // The scene second it starts at: `AT + time` is the second of the scene.
+    source.push_str("var<private> AT: f32;\n");
     source.push_str("fn k_params() {\n    k_lod = 0.0;\n");
     for (i, param) in header.params.iter().enumerate() {
         let part = match param.kind {
             ParamKind::Number { .. } => ".x",
             ParamKind::Color { .. } => "",
         };
-        let _ = writeln!(source, "    {} = k_u.params[{i}]{part};", param.name);
+        let _ = writeln!(
+            source,
+            "    {} = k_u.params[{i}]{part};",
+            inside(&param.name)
+        );
     }
     if has_fly {
         source.push_str("    dt = k_u.past.z;\n");
     }
-    if names_start {
-        source.push_str("    AT = k_u.box.w;\n");
-    }
+    source.push_str("    AT = k_u.box.w;\n");
     let slips = header.light.shutter > 0.0 || header.open > 0.0;
     if slips {
         source.push_str("    time = max(time + k_slip, 0.0);\n    progress = clamp(progress + k_slip / max(duration, 1e-6), 0.0, 1.0);\n");
@@ -1030,16 +1139,58 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     }
     for (i, input) in header.inputs.iter().enumerate() {
         let name = &input.name;
+        let n = i + 1;
         let _ = writeln!(
             source,
-            "fn {name}(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas(uv)); }}\n\
-             fn {name}_fit(uv: vec2f) -> vec4f {{ return k_get(k_in{i}, k_canvas_in({i}, uv)); }}\n\
-             fn {name}_spot(id: f32) -> vec2f {{ k_ink{n} = true; return k_local(k_place(k_in{i}, {n}, id)); }}\n\
-             fn {name}_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_here({n}, k_canvas(uv)); }}\n\
-             fn {name}_fit_flow(uv: vec2f) -> vec2f {{ k_moves{n} = true; return k_moved_in({i}, uv); }}",
-            n = i + 1
+            "fn {}(uv: vec2f) -> vec4f {{ return k_get({n}, k_in{i}, k_canvas(uv)); }}",
+            inside(name)
         );
-        let n = i + 1;
+        for (what, takes, gives, read) in [
+            (
+                "fit",
+                "uv: vec2f",
+                "vec4f",
+                format!("return k_get({n}, k_in{i}, k_canvas_in({i}, uv));"),
+            ),
+            (
+                "fit_mirror",
+                "uv: vec2f",
+                "vec4f",
+                format!("return k_get_held({n}, k_in{i}, k_canvas_in({i}, k_fold(uv)));"),
+            ),
+            (
+                "mirror",
+                "uv: vec2f",
+                "vec4f",
+                format!(
+                    "return k_get_held({n}, k_in{i}, k_canvas_in({i}, k_fold(k_through(k_u.in_local[{i}], k_canvas(uv)))));"
+                ),
+            ),
+            (
+                "spot",
+                "id: f32",
+                "vec2f",
+                format!("k_ink{n} = true; return k_local(k_place(k_in{i}, {n}, id));"),
+            ),
+            (
+                "flow",
+                "uv: vec2f",
+                "vec2f",
+                format!("k_moves{n} = true; return k_moved_here({n}, k_canvas(uv));"),
+            ),
+            (
+                "fit_flow",
+                "uv: vec2f",
+                "vec2f",
+                format!("k_moves{n} = true; return k_moved_in({i}, uv);"),
+            ),
+        ] {
+            let named = format!("{name}_{what}");
+            // A program that already has a function or a setting of this name keeps its own.
+            if !taken(&named) {
+                let _ = writeln!(source, "fn {named}({takes}) -> {gives} {{ {read} }}");
+            }
+        }
         let mut shapes = vec![
             ("edge", "uv: vec2f", format!("k_rim({i}, k_canvas(uv))")),
             ("fit_edge", "uv: vec2f", format!("k_rim_fit({i}, uv)")),
@@ -1065,7 +1216,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             if !taken(&named) {
                 let _ = writeln!(
                     source,
-                    "fn {named}(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {{ return k_wide(k_in{i}, {matrix}, uv, x, y); }}"
+                    "fn {named}(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {{ return k_wide({n}, k_in{i}, {matrix}, uv, x, y); }}"
                 );
             }
         }
@@ -1078,7 +1229,6 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
                 ("after", "k_ahead", "k_next_of"),
             ] {
                 let named = format!("{name}{form}_{way}");
-                // A program that already has a function or a setting of this name keeps its own.
                 if !taken(&named) {
                     let _ = writeln!(
                         source,
@@ -1123,7 +1273,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     for (i, name) in header.data.iter().enumerate() {
         for (named, shape) in [
             (
-                name.clone(),
+                inside(name),
                 format!("(i: i32) -> vec4f {{ return k_row({i}, i); }}"),
             ),
             (
@@ -1143,7 +1293,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
                 format!("(p: vec2f, start: f32, end: f32) -> Body {{ return k_row_body({i}, p, start, end); }}"),
             ),
         ].into_iter().take(if curves { 5 } else { 3 }) {
-            if !has(&named) {
+            if !taken(&named) || named == *name {
                 let _ = writeln!(source, "fn {named}{shape}");
             }
         }
@@ -1194,7 +1344,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     return d.x * d.y;\n}\n"
     });
     let before = source.matches('\n').count() as u32;
-    source.push_str(&rename_steps(code));
+    source.push_str(&rename_steps(&code_in));
     source.push('\n');
     let own_lines = code.lines().count() as u32;
     // A liquid without a `step` remembers how far each place was carried, which keeps the picture
@@ -1280,10 +1430,10 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     }
     let _ = writeln!(source, "const K_SPILL: bool = {};", header.spill);
     if header.open > 0.0 || !has_scatter && !has_bend {
-        source.push_str(&fresh(&bare));
+        source.push_str(&fresh(&bare_in));
     }
     if has_world {
-        source.push_str(&world(&header, &has, &taken));
+        source.push_str(&world(&header, &has));
     } else if light.any() {
         source.push_str(&stage(&light, &on, has_bend));
     }
@@ -1308,29 +1458,27 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         }
     }
 
-    // A name that hides one of WGSL's functions breaks code far from where it is given.
-    let hides = (header.inputs.iter().map(|i| i.name.as_str()))
-        .chain(header.params.iter().map(|p| p.name.as_str()))
-        .chain(header.data.iter().map(String::as_str))
-        .chain(header.models.iter().map(String::as_str))
-        .chain(names.iter().map(|(_, name)| *name).filter(|name| *name != "step"))
-        .find(|name| WGSL_OWN.contains(name))
-        .map_or(String::new(), |name| {
-            format!("; `{name}` is a function of WGSL that kino's code uses too: call yours something else")
-        });
     let place = |line: Option<u32>, message: String| -> ProgramError {
-        let message = message + &hides;
         match line {
             Some(l) if l > before && l <= before + own_lines => {
-                let text = source.lines().nth(l as usize - 1).unwrap_or("").trim();
+                let line = source.lines().nth(l as usize - 1).unwrap_or("").trim();
+                let replaced = own::replaced(line, &GIVEN);
+                let text = own::shown(line);
                 let shown: String = text.chars().take(90).collect();
-                let message_words = message.clone();
+                let mut hints = shapes_called(&message, &text);
+                if !replaced.is_empty() {
+                    let _ = write!(
+                        hints,
+                        "; `{}` is this program's own here, not kino's value",
+                        replaced.join("`, `")
+                    );
+                }
                 let message = if shown.is_empty() || message.contains('`') {
                     message
                 } else {
                     format!("{message}, in `{shown}`")
                 };
-                ProgramError::at(l - before, message + &shapes_called(&message_words, text))
+                ProgramError::at(l - before, message + &hints)
             }
             Some(l) if l > before + own_lines => ProgramError::new(format!(
                 "a function has the wrong shape; write {} ({message})",
@@ -1361,8 +1509,6 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             "; a model gives _solid(p, tall), _color(p, tall), _half(tall), _spot(k, tall), _spot_color(k) and _spot_normal(k) after its name"
         } else if unknown && !header.inputs.is_empty() {
             inputs_read.as_str()
-        } else if e.message().contains("reserved") {
-            "; WGSL keeps that word for itself, name yours otherwise"
         } else if !has_fly && has_scatter && e.message().contains("accessor") {
             "; `vel`, `spin`, `age`, `mem` and `solid` are there for `fn fly(d: Dot) -> Dot`"
         } else {
@@ -1418,7 +1564,9 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         }
     }
     let mut times = drawn.times;
-    times.shots = SHOTS[4..].iter().any(|name| words.contains(name));
+    times.shots = SHOTS[6..]
+        .iter()
+        .any(|name| words.contains(name) && !has(name));
     times.check(header.history)?;
     if frozen && drawn.bits & binding::STATES != 0 {
         return Err(ProgramError::new(
@@ -1454,6 +1602,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         step_rims: stepped.rims,
         draw_rims: drawn.rims,
         times,
+        roams,
         header,
         module,
         info,

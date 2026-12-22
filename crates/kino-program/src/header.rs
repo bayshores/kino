@@ -33,6 +33,8 @@ pub enum Units {
     Letters,
     Words,
     Lines,
+    /// All of it as one: a phrase of several lines that falls as one body.
+    Text,
 }
 
 impl Units {
@@ -42,6 +44,7 @@ impl Units {
             Self::Letters => "letter",
             Self::Words => "word",
             Self::Lines => "line",
+            Self::Text => "text",
         }
     }
 
@@ -50,6 +53,7 @@ impl Units {
             "letters" => Some(Self::Letters),
             "words" => Some(Self::Words),
             "lines" => Some(Self::Lines),
+            "text" => Some(Self::Text),
             _ => None,
         }
     }
@@ -59,6 +63,7 @@ impl Units {
             Self::Letters => "letters",
             Self::Words => "words",
             Self::Lines => "lines",
+            Self::Text => "text",
         }
     }
 }
@@ -190,6 +195,14 @@ pub struct Header {
 }
 
 impl Header {
+    /// Every name its lines give: what it is, and the name.
+    pub fn settings(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        (self.params.iter().map(|p| ("setting", p.name.as_str())))
+            .chain(self.inputs.iter().map(|i| ("input", i.name.as_str())))
+            .chain(self.data.iter().map(|d| ("list", d.as_str())))
+            .chain(self.models.iter().map(|m| ("model", m.as_str())))
+    }
+
     /// Whether any word of the code needs the music.
     pub fn hears(&self) -> bool {
         self.hears_sound || self.hears_beat
@@ -247,7 +260,7 @@ impl Default for Header {
 }
 
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
-                     input <name> [x2|x3] · data <name> · model <name> · use <piece> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
+                     input <name> [x2|x3] · data <name> · model <name> · use <piece> · dots <n> [ink] · dots letters|words|lines|text · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                       solid <0..1> · solid on <input> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                       history <n> every <seconds> sharp · lens <units> · blend add · \
@@ -446,7 +459,7 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                     if count.is_some_and(|c| c.starts_with(|l: char| l.is_ascii_alphabetic())) {
                         return Err(ProgramError::at(
                             line,
-                            "`dots` takes a number, or letters, words or lines of a text layer",
+                            "`dots` takes a number, or letters, words, lines or text (all of it as one) for a text layer",
                         ));
                     }
                     out.dots = whole(line, "dots", count, 1, MAX_DOTS)?;

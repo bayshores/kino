@@ -947,6 +947,24 @@ pub fn create_transition_animation(
     Ok(made)
 }
 
+/// The 3D model files a program's `models` name (`{bust: "/api/media/<file>"}`); a null is left out.
+pub fn program_models(given: Option<&Value>) -> Result<BTreeMap<String, String>, String> {
+    let Some(given) = given.filter(|v| !v.is_null()) else {
+        return Ok(BTreeMap::new());
+    };
+    let given = given
+        .as_object()
+        .ok_or("models is an object: {\"<model name>\": \"<media>\"}.")?;
+    (given.iter().filter(|(_, file)| !file.is_null()))
+        .map(|(name, file)| match file.as_str() {
+            Some(src) if src.starts_with("/api/media/") => Ok((name.clone(), src.to_string())),
+            _ => Err(format!(
+                "models.{name}: {file} is not a 3D model in this project's media."
+            )),
+        })
+        .collect()
+}
+
 fn create_effect_from(
     effect: &EffectDefinition,
     start: f64,

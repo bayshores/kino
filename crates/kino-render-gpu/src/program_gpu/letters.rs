@@ -313,7 +313,7 @@ fn units_of(job: &LetterJob<'_>) -> Vec<RenderTextUnit> {
     let mode = match job.units {
         Units::Letters => TextUnitMode::Letters,
         Units::Words => TextUnitMode::Words,
-        Units::Lines => TextUnitMode::Lines,
+        Units::Lines | Units::Text => TextUnitMode::Lines,
     };
     let words = text_units(&layout, TextUnitMode::Words);
     text_units(&layout, mode)
@@ -363,6 +363,7 @@ fn pieces_of(job: &LetterJob<'_>) -> Vec<Piece> {
                     Units::Letters => false,
                     Units::Words => (was.line, was.word) == (of.line, of.word),
                     Units::Lines => was.line == of.line,
+                    Units::Text => true,
                 }
         });
         if joins && let Some(last) = out.last_mut() {

@@ -71,7 +71,7 @@ fn find(library: &MediaLibrary, codes: &AgentCodes, asked: &str) -> Result<Strin
                         false => format!("imported 3D models: {}", have.join(", ")),
                     };
                     return Err(format!(
-                        "no media \"{asked}\"; {have}. Import one with project {{action:\"import\", file:\"<path>.glb\"}}."
+                        "no media \"{asked}\"; {have}. Import one with project {{action:\"import\", file:\"<path>\"}} (a .glb, .stl or .obj file)."
                     ));
                 }
             }
@@ -243,7 +243,7 @@ mod tests {
         };
         for (models, says) in [
             (json!({}), "reads the 3D model `thing`"),
-            (json!({ "thing": "moon" }), "no media \"moon\""),
+            (json!({ "thing": "moon" }), "(a .glb, .stl or .obj file)"),
             (json!({ "thing": "note.png" }), "is not a 3D model"),
             (
                 json!({ "thing": "cube", "extra": "cube" }),

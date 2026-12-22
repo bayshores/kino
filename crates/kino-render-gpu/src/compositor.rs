@@ -1028,6 +1028,7 @@ impl GpuCompositor {
             }),
             copies: Vec::new(),
             tree_now: None,
+            around: None,
             held,
         };
 
@@ -1446,6 +1447,8 @@ struct NodePassCtx<'a> {
     copies: Vec<(String, usize)>,
     /// The scene at this frame's time, sampled when a program first reads other layers.
     tree_now: Option<Rc<RenderTree>>,
+    /// The larger canvas being drawn, when a program reads past the edge of this one.
+    around: Option<Rc<programs::Around>>,
     /// The footage of the frame, when this draw is one moment of its open shutter.
     held: Option<Held<'a>>,
 }
@@ -4050,6 +4053,7 @@ fn draw_place(
         taken: p.taken.clone(),
         copies: p.copies.clone(),
         tree_now: p.tree_now.clone(),
+        around: p.around.clone(),
         ..*p
     };
     let drawn = render_node_list(

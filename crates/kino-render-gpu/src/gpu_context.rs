@@ -267,7 +267,7 @@ impl GpuContext {
 
         let adapter_name = adapter.get_info().name.clone();
         let usual = wgpu::Limits::default();
-        // A GPU program that draws a place has 25 pictures within reach.
+        // A GPU program that draws a place has 26 pictures within reach.
         let pictures = 28.min(adapter.limits().max_sampled_textures_per_shader_stage);
         let (device, queue) = block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("kino-render-gpu-device"),

@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use kino_anim::{create_component_instance, create_transition_animation, normalize_easing};
+use kino_anim::{
+    create_component_instance, create_transition_animation, normalize_easing, program_models,
+};
 use kino_schema::limits::{MAX_TIME, SCENE_GAP};
 use kino_schema::{
     Animation, ComponentVisibility, Document, EasingSpec, EffectAnimation, KeepStill, Layer, Paint,
@@ -126,7 +128,7 @@ fn allowed_knob_range(kind: &str, key: &str) -> Option<Option<(f64, f64)>> {
                 None
             }
         }
-        "program" => matches!(key, "code" | "params").then_some(None),
+        "program" => matches!(key, "code" | "params" | "models").then_some(None),
         "zoom" => (key == "amount").then_some(Some((-4.0, 4.0))),
         "whip" => (key == "blur").then_some(Some((0.0, 0.5))),
         "spin" => match key {
@@ -149,7 +151,7 @@ fn own_knob_names(kind: &str) -> &'static [&'static str] {
             "edgeColor",
             "edgeWidth",
         ],
-        "program" => &["code", "params"],
+        "program" => &["code", "params", "models"],
         "zoom" => &["amount"],
         "whip" => &["blur"],
         "spin" => &["turn", "blur"],
@@ -701,8 +703,10 @@ fn program_transition(
         Some(Value::Object(given)) => given.clone().into_iter().collect(),
         Some(_) => return Err(fail(format!("{label}: params is an object of settings."))),
     };
+    let models =
+        program_models(t.knobs.get("models")).map_err(|e| fail(format!("{label}: {e}")))?;
     let shots = BTreeMap::from([("from_shot".to_string(), outgoing.to_string())]);
-    create_transition_animation(
+    let mut made = create_transition_animation(
         code.unwrap_or_default(),
         shots,
         incoming,
@@ -710,8 +714,9 @@ fn program_transition(
         new_id(),
         &params,
     )
-    .map(Animation::Effect)
-    .map_err(|e| fail(format!("{label}: {e}")))
+    .map_err(|e| fail(format!("{label}: {e}")))?;
+    made.models = models;
+    Ok(Animation::Effect(made))
 }
 
 fn describe_transition(t: &NormalizedTransition) -> String {

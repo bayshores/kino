@@ -1,5 +1,5 @@
 // Everything a kino program can call. `k_` names are kino's own; the plain names further down are
-// thin wrappers, and any of them the program defines itself is left out (see assemble.rs).
+// thin wrappers. A program that defines one itself has its own beside kino's (see own.rs).
 
 struct KinoFrame {
     // output width, height, 1/width, 1/height (pixels)
@@ -9,7 +9,8 @@ struct KinoFrame {
     box: vec4f,
     // its top edge and its left edge as canvas steps (0..1), as they are at its middle
     axes: vec4f,
-    // how far its letters stick out of its box, across and down, in shares of the box
+    // how far its letters stick out of its box, across and down, in shares of the box; and how large
+    // the canvas is beside the pictures in `k_around`
     reach: vec4f,
     // from uv to the canvas (0..1) and back, with perspective: a tilted layer keeps its own uv
     to_canvas: mat3x3f,
@@ -36,7 +37,8 @@ struct KinoFrame {
     in_local: array<mat3x3f, 8>,
     params: array<vec4f, 32>,
     // of each picture read at other moments: its first place in the kept frames, how many it has
-    // there, and which of them is the newest that is not later than now
+    // there, and which of them is the newest that is not later than now; then its layer in
+    // `k_around`, counted from 1, or 0
     times: array<vec4f, 10>,
 }
 
@@ -69,6 +71,8 @@ struct KinoFrame {
 @group(0) @binding(21) var k_in7: texture_2d<f32>;
 // how far each spot is from the outline of each input
 @group(0) @binding(22) var k_rims: texture_2d_array<f32>;
+// pictures that go on past the canvas, drawn once more with what lies there around the same middle
+@group(0) @binding(26) var k_around: texture_2d_array<f32>;
 
 var<private> time: f32;
 var<private> progress: f32;
@@ -256,22 +260,30 @@ fn k_keep(v: vec4f) -> vec4f {
     if (!(dot(v, v) < 1e9)) { return vec4f(0.0); }
     return v;
 }
-fn k_get(t: texture_2d<f32>, c: vec2f) -> vec4f {
+// Picture `n` (0 this layer's, then each input's, 9 the leaving shot's, -1 another) is `t` on the
+// canvas. A program that reads more than that has the three functions of roams.wgsl here.
+fn k_there(n: i32, c: vec2f) -> f32 { return k_inside(c); }
+fn k_held(n: i32, c: vec2f) -> vec2f { return clamp(c, vec2f(0.0), vec2f(1.0)); }
+fn k_tap(n: i32, t: texture_2d<f32>, c: vec2f, lod: f32) -> vec4f { return textureSampleLevel(t, k_samp, c, lod); }
+fn k_get(n: i32, t: texture_2d<f32>, c: vec2f) -> vec4f {
     k_seen = c;
-    return k_read(textureSampleLevel(t, k_samp, c, k_lod)) * k_inside(c);
+    return k_read(k_tap(n, t, c, k_lod)) * k_there(n, c);
 }
+// A picture that goes on mirrored past its edges.
+fn k_fold(uv: vec2f) -> vec2f { return 1.0 - abs(1.0 - (uv - 2.0 * floor(uv * 0.5))); }
+fn k_get_held(n: i32, t: texture_2d<f32>, c: vec2f) -> vec4f { return k_get(n, t, k_held(n, c)); }
 // The picture a dot or a surface shows: the layer, or in a transition one shot or a mix of both.
 fn k_shown(shot: f32, c: vec2f) -> vec4f {
-    if (!K_SHOTS || shot >= 1.0) { return k_get(k_layer, c); }
-    if (shot <= 0.0) { return k_get(k_from, c); }
+    if (!K_SHOTS || shot >= 1.0) { return k_get(0, k_layer, c); }
+    if (shot <= 0.0) { return k_get(9, k_from, c); }
     k_seen = c;
-    let a = textureSampleLevel(k_from, k_samp, c, k_lod);
-    let b = textureSampleLevel(k_layer, k_samp, c, k_lod);
-    return k_read(mix(a, b, shot)) * k_inside(c);
+    let a = k_tap(9, k_from, c, k_lod) * k_there(9, c);
+    let b = k_tap(0, k_layer, c, k_lod) * k_there(0, c);
+    return k_read(mix(a, b, shot));
 }
 // The average of a picture over the patch one pixel covers: `c` is its middle and `x` and `y` are
 // how far it reaches across and down. The 16 places are spread along the longer side.
-fn k_wide(t: texture_2d<f32>, m: mat3x3f, uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
+fn k_wide(n: i32, t: texture_2d<f32>, m: mat3x3f, uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
     let turned = dot(y, y) > dot(x, x);
     let long = select(x, y, turned);
     let short = select(y, x, turned);
@@ -280,20 +292,20 @@ fn k_wide(t: texture_2d<f32>, m: mat3x3f, uv: vec2f, x: vec2f, y: vec2f) -> vec4
         let a = (f32(i) + 0.5) / 16.0 - 0.5;
         let b = fract(f32(i) * 0.61803399 + 0.5) - 0.5;
         let c = k_through(m, uv + long * a + short * b);
-        sum += textureSampleLevel(t, k_samp, c, 0.0) * k_inside(c);
+        sum += k_tap(n, t, c, 0.0) * k_there(n, c);
     }
     return k_read(sum / 16.0);
 }
-fn k_soft(t: texture_2d<f32>, uv: vec2f, radius: f32) -> vec4f {
+fn k_soft(n: i32, t: texture_2d<f32>, uv: vec2f, radius: f32) -> vec4f {
     let reach = radius * k_u.misc.y * k_u.res.zw;
     let c = k_canvas(uv);
-    var sum = textureSampleLevel(t, k_samp, c, 0.0);
+    var sum = k_tap(n, t, c, 0.0);
     var total = 1.0;
     for (var i = 1; i < 24; i++) {
         let r = sqrt(f32(i) / 24.0);
         let a = f32(i) * 2.39996323;
         let w = 1.0 - r * 0.6;
-        sum += textureSampleLevel(t, k_samp, clamp(c + vec2f(cos(a), sin(a)) * r * reach, vec2f(0.0), vec2f(1.0)), 0.0) * w;
+        sum += k_tap(n, t, k_held(n, c + vec2f(cos(a), sin(a)) * r * reach), 0.0) * w;
         total += w;
     }
     return k_read(sum / total);
@@ -509,7 +521,7 @@ fn k_edges() -> vec4f {
 // of them wins, so an edge is a step and never a ramp.
 fn k_far(uv: vec2f) -> f32 {
     let grid = vec2f(textureDimensions(k_depth));
-    let here = textureSampleLevel(k_layer, k_samp, k_canvas(uv), 0.0).rgb;
+    let here = k_tap(0, k_layer, k_canvas(uv), 0.0).rgb;
     let first = floor(uv * grid - 0.5);
     var seen: array<vec2f, 16>;
     var low = 1.0;
@@ -518,7 +530,7 @@ fn k_far(uv: vec2f) -> f32 {
     for (var i = 0; i < 16; i++) {
         let p = (first + vec2f(f32(i % 4), f32(i / 4)) - 0.5) / grid;
         let off = (p - uv) * grid;
-        let color = textureSampleLevel(k_layer, k_samp, k_canvas(p), 0.0).rgb - here;
+        let color = k_tap(0, k_layer, k_canvas(p), 0.0).rgb - here;
         let w = exp(-dot(off, off) * 0.4 - dot(color, color) * 40.0) + 1e-6;
         let d = textureSampleLevel(k_depth, k_samp, p, 0.0).x;
         seen[i] = vec2f(d * w, w);
@@ -585,7 +597,7 @@ fn k_past_edge(uv: vec2f, own: f32, color: bool) -> array<vec4f, 2> {
             if (any(p != clamp(p, vec2f(0.0), vec2f(1.0))) || k_away(clean) - k_away(own) < K_TEAR * 1.5) { continue; }
             let w = 1.0 / (long * long * long);
             far += vec2f(d, 1.0) * w;
-            if (color) { sum += k_get(k_layer, k_canvas(p)) * w; }
+            if (color) { sum += k_get(0, k_layer, k_canvas(p)) * w; }
         }
     }
     return array<vec4f, 2>(sum / max(far.y, 1e-9), vec4f(far.x / max(far.y, 1e-9), far.y, 0.0, 0.0));
@@ -616,7 +628,7 @@ fn k_space(uv: vec2f, deep: f32) -> vec3f {
 fn k_space_color(uv: vec2f) -> vec4f {
     let at = k_folded(k_reach(uv));
     let own = k_far(at);
-    let c = k_get(k_layer, k_canvas(at));
+    let c = k_get(0, k_layer, k_canvas(at));
     if (copy < 0.5) { return c * step(own, k_nearby(at, own, 3.2)); }
     // Its rim is filled as well: the picture mixes the near thing's color in there.
     let past = k_past_edge(at, k_nearby(at, own, 4.0), true);
@@ -648,29 +660,33 @@ const PI: f32 = 3.14159265;
 //# TAU
 const TAU: f32 = 6.28318531;
 //# layer
-fn layer(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(uv)); }
+fn layer(uv: vec2f) -> vec4f { return k_get(0, k_layer, k_canvas(uv)); }
 //# layer_wide
-fn layer_wide(uv: vec2f, x: vec2f, y: vec2f) -> vec4f { return k_wide(k_layer, k_u.to_canvas, uv, x, y); }
+fn layer_wide(uv: vec2f, x: vec2f, y: vec2f) -> vec4f { return k_wide(0, k_layer, k_u.to_canvas, uv, x, y); }
 //# layer_mirror
-fn layer_mirror(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(1.0 - abs(1.0 - (uv - 2.0 * floor(uv * 0.5))))); }
+fn layer_mirror(uv: vec2f) -> vec4f { return k_get_held(0, k_layer, k_canvas(k_fold(uv))); }
 //# layer_wrap
-fn layer_wrap(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(fract(uv))); }
+fn layer_wrap(uv: vec2f) -> vec4f { return k_get(0, k_layer, k_canvas(fract(uv))); }
 //# layer_hold
-fn layer_hold(uv: vec2f) -> vec4f { return k_get(k_layer, clamp(k_canvas(clamp(uv, vec2f(0.0), vec2f(1.0))), vec2f(0.0), vec2f(1.0))); }
+fn layer_hold(uv: vec2f) -> vec4f { return k_get_held(0, k_layer, k_canvas(clamp(uv, vec2f(0.0), vec2f(1.0)))); }
 //# soft
-fn soft(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_layer, uv, radius); }
+fn soft(uv: vec2f, radius: f32) -> vec4f { return k_soft(0, k_layer, uv, radius); }
 //# from_shot
-fn from_shot(uv: vec2f) -> vec4f { return k_get(k_from, k_canvas(uv)); }
+fn from_shot(uv: vec2f) -> vec4f { return k_get(9, k_from, k_canvas(uv)); }
 //# to_shot
-fn to_shot(uv: vec2f) -> vec4f { return k_get(k_layer, k_canvas(uv)); }
+fn to_shot(uv: vec2f) -> vec4f { return k_get(0, k_layer, k_canvas(uv)); }
+//# from_shot_mirror
+fn from_shot_mirror(uv: vec2f) -> vec4f { return k_get(9, k_from, k_canvas(k_fold(uv))); }
+//# to_shot_mirror
+fn to_shot_mirror(uv: vec2f) -> vec4f { return k_get(0, k_layer, k_canvas(k_fold(uv))); }
 //# soft_from
-fn soft_from(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_from, uv, radius); }
+fn soft_from(uv: vec2f, radius: f32) -> vec4f { return k_soft(9, k_from, uv, radius); }
 //# soft_to
-fn soft_to(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_layer, uv, radius); }
+fn soft_to(uv: vec2f, radius: f32) -> vec4f { return k_soft(0, k_layer, uv, radius); }
 //# behind
-fn behind(uv: vec2f) -> vec4f { return k_get(k_behind, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0))); }
+fn behind(uv: vec2f) -> vec4f { return k_get(-1, k_behind, clamp(k_canvas(uv), vec2f(0.0), vec2f(1.0))); }
 //# soft_behind
-fn soft_behind(uv: vec2f, radius: f32) -> vec4f { return k_soft(k_behind, uv, radius); }
+fn soft_behind(uv: vec2f, radius: f32) -> vec4f { return k_soft(-1, k_behind, uv, radius); }
 //# before
 fn before(ago: f32, uv: vec2f) -> vec4f { k_back0 = true; return k_past_of(0, k_layer, ago, k_canvas(uv)); }
 //# after
@@ -747,6 +763,14 @@ fn hash(p: vec2f) -> f32 { return k_hash(p); }
 fn hash2(p: vec2f) -> vec2f { return k_hash2(p); }
 //# hash3
 fn hash3(p: vec2f) -> vec3f { return k_hash3(p); }
+//# hash31
+fn hash31(p: vec3f) -> f32 { return k_hash33(p); }
+//# hash33
+fn hash33(p: vec3f) -> vec3f {
+    var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yxz + 33.33);
+    return fract((q.xxy + q.yxx) * q.zyx);
+}
 //# noise
 fn noise(p: vec2f) -> f32 { return k_noise(p); }
 //# noise3

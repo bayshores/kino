@@ -84,7 +84,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 - `delete_scene {scene}`
 - `borrow_rhythm {ref, fit?, at?, scene?, seed?, order?}`
 - `retime {scene, duration} or {scene, snap:"song", from, to, reach?}`
-- `add_sequence {properties: {id?, name}, scenes, transition?: {type, duration?, …; program: code, params?}, transitions?: [one per join], background?}`
+- `add_sequence {properties: {id?, name}, scenes, transition?: {type, duration?, …; program: code, params?, models?}, transitions?: [one per join], background?}`
 
 ## Components
 

@@ -44,7 +44,7 @@ fn every_library_function_and_form_compiles() {
            let b = palette(a.x, vec3f(0.5), vec3f(0.5), vec3f(1.0), vec3f(0.0)) + hsv(a.y, 1.0, 1.0) + oklch(0.7, 0.1, 2.0) + hash3(uv);\n\
            let c = edge(uv) + depth(uv) + band(3) + fbm(uv) + fbm3(vec3f(uv, 1.0)) + noise3(vec3f(uv, time)) + hash(uv) + hash1(1.0);\n\
            let d = smin(circle(uv, 0.2), rect(uv, vec2f(0.1), 0.02), 0.1) + line(uv, vec2f(0.0), vec2f(1.0)) + spring(1.0) + remap(c, 0.0, 1.0, 0.0, 2.0) + ease_in(1.0) + ease_out(1.0) + ease_both(1.0);\n\
-           let e = over(before(0.1, uv) + after(0.1, uv), behind(uv)) + soft(uv, 9.0) + soft_behind(uv, 9.0) + state2(uv) + layer_mirror(uv) + layer_wrap(uv) + layer_hold(uv) + layer_wide(uv, dpdx(uv), dpdy(uv)) + other_wide(uv, uv, uv) + other_fit_wide(uv, uv, uv) + other(uv) + other_fit(uv);\n\
+           let e = over(before(0.1, uv) + after(0.1, uv), behind(uv)) + soft(uv, 9.0) + soft_behind(uv, 9.0) + state2(uv) + layer_mirror(uv) + other_mirror(uv) + other_fit_mirror(uv) + layer_wrap(uv) + layer_hold(uv) + layer_wide(uv, dpdx(uv), dpdy(uv)) + other_wide(uv, uv, uv) + other_fit_wide(uv, uv, uv) + other(uv) + other_fit(uv);\n\
            return vec4f(lit(b, normal, vec3f(0.0, -1.0, 1.0)) * d + TAU * PI, lum(e.rgb));\n\
          }",
     )
@@ -63,6 +63,28 @@ fn only_the_pictures_whose_motion_is_read_are_measured() {
     assert_eq!((program.step_moves, program.draw_moves), (0b100, 0b011));
     let still = compile("fn paint(uv: vec2f) -> vec4f { return layer(uv); }").unwrap();
     assert_eq!((still.step_moves, still.draw_moves), (0, 0));
+}
+
+#[test]
+fn only_the_pictures_read_elsewhere_are_drawn_past_the_canvas() {
+    let roams = |text: &str| compile(&format!("//! input clip\n{text}")).unwrap().roams;
+    let paint = |body: &str| {
+        roams(&format!(
+            "fn paint(uv: vec2f) -> vec4f {{ return {body}; }}"
+        ))
+    };
+    assert_eq!(
+        paint("layer( uv ) + clip(uv) + soft(uv, 4.0)"),
+        0,
+        "in place"
+    );
+    assert_eq!(paint("layer(uv * 0.9) + clip(uv)"), 0b01);
+    assert_eq!(paint("clip_fit(uv) + layer(uv)"), 0b10);
+    assert_eq!(paint("layer_mirror(uv) + clip_mirror(uv)"), 0b11);
+    assert_eq!(paint("from_shot(uv + 0.1) + to_shot(uv)"), 1 << 9);
+    let helper = "fn at(uv: vec2f) -> vec4f { return layer(uv); }\nfn paint(uv: vec2f) -> vec4f { return at(uv * 2.0); }";
+    assert_eq!(roams(helper), 1, "`uv` of a function of its own");
+    assert_eq!(roams("fn scatter(d: Dot) -> Dot { return d; }"), 1);
 }
 
 #[test]
@@ -167,8 +189,13 @@ fn a_mistake_names_its_own_line() {
         call.contains("kino's own: `over(top: vec4f, bottom: vec4f) -> vec4f`"),
         "{call}"
     );
-    let kept = said("fn paint(uv: vec2f) -> vec4f { let patch = 1.0; return vec4f(patch); }");
-    assert!(kept.contains("name yours otherwise"), "{kept}");
+    for (wrong, right) in [("hash", "hash31"), ("hash3", "hash33"), ("noise", "noise3")] {
+        let call = said(&format!(
+            "fn paint(uv: vec2f) -> vec4f {{ return vec4f(vec3f({wrong}(vec3f(uv, 1.0))), 1.0); }}"
+        ));
+        let hint = format!("for a vec3f: `{right}(p: vec3f)");
+        assert!(call.contains(&hint), "{call}");
+    }
     let shape = compile("fn paint(uv: vec3f) -> vec4f { return vec4f(1.0); }").unwrap_err();
     assert!(shape.message.contains("wrong shape"), "{shape}");
     assert!(
@@ -196,7 +223,7 @@ fn a_program_that_names_a_shot_is_a_transition() {
     let plain = "// not from_shot\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }";
     assert!(!compile(plain).unwrap().header.shots);
     let taken = "\nfn to_shot(uv: vec2f) -> vec4f { return vec4f(1.0); }\nfn paint(uv: vec2f) -> vec4f { return to_shot(uv); }";
-    assert_eq!(compile(taken).unwrap_err().line, Some(2));
+    assert!(!compile(taken).unwrap().header.shots);
     let wrong =
         "fn paint(uv: vec2f) -> vec4f {\n  let a = from_shot(uv);\n  return a + to_shot(1.0);\n}";
     assert_eq!(compile(wrong).unwrap_err().line, Some(3));
@@ -240,17 +267,64 @@ fn an_endless_loop_is_given_an_end() {
 }
 
 #[test]
-fn every_name_that_is_kinos_own_is_told_at_once() {
-    let code = "fn front(a: f32) -> f32 { return a; }\nfn beat(a: f32) -> f32 { return a; }\nfn paint(uv: vec2f) -> vec4f { return vec4f(front(1.0) * beat(1.0)); }";
-    let said = compile(code).unwrap_err().to_string();
-    assert!(
-        said.contains("`front` is kino's own name") && said.contains("`beat` (line 2)"),
-        "{said}"
+fn a_program_names_its_things_as_it_likes() {
+    let own = "//! param from 0..1 = 0.5
+//! param time 0..9 = 2
+//! param round 0..9 = 3
+//! param soft 0..9 = 3
+//! input dot
+//! input filter
+//! data beat
+struct Box { size: f32, from: vec2f }
+struct Crowd { mod: f32 }
+const move = 2.0; // move stays in a comment
+const dt = 0.1;
+var<private> K_ADD: f32;
+fn front(a: f32) -> f32 { return a; }
+fn mix(a: f32, b: f32) -> f32 { return a + b; }
+fn hash3(p: vec3f) -> vec3f { return p; }
+fn k_get(uv: vec2f) -> vec4f { return dot(uv) + filter(uv) + beat(0); }
+fn paint(uv: vec2f) -> vec4f {
+  let target = Box(from, uv);
+  let c = Crowd(move);
+  K_ADD += round(time) + round;
+  return k_get(uv) * front(mix(target.size, c.mod)) + vec4f(hash3(vec3f(size, dt)), soft + K_ADD);
+}";
+    let program = compile(own).unwrap();
+    let names: Vec<&str> = program.header.settings().map(|(_, name)| name).collect();
+    assert_eq!(
+        names,
+        ["from", "time", "round", "soft", "dot", "filter", "beat"]
     );
-    let hidden =
-        compile("//! input dot\nfn solid(p: vec3f) -> f32 { return dot_solid(p, 9.0, 9.0); }");
-    let hidden = hidden.unwrap_err().to_string();
-    assert!(hidden.contains("`dot` is a function of WGSL"), "{hidden}");
+    // Its own list is no beat of the music.
+    assert!(!program.header.hears());
+    for form in ["scatter", "fly"] {
+        compile(&format!("struct Spot {{ dt: f32 }}\nconst dt = 1.0;\nfn {form}(d0: Dot) -> Dot {{ var d = d0; let set = Spot(dt); d.size = d.size * set.dt; return d; }}")).unwrap();
+    }
+    compile("fn surface(uv: vec2f) -> f32 { return uv.x; }\nfn block(a: f32) -> f32 { return a; }\nfn solid(p: vec3f) -> f32 { return block(surface(p.xy)); }").unwrap();
+
+    // A message says the names as they are written, and what is meant where one was kino's.
+    let said = |code: &str| compile(code).unwrap_err().to_string();
+    let wrong = said(
+        "const front = 2.0;\nfn paint(uv: vec2f) -> vec4f {\n  let from = select(1.0, 0.0, front);\n  return vec4f(from);\n}",
+    );
+    assert!(
+        wrong.starts_with("line 3: ")
+            && wrong.contains("`front` is this program's own here")
+            && !wrong.contains("__"),
+        "{wrong}"
+    );
+    // What cannot be told apart comes in one answer.
+    let all = said(
+        "//! param wet 0..1 = 0\n//! input to_shot_2\n//! data wet\nstruct Dot { a: f32 }\nfn scatter(d: Dot) -> Dot { return d; }",
+    );
+    for words in [
+        "`to_shot_2`",
+        "`wet` is the setting and the list",
+        "`Dot` (line 4)",
+    ] {
+        assert!(all.contains(words), "{all}");
+    }
 }
 
 #[test]
@@ -351,7 +425,6 @@ fn dots_that_remember_compile_in_every_form_and_say_what_they_cannot_do() {
             format!("{fall}\nfn paint(uv: vec2f) -> vec4f {{ return layer(uv); }}"),
             "d.color",
         ),
-        (format!("{fall}\nfn dt() {{}}"), "seconds one step"),
         (
             format!(
                 "{fall}\nfn scatter(d0: Dot) -> Dot {{ var d = d0; d.size += crowd(d, 9.0).count; return d; }}"
@@ -508,12 +581,7 @@ fn a_program_asks_for_the_boxes_of_words_and_letters() {
     let clash = own
         .replace("fn layer_word", "fn other")
         .replace("(0));", "(0).mid.x);");
-    let told = compile(&clash).unwrap_err();
-    assert!(
-        told.line == Some(1) && told.message.contains("`Box`"),
-        "{}",
-        told.message
-    );
+    compile(&clash).unwrap();
 }
 
 #[test]
@@ -561,7 +629,7 @@ fn a_program_reads_a_3d_object_in_every_form() {
     assert!(refused(&format!("//! model bust\n{paint}")).contains("_solid(p, tall)"));
     assert!(
         refused(&format!("//! model bust\n//! input bust\n{paint}"))
-            .contains("an input and a model")
+            .contains("`bust` is the input and the model")
     );
     let many = "//! model a\n//! model b\n//! model c\n//! model d\n//! model e\n";
     assert!(refused(&format!("{many}{paint}")).contains("at most 4"));

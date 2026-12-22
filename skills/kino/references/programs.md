@@ -31,7 +31,7 @@ picture does in this film; do not start from a named effect.
   `if (was(uv).a == 0.0) { ... }` and return a = 1. Seeds planted on every step burn out and leave it blank.
 - `fn scatter(d: Dot) -> Dot`: the layer broken into dots in 3D. `//! dots 40000` even tiles, or
   `//! dots 40000 ink` only where it is solid. Returned unchanged, they rebuild the layer exactly.
-  On a text layer, `//! dots letters`, `words` or `lines` makes each one a dot.
+  On a text layer, `//! dots letters`, `words` or `lines` makes each one a dot, `//! dots text` all of it one.
   `//! copies 40` runs it again for every `copy` 0..39: depth, echoes, walls.
   `fn fly(d: Dot) -> Dot` gives the dots a memory (`vel`, `spin`, `age`, `mem`): throw, chase, flock,
   pile up, land on another layer: [programs-3d](programs-3d.md).
@@ -44,7 +44,8 @@ picture does in this film; do not start from a named effect.
   a second); kino keeps its volume and swirls it. On its own it carries the layer's picture away.
 
 A Dot has: `home` (uv), `index`, `id` 0..1, `pick` (vec3f, random), `color` (vec4f), `pos` (vec3f, scene
-units from the layer's middle, z toward the viewer), `size` (f32), `stretch` (vec2f), `turn` (vec3f, radians), `round`
+units from the layer's middle, z toward the viewer), `size` (f32, its width), `stretch` (vec2f: times `size` it is width and height, so it starts as
+(1, height / width): multiply it, `d.stretch *= vec2f(1.0, 0.5)`; setting it squashes letters), `turn` (vec3f, radians), `round`
 (0 square, 1 round, 2 glow), `image` (1 its piece of the picture, 0 only its flat color; a `color` you set shows either way), `fade`, and
 `total` (how many dots). Letters, words and lines also have `word`, `line` (numbers from 0) and
 `wide` (width and height of the ink in scene units).
@@ -69,17 +70,18 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
   (this layer, scene units), `aspect`, `cell` (one pixel in uv), `copy`, `copies`.
 - uv belongs to the layer, not to the canvas: on a layer at x -329, `uv * size` is 329 px off. `on_canvas(uv)` is the
   point in scene pixels, as you place layers, and `from_canvas(vec2f(960.0, 540.0))` the uv of a scene point.
-- This layer: `layer(uv)`, `layer_mirror`, `layer_wrap`, `layer_hold`, `soft(uv, radius)` blurred,
+  Footage larger than the canvas is read whole in `paint`, `scatter` and `bend`; `step`, `fly`, `before` and `after` see its part on the canvas.
+- This layer: `layer(uv)`, `layer_mirror` (goes on mirrored past the edges), `layer_wrap`, `layer_hold`, `soft(uv, radius)` blurred,
   `edge(uv)` distance to its outline in scene units (negative inside), `depth(uv)` 0 near to 1 far
   (after `depth {layer}`; lamps with shadows, fog, flying through a photo:
   [inside-a-shot](inside-a-shot.md)), `before(seconds, uv)` the layer as it was, `after` as it will be, `flow(uv)` how its picture moves.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
-  `clip(uv)` what `clip` shows at that point of the canvas, whatever the size of either layer, `clip_fit(uv)` filling this box, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
+  `clip(uv)` what `clip` shows at that point of the canvas, whatever the size of either layer, `clip_fit(uv)` filling this box, `clip_mirror` and `clip_fit_mirror` the same going on mirrored past its edges, `clip_spot(d.id)` a solid place in it (all dots together cover its shape evenly),
   `clip_flow(uv)` its motion where `clip(uv)` is, `clip_fit_flow(uv)` its motion where `clip_fit(uv)` is.
   `mark_edge(uv)` and `mark_fit_edge(uv)` are how far it is from the outline of the input `mark`, below 0 inside:
   `mix(edge(uv), mark_fit_edge(uv), progress)` melts this layer into it, whatever the two are.
 - Where words are: for a text input `note`, `note_words()` is how many and `note_word(i)` the box around one's
-  ink: `.mid` and `.half` (this layer's uv), `.word`, `.line`, `.shown`. Also `note_letter(i)`, `note_line(i)`, and
+  ink: `.mid` and `.half` (uv of the box of the layer that has the program, never of the frame), `.word`, `.line`, `.shown`. Also `note_letter(i)`, `note_line(i)`, and
   `layer_word(i)` for a text layer itself. Paper, ink or creatures then fit the words; never guess widths.
 - **To feed words, masks or maps to a program, give it a `visible:false` layer or group as input.** It is never
   drawn or judged by `check`, and the program reads it whole, with its animations. (`opacity:0` is not needed.)
@@ -88,9 +90,9 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 - The music as the scene plays it now: `bass mids treble loud` and `band(0)`..`band(7)` (low to high),
   0..1 against this scene's own loud parts; `hit` jumps to 1 on an onset and is gone in about 0.4 s;
   `beat` and `bar` run 0..1 since the last one; `beats` counts them. In `step` they are the tick's own.
-- Math: `noise fbm curl cells hash hash2 hash3 noise3 fbm3`, `rot(a)`, `turn(v, angles)`,
+- Math: `noise fbm curl cells`, `noise3 fbm3` (vec3f), `hash hash2 hash3` (1, 2, 3 numbers from a vec2f), `hash31 hash33` (1, 3 from a vec3f), `rot(a)`, `turn(v, angles)`,
   `palette hsv oklch lum over remap smin`, `ease_in ease_out ease_both spring`,
-  `circle rect line` (distances), `lit(color, normal, light)`. Your own function replaces one of these; the given values and the shots' names stay kino's.
+  `circle rect line` (distances), `lit(color, normal, light)`. A function, constant or struct of your own may have any of kino's names: your code then means yours.
 
 ## What check says
 
@@ -141,10 +143,8 @@ sheet beside the layer as it is now, and saves nothing in the project:
 
 ## Getting past the obvious one
 
-- Decide what the thing is made of (wax, tape, smoke, paper, wire, light, water) and what forces
-  act on it. Code the forces; the look follows. Tie them to the story and the cut points.
+- Decide what the thing is made of (wax, tape, smoke, paper, wire, light, water) and what forces act on it. Code the forces; the look follows. Tie them to the story and the cut points.
 - Read real pixels: color from the clip, motion from `flow`, outline from `edge`. A program that
   ignores its layer looks pasted on.
-- Combine forms: `step` drives a `bend`, dots take their targets from footage, `behind` through dots.
-- Finish it: it needs a start, a peak on a cut or a hit, and an end. Text stays readable long enough.
+- Combine forms: `step` drives a `bend`, dots take their targets from footage, `behind` through dots. Finish it: it needs a start, a peak on a cut or a hit, and an end. Text stays readable long enough.
 - Cost: a full-frame `step` with many steps, 200,000+ dots and long loops are the slow ones.

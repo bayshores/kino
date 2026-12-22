@@ -45,6 +45,9 @@ only decides how the kept dot is drawn. Works with tiles, `ink`, letters, words 
 - `//! solid 1` (0..1 of their size): dots do not pass through each other. `d.solid = 0.0` lets one
   through. The floor and side walls are the scene's edges, or `//! floor 200` and `//! walls -300 300`
   from the layer's middle, or `open`. `//! bounce 0.2`, `//! friction 0.5`.
+- The body is as large as the `d.size * d.stretch` that `fly` returns, and grows and shrinks with it:
+  `d.size = d.wide.x * 1.4` (it is kept, so `*=` adds up on every tick). `scatter` changes only the
+  picture: a letter made larger there overlaps the others and sinks into the floor.
 - Solid is flat (x, y, `turn.z`). Fast or small dots need `//! steps 4`.
   Letters that start inside each other part within 0.1 s: start them apart if that push must not show.
 - At most 200,000 dots with memory, 60,000 with `crowd` or `solid` (2,000 solid letters, words or
@@ -71,6 +74,7 @@ fn fly(d0: Dot) -> Dot {
 
 ### Letters as solid bodies
 
+`//! dots lines` keeps a phrase on one line together as one body, `//! dots text` one of several lines.
 Solid letters, words and lines meet by their ink, not their box: they tip over, lean and lie in each
 other's gaps. `//! solid on rock` also lands them on the solid part of an input (a logo, a cut-out
 person), which pushes them when its layer moves. Motion inside a clip pushes but does not drag them.

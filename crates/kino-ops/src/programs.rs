@@ -57,20 +57,7 @@ fn inputs(op: &Map<String, Value>, scene: &Scene) -> Result<BTreeMap<String, Str
 
 /// The 3D model files a program's `models` name; null takes one out.
 pub fn models(given: Option<&Value>) -> Result<BTreeMap<String, String>, OpsError> {
-    let Some(given) = given.filter(|v| !v.is_null()) else {
-        return Ok(BTreeMap::new());
-    };
-    let given = given
-        .as_object()
-        .ok_or_else(|| problem("models is an object: {\"<model name>\": \"<media>\"}."))?;
-    (given.iter().filter(|(_, file)| !file.is_null()))
-        .map(|(name, file)| match file.as_str() {
-            Some(src) if src.starts_with("/api/media/") => Ok((name.clone(), src.to_string())),
-            _ => Err(problem(format!(
-                "models.{name}: {file} is not a 3D model in this project's media."
-            ))),
-        })
-        .collect()
+    kino_anim::program_models(given).map_err(problem)
 }
 
 /// Whether drawing `from` needs `goal`: through a program's inputs or a group's own layers.
@@ -151,6 +138,7 @@ fn check_text(units: Units, header: &Header, layer: &Layer) -> Result<(), OpsErr
         Units::Letters => layer.text.chars().filter(|c| !c.is_whitespace()).count(),
         Units::Words => layer.text.split_whitespace().count(),
         Units::Lines => layer.text.lines().count(),
+        Units::Text => 1,
     };
     if count as u64 * u64::from(copies) > u64::from(MAX_LETTERS) {
         return Err(problem(format!(
