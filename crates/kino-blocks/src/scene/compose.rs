@@ -120,7 +120,7 @@ fn check_program(program: &Value, place: &str, keys: &[&str]) -> Result<(), Bloc
     {
         return refuse(format!("{place} needs code: the WGSL text of the program."));
     }
-    for key in ["params", "inputs"] {
+    for key in ["params", "inputs", "models"] {
         if given(fields, key).is_some_and(|value| !value.is_object()) {
             return refuse(format!("{place} {key} is an object of names and values."));
         }
@@ -173,7 +173,7 @@ fn read_beat(raw: &Value, index: usize, ids: &mut BTreeSet<String>) -> Result<Va
             check_program(
                 transition,
                 &place,
-                &["type", "code", "params", "data", "duration"],
+                &["type", "code", "params", "models", "data", "duration"],
             )?;
         } else if !one_of(transition, &TRANSITIONS.map(|(name, _)| name)) {
             return refuse(format!(
@@ -186,7 +186,9 @@ fn read_beat(raw: &Value, index: usize, ids: &mut BTreeSet<String>) -> Result<Va
         }
     }
     if let Some(program) = given(beat, "program") {
-        let keys = ["code", "params", "inputs", "data", "start", "duration"];
+        let keys = [
+            "code", "params", "inputs", "models", "data", "start", "duration",
+        ];
         check_program(program, &format!("{place} program"), &keys)?;
     }
     if let Some(id) = given(beat, "id") {

@@ -267,8 +267,8 @@ impl GpuContext {
 
         let adapter_name = adapter.get_info().name.clone();
         let usual = wgpu::Limits::default();
-        // A lit GPU program made of letters reads 17 pictures at once.
-        let pictures = 24.min(adapter.limits().max_sampled_textures_per_shader_stage);
+        // A GPU program that draws a place has 25 pictures within reach.
+        let pictures = 28.min(adapter.limits().max_sampled_textures_per_shader_stage);
         let (device, queue) = block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("kino-render-gpu-device"),
             // Tells what a GPU program costs, and that one was stopped.

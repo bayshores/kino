@@ -20,6 +20,7 @@ mod cover;
 mod dots;
 mod ink;
 mod letters;
+mod models;
 mod stage;
 mod watch;
 mod world;
@@ -30,6 +31,7 @@ pub(crate) use watch::{Slot, Watch};
 pub(crate) use dots::{Flock, Moving, check_count, crowd_cell};
 pub(crate) use ink::{Rock, Solid};
 pub(crate) use letters::LetterJob;
+pub(crate) use models::{Known, ModelViews};
 pub(crate) use stage::StageJob;
 pub(crate) use world::{Cards, Looking, MAX_CARDS, World, WorldCard};
 
@@ -131,6 +133,8 @@ pub(crate) struct ProgramViews {
     pub rims: Option<wgpu::TextureView>,
     /// The lists of numbers it reads.
     pub lists: Option<wgpu::Buffer>,
+    /// The 3D objects it reads.
+    pub models: Option<ModelViews>,
 }
 
 /// One checked program and its pipelines for one target format.
@@ -194,6 +198,7 @@ pub(crate) struct ProgramStore {
     ready: LruCache<(String, wgpu::TextureFormat), Arc<ReadyProgram>>,
     helpers: Helpers,
     letters: letters::LetterStore,
+    models: models::ModelStore,
     dots: dots::DotStore,
     sims: HashMap<u64, Sim>,
     clock: u64,
@@ -351,6 +356,7 @@ impl ProgramStore {
             },
             count: None,
         });
+        entries.extend(models::entries());
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("program-bgl"),
             entries: &entries,
@@ -421,6 +427,7 @@ impl ProgramStore {
             letters,
             bgl,
             helpers,
+            models: models::ModelStore::new(device),
             sims: HashMap::new(),
             clock: 0,
             pasts: Vec::new(),
@@ -517,6 +524,16 @@ impl ProgramStore {
         self.lists.get_or_insert(hash.finish(), made).clone()
     }
 
+    /// `models` on the GPU, the same volumes for the same files.
+    pub(crate) fn models(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        models: &[Known],
+    ) -> ModelViews {
+        self.models.views(device, queue, models)
+    }
+
     pub(crate) fn bind(
         &self,
         device: &wgpu::Device,
@@ -579,6 +596,20 @@ impl ProgramStore {
             resource: (views.lists.as_ref())
                 .unwrap_or(&self.no_lists)
                 .as_entire_binding(),
+        });
+        let models = views.models.as_ref().unwrap_or(&self.models.blank);
+        for (binding, view) in [
+            (binding::MODEL_FAR, &models.far),
+            (binding::MODEL_COLOR, &models.tint),
+        ] {
+            entries.push(wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: binding::MODEL_ROWS,
+            resource: models.rows.as_entire_binding(),
         });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("program-bg"),

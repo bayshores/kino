@@ -1723,7 +1723,7 @@ fn normalize_program(
     path: &str,
 ) -> Result<(), SchemaError> {
     if !is_program {
-        for field in ["code", "inputs", "data"] {
+        for field in ["code", "inputs", "data", "models"] {
             if anim.get(field).is_some_and(|v| !v.is_null()) {
                 return Err(SchemaError::validation(
                     format!("{path}.{field}"),
@@ -1758,6 +1758,25 @@ fn normalize_program(
             return Err(SchemaError::validation(
                 format!("{path}.data"),
                 "must be an object of names and lists",
+            ));
+        }
+    }
+    match anim.get("models") {
+        None | Some(Value::Null) => {
+            anim.remove("models");
+        }
+        Some(Value::Object(models)) if models.len() <= crate::limits::MAX_PROGRAM_MODELS => {
+            for (name, file) in models {
+                require_string(Some(file), &format!("{path}.models.{name}"), 512)?;
+            }
+        }
+        Some(_) => {
+            return Err(SchemaError::validation(
+                format!("{path}.models"),
+                format!(
+                    "must be an object of names and 3D model files, at most {}",
+                    crate::limits::MAX_PROGRAM_MODELS
+                ),
             ));
         }
     }

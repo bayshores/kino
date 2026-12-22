@@ -55,6 +55,24 @@ fn inputs(op: &Map<String, Value>, scene: &Scene) -> Result<BTreeMap<String, Str
     Ok(out)
 }
 
+/// The 3D model files a program's `models` name; null takes one out.
+pub fn models(given: Option<&Value>) -> Result<BTreeMap<String, String>, OpsError> {
+    let Some(given) = given.filter(|v| !v.is_null()) else {
+        return Ok(BTreeMap::new());
+    };
+    let given = given
+        .as_object()
+        .ok_or_else(|| problem("models is an object: {\"<model name>\": \"<media>\"}."))?;
+    (given.iter().filter(|(_, file)| !file.is_null()))
+        .map(|(name, file)| match file.as_str() {
+            Some(src) if src.starts_with("/api/media/") => Ok((name.clone(), src.to_string())),
+            _ => Err(problem(format!(
+                "models.{name}: {file} is not a 3D model in this project's media."
+            ))),
+        })
+        .collect()
+}
+
 /// Whether drawing `from` needs `goal`: through a program's inputs or a group's own layers.
 fn draws(from: &str, goal: &str, layers: &[Layer], seen: &mut BTreeSet<String>) -> bool {
     if from == goal {
@@ -272,7 +290,23 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
             "inputs.{extra}: the program has no such input; add a line `//! input {extra}` to its code."
         )));
     }
-    Ok(())
+    check_models(effect, &header, layer)
+}
+
+/// Whether every 3D object the code reads has a file, and every file given is read.
+fn check_models(effect: &EffectAnimation, header: &Header, layer: &Layer) -> Result<(), OpsError> {
+    if let Some(name) = (header.models.iter()).find(|name| !effect.models.contains_key(*name)) {
+        return Err(problem(format!(
+            "The program on {} reads the 3D model `{name}`: say which file that is with models: {{\"{name}\": \"<media name, code or src>\"}}.",
+            layer.name
+        )));
+    }
+    match (effect.models.keys()).find(|name| !header.models.contains(name)) {
+        Some(extra) => Err(problem(format!(
+            "models.{extra}: the program has no such model; add a line `//! model {extra}` to its code."
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Whether the project has every list of numbers the program reads.
@@ -322,6 +356,7 @@ pub fn create(
         create_program_animation(&code, inputs, layer, scene.duration, id, &settings(op))
             .map_err(|e| problem(format!("The program on {}: {e}", layer.name)))?;
     made.data = data;
+    made.models = models(op.get("models"))?;
     made.start = start;
     made.duration = op
         .get("duration")
@@ -354,6 +389,14 @@ pub(crate) fn patch(
                     None => effect.inputs.remove(name),
                 };
             }
+        }
+        if let Some(files) = patch.remove("models") {
+            for (name, file) in files.as_object().into_iter().flatten() {
+                if file.is_null() {
+                    effect.models.remove(name);
+                }
+            }
+            effect.models.extend(models(Some(&files))?);
         }
         let lists = patch.remove("data");
         for (name, list) in lists.iter().filter_map(Value::as_object).flatten() {
@@ -389,6 +432,7 @@ pub(crate) fn change_code(effect: &mut EffectAnimation, code: String) -> Result<
     effect
         .inputs
         .retain(|name, _| is_shot_input(name) || header.inputs.iter().any(|i| i.name == *name));
+    (effect.models).retain(|name, _| header.models.contains(name));
     effect.code = Some(code);
     let known = definition_of(effect).map_err(anim)?;
     let mut to = normalize_parameters_of(&known, &BTreeMap::new(), false).map_err(anim)?;

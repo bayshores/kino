@@ -261,7 +261,8 @@ fn every_program_in_the_guide_compiles() {
         include_str!("../../../skills/kino/references/programs-examples.md"),
         include_str!("../../../skills/kino/references/data-lists.md"),
         include_str!("../../../skills/kino/references/inside-a-shot.md"),
-        include_str!("../../../skills/kino/references/drawn-places.md")
+        include_str!("../../../skills/kino/references/drawn-places.md"),
+        include_str!("../../../skills/kino/references/models.md")
     );
     let codes: Vec<&str> = guide
         .split("```wgsl\n")
@@ -537,6 +538,33 @@ fn a_program_reads_a_list_by_row_and_by_time() {
             .message
             .contains("at most 4")
     );
+}
+
+#[test]
+fn a_program_reads_a_3d_object_in_every_form() {
+    let place = compile("//! model bust\n//! model skull\nfn solid(p: vec3f) -> f32 { let q = p - vec3f(960.0, 540.0, 900.0); return mix(bust_solid(q, 700.0), skull_solid(q, bust_half(700.0).y), progress); }\nfn skin(p: vec3f, n: vec3f) -> vec4f { return vec4f(bust_color(p, 700.0), 0.5); }").unwrap();
+    assert_eq!(place.header.models, ["bust", "skull"]);
+    let all = (1 << binding::MODEL_FAR) | (1 << binding::MODEL_COLOR) | (1 << binding::MODEL_ROWS);
+    assert_eq!(place.draw_reads & all, all);
+    let dots = "var d = dot; d.pos = bust_spot(d.id, 700.0) + bust_spot_normal(d.id); d.color = vec4f(bust_spot_color(d.id), 1.0); return d; }";
+    for code in [
+        format!("fn scatter(dot: Dot) -> Dot {{ {dots}"),
+        format!("fn fly(dot: Dot) -> Dot {{ {dots}"),
+        "fn bend(uv: vec2f) -> vec3f { return bust_spot(uv.x, 700.0); }".into(),
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(bust_color(vec3f(uv, 0.0), 1.0), bust_solid(vec3f(uv, 0.0), 1.0)); }".into(),
+        "fn step(uv: vec2f) -> vec4f { return was(uv) + bust_solid(vec3f(uv, 0.0), 1.0); }".into(),
+    ] {
+        compile(&format!("//! model bust\n{code}")).unwrap();
+    }
+    let refused = |code: &str| compile(code).unwrap_err().message;
+    let paint = "fn paint(uv: vec2f) -> vec4f { return vec4f(bust_shape(uv)); }";
+    assert!(refused(&format!("//! model bust\n{paint}")).contains("_solid(p, tall)"));
+    assert!(
+        refused(&format!("//! model bust\n//! input bust\n{paint}"))
+            .contains("an input and a model")
+    );
+    let many = "//! model a\n//! model b\n//! model c\n//! model d\n//! model e\n";
+    assert!(refused(&format!("{many}{paint}")).contains("at most 4"));
 }
 
 #[test]

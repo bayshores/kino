@@ -12,11 +12,12 @@ const GROWN_ALONE: usize = 12;
 const MOST: usize = 24;
 const FIELDS: [&str; 6] = ["form", "energy", "readable", "colors", "seed", "from"];
 
-/// The code, settings and inputs of a program that others grow from.
+/// The code, settings, inputs and 3D models of a program that others grow from.
 pub(crate) struct Parent {
     pub code: String,
     pub params: Value,
     pub inputs: Value,
+    pub models: Value,
 }
 
 /// Where the call looks for parents: a kept try by its code (`V3`), or the layer's program.
@@ -157,6 +158,17 @@ fn as_entry(entry: &Value, parent: Option<&Parent>, code: String, seed: u64) -> 
                     inputs.insert(name.clone(), value.clone());
                 }
             }
+        }
+        let mut models = Map::new();
+        for from in [parent.map(|p| &p.models), entry.get("models")] {
+            for (name, value) in from.and_then(Value::as_object).into_iter().flatten() {
+                if header.models.contains(name) {
+                    models.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        if !models.is_empty() {
+            made.insert("models".into(), Value::Object(models));
         }
         for (name, value) in parent
             .and_then(|p| p.params.as_object())

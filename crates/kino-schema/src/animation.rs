@@ -908,6 +908,10 @@ pub struct EffectAnimation {
     /// The lists of numbers it reads: the name in its code to the list's own (`set_data`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub data: BTreeMap<String, String>,
+    /// For effect `program`: the 3D model files the code reads, by the names it gives them
+    /// (`//! model bust`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_still: Option<KeepStill>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

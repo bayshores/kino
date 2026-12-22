@@ -24,7 +24,7 @@ use crate::times::{entrance_window, ids_in_document, resolve_at};
 
 /// The name that asks for one.
 pub(super) const PROGRAM: &str = "program";
-pub(super) const FIELDS: [&str; 12] = [
+pub(super) const FIELDS: [&str; 13] = [
     "name",
     "id",
     "sceneId",
@@ -34,6 +34,7 @@ pub(super) const FIELDS: [&str; 12] = [
     "code",
     "params",
     "parameters",
+    "models",
     "data",
     "out",
     "in",
@@ -428,6 +429,8 @@ pub(super) fn join(
     )
     .map_err(|error| words(error.to_string()))?;
     made.data = data;
+    made.models =
+        kino_ops::program_models(op.get("models")).map_err(|error| words(error.to_string()))?;
     layers[main].animations.push(Animation::Effect(made));
     Ok((layers, notes))
 }

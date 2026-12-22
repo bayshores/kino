@@ -35,6 +35,8 @@ pub const MAX_PARAMS: usize = 32;
 pub const MAX_INPUTS: usize = 8;
 /// How many lists of numbers (`//! data`) one program reads.
 pub const MAX_DATA: usize = 4;
+/// How many 3D objects (`//! model`) one program reads.
+pub const MAX_MODELS: usize = 4;
 /// The effect inputs that hold a transition's shots: `from_shot` (`from_shot_2`, ...) are the layers
 /// that leave, `to_shot_2`, ... the ones that arrive beside the layer the effect is on.
 pub const FROM_SHOT: &str = "from_shot";

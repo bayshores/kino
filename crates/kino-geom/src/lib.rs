@@ -6,6 +6,7 @@ pub mod camera;
 pub mod expr;
 pub mod layout;
 pub mod matrix;
+pub mod mesh;
 pub mod modifiers;
 pub mod paint;
 pub mod path;

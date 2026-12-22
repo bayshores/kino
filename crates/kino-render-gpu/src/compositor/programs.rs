@@ -28,6 +28,7 @@ use crate::program_gpu::{
 use crate::raster_cache::{MusicFrame, raster_grid};
 
 mod lists;
+mod models;
 mod past;
 
 /// How deep programs may read layers that run programs themselves.
@@ -1087,6 +1088,7 @@ fn run_ticks(
         true => lists::read_lists(p, node, call, header, None)?,
         false => None,
     };
+    let models = models::read_models(p, node, call, header)?;
     for tick in first..=target {
         let seconds = tick as f64 / rate;
         let tree = tree_at(p, (began + seconds).max(0.0))?
@@ -1108,6 +1110,7 @@ fn run_ticks(
                 true => still_lists.clone(),
                 false => lists::read_lists(p, then, call, header, Some(&tree))?,
             },
+            models: models.clone(),
             ..ProgramViews::default()
         };
         let needs_layer = reads & ((1 << binding::LAYER) | (1 << binding::EDGE)) != 0;
@@ -1362,6 +1365,7 @@ pub(super) fn run(
     let mut views = ProgramViews {
         layer: Some(cur.view.clone()),
         lists: lists::read_lists(p, node, call, header, now.as_deref())?,
+        models: models::read_models(p, node, call, header)?,
         ..ProgramViews::default()
     };
     let mut dots = None;

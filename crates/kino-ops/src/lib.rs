@@ -114,7 +114,8 @@ pub use merge::{
     same_json_value,
 };
 pub use programs::{
-    check_programs, create as create_program, empty_inputs, lists_read, programs_that_listen,
+    check_programs, create as create_program, empty_inputs, lists_read, models as program_models,
+    programs_that_listen,
 };
 pub use svg_layers::{
     ImportedSvgLayers, geom_paint_to_schema, import_svg_to_layers, svg_document_to_layers,

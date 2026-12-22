@@ -123,6 +123,12 @@ pub trait ExternalLayerSource: Send + Sync {
         None
     }
 
+    /// A 3D model file baked for programs (`//! model bust`), with a number that changes when the
+    /// file does.
+    fn model(&self, _src: &str) -> Result<(u64, Arc<crate::model_bake::BakedModel>), String> {
+        Err("3D models need the project's files".into())
+    }
+
     /// Supplies a raw RGBA frame for a `Video` layer at its evaluated `source_time` (seconds).
     fn video_frame(
         &self,

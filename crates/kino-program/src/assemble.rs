@@ -19,6 +19,7 @@ const ENTRIES: &str = include_str!("entries.wgsl");
 const FLY: &str = include_str!("fly.wgsl");
 const STAGE: &str = include_str!("stage.wgsl");
 const WORLD: &str = include_str!("world.wgsl");
+const MODELS: &str = include_str!("models.wgsl");
 
 /// Shader operations one pixel gets in total for the turns of all loops of a program: about a
 /// second of GPU time for a full HD frame whose every pixel spends it all.
@@ -145,6 +146,10 @@ pub mod binding {
     pub const ROWS: u32 = 17;
     /// The outlines of the inputs.
     pub const RIMS: u32 = 22;
+    /// The 3D objects: how far each cell is from the surface, its color, and the places on it.
+    pub const MODEL_FAR: u32 = 23;
+    pub const MODEL_COLOR: u32 = 24;
+    pub const MODEL_ROWS: u32 = 25;
     /// Every picture a `step` leaves behind, as bits.
     pub const STATES: u32 = (1 << 4) | (1 << 5) | (1 << 13);
 }
@@ -663,6 +668,32 @@ fn world(header: &Header, has: &dyn Fn(&str) -> bool, taken: &dyn Fn(&str) -> bo
     out
 }
 
+/// What reads the program's 3D objects. Dots and bent surfaces count z toward the viewer, a drawn
+/// place away from it; the object faces the viewer in both.
+fn models(header: &Header, toward: bool, taken: &dyn Fn(&str) -> bool) -> String {
+    let way = if toward { "-1.0" } else { "1.0" };
+    let mut out = format!("const K_MODEL_WAY: f32 = {way};\n{MODELS}");
+    for (n, name) in header.models.iter().enumerate() {
+        for (what, takes, gives, read) in [
+            ("solid", "p: vec3f, tall: f32", "f32", "p, tall"),
+            ("color", "p: vec3f, tall: f32", "vec3f", "p, tall"),
+            ("half", "tall: f32", "vec3f", "tall"),
+            ("spot", "k: f32, tall: f32", "vec3f", "k, tall"),
+            ("spot_color", "k: f32", "vec3f", "k"),
+            ("spot_normal", "k: f32", "vec3f", "k"),
+        ] {
+            let named = format!("{name}_{what}");
+            if !taken(&named) {
+                let _ = writeln!(
+                    out,
+                    "fn {named}({takes}) -> {gives} {{ return k_model_{what}({n}, {read}); }}"
+                );
+            }
+        }
+    }
+    out
+}
+
 /// A color part 0..1 as an amount of light.
 fn linear(part: f32) -> f32 {
     if part <= 0.04045 {
@@ -815,6 +846,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
         .map(|p| &p.name)
         .chain(header.inputs.iter().map(|i| &i.name))
         .chain(&header.data)
+        .chain(&header.models)
     {
         if GIVEN.contains(&name.as_str())
             || SHOTS.contains(&name.as_str())
@@ -822,15 +854,22 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             || has(name)
         {
             return Err(ProgramError::new(format!(
-                "`{name}` is already a name in this program; call the setting, input or list something else"
+                "`{name}` is already a name in this program; call the setting, input, list or model something else"
             )));
         }
+    }
+    if let Some(name) = (header.models.iter()).find(|m| header.inputs.iter().any(|i| i.name == **m))
+    {
+        return Err(ProgramError::new(format!(
+            "`{name}` is an input and a model; give one of them another name"
+        )));
     }
     header.boxes = boxes_read(&header, &words, &|name: &str| {
         has(name)
             || header.params.iter().any(|p| p.name == name)
             || header.inputs.iter().any(|i| i.name == name)
             || header.data.iter().any(|d| d == name)
+            || header.models.iter().any(|m| m == name)
     });
     if !header.boxes.is_empty()
         && let Some((line, _)) = names.iter().find(|(_, name)| *name == "Box")
@@ -863,6 +902,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             || header.params.iter().any(|p| p.name == name)
             || header.inputs.iter().any(|i| i.name == name)
             || header.data.iter().any(|d| d == name)
+            || header.models.iter().any(|m| m == name)
     };
     if header.shots && header.still.is_some() {
         return Err(ProgramError::new(
@@ -1108,6 +1148,9 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             }
         }
     }
+    if !header.models.is_empty() {
+        source.push_str(&models(&header, has_scatter || has_bend, &taken));
+    }
     if header.open > 0.0 {
         let _ = writeln!(source, "const K_LOOKS: i32 = {};", header.light.looks);
     }
@@ -1269,6 +1312,7 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     let hides = (header.inputs.iter().map(|i| i.name.as_str()))
         .chain(header.params.iter().map(|p| p.name.as_str()))
         .chain(header.data.iter().map(String::as_str))
+        .chain(header.models.iter().map(String::as_str))
         .chain(names.iter().map(|(_, name)| *name).filter(|name| *name != "step"))
         .find(|name| WGSL_OWN.contains(name))
         .map_or(String::new(), |name| {
@@ -1313,6 +1357,8 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
             twice.as_str()
         } else if words.contains("gl_FragCoord") || words.contains("void") {
             "; this is GLSL, a program is WGSL"
+        } else if unknown && !header.models.is_empty() && e.message().contains("_") {
+            "; a model gives _solid(p, tall), _color(p, tall), _half(tall), _spot(k, tall), _spot_color(k) and _spot_normal(k) after its name"
         } else if unknown && !header.inputs.is_empty() {
             inputs_read.as_str()
         } else if e.message().contains("reserved") {

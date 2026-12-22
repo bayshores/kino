@@ -794,6 +794,7 @@ fn effects_at_value_chaining_hold_false_and_pulse() {
         code: None,
         inputs: BTreeMap::new(),
         data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still: Some(KeepStill::Off),
         behavior: None,
         peak: Some(0.5),
