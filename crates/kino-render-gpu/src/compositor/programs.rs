@@ -403,7 +403,7 @@ fn run_steps(
     let rate = f64::from(header.rate);
     let key = state_key(p, node, fx, 0);
     let ctx = p.ctx;
-    let two = ready.step2.is_some();
+    let two = ready.step2.is_some() || ready.force.is_some();
     let mut sim = store(p).take_sim(&ctx.device, enc, key, state, two, target);
     let (reads, moves) = (ready.program.step_reads, ready.program.step_moves);
     let first = sim.tick + 1;
@@ -441,7 +441,26 @@ fn run_steps(
         )?;
         (p.time, p.camera) = kept;
         views.flow = read_moves(p, enc, node, (fx, call), header, moves, tree.time)?;
-        for _ in 0..header.steps.max(1) {
+        let steps = header.steps.max(1);
+        let seconds = 1.0 / (header.rate * steps as f32);
+        (frame.past[2], frame.past[3]) = (seconds, header.drag);
+        for _ in 0..steps {
+            if let (Some(force), Some(now2), Some(spare2)) =
+                (&ready.force, &mut sim.now2, &mut sim.spare2)
+            {
+                views.was = Some(sim.now.view.clone());
+                views.now = views.was.clone();
+                views.was2 = Some(now2.view.clone());
+                let bind = store(p).bind(&ctx.device, &ctx.queue, &frame, &views);
+                draw_full(enc, force, &bind, &spare2.view);
+                store(p).fluid(&ctx.device).settle(
+                    &ctx.device,
+                    &ctx.queue,
+                    enc,
+                    (spare2, now2),
+                    (header.swirl, seconds),
+                );
+            }
             views.was = Some(sim.now.view.clone());
             views.now = views.was.clone();
             views.was2 = sim.now2.as_ref().map(|t| t.view.clone());

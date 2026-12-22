@@ -40,6 +40,9 @@ pub struct Header {
     pub rate: f32,
     /// The state's size as a share of the scene.
     pub scale: f32,
+    /// How strongly a liquid (`force`) keeps its small swirls, and how fast it slows down.
+    pub swirl: f32,
+    pub drag: f32,
     /// Earlier frames kept for `before()`, and the seconds between them.
     pub history: u32,
     pub every: f32,
@@ -65,6 +68,8 @@ impl Default for Header {
             steps: 1,
             rate: 60.0,
             scale: 0.5,
+            swirl: 0.1,
+            drag: 0.2,
             history: 16,
             every: 1.0 / 30.0,
             lens: 0.0,
@@ -77,7 +82,7 @@ impl Default for Header {
 
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
                      input <name> · dots <n> [ink] · copies <n> · grid <n> · steps <n> · rate <per second> · \
-                     scale <0.1..1> · history <n> every <seconds> · lens <units> · blend add · \
+                     scale <0.1..1> · swirl <0..1> · drag <0..20> · history <n> every <seconds> · lens <units> · blend add · \
                      keep layer · spill";
 
 pub(crate) fn is_name(text: &str) -> bool {
@@ -228,6 +233,8 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             "steps" => out.steps = whole(line, "steps", words.next(), 1, 32)?,
             "rate" => out.rate = decimal(line, "rate", words.next(), 1.0, 120.0)?,
             "scale" => out.scale = decimal(line, "scale", words.next(), 0.1, 1.0)?,
+            "swirl" => out.swirl = decimal(line, "swirl", words.next(), 0.0, 1.0)?,
+            "drag" => out.drag = decimal(line, "drag", words.next(), 0.0, 20.0)?,
             "history" => {
                 out.history = whole(line, "history", words.next(), 1, MAX_HISTORY)?;
                 if words.next() == Some("every") {

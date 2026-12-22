@@ -168,6 +168,26 @@ fn a_state_is_the_same_however_a_frame_is_reached() {
 }
 
 #[test]
+fn a_liquid_carries_the_layer_and_goes_around_walls() {
+    // The red card drifts right; the blue circle in its way is solid.
+    let doc = stage(
+        "//! spill\n//! scale 1\n//! input rock\nfn wall(uv: vec2f) -> f32 { return rock(uv).a; }\nfn force(uv: vec2f) -> vec2f { return (vec2f(120.0, 0.0) - stream(uv)) * 20.0; }",
+        &[("rock", "dot")],
+    );
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let mut played = Vec::new();
+    for time in [0.25, 0.5, 1.0] {
+        played = draw(&mut comp, &doc, time).expect("draws");
+    }
+    let mut fresh = GpuCompositor::new().expect("a GPU");
+    let jumped = draw(&mut fresh, &doc, 1.0).expect("draws");
+    assert!(played == jumped, "the same frame, played to or jumped to");
+    assert!(near(at(&played, 60, 80), [0, 0, 0]), "the card has left");
+    assert!(near(at(&played, 200, 80), [255, 0, 0]), "and is here now");
+    assert!(near(at(&played, 250, 80), [0, 0, 255]), "not in the rock");
+}
+
+#[test]
 fn before_shows_the_layer_as_it_was() {
     let mut doc = stage(
         "//! spill\n//! history 20 every 0.05\nfn paint(uv: vec2f) -> vec4f { return before(0.5, uv); }",

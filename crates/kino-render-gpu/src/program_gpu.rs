@@ -13,6 +13,7 @@ use lru::LruCache;
 
 use crate::RenderError;
 use crate::flow_gpu::FlowStore;
+use crate::fluid_gpu::Fluid;
 use crate::gpu_context::{RenderTarget, block_on_simple};
 
 /// Compiled programs kept per compositor.
@@ -76,6 +77,7 @@ pub(crate) struct ReadyProgram {
     pub paint: Option<wgpu::RenderPipeline>,
     pub step: Option<wgpu::RenderPipeline>,
     pub step2: Option<wgpu::RenderPipeline>,
+    pub force: Option<wgpu::RenderPipeline>,
     /// Dots or a bent surface: solid parts first, then see-through ones.
     pub solid: Option<wgpu::RenderPipeline>,
     pub clear: Option<wgpu::RenderPipeline>,
@@ -112,6 +114,7 @@ pub(crate) struct ProgramStore {
     sims: HashMap<u64, Sim>,
     clock: u64,
     pasts: Vec<(u64, Past)>,
+    fluid: Option<Fluid>,
     /// Made when a program first reads motion.
     flows: Option<FlowStore>,
 }
@@ -296,6 +299,7 @@ impl ProgramStore {
             sims: HashMap::new(),
             clock: 0,
             pasts: Vec::new(),
+            fluid: None,
             flows: None,
         }
     }
@@ -338,6 +342,9 @@ impl ProgramStore {
             paint: (!program.has_scatter && !program.has_bend).then(|| full("fs_paint", format)),
             step: program.has_step.then(|| full("fs_step", STATE_FORMAT)),
             step2: program.has_step2.then(|| full("fs_step2", STATE_FORMAT)),
+            force: program
+                .has_force
+                .then(|| full("fs_step_force", STATE_FORMAT)),
             solid: None,
             clear: None,
             program,
@@ -772,6 +779,12 @@ impl ProgramStore {
         let first = duplicate(enc, &sim.now);
         let second = sim.now2.as_ref().map(|t| duplicate(enc, t));
         sim.kept.insert(sim.tick, (first, second));
+    }
+
+    /// The liquid solver, built on first use.
+    pub(crate) fn fluid(&mut self, device: &wgpu::Device) -> &mut Fluid {
+        self.fluid
+            .get_or_insert_with(|| Fluid::new(device, STATE_FORMAT))
     }
 
     /// Puts a simulation back and drops the ones used longest ago past the byte limit.

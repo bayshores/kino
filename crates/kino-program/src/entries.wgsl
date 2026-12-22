@@ -23,6 +23,20 @@ fn fs_step2(@builtin(position) at: vec4f) -> @location(0) vec4f {
     k_begin();
     return k_keep(step_state2(k_local(at.xy * k_u.field.xy)));
 }
+//@ force
+@fragment
+fn fs_step_force(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    k_begin();
+    let c = at.xy * k_u.field.xy;
+    let uv = k_local(c);
+    let dt = k_u.past.z;
+    let edges = k_edges();
+    var v = k_stream(k_upstream(c)) * exp(-k_u.past.w * dt);
+    let push = force(uv);
+    v += (edges.xy * push.x + edges.zw * push.y) * dt;
+    if (!(dot(v, v) < 1e9)) { v = vec2f(0.0); }
+    return vec4f(v, 0.0, clamp(wall(uv), 0.0, 1.0));
+}
 //@ dots
 struct KDotOut {
     @builtin(position) at: vec4f,
@@ -55,11 +69,15 @@ fn vs_dots(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> KD
     d.image = select(1.0, 0.0, K_INK);
     d.fade = 1.0;
     d = scatter(d);
+    // A dot larger than the canvas shows nothing more and costs the GPU its whole area.
+    let widest = 2.0 * max(k_u.res.x, k_u.res.y) / k_u.misc.y;
+    d.stretch = clamp(d.size * d.stretch, vec2f(-widest), vec2f(widest));
+    d.size = 1.0;
     var out: KDotOut;
     out.q = q;
     out.color = vec4f(d.color.rgb, d.color.a * clamp(d.fade, 0.0, 1.0));
     out.home = d.home;
-    out.look = vec4f(d.round, d.image, clamp(d.fade, 0.0, 1.0), 3.0 / max(d.size * k_u.misc.y, 0.5));
+    out.look = vec4f(d.round, d.image, clamp(d.fade, 0.0, 1.0), 3.0 / max(abs(d.stretch.x) * k_u.misc.y, 0.5));
     let corner = k_turn(vec3f(q * d.size * d.stretch, 0.0), d.turn);
     out.at = k_project(d.pos + corner);
     let hidden = d.fade <= 0.002 || d.size <= 0.0 || (d.image < 0.5 && d.color.a <= 0.004);

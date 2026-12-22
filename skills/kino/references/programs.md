@@ -14,7 +14,7 @@ picture does in this film; do not start from a named effect.
 - `from:{heat:0}` with `params:{heat:4}`, `duration` and `easing` moves a setting over time.
 - Look at it (`look {mode:"frames"}` over its span) before building on it. Two effects stack in order.
 
-## Four forms (the functions you define pick the form)
+## Five forms (the functions you define pick the form)
 
 - `fn paint(uv: vec2f) -> vec4f`: the color at a point. uv is 0..1 over the layer's box, y down.
   Colors are plain RGBA (not premultiplied). `//! spill` lets it draw outside the box.
@@ -29,6 +29,9 @@ picture does in this film; do not start from a named effect.
 - `fn bend(uv: vec2f) -> vec3f`: the layer as a 3D surface: give each point's place. `flat_at(uv)`
   is at rest. `//! grid 200` detail, `//! copies 7` draws it again with `copy` 0..6. An added
   `paint` colors it, with `normal`, `place` and `front`.
+
+- `fn force(uv: vec2f) -> vec2f`: a real liquid. Return the push at a point (scene units a second,
+  a second); kino keeps its volume and swirls it. On its own it carries the layer's picture away.
 
 A Dot has: `home` (uv), `index`, `id` 0..1, `pick` (3 random numbers), `color`, `pos` (scene units
 from the layer's middle, z toward the viewer), `size`, `stretch`, `turn` (radians), `round`
@@ -67,6 +70,16 @@ y down (`flow(uv) * size` is scene units). What is at `uv` now was at `uv - flow
 - Good up to about 7% of the canvas width per 1/30 s; faster motion reads wrong or as zero. It
   is rough at the edge of a moving shape and on the first tick after a cut: `smoothstep` the length.
 - A 24 fps clip repeats some frames: those ticks read zero and the next one the whole move.
+
+## Liquid: `force`
+
+- `stream(uv)` is the liquid's velocity in scene units a second. In a `step`, `carried(uv)` is your
+  state after the liquid moved it: `max(carried(uv) * 0.99, ink)` is smoke fed by `ink`.
+- With no `step`, `origin(uv)` is where the picture now at uv began: `layer(origin(uv))` stays sharp.
+- `fn wall(uv: vec2f) -> f32` returns 1 where nothing flows: `layer(uv).a` makes ink go around letters.
+- `//! swirl 0..1` curls (0.1 usual, 0.5 busy) · `//! drag 0..20` slows it. `force` excludes `step2`.
+- Hold a speed with `(wanted - stream(uv)) * 60.0`. Stir with `curl(uv * 2.0) * 1000.0`; push by a
+  clip with `flow(uv) * size * 900.0`; let a color rise with `vec2f(0.0, -900.0) * was(uv).a`.
 
 ## Fragments
 

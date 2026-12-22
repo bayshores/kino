@@ -24,6 +24,7 @@ const SOUND: [&str; 9] = [
     "bass", "mids", "treble", "loud", "hit", "beat", "bar", "beats", "band",
 ];
 const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f, \
+                      fn force(uv: vec2f) -> vec2f, \
                       fn scatter(d: Dot) -> Dot or fn bend(uv: vec2f) -> vec3f";
 
 /// A checked program, ready for the GPU.
@@ -34,6 +35,8 @@ pub struct Program {
     pub info: ModuleInfo,
     pub has_step: bool,
     pub has_step2: bool,
+    /// It pushes a liquid, whose velocity sits where `step2`'s state would.
+    pub has_force: bool,
     pub has_scatter: bool,
     pub has_bend: bool,
     /// The pictures `step` and the drawing functions read, one bit per binding number.
@@ -216,6 +219,14 @@ fn open_bracket(bare: &str) -> Option<u32> {
     open.pop().map(|(_, line)| line as u32 + 1)
 }
 
+/// The `step` of a liquid that only has `force`.
+const FLOWS: &str = "fn step_state(uv: vec2f) -> vec4f {
+    let c = k_canvas(uv);
+    let back = k_upstream(c);
+    return vec4f(uv - k_local(back) + textureSampleLevel(k_was, k_samp, back, 0.0).xy, 0.0, 1.0);
+}
+";
+
 /// The most shader operations one pixel, dot or corner runs outside extra loop turns.
 const MAX_WORK: u64 = 100_000;
 
@@ -261,8 +272,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         }
     }
     let (has_paint, has_step, has_step2) = (has("paint"), has("step"), has("step2"));
-    let (has_scatter, has_bend) = (has("scatter"), has("bend"));
-    if !(has_paint || has_step || has_scatter || has_bend) {
+    let (has_scatter, has_bend, has_force) = (has("scatter"), has("bend"), has("force"));
+    if !(has_paint || has_step || has_force || has_scatter || has_bend) {
         return Err(ProgramError::new(format!("a program needs {SHAPES}")));
     }
     if has_scatter && has_bend {
@@ -273,6 +284,11 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     if has_scatter && has_paint {
         return Err(ProgramError::new(
             "dots color themselves: set `d.color` in `scatter` and drop `paint`, or add it as a second effect",
+        ));
+    }
+    if has_step2 && has_force {
+        return Err(ProgramError::new(
+            "`force` keeps the liquid's motion where `step2` would keep its state: use one of them",
         ));
     }
     if has_step2 && !has_step {
@@ -335,8 +351,19 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
     source.push_str(&rename_steps(code));
     source.push('\n');
     let own_lines = code.lines().count() as u32;
-    if !has_paint && !has_scatter && !has_bend {
-        source.push_str("fn paint(uv: vec2f) -> vec4f { return state(uv); }\n");
+    // A liquid without a `step` remembers how far each place was carried, which keeps the picture
+    // sharp however long it flows.
+    let flows = has_force && !has_step;
+    if flows {
+        source.push_str(FLOWS);
+    }
+    let own_paint = has_paint || has_scatter || has_bend;
+    if !own_paint {
+        source.push_str(if flows {
+            "fn paint(uv: vec2f) -> vec4f { return layer(origin(uv)); }\n"
+        } else {
+            "fn paint(uv: vec2f) -> vec4f { return state(uv); }\n"
+        });
     }
     if has_bend {
         source.push_str(if has_paint {
@@ -349,8 +376,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         let wanted = match name {
             "full" => true,
             "paint" => !has_scatter && !has_bend,
-            "step" => has_step,
+            "step" => has_step || has_force,
             "step2" => has_step2,
+            "force" => has_force,
             "dots" => has_scatter,
             _ => has_bend,
         };
@@ -418,8 +446,9 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         }
     }
     Ok(Program {
-        has_step,
+        has_step: has_step || has_force,
         has_step2,
+        has_force,
         has_scatter,
         has_bend,
         step_reads,

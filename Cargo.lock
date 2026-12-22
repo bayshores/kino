@@ -3901,6 +3901,7 @@ dependencies = [
  "flate2",
  "gif 0.14.2",
  "gifski",
+ "half",
  "image",
  "kino-anim",
  "kino-geom",

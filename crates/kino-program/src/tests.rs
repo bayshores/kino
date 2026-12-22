@@ -50,6 +50,14 @@ fn only_the_pictures_whose_motion_is_read_are_measured() {
 }
 
 #[test]
+fn a_liquid_needs_only_its_push() {
+    let program = compile("//! swirl 0.6\n//! drag 1\nfn force(uv: vec2f) -> vec2f { return curl(uv * 3.0) * 900.0; }").unwrap();
+    assert!(program.has_force && program.has_step && !program.has_step2);
+    compile("fn force(uv: vec2f) -> vec2f { return stream(uv) * -0.1; }\nfn wall(uv: vec2f) -> f32 { return layer(uv).a; }\nfn step(uv: vec2f) -> vec4f { return max(carried(uv) * 0.99, layer(uv)); }\nfn paint(uv: vec2f) -> vec4f { return state(uv); }").unwrap();
+    compile("fn force(uv: vec2f) -> vec2f { return uv; }\nfn step(uv: vec2f) -> vec4f { return was(uv); }\nfn step2(uv: vec2f) -> vec4f { return was2(uv); }").unwrap_err();
+}
+
+#[test]
 fn a_program_may_bring_its_own_helpers() {
     compile("const PI = 3.0;\nfn noise(p: vec2f) -> f32 { return fract(p.x); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(fbm(uv) * PI + noise(uv)); }").unwrap();
 }

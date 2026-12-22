@@ -24,7 +24,7 @@ struct KinoFrame {
     pulse: vec4f,
     // eight bands from sub to air
     bands: array<vec4f, 2>,
-    // seconds since the newest kept frame, and which slot holds it
+    // seconds since the newest kept frame, which slot holds it; a liquid's seconds a step, drag
     past: vec4f,
     // each input's own corner and edges on the canvas
     in_corner: array<vec4f, 4>,
@@ -296,6 +296,21 @@ fn k_past_at(ago: f32, uv: vec2f) -> vec4f {
     return k_read(mix(a, b, at - lo)) * k_inside(c);
 }
 
+// A liquid's velocity along the canvas (scene units a second), and where it came from last step.
+fn k_stream(c: vec2f) -> vec2f { return textureSampleLevel(k_was2, k_samp, c, 0.0).xy; }
+fn k_scene() -> vec2f { return k_u.res.xy / k_u.misc.y; }
+fn k_upstream(c: vec2f) -> vec2f {
+    let step_by = k_u.past.z / k_scene();
+    let half_way = c - k_stream(c) * step_by * 0.5;
+    return c - k_stream(half_way) * step_by;
+}
+// The layer's own right and down on the canvas, one long.
+fn k_edges() -> vec4f {
+    let x = k_u.axes.xy * k_scene();
+    let y = k_u.axes.zw * k_scene();
+    return vec4f(x / max(length(x), 1e-6), y / max(length(y), 1e-6));
+}
+
 //# PI
 const PI: f32 = 3.14159265;
 //# TAU
@@ -330,6 +345,14 @@ fn was2(uv: vec2f) -> vec4f { return textureSampleLevel(k_was2, k_samp, k_canvas
 fn state(uv: vec2f) -> vec4f { return textureSampleLevel(k_now, k_samp, k_canvas(uv), 0.0); }
 //# state2
 fn state2(uv: vec2f) -> vec4f { return textureSampleLevel(k_was2, k_samp, k_canvas(uv), 0.0); }
+//# stream
+fn stream(uv: vec2f) -> vec2f { let v = k_stream(k_canvas(uv)); let e = k_edges(); return vec2f(dot(v, e.xy), dot(v, e.zw)); }
+//# carried
+fn carried(uv: vec2f) -> vec4f { return textureSampleLevel(k_was, k_samp, k_upstream(k_canvas(uv)), 0.0); }
+//# origin
+fn origin(uv: vec2f) -> vec2f { return uv - state(uv).xy; }
+//# wall
+fn wall(uv: vec2f) -> f32 { return 0.0; }
 //# band
 fn band(i: i32) -> f32 { let n = clamp(i, 0, 7); return k_u.bands[n / 4][n % 4]; }
 //# spot
