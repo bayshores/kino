@@ -177,7 +177,8 @@ struct LayerUniforms {
     reveal_geom: vec4<f32>,
     /// rgb = glowing edgeColor, a = edge alpha (0 when disabled)
     reveal_edge_color: vec4<f32>,
-    /// x = decode_srgb_src (0 or 1), y = is_linear_hdr (0 or 1), z = 0, w = 0
+    /// x = decode_srgb_src (0 or 1), y = is_linear_hdr (0 or 1),
+    /// zw = empty border of a plain side of a place (parts of its picture), 0 for every other layer
     color_flags: vec4<f32>,
 };
 
@@ -447,13 +448,23 @@ fn eval_clip_alpha(screen_uv: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_layer_normal(in: QuadOut) -> @location(0) vec4<f32> {
-    let raw = textureSampleLevel(layer_tex, linear_sampler, in.uv, 0.0);
+    let border = layer_u.color_flags.zw;
+    var at = in.uv;
+    var side = 1.0;
+    if (border.x > 0.0) {
+        let pixel = max(fwidth(in.uv), vec2<f32>(1e-9));
+        let d = clamp((0.5 - border - abs(in.uv - 0.5)) / pixel + 1.0, vec2<f32>(0.0), vec2<f32>(1.0));
+        side = d.x * d.y;
+        let inner = border + 2.0 / vec2<f32>(textureDimensions(layer_tex));
+        at = clamp(in.uv, min(inner, vec2<f32>(0.5)), max(1.0 - inner, vec2<f32>(0.5)));
+    }
+    let raw = textureSampleLevel(layer_tex, linear_sampler, at, 0.0);
     let premul = layer_u.params1.w > 0.5;
     let decode_srgb = layer_u.color_flags.x > 0.5;
     let is_hdr = layer_u.color_flags.y > 0.5;
     let suv = in.pos.xy / max(layer_u.clip_params.zw, vec2<f32>(1.0));
     let rev = eval_reveal(in.uv);
-    let mask_a = layer_u.params0.x * rev.x * eval_clip_alpha(suv);
+    let mask_a = layer_u.params0.x * rev.x * eval_clip_alpha(suv) * side;
     if (decode_srgb || (rev.y > 0.0001 && layer_u.reveal_edge_color.a > 0.001)) {
         var sc_base = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
         if (decode_srgb) {

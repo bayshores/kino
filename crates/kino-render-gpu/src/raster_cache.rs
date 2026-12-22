@@ -728,9 +728,12 @@ fn modifier_config(node: &RenderNode) -> Option<(ShapeModifierConfig, f64)> {
     Some((config, time))
 }
 
+/// The empty border, in scene pixels, around a layer that draws nothing outside its box.
+pub(crate) const PLAIN_PAD: f32 = 2.0;
+
 fn compute_layer_padding(node: &RenderNode, fonts: Option<&FontRegistry>) -> (f32, f32) {
-    let mut pad_x = 2.0_f32;
-    let mut pad_y = 2.0_f32;
+    let mut pad_x = PLAIN_PAD;
+    let mut pad_y = PLAIN_PAD;
 
     let max_sw = node
         .strokes

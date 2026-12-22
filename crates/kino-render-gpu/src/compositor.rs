@@ -39,7 +39,7 @@ use crate::lut::LutCache;
 use crate::program_gpu::{ProgramStore, ProgramTime};
 use crate::raster_cache::{
     DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalDepthFrame, ExternalLayerSource,
-    RasterCache,
+    PLAIN_PAD, RasterCache,
 };
 use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
 
@@ -262,6 +262,9 @@ struct ClipRegion {
     rect_uv: [f32; 4],
     radius_px: f32,
     active: bool,
+    /// The empty border around a plain side of a place, as parts of its picture; 0 for the rest.
+    /// Such a side reaches half a pixel on, so nothing shines through where two sides meet.
+    border: [f32; 2],
 }
 
 /// Lazily allocated 5-mip `Rgba16Float` pyramid for optical HDR bloom and halation.
@@ -2131,6 +2134,7 @@ fn render_leaf_layer(
         return Ok(());
     }
 
+    let border = side_border(node, cached_geom, &mvp);
     if !needs_post {
         composite_quad(
             p.ctx,
@@ -2142,7 +2146,7 @@ fn render_leaf_layer(
             node.opacity as f32,
             &node.blend_mode,
             node.reveal.as_ref(),
-            clip,
+            ClipRegion { border, ..clip },
             premul,
             true,
             p.color_space,
@@ -2164,7 +2168,10 @@ fn render_leaf_layer(
         1.0,
         "normal",
         None,
-        ClipRegion::default(),
+        ClipRegion {
+            border,
+            ..ClipRegion::default()
+        },
         premul,
         true,
         p.color_space,
@@ -3271,8 +3278,8 @@ fn composite_quad(
         color_flags: [
             if is_hdr && src_is_srgb { 1.0 } else { 0.0 },
             if is_hdr { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
+            clip.border[0],
+            clip.border[1],
         ],
     };
     let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "layer-u");
@@ -3935,6 +3942,21 @@ fn build_layer_mvp_with_copy(
     quad_mvp(node, copy_matrix, quad, (scene_w, scene_h), camera)
 }
 
+/// The empty border of a plain square-cornered rectangle that leans away from the eye.
+fn side_border(node: &RenderNode, cached: CachedQuadGeom, mvp: &[[f32; 4]; 4]) -> [f32; 2] {
+    let leans = mvp[0][3].abs() + mvp[1][3].abs() > 1e-5;
+    let square = matches!(&node.kind, RenderNodeKind::Rectangle { radius, corner_radii }
+        if *radius <= 0.0 && corner_radii.is_none());
+    // A wider border holds a stroke or a shadow.
+    if !leans || !square || cached.pad_x > PLAIN_PAD || cached.pad_y > PLAIN_PAD {
+        return [0.0; 2];
+    }
+    [
+        cached.pad_x * cached.scale / cached.width as f32,
+        cached.pad_y * cached.scale / cached.height as f32,
+    ]
+}
+
 fn build_node_box_mvp(
     node: &RenderNode,
     scene_w: f32,
@@ -4058,6 +4080,7 @@ fn compute_group_clip(
         rect_uv: node_bounds_uv(node, scene_w, scene_h),
         radius_px: (radius * raster_scale).max(0.0),
         active: true,
+        border: [0.0; 2],
     }
 }
 

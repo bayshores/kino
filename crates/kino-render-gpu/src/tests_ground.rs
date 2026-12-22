@@ -153,16 +153,22 @@ fn a_figure_on_a_floor_leaves_its_shadow_and_reflection_there_and_a_title_ignore
     let mut wall = card("wall", "#ffffff", [-1940.0, -70.0, 1000.0, 4000.0, 200.0]);
     wall.rotate_y = Some(90.0);
     let mut sides = vec![ground, wall];
+    let gaps = |sides: &[Layer]| -> Vec<(u32, u32)> {
+        let seen = draw(sides.to_vec());
+        (100..150)
+            .flat_map(|y| (0..130).map(move |x| (x, y)))
+            .filter(|(x, y)| seen(*x, *y)[2] > 8)
+            .collect()
+    };
+    for side in &mut sides {
+        side.fill = Paint::solid("#00ff00");
+    }
+    assert_eq!(gaps(&sides), [], "plain sides");
     for side in &mut sides {
         let code = "fn paint(uv: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }";
         let made =
             create_program_animation(code, BTreeMap::new(), side, 2.0, "fx", &BTreeMap::new());
         side.animations = vec![Animation::Effect(made.expect("settings"))];
     }
-    let seen = draw(sides);
-    let gaps: Vec<_> = (100..150)
-        .flat_map(|y| (0..130).map(move |x| (x, y)))
-        .filter(|(x, y)| seen(*x, *y)[2] > 8)
-        .collect();
-    assert!(gaps.is_empty(), "{gaps:?}");
+    assert_eq!(gaps(&sides), [], "drawn sides");
 }
