@@ -86,41 +86,20 @@ pub fn render_stem(file: &Path) -> String {
     without_side.to_string()
 }
 
-/// Parse `<project>-r<rev>-<draft|final>-R<job>[-<scene>]` from a render stem.
-/// Returns `(quality, job_id)` if it matches kino's render naming scheme.
-fn parse_render_stem(stem: &str) -> Option<(&str, String)> {
-    // Optional trailing `-<digits>` scene index.
-    let core = match stem.rsplit_once('-') {
-        Some((prefix, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
-            prefix
-        }
-        _ => stem,
-    };
-
-    // Must end with `-R<digits>`
-    let (before_job, job_part) = core.rsplit_once('-')?;
-    let job_digits = job_part.strip_prefix('R')?;
-    if job_digits.is_empty() || !job_digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-
-    // Preceded by `-(draft|final)`
-    let (before_quality, quality) = before_job.rsplit_once('-')?;
-    if quality != "draft" && quality != "final" {
-        return None;
-    }
-
-    // Preceded by `-r<digits>` and non-empty project prefix
-    let (project_part, rev_part) = before_quality.rsplit_once('-')?;
-    if project_part.is_empty() {
-        return None;
-    }
-    let rev_digits = rev_part.strip_prefix('r')?;
-    if rev_digits.is_empty() || !rev_digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-
-    Some((quality, job_part.to_string()))
+/// Reads `<project>-r<rev>-<draft|final>-R-<job>` (older: `R<job>`), with or without a scene's
+/// number after it: the project, the quality and the job.
+fn parse_render_stem(stem: &str) -> Option<(&str, &str, &str)> {
+    ["draft", "final"].into_iter().find_map(|quality| {
+        let (before, job) = stem.rsplit_once(&format!("-{quality}-R"))?;
+        let (project, rev) = before.rsplit_once("-r")?;
+        let numbered = !rev.is_empty() && rev.bytes().all(|b| b.is_ascii_digit());
+        let own = job.trim_start_matches('-').split('-').next()?;
+        let end =
+            stem.len() - job.len() + (job.len() - job.trim_start_matches('-').len()) + own.len();
+        let named = !own.is_empty() && own.bytes().all(|b| b.is_ascii_hexdigit());
+        (numbered && named && !project.is_empty())
+            .then(|| (project, quality, &stem[stem.len() - job.len() - 1..end]))
+    })
 }
 
 /// Options for [`prune_draft_renders`].
@@ -166,54 +145,38 @@ pub fn prune_draft_renders(root: &Path, opts: &DraftRenderPruneOptions) -> Prune
         return PruneReport::default();
     };
 
-    let mut groups: HashMap<(String, String), RenderGroup> = HashMap::new();
-    for folder_entry in folders.flatten() {
-        let folder_path = folder_entry.path();
-        if !folder_path.is_dir() {
-            continue;
+    // Renders lie in the folder itself; older ones in a folder for each project.
+    let mut files = Vec::new();
+    for entry in folders.flatten().map(|entry| entry.path()) {
+        match fs::read_dir(&entry) {
+            Ok(inside) => files.extend(inside.flatten().map(|entry| entry.path())),
+            Err(_) => files.push(entry),
         }
-        let Some(folder_name) = folder_entry.file_name().into_string().ok() else {
+    }
+    let mut groups: HashMap<PathBuf, RenderGroup> = HashMap::new();
+    for path in files {
+        let stem = render_stem(&path);
+        let Some((project, named, job)) = parse_render_stem(&stem) else {
             continue;
         };
-        let Ok(files) = fs::read_dir(&folder_path) else {
+        if path.extension().is_some_and(|end| end == "tmp") {
+            continue;
+        }
+        let Some(meta) = fs::metadata(&path).ok().filter(fs::Metadata::is_file) else {
             continue;
         };
-        for file_entry in files.flatten() {
-            let Some(name) = file_entry.file_name().into_string().ok() else {
-                continue;
-            };
-            if name.ends_with(".tmp") {
-                continue;
-            }
-            let file_path = folder_path.join(&name);
-            let stem = render_stem(&file_path);
-            let Some((parsed_quality, job_id)) = parse_render_stem(&stem) else {
-                continue;
-            };
-            let Ok(meta) = fs::metadata(&file_path) else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            let quality = opts
-                .known_qualities
-                .get(&stem)
-                .cloned()
-                .unwrap_or_else(|| parsed_quality.to_string());
-            let key = (folder_name.clone(), stem);
-            let group = groups.entry(key).or_insert_with(|| RenderGroup {
-                folder: folder_name.clone(),
-                job_id,
-                quality,
-                files: Vec::new(),
-                bytes: 0,
-                mtime: 0,
-            });
-            group.files.push(file_path);
-            group.bytes = group.bytes.saturating_add(meta.len());
-            group.mtime = group.mtime.max(mtime_ms(&meta));
-        }
+        let group = (groups.entry(path.with_file_name(&stem))).or_insert_with(|| RenderGroup {
+            folder: project.to_string(),
+            job_id: job.to_string(),
+            quality: (opts.known_qualities.get(&stem).cloned())
+                .unwrap_or_else(|| named.to_string()),
+            files: Vec::new(),
+            bytes: 0,
+            mtime: 0,
+        });
+        group.files.push(path);
+        group.bytes = group.bytes.saturating_add(meta.len());
+        group.mtime = group.mtime.max(mtime_ms(&meta));
     }
 
     let mut drafts: Vec<RenderGroup> = groups

@@ -1225,11 +1225,13 @@ fn pruners_cover_all_five_bounded_disk_caches() {
         "spot-r3-draft-R1"
     );
     let proj_renders = pruner.renders_dir().join("p1");
-    let old_draft = proj_renders.join("spot-r1-draft-R1.mp4");
-    let old_draft_srt = proj_renders.join("spot-r1-draft-R1.srt");
+    // As kino names them now, and one from when each project had a folder.
+    let here = pruner.renders_dir();
+    let old_draft = here.join("my-spot-r1-draft-R-0123456789.mp4");
+    let old_draft_srt = here.join("my-spot-r1-draft-R-0123456789.srt");
     let busy_draft = proj_renders.join("spot-r2-draft-R2.mp4");
-    let newest_draft = proj_renders.join("spot-r3-draft-R3.mp4");
-    let final_render = proj_renders.join("spot-r1-final-R4.mp4");
+    let newest_draft = here.join("my-spot-r3-draft-R-9b8b10fe3a.mp4");
+    let final_render = here.join("my-spot-r1-final-R-4c4c4c4c4c.mp4");
     let custom_out = temp.0.join("custom-out").join("spot-r1-draft-R9.mp4");
 
     write_sized_file_with_age(&old_draft, 500, 300);
