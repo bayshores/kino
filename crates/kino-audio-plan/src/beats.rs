@@ -19,7 +19,7 @@ use crate::common::{
 
 // ---------------------------------------------------------------- Beat detection constants
 
-pub const BEAT_ANALYSIS_VERSION: u32 = 8;
+pub const BEAT_ANALYSIS_VERSION: u32 = 9;
 pub const MIN_BPM: f64 = 60.0;
 pub const MAX_BPM: f64 = 200.0;
 pub const CONFIDENT: f64 = 0.5;
@@ -37,6 +37,9 @@ const THREE_TWO_SUPPORT: f64 = 0.75;
 const THREE_TWO_PULSE: f64 = 1.01;
 const HALVE: f64 = 0.7;
 const DOUBLE: f64 = 0.15;
+/// The hits between the beats count as beats of a tempo twice as fast when they have this share of
+/// the beats' power (-10 dB); quieter ones are hats and ghost notes.
+const BETWEEN_POWER: f64 = 0.1;
 
 // Song bar constants
 const BEATS_PER_BAR: usize = 4;
@@ -776,11 +779,23 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
         peak as f64 + shift
     };
 
-    if bpm * 2.0 <= max_bpm + 0.5 && score(bpm * 2.0) >= best * FASTER {
+    let span = ((8.0 / hop).round() as usize).min(drums.len());
+    // The flux above is a logarithm, so a soft hat between the beats rises about as much as the
+    // kick on them. Their power tells them apart.
+    let power: Vec<f64> = (0..n)
+        .map(|i| strength.gain[0][i] + strength.gain[1][i])
+        .collect();
+    let beats_between = |lag: f64| -> bool {
+        let (on, between, _) = pulse(&power, lag, span);
+        between >= on * BETWEEN_POWER
+    };
+    if bpm * 2.0 <= max_bpm + 0.5
+        && score(bpm * 2.0) >= best * FASTER
+        && beats_between((60.0 / bpm) / hop)
+    {
         bpm *= 2.0;
     }
     let mut lag = exact((60.0 / bpm) / hop);
-    let span = ((8.0 / hop).round() as usize).min(drums.len());
 
     // Guard against 3:2 dotted-quarter sub-harmonic lock (for example, 170 BPM DnB scored
     // at 113.33 BPM because tempo_bell peaks at 120 BPM). Promote to the 1.5x tempo only when
@@ -814,7 +829,7 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
             break;
         }
         let (on, between, _) = pulse(&drums, lag, span);
-        if on > 0.0 && between >= on * HALVE {
+        if on > 0.0 && between >= on * HALVE && beats_between(lag) {
             lag /= 2.0;
         } else {
             break;

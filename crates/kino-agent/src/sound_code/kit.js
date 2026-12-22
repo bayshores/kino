@@ -59,6 +59,8 @@ const smooth = (seconds, value = 0) => { const k = 1 - exp(-1 / (SR * max(second
 // moment comes out. Without it the ring stays as it is, unless the whole sound then goes over 1.
 let __rings = [], __turn = [];
 const modes = (list, level) => {
+  const bad = Array.isArray(list) ? list.find((m) => !(Array.isArray(m) && [m[0], m[1], m[2] ?? 1].every(Number.isFinite))) : list ?? null;
+  if (bad !== undefined) throw new Error(`modes wants [[hz, seconds, amount], ...], such as modes([[190, 0.12, 1], [415, 0.07, 0.6]]); it got ${String(JSON.stringify(bad)).slice(0, 60)}`);
   const rows = list.filter((m) => m[0] > 0 && m[0] < SR * 0.49), n = rows.length;
   const c = new Float64Array(n), r2 = new Float64Array(n), g = new Float64Array(n);
   const y1 = new Float64Array(n), y2 = new Float64Array(n);

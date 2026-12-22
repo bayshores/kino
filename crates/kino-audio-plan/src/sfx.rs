@@ -1326,7 +1326,8 @@ pub const PUMP_UP_NAME: &str = "Pump up";
 pub const UNMEASURED_VOLUME: f64 = 0.6;
 pub const PEAK_OVER_MOMENTARY: f64 = 12.0;
 pub const DUCK_AFTER: f64 = 6.0;
-pub const ROOM_DUCK_MOST: f64 = 8.0;
+/// A new effect sits this far (dB) under the rest of the mix's peak where that leaves no room.
+pub const ROOM_UNDER_DB: f64 = 12.0;
 
 pub const DIP_NAMES: &[&str] = &[
     "Duck down",
@@ -1935,38 +1936,28 @@ pub fn duck_offer(scene_id: &str, song_id: &str, layer_id: &str, short: f64) -> 
     }
 }
 
-/// Room adjustment `{ gain, factor }` to keep a newly placed effect under the limiter ceiling (`effectRoom`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// How far a new effect comes down to fit what the rest of the mix leaves under the limiter.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffectRoom {
-    pub gain: f64,
     pub factor: f64,
+    /// The rest leaves less than [`ROOM_UNDER_DB`] under its own peak, so the effect sits there.
+    pub tight: bool,
 }
 
-pub fn effect_room(mix: f64, rest: f64, own: f64, ceiling: f64) -> Option<EffectRoom> {
+/// The room at one moment, from linear peaks: `mix` with the effect, `rest` without it. A peak
+/// grows at most in step with the effect, so the factor never leaves the mix over `ceiling` unless
+/// it is `tight`. `None` when the effect adds nothing to the peak.
+pub fn effect_room(mix: f64, rest: f64, ceiling: f64) -> Option<EffectRoom> {
     let share = mix - rest;
-    if share.is_nan()
-        || share <= 0.0
-        || rest.partial_cmp(&ceiling) != Some(std::cmp::Ordering::Less)
-    {
+    if share.is_nan() || share <= 0.0 {
         return None;
     }
-    let floor2 = |v: f64| (100.0 * v).floor() / 100.0;
-    let mut factor = if own > ceiling { ceiling / own } else { 1.0 };
-    if rest.is_nan() || rest <= 0.0 {
-        return Some(EffectRoom {
-            gain: 1.0,
-            factor: floor2(factor.min(ceiling / share)),
-        });
-    }
-    let most = (100.0 * 10f64.powf(-ROOM_DUCK_MOST / 20.0)).ceil() / 100.0;
-    let mut gain = floor2((ceiling - factor * share) / rest);
-    if gain < most {
-        gain = most;
-        factor = factor.min((ceiling - most * rest) / share);
-    }
+    let least = rest * 10f64.powf(-ROOM_UNDER_DB / 20.0);
+    let left = ceiling - rest;
+    let factor = (1000.0 * left.max(least) / share).floor() / 1000.0;
     Some(EffectRoom {
-        gain: gain.min(1.0),
-        factor: floor2(factor).min(1.0),
+        factor: factor.min(1.0),
+        tight: left < least,
     })
 }
 

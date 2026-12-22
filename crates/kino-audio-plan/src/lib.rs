@@ -17,6 +17,7 @@ pub mod music;
 pub mod peaks;
 pub mod sequence;
 pub mod sfx;
+pub mod song_map;
 pub mod song_shape;
 pub mod speech;
 pub mod stems;

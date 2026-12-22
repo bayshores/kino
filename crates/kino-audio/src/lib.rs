@@ -58,9 +58,9 @@ pub use analyze::{
     extract_waveform_peaks_default, hits_of, plan_loudness_gain,
 };
 pub use decode::{
-    AudioProbeInfo, ClipCacheKey, ClipCacheStats, DecodedClipCache, StereoAudio, decode_bytes,
-    decode_file, decode_media_sound, decode_source, probe_audio_file, probe_audio_source,
-    resample_planar_stereo,
+    AudioProbeInfo, ClipCacheKey, ClipCacheStats, ClipSound, DecodedClipCache, StereoAudio,
+    decode_bytes, decode_file, decode_media_sound, decode_media_sound_part, decode_source,
+    probe_audio_file, probe_audio_source, resample_planar_stereo,
 };
 pub use dsp::{
     AudioMixer, BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig,

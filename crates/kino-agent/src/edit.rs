@@ -1273,7 +1273,13 @@ pub(crate) async fn apply_agent_ops_all(
                 ))
                 .await
                 {
-                    Ok(prepared) => {
+                    Ok(mut prepared) => {
+                        if let Some(Value::String(note)) = prepared
+                            .as_object_mut()
+                            .and_then(|op| op.remove(crate::place_sounds::LEFT_OUT))
+                        {
+                            block_notes.push(note);
+                        }
                         measured = prepared;
                         &measured
                     }
@@ -1323,7 +1329,6 @@ pub(crate) async fn apply_agent_ops_all(
                         Box::pin(crate::mix_peaks::make_room(
                             svc,
                             &mut working_doc,
-                            state.brief.as_ref(),
                             &before,
                             reports.last_mut(),
                         ))
@@ -1949,6 +1954,9 @@ pub async fn handle_edit(
             project_id,
             entry.revision
         );
+        if !block_notes.is_empty() {
+            text.push_str(&format!("\nit would say: {}", block_notes.join("; ")));
+        }
         if let Some(plan) = &plan {
             text.push_str(&format!("\nplan:\n  {}", plan.join("\n  ")));
         }

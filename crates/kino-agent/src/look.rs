@@ -788,6 +788,9 @@ pub async fn handle_look(
         return Ok(answer);
     }
     if mode == "sound" || (mode == "motion" && asked_ref == Some("sound")) {
+        if let Some(song) = input["layer"].as_str() {
+            return crate::sound_map::look_song(svc, rev, &doc, &codes, song).await;
+        }
         let mut answer = Box::pin(crate::sound_map::look_sound(
             svc,
             &project_id,

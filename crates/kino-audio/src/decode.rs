@@ -18,9 +18,11 @@ use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Time, TimeBase};
 
 use crate::{AudioError, DEFAULT_CACHE_BYTES, OUTPUT_SAMPLE_RATE};
 
@@ -255,8 +257,59 @@ pub fn decode_media_sound(
     {
         return Ok(Some(sound));
     }
-    let output = Command::new(kino_schema::tools::media_tool("ffmpeg"))
-        .args(["-nostdin", "-v", "error", "-i"])
+    ffmpeg_sound(path, sample_rate, None)
+}
+
+/// Seconds decoded before a part and dropped, so the codec has settled where the part starts.
+const PART_LEAD_SECONDS: f64 = 0.5;
+
+/// The sound of a file from `from` to `to` seconds only, or `None` when the file has none. Its
+/// first sample is the file's sample at `from`, the same one a whole decode gives.
+pub fn decode_media_sound_part(
+    path: &Path,
+    sample_rate: u32,
+    (from, to): (f64, f64),
+) -> Result<Option<StereoAudio>, AudioError> {
+    let from = from.max(0.0);
+    let frames = ((to - from).max(0.0) * f64::from(sample_rate)).round() as usize;
+    let lead = PART_LEAD_SECONDS.min(from);
+    let ext = path.extension().and_then(|e| e.to_str());
+    let read = File::open(path).map_err(AudioError::from).and_then(|file| {
+        decode_span(
+            Box::new(file),
+            ext,
+            Some(sample_rate),
+            Some((from - lead, to + PART_LEAD_SECONDS)),
+        )
+    });
+    let mut sound = match read {
+        Ok(sound) if !sound.left.is_empty() => sound,
+        _ => match ffmpeg_sound(path, sample_rate, Some((from - lead, to - from + lead)))? {
+            Some(sound) => sound,
+            None => return Ok(None),
+        },
+    };
+    let skip = ((lead * f64::from(sample_rate)).round() as usize).min(sound.left.len());
+    for side in [&mut sound.left, &mut sound.right] {
+        side.drain(..skip);
+        side.truncate(frames);
+    }
+    Ok(Some(sound))
+}
+
+/// A file's sound read by FFmpeg: all of it, or `(from, seconds)`.
+fn ffmpeg_sound(
+    path: &Path,
+    sample_rate: u32,
+    part: Option<(f64, f64)>,
+) -> Result<Option<StereoAudio>, AudioError> {
+    let mut command = Command::new(kino_schema::tools::media_tool("ffmpeg"));
+    command.args(["-nostdin", "-v", "error"]);
+    if let Some((from, seconds)) = part {
+        command.args(["-ss", &format!("{from:.6}"), "-t", &format!("{seconds:.6}")]);
+    }
+    let output = command
+        .arg("-i")
         .arg(path)
         .args(["-map", "0:a:0", "-f", "f32le", "-ac", "2", "-ar"])
         .arg(sample_rate.to_string())
@@ -308,6 +361,24 @@ pub fn decode_source(
     extension_hint: Option<&str>,
     target_sample_rate: Option<u32>,
 ) -> Result<StereoAudio, AudioError> {
+    decode_span(source, extension_hint, target_sample_rate, None)
+}
+
+/// The second of a packet's first sample that is kept: the encoder's delay is trimmed off.
+fn heard_from(packet: &Packet, time_base: TimeBase) -> f64 {
+    let at = time_base.calc_time_saturating(packet.pts).as_secs_f64();
+    let trimmed = time_base.calc_duration_saturating(packet.trim_start);
+    at + trimmed.as_secs_f64()
+}
+
+/// [`decode_source`], or only its `(from, to)` seconds: silence stands in when the file starts
+/// after `from`.
+fn decode_span(
+    source: Box<dyn MediaSource>,
+    extension_hint: Option<&str>,
+    target_sample_rate: Option<u32>,
+    span: Option<(f64, f64)>,
+) -> Result<StereoAudio, AudioError> {
     let mut hint = Hint::new();
     if let Some(ext) = extension_hint {
         hint.with_extension(ext);
@@ -323,7 +394,7 @@ pub fn decode_source(
         )
         .map_err(|e| AudioError::Audio(format!("failed to probe audio container: {e}")))?;
 
-    let (track_id, audio_params) = {
+    let (track_id, time_base, audio_params) = {
         let track = format
             .default_track(TrackType::Audio)
             .ok_or_else(|| AudioError::Audio("media contains no audio track".to_string()))?;
@@ -335,8 +406,32 @@ pub fn decode_source(
                 ));
             }
         };
-        (track.id, params)
+        (track.id, track.time_base, params)
     };
+    // A whole decode starts at the file's first packet, so a part counts its seconds from there.
+    let mut first_seconds = 0.0;
+    if let Some((from, _)) = span {
+        let time_base =
+            time_base.ok_or_else(|| AudioError::Audio("the sound has no clock".to_string()))?;
+        while let Ok(Some(packet)) = format.next_packet() {
+            if packet.track_id == track_id {
+                first_seconds = heard_from(&packet, time_base);
+                break;
+            }
+        }
+        let wanted = first_seconds + (from - PART_LEAD_SECONDS).max(0.0);
+        let time = Time::try_from_secs_f64(wanted.max(0.0))
+            .ok_or_else(|| AudioError::Audio(format!("no second {wanted} in a sound")))?;
+        format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(track_id),
+                },
+            )
+            .map_err(|e| AudioError::Audio(format!("could not seek the sound: {e}")))?;
+    }
 
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
@@ -352,6 +447,8 @@ pub fn decode_source(
     let mut left: Vec<f32> = Vec::new();
     let mut right: Vec<f32> = Vec::new();
     let mut planar_scratch: Vec<Vec<f32>> = Vec::new();
+    // Where the first decoded packet of a part starts, in seconds.
+    let mut part_starts: Option<f64> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -375,6 +472,12 @@ pub fn decode_source(
 
         if packet.track_id != track_id {
             continue;
+        }
+        let at = span
+            .zip(time_base)
+            .map(|((_, to), time_base)| (heard_from(&packet, time_base) - first_seconds, to));
+        if at.is_some_and(|(at, to)| at >= to) {
+            break;
         }
 
         let decoded = match decoder.decode(&packet) {
@@ -404,12 +507,26 @@ pub fn decode_source(
             source_channels = num_planes;
         }
 
+        if part_starts.is_none() {
+            part_starts = at.map(|(at, _)| at);
+        }
         decoded.copy_to_vecs_planar::<f32>(&mut planar_scratch);
         append_planes_as_stereo(&planar_scratch, frames, &mut left, &mut right);
     }
 
     if source_channels == 0 {
         source_channels = 2;
+    }
+
+    if let (Some((from, _)), Some(starts)) = (span, part_starts) {
+        let shift = ((from - starts) * f64::from(source_rate)).round();
+        for side in [&mut left, &mut right] {
+            if shift >= 0.0 {
+                side.drain(..(shift as usize).min(side.len()));
+            } else {
+                side.splice(0..0, std::iter::repeat_n(0.0, -shift as usize));
+            }
+        }
     }
 
     let final_rate = target_sample_rate.unwrap_or(source_rate);
@@ -565,6 +682,18 @@ fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
     a.max(1)
 }
 
+/// The length of a file symphonia cannot read.
+fn ffprobe_seconds(path: &Path) -> Option<f64> {
+    let output = Command::new(kino_schema::tools::media_tool("ffprobe"))
+        .args(["-v", "error", "-show_entries", "format=duration"])
+        .args(["-of", "default=nw=1:nk=1"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
 /// Cache key identifying a media file revision by `(path, size, mtime)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClipCacheKey {
@@ -602,6 +731,37 @@ pub struct ClipCacheStats {
     pub evictions: u64,
 }
 
+/// A file's sound, or the seconds of it a scene plays.
+#[derive(Debug, Clone)]
+pub struct ClipSound {
+    pub audio: Arc<StereoAudio>,
+    /// The file second `audio` starts at.
+    pub from: f64,
+    /// The whole file's length in seconds.
+    pub file_seconds: f64,
+}
+
+impl ClipSound {
+    /// `audio` as the whole of its file.
+    pub fn whole(audio: Arc<StereoAudio>) -> Self {
+        let file_seconds = audio.duration_seconds();
+        Self {
+            audio,
+            from: 0.0,
+            file_seconds,
+        }
+    }
+}
+
+/// Parts start and end on this grid (s), so layers near each other in a film share one.
+const PART_GRID_SECONDS: f64 = 5.0;
+/// File lengths a cache remembers; past it they are read again.
+const LENGTHS_KEPT: usize = 256;
+
+/// The grid steps a kept part covers; `WHOLE` is the whole file.
+type Part = (u32, u32);
+const WHOLE: Part = (0, u32::MAX);
+
 struct CacheEntry {
     audio: Arc<StereoAudio>,
     bytes: usize,
@@ -609,7 +769,8 @@ struct CacheEntry {
 }
 
 struct CacheInner {
-    map: HashMap<ClipCacheKey, CacheEntry>,
+    map: HashMap<(ClipCacheKey, Part), CacheEntry>,
+    lengths: HashMap<ClipCacheKey, Option<f64>>,
     current_bytes: usize,
     max_bytes: usize,
     clock: u64,
@@ -619,7 +780,7 @@ struct CacheInner {
 }
 
 impl CacheInner {
-    fn touch(&mut self, key: &ClipCacheKey) -> Option<Arc<StereoAudio>> {
+    fn touch(&mut self, key: &(ClipCacheKey, Part)) -> Option<Arc<StereoAudio>> {
         if let Some(entry) = self.map.get_mut(key) {
             self.clock = self.clock.wrapping_add(1);
             entry.last_used = self.clock;
@@ -631,7 +792,7 @@ impl CacheInner {
         }
     }
 
-    fn insert(&mut self, key: ClipCacheKey, audio: Arc<StereoAudio>) {
+    fn insert(&mut self, key: (ClipCacheKey, Part), audio: Arc<StereoAudio>) {
         let bytes = audio.byte_size();
         if bytes > self.max_bytes {
             // Do not evict the entire cache for a single clip larger than the cache budget.
@@ -680,6 +841,7 @@ impl DecodedClipCache {
         Self {
             inner: Mutex::new(CacheInner {
                 map: HashMap::new(),
+                lengths: HashMap::new(),
                 current_bytes: 0,
                 max_bytes,
                 clock: 0,
@@ -703,7 +865,54 @@ impl DecodedClipCache {
 
     /// The sound of `path`, decoded once and kept. A file without sound gives an empty clip.
     pub fn get_or_decode(&self, path: &Path) -> Result<Arc<StereoAudio>, AudioError> {
+        self.part_or_decode((ClipCacheKey::from_path(path)?, WHOLE))
+    }
+
+    /// How long a file's sound is, from its header; `None` when no reader says.
+    pub fn file_seconds(&self, path: &Path) -> Result<Option<f64>, AudioError> {
         let key = ClipCacheKey::from_path(path)?;
+        let kept = |inner: &Mutex<CacheInner>| {
+            let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.lengths.get(&key).copied()
+        };
+        if let Some(known) = kept(&self.inner) {
+            return Ok(known);
+        }
+        let seconds = probe_audio_file(path)
+            .ok()
+            .and_then(|info| info.duration_seconds)
+            .or_else(|| ffprobe_seconds(path))
+            .filter(|s| s.is_finite() && *s > 0.0);
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.lengths.len() >= LENGTHS_KEPT {
+            guard.lengths.clear();
+        }
+        guard.lengths.insert(key, seconds);
+        Ok(seconds)
+    }
+
+    /// The sound of a file `file_seconds` long from `from` to `to` seconds (a little more on both
+    /// sides), decoded once and kept; the whole file when that is most of it.
+    pub fn get_or_decode_part(
+        &self,
+        path: &Path,
+        file_seconds: f64,
+        (from, to): (f64, f64),
+    ) -> Result<ClipSound, AudioError> {
+        let first = ((from - PART_LEAD_SECONDS).max(0.0) / PART_GRID_SECONDS).floor();
+        let last = ((to + PART_LEAD_SECONDS) / PART_GRID_SECONDS).ceil();
+        if (last - first) * PART_GRID_SECONDS > file_seconds * 0.6 {
+            return self.get_or_decode(path).map(ClipSound::whole);
+        }
+        let key = (ClipCacheKey::from_path(path)?, (first as u32, last as u32));
+        Ok(ClipSound {
+            audio: self.part_or_decode(key)?,
+            from: first * PART_GRID_SECONDS,
+            file_seconds,
+        })
+    }
+
+    fn part_or_decode(&self, key: (ClipCacheKey, Part)) -> Result<Arc<StereoAudio>, AudioError> {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(hit) = guard.touch(&key) {
@@ -711,7 +920,13 @@ impl DecodedClipCache {
             }
         }
 
-        let sound = decode_media_sound(path, self.target_sample_rate)?;
+        let (path, rate) = (&key.0.path, self.target_sample_rate);
+        let sound = if key.1 == WHOLE {
+            decode_media_sound(path, rate)?
+        } else {
+            let second = |step: u32| f64::from(step) * PART_GRID_SECONDS;
+            decode_media_sound_part(path, rate, (second(key.1.0), second(key.1.1)))?
+        };
         let decoded = Arc::new(sound.unwrap_or_else(|| StereoAudio {
             left: Vec::new(),
             right: Vec::new(),
@@ -729,13 +944,13 @@ impl DecodedClipCache {
     /// Looks up a previously cached entry by key without touching the filesystem.
     pub fn get_by_key(&self, key: &ClipCacheKey) -> Option<Arc<StereoAudio>> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.touch(key)
+        guard.touch(&(key.clone(), WHOLE))
     }
 
     /// Inserts a pre-decoded clip directly into the cache under `key`.
     pub fn insert(&self, key: ClipCacheKey, audio: Arc<StereoAudio>) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(key, audio);
+        guard.insert((key, WHOLE), audio);
     }
 
     /// Drops all cached clips and resets byte usage.

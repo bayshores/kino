@@ -54,6 +54,9 @@ const HELD_SKIP: [&str; 11] = [
     "the", "and", "for", "with", "from", "sound", "sounds", "effect", "effects", "sfx", "audio",
 ];
 
+/// The resolved op's note on the sounds it could not find; the edit moves it to the receipt.
+pub(crate) const LEFT_OUT: &str = "leftOut";
+
 /// place_sounds sent with `at` (the agent's form) or `from:"dna"` is resolved here.
 pub(crate) fn needs_resolving(op: &Value) -> bool {
     op.get("at").is_some_and(|at| !at.is_null()) || is_dna_op(op)
@@ -235,6 +238,21 @@ impl Library {
         kept
     }
 
+    /// Up to `count` effects closest to some words: those with a word of it, else one of each
+    /// near kind.
+    fn nearest_sounds(&self, text: &str, count: usize) -> Vec<&SoundEffectEntry> {
+        let mut found = self.search(text, 3.0).unwrap_or_default();
+        if found.is_empty() {
+            found = self
+                .nearest_kinds(text, count)
+                .iter()
+                .filter_map(|kind| self.search(kind, 3.0)?.first().copied())
+                .collect();
+        }
+        found.truncate(count);
+        found
+    }
+
     /// The library's kinds closest to some words (`nearestKinds`).
     fn nearest_kinds(&self, text: &str, count: usize) -> Vec<String> {
         let asked: Vec<String> = words(text)
@@ -392,6 +410,71 @@ fn held_sound_for<'a>(
         }
     }
     best.map(|(item, _)| item)
+}
+
+/// The built-in effects for some search words, best match first, and whether any has one of the
+/// words (else the nearest ones).
+pub(crate) fn library_sounds(
+    catalog: SoundLibraryCatalog,
+    search: &str,
+) -> (Vec<SoundEffectEntry>, bool) {
+    let library = Library { catalog };
+    match library.search(search, 60.0) {
+        None => (library.catalog.sounds, true),
+        Some(found) if found.is_empty() => {
+            let near = library.nearest_sounds(search, 5);
+            (near.into_iter().cloned().collect(), false)
+        }
+        Some(found) => (found.into_iter().cloned().collect(), true),
+    }
+}
+
+/// A sound place_sounds could not find: where it goes, what was asked and the refusal on its own.
+struct Missing {
+    at: f64,
+    asked: String,
+    text: String,
+}
+
+/// The receipt's words for the sounds left out: the nearest ones there are, and the call that
+/// places only those.
+fn left_out_text(library: Option<&Library>, scene: &str, missing: &[Missing]) -> String {
+    let mut said = Vec::new();
+    let mut again = Vec::new();
+    for miss in missing {
+        let near = library.map_or(Vec::new(), |lib| lib.nearest_sounds(&miss.asked, 3));
+        let names: Vec<String> = near
+            .iter()
+            .map(|s| crate::library_sounds::sound_line(s))
+            .collect();
+        said.push(format!(
+            "{} at {} (nearest: {})",
+            json!(miss.asked),
+            round2(miss.at),
+            names.join("; ")
+        ));
+        if let Some(first) = near.first() {
+            again.push(format!(
+                "{{at:{}, sound:\"sfx:{}\"}}",
+                round2(miss.at),
+                first.id
+            ));
+        }
+    }
+    let find = missing
+        .first()
+        .map(|m| {
+            format!(
+                " A real recording: library {{topic:\"inspire\", search:{}, kind:\"sounds\"}}.",
+                json!(m.asked)
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "not placed, no such sound: {}. Place only these: edit {{ops:[{{op:\"place_sounds\", scene:\"{scene}\", at:[{}]}}]}}.{find}",
+        said.join(", "),
+        again.join(", ")
+    )
 }
 
 /// The not_found answer (`missingSoundText`): nearest library kinds, then the sound finders filled
@@ -1056,6 +1139,7 @@ pub(crate) async fn resolve(
         None
     };
     let mut taken: HashSet<String> = HashSet::new();
+    let mut missing: Vec<Missing> = Vec::new();
     for entry in &entries {
         let mut at_value = entry.at.clone();
         let mut kind = entry.kind.clone();
@@ -1098,8 +1182,8 @@ pub(crate) async fn resolve(
         let file: MediaRecord;
         if let Some(wanted) = &entry.sound {
             let wanted = wanted.trim();
-            file = if is_library_id(wanted) {
-                run.library_media(wanted).await?
+            let found = if is_library_id(wanted) {
+                run.library_media(wanted).await
             } else {
                 run.media
                     .iter()
@@ -1117,7 +1201,15 @@ pub(crate) async fn resolve(
                         format!(
                             "place_sounds: no sound \"{wanted}\" in the media library. sfx:<id> (library sounds) or an imported file's name."
                         )
-                    })?
+                    })
+            };
+            file = match found {
+                Ok(found) => found,
+                Err(text) => {
+                    let asked = wanted.trim_start_matches("sfx:").to_string();
+                    missing.push(Missing { at, asked, text });
+                    continue;
+                }
             };
         } else {
             let Some(words_asked) = entry
@@ -1187,7 +1279,12 @@ pub(crate) async fn resolve(
                             .map(|lib| lib.nearest_kinds(&words_asked, 3))
                             .unwrap_or_default();
                         let search_on = crate::sound_search::search_on(run.svc);
-                        return Err(missing_sound_text(&words_asked, &nearest, search_on));
+                        missing.push(Missing {
+                            at,
+                            text: missing_sound_text(&words_asked, &nearest, search_on),
+                            asked: words_asked,
+                        });
+                        continue;
                     }
                 }
             };
@@ -1211,8 +1308,21 @@ pub(crate) async fn resolve(
         };
         sounds.push(run.sound_of(&file, ask).await);
     }
+    if sounds.is_empty()
+        && let [first, rest @ ..] = missing.as_slice()
+    {
+        return Err(if rest.is_empty() {
+            first.text.clone()
+        } else {
+            left_out_text(run.library(), &scene.id, &missing)
+        });
+    }
     let levels = crate::speech_measure::levels_of(svc, doc, &beds).await;
     let mut resolved = Map::new();
+    if !missing.is_empty() {
+        let text = left_out_text(run.library(), &scene.id, &missing);
+        resolved.insert(LEFT_OUT.into(), json!(text));
+    }
     resolved.insert("type".into(), json!("place_sounds"));
     resolved.insert("sceneId".into(), json!(scene.id));
     resolved.insert("sounds".into(), Value::Array(sounds));

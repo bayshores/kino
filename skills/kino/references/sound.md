@@ -6,9 +6,10 @@ Import a file first: `project {action:"import", file:"/absolute/path.m4a"}` answ
 
 - Sources: the person's files first, else kino's CC0 effects: `library {topic:"sounds", search:"whoosh"}`, then `project {action:"import", file:"sfx:<id>"}`.
 - Place each on an action the picture shows. `mediaStart` is when it plays (the action's frame, or 1-2 frames before a cut); give it `mediaSourceDuration` from the import.
-- library {topic:"sounds"} (no search) lists the cut's visible actions, a sound each; edit {ops:[{op:"place_sounds", at:["a2","a5"]}]} lands each on its frame, under the song by kind (impact 0 LU, whoosh 2, tap 5).
+- library {topic:"sounds", actions:true} lists the cut's visible actions, a sound each; edit {ops:[{op:"place_sounds", at:["a2","a5"]}]} lands each on its frame, under the song by kind (impact 0 LU, whoosh 2, tap 5).
 - `at:"all"`: each action on a song hit (3 frames; others listed), the song pumped under hits, swelled into the top one.
-- Past the limiter a new effect keeps its level; the song dips under it (8 dB at most, 0.2 s; receipt `peak:`). `under` ignores ducks.
+- Past the limiter a new effect comes down to the room the rest of the mix leaves at that moment (receipt `peak:`); the song is never cut for it. `under` ignores ducks.
+- A sound kino does not know is left out, the others are placed: the receipt names the nearest ids and the edit that places only the missing one.
 
 ```json
 {"op":"add_layer","layerType":"audio","name":"buzz","properties":{"src":"/api/media/<id>.mp3","mediaStart":3.2,"mediaSourceDuration":0.8,"volume":0.6}}
