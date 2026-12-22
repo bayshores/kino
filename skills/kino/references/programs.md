@@ -113,6 +113,7 @@ sheet beside the layer as it is now, and saves nothing in the project:
   The rest are V1, V2... with the most different first; one that a recent video used comes last.
 - `edit {op:"pick_variant", variant:"V7"}` puts it on the layer (`sheet:2` for an older sheet; the last 4
   are kept). Write tries with different materials and forces, not one idea with new numbers.
+- Whole ideas, before there is a layer: `look {mode:"variants", ideas:[{name, ops}]}` (ideas reference).
 - After a final render kino remembers its programs. `check` rule `seen_before` says when one has the
   code of a recent video's program, or looks close to it.
 

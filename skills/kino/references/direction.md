@@ -77,6 +77,7 @@ studied reference prints a `skeleton:` line (its shots, holds, fast runs and cha
 
 ## Sketch rounds
 
+- Ideas from your own sheet (`look {mode:"variants", ideas}`): `notes {action:"tries", ideas:["V1","V3"]}`.
 - One small call per treatment, kino builds each 6 s sketch on a fresh copy:
   `notes {action:"try", options:[{treatment:"A", song:"music:<id>", font:"<family>", move:"push"},
   {treatment:"B", song:"<title> by <artist>", move:"whip-pan"}, ...], seconds?}`. `song` is a

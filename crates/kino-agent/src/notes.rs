@@ -1820,6 +1820,23 @@ async fn action_tries(
         return Box::pin(action_pick(svc, project_id, input)).await;
     }
 
+    // Ideas of the newest sheet (`look {mode:"variants", ideas}`), shown to the person as clips.
+    let from_ideas;
+    let input = if input["ideas"].is_array() {
+        let entry = svc.store().get_project_readonly(project_id).await?;
+        let seconds = entry
+            .iter()
+            .flat_map(|e| &e.document.scenes)
+            .filter(|s| !s.is_component)
+            .map(|s| s.duration)
+            .fold(0.0, f64::max);
+        let data_dir = &svc.config().data_dir;
+        from_ideas = crate::idea_sheet::as_sketches(data_dir, project_id, seconds, input)?;
+        &from_ideas
+    } else {
+        input
+    };
+
     let no_explicit_choices = input.get("options").is_none()
         && input.get("variants").is_none()
         && input.get("pick").is_none()

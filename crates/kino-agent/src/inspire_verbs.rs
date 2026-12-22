@@ -487,7 +487,7 @@ pub(crate) async fn label_seen(
 }
 
 /// Where status goes next for this project (the original's buildNext): its step's call, else status.
-async fn build_next(
+pub(crate) async fn build_next(
     svc: &AgentService,
     caller: &CallerContext,
     project_id: &str,

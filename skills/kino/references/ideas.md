@@ -6,7 +6,22 @@ that comes from the material itself, and everything else serves it. How it moves
 dissolves, whole lines or word captions) comes from the references the person chose: write it
 as the style spec (the techniques reference), not from habit.
 
-Contents: Before you build · The story · The ideas · Copy · What check flags
+Contents: Sketch several · Before you build · The story · The ideas · Copy · What check flags
+
+## Sketch several, on real frames
+
+`look {mode:"variants", ideas:[{name, ops}]}` draws 2 to 8 ideas, each as a small edit on its own
+copy of the project (an empty one is fine); nothing is saved. `next:` asks for it after the brief.
+
+- An idea is something that **happens** to this subject, not a style: "the bell's first note shakes
+  the rust off the word", not "gritty kinetic type". If the name fits another video, drop it.
+- Each gets another cause, material, viewpoint and use of time. Four versions of letters breaking
+  apart is one idea. `next:` deals four angles per project and two more with every sheet.
+- Sketch the moment itself, 2 to 4 s, with the real words and any real footage: words or clip
+  first, then `add_animation {effect:"program", code}`. Leave out logos, captions and the rest.
+- Reading the sheet: say what each row shows with its name covered. The sheet says which rows
+  hardly move and which repeat a recent video. Take the winner further (`look {mode:"variants",
+  layer, programs}` on it), then plan the video around it.
 
 ## Before you build
 
@@ -16,7 +31,7 @@ Contents: Before you build · The story · The ideas · Copy · What check flags
    words are in none of them.
 2. Read the material for the one thing only this product has: its own screen, its own log, a
    real number, a real moment, a quirk in its name.
-3. Pick **one** idea below (or your own from the material) and save it on the brief:
+3. Pick **one** idea (from your sheet, or the list below for a product film) and save it on the brief:
    `notes {action:"brief", fields:{idea:{text:"the lock screen tells it", by:"guessed"}}}`.
    Saving only the idea keeps a confirmed brief confirmed; every stop shows it as `Idea:`, so
    the person can say no to it early.
@@ -85,22 +100,18 @@ keep one as a motif.
 "Say goodbye to X" copy. Build: one framing, held, and the change happens in place (a cut or a
 wipe across the same image). No labels needed when the change is visible.
 
-**8. One to many.** One case scales (one camera to all of them, one user to a team). Replaces:
-a grid of icons. Build: start full frame on the one, then scale it down into its place among
-the many (a `group` with a scale animation); the others are real items, not placeholders.
-
-**9. The name's own quirk.** The name has a joke or a mark (a crossed-out word, a lowercase
+**8. The name's own quirk.** The name has a joke or a mark (a crossed-out word, a lowercase
 style, a pun). Replaces: a logo sting with a glow. Build: set the name exactly as the repo or
 brand writes it, and make the quirk the end card's only motion (the strike lands with a hard
 cut, the missing letter drops out).
 
-**10. Real footage, held.** There is footage that is good on its own. Replaces: a title
+**9. Real footage, held.** There is footage that is good on its own. Replaces: a title
 centered over a blur of the same video, with nothing else designed. Build: let the shot run
 sharp for a full beat; put text where the picture leaves room (a dim if contrast needs help),
 or cut to the text on its own. A designed depth blur (sharp floating clips or type in front of a
 blurred scene) is a different technique: use it when the references do.
 
-**11. Their own words.** The person or a user said something good (their message, a review,
+**10. Their own words.** The person or a user said something good (their message, a review,
 an issue comment). Replaces: invented testimonials and slogans. Build: their sentence, set
 plainly, attributed as it was given; it is the line the video is built around.
 

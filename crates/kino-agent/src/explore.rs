@@ -49,20 +49,20 @@ const DRAW_LIMIT: Duration = Duration::from_secs(20);
 
 const GRID: (usize, usize) = (24, 14);
 /// The most a cell of the frame may change (0 to 1) for a try to count as doing nothing.
-const NOTHING: f32 = 0.006;
+pub(crate) const NOTHING: f32 = 0.006;
 /// Two tries closer than this share of what they do to the layer are one look.
-const COPY: f32 = 0.12;
+pub(crate) const COPY: f32 = 0.12;
 
 /// Sheets kept to pick from: the newest of a project, and over all projects.
 const SHEETS_KEPT: usize = 4;
 const FILES_MOST: usize = 40;
 const BYTES_MOST: u64 = 32 * 1024 * 1024;
 
-fn bad(text: impl Into<String>) -> AgentError {
+pub(crate) fn bad(text: impl Into<String>) -> AgentError {
     AgentError::InvalidInput(text.into())
 }
 
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     match line.char_indices().nth(200) {
         Some((at, _)) => format!("{}...", &line[..at]),
@@ -361,14 +361,14 @@ fn asked_times(input: &Value, scene: &Scene) -> Result<Option<Vec<f64>>, AgentEr
 
 /// Frames of one document at every moment drawn so far.
 #[derive(Default)]
-struct Drawn {
-    frames: Vec<RgbaFrameBuffer>,
-    features: Vec<f32>,
-    problem: Option<String>,
+pub(crate) struct Drawn {
+    pub frames: Vec<RgbaFrameBuffer>,
+    pub features: Vec<f32>,
+    pub problem: Option<String>,
 }
 
 /// The largest mean change in any cell of the frame, over the moments both have.
-fn most_changed(a: &Drawn, b: &Drawn) -> f32 {
+pub(crate) fn most_changed(a: &Drawn, b: &Drawn) -> f32 {
     let (columns, rows) = GRID;
     let mut most = 0.0_f32;
     for (a, b) in a.frames.iter().zip(&b.frames) {
@@ -394,7 +394,7 @@ fn most_changed(a: &Drawn, b: &Drawn) -> f32 {
 }
 
 /// Every pixel nearly one color, in every frame.
-fn flat(drawn: &Drawn) -> bool {
+pub(crate) fn flat(drawn: &Drawn) -> bool {
     drawn.frames.iter().all(|frame| {
         (0..3).all(|c| {
             let (low, high) = frame
@@ -410,7 +410,7 @@ fn flat(drawn: &Drawn) -> bool {
     })
 }
 
-fn draw_into(
+pub(crate) fn draw_into(
     drawn: &mut Drawn,
     compositor: &mut GpuCompositor,
     media: &StageMedia,
@@ -474,7 +474,7 @@ struct Job {
 }
 
 /// Columns and tile size of a sheet of `groups` rows of `times` tiles that stays in one page.
-fn sheet_plan(groups: usize, times: usize, aspect: f64, edge: u32) -> (usize, u32, u32) {
+pub(crate) fn sheet_plan(groups: usize, times: usize, aspect: f64, edge: u32) -> (usize, u32, u32) {
     let mut best = (times, 0_u32, 0_u32);
     for across in 1..=groups {
         let columns = across * times;
@@ -497,7 +497,7 @@ fn sheet_plan(groups: usize, times: usize, aspect: f64, edge: u32) -> (usize, u3
 }
 
 /// The try furthest from everything already placed comes next, starting from the layer as it is.
-fn most_different_first(now: &[f32], tries: &[&[f32]]) -> Vec<usize> {
+pub(crate) fn most_different_first(now: &[f32], tries: &[&[f32]]) -> Vec<usize> {
     let mut near: Vec<f32> = tries.iter().map(|t| apart(t, now)).collect();
     let mut order = Vec::with_capacity(tries.len());
     while order.len() < tries.len() {
@@ -707,6 +707,7 @@ impl Job {
                         variant: format!("V{}", n + 1),
                         label: made.label.clone(),
                         op: made.op.clone(),
+                        ops: Vec::new(),
                     })
                     .collect(),
             },
@@ -1018,31 +1019,34 @@ fn check_ranges(entries: &[Entry], current: &Current) -> Result<(), AgentError> 
 // ---- kept sheets and the pick ---------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct KeptTry {
-    variant: String,
-    label: String,
+pub(crate) struct KeptTry {
+    pub variant: String,
+    pub label: String,
     /// The engine op that puts it on the layer.
-    op: Value,
+    pub op: Value,
+    /// A whole idea (`idea_sheet`): the edit ops that build it. Empty for a program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Sheet {
-    sheet: u64,
-    rev: u64,
-    scene: String,
-    layer: String,
-    variants: Vec<KeptTry>,
+pub(crate) struct Sheet {
+    pub sheet: u64,
+    pub rev: u64,
+    pub scene: String,
+    pub layer: String,
+    pub variants: Vec<KeptTry>,
 }
 
 fn sheets_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("program-variants")
 }
 
-fn sheets_file(data_dir: &Path, project_id: &str) -> PathBuf {
+pub(crate) fn sheets_file(data_dir: &Path, project_id: &str) -> PathBuf {
     sheets_dir(data_dir).join(format!("{project_id}.json"))
 }
 
-fn read_sheets(file: &Path) -> Vec<Sheet> {
+pub(crate) fn read_sheets(file: &Path) -> Vec<Sheet> {
     std::fs::read(file)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -1050,7 +1054,11 @@ fn read_sheets(file: &Path) -> Vec<Sheet> {
 }
 
 /// Saves a sheet as the project's newest and gives its number.
-fn keep_sheet(data_dir: &Path, project_id: &str, mut sheet: Sheet) -> Result<u64, AgentError> {
+pub(crate) fn keep_sheet(
+    data_dir: &Path,
+    project_id: &str,
+    mut sheet: Sheet,
+) -> Result<u64, AgentError> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let file = sheets_file(data_dir, project_id);

@@ -1949,6 +1949,16 @@ pub(crate) fn next_move(
                         let call = json!({ "tool": order.tool, "input": order.input });
                         return (order.step, Some(call));
                     }
+                    // Its own ideas first: the sketches the person picks from are the best of them.
+                    if let Some((step, call)) = crate::idea_sheet::sketch_step(state, video.doc) {
+                        return (step, Some(call));
+                    }
+                    if let Some(call) = crate::idea_sheet::show_call(state) {
+                        return (
+                            "show the ideas worth building to the person as clips, for them to pick in kino".into(),
+                            Some(call),
+                        );
+                    }
                     return (
                         "build 3 contrasting 6s sketches for the person to pick in kino".into(),
                         Some(
@@ -2059,8 +2069,17 @@ pub(crate) fn next_move(
             .into_iter()
             .next()
     {
+        // The stories are written from ideas already seen on real frames, not before them.
+        let written = order.tool == "notes" && !built;
+        let ideas = written.then(|| crate::idea_sheet::sketch_step(state, video.doc));
+        if let Some((step, call)) = ideas.flatten() {
+            return (step, Some(call));
+        }
         let call = json!({ "tool": order.tool, "input": order.input });
         return (order.step, Some(call));
+    }
+    if !built && let Some((step, call)) = crate::idea_sheet::sketch_step(state, video.doc) {
+        return (step, Some(call));
     }
     // The material against the story, before planning.
     if let Some((step, call)) = video.doc.and_then(|doc| {
@@ -2915,8 +2934,27 @@ mod tests {
             },
             Some("board"),
         );
-        assert!(sketch_step.contains("sketches"), "{sketch_step}");
-        assert_eq!(sketch_call.unwrap()["input"]["auto"], true);
+        // Its own ideas come first: a sheet of them, then the ones worth showing as clips.
+        assert!(sketch_step.contains("sketch 4 ideas"), "{sketch_step}");
+        let ideas = sketch_call.unwrap();
+        assert_eq!(ideas["input"]["ideas"].as_array().map(Vec::len), Some(4));
+        let mut with_ideas = with_refs.clone();
+        with_ideas.extra.insert(
+            "ideas".into(),
+            json!({ "sheet": 1, "variants": ["V1", "V2", "V3", "V4"] }),
+        );
+        let (_, show) = next_move(
+            &with_ideas,
+            &Video {
+                doc: Some(&empty_doc),
+                picture: &crate::order::NoFiles,
+            },
+            Some("board"),
+        );
+        assert_eq!(
+            show.unwrap()["input"],
+            json!({ "action": "tries", "kind": "sketch", "ideas": ["V1", "V2", "V3"] })
+        );
 
         // Waiting sketch round steers to waiting for the person's pick in kino.
         let mut with_waiting_sketch = with_refs.clone();
@@ -3035,7 +3073,7 @@ mod tests {
         assert_eq!(wait_call["input"]["action"], "wait");
         assert_eq!(wait_call["input"]["id"], "S1");
 
-        // Once sound direction is picked, moves on to A/B/C visual sketches.
+        // Once sound direction is picked, moves on to its own ideas.
         state.extra.insert(
             "tries".into(),
             json!([{ "id": "S1", "kind": "sound", "status": "picked", "pick": "A" }]),
@@ -3048,8 +3086,8 @@ mod tests {
             },
             Some("board"),
         );
-        assert!(sketch_step.contains("sketches"), "{sketch_step}");
-        assert_eq!(sketch_call.unwrap()["input"]["kind"], "sketch");
+        assert!(sketch_step.contains("sketch 4 ideas"), "{sketch_step}");
+        assert_eq!(sketch_call.unwrap()["tool"], "look");
     }
 
     #[test]

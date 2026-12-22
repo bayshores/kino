@@ -13,10 +13,11 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
    Create/open the project and import every video clip and audio file (`project {action:"import"}`). Call `status`, `notes {action:"brief", ask:"<their request>"}`, and `look {mode:"source"}` to read the Pre-Action Cheat Sheet: usable non-static clip spans, safe-zone framing hints, spoken word boundaries, and guaranteed-contrast palette/font tokens before placing a single layer.
 2. **Study 2 vetted references into `RefDna`**
    Search (`library {topic:"inspire", search:"..."}`), skip `doubt:` and `same frames` slop, and save 2 high-`richnessScore` references (`name:"save yt:..."` or a local file `name:"save /abs/path/edit.mp4"`). Saving runs a single 7-signal Vision + Oklab + OCR ink + serialized audio/CLAP pass and prints a compact `RefDna` readout ([inspire](references/inspire.md)).
-3. **Fit music, pitch directions or 3 short sketches, then wait for approval**
-   Run `edit {ops:[{op:"fit_music", layer:"<music>"}]}` first whenever music is imported (prefer one clean unbroken stretch or phrase-locked 4-bar cuts; never write Python scripts to guess song timestamps or chop mid-vocal). Run `notes {action:"tries", kind:"sound"}` to audition 3 audio directions by ear, or `notes {action:"tries", kind:"sketch", auto:true}` to build 3 contrasting 6s sketches (varying narrative form, palette polarity, open-foundry fonts, and transitions). Save the storyboard (`edit {ops:[{op:"board", ...}]}`) and ask `notes {action:"checkpoint", id:"board"}` when `Settings -> Stops` requires it, then **wait for the person's pick or approval** (`notes {action:"wait", id:"..."}`) in kino or chat before building the full cut.
-4. **Build the full cut in 1-call DNA transfer ops**
-   Compile all imported footage directly from `RefDna` in one `edit`, then refine with surgical 1-call transfers:
+3. **Sketch 4 ideas with nothing in common, before any plan**
+   The first idea is the one every other video has. `look {mode:"variants", ideas:[{name, ops}, ...]}` draws 2 to 8 whole ideas side by side, five moments each, and saves nothing: each is its words or footage plus a GPU program you write ([programs](references/programs.md)). `next:` deals angles for this project (what causes it, where the viewer stands, what time does, what the words are made of): follow them, they keep you off your habits. Read each row as a stranger: keep the one you would describe to a friend, sketch again when there is none ([ideas](references/ideas.md)). `notes {action:"tries", ideas:["V1","V3"]}` shows 2 to 4 to the person as clips; `edit {op:"pick_variant", variant:"V1"}` builds one.
+   With music, first `edit {ops:[{op:"fit_music", layer:"<music>"}]}` (one clean stretch or phrase-locked 4-bar cuts), and `notes {action:"tries", kind:"sound"}` to audition 3 directions. When `Settings -> Stops` asks for it, save the storyboard (`{op:"board"}`), ask `notes {action:"checkpoint", id:"board"}` and wait (`notes {action:"wait", id}`).
+4. **Build the idea, then the cut around it**
+   Build the picked idea first: it is the video, the rest serves it. A film of type or one plain shot needs none of the ops below. Compile imported footage from `RefDna` in one `edit`, then refine:
    - `compose {from:"dna", ref, footage:[...]}`: pacing arc, unused-clip casting, `colorSpace:"linear-hdr"` + optical finish, camera curves, optical transitions, J/L-cuts, kinetic type, and layered SFX.
    - `color_match {to:"dna", optics:true}` (alias `match_color`): Oklab 3-band grade with <=8 deg skin protection plus `linear-hdr` grain, halation, and highlight rolloff.
    - `set_font {from:"dna"}`: ink-matched open-foundry pair from `assets/foundry-fonts.json` (rotating away from recent projects).
@@ -29,8 +30,8 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 ```json
 {"tool":"notes","action":"brief","ask":"30s launch film from my app clips and track"}
 {"tool":"library","topic":"inspire","name":"save yt:tgEWNHVbk3U"}
-{"tool":"notes","action":"try","auto":true}
-{"tool":"look","mode":"try"}
+{"tool":"look","mode":"variants","ideas":[{"name":"the word rusts off the wall","ops":[{"op":"add_layer","layerType":"text","name":"word","properties":{"text":"TIDE","x":160,"y":330,"width":1600,"height":420,"fontSize":380}},{"op":"add_animation","layer":"word","effect":"program","code":"<WGSL>"}]},{"name":"<another>","ops":["<its ops>"]}]}
+{"tool":"edit","ops":[{"op":"pick_variant","variant":"V1"}]}
 {"tool":"edit","ops":[{"op":"compose","from":"dna","ref":"yt:tgEWNHVbk3U","footage":["M1","M2","M3"]},{"op":"color_match","to":"dna","optics":true},{"op":"set_font","from":"dna"},{"op":"place_sounds","from":"dna"}]}
 {"tool":"check","fix":"auto"}
 {"tool":"look","mode":"versus"}
@@ -46,7 +47,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 | `status` | Project outline, Pre-Action Cheat Sheet, `direction:`, `step:`, plan, and inbox. Call first. |
 | `edit {ops}` | Every change as a list of `{op, ...}` saved in one revision (DNA transfer, layers, FX, audio). |
 | `check` | Objective physical, legibility, contrast, and sync defects with fix ops; `{fix:"auto"}` repairs safely. |
-| `look` | Real frames: `review`, `versus` (DNA deltas), `try`, `source`, `reference`, `sheet`, `changed`, `zoom`, `motion`. |
+| `look` | Real frames: `review`, `versus` (DNA deltas), `variants` (whole `ideas`, or programs on a layer), `try`, `source`, `reference`, `sheet`, `changed`, `zoom`, `motion`. |
 | `inspect {targets}` | Exact non-default fields, cues, cuts, or speech spans for up to 10 targets at once. |
 | `render` | Export MP4/GIF/WebM/MOV/PNG/Lottie: `{action:"start", quality:"final", out:"<abs dir>", wait:true}`. |
 | `library` | `inspire` (`RefDna`, shorts, YouTube SFX), `op` (fields), `fonts`, `moves`, `blocks`, `soundtrack`, `footage`, `guide`. |
@@ -76,7 +77,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 ## First-Try Right checklist
 
 - Imported all clips and audio before sketching or composing (`look {mode:"source"}` shows every clip).
-- Studied 2 vetted references (no `doubt:` or `same frames` slop) and inspected `look {mode:"try"}` before building.
+- Studied 2 vetted references (no `doubt:` or `same frames` slop) and compared at least 4 ideas as frames before building.
 - Applied `colorSpace:"linear-hdr"`, Oklab grade + optics (`color_match {to:"dna", optics:true}`), ink-matched open-foundry fonts (`set_font {from:"dna"}`), and CLAP-matched SFX (`place_sounds {from:"dna"}`).
 - Reviewed `look {mode:"review"}` and `look {mode:"versus"}` and cleared all objective `check` defects before final export.
 

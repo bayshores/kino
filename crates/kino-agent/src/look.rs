@@ -688,6 +688,19 @@ pub async fn handle_look(
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
+    if mode == "variants" && !input["ideas"].is_null() {
+        let look = crate::idea_sheet::look_ideas(
+            svc,
+            caller,
+            (&project_id, rev, doc),
+            &scene,
+            &state,
+            input,
+        );
+        let mut answer = Box::pin(look).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "variants" && !(input["programs"].is_null() && input["layer"].is_null()) {
         let look = crate::explore::look_programs(svc, &project_id, rev, doc, &scene, &codes, input);
         let mut answer = Box::pin(look).await?;

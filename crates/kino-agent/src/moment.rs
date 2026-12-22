@@ -15,6 +15,7 @@ const SMALLEST_SHARE: f64 = 0.02;
 
 /// The moment that still has no move of its own.
 pub(crate) struct PlainMoment {
+    pub project: String,
     /// The layer's code, or its name when it has none.
     pub layer: String,
     pub from: f64,
@@ -24,12 +25,11 @@ pub(crate) struct PlainMoment {
 impl PlainMoment {
     /// The call that tries programs on it.
     pub fn call(&self) -> String {
-        let idea = |name: &str| json!({ "name": name, "code": "<WGSL: library {topic:\"effects\", name:\"program\"}>" });
-        let input = json!({
-            "mode": "variants",
-            "layer": self.layer,
-            "programs": [idea("<one idea>"), idea("<another material>")],
-        });
+        let programs: Vec<serde_json::Value> = crate::idea_sheet::angles(&self.project, 0, 3)
+            .into_iter()
+            .map(|angle| json!({ "name": format!("<what it does, in one line: {angle}>"), "code": "<WGSL: library {topic:\"effects\", name:\"program\"}>" }))
+            .collect();
+        let input = json!({ "mode": "variants", "layer": self.layer, "programs": programs });
         format!("look {input}")
     }
 
@@ -144,6 +144,7 @@ pub(crate) fn plain_moment(
         .max_by(|(a, _), (b, _)| (rank(a).cmp(&rank(b))).then(area(a).total_cmp(&area(b))))?;
     let code = crate::refs::code_of(&layer.id, codes);
     Some(PlainMoment {
+        project: doc.id.clone(),
         layer: code.unwrap_or(&layer.id).to_string(),
         from,
         to,

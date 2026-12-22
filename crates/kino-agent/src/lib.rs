@@ -63,6 +63,7 @@ mod glyph_fallback;
 mod heard_speech;
 mod heroes;
 pub mod history;
+mod idea_sheet;
 pub mod inspect;
 mod inspect_lists;
 pub mod inspire;

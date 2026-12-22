@@ -1387,6 +1387,8 @@ pub async fn handle_edit(
     };
 
     let project_id = resolve_project_id(svc, &effective_input, caller)?;
+    let effective_input =
+        crate::idea_sheet::with_picked_ops(&svc.config().data_dir, &project_id, effective_input);
     let entry = svc
         .store()
         .get_project(&project_id)
