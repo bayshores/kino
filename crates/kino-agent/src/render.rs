@@ -1578,7 +1578,7 @@ async fn action_queue(
         .get("out")
         .or_else(|| input.get("path"))
         .and_then(Value::as_str)
-        .map(|raw| ensure_output_extension(PathBuf::from(raw), format))
+        .map(|raw| output_file(PathBuf::from(raw), format, &doc.name))
         .unwrap_or_else(|| {
             renders_dir.join(format!(
                 "{project_id}-r{rev}-{job_id}.{}",
@@ -1842,6 +1842,10 @@ async fn action_queue(
     });
     svc.emit_event(queued_event.clone());
 
+    // A folder that does not exist yet is made now, after any approval.
+    if let Some(folder) = options.output_path.parent() {
+        fs::create_dir_all(folder)?;
+    }
     let export_job = ExportJob::new(job_id.clone(), Arc::clone(&doc), scene.id.clone(), options);
     let cancel_handle = export_job.cancellation.clone();
     let notify = Arc::new(tokio::sync::Notify::new());
@@ -2484,17 +2488,17 @@ fn mix_scene_audio(
     Ok(Some(loudness))
 }
 
-fn ensure_output_extension(mut path: PathBuf, format: ExportOutputFormat) -> PathBuf {
-    let ext = format.extension();
-    if !matches!(format, ExportOutputFormat::PngSequenceDir)
-        && !path.is_dir()
-        && path.extension().is_none()
-        && path.file_name().is_some()
-        && !ext.is_empty()
+/// Where `out` puts the render. A folder (one that exists, or a path with no extension) gets a
+/// file inside it named after the project; a path with an extension is that file.
+fn output_file(path: PathBuf, format: ExportOutputFormat, project: &str) -> PathBuf {
+    if matches!(format, ExportOutputFormat::PngSequenceDir)
+        || (!path.is_dir() && path.extension().is_some())
     {
-        path.set_extension(ext);
+        return path;
     }
-    path
+    let name = crate::scene_ops::slug(project);
+    let name = if name.is_empty() { "video" } else { &name };
+    path.join(format!("{name}.{}", format.extension()))
 }
 
 #[cfg(test)]
@@ -2814,46 +2818,28 @@ mod tests {
     }
 
     #[test]
-    fn ensure_output_extension_appends_missing_ext_and_keeps_explicit_ext() {
+    fn out_is_a_folder_unless_it_names_a_file() {
+        let mp4 = ExportOutputFormat::Mp4;
+        let file = |out: &str| output_file(PathBuf::from(out), mp4, "Last Light");
+        assert_eq!(file("/tmp/x/out"), PathBuf::from("/tmp/x/out/last-light.mp4"));
+        assert_eq!(file("/tmp/x/out/"), PathBuf::from("/tmp/x/out/last-light.mp4"));
+        assert_eq!(file("/tmp/x/cut.mov"), PathBuf::from("/tmp/x/cut.mov"));
+        // An existing folder is a folder, whatever its name looks like.
+        let dir = std::env::temp_dir().join(format!("kino-out-{}.v2", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
         assert_eq!(
-            ensure_output_extension(PathBuf::from("pulse-teaser"), ExportOutputFormat::Mp4),
-            PathBuf::from("pulse-teaser.mp4")
+            output_file(dir.clone(), mp4, ""),
+            dir.join("video.mp4")
         );
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
-            ensure_output_extension(
-                PathBuf::from("/tmp/my.dir/pulse-teaser"),
-                ExportOutputFormat::Mp4
-            ),
-            PathBuf::from("/tmp/my.dir/pulse-teaser.mp4")
-        );
-        assert_eq!(
-            ensure_output_extension(
-                PathBuf::from("/tmp/pulse-teaser.mov"),
-                ExportOutputFormat::Mp4
-            ),
-            PathBuf::from("/tmp/pulse-teaser.mov")
-        );
-        assert_eq!(
-            ensure_output_extension(
-                PathBuf::from("/tmp/pulse-teaser.mp4"),
-                ExportOutputFormat::Mp4
-            ),
-            PathBuf::from("/tmp/pulse-teaser.mp4")
-        );
-        assert_eq!(
-            ensure_output_extension(
+            output_file(
                 PathBuf::from("/tmp/frames"),
-                ExportOutputFormat::PngSequenceDir
+                ExportOutputFormat::PngSequenceDir,
+                "a"
             ),
             PathBuf::from("/tmp/frames")
         );
-        let dir = std::env::temp_dir().join(format!("kino-ext-dir-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        assert_eq!(
-            ensure_output_extension(dir.clone(), ExportOutputFormat::Mp4),
-            dir
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -11254,6 +11254,60 @@ done
     }
 
     #[tokio::test]
+    async fn a_programs_default_name_and_layer_scope_the_animation_name() {
+        let _guard = perf_gate().read().await;
+        let ws = TempWorkspace::new("program-names");
+        let svc = ws.service();
+        let caller = CallerContext::for_channel("test");
+        let pid = create_sample_project(&svc, "Program Names").await;
+        let code = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+        let edit = |ops: Value| {
+            svc.call(
+                ToolVerb::Edit,
+                json!({ "project": pid, "ops": ops }),
+                caller.clone(),
+            )
+        };
+        let added = edit(json!([
+            { "op": "add_text", "id": "bot6", "name": "bot6 word", "text": "Six" },
+            { "op": "add_text", "id": "top1", "name": "top1 word", "text": "One" },
+            { "op": "add_animation", "layer": "bot6", "effect": "program", "code": code },
+            { "op": "add_animation", "layer": "top1", "effect": "program", "code": code },
+            // The effect's own name, which both layers' programs answer to.
+            { "op": "update_animation", "layer": "bot6", "animation": "program", "properties": { "duration": 1.5 } }
+        ]))
+        .await
+        .expect("add");
+        assert!(added.ok, "{}", added.text);
+        let later = edit(json!([
+            { "op": "update_animation", "layer": "top1", "animation": "program", "properties": { "duration": 2 } }
+        ]))
+        .await
+        .expect("update");
+        assert!(later.ok, "{}", later.text);
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let programs: Vec<(String, f64)> = entry.document.scenes[0]
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.animations)
+            .map(|a| serde_json::to_value(a).unwrap())
+            .map(|a| (a["name"].as_str().unwrap().to_string(), a["duration"].as_f64().unwrap()))
+            .collect();
+        assert_eq!(
+            programs,
+            [
+                ("bot6 program".to_string(), 1.5),
+                ("top1 program".to_string(), 2.0)
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn refs_short_codes_layer_job_and_gone_tracking() {
         let _guard = perf_gate().read().await;
         let ws = TempWorkspace::new("refs");

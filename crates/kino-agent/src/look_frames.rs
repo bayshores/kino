@@ -780,7 +780,13 @@ impl<'a> LookAt<'a> {
         let raw = self.text("anim").ok_or_else(|| {
             bad("strip needs anim (an animation name, code, or layer.kind such as cta.in).")
         })?;
-        let id = self.resolve(raw, RefKind::Animation)?;
+        let layer = match self.text("layer") {
+            Some(layer) => Some(self.resolve(layer, RefKind::Layer)?),
+            None => None,
+        };
+        let id = RefResolver::new(self.doc, self.codes)
+            .resolve_animation(raw, layer.as_deref())
+            .map_err(|e| AgentError::NotFound(e.message))?;
         let objects = document_objects(self.doc);
         let (scene, layer, animation, _, offset) = objects
             .animations

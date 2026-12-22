@@ -851,7 +851,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
                         ),
                         ("job", str_prop()),
                         ("wait", bool_prop_desc("Wait for checked files")),
-                        ("out", str_prop_desc("Absolute folder")),
+                        ("out", str_prop_desc("Absolute folder or file")),
                         ("project", str_prop()),
                     ],
                     &[],

@@ -3,7 +3,8 @@
 Contents: Render ladder and queue (batch exports: workspace reference)
 
 Videos and stills come from `render` (the person sees each job in the dashboard). `out` is an
-absolute folder (the `kino` command resolves a relative one or `~`).
+absolute folder; the file in it is named after the project. A path with an extension (`.../cut.mp4`) is
+the file itself. The `kino` command resolves a relative path or `~`.
 
 ## Render ladder and queue
 
