@@ -1565,6 +1565,8 @@ pub fn role_str(role: Option<LayerRole>) -> Option<&'static str> {
         LayerRole::Decor => "decor",
         LayerRole::Background => "background",
         LayerRole::Ui => "ui",
+        LayerRole::Music => "music",
+        LayerRole::Sfx => "sfx",
     })
 }
 

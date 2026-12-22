@@ -4,12 +4,14 @@
 pub mod auto_fix;
 pub mod catalog;
 pub mod check_view;
+mod flashing;
 pub mod flow;
 pub mod made_share;
 pub mod pixels;
 pub mod programs;
 pub mod rules;
 pub mod script_motion;
+mod seen;
 pub mod signatures;
 pub mod techniques;
 pub mod types;

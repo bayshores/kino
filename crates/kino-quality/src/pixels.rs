@@ -11,6 +11,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
+use crate::flashing::{Cells, flashes_in};
 use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
 use crate::types::{
@@ -872,6 +873,13 @@ pub fn check_contrast(
             .iter()
             .copied()
             .filter(|idx| view.inside_share(box_at(item, *idx)) >= 0.5)
+            // Under a layer that fills the frame it is only judged if it still shows.
+            .filter(|&idx| {
+                programmed(idx)
+                    || !crate::seen::buried(view, item, idx)
+                    || drawn_contrast(view, provider, item, &req.hide, idx)
+                        .is_some_and(|seen| seen.is_some())
+            })
             .partition(|&idx| programmed(idx));
         let halo = halo_of(item, view.drawn_size(item));
 
@@ -1201,6 +1209,8 @@ fn program_text_contrast(
     let two = |ratio: f64| (ratio * 100.0).round() / 100.0;
     let mut hint = "Change the program's colors where the letters are, or the picture behind them, until the text stands out.";
     let (idx, message, measured) = match ratios.max_by(|a, b| a.1.total_cmp(&b.1)) {
+        // Drawn only for a program to read, which shows nothing of it as text.
+        None if crate::seen::feeds_a_program(view, item) => return None,
         None => (
             seen.first()?.0,
             format!(
@@ -1265,10 +1275,13 @@ fn clear_stretches(moments: &[usize], reads: &[usize]) -> impl Iterator<Item = (
 // 2. flashing
 // ============================================================================
 
+/// Tiny pictures say where to look; [`FLASH_FINE`] is wide enough for moving texture to average out.
 pub(crate) const FLASH_WIDTH: u32 = 96;
+pub(crate) const FLASH_FINE: u32 = 384;
 const FLASH_FRAMES: usize = 90;
 const FLASH_STEP: f64 = 0.1;
-pub(crate) const FLASH_AREA: f64 = 0.028;
+/// Layers under this share of the frame are too small to flash dangerously.
+const FLASH_AREA: f64 = 0.028;
 pub(crate) const MAX_FLASHES: usize = 3;
 
 /// Counts opposite luminance transitions of `>= 0.10` where the darker side is `< 0.80` (WCAG 2.3.1).
@@ -1332,107 +1345,34 @@ pub struct FlashSpan {
     pub item_id: String,
     pub from: f64,
     pub to: f64,
-    /// The most flashes any pixel makes in one second.
+    /// Where its worst second starts.
+    pub second: f64,
+    /// The most flashes any part makes in that second.
     pub worst: usize,
-    /// The share of the picture flashing more than [`MAX_FLASHES`] times a second.
+    /// The share of the picture that flashes in it.
     pub share: f64,
+    /// The box around that part, as shares of the picture: left, top, right, bottom.
+    pub place: [f64; 4],
 }
 
-/// One stretch of frames that flashes, in ticks of the frames' clock.
-pub(crate) struct Flashes {
-    /// The first and last change in it.
-    pub from: usize,
-    pub to: usize,
-    /// The middle of the second most of the picture flashes in.
-    pub peak: usize,
-    /// The most flashes a pixel makes in the second around the peak.
-    pub worst: usize,
-    /// The share of the picture flashing at the peak.
-    pub share: f64,
-}
-
-/// Every stretch where, inside one second, more than [`FLASH_AREA`] of the picture makes more than
-/// [`MAX_FLASHES`] flashes. Each frame comes with its place on a clock of `rate` ticks a second.
-pub(crate) fn flashes_in(frames: &[(usize, &RgbaFrame)], rate: f64) -> Vec<Flashes> {
-    /// The second that starts at a tick: its flashing pixels, the most flashes one of them makes,
-    /// and the first and last change that count.
-    #[derive(Clone, Default)]
-    struct Second {
-        pixels: u32,
-        most: usize,
-        from: usize,
-        to: usize,
+impl FlashSpan {
+    /// The worst second and where, such as `12% of the frame (x 0-640, y 0-360) from 3.2s`.
+    fn told(&self, view: &CheckView) -> String {
+        let [left, top, right, bottom] = self.place;
+        let share = (self.share * 100.0).round();
+        let place = if share >= 95.0 {
+            String::new()
+        } else {
+            format!(
+                " (x {:.0}-{:.0}, y {:.0}-{:.0})",
+                left * view.width,
+                right * view.width,
+                top * view.height,
+                bottom * view.height
+            )
+        };
+        format!("{share}% of the frame{place} from {}s", sec(self.second))
     }
-    let (Some((start, first)), Some((end, _))) = (frames.first(), frames.last()) else {
-        return Vec::new();
-    };
-    let pixel_count = (first.width * first.height).max(1);
-    let second = rate as usize;
-    // Changes of brightness in the fewest flashes that are too many.
-    let too_many = (MAX_FLASHES + 1) * 2;
-    let mut seconds = vec![Second::default(); end - start + 1];
-    let mut values = vec![0.0_f64; frames.len()];
-    for px in 0..pixel_count {
-        let (x, y) = (px % first.width, px / first.width);
-        let color = first.pixel(x, y);
-        if frames.iter().all(|(_, frame)| frame.pixel(x, y) == color) {
-            continue;
-        }
-        for (value, (_, frame)) in values.iter_mut().zip(frames) {
-            let p = frame.pixel(x, y);
-            *value = luminance([p[0], p[1], p[2]]);
-        }
-        let changes: Vec<usize> = luminance_transitions(&values)
-            .into_iter()
-            .map(|at| frames[at].0 - start)
-            .collect();
-        let mut counted = 0;
-        for run in changes.windows(too_many) {
-            let (from, to) = (run[0], run[too_many - 1]);
-            // Every second that holds this run, once a pixel.
-            let first = to.saturating_sub(second).max(counted);
-            for (on, now) in seconds.iter_mut().enumerate().take(from + 1).skip(first) {
-                let held = changes.partition_point(|&at| at < on)
-                    ..changes.partition_point(|&at| at <= on + second);
-                if now.pixels == 0 {
-                    (now.from, now.to) = (changes[held.start], changes[held.end - 1]);
-                }
-                now.pixels += 1;
-                now.most = now.most.max(held.len() / 2);
-                now.from = now.from.min(changes[held.start]);
-                now.to = now.to.max(changes[held.end - 1]);
-                counted = on + 1;
-            }
-        }
-    }
-    let mut found: Vec<Flashes> = Vec::new();
-    let mut open = false;
-    for now in &seconds {
-        let share = f64::from(now.pixels) / f64::from(pixel_count);
-        if share < FLASH_AREA {
-            open = false;
-            continue;
-        }
-        if !open {
-            found.push(Flashes {
-                from: start + now.from,
-                to: start + now.to,
-                peak: 0,
-                worst: 0,
-                share: 0.0,
-            });
-            open = true;
-        }
-        if let Some(last) = found.last_mut() {
-            last.from = last.from.min(start + now.from);
-            last.to = last.to.max(start + now.to);
-            if share > last.share {
-                last.peak = start + usize::midpoint(now.from, now.to);
-                (last.share, last.worst) = (share, now.most);
-            }
-        }
-    }
-    found
 }
 
 /// Spans named in one finding; the rest are counted.
@@ -1441,7 +1381,6 @@ const FLASH_SPANS: usize = 12;
 /// Every flashing span of the scene in one finding, so one round of fixes can end them all.
 fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
     let (first, rest) = spans.split_first()?;
-    let pct = |share: f64| (share * 1000.0).round() / 10.0;
     let worst = spans.iter().max_by(|a, b| {
         a.worst
             .cmp(&b.worst)
@@ -1449,10 +1388,9 @@ fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
     })?;
     let message = if rest.is_empty() {
         format!(
-            "The picture flashes {} times a second over {}% of the frame from {}s; more than 3 a second can trigger seizures.",
+            "The picture flashes {} times a second over {}; more than 3 a second can trigger seizures.",
             first.worst,
-            pct(first.share),
-            sec(first.from)
+            first.told(view)
         )
     } else {
         let name = |id: &str| {
@@ -1471,9 +1409,10 @@ fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
             told.push(format!("+{} more", spans.len() - FLASH_SPANS));
         }
         format!(
-            "The picture flashes more than 3 times a second, which can trigger seizures, in {} spans (the most a second in each): {}.",
+            "The picture flashes more than 3 times a second, which can trigger seizures, in {} spans (the most a second in each): {}. Worst: {}.",
             spans.len(),
-            told.join(", ")
+            told.join(", "),
+            worst.told(view)
         )
     };
     let mut items: Vec<String> = Vec::new();
@@ -1486,12 +1425,10 @@ fn flash_finding(view: &CheckView, spans: &[FlashSpan]) -> Option<Finding> {
     let mut finding = Finding::new("flashing", Severity::Error, message)
         .with_span(sec(first.from), sec(end))
         .with_measured(
+            format!("{} flashes a second", worst.worst),
             format!(
-                "{} flashes a second over {}% of the frame",
-                worst.worst,
-                pct(worst.share)
+                "at most {MAX_FLASHES} a second over a quarter of any 341x256 px block (frame at 1024x768)"
             ),
-            format!("at most {MAX_FLASHES} a second over {}%", pct(FLASH_AREA)),
         )
         .with_fix(FixSpec::hint(
             "Slow the flicker to 3 or fewer changes a second, make the flashing area smaller, or lower the brightness change.",
@@ -1603,7 +1540,7 @@ fn data_flashing(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<Fl
     }
 
     windows.sort_by_key(|window| window.0);
-    let (w, h) = scaled_dims(view, FLASH_WIDTH);
+    let (w, h) = scaled_dims(view, FLASH_FINE);
     let req = RenderFrameRequest {
         width: w,
         height: h,
@@ -1616,20 +1553,21 @@ fn data_flashing(view: &CheckView, provider: &CachedFrameProvider<'_>) -> Vec<Fl
         if spans.iter().any(|s| s.from <= start && s.to >= end) {
             continue;
         }
-        let frames: Vec<(usize, RgbaFrame)> = indexes
+        let frames: Vec<(usize, Cells)> = indexes
             .filter_map(|idx| {
-                let frame = provider.render_with_options(&view.scene_id, view.times[idx], &req);
-                frame.ok().map(|frame| (idx, frame))
+                let frame = provider.render_once(&view.scene_id, view.times[idx], &req);
+                frame.ok().map(|frame| (idx, Cells::of(&frame)))
             })
             .collect();
-        let drawn: Vec<(usize, &RgbaFrame)> = frames.iter().map(|(idx, f)| (*idx, f)).collect();
-        for found in flashes_in(&drawn, view.fps) {
+        for found in flashes_in(&frames, view.fps) {
             spans.push(FlashSpan {
                 item_id: item_id.clone(),
                 from: view.times[found.from.saturating_sub(1)],
                 to: view.times[found.to],
+                second: view.times[found.second.saturating_sub(1)],
                 worst: found.worst,
                 share: found.share,
+                place: found.place,
             });
         }
     }

@@ -2062,6 +2062,7 @@ pub fn static_scene(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
                 || s.text_index.as_ref().is_some_and(|ti| ti[idx] != ti[last]);
             if (is_vid && s.opacity[idx] >= 0.05)
                 || s.moving.as_ref().is_some_and(|m| m[idx] > 0)
+                || crate::programs::moves_at(view, item, idx)
                 || differs
             {
                 changed[idx] = true;
@@ -2144,9 +2145,10 @@ pub fn scene_lengths(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> 
     ))]
 }
 
-/// `no_rhythm`: a rhythm is declared when there is sound.
-pub fn no_rhythm(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
-    if !view.audio || view.rhythm.is_some() {
+/// `no_rhythm`: a rhythm is declared when there is music.
+pub fn no_rhythm(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let music = |layer: &Layer| super::audio::plays_music(view, ctx, layer);
+    if !view.audio || view.rhythm.is_some() || !view.audio_layers.iter().any(music) {
         return Vec::new();
     }
     vec![
@@ -2154,7 +2156,7 @@ pub fn no_rhythm(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
             "no_rhythm",
             Severity::Warn,
             format!(
-                "\"{}\" has sound but no rhythm, so motion cannot be checked against the beat.",
+                "\"{}\" has music but no rhythm, so motion cannot be checked against the beat.",
                 view.scene_name
             ),
         )

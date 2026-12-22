@@ -16,15 +16,13 @@ use std::time::{Duration, Instant};
 
 use kino_audio::AudioPeaksSidecar;
 use kino_audio_plan::beats::SongSection;
-use kino_audio_plan::common::is_music_layer;
+use kino_audio_plan::common::{is_music_layer, only_effects, told_music};
 use kino_quality::{AudioLevelsData, AudioLoudnessData, SongBandHits, SongChange, SpeechEntry};
 use kino_schema::{Document, LayerType, Scene};
 use serde_json::Value;
 
 use crate::AgentService;
 
-/// Words in a layer's name that make it music (the original's `MUSIC_NAME`).
-const MUSIC_WORDS: [&str; 5] = ["music", "song", "soundtrack", "bgm", "instrumental"];
 /// The short-term level is the root mean square of the peaks over this long.
 const SHORT_TERM: f64 = 0.05;
 
@@ -47,8 +45,9 @@ pub(crate) fn scene_speech(
             let facts = files
                 .entry(layer.src.clone())
                 .or_insert_with(|| FileFacts::of(&file));
-            let music = music_name(&layer.name) || facts.music;
-            let transcript = if music {
+            let music = told_music(layer).unwrap_or(facts.music);
+            let wordless = music || only_effects(layer);
+            let transcript = if wordless {
                 None
             } else {
                 crate::transcripts::saved(&file, doc, brief, &layer.src, true)
@@ -67,7 +66,7 @@ pub(crate) fn scene_speech(
                 layer_id: layer.id.clone(),
                 src: layer.src.clone(),
                 music,
-                missing: (!music && transcript.is_none())
+                missing: (!wordless && transcript.is_none())
                     .then(|| "not transcribed yet".to_string()),
                 transcript,
                 loudness: facts.loudness.clone(),
@@ -93,7 +92,7 @@ pub(crate) fn stamp(speech: &BTreeMap<String, Vec<SpeechEntry>>, hasher: &mut im
             entry
                 .transcript
                 .as_ref()
-                .map(|t| (t.model.clone(), t.words.len()))
+                .map(|t| (t.model.clone(), t.words.len(), t.said().count()))
                 .hash(hasher);
             entry
                 .loudness
@@ -139,10 +138,10 @@ pub(crate) fn scene_song_bands(
             let entry = entries.and_then(|list| list.iter().find(|e| e.layer_id == layer.id));
             let is_music = entry
                 .map(|e| e.music)
-                .unwrap_or_else(|| music_name(&layer.name) || facts.music);
+                .unwrap_or_else(|| told_music(layer).unwrap_or(facts.music));
             let has_words = entry
                 .and_then(|e| e.transcript.as_ref())
-                .is_some_and(|t| !t.words.is_empty());
+                .is_some_and(|t| t.has_speech());
             if !is_music_layer(layer, scene, Some(is_music), has_words) {
                 continue;
             }
@@ -202,11 +201,12 @@ pub(crate) async fn measure_scene_bands(
             }
             let entry = entries.and_then(|list| list.iter().find(|e| e.layer_id == layer.id));
             let is_music = entry.map(|e| e.music).unwrap_or_else(|| {
-                music_name(&layer.name) || crate::timeline_ops::music_beats(&file).is_some()
+                told_music(layer)
+                    .unwrap_or_else(|| crate::timeline_ops::music_beats(&file).is_some())
             });
             let has_words = entry
                 .and_then(|e| e.transcript.as_ref())
-                .is_some_and(|t| !t.words.is_empty());
+                .is_some_and(|t| t.has_speech());
             if !is_music_layer(layer, scene, Some(is_music), has_words) {
                 continue;
             }
@@ -400,14 +400,6 @@ pub(crate) fn heard(layer: &kino_schema::Layer) -> bool {
                 .animations
                 .iter()
                 .any(|a| kino_audio_plan::common::anim_to_volume(a).is_some()))
-}
-
-fn music_name(name: &str) -> bool {
-    name.split(|c: char| !c.is_alphanumeric()).any(|word| {
-        MUSIC_WORDS
-            .iter()
-            .any(|music| word.eq_ignore_ascii_case(music))
-    })
 }
 
 /// What check reads of one sound file, all from its kept sidecars.

@@ -13,8 +13,9 @@ use kino_anim::{PROGRAM_EFFECT, animation_tree_entries};
 use kino_schema::{Animation, Document, LayerType, Scene};
 
 use crate::check_view::{CheckView, ViewItem};
+use crate::flashing::{Cells, Flashes, flashes_in};
 use crate::pixels::{
-    FLASH_WIDTH, FlashSpan, FrameProvider, RenderFrameRequest, RgbaFrame, flashes_in, scaled_dims,
+    FLASH_FINE, FLASH_WIDTH, FlashSpan, FrameProvider, RenderFrameRequest, RgbaFrame, scaled_dims,
 };
 use crate::rules::motion::still_motion_at;
 use crate::types::{QualityError, ViewEffect};
@@ -37,6 +38,9 @@ const MOTION_STEP: f64 = 0.45;
 /// `script_frames`' bar for a changed picture: 0.5% of the pixels, moved over 24 levels.
 const MOVED_LEVELS: u8 = 24;
 const MOVED_SHARE: f64 = 0.005;
+/// Width at which a flash seen in smaller pictures has to show too: texture finer than their pixels
+/// flickers in them and not in the film.
+const PROOF_WIDTH: u32 = 1280;
 
 /// What one program cost on the GPU in one frame. Other layers and earlier frames it reads are not
 /// in it.
@@ -226,6 +230,12 @@ pub fn fills_at(view: &CheckView, index: usize, share: f64) -> bool {
             .min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))
             .is_some_and(|moment| moment.2 >= share)
     })
+}
+
+/// Whether a program on `item` or on a group it is in is on at a sample.
+pub(crate) fn over(view: &CheckView, item: &ViewItem, index: usize) -> bool {
+    let chain = view.chain_of(item);
+    chain.into_iter().any(|up| on_item(view, up, index))
 }
 
 /// Ids of the programs that can change how a text looks at a sample: on the text, on a group it is
@@ -659,16 +669,37 @@ fn flashes_of(
     frames: &[(usize, RgbaFrame)],
     rate: f64,
 ) -> Vec<FlashSpan> {
-    let measured = |frames: &[(usize, RgbaFrame)]| {
-        let frames: Vec<(usize, &RgbaFrame)> = frames.iter().map(|(t, f)| (*t, f)).collect();
-        flashes_in(&frames, rate)
+    let second = rate.ceil() as usize;
+    let around = |found: &[Flashes], tick: usize| {
+        found
+            .iter()
+            .any(|f| tick + second >= f.from && tick <= f.to + second)
     };
-    let mut stretches = measured(frames);
-    if stretches.is_empty() {
-        return Vec::new();
+    let mut frames: Vec<(usize, Cells)> = frames.iter().map(|(t, f)| (*t, Cells::of(f))).collect();
+    let mut stretches = flashes_in(&frames, rate);
+    // Only what still flashes in larger pictures counts.
+    for width in [FLASH_FINE, PROOF_WIDTH] {
+        if stretches.is_empty() {
+            return Vec::new();
+        }
+        let ticks = frames.iter().map(|f| f.0).collect::<Vec<_>>();
+        let drawn: Vec<(usize, Cells)> = ticks
+            .into_iter()
+            .filter(|&tick| around(&stretches, tick))
+            .map_while(|tick| {
+                let frame = probe.draw(tick as f64 / rate, width, &[])?;
+                Some((tick, Cells::of(&frame)))
+            })
+            .collect();
+        stretches = flashes_in(&drawn, rate);
+        if width == FLASH_FINE {
+            frames = drawn;
+        } else {
+            frames.retain(|f| around(&stretches, f.0));
+            stretches = flashes_in(&frames, rate);
+        }
     }
     let view = probe.view;
-    let second = rate.ceil() as usize;
     let id = |effect: &ViewEffect| effect.animation_id.clone().unwrap_or_default();
     let on = |effect: &ViewEffect, tick: usize| {
         let time = tick as f64 / rate;
@@ -677,7 +708,6 @@ fn flashes_of(
                 .item_by_id(&effect.item_id)
                 .is_some_and(|item| item.samples.opacity[view.frame_at(time)] > 0.02)
     };
-    let mut frames = frames.to_vec();
     let mut out: Vec<String> = Vec::new();
     let mut spans = Vec::new();
     // Each turn leaves out one more program, or the frames around a peak that is not theirs.
@@ -701,9 +731,15 @@ fn flashes_of(
                 .collect();
             let mut drawn = Vec::with_capacity(ticks.len());
             for &tick in &ticks {
-                drawn.push((tick, probe.draw(tick as f64 / rate, FLASH_WIDTH, &skip)?));
+                let frame = probe.draw(tick as f64 / rate, FLASH_FINE, &skip)?;
+                drawn.push((tick, Cells::of(&frame)));
             }
-            Some(measured(&drawn).iter().map(|f| f.share).fold(0.0, f64::max))
+            Some(
+                flashes_in(&drawn, rate)
+                    .iter()
+                    .map(|f| f.share)
+                    .fold(0.0, f64::max),
+            )
         };
         let mut here: Vec<&ViewEffect> = effects
             .iter()
@@ -728,16 +764,16 @@ fn flashes_of(
             .filter(|(_, left)| *left <= half || without(&here).is_some_and(|left| left <= half));
         let Some((cause, _)) = made else {
             frames.retain(|(tick, _)| !near.contains(tick));
-            stretches = measured(&frames);
+            stretches = flashes_in(&frames, rate);
             continue;
         };
         out.push(id(cause));
         for (tick, frame) in frames.iter_mut().filter(|f| on(cause, f.0)) {
-            if let Some(drawn) = probe.draw(*tick as f64 / rate, FLASH_WIDTH, &out) {
-                *frame = drawn;
+            if let Some(drawn) = probe.draw(*tick as f64 / rate, FLASH_FINE, &out) {
+                *frame = Cells::of(&drawn);
             }
         }
-        let left = measured(&frames);
+        let left = flashes_in(&frames, rate);
         for was in &stretches {
             // The part of the stretch it is on for: other programs may carry on with it.
             let own: Vec<usize> = frames
@@ -758,8 +794,10 @@ fn flashes_of(
                     item_id: cause.item_id.clone(),
                     from: from.saturating_sub(1) as f64 / rate,
                     to: to as f64 / rate,
+                    second: was.second.saturating_sub(1) as f64 / rate,
                     worst: was.worst,
                     share: was.share,
+                    place: was.place,
                 });
             }
         }

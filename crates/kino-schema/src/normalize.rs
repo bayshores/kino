@@ -2631,6 +2631,8 @@ fn normalize_quality_layer_fields(
         "decor",
         "background",
         "ui",
+        "music",
+        "sfx",
     ];
     match layer.get("role") {
         None | Some(Value::Null) => {

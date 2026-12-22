@@ -2660,7 +2660,7 @@ fn duck_once(
         let transcript = op.speech.get(&other.id);
         type SpokenSpan = (TimeSpan, Option<(String, f64, f64)>);
         let spoken: Option<Vec<SpokenSpan>> = transcript.and_then(|tr| {
-            if tr.words.is_empty() {
+            if !tr.has_speech() {
                 return None;
             }
             let sw = speech_words(&scene, &[other], tr);

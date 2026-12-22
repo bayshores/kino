@@ -276,7 +276,12 @@ fn quality_golden_scenes_findings_signatures_and_techniques_parity() {
             .map(|(k, v)| (k, v.len()))
             .collect();
 
-        let node_findings = &entry["findings"];
+        // The fixture asks a rhythm of any sound; kino now asks it of music only, and the sound in
+        // these scenes is a clip's own.
+        let mut node_findings = entry["findings"].clone();
+        let list = node_findings.as_array_mut().expect("findings list");
+        list.retain(|found| found["rule"] != "no_rhythm");
+        let node_findings = &node_findings;
         if let Err(err) = assert_json_approx_eq(
             node_findings,
             &json!(rust_findings),

@@ -228,7 +228,7 @@ pub static RULES: &[RuleSpec] = &[
         "flashing",
         Severity::Error,
         check_flashing,
-        "at most 3 flashes a second over 2.8% of the frame (WCAG 2.3.1)",
+        "at most 3 flashes a second over a quarter of any 341x256 px block of the frame at 1024x768 (WCAG 2.3.1); moving texture averages out",
         false,
         false,
         false,
@@ -1767,6 +1767,8 @@ pub fn run_quality(
         all_findings.extend(crate::rules::perception::check_perception(perception));
     }
 
+    all_findings.retain_mut(|found| crate::seen::stands(view, cached.as_ref(), found));
+
     // Merge document-level and context-level waivers
     let mut active_waivers: Vec<CheckWaiver> =
         Vec::with_capacity(document_waivers.len() + ctx.waivers.len());
@@ -1896,6 +1898,13 @@ const PROGRAM_RULES: &[&str] = &[
     "contrast",
     "held_static",
     "void_text_monologue",
+    "overlap",
+    "text_ghost",
+    "static_scene",
+    "story_stall",
+    "hook_readable",
+    "text_only_open",
+    "music_stall",
 ];
 
 /// Build a `CheckView` for a scene and execute quality checks.

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use kino_schema::{
-    Animation, Cue, CueKind, Document, Layer, LayerType, Rhythm, create_document, create_layer,
-    create_scene_with_id,
+    Animation, Cue, CueKind, Document, Layer, LayerRole, LayerType, Rhythm, create_document,
+    create_layer, create_scene_with_id,
 };
 
 use crate::beats::{
@@ -20,7 +20,7 @@ use crate::captions::{
     parse_vtt, phrases_of, placeholder_text, placeholders_in, readable_phrases, repair_sung_words,
     split_into_pages, subtitle_format, sung_lines, wrap_caption,
 };
-use crate::common::{CueReplace, SetCueInput, SetCuesOp, apply_set_cues, cue_slug};
+use crate::common::{CueReplace, SetCueInput, SetCuesOp, apply_set_cues, cue_slug, is_music_layer};
 use crate::keep_line::{
     KeepLineOp, LINE_DOWN_NAME, LINE_MUTE_NAME, LINE_UP_NAME, apply_keep_line, find_line,
     kept_ranges, lower_kept_line, match_key,
@@ -2423,4 +2423,69 @@ fn layered_sfx_choreography_and_echo_out_dsp_delay() {
     assert_eq!(delay.beats, Some(0.5));
     assert_eq!(delay.bpm, Some(120.0));
     assert!(delay.tail_s.unwrap_or(0.0) >= 0.5);
+}
+
+#[test]
+fn words_whisper_writes_on_noise_are_not_speech() {
+    // What it wrote on trains, wind and traffic, with its own times and probabilities.
+    let line = |text: &str, each: f64, p: f64| -> Vec<TranscriptWord> {
+        let words = text.split(' ').enumerate();
+        words
+            .map(|(at, word)| {
+                let start = at as f64 * each;
+                make_word(word, start, start + each, p)
+            })
+            .collect()
+    };
+    let speech = |words: Vec<TranscriptWord>| {
+        let mut heard = Transcript {
+            words,
+            ..Transcript::default()
+        };
+        let count = heard.words.len();
+        heard.doubt_noise();
+        assert_eq!(heard.words.len(), count, "cut words are positions here");
+        heard.has_speech()
+    };
+    let good = "I think it's going to be a good one for you.";
+    for (text, each, p) in [
+        ("Mhm.", 14.96, 0.14),
+        ("Yeah.", 1.0, 0.41),
+        ("you.", 0.4, 0.25),
+        (good, 0.05, 0.37),
+        (good, 0.05, 0.94),
+        ("[wind howling]", 1.0, 0.9),
+        ("[BLANK_AUDIO]", 1.0, 0.9),
+    ] {
+        assert!(!speech(line(text, each, p)), "{text} {each} {p}");
+    }
+    for (text, each, p) in [
+        (good, 0.2, 0.9),
+        ("Stop.", 0.4, 0.5),
+        ("Yeah.", 0.4, 0.9),
+        ("Bear right a little!", 0.05, 0.7),
+    ] {
+        assert!(speech(line(text, each, p)), "{text} {each} {p}");
+    }
+}
+
+#[test]
+fn a_made_sound_is_music_only_when_something_says_so() {
+    let mut scene = create_scene_with_id("Scene");
+    scene.duration = 20.0;
+    let mut layer = make_audio_layer("a", "Paper", "/api/media/paper.wav", 0.0, 20.0);
+    let long = is_music_layer(&layer, &scene, None, false);
+    assert!(long, "a long found sound without words");
+    layer
+        .extra
+        .insert("soundCode".to_string(), serde_json::json!("fn sound() {}"));
+    assert!(!is_music_layer(&layer, &scene, Some(false), false));
+    assert!(
+        is_music_layer(&layer, &scene, Some(true), false),
+        "a steady beat"
+    );
+    layer.name = "Night theme".to_string();
+    assert!(is_music_layer(&layer, &scene, Some(false), false));
+    layer.role = Some(LayerRole::Sfx);
+    assert!(!is_music_layer(&layer, &scene, Some(true), false));
 }

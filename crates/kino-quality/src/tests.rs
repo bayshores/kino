@@ -2767,7 +2767,7 @@ fn speech_rules_trigger_and_stay_quiet_when_clean() {
     .unwrap();
 
     // 1. speech_cut: cutting mid-word fires; clean offset/duration stays quiet.
-    let run_cut = |offset: f64, dur: f64| {
+    let cut_of = |transcript: &kino_audio_plan::speech::Transcript, offset: f64, dur: f64| {
         let (mut doc, mut scene) = make_doc_and_scene(4.0);
         let mut voice = create_layer(LayerType::Audio);
         voice.id = "voice".to_string();
@@ -2795,7 +2795,13 @@ fn speech_rules_trigger_and_stay_quiet_when_clean() {
         };
         check_scene(&doc, &scene, &opts, &ctx).unwrap().findings
     };
+    let run_cut = |offset: f64, dur: f64| cut_of(&transcript, offset, dur);
     assert_eq!(run_cut(0.8, 2.0).len(), 1);
+    // The same words when whisper doubts it heard any are noise, not a cut line.
+    let mut noise = transcript.clone();
+    noise.words.iter_mut().for_each(|word| word.p = 0.14);
+    noise.doubt_noise();
+    assert!(cut_of(&noise, 0.8, 2.0).is_empty());
     assert!(run_cut(0.0, 4.0).is_empty());
 
     // 2. speech_unplayed: muted clip with saved_lines fires; unmuted or volume-animated stays quiet.
@@ -4715,27 +4721,26 @@ fn a_programs_answers_are_kept_and_a_check_without_pixels_says_it_did_not_look()
 }
 
 #[test]
-fn only_what_flashes_in_the_same_second_counts_as_flashing_together() {
-    // Two strips of 2% of the picture each, dark and light in turn every 4 frames of 30 a second.
-    let spans = |right_from: usize| {
-        let frames: Vec<RgbaFrame> = (0..72usize)
-            .map(|tick| {
-                let mut frame = RgbaFrame::solid(100, 10, [0, 0, 0, 255]);
-                for (x, from) in [(10, 0), (11, 0), (80, right_from), (81, right_from)] {
-                    let on = (from..from + 33).contains(&tick) && (tick - from) / 4 % 2 == 1;
-                    for y in 0..10 {
-                        let at = (y * 100 + x) * 4;
-                        frame.pixels[at..at + 3].fill(if on { 255 } else { 0 });
-                    }
-                }
-                frame
-            })
-            .collect();
-        let timed: Vec<(usize, &RgbaFrame)> = frames.iter().enumerate().collect();
-        crate::pixels::flashes_in(&timed, 30.0)
+fn made_effects_get_no_music_advice() {
+    let one = |role: Option<kino_schema::LayerRole>| {
+        let (mut doc, mut scene) = make_doc_and_scene(15.0);
+        let mut sound = create_layer(LayerType::Audio);
+        sound.name = "Paper and crickets".to_string();
+        sound.src = "/api/media/paper.wav".to_string();
+        sound.media_duration = 15.0;
+        sound.role = role;
+        let code = serde_json::json!("fn sound() {}");
+        sound.extra.insert("soundCode".to_string(), code);
+        scene.layers.push(sound);
+        doc.scenes = vec![scene.clone()];
+        let codes = ["music_stall", "no_rhythm"].map(ToString::to_string);
+        let opts = CheckOptions {
+            codes: Some(codes.to_vec()),
+            ..CheckOptions::default()
+        };
+        let report = check_scene(&doc, &scene, &opts, &CheckContext::new()).unwrap();
+        report.findings.len()
     };
-    assert_eq!(spans(36).len(), 0, "one after the other");
-    let together = spans(0);
-    assert_eq!(together.len(), 1);
-    assert_eq!((together[0].worst, together[0].from), (4, 4));
+    assert_eq!(one(None), 0);
+    assert_eq!(one(Some(kino_schema::LayerRole::Music)), 2);
 }

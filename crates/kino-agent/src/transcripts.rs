@@ -125,7 +125,8 @@ pub(crate) fn speech_names_for(
     }
 }
 
-/// A sound from the sound library (credit id `sfx:...` in its media record): no words to hear.
+/// A sound from the sound library or written by make_sound (credit id `sfx:...` or `made:...` in
+/// its media record): no words to hear.
 pub(crate) fn is_sound_effect(file: &Path) -> bool {
     std::fs::read(sidecar(file, ".json"))
         .ok()
@@ -133,7 +134,7 @@ pub(crate) fn is_sound_effect(file: &Path) -> bool {
         .and_then(|record| {
             record["credit"]["id"]
                 .as_str()
-                .map(|id| id.starts_with("sfx:"))
+                .map(|id| id.starts_with("sfx:") || id.starts_with("made:"))
         })
         .unwrap_or(false)
 }
@@ -180,7 +181,9 @@ fn read_kept(file: &Path, path: &Path) -> Option<Transcript> {
     if !(1..=u64::from(TRANSCRIPT_VERSION)).contains(&version) || !value["words"].is_array() {
         return None;
     }
-    serde_json::from_value(value).ok()
+    let mut kept: Transcript = serde_json::from_value(value).ok()?;
+    kept.doubt_noise();
+    Some(kept)
 }
 
 /// The kept transcript of `file` (`readFirstSaved`): the one heard with these names, else (unless
@@ -307,7 +310,7 @@ fn wrote_words(english: &Transcript) -> bool {
     english
         .words
         .iter()
-        .any(|w| !w.unclear && w.text.chars().any(char::is_alphanumeric))
+        .any(|w| w.text != "(unclear)" && w.text.chars().any(char::is_alphanumeric))
 }
 
 /// The language whisper hears in the first 30 s of `file` (`detectLanguage` with no spans): one
@@ -692,6 +695,7 @@ async fn hear(
                 value["version"] = result.version.max(1).into();
                 keep(file, &suffix, &value);
             }
+            transcript.doubt_noise();
             Ok(transcript)
         }
         Err(MlError::ToolUnavailable(_)) => Err(format!(
@@ -784,6 +788,7 @@ fn voice_files<'a>(
         if !matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
             || layer.src.is_empty()
             || !layer.visible
+            || kino_audio_plan::common::only_effects(layer)
             || done.contains(layer.id.as_str())
             || !audible
         {

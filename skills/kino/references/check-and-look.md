@@ -19,7 +19,10 @@ Contents: Check · Looking · Review before final · Building in order
 - Motion rules (camera, brightness, frozen pictures): motion reference.
 - Contrast: under 0.2 s warns, longer is an error; the fix tries a scrim, a halo, a darker place, larger text, a plate.
   Under a program: judged where the program draws the letters, over the stretches they read best, so they may arrive, burn or take a hit; reported when those are too short to read.
-- `flashing` lists every flashing span of the scene in one line (times, layer, flashes a second). `luma_jump`: a program that switches half the picture or more in one frame is a cut.
+- A layer a program changes or reads, or one a full picture hides, is looked at in the drawn frames before `overlap` or `contrast` names it; `fix:"auto"` never moves it.
+- `flashing` lists every flashing span of the scene in one line (times, layer, flashes a second), with the worst second and where. `luma_jump`: a program that switches half the picture or more in one frame is a cut.
+- Music or effects: `update_layer {layer, properties:{role:"music"}}` or `role:"sfx"` on a sound layer decides it for every rule, the ending and the ear reports. Without a role: its name (theme, score, foley, ambience), then a steady beat; a `make_sound` layer without either is an effect. Nobody is listened for in an `sfx` layer.
+- Words whisper doubts (a cough, wind, a line said too fast for a mouth) are not speech: no `speech_cut`, no ducking.
 - With sound in the scene, `check` adds a `mix:` line: each place the mix passes the master
   limiter at loudness `"off"` (time, dB over, layers, xN to clear it), then what the default
   `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6). `look {mode:"audio"}` draws the sound under its frames.

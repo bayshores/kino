@@ -83,11 +83,13 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 - `program_no_effect`: the picture is the same with it on and off. Change it until it shows, or remove it.
 - `program_slow`: over 100 ms of GPU time a frame, or its loops ran out of turns and part of the picture is cut
   short. `//! show cut` in the code paints those pixels magenta: fewer or cheaper turns, or leave early.
-- `flashing`: more than 3 flashes a second over 2.8% of the frame that stop when the program is off.
+- `flashing`: more than 3 flashes a second where one patch of at least 2.8% of the frame turns brighter and
+  darker together, and stops when the program is off. The worst second and the place are given. Moving grain,
+  rain or knit is no flash.
 - Motion, a filled frame and recolored text count as drawn: a moving program ends `held_static`,
   one that fills 20% of the frame with more than a flat color ends `void_text_monologue`, and
-  `contrast` measures the letters the program draws.
-- `check {pixels:false}` draws nothing, so it says programs were not judged.
+  `contrast` measures the letters the program draws. Two texts `overlap` only where the drawn picture shows both.
+- `check {pixels:false}` draws nothing, so it says programs were not judged, and says nothing of overlaps under one.
 
 ## Try many before choosing
 

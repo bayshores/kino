@@ -13,6 +13,8 @@ or crowd, a real recording is better: `library {topic:"inspire", kind:"sounds"}`
   `[left, right]`. Or `sound(L, R)` fills both channels itself.
 - The same `name` again replaces the sound. Leave `code` out to keep it and change `params`, `at`,
   `dur` or `volume`. At most 60 s, and 30 s of work; it runs once, so a render never waits for it.
+- It counts as an effect, so check asks no beat or music ending of it. Music you wrote yourself: name it so
+  (`theme`, `score`) or `update_layer {layer, properties:{role:"music"}}`.
 - Everything with a memory (`noise`, `osc`, filters, `modes`, `string`, `delay`, `room`) is made once
   outside `sample` and called for every sample.
 

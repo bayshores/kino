@@ -8,6 +8,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, fill_colors_at, hex_rgba, intersection, longest_run,
     luminance, paint_colors, runs,
 };
+use crate::programs::fills_at;
 use crate::signatures::{
     layout_distance, layout_moments, same_structure, same_type, structure_alike,
     structure_signature, type_alike, type_signature,
@@ -1064,7 +1065,7 @@ pub fn check_story_stall(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Findi
                 && it.samples.opacity[i] >= 0.4
                 && view.frame_share(box_at(it, i)) >= 0.15
         });
-        !has_pic
+        !has_pic && !fills_at(view, i, 0.15)
     });
     if let Some(r) = longest_run(&stall_runs) {
         let (start, end, dur) = run_times(view, r);
@@ -1111,7 +1112,7 @@ pub fn check_hook_readable(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Fin
                 && it.samples.blur[i] < 4.0
                 && view.frame_share(box_at(it, i)) >= 0.30
         });
-        has_big_type || has_clear_pic
+        has_big_type || has_clear_pic || fills_at(view, i, 0.30)
     });
     let good_dur = longest_run(&good_runs)
         .map(|r| run_times(view, r).2)
@@ -1158,7 +1159,7 @@ pub fn check_text_only_open(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fin
                     || (matches!(it.kind.as_str(), "video" | "image")
                         && view.frame_share(box_at(it, i)) >= 0.25))
         });
-        has_text && !has_pic_or_logo
+        has_text && !has_pic_or_logo && !fills_at(view, i, 0.25)
     });
     let dur: f64 = text_only_runs
         .into_iter()
@@ -1568,7 +1569,7 @@ pub fn check_reference_kinds(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Fi
     if ctx.speech.iter().any(|s| {
         s.transcript
             .as_ref()
-            .map(|t| !t.words.is_empty())
+            .map(|t| t.has_speech())
             .unwrap_or(false)
     }) {
         present.insert("spoken");
