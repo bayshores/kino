@@ -120,6 +120,15 @@ mod audit {
         });
     }
 
+    /// Builds a page that only shows while it leaves (a still copy whose controls do nothing):
+    /// the controls in it claim no job, so they never clash with the page that replaces it.
+    pub fn without_claims<R>(build: impl FnOnce() -> R) -> R {
+        let held = ACTIVE_AUDIT.take();
+        let built = build();
+        ACTIVE_AUDIT.set(held);
+        built
+    }
+
     pub fn finish_screen_audit() -> Vec<DuplicateControl> {
         ACTIVE_AUDIT.with(|slot| {
             slot.borrow_mut()
@@ -130,7 +139,7 @@ mod audit {
 }
 
 #[cfg(any(debug_assertions, test))]
-pub use audit::{begin_screen_audit, claim_control, finish_screen_audit};
+pub use audit::{begin_screen_audit, claim_control, finish_screen_audit, without_claims};
 
 #[cfg(not(any(debug_assertions, test)))]
 #[inline]
@@ -139,6 +148,12 @@ pub fn begin_screen_audit(_screen: &'static str) {}
 #[cfg(not(any(debug_assertions, test)))]
 #[inline]
 pub fn claim_control(_role: ControlRole, _id: &'static str) {}
+
+#[cfg(not(any(debug_assertions, test)))]
+#[inline]
+pub fn without_claims<R>(build: impl FnOnce() -> R) -> R {
+    build()
+}
 
 #[cfg(not(any(debug_assertions, test)))]
 #[inline]
@@ -437,6 +452,24 @@ mod tests {
         let mut allowed_line = bold.clone();
         allowed_line[0].push_str(" // steady-layout: allow fixed-width cell");
         assert!(allowed(&allowed_line, 0));
+    }
+
+    #[test]
+    fn every_module_file_is_scanned() {
+        let all = sources();
+        for source in &all {
+            for line in &source.lines {
+                let Some(rest) = line.trim().strip_prefix("#[path = \"") else {
+                    continue;
+                };
+                let file = rest.trim_end_matches("\"]");
+                assert!(
+                    all.iter().any(|s| s.file == file),
+                    "{} loads {file}, which is not right in src/, so no rule here reads it",
+                    source.file
+                );
+            }
+        }
     }
 
     #[test]
