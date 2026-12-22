@@ -87,6 +87,11 @@ fn typed_before(view: &CheckView, item: &ViewItem, run: SampleRun) -> f64 {
     }
 }
 
+/// Seconds these words take to read: `max(characters / 20, 20 frames)`.
+pub(crate) fn seconds_to_read(words: &str) -> f64 {
+    (characters_of(words) as f64 / CHARS_PER_SEC).max(MIN_READ_SEC)
+}
+
 /// `reading_time`: each text readable for `max(characters / 20, 20 frames)`.
 pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -99,7 +104,7 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                 continue;
             }
             let chars = characters_of(&text);
-            let required = (chars as f64 / CHARS_PER_SEC).max(MIN_READ_SEC);
+            let required = seconds_to_read(&text);
             let readable = view.readable_runs(item, text_idx);
             let best = longest_run(&readable);
             let summed: usize = readable

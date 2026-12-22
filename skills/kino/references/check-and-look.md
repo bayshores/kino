@@ -18,6 +18,8 @@ Contents: Check · Looking · Review before final · Building in order
 - `covered_layer`: a solid shape, mp4 or jpg above hides a layer (png, webm, mov may be clear).
 - Motion rules (camera, brightness, frozen pictures): motion reference.
 - Contrast: under 0.2 s warns, longer is an error; the fix tries a scrim, a halo, a darker place, larger text, a plate.
+  Under a program: judged where the program draws the letters, on their best stretch, so they may arrive, burn or take a hit; reported when no stretch is long enough to read.
+- `flashing` lists every flashing span of the scene in one line (times, layer, flashes a second). `luma_jump`: a program that switches half the picture or more in one frame is a cut.
 - With sound in the scene, `check` adds a `mix:` line: each place the mix passes the master
   limiter at loudness `"off"` (time, dB over, layers, xN to clear it), then what the default
   `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6).
@@ -29,8 +31,8 @@ Contents: Check · Looking · Review before final · Building in order
 - `check {rules:["missing_glyphs"], fix:"auto"}` applies the glyph-range fix; with no font that has the characters, the receipt names one to import.
 - `opacity` 0 under a fade-in warns: `update_layer visible:false`.
 - Errors, and in a real edit warnings except taste ones (they ride on the final's receipt), block final. On purpose:
-  `{"op":"waive_check","code":"overlap","target":"*","reason":"meant"}`; a list or glob
-  waives each match. `quote` (the person's words) and named layers, never `*`:
+  `{"op":"waive_check","code":"overlap","target":"*","reason":"meant"}`; `target` is
+  what check printed after the rule: a layer's name or code, or the scene (`s1`); a list or glob waives each match. `quote` (the person's words) and named layers, never `*`:
   what viewers see, `crop_no_subject`; whole-scene `held_static`, `text_slides`, `ending_seen`,
   `music_stall` the scene. `head_cut_off`, `narrow_window`, `soft_upscale`: named layers.
   Reason names: `ask_unmet` the origin word; `default_font`, `type_seen` a moment you

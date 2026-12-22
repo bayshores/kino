@@ -79,7 +79,32 @@ fn sample_tree(
     if !opts.skip_effects.is_empty() {
         drop_effects(&mut tree.nodes, &opts.skip_effects);
     }
+    if !opts.blank_text.is_empty() {
+        blank_text(&mut tree.nodes, &opts.blank_text);
+    }
     Ok(tree)
+}
+
+/// Leaves the letters of these texts undrawn. Their boxes and effects stay, so a program on one
+/// still paints whatever it paints without letters.
+fn blank_text(nodes: &mut [RenderNode], ids: &[String]) {
+    for node in nodes {
+        if ids.contains(&node.id)
+            && let RenderNodeKind::Text(text) = &mut node.kind
+        {
+            node.fill_enabled = false;
+            node.stroke_width = 0.0;
+            node.strokes.clear();
+            node.shadow = None;
+            node.shadows.clear();
+            for unit in &mut text.units {
+                unit.fill_enabled = false;
+                unit.stroke_width = 0.0;
+                unit.strokes.clear();
+            }
+        }
+        blank_text(&mut node.children, ids);
+    }
 }
 
 fn drop_effects(nodes: &mut [RenderNode], skip: &[String]) {
@@ -183,6 +208,8 @@ pub struct RenderFrameOptions {
     pub background_override: Option<String>,
     /// Animation ids of effects left out of the picture (a check draws a program on and off).
     pub skip_effects: Vec<String>,
+    /// Text layer IDs whose letters are left out while their effects still run.
+    pub blank_text: Vec<String>,
     /// Clear the canvas to transparent `(0, 0, 0, 0)` instead of drawing the scene background.
     pub transparent_background: bool,
 }
@@ -204,6 +231,7 @@ impl Default for RenderFrameOptions {
             solo: None,
             background_override: None,
             skip_effects: Vec::new(),
+            blank_text: Vec::new(),
             transparent_background: false,
         }
     }
