@@ -209,6 +209,9 @@ fn open_bracket(bare: &str) -> Option<u32> {
     open.pop().map(|(_, line)| line as u32 + 1)
 }
 
+/// The most shader operations one pixel, dot or corner runs outside extra loop turns.
+const MAX_WORK: u64 = 100_000;
+
 /// Reads, checks and assembles one program.
 pub fn compile(code: &str) -> Result<Program, ProgramError> {
     if code.len() > MAX_CODE {
@@ -366,7 +369,17 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         };
         place(line, format!("{}{hint}", e.message()))
     })?;
-    limit_loops(&mut module, MAX_LOOP_TURNS);
+    if !module.overrides.is_empty() {
+        return Err(ProgramError::new(
+            "`override` has no value here; use `const`, or `//! param` for a setting",
+        ));
+    }
+    let work = limit_loops(&mut module, MAX_LOOP_TURNS);
+    if work > MAX_WORK {
+        return Err(ProgramError::new(format!(
+            "about {work} operations for every pixel (at most {MAX_WORK}): functions that call each other several times multiply; compute a value once and pass it on"
+        )));
+    }
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
         .validate(&module)
         .map_err(|e| {

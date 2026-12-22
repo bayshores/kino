@@ -1290,3 +1290,21 @@ mod tests {
         assert_eq!(norm.get("stops").and_then(|v| v.as_f64()), Some(0.5));
     }
 }
+
+/// Points the programs in `animations` at the copies of the layers they read; `copy_of` gives
+/// `None` for a layer that was not copied.
+pub fn relink_inputs(animations: &mut [Animation], copy_of: &dyn Fn(&str) -> Option<String>) {
+    for animation in animations {
+        match animation {
+            Animation::Effect(effect) => {
+                for id in effect.inputs.values_mut() {
+                    if let Some(copy) = copy_of(id) {
+                        *id = copy;
+                    }
+                }
+            }
+            Animation::Composed(group) => relink_inputs(&mut group.animations, copy_of),
+            _ => {}
+        }
+    }
+}

@@ -11,6 +11,7 @@ use kino_text::FontRegistry;
 use serde_json::{Map, Value};
 
 use crate::AnimError;
+use crate::effects::relink_inputs;
 use crate::evaluate::{
     animation_tree_entries, box_style_patch, effective_box_style, is_legacy_style_override,
     legacy_box_styles,
@@ -1140,6 +1141,7 @@ fn materialize_instance(
             ctx.fresh_ids,
             false,
         )?;
+        relink_inputs(&mut copied.animations, &|id| layer_ids.get(id).cloned());
         if !ctx.fresh_ids {
             copied.extra.insert(
                 "componentOwnerId".to_string(),

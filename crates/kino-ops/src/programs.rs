@@ -1,19 +1,18 @@
 //! `effect: "program"`: an effect whose GPU code the agent writes. Adding, changing and copying
 //! one, and the check that its code compiles and the layers it reads are there.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use kino_anim::{
     PROGRAM_EFFECT, background_layer, create_program_animation, definition_of,
-    normalize_parameters_of,
+    normalize_parameters_of, relink_inputs,
 };
 use kino_program::Header;
 use kino_schema::{Animation, Document, EffectAnimation, Layer, Scene};
 use serde_json::{Map, Value};
 
 use crate::OpsError;
-use crate::animations::map_animation_tree;
 
 fn problem(message: impl Into<String>) -> OpsError {
     OpsError::Operation(message.into())
@@ -55,6 +54,26 @@ fn inputs(op: &Map<String, Value>, scene: &Scene) -> Result<BTreeMap<String, Str
     Ok(out)
 }
 
+/// Whether drawing `from` needs `goal`: through a program's inputs or a group's own layers.
+fn draws(from: &str, goal: &str, layers: &[Layer], seen: &mut BTreeSet<String>) -> bool {
+    if from == goal {
+        return true;
+    }
+    if !seen.insert(from.to_string()) {
+        return false;
+    }
+    let mut found = Vec::new();
+    if let Some(layer) = layers.iter().find(|l| l.id == from) {
+        visit(&layer.animations, &mut found);
+    }
+    let read = found.iter().flat_map(|e| e.inputs.values());
+    let inside = layers
+        .iter()
+        .filter(|l| l.parent_id.as_deref() == Some(from))
+        .map(|l| &l.id);
+    read.chain(inside).any(|id| draws(id, goal, layers, seen))
+}
+
 fn compiles(code: &str, layer: &Layer) -> Result<Arc<Header>, OpsError> {
     kino_program::check(code).map_err(|e| problem(format!("The program on {}: {e}", layer.name)))
 }
@@ -81,6 +100,12 @@ fn check(effect: &EffectAnimation, layer: &Layer, layers: &[Layer]) -> Result<()
             return Err(problem(format!(
                 "The program on {} reads `{}` from a layer that is not in this scene; point it at another layer with inputs, or delete the effect.",
                 layer.name, input.name
+            )));
+        }
+        if draws(id, &layer.id, layers, &mut BTreeSet::new()) {
+            return Err(problem(format!(
+                "inputs.{}: that layer is itself drawn from {}, so neither could be drawn first; read a third layer both share.",
+                input.name, layer.name
             )));
         }
     }
@@ -154,7 +179,10 @@ pub(crate) fn patch(
             }
         }
         if let Some(code) = patch.remove("code") {
-            compiles(code.as_str().unwrap_or_default(), layer)?;
+            let header = compiles(code.as_str().unwrap_or_default(), layer)?;
+            effect
+                .inputs
+                .retain(|name, _| header.inputs.iter().any(|i| i.name == *name));
             effect.code = code.as_str().map(String::from);
             let known = definition_of(effect).map_err(anim)?;
             let mut to = normalize_parameters_of(&known, &BTreeMap::new(), false).map_err(anim)?;
@@ -178,26 +206,12 @@ pub(crate) fn patch(
 }
 
 /// Points copied programs at the copied layers they read; a layer that was not copied stays.
-pub(crate) fn relink(animations: Vec<Animation>, ids: &HashMap<String, String>) -> Vec<Animation> {
-    let reads = |a: &Animation| match a {
-        Animation::Effect(e) => !e.inputs.is_empty(),
-        Animation::Composed(_) => true,
-        _ => false,
-    };
-    if !animations.iter().any(reads) {
-        return animations;
-    }
-    map_animation_tree(&animations, &|animation| {
-        let mut next = animation.clone();
-        if let Animation::Effect(effect) = &mut next {
-            for id in effect.inputs.values_mut() {
-                if let Some(copy) = ids.get(id) {
-                    id.clone_from(copy);
-                }
-            }
-        }
-        next
-    })
+pub(crate) fn relink(
+    mut animations: Vec<Animation>,
+    ids: &HashMap<String, String>,
+) -> Vec<Animation> {
+    relink_inputs(&mut animations, &|id| ids.get(id).cloned());
+    animations
 }
 
 fn visit<'a>(animations: &'a [Animation], found: &mut Vec<&'a EffectAnimation>) {
@@ -210,21 +224,36 @@ fn visit<'a>(animations: &'a [Animation], found: &mut Vec<&'a EffectAnimation>) 
     }
 }
 
-/// Checks every program of `document`: any op can bring one in, or delete a layer one reads.
-pub(crate) fn check_all(document: &Document) -> Result<(), OpsError> {
+/// What is wrong with the programs of `document`, by effect id.
+fn problems(document: &Document) -> Vec<(String, OpsError)> {
+    let mut out = Vec::new();
     for scene in &document.scenes {
-        for layer in &scene.layers {
+        let backdrop = background_layer(scene);
+        let on_layers = scene.layers.iter().map(|l| (l, &l.animations));
+        for (layer, animations) in on_layers.chain([(&backdrop, &scene.background_animations)]) {
             let mut found = Vec::new();
-            visit(&layer.animations, &mut found);
+            visit(animations, &mut found);
             for effect in found {
-                check(effect, layer, &scene.layers)?;
+                if let Err(e) = check(effect, layer, &scene.layers) {
+                    out.push((effect.id.clone(), e));
+                }
             }
         }
-        let mut found = Vec::new();
-        visit(&scene.background_animations, &mut found);
-        for effect in found {
-            check(effect, &background_layer(scene), &scene.layers)?;
-        }
     }
-    Ok(())
+    out
+}
+
+/// Checks every program of `after`: any op can bring one in, or delete a layer one reads. One that
+/// was already broken in `before` (made by another kino version) does not block other edits.
+pub(crate) fn check_all(before: &Document, after: &Document) -> Result<(), OpsError> {
+    let found = problems(after);
+    if found.is_empty() {
+        return Ok(());
+    }
+    let old = problems(before);
+    let new = found.into_iter().find(|(id, e)| {
+        !old.iter()
+            .any(|(was, o)| was == id && o.to_string() == e.to_string())
+    });
+    new.map_or(Ok(()), |(_, e)| Err(e))
 }

@@ -3252,7 +3252,25 @@ fn a_program_is_added_changed_copied_and_checked() {
         "the copy reads its own scene"
     );
 
+    let alone = run(
+        &made,
+        update(json!({"code": "fn paint(uv: vec2f) -> vec4f { return layer(uv); }"})),
+    )
+    .expect("code without the input")
+    .document;
+    assert!(effect(&alone, 0).inputs.is_empty());
+
+    let mut old = made.clone();
+    if let kino_schema::Animation::Effect(e) = &mut old.scenes[0].layers[0].animations[0] {
+        e.code = Some("fn paint(".into());
+    }
+    let rename = json!({"type": "update_layer", "sceneId": "s1", "layerId": "b", "properties": {"name": "Shot"}});
+    run(&old, rename).expect("an old broken program does not block other edits");
+
+    let mut back = add(code, json!({"clip": "Card"}));
+    back["layerId"] = json!("b");
     for (op, words) in [
+        (back, "itself drawn from"),
         (add(code, json!({})), "reads `clip`"),
         (add(code, json!({"clip": "Nope"})), "no layer \"Nope\""),
         (

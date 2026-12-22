@@ -1,27 +1,63 @@
-//! Every loop in a program ends: a per-pixel count of turns, shared by all its loops, breaks out
-//! of a loop once it runs out, so a mistake costs one slow frame and never a hung GPU.
+//! Every program ends in bounded time. A per-pixel count of turns, shared by all its loops, breaks
+//! out of a loop once it runs out, and a turn that does more work counts as more turns. Work
+//! outside loops (functions that call functions) is added up before the program is accepted.
+
+use std::collections::HashMap;
 
 use naga::{
     AddressSpace, BinaryOperator, Block, Expression, Function, GlobalVariable, Handle, Literal,
     MemoryDecorations, Module, Range, Scalar, Span, Statement, Type, TypeInner,
 };
 
+/// Work of one loop turn, in shader operations. A turn with more counts as several.
+const TURN_WORK: u64 = 200;
+
+type Works = HashMap<Handle<Function>, u64>;
+
+/// Operations `block` runs when every branch runs and every loop turns once. Inner loops count
+/// their own turns, so `loops: false` leaves them out.
+fn work_of(block: &Block, function: &Function, works: &Works, loops: bool) -> u64 {
+    let inner = |b: &Block| work_of(b, function, works, loops);
+    block.iter().fold(0_u64, |sum, statement| {
+        sum.saturating_add(match statement {
+            Statement::Emit(range) => range
+                .clone()
+                .map(|h| match function.expressions[h] {
+                    Expression::ImageSample { .. } | Expression::ImageLoad { .. } => 8,
+                    _ => 1,
+                })
+                .sum(),
+            Statement::Call { function: f, .. } => works.get(f).copied().unwrap_or(0) + 1,
+            Statement::Block(b) => inner(b),
+            Statement::If { accept, reject, .. } => inner(accept).saturating_add(inner(reject)),
+            Statement::Switch { cases, .. } => cases
+                .iter()
+                .fold(0, |s, c| s.saturating_add(inner(&c.body))),
+            Statement::Loop {
+                body, continuing, ..
+            } if loops => inner(body).saturating_add(inner(continuing)),
+            _ => 0,
+        })
+    })
+}
+
 fn count_turn(
     function: &mut Function,
     counter: Handle<GlobalVariable>,
     limit: u32,
+    cost: u32,
 ) -> Vec<Statement> {
     let span = Span::UNDEFINED;
     let exprs = &mut function.expressions;
     let pointer = exprs.append(Expression::GlobalVariable(counter), span);
-    let one = exprs.append(Expression::Literal(Literal::U32(1)), span);
+    let cost = exprs.append(Expression::Literal(Literal::U32(cost)), span);
     let limit = exprs.append(Expression::Literal(Literal::U32(limit)), span);
     let turns = exprs.append(Expression::Load { pointer }, span);
     let next = exprs.append(
         Expression::Binary {
             op: BinaryOperator::Add,
             left: turns,
-            right: one,
+            right: cost,
         },
         span,
     );
@@ -52,12 +88,13 @@ fn guard_block(
     function: &mut Function,
     counter: Handle<GlobalVariable>,
     limit: u32,
+    works: &Works,
 ) -> Block {
     let mut out = Block::with_capacity(block.len());
     for (statement, span) in block.span_into_iter() {
         let kept = match statement {
             Statement::Block(inner) => {
-                Statement::Block(guard_block(inner, function, counter, limit))
+                Statement::Block(guard_block(inner, function, counter, limit, works))
             }
             Statement::If {
                 condition,
@@ -65,15 +102,15 @@ fn guard_block(
                 reject,
             } => Statement::If {
                 condition,
-                accept: guard_block(accept, function, counter, limit),
-                reject: guard_block(reject, function, counter, limit),
+                accept: guard_block(accept, function, counter, limit, works),
+                reject: guard_block(reject, function, counter, limit, works),
             },
             Statement::Switch { selector, cases } => Statement::Switch {
                 selector,
                 cases: cases
                     .into_iter()
                     .map(|mut case| {
-                        case.body = guard_block(case.body, function, counter, limit);
+                        case.body = guard_block(case.body, function, counter, limit, works);
                         case
                     })
                     .collect(),
@@ -83,12 +120,19 @@ fn guard_block(
                 continuing,
                 break_if,
             } => {
-                let mut counted = Block::from_vec(count_turn(function, counter, limit));
-                let mut body = guard_block(body, function, counter, limit);
+                let work = work_of(&body, function, works, false).saturating_add(work_of(
+                    &continuing,
+                    function,
+                    works,
+                    false,
+                ));
+                let cost = (work / TURN_WORK).clamp(1, u64::from(limit)) as u32;
+                let mut counted = Block::from_vec(count_turn(function, counter, limit, cost));
+                let mut body = guard_block(body, function, counter, limit, works);
                 counted.append(&mut body);
                 Statement::Loop {
                     body: counted,
-                    continuing: guard_block(continuing, function, counter, limit),
+                    continuing: guard_block(continuing, function, counter, limit, works),
                     break_if,
                 }
             }
@@ -99,8 +143,9 @@ fn guard_block(
     out
 }
 
-/// Adds the turn count to every loop of every function in `module`.
-pub(crate) fn limit_loops(module: &mut Module, limit: u32) {
+/// Adds the turn count to every loop of every function in `module`, and gives the most work an
+/// entry point does outside its loops' extra turns.
+pub(crate) fn limit_loops(module: &mut Module, limit: u32) -> u64 {
     let ty = module.types.insert(
         Type {
             name: None,
@@ -119,13 +164,22 @@ pub(crate) fn limit_loops(module: &mut Module, limit: u32) {
         },
         Span::UNDEFINED,
     );
-    let guard = |function: &mut Function| {
+    let guard = |function: &mut Function, works: &Works| {
+        let work = work_of(&function.body, function, works, true);
         let body = std::mem::take(&mut function.body);
-        function.body = guard_block(body, function, counter, limit);
+        function.body = guard_block(body, function, counter, limit, works);
+        work
     };
-    module.functions.iter_mut().for_each(|(_, f)| guard(f));
+    // naga keeps functions with the called ones first, so each cost is known when it is needed.
+    let mut works = Works::new();
+    for (handle, function) in module.functions.iter_mut() {
+        let work = guard(function, &works);
+        works.insert(handle, work);
+    }
     module
         .entry_points
         .iter_mut()
-        .for_each(|entry| guard(&mut entry.function));
+        .map(|entry| guard(&mut entry.function, &works))
+        .max()
+        .unwrap_or(0)
 }

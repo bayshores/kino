@@ -100,3 +100,30 @@ fn every_program_in_the_guide_compiles() {
         }
     }
 }
+
+#[test]
+fn work_that_would_hang_the_gpu_is_refused() {
+    let mut doubling = String::from("fn a0(x: f32) -> f32 { return sin(x); }\n");
+    for i in 1..30 {
+        let p = i - 1;
+        doubling += &format!("fn a{i}(x: f32) -> f32 {{ return a{p}(x) + a{p}(x + 1.0); }}\n");
+    }
+    doubling += "fn paint(uv: vec2f) -> vec4f { return vec4f(a29(uv.x)); }";
+    let paint = "fn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+    for (code, says) in [
+        (doubling, "operations"),
+        (
+            "//! grid 512\n//! copies 2000\nfn bend(uv: vec2f) -> vec3f { return flat_at(uv); }"
+                .into(),
+            "corners",
+        ),
+        (
+            format!("//! steps 32\n//! rate 120\n{paint}"),
+            "times a second",
+        ),
+        (format!("override k: f32;\n{paint}"), "override"),
+    ] {
+        let refused = compile(&code).expect_err(says).to_string();
+        assert!(refused.contains(says), "{refused}");
+    }
+}

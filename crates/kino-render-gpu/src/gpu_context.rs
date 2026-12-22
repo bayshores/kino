@@ -1,6 +1,8 @@
 //! Low-level `wgpu 31` device, compiled render pipelines, reusable offscreen render targets,
 //! and aligned readback staging buffers for `kino-render-gpu`.
 
+use std::sync::{Arc, Mutex};
+
 use bytemuck::{Pod, Zeroable};
 use kino_schema::ColorSpace;
 
@@ -210,6 +212,9 @@ pub struct GpuContext {
     pub adapter_name: String,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// The first GPU failure nobody was waiting for (out of memory, a rejected shader). The next
+    /// readback reports it; without this wgpu would end the whole app.
+    fault: Arc<Mutex<Option<String>>>,
     pub linear_sampler: wgpu::Sampler,
 
     pub bg_bgl: wgpu::BindGroupLayout,
@@ -266,6 +271,13 @@ impl GpuContext {
             ..Default::default()
         }))
         .map_err(|e| RenderError::Render(format!("failed to create wgpu device: {e}")))?;
+        let fault = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&fault);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            if let Ok(mut fault) = seen.lock() {
+                fault.get_or_insert_with(|| error.to_string());
+            }
+        }));
 
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -621,6 +633,7 @@ impl GpuContext {
             adapter_name,
             device,
             queue,
+            fault,
             linear_sampler,
             bg_bgl,
             layer_bgl,
@@ -720,6 +733,11 @@ impl GpuContext {
         }
         drop(mapped);
         st.buffer.unmap();
+        if let Some(fault) = self.fault.lock().ok().and_then(|mut f| f.take()) {
+            return Err(RenderError::Render(format!(
+                "the GPU could not draw this frame: {fault}"
+            )));
+        }
         Ok(out)
     }
 }

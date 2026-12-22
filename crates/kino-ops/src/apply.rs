@@ -2390,7 +2390,7 @@ pub fn apply_operations(
         Some(&ctx.sound_levels)
     };
     refresh_behavior_links(&mut parsed, sound_opt)?;
-    crate::programs::check_all(&parsed)?;
+    crate::programs::check_all(source, &parsed)?;
 
     Ok(ApplyResult {
         document: parsed,

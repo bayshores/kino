@@ -176,6 +176,11 @@ fn read_param(line: u32, rest: &str) -> Result<Param, ProgramError> {
     })
 }
 
+/// The most corners all copies of a surface have together.
+const MAX_CORNERS: u64 = 12_000_000;
+/// The most times a second a simulation steps: 32 steps at the usual 60 ticks.
+const MAX_STEPS_A_SECOND: f32 = 1_920.0;
+
 /// Reads every `//!` line of `code`.
 pub fn read_header(code: &str) -> Result<Header, ProgramError> {
     let mut out = Header::default();
@@ -240,6 +245,19 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                 ));
             }
         }
+    }
+    let corners = 6 * u64::from(out.grid).pow(2) * u64::from(out.copies);
+    if corners > MAX_CORNERS {
+        return Err(ProgramError::new(format!(
+            "grid {} with {} copies is {corners} corners a frame (at most {MAX_CORNERS}); lower one of them",
+            out.grid, out.copies
+        )));
+    }
+    if out.steps as f32 * out.rate > MAX_STEPS_A_SECOND {
+        return Err(ProgramError::new(format!(
+            "steps {} at rate {} runs more than {MAX_STEPS_A_SECOND} times a second; lower one of them",
+            out.steps, out.rate
+        )));
     }
     if out.params.len() > MAX_PARAMS {
         return Err(ProgramError::new(format!(

@@ -380,6 +380,24 @@ fn linked_components_deterministic_ids_and_overrides_match_node_oracle() {
     doc.scenes[0].component_playback = Some(ComponentPlayback::Scene);
     let dur_scene = get_scene_playback_duration(&doc, "comp-1", None, None).unwrap();
     approx(dur_scene, 3.0, 1e-12);
+
+    // A program inside a component reads the instance's own copy of a layer.
+    let title = &mut doc.scenes[0].layers[0];
+    let program = crate::create_program_animation(
+        "//! input word\nfn paint(uv: vec2f) -> vec4f { return word(uv); }",
+        BTreeMap::from([("word".to_string(), "title".to_string())]),
+        title,
+        3.0,
+        "p",
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    title.animations.push(Animation::Effect(program));
+    let expanded = expand_components(&doc, "main-1", &ExpandComponentsOptions::default()).unwrap();
+    let Animation::Effect(copy) = &expanded.layers[2].animations[1] else {
+        panic!("a program");
+    };
+    assert_eq!(copy.inputs["word"], expanded.layers[2].id);
 }
 
 #[test]

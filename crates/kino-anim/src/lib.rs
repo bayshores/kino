@@ -63,7 +63,7 @@ pub use effects::{
     effect_defaults, effect_definition, effect_initial_values, effect_preset_definition,
     effect_presets, effects, effects_at, is_effect_preset, is_unchanged_at_one,
     normalize_effect_parameters, normalize_effect_preset_parameters, normalize_parameters_of,
-    program_definition, relative_setting, rests_at_zero,
+    program_definition, relative_setting, relink_inputs, rests_at_zero,
 };
 pub use evaluate::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EvalContext, HIGHPASS_MAX, HIGHPASS_MIN,
