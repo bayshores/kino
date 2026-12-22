@@ -11,6 +11,7 @@ mod desk_view;
 mod desk_wordmark;
 pub mod drawer;
 pub mod drive;
+pub mod fixtures;
 pub mod input;
 pub mod lanes;
 pub mod live_bridge;
@@ -75,6 +76,7 @@ pub use drawer::{
     DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
 };
 pub use drive::{DriveStep, drive_workspace, drive_workspace_with, parse_drive_script};
+pub use fixtures::FixturePictures;
 pub use input::{
     ActiveTextField, TextKeyOutcome, apply_key_down, caret_at_end, caret_pos, cut_selected,
     drag_to, focus_changed, input_border_color, paste_into, render_editable_line,
@@ -161,12 +163,25 @@ pub fn capture_workspace_png(
     height: u32,
     out_path: &Path,
 ) -> Result<(), UiError> {
+    capture_workspace_png_with(state, width, height, out_path, FixturePictures::default())
+}
+
+/// The same, with the `--picture` files as the stage frame, posters and shot pictures.
+pub fn capture_workspace_png_with(
+    state: AppState,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+    pictures: FixturePictures,
+) -> Result<(), UiError> {
     if width == 0 || height == 0 {
         return Err(UiError::InvalidDimensions { width, height });
     }
     capture_headless_png(width as f32, height as f32, out_path, move |fonts, cx| {
         register_workspace_keybindings(cx);
-        KinoWorkspaceView::new(state, fonts, None, cx)
+        let mut view = KinoWorkspaceView::new(state, fonts, None, cx);
+        pictures.apply(&mut view, cx);
+        view
     })
     .map(|_| ())
     .map_err(UiError::HeadlessWindow)

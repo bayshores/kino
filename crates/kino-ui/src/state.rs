@@ -813,6 +813,42 @@ impl RenderDoneCard {
     }
 }
 
+/// Why a render did not save, as far as kino can tell from the engine's words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RenderFailReason {
+    DiskFull,
+    #[default]
+    Other,
+}
+
+/// A render that did not save: stays until the next render starts or the person dismisses it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderFailedCard {
+    /// The video whose render failed (`AppState::open_render_failed` shows only the open one's).
+    pub project_id: String,
+    pub reason: RenderFailReason,
+    /// The engine's own words.
+    pub detail: String,
+}
+
+impl RenderFailedCard {
+    pub fn new(project_id: &str, error: &str) -> Self {
+        let words = error.to_ascii_lowercase();
+        let disk_full = ["no space left on device", "os error 28", "disk full"]
+            .iter()
+            .any(|sign| words.contains(sign));
+        Self {
+            project_id: project_id.to_string(),
+            reason: if disk_full {
+                RenderFailReason::DiskFull
+            } else {
+                RenderFailReason::Other
+            },
+            detail: error.to_string(),
+        }
+    }
+}
+
 /// "812 KB", "4.2 MB", "1.3 GB".
 pub fn format_file_size(bytes: u64) -> String {
     const KB: f64 = 1000.0;
@@ -1569,6 +1605,9 @@ pub struct AppState {
     /// The card of the render that just finished (hides itself after a while).
     #[serde(default)]
     pub render_done: Option<RenderDoneCard>,
+    /// The render that did not save, until the next one starts.
+    #[serde(default)]
+    pub render_failed: Option<RenderFailedCard>,
     /// The time range the person pointed at on the timeline (start, end seconds); a note sent
     /// while it is up is about that range.
     #[serde(default)]
@@ -1721,6 +1760,13 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// The open video's failed render, if its last one did not save.
+    pub fn open_render_failed(&self) -> Option<&RenderFailedCard> {
+        self.render_failed
+            .as_ref()
+            .filter(|card| card.project_id == self.project.id)
+    }
+
     /// The open video has nothing built yet (a new project before the agent's first edit):
     /// the stage waits instead of showing a blank frame, and the timeline stays away.
     pub fn video_empty(&self) -> bool {
@@ -1918,6 +1964,7 @@ impl AppState {
             folders: Vec::new(),
             render_open_when_done: false,
             render_done: None,
+            render_failed: None,
             pointed_range: None,
             pointed_items: Vec::new(),
             pointed_spot: None,

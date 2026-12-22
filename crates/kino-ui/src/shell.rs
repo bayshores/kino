@@ -638,6 +638,24 @@ impl KinoWorkspaceView {
         keep_launch_theme(&mut self.state, self.launch_theme, 0);
     }
 
+    /// Snapshot runs only: shows another whole state in this window, as if the session had got
+    /// there, so the change moves the way it does live. The theme and Reduce Motion stay.
+    pub(crate) fn swap_state(&mut self, mut state: AppState, cx: &mut Context<Self>) {
+        let now = &self.state.settings;
+        state.settings.theme_mode = now.theme_mode;
+        state.settings.theme_preference = now.theme_preference;
+        state.settings.reduce_motion = now.reduce_motion;
+        self.state = state;
+        self.sync_playback_loop(cx);
+        cx.notify();
+    }
+
+    /// Snapshot runs only: the stage's picture (`None` takes it away).
+    pub(crate) fn show_stage_image(&mut self, image: Option<Arc<RenderImage>>) {
+        self.retired_images.extend(self.video_image.take());
+        self.video_image = image;
+    }
+
     /// Attaches the live Tokio `LiveDesktopBridge` and spawns a zero-poll event-driven GPUI
     /// wakeup task listening on `bridge.subscribe_wake()`.
     ///
@@ -1603,12 +1621,15 @@ impl KinoWorkspaceView {
                 }
                 LiveEvent::RenderProgress(render) => {
                     self.state.voice.active_render = Some(render);
+                    self.state.render_failed = None;
                 }
                 LiveEvent::RenderFinished { path: _, message } => {
                     self.state.voice.active_render = None;
+                    self.state.render_failed = None;
                     self.state.status_flash = Some(message);
                 }
                 LiveEvent::RenderDone(card) => self.show_render_done(card, cx),
+                LiveEvent::RenderFailed(card) => self.state.render_failed = Some(card),
                 LiveEvent::ErrorFlash(msg) => {
                     self.state.status_flash = Some(msg);
                 }
