@@ -13,7 +13,7 @@ use crate::raster_cache::ExternalLayerSource;
 /// Thread-safe `kino_quality::FrameProvider` backed by a `GpuCompositor`.
 ///
 /// Renders frames on the GPU (Metal on macOS) and returns tightly-packed RGBA buffers for all
-/// 13 pixel-based quality rules, honoring `hide`, `solo`, `background`, and `no_grain`.
+/// pixel-based quality rules, honoring `hide`, `solo`, `background`, `no_grain` and `skip_effects`.
 pub struct GpuFrameProvider {
     document: Document,
     compositor: Mutex<GpuCompositor>,
@@ -102,6 +102,7 @@ impl FrameProvider for GpuFrameProvider {
             hide: req.hide.clone(),
             solo: req.solo.clone(),
             background_override: req.background.clone(),
+            skip_effects: req.skip_effects.clone(),
             ..RenderFrameOptions::default()
         };
 
@@ -118,7 +119,19 @@ impl FrameProvider for GpuFrameProvider {
                 &opts,
                 self.external.as_deref(),
             )
-            .map_err(|e| QualityError::Render(format!("gpu render failed: {e}")))?;
+            .map_err(|e| match e {
+                RenderError::Program {
+                    layer,
+                    effect,
+                    message,
+                    ..
+                } => QualityError::Program {
+                    layer,
+                    effect,
+                    message,
+                },
+                e => QualityError::Render(format!("gpu render failed: {e}")),
+            })?;
 
         Ok(RgbaFrame {
             width: w,

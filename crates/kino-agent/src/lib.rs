@@ -6397,6 +6397,44 @@ done
             bad_gate.as_deref().is_some_and(|m| m.contains("contrast")),
             "expected contrast to block final render, got {bad_gate:?}"
         );
+
+        // A program that cannot run holds it too, and one that runs does not. Without a graphics
+        // adapter neither can be told, so both are refused.
+        for (code, holds) in [
+            ("return vec4f(vec3f(depth(uv)), 1.0);", true),
+            ("return vec4f(0.1, uv.x * 0.1, 0.1, layer(uv).a);", false),
+        ] {
+            let mut document = saved.document.clone();
+            let line = document.scenes[0]
+                .layers
+                .iter_mut()
+                .find(|layer| layer.name == "Line")
+                .expect("the line");
+            let code = format!("fn paint(uv: vec2f) -> vec4f {{ {code} }}");
+            let made = kino_anim::create_program_animation(
+                &code,
+                Default::default(),
+                line,
+                scene.duration,
+                "fx",
+                &Default::default(),
+            );
+            line.animations
+                .push(kino_schema::Animation::Effect(made.expect("a program")));
+            let scene = document.scenes[0].clone();
+            // A revision no check kept: the gate draws the scene itself.
+            let rev = saved_bad.revision + 1000 + u64::from(holds);
+            let gate = crate::check::final_render_blockers(
+                &svc, &pid, rev, &document, &scene, false, None,
+            )
+            .await
+            .expect("program gate");
+            let named = gate
+                .as_deref()
+                .is_some_and(|words| words.contains("program"));
+            let drawn = kino_render_gpu::GpuCompositor::new().is_ok();
+            assert_eq!(named, holds || !drawn, "{code}: {gate:?}");
+        }
         let restored = edit_call(
             &svc,
             json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "Line", "properties": { "color": "#111111" } }] }),

@@ -1,4 +1,4 @@
-//! `kino-quality`: 159-rule quality engine, parallel `CheckView`, pixel analyzers,
+//! `kino-quality`: 161-rule quality engine, parallel `CheckView`, pixel analyzers,
 //! house-memory signatures, technique detection, waivers, and auto-fix generators.
 
 pub mod auto_fix;
@@ -7,6 +7,7 @@ pub mod check_view;
 pub mod flow;
 pub mod made_share;
 pub mod pixels;
+pub mod programs;
 pub mod rules;
 pub mod script_motion;
 pub mod signatures;
@@ -36,6 +37,7 @@ pub use pixels::{
     contrast_over, edge_share, frame_contrast, frame_diff, luma_spread, luminance_transitions,
     slab_share,
 };
+pub use programs::{ProbeStore, ProgramFacts, ProgramFlash, ProgramReport, has_program};
 pub use signatures::{
     LayoutMoment, LayoutShape, LayoutSignature, MIN_SHOTS, SIGNATURE_VERSION, STRUCTURE_VERSION,
     StructureComparison, StructureSignature, TYPE_PARTS, TYPE_VERSION, TypeSignature, case_of,

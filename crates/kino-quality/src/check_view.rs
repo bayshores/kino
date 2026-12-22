@@ -2,10 +2,11 @@
 //! linked component expansion, text `inkBox` calculation, and query/analysis helpers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use kino_anim::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EffectKind, EvalContext, ExpandComponentsOptions,
-    animation_tree_entries, background_layer, easing_at, effect_definition, effects_at,
+    PROGRAM_EFFECT, animation_tree_entries, background_layer, definition_of, easing_at, effects_at,
     evaluate_layer, expand_components, is_animation_enabled, loops, mask_style, media_frame_state,
     resolve_playback, total_unit_delay, unit_delay, visible_by_operations,
 };
@@ -23,6 +24,7 @@ use kino_text::{
 use rayon::prelude::*;
 use serde_json::Value;
 
+use crate::programs::ProgramReport;
 use crate::types::{
     DoodleFrom, DrawnInfo, FontFacts, ItemSamples, ItemShadow, ItemSource, ItemStroke,
     QualityError, Rect, SampleRun, SubjectSamples, TextLineInfo, TweenSource, ViewBehavior,
@@ -165,6 +167,8 @@ pub struct CheckView {
     pub assertions: Vec<SceneAssertion>,
     pub rests: Vec<SceneRest>,
     pub moves: Vec<ViewMove>,
+    /// What the scene's programs do, measured on pictures (`programs.rs`). `None` until drawn.
+    pub programs: Option<Arc<ProgramReport>>,
     by_id: HashMap<String, usize>,
     direct_items: HashMap<String, usize>,
     layers_by_id: HashMap<String, usize>,
@@ -433,14 +437,15 @@ fn steady_effect(anim: &Animation) -> bool {
     if e.behavior.is_some() {
         return false;
     }
-    let Ok(def) = effect_definition(&e.effect) else {
+    let Ok(def) = definition_of(e) else {
         return false;
     };
     if def.kind != EffectKind::Ranged {
         return false;
     }
     let Some(from) = &e.from else {
-        return false;
+        // Settings that hold still say nothing about a program: its pictures do (`programs.rs`).
+        return e.effect == PROGRAM_EFFECT;
     };
     from.iter().all(|(k, v)| e.to.get(k) == Some(v))
 }
@@ -2501,7 +2506,7 @@ pub fn create_check_view(
             let end = start + length;
 
             if let Animation::Effect(e) = anim {
-                let kind = effect_definition(&e.effect).ok().map(|d| d.kind);
+                let kind = definition_of(e).ok().map(|d| d.kind);
                 let hold = e.keep_still.unwrap_or(kino_schema::KeepStill::Both);
                 let hold_before = kind == Some(EffectKind::Ranged)
                     && matches!(
@@ -2978,6 +2983,7 @@ pub fn create_check_view(
         assertions: source.assertions.clone().unwrap_or_default(),
         rests: source.rests.clone().unwrap_or_default(),
         moves,
+        programs: None,
         by_id,
         direct_items,
         layers_by_id,

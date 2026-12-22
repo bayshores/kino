@@ -91,7 +91,7 @@ const BRIEF_RULES: [&str; 9] = [
     "busy_edit",
 ];
 /// The rules line, word for word.
-pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
+pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs, program_error), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics, program_no_effect; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
 /// Projects whose check has shown its rules line since kino started (most 256, oldest dropped).
 static RULES_SHOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
@@ -585,6 +585,10 @@ fn ends_likeness_for(
     Some(drawn)
 }
 
+/// What programs were measured to do, by the scene and the output rate (`ProbeStore::MOST` kept,
+/// the oldest out first).
+static PROGRAM_PROBES: kino_quality::ProbeStore = kino_quality::ProbeStore::new();
+
 pub(crate) fn run_reports(
     doc: &Document,
     scene_id: Option<&str>,
@@ -602,6 +606,7 @@ pub(crate) fn run_reports(
     if let Some(provider) = gpu_provider {
         ctx.frame_provider = Some(provider);
     }
+    ctx.program_store = Some(&PROGRAM_PROBES);
     ctx.script_pictures = facts.script_pictures();
     ctx.flow_reader = facts.flow_reader();
 
@@ -1057,6 +1062,14 @@ pub(crate) async fn final_render_blockers(
                     svc.keep_full_check(project_id, rev, fps, &facts, &report);
                     report
                 }
+                // The data rules cannot judge a program: nothing is known without its pictures.
+                other if kino_quality::has_program(doc, scene) => {
+                    let why = match other {
+                        Err(why) => why,
+                        Ok(_) => "no picture was drawn".to_string(),
+                    };
+                    return Ok(Some(program_unchecked(scene, &codes, &why)));
+                }
                 _ => svc.cached_data_check(project_id, rev, doc, scene, fps, &facts)?,
             }
         }
@@ -1098,6 +1111,14 @@ pub(crate) async fn final_render_blockers(
         lines.push(format!("  +{} more", count - 12));
     }
     Ok(Some(lines.join("\n")))
+}
+
+/// The refusal of a scene whose program could not be drawn to check it.
+fn program_unchecked(scene: &Scene, codes: &kino_store::AgentCodes, why: &str) -> String {
+    let name = code_of(&scene.id, codes).unwrap_or(&scene.id);
+    format!(
+        "{name} has a GPU program, and its pictures could not be checked ({why}). A final render needs that check: run it where kino has a graphics adapter, or remove the program."
+    )
 }
 
 /// One scene's reference findings formatted for `look {mode:"versus"}`.

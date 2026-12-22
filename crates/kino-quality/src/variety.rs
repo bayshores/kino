@@ -215,6 +215,11 @@ fn animation_kinds(animation: &Animation) -> Vec<String> {
         Animation::Effect(effect) => {
             return if is_grade(&effect.effect) {
                 Vec::new()
+            } else if let Some(code) = &effect.code {
+                // Two programs are the same kind only when their code is.
+                let mut hash = std::hash::DefaultHasher::new();
+                std::hash::Hash::hash(code, &mut hash);
+                vec![format!("program:{:016x}", std::hash::Hasher::finish(&hash))]
             } else {
                 vec![format!("effect:{}", effect.effect)]
             };

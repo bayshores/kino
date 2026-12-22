@@ -1189,7 +1189,8 @@ pub fn check_void_text_monologue(view: &CheckView, _ctx: &CheckContext<'_>) -> V
                 && it.samples.opacity[i] >= 0.45
                 && view.frame_share(box_at(it, i)) >= 0.20
         });
-        if has_real_media {
+        // So does a program that draws more than a flat color over as much of it.
+        if has_real_media || crate::programs::fills_at(view, i, 0.20) {
             return false;
         }
         let visible_texts: Vec<&ViewItem> = texts
