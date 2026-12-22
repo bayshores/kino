@@ -606,7 +606,7 @@ fn script(
         .collect();
     let _ = writeln!(
         js,
-        "const beats = {}, bars = {}, cues = {};",
+        "let beats, bars, cues;\nconst __marks = () => {{ beats = {}; bars = {}; cues = {}; }};",
         json!(beats),
         json!(bars),
         json!(cues)
@@ -674,10 +674,10 @@ export default function setup(layer) {
   return () => {
     const { width, height } = layer.canvas, n = Math.round(DUR * SR);
     const L = new Float32Array(n), R = new Float32Array(n);
-    const tapes = __names.map((name) => __tape(layer.models[name]));
     const play = (turn) => { try {
-      __rings = []; __turn = turn; L.fill(0); R.fill(0);
-      const made = __code(...tapes);
+      // Everything the code is given is made again: it may use its marks and recordings up.
+      __rings = []; __turn = turn; L.fill(0); R.fill(0); __marks();
+      const made = __code(...__names.map((name) => __tape(layer.models[name])));
       if (made.sound) made.sound(L, R);
       else if (made.sample) {
         for (let i = 0; i < n; i += 1) {
@@ -1128,6 +1128,11 @@ mod tests {
             let made = play("modes([[900, 0.5, 1]], 0.4)", 0.0, blow);
             assert!((peak(&made.samples) - 0.4).abs() < 0.01, "{blow}");
         }
+        // Code that uses its marks up finds them whole when it runs again.
+        let marks = "beats.push(0); const b = modes([[900, 0.5, 1]], 0.4);
+            function sample(t) { b(t < 0.01 ? 1 : 0); return beats.length * 0.1; }";
+        let made = played(marks, json!({}), None).expect("a sound");
+        assert!((peak(&made.samples) - 0.1).abs() < 0.001);
         // Loud for another reason: all of it comes down, and the receipt says where it was loud.
         let all = played(
             "function sample(t) { return sin(t * 9000) * (t < 0.05 ? 4 : 0.2); }",
