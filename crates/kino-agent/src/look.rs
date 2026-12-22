@@ -1013,7 +1013,7 @@ pub async fn handle_look(
     if let Some((line, call)) = lips {
         answer.text.push('\n');
         answer.text.push_str(&line);
-        answer.next = Some(call);
+        answer.next = call.or(answer.next);
     }
     if !heard_shown.is_empty()
         && !input["ref"].is_string()

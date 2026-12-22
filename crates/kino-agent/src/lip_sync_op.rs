@@ -393,6 +393,20 @@ fn mouth_of(op: &Value, at: f64) -> Result<Option<[f64; 5]>, String> {
     Ok(Some([x, y, w.min(100.0 - x), h.min(100.0 - y), at]))
 }
 
+/// Refuses a mouth given at a file second outside the part that is read: there the box would be
+/// put on another frame than the one it was seen in.
+fn mouth_in_reach(asked: &Asked) -> Result<(), String> {
+    match asked.mouth {
+        Some([.., at]) if at < asked.file_from - 0.1 || at > asked.file_to + 0.1 => Err(format!(
+            "mouth.at {} is not in the part of the file lip_sync reads for this clip ({} to {} s); give the mouth at a second in there. Nothing was changed.",
+            round(at, 2),
+            round(asked.file_from, 2),
+            round(asked.file_to, 2)
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The op (see the top of this file).
 pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, String> {
     let mut work = doc.clone();
@@ -455,14 +469,20 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             .and_then(Value::as_f64)
             .filter(|v| v.is_finite())
     };
-    let from = second("from")
-        .unwrap_or(0.0)
-        .max(plays.start)
-        .max(speaks.start);
-    let to = second("to")
-        .unwrap_or(f64::INFINITY)
-        .min(plays.end)
-        .min(speaks.end);
+    // Rounded once here, so a later look reads (and finds kept) the same stretch of the voice.
+    let round3 = |v: f64| round(v, 3);
+    let from = round3(
+        second("from")
+            .unwrap_or(0.0)
+            .max(plays.start)
+            .max(speaks.start),
+    );
+    let to = round3(
+        second("to")
+            .unwrap_or(f64::INFINITY)
+            .min(plays.end)
+            .min(speaks.end),
+    );
     if to - from < 0.3 {
         return Err(format!(
             "\"{name}\" plays {} to {} s and \"{}\" plays {} to {} s; lip_sync needs them together for at least 0.3 s.",
@@ -494,7 +514,6 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         // A real person: any stretch near here may fit better.
         ((crate::mouth_curve::MAX_SECONDS - (high - low)) / 2.0).max(0.0)
     };
-    let round3 = |v: f64| round(v, 3);
     let asked = Asked {
         voice: voice.id.clone(),
         words: op
@@ -503,13 +522,14 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             .map(str::trim)
             .filter(|w| !w.is_empty())
             .map(str::to_string),
-        from: round3(from),
-        to: round3(to),
+        from,
+        to,
         character,
         mouth: mouth_of(op, round3(source(plays.start)))?,
         file_from: round3((low - around).max(0.0)),
         file_to: round3((high + around).min(length)),
     };
+    mouth_in_reach(&asked)?;
     let curve = read_mouth(svc, &layer, &asked).await?;
     let line = read_line(svc, doc, voice, asked.words.as_deref(), (from, to)).await?;
 
@@ -690,6 +710,24 @@ mod tests {
         );
         assert!(mouth_of(&json!({ "mouth": { "box": [1, 2] } }), 0.0).is_err());
         assert_eq!(mouth_of(&json!({}), 0.0).unwrap(), None);
+
+        // A second the clip's part of the file does not hold is refused, not moved.
+        let asked = |at: f64| Asked {
+            voice: "reading".into(),
+            words: None,
+            from: 0.0,
+            to: 3.0,
+            character: true,
+            mouth: Some([44.0, 32.0, 12.0, 16.0, at]),
+            file_from: 8.0,
+            file_to: 15.0,
+        };
+        assert!(mouth_in_reach(&asked(9.0)).is_ok());
+        assert!(
+            mouth_in_reach(&asked(3.5))
+                .unwrap_err()
+                .contains("8 to 15 s")
+        );
 
         // Two shots; the layer shows the second one most.
         let mut clip = ClipFrames {

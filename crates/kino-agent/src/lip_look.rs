@@ -291,6 +291,15 @@ pub(crate) async fn look_lips(
         .ok_or_else(|| bad(format!("{name} does not play in this scene.")))?;
     let line_from = asked.from.max(plays.start);
     let line_to = asked.to.min(plays.end);
+    if line_to - line_from < 0.05 {
+        return Err(bad(format!(
+            "{name} was synced to {}-{} s of the scene and now plays {} to {} s, so none of that line is left; run lip_sync again.",
+            round(asked.from, 2),
+            round(asked.to, 2),
+            round(plays.start, 2),
+            round(plays.end, 2)
+        )));
+    }
     let read = read_mouth(svc, layer, &asked).await.map_err(bad)?;
     let line = read_line(
         svc,
@@ -534,29 +543,40 @@ fn speaks_words(transcript: &kino_audio_plan::speech::Transcript) -> bool {
     transcript.words.iter().filter(|w| !w.unclear).count() >= 2
 }
 
-/// The line `look {mode:"source"}` adds and its ready call, or None when lip sync does not apply:
-/// no other layer speaks, the clip is synced already, or no clear face was found.
+/// The layer lip_sync would work on: the one asked for, else the first that plays this file.
+fn clip_layer<'a>(
+    doc: &'a Document,
+    codes: &AgentCodes,
+    src: &str,
+    asked: &str,
+) -> Option<&'a Layer> {
+    let id = RefResolver::new(doc, codes).resolve(asked, RefKind::Layer);
+    doc.scenes
+        .iter()
+        .flat_map(|scene| &scene.layers)
+        .find(|layer| match &id {
+            Ok(id) => layer.id == *id,
+            Err(_) => layer.layer_type == LayerType::Video && layer.src == src,
+        })
+}
+
+/// The line `look {mode:"source"}` adds and its ready call (none while the file is no layer yet),
+/// or None when lip sync does not apply: no other layer speaks, the clip is synced already, or no
+/// clear face was found.
 pub(crate) async fn lip_hint(
     svc: &AgentService,
     doc: &Document,
     codes: &AgentCodes,
     src: &str,
     asked: &str,
-) -> Option<(String, String)> {
-    let id = RefResolver::new(doc, codes)
-        .resolve(asked, RefKind::Layer)
-        .ok();
-    let layer = id.as_deref().and_then(|id| {
-        doc.scenes
-            .iter()
-            .flat_map(|s| &s.layers)
-            .find(|l| l.id == id)
-    });
+) -> Option<(String, Option<String>)> {
+    let layer = clip_layer(doc, codes, src, asked);
+    let id = layer.map(|l| l.id.as_str());
     if layer.is_some_and(|l| l.extra.contains_key("lipSync")) {
         return None;
     }
-    let heard = voice_layer(svc, doc, src, id.as_deref(), false);
-    let voice = heard.or_else(|| voice_layer(svc, doc, src, id.as_deref(), true))?;
+    let heard = voice_layer(svc, doc, src, id, false);
+    let voice = heard.or_else(|| voice_layer(svc, doc, src, id, true))?;
     let media = kino_store::parse_media_source(src)
         .map(|s| s.id)
         .filter(|id| kino_store::is_valid_media_id(id))?;
@@ -573,8 +593,10 @@ pub(crate) async fn lip_hint(
         }
     }
     let voice = ref_name(&voice.id, codes);
-    let clip = id.map_or_else(|| "<its layer>".to_string(), |id| ref_name(&id, codes));
-    let call = format!("edit {{ops:[{{op:\"lip_sync\", layer:\"{clip}\", voice:\"{voice}\"}}]}}");
+    let call = id.map(|id| {
+        let clip = ref_name(id, codes);
+        format!("edit {{ops:[{{op:\"lip_sync\", layer:\"{clip}\", voice:\"{voice}\"}}]}}")
+    });
     let first = if layer.is_some() {
         ""
     } else {
@@ -592,6 +614,25 @@ pub(crate) async fn lip_hint(
 mod tests {
     use super::*;
     use kino_audio_plan::lip_sync::SpokenWord;
+
+    #[test]
+    fn a_clip_asked_for_by_its_file_is_named_by_the_layer_that_plays_it() {
+        let mut doc = kino_schema::create_document();
+        for (id, kind, src) in [
+            ("reading", LayerType::Audio, "media:a"),
+            ("other", LayerType::Video, "media:b"),
+            ("face", LayerType::Video, "media:c"),
+        ] {
+            let mut layer = kino_schema::create_layer(kind);
+            (layer.id, layer.src) = (id.into(), src.into());
+            doc.scenes[0].layers.push(layer);
+        }
+        let codes = AgentCodes::default();
+        let found = |src, asked| clip_layer(&doc, &codes, src, asked).map(|l| l.id.as_str());
+        assert_eq!(found("media:c", "face.mp4"), Some("face"));
+        assert_eq!(found("media:c", "face"), Some("face"));
+        assert_eq!(found("media:d", "new.mp4"), None, "no layer, so no call");
+    }
 
     #[test]
     fn the_strip_draws_a_row_for_now_and_one_for_before_under_the_voice() {
