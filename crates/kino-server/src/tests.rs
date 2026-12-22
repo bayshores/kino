@@ -723,7 +723,7 @@ async fn media_upload_and_range_serving() {
         (
             &json!("model/gltf-binary"),
             &json!("my cube.glb"),
-            &json!({ "meshes": 1, "nodes": 1, "materials": 0, "images": 0, "animations": 0 })
+            &json!({ "triangles": 0, "meshes": 1, "nodes": 1, "materials": 0, "images": 0, "animations": 0 })
         )
     );
     let truck = fs::read(
@@ -746,7 +746,7 @@ async fn media_upload_and_range_serving() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         refused["error"],
-        "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb model or .riv file."
+        "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb, .stl or .obj model or .riv file."
     );
 }
 

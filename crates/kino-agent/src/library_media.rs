@@ -72,6 +72,11 @@ fn media_line(record: &MediaRecord) -> String {
     if let Some(duration) = number(record, "duration") {
         line.push_str(&format!(" {}s", sec(duration)));
     }
+    if let Some(model) = record.extra.get("model") {
+        let facts = crate::mesh_files::facts_text(model);
+        let megabytes = record.size.unwrap_or(0) as f64 / (1024.0 * 1024.0);
+        line.push_str(&format!(" {megabytes:.1} MB {facts}"));
+    }
     if is_video(record)
         && let Some(shots) = record.extra.get("shots").and_then(Value::as_array)
     {

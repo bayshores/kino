@@ -78,7 +78,7 @@ pub const LIBRARY_TOPICS: &[&str] = &[
 ];
 
 /// The 3 `library inspire` search kinds.
-pub const SEARCH_KINDS: &[&str] = &["videos", "shorts", "sounds"];
+pub const SEARCH_KINDS: &[&str] = &["videos", "shorts", "sounds", "model"];
 
 /// The 19 `look` modes.
 pub const LOOK_MODES: &[&str] = &[
@@ -2122,16 +2122,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after look versus took from and to.
-        assert_eq!(tools_hash(&tools), "6bb05dece94d6820");
+        // Catalog hash after library took kind "model" (3D objects).
+        assert_eq!(tools_hash(&tools), "1d0dd48a4b40f357");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_385);
-        assert_eq!(report.definition_tokens, 4_946);
+        assert_eq!(report.definition_chars, 10_393);
+        assert_eq!(report.definition_tokens, 4_950);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));

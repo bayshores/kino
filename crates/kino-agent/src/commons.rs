@@ -128,7 +128,7 @@ pub(crate) fn plain(html: &str) -> String {
 }
 
 /// Whether one of the file's Commons categories says a generator made it.
-fn ai_made(categories: &str) -> bool {
+pub(crate) fn ai_made(categories: &str) -> bool {
     categories.split('|').any(|category| {
         let lower = category.to_ascii_lowercase();
         let words: Vec<&str> = lower
@@ -775,7 +775,7 @@ pub(crate) async fn search(
     Ok(answer)
 }
 
-fn percent_decoded(text: &str) -> String {
+pub(crate) fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -956,6 +956,13 @@ pub(crate) async fn import(
             format!("Wikimedia Commons has no file {value}."),
         ));
     };
+    // A 3D model has a Commons code too; model_finder.rs brings it in.
+    let title = page.get("title").and_then(Value::as_str).unwrap_or("");
+    if title.to_ascii_lowercase().ends_with(".stl")
+        && let Some(page_id) = page.get("pageid").and_then(Value::as_u64)
+    {
+        return crate::model_finder::import_commons(svc, page_id, project_id).await;
+    }
     let audio = page
         .pointer("/videoinfo/0/mime")
         .and_then(Value::as_str)

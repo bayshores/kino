@@ -82,6 +82,11 @@ impl ScriptLayer {
                 continue;
             };
             match kind {
+                "model" if [".stl", ".obj"].iter().any(|ending| src.ends_with(ending)) => {
+                    refused = Some(format!(
+                        "its model input \"{key}\" is {src}, and a script layer's 3D library reads only .glb models. A GPU program takes this file: models:{{thing:\"{src}\"}}"
+                    ));
+                }
                 "model" | "rive" => {
                     let Some(media) = parse_media_source(&src) else {
                         refused = Some(format!("{src} is not a file in kino's media library"));
