@@ -48,6 +48,12 @@ from the layer's middle, z toward the viewer), `size`, `stretch`, `turn` (radian
   (needs a depth map), `before(seconds, uv)` the layer as it was.
 - Others: `behind(uv)` and `soft_behind(uv, r)` the picture under it; an input `clip` gives
   `clip(uv)` lined up on the canvas, `clip_fit(uv)` filling this box, `clip_spot(id)` a solid place in it.
+- The music, as the scene plays it now (each layer's trim, speed, volume, fades and filters
+  counted): `bass mids treble loud` and `band(0)`..`band(7)` (low to high), 0..1 against this
+  scene's own loud parts; `hit` jumps to 1 on an onset and is gone in about 0.4 s; `beat` and `bar`
+  run 0..1 since the last beat and bar; `beats` counts them (a bar starts where it divides by 4). In
+  `step` they are the tick's own. A receipt that says a program "hears nothing" means the scene has
+  no sound; "no beat to follow" means run `detect_beats` on the song or set the project's rhythm.
 - Math: `noise fbm curl cells hash hash2 hash3 noise3 fbm3`, `rot(a)`, `turn(v, angles)`,
   `palette hsv oklch lum over remap smin`, `ease_in ease_out ease_both spring`,
   `circle rect line` (distances), `lit(color, normal, light)`. A name you define replaces kino's.
@@ -99,6 +105,19 @@ fn step(uv: vec2f) -> vec4f {
   return vec4f(s.x + 0.8 * around.x + eat - feed * s.x, clamp(s.y + 0.4 * around.y + eat - (feed + 0.06) * s.y + seeded, 0.0, 1.0), 0.0, 1.0);
 }
 fn paint(uv: vec2f) -> vec4f { return vec4f(vec3f(state(uv).y * 3.0), 1.0); }
+```
+
+A word that hangs heavier where the song is heavy, and tears into strips on a hit:
+
+```wgsl
+//! spill
+fn paint(uv: vec2f) -> vec4f {
+  let x = clamp(uv.x, 0.0, 0.999) * 7.0;
+  let weight = mix(band(i32(x)), band(i32(x) + 1), ease_both(fract(x)));
+  let p = vec2f(uv.x, uv.y / (1.0 + weight * 0.8 + bass * 0.3 * sin(uv.x * PI)));
+  let strip = hash(vec2f(floor(p.y * 9.0), beats)) - 0.5;
+  return layer(p + vec2f(strip * hit * 0.12, 0.0));
+}
 ```
 
 ## Getting past the obvious one

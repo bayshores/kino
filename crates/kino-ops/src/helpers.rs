@@ -1587,6 +1587,24 @@ fn layer_numeric_prop(layer: &Layer, prop: &str) -> Option<f64> {
     }
 }
 
+/// The sound layers (ids or names) the document's `behavior.audio` links follow.
+pub fn layers_followed_by_ear(document: &Document) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for layer in document.scenes.iter().flat_map(|scene| &scene.layers) {
+        for entry in animation_tree_entries(&layer.animations, false, true).unwrap_or_default() {
+            let behavior = match &entry.stored {
+                Animation::In(t) | Animation::Out(t) | Animation::Custom(t) => &t.behavior,
+                Animation::Effect(effect) => &effect.behavior,
+                _ => continue,
+            };
+            if let Some(audio) = behavior.as_ref().and_then(|b| b.audio.as_ref()) {
+                out.insert(audio.layer.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Bake `behavior.follow` tracks and `behavior.audio` levels across `document`.
 pub fn refresh_behavior_links(
     document: &mut Document,

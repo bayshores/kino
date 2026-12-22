@@ -15,6 +15,7 @@ use super::*;
 use crate::program_gpu::{
     ProgramFrame, ProgramStore, ProgramViews, ReadyProgram, draw_full, draw_solid,
 };
+use crate::raster_cache::MusicFrame;
 
 /// How deep programs may read layers that run programs themselves.
 const MAX_NESTING: u8 = 3;
@@ -92,6 +93,14 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
                 serde_json::to_string(&doc.extra)
                     .unwrap_or_default()
                     .hash(&mut hash);
+                // The beats a step may have moved to.
+                serde_json::to_string(&(
+                    &doc.rhythm,
+                    &doc.cues,
+                    doc.board.as_ref().map(|b| &b.music),
+                ))
+                .unwrap_or_default()
+                .hash(&mut hash);
             }
             p.opts.design.hash(&mut hash);
             (p.out_w, p.out_h).hash(&mut hash);
@@ -244,6 +253,11 @@ fn frame_of(
     let rows = (header.dots as f32 / columns).ceil().max(1.0);
     let mut hash = DefaultHasher::new();
     node.id.hash(&mut hash);
+    // `p.time` is the tick's own time inside `step`, so a state hears each tick's music.
+    let music = (header.hears())
+        .then(|| p.external?.music(p.doc_ctx?.1, p.time))
+        .flatten()
+        .unwrap_or(MusicFrame::REST);
     ProgramFrame {
         res: [w, h, 1.0 / w, 1.0 / h],
         corner: [at.corner[0], at.corner[1], size[0], size[1]],
@@ -276,9 +290,9 @@ fn frame_of(
             header.grid as f32,
         ],
         field: [1.0 / state.0 as f32, 1.0 / state.1 as f32, 0.0, 0.0],
-        sound: [0.0; 4],
-        pulse: [0.0; 4],
-        bands: [[0.0; 4]; 2],
+        sound: [music.bass, music.mids, music.treble, music.loud],
+        pulse: [music.hit, music.beat, music.bar, music.beats],
+        bands: *bytemuck::from_bytes(bytemuck::bytes_of(&music.bands)),
         past: [0.0; 4],
         in_corner: [[0.0, 0.0, 0.0, 0.0]; 4],
         in_axes: [[1.0, 0.0, 0.0, 1.0]; 4],

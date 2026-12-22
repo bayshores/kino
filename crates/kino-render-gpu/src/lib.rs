@@ -35,7 +35,7 @@ pub use lut::{CubeLut, LutCache};
 pub use quality_bridge::GpuFrameProvider;
 pub use raster_cache::{
     ExternalDepthFrame, ExternalLayerSource, ExternalRgbaFrame, LineArtDrawing, MemoryLayerSource,
-    ScriptFrameAsk,
+    MusicFrame, ScriptFrameAsk,
 };
 pub use surface_bridge::{ZeroCopyNv12Surface, supports_zero_copy_nv12};
 

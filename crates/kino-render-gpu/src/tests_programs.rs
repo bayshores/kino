@@ -9,6 +9,7 @@ use kino_schema::{create_layer_with_id, create_scene_with_id};
 
 use crate::RenderError;
 use crate::compositor::{GpuCompositor, RenderFrameOptions};
+use crate::raster_cache::{ExternalLayerSource, MemoryLayerSource, MusicFrame};
 
 const W: u32 = 320;
 const H: u32 = 180;
@@ -207,5 +208,60 @@ fn a_broken_program_names_its_layer_and_line() {
     assert!(
         error.contains("line 2") && error.contains("the program on"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_program_hears_the_music_of_the_moment_it_draws_or_steps() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let mut song = MemoryLayerSource::new();
+    // The bass is there in the first second only; beats come twice a second.
+    song.set_music(|t| MusicFrame {
+        bass: if t < 1.0 { 1.0 } else { 0.0 },
+        beat: (t * 2.0).fract() as f32,
+        bands: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        ..MusicFrame::REST
+    });
+    let opts = RenderFrameOptions {
+        width: Some(W),
+        height: Some(H),
+        ..RenderFrameOptions::default()
+    };
+    let paint = stage(
+        "fn paint(uv: vec2f) -> vec4f { return vec4f(bass, beat, band(5), 1.0); }",
+        &[],
+    );
+    let mut show = |doc: &Document, t: f64, song: Option<&dyn ExternalLayerSource>| {
+        comp.render_frame_rgba(doc, "s", t, &opts, song)
+            .expect("draws")
+    };
+    let now = show(&paint, 0.75, Some(&song));
+    assert!(
+        near(at(&now, 100, 80), [255, 128, 255]),
+        "{:?}",
+        at(&now, 100, 80)
+    );
+    let silent = show(&paint, 0.75, None);
+    assert!(
+        near(at(&silent, 100, 80), [0, 255, 0]),
+        "at rest without music"
+    );
+
+    // It fills a tenth a tick while the bass plays: only each tick's own music gives this.
+    let step = stage(
+        "//! rate 10\nfn step(uv: vec2f) -> vec4f { return vec4f(was(uv).r + bass * 0.05, 0.0, 0.0, 1.0); }\nfn paint(uv: vec2f) -> vec4f { return vec4f(state(uv).r, 0.0, 0.0, 1.0); }",
+        &[],
+    );
+    let jumped = show(&step, 2.0, Some(&song));
+    assert!(
+        near(at(&jumped, 100, 80), [128, 0, 0]),
+        "{:?}",
+        at(&jumped, 100, 80)
+    );
+    show(&step, 0.5, Some(&song));
+    show(&step, 1.2, Some(&song));
+    assert!(
+        show(&step, 2.0, Some(&song)) == jumped,
+        "played is the same as jumped to"
     );
 }

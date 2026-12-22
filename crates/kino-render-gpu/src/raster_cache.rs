@@ -74,6 +74,40 @@ pub struct LineArtDrawing {
     pub content_hash: u64,
 }
 
+/// What a scene's music does at one moment, for programs (`bass`, `hit`, `beat`, `band(i)`).
+/// Levels are 0..1 against the loudest parts of this scene's own sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MusicFrame {
+    pub bass: f32,
+    pub mids: f32,
+    pub treble: f32,
+    pub loud: f32,
+    /// 1 on an onset, then falling.
+    pub hit: f32,
+    /// 0..1 since the last beat and the last bar; both stay 1 while no beat is known.
+    pub beat: f32,
+    pub bar: f32,
+    /// The beat's number; a bar starts where it divides by 4.
+    pub beats: f32,
+    /// Eight bands, lowest first.
+    pub bands: [f32; 8],
+}
+
+impl MusicFrame {
+    /// Silence, with the last beat long gone.
+    pub const REST: Self = Self {
+        bass: 0.0,
+        mids: 0.0,
+        treble: 0.0,
+        loud: 0.0,
+        hit: 0.0,
+        beat: 1.0,
+        bar: 1.0,
+        beats: 0.0,
+        bands: [0.0; 8],
+    };
+}
+
 /// Pluggable frame source for `Video`, `Image`, and `Script` layers.
 ///
 /// `kino-platform` implements this to stream `AVFoundation` video frames and `kino-script-host`
@@ -119,6 +153,11 @@ pub trait ExternalLayerSource: Send + Sync {
     fn depth_frame(&self, _media_layer_id: Option<&str>, _time: f64) -> Option<ExternalDepthFrame> {
         None
     }
+
+    /// The music of a scene at its own `time` (seconds), or `None` when this source hears none.
+    fn music(&self, _scene_id: &str, _time: f64) -> Option<MusicFrame> {
+        None
+    }
 }
 
 /// What a script layer's picture is asked for: the layer, the scene time, its size in layer
@@ -143,6 +182,7 @@ pub struct MemoryLayerSource {
     svgs: HashMap<String, String>,
     video_frames: HashMap<String, Vec<ExternalRgbaFrame>>,
     depth_frames: HashMap<Option<String>, ExternalDepthFrame>,
+    music: Option<fn(f64) -> MusicFrame>,
 }
 
 impl MemoryLayerSource {
@@ -189,9 +229,18 @@ impl MemoryLayerSource {
     ) {
         self.depth_frames.insert(media_layer_id, frame);
     }
+
+    /// Every scene's music as a function of its time.
+    pub fn set_music(&mut self, music: fn(f64) -> MusicFrame) {
+        self.music = Some(music);
+    }
 }
 
 impl ExternalLayerSource for MemoryLayerSource {
+    fn music(&self, _scene_id: &str, time: f64) -> Option<MusicFrame> {
+        self.music.map(|music| music(time))
+    }
+
     fn video_frame(
         &self,
         _layer_id: &str,

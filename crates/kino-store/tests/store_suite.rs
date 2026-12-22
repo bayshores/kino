@@ -652,6 +652,7 @@ async fn media_retention_sidecars_and_piece_zip_security() {
     }
     fs::write(media.sidecar_path(&media_unused, ".footage-v2"), b"dyn").unwrap();
     fs::write(media.sidecar_path(&media_unused, ".heroes-v3"), b"dyn").unwrap();
+    fs::write(media.sidecar_path(&media_unused, ".music-v1"), b"dyn").unwrap();
     let frames_dir = temp.0.join("media-frames").join(&media_unused);
     fs::create_dir_all(&frames_dir).unwrap();
     fs::write(frames_dir.join("0.png"), b"frame").unwrap();
@@ -760,6 +761,7 @@ async fn media_retention_sidecars_and_piece_zip_security() {
     }
     assert!(!media.sidecar_path(&media_unused, ".footage-v2").exists());
     assert!(!media.sidecar_path(&media_unused, ".heroes-v3").exists());
+    assert!(!media.sidecar_path(&media_unused, ".music-v1").exists());
     assert!(!frames_dir.exists(), "media-frames/<id> must be deleted");
 
     // Shared piece media kept and updated!

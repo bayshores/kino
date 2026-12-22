@@ -210,6 +210,22 @@ fn visit<'a>(animations: &'a [Animation], found: &mut Vec<&'a EffectAnimation>) 
     }
 }
 
+/// The scene's programs that follow the music, each with its layer's name.
+pub fn programs_that_listen(scene: &Scene) -> Vec<(String, Arc<Header>)> {
+    let background = background_layer(scene);
+    let layers = scene.layers.iter().map(|l| (&l.name, &l.animations));
+    let mut out = Vec::new();
+    for (name, animations) in layers.chain([(&background.name, &scene.background_animations)]) {
+        let mut found = Vec::new();
+        visit(animations, &mut found);
+        out.extend(found.into_iter().filter_map(|effect| {
+            let header = kino_program::check(effect.code.as_deref()?).ok()?;
+            header.hears().then(|| (name.clone(), header))
+        }));
+    }
+    out
+}
+
 /// Checks every program of `document`: any op can bring one in, or delete a layer one reads.
 pub(crate) fn check_all(document: &Document) -> Result<(), OpsError> {
     for scene in &document.scenes {

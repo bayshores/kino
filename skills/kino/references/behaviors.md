@@ -54,7 +54,7 @@ check, look and Lottie (baked to keyframes) see exactly what plays.
 keys a punch per kick. `lead` (frames, 0-30) starts the rise before each hit, `attack` (default
 lead, so it peaks on the hit), `release` (default 6) falls back. `shake` (swings a second) swings
 it both ways: a jolt per hit. Any number: scaleX/scaleY punch, x/y, rotation, opacity, blur, an
-effect's setting (glow strength, exposure, color-grade). A stem (drums.wav) works as a muted audio
+effect's setting (glow strength, exposure, color-grade). The edit measures the sound itself. A stem (drums.wav) works as a muted audio
 layer. check's `music_follow` says when the layers ignore the song (each band's lift and lag).
 
 ```json

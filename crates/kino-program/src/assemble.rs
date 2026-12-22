@@ -20,9 +20,8 @@ const GIVEN: [&str; 21] = [
     "time", "progress", "duration", "frame", "seed", "size", "aspect", "cell", "bass", "mids",
     "treble", "loud", "hit", "beat", "bar", "beats", "copy", "copies", "normal", "place", "front",
 ];
-const SOUND: [&str; 9] = [
-    "bass", "mids", "treble", "loud", "hit", "beat", "bar", "beats", "band",
-];
+const SOUND: [&str; 6] = ["bass", "mids", "treble", "loud", "hit", "band"];
+const BEAT: [&str; 3] = ["beat", "bar", "beats"];
 const SHAPES: &str = "fn paint(uv: vec2f) -> vec4f, fn step(uv: vec2f) -> vec4f, \
                       fn scatter(d: Dot) -> Dot or fn bend(uv: vec2f) -> vec3f";
 
@@ -39,7 +38,6 @@ pub struct Program {
     /// The pictures `step` and the drawing functions read, one bit per binding number.
     pub step_reads: u32,
     pub draw_reads: u32,
-    pub uses_sound: bool,
 }
 
 /// Binding numbers in prelude.wgsl.
@@ -217,7 +215,7 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             code.len()
         )));
     }
-    let header = read_header(code)?;
+    let mut header = read_header(code)?;
     let bare = strip_comments(code);
     if let Some(line) = open_bracket(&bare) {
         return Err(ProgramError::at(line, "this bracket is never matched"));
@@ -399,6 +397,8 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
             "`flow` is not measured yet; compare layer(uv) with was(uv) or before(0.04, uv)",
         ));
     }
+    header.hears_sound = uses(&SOUND);
+    header.hears_beat = uses(&BEAT);
     Ok(Program {
         has_step,
         has_step2,
@@ -406,7 +406,6 @@ pub fn compile(code: &str) -> Result<Program, ProgramError> {
         has_bend,
         step_reads,
         draw_reads,
-        uses_sound: uses(&SOUND),
         header,
         module,
         info,
