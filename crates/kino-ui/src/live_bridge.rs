@@ -705,6 +705,8 @@ pub enum LiveEvent {
         rev: u64,
         path: Option<PathBuf>,
     },
+    /// Small pictures of the open video's shots were made: the next draw collects them.
+    ShotPictures,
     /// Results of probing macOS Screen Recording permissions and capture targets.
     RecorderProbe {
         screen_permission: Option<bool>,
@@ -1627,6 +1629,41 @@ impl LiveDesktopBridge {
         });
     }
 
+    /// Makes the small pictures `desk` asks for on one low-priority thread
+    /// (`shot_pictures::ShotPictures::plan` starts one job at a time). Each
+    /// `LiveEvent::ShotPictures` redraws the window, at most five times a second.
+    pub fn request_shot_pictures(
+        &self,
+        document: Arc<Document>,
+        desk: crate::shot_pictures::PictureDesk,
+    ) {
+        const REDRAW_EVERY: Duration = Duration::from_millis(200);
+        let queue = Arc::clone(&self.event_rx);
+        let notify = self.notify_tx.clone();
+        let (asks, asked) = (desk.clone(), Arc::clone(&document));
+        let answers = JobEnd {
+            desk: desk.clone(),
+            wake: Box::new(move || push_event(&queue, &notify, LiveEvent::ShotPictures)),
+        };
+        let shown = Arc::clone(&document);
+        let mut told = Instant::now();
+        let started = kino_agent::look::shot_pictures(
+            self.service.media(),
+            document,
+            move || asks.next(&asked),
+            move |ask, answer| {
+                answers.desk.answer(&shown, ask, answer);
+                if told.elapsed() >= REDRAW_EVERY {
+                    told = Instant::now();
+                    (answers.wake)();
+                }
+            },
+        );
+        if let Err(error) = started {
+            eprintln!("kino: the shot pictures cannot be made: {error}");
+        }
+    }
+
     /// Brings files into the open video's media, beside the command queue: a long clip that has
     /// to be converted never holds up a click. `use_now` then asks the agent to use them.
     pub fn import_files(&self, paths: Vec<PathBuf>, use_now: bool) {
@@ -2337,6 +2374,19 @@ fn join_names(names: &[&str]) -> String {
         [] => String::new(),
         [one] => (*one).to_string(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// Tells the window when a shot pictures job is over, however it ended.
+struct JobEnd {
+    desk: crate::shot_pictures::PictureDesk,
+    wake: Box<dyn Fn() + Send>,
+}
+
+impl Drop for JobEnd {
+    fn drop(&mut self) {
+        self.desk.job_ended();
+        (self.wake)();
     }
 }
 
@@ -4400,6 +4450,9 @@ async fn handle_ui_command(
                     .prune_look(Some(0), Some(0), now_ms)
                     .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_shot_pictures(Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner.prune_renders(&DraftRenderPruneOptions {
                     limit_bytes: 0,
                     ..DraftRenderPruneOptions::default()
@@ -8280,6 +8333,9 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
                     .prune_look(Some(0), Some(0), now_ms)
                     .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_shot_pictures(Some(0), now_ms)
+                    .unwrap_or_default(),
             ] {
                 files = files.saturating_add(report.count);
                 bytes = bytes.saturating_add(report.bytes);
@@ -8305,6 +8361,9 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
                     .prune_look(Some(0), Some(0), now_ms)
                     .unwrap_or_default(),
                 pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_shot_pictures(Some(0), now_ms)
+                    .unwrap_or_default(),
                 pruner.prune_renders(&DraftRenderPruneOptions {
                     limit_bytes: 0,
                     ..DraftRenderPruneOptions::default()

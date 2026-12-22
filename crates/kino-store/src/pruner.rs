@@ -1,4 +1,4 @@
-//! Bounded oldest-first LRU disk cache pruners covering all 8 kino disk caps:
+//! Bounded oldest-first LRU disk cache pruners covering all 9 kino disk caps:
 //! - `agent/renders`: 2 GB (preserves finals, newest draft per project, active jobs, custom `out`;
 //!   throttled to at most once per minute, never runs on launch)
 //! - `cache/flow`: 4 GB (`.mkv`, 60 min grace period)
@@ -7,6 +7,7 @@
 //! - `cache/depth`: 512 MiB (monocular depth map sidecars, 10 min grace period)
 //! - `cache/stems`: 512 MiB (separated audio stems, 10 min grace period)
 //! - `cache/posters`: 16 MB (`.jpg`, 0 ms grace period)
+//! - `cache/shots`: 16 MB (`.jpg`, 0 ms grace period)
 //! - `inspire/dna`: 64 files / 16 MB (`.json`, 0 ms grace period)
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,8 @@ pub const DEPTH_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
 pub const STEMS_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
 /// 16 MB cap for poster JPEGs under `<dataRoot>/cache/posters`.
 pub const POSTER_CACHE_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+/// 16 MB cap for the small pictures of a video's shots under `<dataRoot>/cache/shots`.
+pub const SHOT_PICTURE_CACHE_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 /// 16 MB cap for extracted reference DNA JSON files under `<dataRoot>/inspire/dna`.
 pub const INSPIRE_DNA_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 /// 64-file cap for extracted reference DNA JSON files under `<dataRoot>/inspire/dna`.
@@ -414,7 +417,7 @@ pub fn trim_lru_cache_dir(dir: &Path, opts: &LruTrimOptions) -> StoreResult<Prun
     Ok(report)
 }
 
-/// Unified facade managing all 8 bounded disk caches under a kino `data_root`.
+/// Unified facade managing all 9 bounded disk caches under a kino `data_root`.
 #[derive(Debug, Clone)]
 pub struct CachePruner {
     data_root: PathBuf,
@@ -455,6 +458,10 @@ impl CachePruner {
 
     pub fn posters_dir(&self) -> PathBuf {
         self.data_root.join("cache").join("posters")
+    }
+
+    pub fn shot_pictures_dir(&self) -> PathBuf {
+        self.data_root.join("cache").join("shots")
     }
 
     pub fn inspire_dna_dir(&self) -> PathBuf {
@@ -556,6 +563,18 @@ impl CachePruner {
         opts.keep_ms = 0;
         opts.now_ms = now_ms;
         trim_lru_cache_dir(&self.posters_dir(), &opts)
+    }
+
+    /// Prune `cache/shots` (16 MB cap, `.jpg`, 0 ms grace period).
+    pub fn prune_shot_pictures(
+        &self,
+        max_bytes: Option<u64>,
+        now_ms: u64,
+    ) -> StoreResult<PruneReport> {
+        let mut opts = LruTrimOptions::new(max_bytes.unwrap_or(SHOT_PICTURE_CACHE_LIMIT_BYTES));
+        opts.extension = Some(".jpg".to_string());
+        opts.now_ms = now_ms;
+        trim_lru_cache_dir(&self.shot_pictures_dir(), &opts)
     }
 
     /// Prune `inspire/dna` (64 files / 16 MB cap, `.json`, 0 ms grace period, oldest-first LRU).
