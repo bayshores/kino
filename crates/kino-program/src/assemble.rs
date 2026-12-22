@@ -397,6 +397,74 @@ fn k_row_at(n: i32, t: f32) -> vec4f {
 }
 ";
 
+/// A list of `[time, x, y, width]` read as one smooth curve, and what lies along a stretch of it.
+/// `t` is the time at the nearest place, `side` the distance from the curve (positive right of its
+/// way), `along` the length from the stretch's start and `long` the whole of it, `part` the share.
+const CURVES: &str = "struct Body { side: f32, along: f32, long: f32, part: f32, t: f32, width: f32, at: vec2f, way: vec2f }
+fn k_row_curve(n: i32, t: f32) -> vec4f {
+    let head = k_rows[n];
+    let first = i32(head.z);
+    let last = i32(head.y) - 1;
+    if (last < 0) { return vec4f(0.0); }
+    var low = 0;
+    var high = last;
+    while (low < high) {
+        let mid = (low + high + 1) / 2;
+        if (k_rows[first + mid].x <= t) { low = mid; } else { high = mid - 1; }
+    }
+    let a = k_rows[first + low];
+    if (low == last || t <= a.x) { return a; }
+    let b = k_rows[first + low + 1];
+    let before = k_rows[first + max(low - 1, 0)];
+    let after = k_rows[first + min(low + 2, last)];
+    let h = b.x - a.x;
+    let u = (t - a.x) / h;
+    let leaves = (b - before) / max(b.x - before.x, 1e-6) * h;
+    let comes = (after - a) / max(after.x - a.x, 1e-6) * h;
+    let v = u - 1.0;
+    let to = u * u * (3.0 - 2.0 * u);
+    return vec4f(t, (mix(a, b, to) + leaves * u * v * v + comes * u * u * v).yzw);
+}
+fn k_row_body(n: i32, p: vec2f, start: f32, end: f32) -> Body {
+    let head = k_rows[n];
+    let first = i32(head.z);
+    var body = Body(1e6, 0.0, 0.0, 0.0, start, 0.0, vec2f(-1e6), vec2f(1.0, 0.0));
+    if (head.y < 1.5) { return body; }
+    let from_t = max(start, k_rows[first].x);
+    let to_t = min(end, k_rows[first + i32(head.y) - 1].x);
+    if (to_t <= from_t) { return body; }
+    var a = k_row_curve(n, from_t);
+    var best = 1e12;
+    var gone = 0.0;
+    for (var i = 1; i <= K_BODY; i++) {
+        let b = k_row_curve(n, mix(from_t, to_t, f32(i) / f32(K_BODY)));
+        let way = b.yz - a.yz;
+        let step_long = length(way);
+        if (step_long > 1e-5) {
+            let u = clamp(dot(p - a.yz, way) / (step_long * step_long), 0.0, 1.0);
+            let at = a.yz + way * u;
+            let off = dot(p - at, p - at);
+            if (off < best) {
+                best = off;
+                body.along = gone + step_long * u;
+                body.t = mix(a.x, b.x, u);
+                body.width = mix(a.w, b.w, u);
+                body.at = at;
+                body.way = way / step_long;
+            }
+            gone += step_long;
+        }
+        a = b;
+    }
+    let right = dot(p - body.at, vec2f(-body.way.y, body.way.x));
+    body.side = select(sqrt(best), -sqrt(best), right < 0.0);
+    body.long = gone;
+    body.part = body.along / max(gone, 1e-6);
+    return body;
+}
+const K_BODY: i32 = 96;
+";
+
 /// Gives the program's own `var<private>`s their first values again, so what one moment of the
 /// shutter summed up in them does not reach the next.
 fn fresh(bare: &str) -> String {
@@ -747,6 +815,13 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
     if !header.data.is_empty() {
         source.push_str(ROWS);
     }
+    // Only for a program that asks: it may have a `Body` of its own.
+    let curves = (header.data.iter()).any(|name| {
+        bare.contains(&format!("{name}_body")) || bare.contains(&format!("{name}_curve"))
+    });
+    if curves {
+        source.push_str(CURVES);
+    }
     for (i, name) in header.data.iter().enumerate() {
         for (named, shape) in [
             (
@@ -761,7 +836,15 @@ fn whole(code: &str) -> Result<Program, ProgramError> {
                 format!("{name}_at"),
                 format!("(t: f32) -> vec4f {{ return k_row_at({i}, t); }}"),
             ),
-        ] {
+            (
+                format!("{name}_curve"),
+                format!("(t: f32) -> vec4f {{ return k_row_curve({i}, t); }}"),
+            ),
+            (
+                format!("{name}_body"),
+                format!("(p: vec2f, start: f32, end: f32) -> Body {{ return k_row_body({i}, p, start, end); }}"),
+            ),
+        ].into_iter().take(if curves { 5 } else { 3 }) {
             if !has(&named) {
                 let _ = writeln!(source, "fn {named}{shape}");
             }

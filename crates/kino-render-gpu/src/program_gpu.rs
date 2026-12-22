@@ -32,6 +32,7 @@ pub(crate) use letters::LetterJob;
 pub(crate) use stage::StageJob;
 
 use crate::RenderError;
+use crate::compositor::TargetPool;
 use crate::flow_gpu::FlowStore;
 use crate::fluid_gpu::Fluid;
 use crate::gpu_context::RenderTarget;
@@ -177,6 +178,8 @@ pub(crate) struct ProgramStore {
     pasts: Vec<(u64, Past)>,
     fluid: Option<Fluid>,
     pub watch: Watch,
+    /// The working pictures of the last input drawn finer than the canvas (`//! input words x3`).
+    pub close: Option<Box<TargetPool>>,
     /// Made when a program first reads motion.
     flows: Option<FlowStore>,
     /// Made when a program first asks for light, focus or shutter.
@@ -395,6 +398,7 @@ impl ProgramStore {
             pasts: Vec::new(),
             fluid: None,
             watch: Watch::new(device),
+            close: None,
             flows: None,
             stage: None,
             stage_bgl: stage::bind_layout(device),

@@ -291,7 +291,7 @@ impl BloomPyramid {
     }
 }
 
-struct TargetPool {
+pub(crate) struct TargetPool {
     width: u32,
     height: u32,
     color_space: ColorSpace,

@@ -508,6 +508,55 @@ fn draw_layer(
     draw_nodes(p, enc, tree, &[node], &target).map(|()| target)
 }
 
+/// The most pixels a finer input takes: three times a 1920x1080 picture, both ways.
+const MOST_CLOSE_PIXELS: f64 = 5760.0 * 3240.0;
+
+/// Draws one layer alone at `detail` times the picture's own pixels, for a program that goes close
+/// to it. A picture that is already large gets less, down to its own size.
+fn draw_close(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    tree: &RenderTree,
+    found: &RenderNode,
+    detail: u8,
+) -> Result<RenderTarget, RenderError> {
+    let (w, h) = (f64::from(p.out_w), f64::from(p.out_h));
+    let side = f64::from(p.ctx.device.limits().max_texture_dimension_2d);
+    let times = f64::from(detail)
+        .min((MOST_CLOSE_PIXELS / (w * h)).sqrt())
+        .min(side / w.max(h));
+    if times <= 1.0 {
+        return draw_layer(p, enc, tree, found, None);
+    }
+    let (out_w, out_h) = ((w * times).round() as u32, (h * times).round() as u32);
+    let pool = store(p).close.take();
+    let pool = pool.filter(|pool| {
+        (pool.width, pool.height, pool.color_space) == (out_w, out_h, p.color_space)
+    });
+    let pool = pool
+        .unwrap_or_else(|| Box::new(TargetPool::new(&p.ctx.device, out_w, out_h, p.color_space)));
+    let drawn = {
+        let mut close = NodePassCtx {
+            raster_cache: &mut *p.raster_cache,
+            lut_cache: &mut *p.lut_cache,
+            programs: &mut *p.programs,
+            pool: &pool,
+            out_w,
+            out_h,
+            raster_scale: (p.raster_scale * times as f32).min(4.0),
+            // A program on this layer keeps its state at this size apart.
+            scene_hash: None,
+            taken: p.taken.clone(),
+            copies: p.copies.clone(),
+            tree_now: p.tree_now.clone(),
+            ..*p
+        };
+        draw_layer(&mut close, enc, tree, found, None)
+    };
+    store(p).close = Some(pool);
+    drawn
+}
+
 fn input_layer<'t>(
     node: &RenderNode,
     call: &ProgramCall,
@@ -548,7 +597,7 @@ fn read_inputs(
         frame.in_canvas[i] = at.to_canvas;
         frame.in_local[i] = at.to_local;
         if let Some(tree) = tree.filter(|_| shown) {
-            views.inputs[i] = Some(draw_layer(p, enc, tree, &found, None)?.view);
+            views.inputs[i] = Some(draw_close(p, enc, tree, &found, input.detail)?.view);
         }
     }
     Ok(())

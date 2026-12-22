@@ -2553,6 +2553,14 @@ mod tests {
             "must guide to op docs instead of empty retry loop"
         );
 
+        // 4. `type` beside the op's name is the layer's type.
+        let typed = json!({
+            "project": "p-ux",
+            "ops": [{ "op": "add_layer", "type": "text", "name": "typed", "text": "Sub" }]
+        });
+        let typed = handle_edit(&svc, &typed, &caller).await.expect("edits");
+        assert!(typed.ok, "{}", typed.text);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

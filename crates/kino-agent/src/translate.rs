@@ -1479,6 +1479,14 @@ fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Va
         obj.entry("videoType").or_insert(kind);
     }
 
+    // `add_layer {type:"text"}` names the layer's type.
+    if obj.get("op").and_then(Value::as_str) == Some("add_layer")
+        && obj.get("type").and_then(Value::as_str) != Some("add_layer")
+        && let Some(kind) = obj.remove("type")
+    {
+        obj.entry("layerType").or_insert(kind);
+    }
+
     // Normalize `op` -> `type`.
     if let Some(op_val) = obj.remove("op")
         && !obj.contains_key("type")

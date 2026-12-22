@@ -21,6 +21,8 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Input {
     pub name: String,
+    /// How many times the picture's own detail it is drawn at (`//! input words x3`).
+    pub detail: u8,
 }
 
 /// The pieces of a text layer that become one dot each.
@@ -200,7 +202,7 @@ impl Default for Header {
 }
 
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
-                     input <name> · data <name> · use <piece> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
+                     input <name> [x2|x3] · data <name> · use <piece> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                       solid <0..1> · solid on <input> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                       history <n> every <seconds> sharp · lens <units> · blend add · \
@@ -356,8 +358,22 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                         format!("`{name}` is declared twice"),
                     ));
                 }
+                let detail = match words.next() {
+                    None => 1,
+                    Some("x2") => 2,
+                    Some("x3") => 3,
+                    Some(other) => {
+                        return Err(ProgramError::at(
+                            line,
+                            format!(
+                                "`{other}` after the input `{name}`: only `x2` or `x3`, how many times finer it is drawn, for a program that goes close to it"
+                            ),
+                        ));
+                    }
+                };
                 out.inputs.push(Input {
                     name: name.to_string(),
+                    detail,
                 });
             }
             "data" => {

@@ -858,6 +858,16 @@ fn compute_layer_padding(node: &RenderNode, fonts: Option<&FontRegistry>) -> (f3
     (pad_x, pad_y)
 }
 
+/// The longest side of a layer's texture. Only a layer that a program goes close to is drawn at
+/// more than twice the canvas's own detail.
+fn most_texture_dim(raster_scale: f32) -> u32 {
+    if raster_scale > 2.0 {
+        MAX_LAYER_TEXTURE_DIM * 3 / 2
+    } else {
+        MAX_LAYER_TEXTURE_DIM
+    }
+}
+
 /// The empty edge around a layer's box (in its own units) and the pixels per unit it is drawn at.
 pub(crate) fn raster_grid(
     node: &RenderNode,
@@ -867,11 +877,11 @@ pub(crate) fn raster_grid(
     let (pad_x, pad_y) = compute_layer_padding(node, fonts);
     let total_w = node.transform.width.max(1.0) as f32 + 2.0 * pad_x;
     let total_h = node.transform.height.max(1.0) as f32 + 2.0 * pad_y;
-    // The texture never exceeds MAX_LAYER_TEXTURE_DIM.
+    let most = most_texture_dim(raster_scale) as f32;
     let scale = raster_scale
         .clamp(0.1, 4.0)
-        .min(MAX_LAYER_TEXTURE_DIM as f32 / total_w.max(1.0))
-        .min(MAX_LAYER_TEXTURE_DIM as f32 / total_h.max(1.0));
+        .min(most / total_w.max(1.0))
+        .min(most / total_h.max(1.0));
     (pad_x, pad_y, scale)
 }
 
@@ -886,12 +896,9 @@ fn rasterize_node(
     let (pad_x, pad_y, scale) = raster_grid(node, raster_scale, fonts);
     let total_w = local_w + 2.0 * pad_x;
     let total_h = local_h + 2.0 * pad_y;
-    let px_w = (total_w * scale)
-        .ceil()
-        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
-    let px_h = (total_h * scale)
-        .ceil()
-        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f32) as u32;
+    let most = most_texture_dim(raster_scale) as f32;
+    let px_w = (total_w * scale).ceil().clamp(1.0, most) as u32;
+    let px_h = (total_h * scale).ceil().clamp(1.0, most) as u32;
 
     // Fast path for external RGBA media without rounded clip or shadows.
     if let Some(ext) = external {

@@ -80,6 +80,25 @@ fn paint(uv: vec2f) -> vec4f {
 }
 ```
 
+### A body along a path: a creature, a road, words that bend
+
+`lamp_body(p, start, end)` lays the stretch of the path between two times out straight, as one smooth curve
+through the rows. `p` is a place in the layer's units (`uv * size`), and it answers for the nearest place on it:
+`side` (distance from the middle, plus on the right of its way), `along` and `long` (length from the tail,
+and the whole), `part` (0 tail to 1 head), `width` (the row's fourth number), `t`, `at`, `way`. Move both
+times and it swims; hold `start` and it grows. `lamp_curve(t)` is one smooth place on it.
+
+```wgsl
+//! data road
+//! input words x2
+fn paint(uv: vec2f) -> vec4f {
+  let b = road_body(uv * size, AT + time - 2.0, AT + time);
+  let tall = 70.0 * smoothstep(-0.05, 0.4, b.part); // thin tail; a steep end makes lumps
+  let skin = words_fit(vec2f(fract((b.along - b.long) / 900.0), 0.5 + b.side / (2.0 * tall + 1.0)));
+  return over(skin, vec4f(0.05, 0.2, 0.25, 1.0)) * smoothstep(1.0, -1.0, abs(b.side) - tall);
+}
+```
+
 ## Code that several programs share
 
 Helpers of yours (a brush, a paper, the ink colors) are saved once as a piece and pulled in by one line:

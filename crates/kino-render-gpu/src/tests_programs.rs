@@ -176,6 +176,29 @@ fn a_hidden_layer_or_group_is_there_for_the_program_that_reads_it() {
 }
 
 #[test]
+fn an_input_drawn_finer_is_sharp_close_up_and_the_same_from_afar() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let mut of = |finer: &str, near: f64| {
+        let read = format!(
+            "//! input ink{finer}\nfn paint(uv: vec2f) -> vec4f {{ return over(ink_fit((uv - 0.5) / {near:?} + 0.5), vec4f(1.0)); }}"
+        );
+        let mut doc = stage(&read, &[("ink", "dot")]);
+        doc.scenes[0].layers[0].visible = false;
+        draw(&mut comp, &doc, 1.0).expect("draws")
+    };
+    // Pixels that are neither the circle's blue nor the white behind it: its soft edge.
+    let soft = |frame: &[u8]| {
+        (frame.chunks(4))
+            .filter(|p| (30..225).contains(&p[0]))
+            .count()
+    };
+    let (plain, finer) = (of("", 0.98), of(" x3", 0.98));
+    assert!(apart(&plain, &finer) < 1.0, "{}", apart(&plain, &finer));
+    let (plain, finer) = (soft(&of("", 1.3)), soft(&of(" x3", 1.3)));
+    assert!(finer * 2 < plain, "{finer} soft pixels, plain {plain}");
+}
+
+#[test]
 fn a_wide_read_of_a_steep_layer_is_even() {
     let mut comp = GpuCompositor::new().expect("a GPU");
     // One pixel down covers ten of the layer, whose stripes are two high.
@@ -1181,6 +1204,38 @@ fn a_program_reads_a_list_by_row_and_as_a_path_and_a_new_list_is_a_new_picture()
         let is = bar(&frame, 0.5, 0.5)[0];
         assert!(is.abs_diff(red) <= 4, "{each} ten times: {is}, not {red}");
     }
+}
+
+#[test]
+fn a_body_follows_a_smooth_path_and_knows_its_length_and_sides() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    // Straight across the card and then up: 10 wide, its right side green, blue grows to the head.
+    let code = "//! data road\nfn paint(uv: vec2f) -> vec4f {
+        let b = road_body(uv * size, 0.0, AT + time);
+        return vec4f(0.0, step(0.0, b.side), b.part, 1.0) * step(abs(b.side), b.width);
+    }";
+    let mut doc = stage(code, &[]);
+    let row = |t: f64, x: f64| vec![t, x, 40.0, 10.0];
+    let road = vec![row(0.0, 10.0), row(1.0, 60.0), row(2.0, 110.0)];
+    doc.data_lists = Some(BTreeMap::from([("road".to_string(), road)]));
+    let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+    let spot = |x: u32, y: u32| at(&frame, 40 + x, 40 + y);
+    assert!(near(spot(35, 45), [0, 255, 128]), "{:?}", spot(35, 45));
+    assert!(near(spot(35, 35), [0, 0, 128]), "{:?}", spot(35, 35));
+    assert_eq!(spot(35, 55), [0, 0, 0], "outside its width");
+    assert_eq!(spot(80, 45), [0, 0, 0], "it has not come this far");
+    // Through a bend the curve rounds the corner that `_at` cuts straight.
+    let bend = "//! data road\nfn paint(uv: vec2f) -> vec4f {
+        let c = distance(uv * size, road_curve(1.5).yz); let s = distance(uv * size, road_at(1.5).yz);
+        return vec4f(step(c, 1.5), step(s, 1.5), 0.0, 1.0);
+    }";
+    let mut doc = stage(bend, &[]);
+    let turn = [[0.0, 20.0, 60.0], [1.0, 60.0, 60.0], [2.0, 60.0, 20.0]];
+    let turn = turn.iter().map(|row| row.to_vec()).collect();
+    doc.data_lists = Some(BTreeMap::from([("road".to_string(), turn)]));
+    let frame = draw(&mut comp, &doc, 1.0).expect("draws");
+    assert!(near(at(&frame, 100, 80), [0, 255, 0]), "halfway, straight");
+    assert!(near(at(&frame, 102, 82), [255, 0, 0]), "rounded");
 }
 
 #[test]
