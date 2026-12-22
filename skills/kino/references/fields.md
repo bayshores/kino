@@ -105,7 +105,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 
 - `rename_project {name}`
 - `update_project {properties: {name?, videoType?, rhythm?, fps?, shutterAngle?}}`
-- `waive_check {code, target, reason} (target:"*" is disallowed for objective sync/craft rules: off_beat, repetitive_motion, monotone_caption_layout, fake_ui_mockup, void_text_monologue, held_static, crop_no_subject, hook_readable)`
+- `waive_check {code, target, reason} (target: the name or code check printed, a scene, a list or a glob; "*" is disallowed for objective sync/craft rules: off_beat, repetitive_motion, monotone_caption_layout, fake_ui_mockup, void_text_monologue, held_static, crop_no_subject, hook_readable)`
 - `unwaive_check {code, target}`
 - `copy_layers {fromProject?,fromScene?,layers,scene?,replaceLayers?}`
 - `copy_scene {fromProject?,fromScene,scene?,replace?:false}`
