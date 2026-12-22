@@ -67,6 +67,8 @@ pub(crate) struct LetterJob<'a> {
     /// An earlier effect or a material colors the letters.
     pub from_picture: bool,
     pub units: Units,
+    /// The program's own name, for its times.
+    pub effect: &'a str,
 }
 
 /// One dot: the text units it is made of and the box around their ink, in the layer's units.
@@ -553,7 +555,7 @@ impl ProgramStore {
         }
         let has_shadow = shadows_of(job.node).next().is_some();
         let count = pieces.len() as u32 * copies;
-        let placed = self.placed(ctx, enc, ready, frame, views, &units, (count, dots))?;
+        let placed = self.placed(ctx, enc, ready, frame, views, &units, (count, dots), job)?;
         let mut need = vec![0.0_f32; pieces.len()];
         let mut order: Vec<(i64, bool, u32)> = Vec::new();
         for (i, [far, pixels, seen, _]) in placed.into_iter().enumerate() {
@@ -592,6 +594,7 @@ impl ProgramStore {
         views: &ProgramViews,
         units: &[GpuUnit],
         (count, dots): (u32, Option<&wgpu::BindGroup>),
+        job: &LetterJob<'_>,
     ) -> Result<Vec<[f32; 4]>, RenderError> {
         let device = &ctx.device;
         let pipe = ready
@@ -613,7 +616,9 @@ impl ProgramStore {
         let letters = self.letters.bind(device, units, &[0], &self.blank);
         {
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut pass = color_pass(enc, &view);
+            let layer = (job.node.id.as_str(), job.node.name.as_str());
+            let slot = self.watch.slot(layer, job.effect, false);
+            let mut pass = color_pass(enc, &view, slot.as_ref());
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, &bind, &[]);
             pass.set_bind_group(1, &letters, &[]);

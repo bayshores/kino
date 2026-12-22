@@ -25,6 +25,7 @@ pub mod quality_bridge;
 pub mod raster_cache;
 pub mod shot_detect;
 pub mod surface_bridge;
+mod text_hash;
 pub mod zip_export;
 
 #[cfg(test)]
@@ -38,6 +39,7 @@ mod tests_programs;
 
 pub use compositor::{CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions};
 pub use lut::{CubeLut, LutCache};
+pub use program_gpu::ProgramTime;
 pub use quality_bridge::GpuFrameProvider;
 pub use raster_cache::{
     ExternalDepthFrame, ExternalLayerSource, ExternalRgbaFrame, LineArtDrawing, MemoryLayerSource,

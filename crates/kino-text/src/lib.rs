@@ -7,6 +7,7 @@ pub mod color_font;
 pub mod counter;
 pub mod easing;
 pub mod layout;
+mod layout_cache;
 pub mod metrics;
 pub mod outline;
 pub mod registry;
@@ -35,9 +36,7 @@ pub use easing::{
     Easing, NamedEasing, RangeMode, RangeShape, SweepValue, TextRangeSelector, TextUnitOrder,
     easing_at, easing_breakpoints, text_range_progress, total_unit_delay, unit_delay,
 };
-pub use layout::{
-    TextLayoutCache, layout_text, layout_text_with_path, resize_text_box, text_units, unit_glyphs,
-};
+pub use layout::{layout_text, layout_text_with_path, resize_text_box, text_units, unit_glyphs};
 pub use metrics::{
     DEFAULT_FONT_SIZE, DEFAULT_LINE_HEIGHT, LETTER_SPACING_LIMIT, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
     LINE_HEIGHT_PRESET_STEP, LetterJitter, LetterJitterOffset, MIN_FONT_SIZE, layout_font_size,
@@ -1394,16 +1393,18 @@ mod tests {
             ..Default::default()
         };
 
-        let mut cache = TextLayoutCache::default();
-        let shaped1 = cache.get_or_layout(&input, &reg).unwrap();
-        // Changing fixed width/height on WidthHeight resize must still hit the cache!
+        let shaped1 = layout_text(&input, &reg).unwrap();
+        // A side that the text's own size replaces finds the kept layout; a new font does not.
         let mut same_logical = input.clone();
         same_logical.width = 500.0;
         same_logical.height = 200.0;
-        let shaped2 = cache.get_or_layout(&same_logical, &reg).unwrap();
-        assert_eq!(cache.misses(), 1);
-        assert_eq!(cache.hits(), 1);
-        assert_eq!(shaped1.natural_width, shaped2.natural_width);
+        assert_eq!(layout_text(&same_logical, &reg).unwrap(), shaped1);
+        assert_eq!(reg.layouts.len(), 1);
+        assert_eq!(layout::layout_fresh(&same_logical, &reg).unwrap(), shaped1);
+        let mut fewer = reg.clone();
+        assert_eq!(fewer.layouts.len(), 1);
+        fewer.unregister(&fewer.entries()[0].id);
+        assert_eq!((fewer.layouts.len(), reg.layouts.len()), (0, 1));
 
         // First two glyphs ("H", "i") used Inter-700 and got fill/rotation/shift/scale overrides.
         let glyphs = &shaped1.lines[0].glyphs;

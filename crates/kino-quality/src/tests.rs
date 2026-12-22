@@ -172,8 +172,8 @@ fn make_timed_anim(
 // ---------------------------------------------------------------- 1. Catalog parity & counts
 
 #[test]
-fn catalog_matches_exact_161_rule_counts_and_flags() {
-    assert_eq!(RULES.len(), 161, "must register all 161 quality rules");
+fn catalog_matches_exact_162_rule_counts_and_flags() {
+    assert_eq!(RULES.len(), 162, "must register all 162 quality rules");
 
     let mut seen = HashSet::new();
     let mut errors = 0usize;
@@ -215,9 +215,9 @@ fn catalog_matches_exact_161_rule_counts_and_flags() {
     }
 
     assert_eq!(errors, 30, "exact error gate count");
-    assert_eq!(warns, 85, "exact warn rule count");
+    assert_eq!(warns, 86, "exact warn rule count");
     assert_eq!(infos, 46, "exact info rule count");
-    assert_eq!(pixels, 15, "exact pixel rule count");
+    assert_eq!(pixels, 16, "exact pixel rule count");
     assert_eq!(finals, 1, "exact final_only gate count");
     assert_eq!(ask_only, 1, "exact ask_only count");
     assert_eq!(unlisted, 1, "exact unlisted count");
@@ -240,6 +240,7 @@ fn catalog_matches_exact_161_rule_counts_and_flags() {
         "small_on_empty",
         "script_layer_empty",
         "program_no_effect",
+        "program_slow",
         "render_artifact",
         "reference_drift",
         "reference_range",

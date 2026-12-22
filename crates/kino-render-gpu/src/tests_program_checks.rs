@@ -232,3 +232,27 @@ fn time_of_a_check() {
         }
     }
 }
+
+#[test]
+fn a_program_that_takes_too_long_a_frame_is_named_with_its_time() {
+    let slow = |code: &str| {
+        let mut doc = film(vec![with_program(backdrop("#803020"), 1.0, code)], 1.0);
+        let scene = &mut doc.scenes[0];
+        (scene.width, scene.height) = (1920.0, 1080.0);
+        (scene.layers[0].width, scene.layers[0].height) = (1920.0, 1080.0);
+        findings(&doc, &["program_slow"])
+    };
+    assert!(slow(DRIFT).is_empty(), "{:?}", slow(DRIFT));
+    let more = "fn more(p: vec2f) -> f32 { return noise(p + noise(p + noise(p + noise(p + noise(p + noise(p + noise(p + noise(p)))))))); }";
+    let heavy = format!(
+        "{more}\nfn paint(uv: vec2f) -> vec4f {{ var n = time; for (var i = 0; i < 5900; i++) {{ n = more(uv * 9.0 + n); }} return vec4f(vec3f(n), 1.0); }}"
+    );
+    let found = slow(&heavy);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].item_id.as_deref(), Some("back"));
+    assert!(
+        found[0].message.contains("drawing it"),
+        "{}",
+        found[0].message
+    );
+}

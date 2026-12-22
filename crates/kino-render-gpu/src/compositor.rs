@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use kino_anim::{
@@ -35,7 +36,7 @@ use crate::gpu_context::{
     RenderTarget, StagingReadback,
 };
 use crate::lut::LutCache;
-use crate::program_gpu::ProgramStore;
+use crate::program_gpu::{ProgramStore, ProgramTime};
 use crate::raster_cache::{
     DEFAULT_CACHE_MAX_BYTES, DEFAULT_CACHE_MAX_ENTRIES, ExternalDepthFrame, ExternalLayerSource,
     RasterCache,
@@ -262,12 +263,16 @@ struct TargetPool {
     bloom: Option<BloomPyramid>,
 }
 
+fn target_format(color_space: ColorSpace) -> wgpu::TextureFormat {
+    match color_space {
+        ColorSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
+        ColorSpace::LinearHdr => wgpu::TextureFormat::Rgba16Float,
+    }
+}
+
 impl TargetPool {
     fn new(device: &wgpu::Device, width: u32, height: u32, color_space: ColorSpace) -> Self {
-        let format = match color_space {
-            ColorSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
-            ColorSpace::LinearHdr => wgpu::TextureFormat::Rgba16Float,
-        };
+        let format = target_format(color_space);
         let output = (color_space == ColorSpace::LinearHdr).then(|| {
             RenderTarget::new(
                 device,
@@ -317,6 +322,9 @@ impl TargetPool {
             .get_or_insert_with(|| BloomPyramid::new(device, w, h))
     }
 }
+
+/// A frame the GPU stopped after this long was stopped for what is in it.
+const OWN_DOING: Duration = Duration::from_secs(1);
 
 /// Reusable GPU frame compositor backed by `wgpu` (Metal on macOS).
 pub struct GpuCompositor {
@@ -412,10 +420,52 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<Vec<u8>, RenderError> {
-        let (w, h, _used_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
+        self.watched(|this| {
+            let (w, h, _) = this.render_scene_gpu(doc, scene_id, time, opts, external)?;
+            this.read_picture(w, h)
+        })
+    }
+
+    fn read_picture(&mut self, w: u32, h: u32) -> Result<Vec<u8>, RenderError> {
         let pool = self.targets.as_ref().expect("target pool allocated");
         self.ctx
             .readback_texture(&pool.output_target().texture, w, h, &mut self.staging)
+    }
+
+    /// Draws, and makes sure no program was stopped by the GPU on the way: such a frame comes back
+    /// blank without any error. Another app's work can take a short frame down with it, so that one
+    /// is drawn once more with nothing kept; a long one, or a second one, is the program's error.
+    fn watched<T>(
+        &mut self,
+        mut draw: impl FnMut(&mut Self) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let mut again = false;
+        loop {
+            if let Some(programs) = &mut self.programs {
+                programs.watch.start_frame();
+            }
+            let started = Instant::now();
+            let drawn = draw(self);
+            let Some(programs) = &mut self.programs else {
+                return drawn;
+            };
+            let looked = programs.watch.look(&self.ctx.device, &self.ctx.queue);
+            if !programs.watch.stopped() {
+                return drawn.and_then(|drawn| looked.map(|()| drawn));
+            }
+            // Whatever was drawn beside it may be blank as well.
+            self.programs = None;
+            self.raster_cache.clear();
+            if again || started.elapsed() > OWN_DOING {
+                return drawn.and_then(|_| Err(looked.expect_err("it was stopped")));
+            }
+            again = true;
+        }
+    }
+
+    /// What each program cost in the frame drawn last.
+    pub fn program_times(&self) -> &[ProgramTime] {
+        self.programs.as_ref().map_or(&[], |p| p.watch.times())
     }
 
     /// Renders a scene frame into an `RgbaFrameBuffer` compatible with export pipelines.
@@ -427,12 +477,10 @@ impl GpuCompositor {
         opts: &RenderFrameOptions,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<RgbaFrameBuffer, RenderError> {
-        let (w, h, _used_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
-        let pool = self.targets.as_ref().expect("target pool allocated");
-        let data =
-            self.ctx
-                .readback_texture(&pool.output_target().texture, w, h, &mut self.staging)?;
-        RgbaFrameBuffer::new(w, h, data)
+        self.watched(|this| {
+            let (w, h, _) = this.render_scene_gpu(doc, scene_id, time, opts, external)?;
+            RgbaFrameBuffer::new(w, h, this.read_picture(w, h)?)
+        })
     }
 
     /// Renders a scene frame directly into a zero-copy macOS NV12 `IOSurface` (no CPU readback).
@@ -448,8 +496,7 @@ impl GpuCompositor {
         let mut nv12_opts = opts.clone();
         nv12_opts.width = Some(surface.width);
         nv12_opts.height = Some(surface.height);
-        let (_, _, _used_accum) =
-            self.render_scene_gpu(doc, scene_id, time, &nv12_opts, external)?;
+        self.watched(|this| this.render_scene_gpu(doc, scene_id, time, &nv12_opts, external))?;
         let pool = self.targets.as_ref().expect("target pool allocated");
         let view = &pool.output_target().view;
         let mut encoder = self
@@ -480,10 +527,10 @@ impl GpuCompositor {
             .unwrap_or_else(|| tree.height.round().max(1.0) as u32)
             .max(1);
         self.ensure_targets(w, h, ColorSpace::Srgb);
-        self.render_single_tree(tree, w, h, opts, external, None, true)?;
-        let pool = self.targets.as_ref().expect("target pool allocated");
-        self.ctx
-            .readback_texture(&pool.output_target().texture, w, h, &mut self.staging)
+        self.watched(|this| {
+            this.render_single_tree(tree, w, h, opts, external, None, true)?;
+            this.read_picture(w, h)
+        })
     }
 
     fn ensure_targets(&mut self, width: u32, height: u32, color_space: ColorSpace) {
@@ -499,6 +546,15 @@ impl GpuCompositor {
                 color_space,
             ));
         }
+    }
+
+    /// Builds all of these GPU programs at once, for drawing them one after another soon: each
+    /// takes 50 to 200 ms alone. A program with a mistake is told when it is drawn.
+    pub fn build_programs<'c>(&mut self, codes: impl Iterator<Item = &'c str>, space: ColorSpace) {
+        let device = &self.ctx.device;
+        self.programs
+            .get_or_insert_with(|| ProgramStore::new(device))
+            .build_all(device, codes, target_format(space));
     }
 
     fn render_scene_gpu(
@@ -830,6 +886,12 @@ impl GpuCompositor {
         }
 
         let pool = self.targets.as_ref().expect("target pool allocated");
+        programs::build_all(
+            &mut self.programs,
+            &self.ctx.device,
+            &tree.nodes,
+            pool.format,
+        );
         let hidden: HashSet<&str> = opts.hide.iter().map(String::as_str).collect();
         let solo_allow: Option<HashSet<&str>> = opts.solo.as_ref().map(|ids| {
             let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();

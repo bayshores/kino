@@ -10,7 +10,7 @@ use bytemuck::{Pod, Zeroable};
 use kino_program::{Bumps, MAX_CROWD, MAX_FLYING, Program};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
-use super::Sim;
+use super::{Sim, Slot};
 use crate::RenderError;
 
 /// Bytes one dot remembers: `KKept` in kino-program's fly.wgsl.
@@ -338,6 +338,7 @@ impl DotStore {
         kept: &wgpu::Buffer,
         settings: Settings,
         passes: &[(usize, bool)],
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
         let Some(bench) = &self.bench else {
             return;
@@ -351,7 +352,7 @@ impl DotStore {
         enc.copy_buffer_to_buffer(&own, 0, &bench.settings, 0, own.size());
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("program-dots"),
-            timestamp_writes: None,
+            timestamp_writes,
         });
         for &(pipe, flip) in passes {
             if pipe == SORT_RUN {
@@ -447,6 +448,7 @@ pub(super) fn step(
     sim: &mut Sim,
     crowds: bool,
     moving: &Moving,
+    slot: Option<&Slot>,
 ) {
     let Some(flock) = &mut sim.flock else {
         return;
@@ -477,8 +479,10 @@ pub(super) fn step(
     };
     if crowds {
         let passes = [CLEAR, KEY, SORT_RUN, RANGES, GATHER].map(|pipe| (pipe, false));
-        store.run(device, enc, &flock.now, settings, &passes);
+        let time = slot.and_then(|s| s.part(true, false));
+        store.run(device, enc, &flock.now, settings, &passes, time);
     }
+    let bumped = moving.floor.is_some() || moving.walls.is_some() || meets;
     let bench = store.bench.as_ref().filter(|_| crowds);
     let near = bench.map_or([&store.blank; 2], |b| [&b.lists[3], &b.lists[1]]);
     let bind = group(
@@ -494,7 +498,7 @@ pub(super) fn step(
     {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("program-fly"),
-            timestamp_writes: None,
+            timestamp_writes: slot.and_then(|s| s.part(!crowds, !bumped)),
         });
         pass.set_pipeline(fly);
         pass.set_bind_group(0, frame, &[]);
@@ -507,7 +511,7 @@ pub(super) fn step(
         pass.dispatch_workgroups(room.div_ceil(64), 1, 1);
     }
     std::mem::swap(&mut flock.now, &mut flock.spare);
-    if !(moving.floor.is_some() || moving.walls.is_some() || meets) {
+    if !bumped {
         return;
     }
     let mut passes = Vec::new();
@@ -524,5 +528,6 @@ pub(super) fn step(
         keys: if meets { sorted } else { 0 },
         ..settings
     };
-    store.run(device, enc, &flock.now, settings, &passes);
+    let time = slot.and_then(|s| s.part(false, true));
+    store.run(device, enc, &flock.now, settings, &passes, time);
 }

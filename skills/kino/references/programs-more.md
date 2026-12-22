@@ -221,3 +221,20 @@ fn paint(uv: vec2f) -> vec4f {
   return layer(p + vec2f(strip * hit * 0.12, 0.0));
 }
 ```
+
+## Speed
+
+A program that takes over 100 ms of GPU time a frame at the scene's size is a `program_slow` warning
+from `check`, with the number (estimated from the small frames it draws) and what to lower. What costs
+most: loop turns times noise calls for each pixel, then `dots` and `copies` that cover each other, then
+`rate` and `steps`. A program so heavy that the GPU stops it is an error with its name. Noise in
+`step` is drawn once a tick into the state, which can be smaller than the frame; `paint` only reads it:
+
+```wgsl
+//! spill
+fn step(uv: vec2f) -> vec4f {
+  let push = vec2f(fbm(uv * 4.0 + time) - 0.5, 0.35) * 0.03;
+  return max(was(uv + push) * 0.96, layer(uv));
+}
+fn paint(uv: vec2f) -> vec4f { return max(state(uv) * 0.8, layer(uv)); }
+```

@@ -1,7 +1,7 @@
-//! Complete 161-rule quality catalog and execution runner.
+//! Complete 162-rule quality catalog and execution runner.
 //!
 //! Objective-gate catalog:
-//! - 161 rules total: 30 `Error`, 85 `Warn`, 46 `Info`
+//! - 162 rules total: 30 `Error`, 86 `Warn`, 46 `Info`
 //! - 15 pixel rules (`needs_pixels: true`)
 //! - 1 `final_only` gate (`effect_fit`)
 //! - 1 `ask_only` rule (`source_jump`)
@@ -19,8 +19,9 @@ use crate::check_view::{CheckView, CheckViewOptions, create_check_view};
 use crate::pixels::{
     CachedFrameProvider, check_contrast, check_dark_under_title, check_flashing,
     check_frozen_picture, check_luma_jump, check_program_error, check_program_no_effect,
-    check_reference_drift, check_reference_range, check_render_artifact, check_script_layer_empty,
-    check_script_layer_error, check_small_on_empty, check_source_jump, check_text_on_busy,
+    check_program_slow, check_reference_drift, check_reference_range, check_render_artifact,
+    check_script_layer_empty, check_script_layer_error, check_small_on_empty, check_source_jump,
+    check_text_on_busy,
 };
 use crate::rules::{
     audio, direction, footage, layout, motion, style, tells, typography, voice_bed,
@@ -44,7 +45,7 @@ pub enum RuleEvaluator {
     Pixel(PixelRuleFn),
 }
 
-/// Static catalog entry for one of the 161 quality rules.
+/// Static catalog entry for one of the 162 quality rules.
 #[derive(Clone, Copy)]
 pub struct RuleSpec {
     pub code: &'static str,
@@ -171,7 +172,7 @@ pub const SILENCED_BY: &[(&str, &[&str])] = &[
     ("text_slides", &["hold"]),
 ];
 
-/// Canonical 161-rule quality catalog in evaluation order.
+/// Canonical 162-rule quality catalog in evaluation order.
 pub static RULES: &[RuleSpec] = &[
     // 1..28: Error gates
     data_rule(
@@ -639,6 +640,15 @@ pub static RULES: &[RuleSpec] = &[
         Severity::Warn,
         check_program_no_effect,
         "a GPU program changes the picture: frames with it on and off differ",
+        false,
+        false,
+        false,
+    ),
+    pixel_rule(
+        "program_slow",
+        Severity::Warn,
+        check_program_slow,
+        "a GPU program takes at most 100 ms a frame at the scene's size (never blocks a render)",
         false,
         false,
         false,
@@ -1881,6 +1891,7 @@ pub fn run_data_quality(
 const PROGRAM_RULES: &[&str] = &[
     "program_error",
     "program_no_effect",
+    "program_slow",
     "flashing",
     "contrast",
     "held_static",

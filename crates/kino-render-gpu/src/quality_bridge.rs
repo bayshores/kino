@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use kino_quality::ProgramTime;
 use kino_quality::pixels::{FrameProvider, RenderFrameRequest, RgbaFrame};
 use kino_quality::types::QualityError;
 use kino_schema::Document;
@@ -140,5 +141,17 @@ impl FrameProvider for GpuFrameProvider {
             cover: None,
             script_issues: Vec::new(),
         })
+    }
+
+    fn program_times(&self) -> Vec<ProgramTime> {
+        let Ok(comp) = self.compositor.lock() else {
+            return Vec::new();
+        };
+        let times = comp.program_times().iter().map(|t| ProgramTime {
+            effect: t.effect.clone(),
+            step_ms: t.step_ms,
+            draw_ms: t.draw_ms,
+        });
+        times.collect()
     }
 }
