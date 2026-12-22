@@ -89,6 +89,8 @@ struct Piece {
 /// One loose piece followed through the frames.
 struct Track {
     seen: Seen,
+    /// It was there when the shot began.
+    opens: bool,
     /// Its box and cells in the last frame it was seen in.
     center: [f64; 2],
     long: f64,
@@ -137,6 +139,8 @@ pub struct Mender {
     past: VecDeque<Shape>,
     tracks: Vec<Track>,
     pushed: usize,
+    /// The first frame of this shot.
+    start: usize,
     out: usize,
     repairs: Repairs,
     done: Vec<bool>,
@@ -162,6 +166,7 @@ impl Mender {
             past: VecDeque::new(),
             tracks: Vec::new(),
             pushed: 0,
+            start: 0,
             out: 0,
             repairs: Repairs::default(),
             done: vec![false; width * height],
@@ -690,6 +695,7 @@ impl Mender {
                         at,
                         size: 0,
                     },
+                    opens: frame == self.start,
                     center,
                     long,
                     cells: Vec::new(),
@@ -756,7 +762,7 @@ impl Mender {
         2 * t.like >= t.all
             || 2 * t.thin >= t.all
             || (flash && 2 * t.beside >= t.all)
-            || (flash && t.seen.first > 0 && !t.joined && !t.near)
+            || (flash && !t.opens && !t.joined && !t.near)
     }
 
     /// The oldest waiting frame, its open questions answered from the frames around it.
@@ -830,6 +836,19 @@ impl Mender {
     /// The frames still waiting.
     pub fn finish(&mut self) -> Vec<(Vec<u8>, Vec<u8>)> {
         (0..self.queue.len()).map(|_| self.release()).collect()
+    }
+
+    /// The shot is over: the frames still waiting come out, and the next frame has nothing to do
+    /// with them.
+    pub fn cut(&mut self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let rest = self.finish();
+        self.past.clear();
+        self.start = self.pushed;
+        for track in &mut self.tracks {
+            track.ended = true;
+            track.cells = Vec::new();
+        }
+        rest
     }
 
     /// What was done, once every frame is out, the largest first.

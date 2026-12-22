@@ -286,7 +286,7 @@ fn lower_thread_priority() {
 /// record, or, for a video imported before kino found shots (or by an older finder), the shots
 /// found now and kept in its record, so this runs once a file. A failure is kept too
 /// (`shotsError`), so later calls do not run FFmpeg on that file again. Err: why there are none.
-async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Result<Value, String> {
+pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Result<Value, String> {
     let known = record.extra.get("shots").filter(|s| s.is_array()).cloned();
     let failed = record
         .extra

@@ -1242,6 +1242,15 @@ pub fn check_overlay_covers_subject(view: &CheckView, ctx: &CheckContext<'_>) ->
                     return false;
                 }
                 let ob = box_at(ov, i);
+                // Two cut-outs of one clip, each of its own shot, in the clip's place.
+                let under = box_at(bg, i);
+                if ov.cutout_of.is_some()
+                    && ov.cutout_of == bg.cutout_of
+                    && (ob.x0 - under.x0).abs().max((ob.x1 - under.x1).abs()) < 2.0
+                    && (ob.y0 - under.y0).abs().max((ob.y1 - under.y1).abs()) < 2.0
+                {
+                    return false;
+                }
                 area(intersection(sb, ob)) / sa > 0.30
             });
             if let Some(r) = longest_run(&cov_runs) {
