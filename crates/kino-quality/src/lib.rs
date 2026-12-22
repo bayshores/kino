@@ -55,11 +55,12 @@ pub use types::{
     Finding, FixSpec, FontFacts, HeardChange, HouseMemoryEntry, HouseMoment, ItemSamples,
     ItemShadow, ItemSource, ItemStroke, LengthSpec, MediaHolds, MediaSize, PeopleData,
     PeopleSample, PersistentRefText, QualityError, Rect, ReferenceFingerprint, ReferenceHeard,
-    ReferenceSpec, SampleRun, SavedLineSpec, SceneMeta, ScriptIssue, SeenRefMoment, Severity,
-    SeverityCounts, SignatureRange, SongBandHits, SongChange, SourceShotSpan, SpeechEntry,
-    StyleAccentSpec, StyleContext, StyleLine, StyleLogoSpec, StyleMoment, StyleSignatureSpec,
-    StyleSpineBeat, SubjectSamples, TextEntrances, TextLineInfo, TweenChange, TweenSource,
-    ViewBehavior, ViewEffect, ViewMove, ViewRetime, ViewTween, WrapWidths, quote_text, role_str,
+    ReferenceSpec, SampleRun, SavedLineSpec, SceneMeta, ScriptIssue, SeenProgram, SeenProgramHow,
+    SeenRefMoment, Severity, SeverityCounts, SignatureRange, SongBandHits, SongChange,
+    SourceShotSpan, SpeechEntry, StyleAccentSpec, StyleContext, StyleLine, StyleLogoSpec,
+    StyleMoment, StyleSignatureSpec, StyleSpineBeat, SubjectSamples, TextEntrances, TextLineInfo,
+    TweenChange, TweenSource, ViewBehavior, ViewEffect, ViewMove, ViewRetime, ViewTween,
+    WrapWidths, quote_text, role_str,
 };
 pub use variety::{
     Origin, VarietyFacts, shots_changed, variety_facts, variety_line, variety_narrow,

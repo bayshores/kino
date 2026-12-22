@@ -95,6 +95,10 @@ pub struct CheckFacts {
     /// Other projects' house memory. Not serialized: only its stamps count in the fingerprint.
     #[serde(skip)]
     pub house: Vec<HouseMemoryRecord>,
+    /// The GPU programs recent videos used (program_prints.rs). Not serialized: it follows from the
+    /// document and `house`, which count already.
+    #[serde(skip)]
+    pub seen_programs: Vec<kino_quality::SeenProgram>,
     /// What each scene's heard layers say and how loud they are (heard_speech.rs): filled by the
     /// check call only. Not serialized: its stamp counts in the fingerprint.
     #[serde(skip)]
@@ -207,6 +211,12 @@ impl CheckFacts {
             .into_iter()
             .take(crate::render::RECENT_HOUSE_RECALL_WINDOW)
             .filter_map(house_entry)
+            .collect();
+        ctx.seen_programs = self
+            .seen_programs
+            .iter()
+            .filter(|seen| seen.scene_id == scene_id)
+            .cloned()
             .collect();
         ctx.saved_ref_ids = self.saved_ref_ids.clone();
         ctx.saved_ref_count = self.saved_ref_ids.len();
@@ -367,6 +377,7 @@ fn gather_inner(
     }
     if include_house {
         facts.house = svc.house().others(project_id, Some(&doc.name));
+        facts.seen_programs = crate::program_prints::seen_programs(doc, &facts.house, None);
         if !facts.house.is_empty()
             && let Some(scene_id) = facts
                 .video_scene

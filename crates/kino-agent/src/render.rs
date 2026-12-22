@@ -974,6 +974,9 @@ pub(crate) async fn record_house_memory(
     if !used_fonts.is_empty() {
         extra.insert("fonts".to_string(), json!(used_fonts));
     }
+    if let Some(prints) = crate::program_prints::prints_of(doc, || media.compositor(doc).ok()) {
+        extra.insert(crate::program_prints::FIELD.to_string(), prints);
+    }
     let agent_state = svc.agent_state().read(&doc.id).await.ok();
     if let Some(state) = agent_state.as_ref()
         && let Some(deck) = &state.deck

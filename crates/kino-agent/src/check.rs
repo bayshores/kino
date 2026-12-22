@@ -1433,6 +1433,14 @@ pub async fn handle_check(
     }
     let deck_now = dealt.as_ref().or(state.deck.as_ref());
     // check {scene} on a scene that is not the video measures that scene's made share too.
+    // Programs that only look like a recent video's are found by drawing them (kept by code).
+    if want_pixels {
+        facts.seen_programs = crate::program_prints::seen_programs(
+            &doc,
+            &facts.house,
+            Some(&|| media.compositor(&doc).ok()),
+        );
+    }
     facts.made_scene = target_scene_id
         .clone()
         .filter(|sid| facts.video_scene.as_ref() != Some(sid));

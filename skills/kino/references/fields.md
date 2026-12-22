@@ -16,7 +16,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 - `set_cue {name, at | layer, media}`
 - `remove_cue {name}`
 - `variants {scene, vary?:"layout"|"timing"|"look"|"deck"|"format", count?, formats?}`
-- `pick_variant {scene}`
+- `pick_variant {scene | variant:"V7", sheet?}` (a scene variant, or a program from `look {mode:"variants", layer, programs}`)
 - `make_template {scene, intro?, outro?, fields?: [{name, layer, property}]}`
 - `use_template {template, id?, name?, values?: {field: value}, duration?}`
 

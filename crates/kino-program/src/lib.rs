@@ -8,9 +8,11 @@
 mod assemble;
 mod guard;
 mod header;
+mod identity;
 
 pub use assemble::{MAX_LOOP_TURNS, Program, binding, compile};
 pub use header::{Header, Input, Param, ParamKind, read_header};
+pub use identity::{code_id, shape_id};
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
