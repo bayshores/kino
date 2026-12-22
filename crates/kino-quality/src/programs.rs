@@ -615,8 +615,9 @@ fn frames_on(view: &CheckView, spans: &[Vec<usize>], rate: f64) -> Vec<usize> {
         .collect()
 }
 
-/// The cuts among `frames` and the frames between them it takes to tell.
-fn cuts_among(probe: &mut Probe<'_>, frames: &[(usize, RgbaFrame)], rate: f64) -> Vec<f64> {
+/// The cuts among `frames` and the frames between them it takes to tell, and whether those were
+/// more than [`MOST_FILLED`]: then some cuts are missing.
+fn cuts_among(probe: &mut Probe<'_>, frames: &[(usize, RgbaFrame)], rate: f64) -> (Vec<f64>, bool) {
     let mut all = frames.to_vec();
     loop {
         let room = MOST_FILLED.saturating_sub(all.len() - frames.len());
@@ -628,12 +629,14 @@ fn cuts_among(probe: &mut Probe<'_>, frames: &[(usize, RgbaFrame)], rate: f64) -
         all.extend(drawn);
         all.sort_by_key(|frame| frame.0);
     }
-    cuts_in(probe.view, &all, rate)
+    let ran_out = all.len() - frames.len() >= MOST_FILLED;
+    (cuts_in(probe.view, &all, rate), ran_out)
 }
 
 /// Where the picture of a scene with programs becomes another one inside a layer, in seconds: for
 /// an answer that counts shots and needs nothing else of the programs. Taken from what is kept,
-/// else read from tiny frames, one each [`MOTION_STEP`] and all of them where the picture changes.
+/// else read from tiny frames, one each [`MOTION_STEP`] and all of them where the picture changes. A
+/// long fast montage changes everywhere: it is read from the frames a check draws.
 pub fn drawn_cuts(
     document: &Document,
     scene: &Scene,
@@ -669,7 +672,11 @@ pub fn drawn_cuts(
         .step_by(step * thin)
         .chain(on.last().copied());
     let frames = probe.draw_ticks(ticks.collect(), rate);
-    let cuts = cuts_among(&mut probe, &frames, rate);
+    let (mut cuts, ran_out) = cuts_among(&mut probe, &frames, rate);
+    if ran_out {
+        let frames = probe.draw_ticks(ticks_of(&on, rate).0, rate);
+        cuts = cuts_among(&mut probe, &frames, rate).0;
+    }
     if probe.unchecked.is_none() && probe.broken.is_empty() {
         keep_at(&store.cuts, key, cuts.clone());
     }
@@ -686,7 +693,7 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
     let on = frames_on(view, &spans, rate);
     let (ticks, read) = ticks_of(&on, rate);
     let frames = probe.draw_ticks(ticks, rate);
-    let cuts = cuts_among(&mut probe, &frames, rate);
+    let cuts = cuts_among(&mut probe, &frames, rate).0;
 
     // 2. Each program on and off.
     for (at, span) in spans.iter().enumerate() {
@@ -1026,7 +1033,10 @@ pub fn probe_programs(
         {
             keep_at(&store.kept, key, Arc::clone(&report));
             let key = key_of(document, &view.scene_id, rate, None);
-            keep_at(&store.cuts, key, report.cuts.clone());
+            // Review named its moments by the cuts it read: they stay.
+            if kept_at(&store.cuts, key).is_none() {
+                keep_at(&store.cuts, key, report.cuts.clone());
+            }
         }
         report
     });

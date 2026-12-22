@@ -519,6 +519,23 @@ fn a_cut_inside_a_program_counts_as_a_cut_and_its_picture_as_made() {
     assert!(made.area > 0.9, "{made:?}");
 }
 
+/// The sheet, review and versus count the shots of a long fast montage, and a check between review
+/// and the final render does not move the moments review named by them.
+#[test]
+fn a_long_fast_montage_has_its_cuts_and_a_check_keeps_them() {
+    let montage = "fn paint(uv: vec2f) -> vec4f { let k = floor(time / 0.2 + 0.01); let at = floor(uv * vec2f(8.0, 5.0)); return vec4f(vec3f(step(0.5, fract(sin(dot(at, vec2f(12.9898, 78.233)) + k * 7.7) * 43758.5453))), 1.0); }";
+    let doc = film(vec![with_program(backdrop("#101010"), 30.0, montage)], 30.0);
+    let provider = GpuFrameProvider::new(doc.clone()).expect("a GPU");
+    let store = ProbeStore::new();
+    let cuts = || kino_quality::drawn_cuts(&doc, &doc.scenes[0], &provider, 30.0, &store);
+    let first = cuts();
+    assert!(first.len() > 120, "{first:?}");
+    let mut ctx = CheckContext::new().with_frame_provider(&provider);
+    ctx.program_store = Some(&store);
+    check_scene(&doc, &doc.scenes[0], &CheckOptions::full(), &ctx).expect("checks");
+    assert_eq!(first, cuts());
+}
+
 #[test]
 fn a_program_over_another_picture_does_not_hide_it() {
     let one = |code: &str| {
