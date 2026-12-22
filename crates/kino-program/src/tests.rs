@@ -111,6 +111,28 @@ fn a_mistake_names_its_own_line() {
 }
 
 #[test]
+fn a_program_that_names_a_shot_is_a_transition() {
+    for code in [
+        "fn paint(uv: vec2f) -> vec4f {\n  return mix(from_shot(uv), to_shot(uv), progress);\n}",
+        "//! dots 900\nfn scatter(d0: Dot) -> Dot { var d = d0; d.shot = progress; return d; }",
+        "//! copies 2\n//! transition\nfn bend(uv: vec2f) -> vec3f { return flat_at(uv); }",
+        "fn bend(uv: vec2f) -> vec3f { return flat_at(uv) + soft_to(uv, 4.0).rgb; }",
+        "fn bend(uv: vec2f) -> vec3f { return flat_at(uv); }\nfn paint(uv: vec2f) -> vec4f { if (uv.x > progress) { discard; } return to_shot(uv); }",
+        "fn step(uv: vec2f) -> vec4f { return was(uv) + from_shot(uv); }",
+    ] {
+        let program = compile(code).unwrap_or_else(|e| panic!("{e}\n{code}"));
+        assert!(program.header.shots, "{code}");
+    }
+    let plain = "// not from_shot\nfn paint(uv: vec2f) -> vec4f { return layer(uv); }";
+    assert!(!compile(plain).unwrap().header.shots);
+    let taken = "\nfn to_shot(uv: vec2f) -> vec4f { return vec4f(1.0); }\nfn paint(uv: vec2f) -> vec4f { return to_shot(uv); }";
+    assert_eq!(compile(taken).unwrap_err().line, Some(2));
+    let wrong =
+        "fn paint(uv: vec2f) -> vec4f {\n  let a = from_shot(uv);\n  return a + to_shot(1.0);\n}";
+    assert_eq!(compile(wrong).unwrap_err().line, Some(3));
+}
+
+#[test]
 fn an_endless_loop_is_given_an_end() {
     let program = compile("fn paint(uv: vec2f) -> vec4f { var a = 0.0; loop { a += 1.0; if (a < 0.0) { break; } } while (true) { a += 1.0; } return vec4f(a); }").unwrap();
     let counters = program
@@ -124,7 +146,7 @@ fn an_endless_loop_is_given_an_end() {
 
 #[test]
 fn every_program_in_the_guide_compiles() {
-    let guide = include_str!("../../../skills/kino/references/programs.md");
+    let guide = include_str!("../../../skills/kino/references/programs-more.md");
     let codes: Vec<&str> = guide
         .split("```wgsl\n")
         .skip(1)

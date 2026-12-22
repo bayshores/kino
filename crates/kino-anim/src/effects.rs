@@ -904,6 +904,31 @@ pub fn create_program_animation(
     Ok(made)
 }
 
+/// Creates the change from the shot `inputs` names as `from_shot` to `incoming`, which carries it.
+/// It plays only from `start` until `duration` later.
+pub fn create_transition_animation(
+    code: &str,
+    inputs: BTreeMap<String, String>,
+    incoming: &Layer,
+    (start, duration): (f64, f64),
+    id: impl Into<String>,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<EffectAnimation, AnimError> {
+    let header =
+        kino_program::check(code).map_err(|e| AnimError::InvalidParameter(e.to_string()))?;
+    if !header.shots {
+        return Err(AnimError::InvalidParameter(
+            "a transition's code reads from_shot(uv) and to_shot(uv), the two pictures it joins (a scatter sets d.shot; a bend of both says `//! transition`)"
+                .to_string(),
+        ));
+    }
+    let mut made = create_program_animation(code, inputs, incoming, duration, id, parameters)?;
+    made.name = "Transition".to_string();
+    made.start = start;
+    made.keep_still = Some(KeepStill::Off);
+    Ok(made)
+}
+
 fn create_effect_from(
     effect: &EffectDefinition,
     start: f64,
@@ -1257,6 +1282,24 @@ pub fn normalize_effect_preset_parameters(
     Ok(result)
 }
 
+/// Points the programs in `animations` at the copies of the layers they read; `copy_of` gives
+/// `None` for a layer that was not copied.
+pub fn relink_inputs(animations: &mut [Animation], copy_of: &dyn Fn(&str) -> Option<String>) {
+    for animation in animations {
+        match animation {
+            Animation::Effect(effect) => {
+                for id in effect.inputs.values_mut() {
+                    if let Some(copy) = copy_of(id) {
+                        *id = copy;
+                    }
+                }
+            }
+            Animation::Composed(group) => relink_inputs(&mut group.animations, copy_of),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,23 +1331,5 @@ mod tests {
         );
         let norm = normalize_effect_parameters("color-grade", &given, false).unwrap();
         assert_eq!(norm.get("stops").and_then(|v| v.as_f64()), Some(0.5));
-    }
-}
-
-/// Points the programs in `animations` at the copies of the layers they read; `copy_of` gives
-/// `None` for a layer that was not copied.
-pub fn relink_inputs(animations: &mut [Animation], copy_of: &dyn Fn(&str) -> Option<String>) {
-    for animation in animations {
-        match animation {
-            Animation::Effect(effect) => {
-                for id in effect.inputs.values_mut() {
-                    if let Some(copy) = copy_of(id) {
-                        *id = copy;
-                    }
-                }
-            }
-            Animation::Composed(group) => relink_inputs(&mut group.animations, copy_of),
-            _ => {}
-        }
     }
 }

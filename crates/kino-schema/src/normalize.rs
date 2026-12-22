@@ -1686,7 +1686,19 @@ fn normalize_program(
             anim.remove("inputs");
         }
         Some(Value::Object(inputs)) => {
-            if inputs.len() > crate::limits::MAX_PROGRAM_INPUTS {
+            // A transition's shots are not `//! input` lines; each shot may be several layers.
+            let shot = |name: &str| name.starts_with("from_shot") || name.starts_with("to_shot");
+            let shots = inputs.keys().filter(|name| shot(name)).count();
+            if shots > crate::limits::MAX_PROGRAM_SHOT_LAYERS {
+                return Err(SchemaError::validation(
+                    format!("{path}.inputs"),
+                    format!(
+                        "the two shots of a transition hold at most {} layers; group some of them",
+                        crate::limits::MAX_PROGRAM_SHOT_LAYERS
+                    ),
+                ));
+            }
+            if inputs.len() - shots > crate::limits::MAX_PROGRAM_INPUTS {
                 return Err(SchemaError::validation(
                     format!("{path}.inputs"),
                     format!(

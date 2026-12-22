@@ -41,6 +41,8 @@ pub const MAX_STRING_LENGTH: usize = 2_000_000;
 /// The longest GPU program one effect holds, and the most layers it reads.
 pub const MAX_PROGRAM_CODE: usize = 24_000;
 pub const MAX_PROGRAM_INPUTS: usize = 4;
+/// The most layers the two shots of one program transition are made of.
+pub const MAX_PROGRAM_SHOT_LAYERS: usize = 64;
 
 /// Coordinate, dimension, and numeric magnitude bounds.
 pub const MAX_COORDINATE: f64 = 1_000_000.0;

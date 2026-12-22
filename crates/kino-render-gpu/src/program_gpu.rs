@@ -73,6 +73,8 @@ pub(crate) struct ProgramViews {
     pub inputs: [Option<wgpu::TextureView>; kino_program::MAX_INPUTS],
     pub now: Option<wgpu::TextureView>,
     pub flow: Option<wgpu::TextureView>,
+    /// The outgoing shot of a transition.
+    pub from: Option<wgpu::TextureView>,
 }
 
 /// One checked program and its pipelines for one target format.
@@ -232,7 +234,7 @@ impl ProgramStore {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let two = wgpu::TextureViewDimension::D2;
         let mut entries = frame_entries().to_vec();
-        entries.extend((2..15).map(|binding| {
+        entries.extend((2..16).map(|binding| {
             let dimension = if ARRAYS.contains(&binding) {
                 wgpu::TextureViewDimension::D2Array
             } else {
@@ -487,6 +489,7 @@ impl ProgramStore {
             &views.inputs[3],
             &views.now,
             &views.flow,
+            &views.from,
         ];
         let mut entries = vec![
             wgpu::BindGroupEntry {

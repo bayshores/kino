@@ -83,6 +83,8 @@ pub struct Header {
     pub keep: bool,
     /// `paint` may draw outside the layer's box.
     pub spill: bool,
+    /// It draws the change between two shots (`//! transition`, or it names a shot).
+    pub shots: bool,
 }
 
 impl Default for Header {
@@ -106,6 +108,7 @@ impl Default for Header {
             add: false,
             keep: false,
             spill: false,
+            shots: false,
         }
     }
 }
@@ -114,7 +117,7 @@ const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color
                      input <name> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                      history <n> every <seconds> · lens <units> · blend add · \
-                     keep layer · spill";
+                     keep layer · spill · transition";
 
 pub(crate) fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
@@ -286,6 +289,7 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
             "blend" => out.add = words.next() == Some("add"),
             "keep" => out.keep = true,
             "spill" => out.spill = true,
+            "transition" => out.shots = true,
             other => {
                 return Err(ProgramError::at(
                     line,

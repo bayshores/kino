@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use kino_anim::create_program_animation;
+use kino_anim::{create_program_animation, create_transition_animation};
 use kino_schema::{Animation, Document, Layer, LayerType, Paint, create_document};
 use kino_schema::{create_layer_with_id, create_scene_with_id};
 
@@ -514,4 +514,136 @@ fn dressed_and_moving_text_keeps_its_stroke_shadow_and_letter_animation() {
         assert!(worst <= Some(4), "off by {worst:?}");
     }
     assert!(frames[1] != frames[3], "the letters still rise one by one");
+}
+
+/// A red box that moves right leaves while a blue one that moves left arrives, from 1 to 2 s, on
+/// green. Both cover half of the frame's width.
+fn cut(code: &str) -> Document {
+    let mut doc = stage("fn paint(uv: vec2f) -> vec4f { return layer(uv); }", &[]);
+    let scene = &mut doc.scenes[0];
+    scene.background = Paint::solid("#00ff00");
+    let slide = |id: &str, from: f64, to: f64| -> Animation {
+        let slide = serde_json::json!({
+            "id": id, "name": "Slide", "kind": "custom", "start": 0.0, "duration": 4.0,
+            "easing": "linear", "from": { "x": from }, "to": { "x": to },
+        });
+        serde_json::from_value(slide).expect("a slide")
+    };
+    let seen = |kind: &str, start: f64| -> Animation {
+        let seen = serde_json::json!({ "id": kind, "name": kind, "kind": kind, "start": start });
+        serde_json::from_value(seen).expect("a show or hide")
+    };
+    let [arrives, leaves] = &mut scene.layers[..] else {
+        panic!("two layers");
+    };
+    for (layer, fill) in [(&mut *arrives, "#0000ff"), (&mut *leaves, "#ff0000")] {
+        layer.layer_type = LayerType::Rectangle;
+        layer.fill = Paint::solid(fill);
+        [layer.x, layer.y, layer.width, layer.height] = [0.0, 0.0, 160.0, 180.0];
+    }
+    leaves.animations = vec![slide("a", 0.0, 160.0), seen("hide", 2.0)];
+    let shots = BTreeMap::from([("from_shot".to_string(), leaves.id.clone())]);
+    let made =
+        create_transition_animation(code, shots, arrives, (1.0, 1.0), "change", &BTreeMap::new());
+    arrives.animations = vec![
+        slide("b", 160.0, 0.0),
+        seen("show", 1.0),
+        Animation::Effect(made.expect("a transition")),
+    ];
+    doc
+}
+
+/// The same scene with one of the two alone and no transition.
+fn alone(doc: &Document, layer: usize) -> Document {
+    let mut doc = doc.clone();
+    let scene = &mut doc.scenes[0];
+    scene.layers = vec![scene.layers[layer].clone()];
+    let moves = |a: &Animation| matches!(a, Animation::Custom(_));
+    scene.layers[0].animations.retain(moves);
+    doc
+}
+
+fn close(a: &[u8], b: &[u8]) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 2)
+}
+
+#[test]
+fn a_transition_goes_from_one_moving_shot_to_the_other() {
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let fade =
+        cut("fn paint(uv: vec2f) -> vec4f { return mix(from_shot(uv), to_shot(uv), progress); }");
+    for (time, layer, when) in [
+        (0.5, 1, "before it"),
+        (1.0, 1, "at progress 0"),
+        (1.9999, 0, "at progress 1"),
+        (2.0, 0, "after it"),
+    ] {
+        let frame = draw(&mut comp, &fade, time).expect("draws");
+        let shot = draw(&mut comp, &alone(&fade, layer), time).expect("draws");
+        assert!(close(&frame, &shot), "{when} the frame is that shot");
+    }
+
+    // Halfway, both boxes are 60..220 or 100..260 wide in, each on its own half of the height.
+    let split = cut(
+        "fn paint(uv: vec2f) -> vec4f { if (uv.y < 0.5) { return from_shot(uv); } return to_shot(uv); }",
+    );
+    let frame = draw(&mut comp, &split, 1.5).expect("draws");
+    assert!(near(at(&frame, 140, 40), [255, 0, 0]));
+    assert!(near(at(&frame, 140, 140), [0, 0, 255]));
+    assert!(near(at(&frame, 30, 40), [0, 255, 0]), "red moved right");
+    assert!(near(at(&frame, 290, 140), [0, 255, 0]), "blue moved left");
+
+    let dots = cut(
+        "//! dots 3600\nfn scatter(d0: Dot) -> Dot { var d = d0; d.image = 1.0; d.shot = step(0.5, d.home.x); return d; }",
+    );
+    let frame = draw(&mut comp, &dots, 1.5).expect("draws");
+    assert!(
+        near(at(&frame, 120, 90), [255, 0, 0]),
+        "{:?}",
+        at(&frame, 120, 90)
+    );
+    assert!(
+        near(at(&frame, 200, 90), [0, 0, 255]),
+        "{:?}",
+        at(&frame, 200, 90)
+    );
+
+    let halves = cut(
+        "//! transition\n//! copies 2\n//! grid 8\nfn bend(uv: vec2f) -> vec3f { return flat_at(vec2f(uv.x, (uv.y + copy) * 0.5)); }",
+    );
+    let frame = draw(&mut comp, &halves, 1.5).expect("draws");
+    assert!(near(at(&frame, 140, 40), [255, 0, 0]), "copy 0 is leaving");
+    assert!(near(at(&frame, 140, 140), [0, 0, 255]), "copy 1 arrives");
+
+    // Eight strips that each paint their own part are as sharp as the shot itself.
+    let strips = cut(
+        "//! copies 8\n//! grid 2\nfn part(uv: vec2f) -> vec2f { return vec2f((copy + uv.x) / 8.0, uv.y); }\nfn bend(uv: vec2f) -> vec3f { return flat_at(part(uv)); }\nfn paint(uv: vec2f) -> vec4f { return from_shot(part(uv)); }",
+    );
+    let frame = draw(&mut comp, &strips, 1.5).expect("draws");
+    for (x, color) in [(57, [0, 255, 0]), (63, [255, 0, 0]), (217, [255, 0, 0])] {
+        assert!(
+            near(at(&frame, x, 90), color),
+            "{x}: {:?}",
+            at(&frame, x, 90)
+        );
+    }
+}
+
+#[test]
+fn a_transition_with_a_state_is_the_same_however_a_frame_is_reached() {
+    let doc = cut(
+        "//! scale 1\n//! history 6 every 0.05\nfn step(uv: vec2f) -> vec4f {\n  return max(was(uv - vec2f(0.003, 0.0)) * 0.98, mix(from_shot(uv), to_shot(uv), progress));\n}\nfn paint(uv: vec2f) -> vec4f { return mix(state(uv), before(0.2, uv), 0.3); }",
+    );
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let mut played = Vec::new();
+    for i in 0..=54 {
+        played = draw(&mut comp, &doc, f64::from(i) / 30.0).expect("draws");
+    }
+    let back = draw(&mut comp, &doc, 1.2).expect("draws");
+    let again = draw(&mut comp, &doc, 1.8).expect("draws");
+    let mut fresh = GpuCompositor::new().expect("a GPU");
+    let jumped = draw(&mut fresh, &doc, 1.8).expect("draws");
+    assert!(played == jumped, "playing to 1.8 s equals jumping there");
+    assert!(again == jumped, "so does going back first");
+    assert!(back != jumped);
 }

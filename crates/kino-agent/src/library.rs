@@ -64,6 +64,7 @@ const GUIDE_RECORDING_MD: &str = include_str!("../../../skills/kino/references/r
 
 /// How to write a GPU program (`library {topic:"effects", name:"program"}`).
 const PROGRAMS_MD: &str = include_str!("../../../skills/kino/references/programs.md");
+const PROGRAMS_MORE_MD: &str = include_str!("../../../skills/kino/references/programs-more.md");
 
 const GUIDE_MAX_CHARS: usize = 6_000;
 
@@ -1575,10 +1576,15 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             cap_guide_text(GUIDE_RECORDING_MD, GUIDE_MAX_CHARS),
             "project {\"action\":\"record\",\"options\":{\"step\":\"windows\"}}",
         ),
+        "programs-more" => (
+            "programs-more",
+            PROGRAMS_MORE_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+        ),
         "programs" | "program" => (
             "programs",
             PROGRAMS_MD.trim_end().to_string(),
-            "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+            "library {topic:\"guide\", name:\"programs-more\"} for liquid, 3D letters, picture motion, transitions and examples; edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
         ),
         _ => (
             "workflow",
@@ -1593,7 +1599,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["programs", "direction", "framing", "recording"],
+            "available": ["programs", "programs-more", "direction", "framing", "recording"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),

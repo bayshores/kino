@@ -87,7 +87,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 - [building-blocks](references/building-blocks.md): `compose`, recipes, formats; [moves](references/moves.md): optical transitions and moves.
 - [media](references/media.md): imports, cuts, speed, B-roll; [framing](references/framing.md): crops; [screens](references/screens.md): UI; [recording](references/recording.md): sync.
 - [sound](references/sound.md): DSP rack, ducking, voiceover; [library](references/sound-library.md): SFX, music; [lines](references/lines.md); [captions-beats-sequences](references/captions-beats-sequences.md).
-- [programs](references/programs.md): write your own effects, simulations, particles and 3D surfaces in WGSL.
+- [programs](references/programs.md), [programs-more](references/programs-more.md): write your own effects, simulations, liquids, particles, 3D letters, surfaces and transitions in WGSL.
 - [color](references/color.md): linear-HDR, Oklab grades; [cutout](references/cutout.md): cut-outs, track, pin; [tilt](references/tilt.md): 3D; [behaviors](references/behaviors.md).
 - [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md), [drawing](references/drawing.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
 - [check-and-look](references/check-and-look.md): findings and review; [motion](references/motion.md); [taste](references/taste.md); [lettering](references/lettering.md).

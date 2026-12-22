@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use kino_anim::ProgramCall;
-use kino_program::{Header, ParamKind, binding};
+use kino_program::{FROM_SHOT, Header, ParamKind, TO_SHOT, binding, is_shot_input};
 
 use super::*;
 use crate::flow_gpu::FLOW_RATE;
@@ -94,6 +94,43 @@ fn place(node: &RenderNode, p: &NodePassCtx<'_>) -> Placed {
     }
 }
 
+/// The whole canvas, which is what a transition's `uv` covers.
+const CANVAS: Placed = Placed {
+    corner: [0.0; 2],
+    axes: [1.0, 0.0, 0.0, 1.0],
+    undo: [1.0, 0.0, 0.0, 1.0],
+};
+
+fn is_change(call: &ProgramCall) -> bool {
+    call.inputs.contains_key(FROM_SHOT)
+}
+
+/// The transition program that draws this layer's arrival at this moment, when one is running.
+pub(super) fn change_on(node: &RenderNode) -> Option<usize> {
+    let running = |fx: &EvaluatedEffect| fx.program.as_ref().is_some_and(|call| is_change(call));
+    node.effects.iter().position(running)
+}
+
+/// The layers a running transition draws in place of the layers themselves. `drawn` says whether
+/// the layer that carries the transition is drawn at all.
+pub(super) fn taken_layers(
+    nodes: &[RenderNode],
+    drawn: &dyn Fn(&str) -> bool,
+) -> Rc<HashSet<String>> {
+    fn collect(nodes: &[RenderNode], drawn: &dyn Fn(&str) -> bool, out: &mut HashSet<String>) {
+        for node in nodes.iter().filter(|n| n.visible && drawn(&n.id)) {
+            if let Some(call) = change_on(node).and_then(|i| node.effects[i].program.as_ref()) {
+                let shots = call.inputs.iter().filter(|(name, _)| is_shot_input(name));
+                out.extend(shots.map(|(_, id)| id.clone()));
+            }
+            collect(&node.children, drawn, out);
+        }
+    }
+    let mut out = HashSet::new();
+    collect(nodes, drawn, &mut out);
+    Rc::new(out)
+}
+
 /// The store, made on first use.
 fn store<'s>(p: &'s mut NodePassCtx<'_>) -> &'s mut ProgramStore {
     let device = &p.ctx.device;
@@ -139,6 +176,112 @@ fn tree_at(p: &NodePassCtx<'_>, time: f64) -> Result<Option<Tree>, RenderError> 
     sample_tree(doc, scene_id, time, p.opts, p.fonts, true).map(|t| Some(Rc::new(t)))
 }
 
+/// The scene as it is now, sampled once for a frame.
+fn tree_now(p: &mut NodePassCtx<'_>) -> Result<Option<Tree>, RenderError> {
+    if let Some(known) = p.tree_now.as_ref().filter(|t| t.time == p.time) {
+        return Ok(Some(known.clone()));
+    }
+    p.tree_now = tree_at(p, p.time)?;
+    Ok(p.tree_now.clone())
+}
+
+/// Draws `nodes` of `tree` on `target`, whatever hides them in the picture being made.
+fn draw_nodes(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    tree: &RenderTree,
+    nodes: &[RenderNode],
+    target: &RenderTarget,
+) -> Result<(), RenderError> {
+    let taken = taken_layers(&tree.nodes, &|_| true);
+    let taken = std::mem::replace(&mut p.taken, taken);
+    let kept = (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth);
+    p.time = tree.time;
+    p.camera = tree.camera.as_ref().map(|c| c.state);
+    p.hidden = no_ids();
+    p.solo_allow = None;
+    p.program_depth += 1;
+    let drawn = nodes.iter().try_for_each(|node| {
+        p.asked_for = true;
+        render_node_into(p, enc, node, target, ClipRegion::default())
+    });
+    p.asked_for = false;
+    (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth) = kept;
+    p.taken = taken;
+    drawn
+}
+
+/// Draws one shot of a transition alone on a clear canvas, as it is at the tree's time: its layers
+/// in their own order, with everything on them but the transition.
+fn draw_shot(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    tree: &RenderTree,
+    node: &RenderNode,
+    (fx, call): (&EvaluatedEffect, &ProgramCall),
+    side: &str,
+) -> Result<RenderTarget, RenderError> {
+    // A scene played twice has its layers twice; those inside the copy that is off do not count.
+    fn collect<'t>(nodes: &'t [RenderNode], ids: &HashSet<&str>, out: &mut Vec<&'t RenderNode>) {
+        for node in nodes {
+            if ids.contains(node.id.as_str()) {
+                out.push(node);
+            } else if node.visible {
+                collect(&node.children, ids, out);
+            }
+        }
+    }
+    let target = RenderTarget::new(
+        &p.ctx.device,
+        p.out_w,
+        p.out_h,
+        p.pool.format,
+        "program-shot",
+    );
+    clear_rt(enc, &target);
+    if p.program_depth >= MAX_NESTING {
+        return Ok(target);
+    }
+    let named = call
+        .inputs
+        .iter()
+        .filter(|(name, _)| name.starts_with(side));
+    let mut ids: HashSet<&str> = named.map(|(_, id)| id.as_str()).collect();
+    if side == TO_SHOT {
+        ids.insert(&node.id);
+    }
+    let mut found = Vec::new();
+    collect(&tree.nodes, &ids, &mut found);
+    if found.len() < ids.len() {
+        return Err(problem(node, format!("a layer of its {side} is gone")));
+    }
+    let shown: Vec<RenderNode> = found
+        .into_iter()
+        .map(|found| {
+            let mut shown = found.clone();
+            shown.effects.retain(|e| e.operation_id != fx.operation_id);
+            shown
+        })
+        .collect();
+    draw_nodes(p, enc, tree, &shown, &target)?;
+    Ok(target)
+}
+
+/// The picture a program works on: the layer with the effects before it, or the incoming shot.
+fn draw_own(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    tree: &RenderTree,
+    node: &RenderNode,
+    (fx, call): (&EvaluatedEffect, &ProgramCall),
+) -> Result<RenderTarget, RenderError> {
+    if is_change(call) {
+        draw_shot(p, enc, tree, node, (fx, call), TO_SHOT)
+    } else {
+        draw_layer(p, enc, tree, node, Some(&fx.operation_id))
+    }
+}
+
 /// Draws one layer of `tree` alone on a clear canvas. With `upto`, only the effects before that
 /// one are on it; without, it is the layer as people see it, shown even when it is hidden.
 fn draw_layer(
@@ -174,15 +317,7 @@ fn draw_layer(
     }
     node.visible = true;
     node.opacity = 1.0;
-    let kept = (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth);
-    p.time = tree.time;
-    p.camera = tree.camera.as_ref().map(|c| c.state);
-    p.hidden = no_ids();
-    p.solo_allow = None;
-    p.program_depth += 1;
-    let drawn = render_node_into(p, enc, &node, &target, ClipRegion::default());
-    (p.time, p.camera, p.hidden, p.solo_allow, p.program_depth) = kept;
-    drawn.map(|()| target)
+    draw_nodes(p, enc, tree, &[node], &target).map(|()| target)
 }
 
 fn input_layer<'t>(
@@ -253,12 +388,13 @@ fn frame_of(
     (seconds, tick): (f64, i64),
     state: (u32, u32),
 ) -> ProgramFrame {
-    let at = place(node, p);
     let (w, h) = (p.out_w as f32, p.out_h as f32);
-    let size = [
-        node.transform.width.max(1.0) as f32,
-        node.transform.height.max(1.0) as f32,
-    ];
+    let (at, size) = if is_change(call) {
+        (CANVAS, [p.scene_w, p.scene_h])
+    } else {
+        let size = [node.transform.width, node.transform.height];
+        (place(node, p), size.map(|side| side.max(1.0) as f32))
+    };
     let mut params = [[0.0; 4]; kino_program::MAX_PARAMS];
     for (slot, param) in params.iter_mut().zip(&header.params) {
         let given = fx.parameters.get(&param.name);
@@ -434,9 +570,16 @@ fn run_steps(
     let mut sim = store(p).take_sim(&ctx.device, enc, key, state, two, target);
     let (reads, moves) = (ready.program.step_reads, ready.program.step_moves);
     let first = sim.tick + 1;
+    // A transition runs only inside its own window, so the scene time it began at is known even
+    // when it plays inside a component that starts later. Rounded, so every frame agrees on it.
+    let began = if is_change(call) {
+        ((p.time - fx.time) * 1e6).round() / 1e6
+    } else {
+        call.start
+    };
     for tick in first..=target {
         let seconds = tick as f64 / rate;
-        let tree = tree_at(p, (call.start + seconds).max(0.0))?
+        let tree = tree_at(p, (began + seconds).max(0.0))?
             .ok_or_else(|| problem(node, "`step` needs the whole document"))?;
         let gone = || problem(node, "its layer is gone at an earlier time");
         let then = find_node_by_id(&tree.nodes, &node.id).ok_or_else(gone)?;
@@ -452,9 +595,13 @@ fn run_steps(
         let mut views = ProgramViews::default();
         let needs_layer = reads & ((1 << binding::LAYER) | (1 << binding::EDGE)) != 0;
         if needs_layer || reads & (1 << binding::DEPTH) != 0 {
-            let layer = draw_layer(p, enc, &tree, then, Some(&fx.operation_id))?;
+            let layer = draw_own(p, enc, &tree, then, (fx, call))?;
             read_shape(p, enc, then, &layer, reads, &mut views)?;
             views.layer = Some(layer.view);
+        }
+        if header.shots && reads & (1 << binding::FROM) != 0 {
+            let from = draw_shot(p, enc, &tree, then, (fx, call), FROM_SHOT)?;
+            views.from = Some(from.view);
         }
         let into = (&mut views, &mut frame);
         read_inputs(
@@ -531,7 +678,7 @@ fn read_past(
     p: &mut NodePassCtx<'_>,
     enc: &mut wgpu::CommandEncoder,
     node: &RenderNode,
-    fx: &EvaluatedEffect,
+    (fx, call): (&EvaluatedEffect, &ProgramCall),
     header: &Header,
 ) -> Result<(wgpu::TextureView, [f32; 4]), RenderError> {
     let every = f64::from(header.every);
@@ -551,7 +698,7 @@ fn read_past(
         let tree =
             tree_at(p, time)?.ok_or_else(|| problem(node, "`before` needs the whole document"))?;
         let frame = match find_node_by_id(&tree.nodes, &node.id) {
-            Some(then) => Some(draw_layer(p, enc, &tree, then, Some(&fx.operation_id))?),
+            Some(then) => Some(draw_own(p, enc, &tree, then, (fx, call))?),
             None => None,
         };
         let (device, queue) = (&ctx.device, &ctx.queue);
@@ -569,6 +716,50 @@ fn read_past(
     let age = (p.time - newest as f64 * every).max(0.0) as f32;
     let head = newest.rem_euclid(count) as f32;
     Ok((store(p).put_past(key, past), [age, head, 0.0, 0.0]))
+}
+
+/// Draws the change between two shots where the incoming layer stands in the stack.
+pub(super) fn run_change(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    index: usize,
+    dest: &RenderTarget,
+    clip: ClipRegion,
+) -> Result<(), RenderError> {
+    let fx = &node.effects[index];
+    let Some(call) = &fx.program else {
+        return Ok(());
+    };
+    let tree =
+        tree_now(p)?.ok_or_else(|| problem(node, "a transition needs the whole document"))?;
+    let to = draw_shot(p, enc, &tree, node, (fx, call), TO_SHOT)?;
+    let out = RenderTarget::new(
+        &p.ctx.device,
+        p.out_w,
+        p.out_h,
+        p.pool.format,
+        "program-change",
+    );
+    run(p, enc, node, (fx, call), &to, dest, &out)?;
+    composite_quad(
+        p.ctx,
+        enc,
+        &out.view,
+        dest,
+        &p.pool.alt,
+        fullscreen_quad_mvp(),
+        1.0,
+        "normal",
+        None,
+        clip,
+        true,
+        false,
+        p.color_space,
+        p.out_w,
+        p.out_h,
+    );
+    Ok(())
 }
 
 /// Runs one program effect: reads `cur` (the layer with the effects before this one) and writes
@@ -616,15 +807,23 @@ pub(super) fn run(
         views.behind = Some(copy.view);
     }
     if reads & (1 << binding::PAST) != 0 {
-        let (past, place) = read_past(p, enc, node, fx, header)?;
+        let (past, place) = read_past(p, enc, node, (fx, call), header)?;
         views.past = Some(past);
         frame.past = place;
         frame.field[2] = header.history.max(1) as f32;
         frame.field[3] = header.every;
     }
     read_shape(p, enc, node, cur, reads, &mut views)?;
+    let from = if header.shots && reads & (1 << binding::FROM) != 0 {
+        let tree =
+            tree_now(p)?.ok_or_else(|| problem(node, "a transition needs the whole document"))?;
+        Some(draw_shot(p, enc, &tree, node, (fx, call), FROM_SHOT)?)
+    } else {
+        None
+    };
+    views.from = from.as_ref().map(|from| from.view.clone());
     if !header.inputs.is_empty() {
-        let tree = tree_at(p, p.time)?;
+        let tree = tree_now(p)?;
         let into = (&mut views, &mut frame);
         read_inputs(
             p,
@@ -685,6 +884,9 @@ pub(super) fn run(
         (6, dots * header.copies)
     } else {
         views.layer = Some(store(p).with_mips(device, queue, enc, cur, format));
+        if let Some(from) = &from {
+            views.from = Some(store(p).with_mips(device, queue, enc, from, format));
+        }
         (6 * header.grid * header.grid, header.copies)
     };
     let bind = store(p).bind(device, queue, &frame, &views);

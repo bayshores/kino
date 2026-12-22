@@ -23,6 +23,10 @@ pub const MAX_CODE: usize = 24_000;
 pub const MAX_PARAMS: usize = 32;
 /// How many other layers one program reads.
 pub const MAX_INPUTS: usize = 4;
+/// The effect inputs that hold a transition's shots: `from_shot` (`from_shot_2`, ...) are the layers
+/// that leave, `to_shot_2`, ... the ones that arrive beside the layer the effect is on.
+pub const FROM_SHOT: &str = "from_shot";
+pub const TO_SHOT: &str = "to_shot";
 /// How many earlier frames `before()` reaches.
 pub const MAX_HISTORY: u32 = 48;
 /// How many dots one program scatters.
@@ -53,6 +57,11 @@ impl ProgramError {
             message: format!("line {line}: {}", message.into()),
         }
     }
+}
+
+/// Whether an effect input holds a layer of a transition's shots.
+pub fn is_shot_input(name: &str) -> bool {
+    name.starts_with(FROM_SHOT) || name.starts_with(TO_SHOT)
 }
 
 /// How many checked programs `check` remembers.

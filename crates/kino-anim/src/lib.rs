@@ -59,11 +59,11 @@ pub use easing::{
 pub use effects::{
     DEFAULT_PEAK, EFFECT_GROUPS, EffectDefinition, EffectKind, EffectParamSchema, EffectParamType,
     EffectPresetDefinition, EffectPresetField, EvaluatedEffect, PROGRAM_EFFECT, ProgramCall,
-    SHORT_EFFECT, create_effect_animation, create_program_animation, definition_of,
-    effect_defaults, effect_definition, effect_initial_values, effect_preset_definition,
-    effect_presets, effects, effects_at, is_effect_preset, is_unchanged_at_one,
-    normalize_effect_parameters, normalize_effect_preset_parameters, normalize_parameters_of,
-    program_definition, relative_setting, relink_inputs, rests_at_zero,
+    SHORT_EFFECT, create_effect_animation, create_program_animation, create_transition_animation,
+    definition_of, effect_defaults, effect_definition, effect_initial_values,
+    effect_preset_definition, effect_presets, effects, effects_at, is_effect_preset,
+    is_unchanged_at_one, normalize_effect_parameters, normalize_effect_preset_parameters,
+    normalize_parameters_of, program_definition, relative_setting, relink_inputs, rests_at_zero,
 };
 pub use evaluate::{
     AnimationTreeEntry, BACKGROUND_OWNER_ID, EvalContext, HIGHPASS_MAX, HIGHPASS_MIN,
