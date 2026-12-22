@@ -635,7 +635,7 @@ pub(crate) fn is_file(value: &str) -> bool {
 const OVER: &str = "over_limit";
 
 /// The call that looks for another file like this one, by the words of its title.
-fn another_like(title: &str) -> String {
+fn another_like(title: &str, audio: bool) -> String {
     let title = title.strip_prefix("File:").unwrap_or(title);
     let title = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
     let words: Vec<&str> = title
@@ -643,13 +643,16 @@ fn another_like(title: &str) -> String {
         .filter(|word| word.chars().count() > 2)
         .take(3)
         .collect();
-    crate::footage_finder::call_text(
-        "library",
-        &[
-            ("topic", json!("footage")),
-            ("search", json!(words.join(" "))),
-        ],
-    )
+    let search = match words.is_empty() {
+        true => json!(title.trim()),
+        false => json!(words.join(" ")),
+    };
+    let mut fields = vec![("topic", json!(if audio { "sounds" } else { "footage" }))];
+    if audio {
+        fields.push(("name", json!("commons")));
+    }
+    fields.push(("search", search));
+    crate::footage_finder::call_text("library", &fields)
 }
 
 /// The downloaded file, inside its own temp folder.
@@ -775,7 +778,7 @@ pub(crate) async fn import(
                 "refused",
                 format!("kino does not import {value}: {why}."),
             )
-            .with_next(another_like(title)));
+            .with_next(another_like(title, audio)));
         }
     };
     // Commons gives a rate, not a size: a copy that runs over the limit gives way to the next.
@@ -787,9 +790,8 @@ pub(crate) async fn import(
                     file.smaller.remove(0);
             }
             Err(Refused(OVER, message)) => {
-                return Ok(
-                    ToolResponse::error("refused", message).with_next(another_like(&file.title))
-                );
+                return Ok(ToolResponse::error("refused", message)
+                    .with_next(another_like(&file.title, audio)));
             }
             Err(why) => return refused(why),
         }
@@ -873,7 +875,10 @@ mod tests {
         assert!(file.url.ends_with(".480p.vp9.webm"), "{}", file.url);
         assert!(file.smaller.is_empty() && !small.smaller.is_empty());
         assert!(of(&page("", 1280, 720), 1000).is_err());
-        assert!(another_like("File:Waves at the light 2.webm").contains("Waves the light"));
+        let like = another_like("File:Waves at the light 2.webm", false);
+        assert!(like.contains("footage") && like.contains("Waves the light"));
+        let like = another_like("File:A 12.ogg", true);
+        assert!(like.contains("sounds") && like.contains("commons") && like.contains("A 12"));
         for ai in ["AI-generated videos", "Videos created with Sora"] {
             assert_eq!(of(&page(ai, 1280, 720), 100 * mb).err(), Some("AI-made"));
         }

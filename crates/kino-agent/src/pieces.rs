@@ -62,7 +62,12 @@ pub(crate) fn piece_media_check(
             "The piece file's media/{id} is not a kind kino accepts ({kind}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb models and .riv files."
         ));
     }
-    let limit = kino_schema::MAX_UPLOAD_BYTES;
+    // A clip may be as large as an import keeps it (the archive has its own limit in all).
+    let limit = if mime.starts_with("video/") {
+        crate::media_import::MAX_CLIP_BYTES as usize
+    } else {
+        kino_schema::MAX_UPLOAD_BYTES
+    };
     if bytes.len() > limit {
         return Err(format!(
             "The piece file's media/{id} is larger than {limit} bytes."

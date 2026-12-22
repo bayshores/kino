@@ -1012,6 +1012,10 @@ mod tests {
             piece_media_check("a.wav", "audio/wav", &big).unwrap_err(),
             format!("The piece file's media/a.wav is larger than {MAX_UPLOAD_BYTES} bytes.")
         );
+        // A clip as large as an import keeps it comes back in with its piece.
+        let mut clip = big;
+        clip[4..12].copy_from_slice(b"ftypisom");
+        assert!(piece_media_check("a.mp4", "video/mp4", &clip).is_ok());
         assert_eq!(
             piece_media_check("a.ttf", "font/ttf", b"not a font").unwrap_err(),
             "The piece file's media/a.ttf does not contain a supported font face."
