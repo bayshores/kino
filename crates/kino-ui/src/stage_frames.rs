@@ -12,7 +12,7 @@ use kino_schema::Document;
 use kino_store::MediaLibrary;
 use tokio::sync::mpsc;
 
-use crate::light_field::{Melt, melt_edges, melt_left, melt_px, spill_color};
+use crate::light_field::{Melt, StageFade, spill_color};
 use crate::shell::{bgra_to_render_image, rgba_to_bgra, rgba_to_render_image};
 use crate::shot_pictures::FreePicture;
 
@@ -34,7 +34,7 @@ pub struct FrameAsk {
     /// Drawn at the project's own size instead of the nearest sharp step (`o`).
     pub full_quality: bool,
     /// The edges that fade, so the frame melts into the light behind the window.
-    pub melt: Melt,
+    pub fade: StageFade,
     /// The shot card this frame is also a picture for.
     pub shot_picture: Option<FreePicture>,
 }
@@ -196,8 +196,8 @@ fn paint(shared: &Shared, library: &MediaLibrary, tx: &mpsc::UnboundedSender<Sta
         }
         let mut problems = match draw(compositor, &media, &ask) {
             Ok(Some((width, height, rgba))) => {
-                let shown = if ask.melt != Melt::None {
-                    melted_picture(width, height, rgba_to_bgra(&rgba), ask.melt)
+                let shown = if ask.fade.melt != Melt::None {
+                    melted_picture(width, height, rgba_to_bgra(&rgba), ask.fade)
                         .map(|(image, spill)| (image, Some(spill)))
                 } else {
                     rgba_to_render_image(width, height, &rgba).map(|image| (image, None))
@@ -254,22 +254,18 @@ fn tell(tx: &mpsc::UnboundedSender<StageFrame>, told: &mut Vec<String>, now: Vec
     *told = now;
 }
 
-/// A picture whose right and bottom edge (and the left one with `Melt::Middle`) fade to nothing,
-/// and the color of that edge. `bgra` are the picture's own bytes.
+/// A picture whose edges fade to nothing as `fade` says, and the color of its right and bottom
+/// edge. `bgra` are the picture's own bytes.
 pub(crate) fn melted_picture(
     width: u32,
     height: u32,
     mut bgra: Vec<u8>,
-    melt: Melt,
+    fade: StageFade,
 ) -> Option<(Arc<RenderImage>, [u8; 3])> {
     let (w, h) = (width as usize, height as usize);
     // The color is worked out per channel, so its order is the bytes' order.
     let [blue, green, red] = spill_color(&bgra, w, h);
-    let edge = melt_px(w);
-    melt_edges(&mut bgra, w, h, true, true, edge, edge);
-    if melt == Melt::Middle {
-        melt_left(&mut bgra, w, h, edge);
-    }
+    fade.apply(&mut bgra, w, h);
     Some((
         bgra_to_render_image(width, height, bgra)?,
         [red, green, blue],
@@ -334,8 +330,22 @@ mod tests {
     #[test]
     fn a_melted_picture_gives_its_edge_color_as_red_green_blue() {
         let bgra = [0, 32, 64, 255].repeat(320 * 180);
-        let (image, spill) = melted_picture(320, 180, bgra, Melt::Corner).expect("a picture");
+        let corner = StageFade {
+            melt: Melt::Corner,
+            ..StageFade::default()
+        };
+        let (image, spill) = melted_picture(320, 180, bgra.clone(), corner).expect("a picture");
         assert_eq!(spill, [64, 32, 0]);
+        let grown = StageFade {
+            open: StageFade::STEPS,
+            ..corner
+        };
+        let (whole, _) = melted_picture(320, 180, bgra, grown).expect("a picture");
+        let whole = whole.as_bytes(0).expect("bytes");
+        assert!(
+            whole.iter().skip(3).step_by(4).all(|alpha| *alpha == 255),
+            "a film over the whole window has no soft edge"
+        );
         let bytes = image.as_bytes(0).expect("bytes");
         assert_eq!(bytes[..4], [0, 32, 64, 255], "the top left corner stays");
         assert!(

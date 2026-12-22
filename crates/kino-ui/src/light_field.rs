@@ -1029,6 +1029,64 @@ pub enum Melt {
     Middle,
 }
 
+/// How a frame meets the light: which edges melt, and how far the film has grown from its corner
+/// over the window. Shares are in steps of 1/24, so a growing film makes a few pictures and not
+/// one per frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StageFade {
+    pub melt: Melt,
+    /// 0 = in its corner, `StageFade::STEPS` = over the whole window: its edges are whole again.
+    pub open: u8,
+    /// The grown film leaves room above and under it, so those two edges stay soft.
+    pub bars: bool,
+    /// `STEPS` = the saved film: its lower part fades into the light the words stand on.
+    pub foot: u8,
+}
+
+impl StageFade {
+    pub const STEPS: u8 = 24;
+
+    /// The step for a share of 0 to 1.
+    pub fn step(share: f32) -> u8 {
+        (share.clamp(0.0, 1.0) * f32::from(Self::STEPS)).round() as u8
+    }
+
+    /// Fades the edges of `rgba` (any order, alpha last).
+    pub fn apply(self, rgba: &mut [u8], w: usize, h: usize) {
+        if self.melt == Melt::None || w == 0 || h == 0 || rgba.len() < w * h * 4 {
+            return;
+        }
+        let open = f32::from(self.open) / f32::from(Self::STEPS);
+        let foot = f32::from(self.foot) / f32::from(Self::STEPS);
+        let edge = melt_px(w);
+        // Soft until the film is nearly at the window's edge, so no hard side is seen on the way.
+        let near = (1.0 - (1.0 - open) * 4.0).clamp(0.0, 1.0);
+        // A film in the middle keeps room beside it, however far it has grown.
+        let side = if self.melt == Melt::Middle {
+            edge
+        } else {
+            edge * (1.0 - near)
+        };
+        melt_edges(rgba, w, h, side > 0.5, false, side, 0.0);
+        if self.melt == Melt::Middle && side > 0.5 {
+            melt_left(rgba, w, h, side);
+        }
+        let bar = if self.bars { w as f32 * MELT_FILM } else { 0.0 };
+        for (y, k) in melt_ramp(bar * open, h).iter().enumerate() {
+            fade_row(rgba, w, y, *k);
+        }
+        // From the edge's own ramp to the saved film's long one.
+        let rows = h as f32;
+        let bottom = edge + (bar - edge) * near;
+        let clear = rows * (1.0 - 0.23 * foot);
+        let whole = (rows - bottom) + (rows * 0.59 - (rows - bottom)) * foot;
+        for y in (whole.max(0.0) as usize)..h {
+            let k = smoother(((clear - y as f32 - 0.5) / (clear - whole).max(1.0)).clamp(0.0, 1.0));
+            fade_row(rgba, w, y, (k * 255.0).round() as u8);
+        }
+    }
+}
+
 /// How many pixels of a frame `frame_w` wide melt at its right and bottom edge.
 pub fn melt_px(frame_w: usize) -> f32 {
     frame_w as f32 * MELT
@@ -1200,7 +1258,7 @@ mod tests {
                 s.voice.active_render = Some(ActiveRender {
                     format_label: "MP4".into(),
                     progress_pct: 4,
-                    eta_label: String::new(),
+                    ..ActiveRender::default()
                 });
             }),
             ("saved", Mood::Done, |s| {

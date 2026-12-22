@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{AnyElement, Context, ImageId, RenderImage, Window};
 
 use super::KinoWorkspaceView;
-use crate::light_field::{Melt, StageRect, mood_of};
+use crate::light_field::{Melt, StageFade, StageRect, mood_of};
 use crate::stage_frames::melted_picture;
 use crate::theme::KinoTheme;
 
@@ -14,7 +14,7 @@ pub(super) struct Melted {
     /// The picture it was made from: itself for a frame that was drawn melted.
     pub of: ImageId,
     pub image: Arc<RenderImage>,
-    pub melt: Melt,
+    pub fade: StageFade,
     /// The color its right and bottom edge give to the light.
     pub spill: [u8; 3],
 }
@@ -32,15 +32,15 @@ impl KinoWorkspaceView {
             self.keep_melted(None);
             return None;
         };
-        let melt = self.stage_melt();
-        if melt == Melt::None {
+        let fade = self.stage_fade();
+        if fade.melt == Melt::None {
             return Some(whole);
         }
         // A frame that was drawn melted stays until the next one is drawn.
         if let Some(kept) = self
             .melted
             .as_ref()
-            .filter(|kept| kept.of == whole.id && (kept.melt == melt || kept.image.id == whole.id))
+            .filter(|kept| kept.of == whole.id && (kept.fade == fade || kept.image.id == whole.id))
         {
             return Some(kept.image.clone());
         }
@@ -50,7 +50,7 @@ impl KinoWorkspaceView {
                 size.width.0 as u32,
                 size.height.0 as u32,
                 bgra.to_vec(),
-                melt,
+                fade,
             )
         });
         let Some((image, spill)) = made else {
@@ -59,10 +59,21 @@ impl KinoWorkspaceView {
         self.keep_melted(Some(Melted {
             of: whole.id,
             image: image.clone(),
-            melt,
+            fade,
             spill,
         }));
         Some(image)
+    }
+
+    /// How the picture's edges fade now, while the film stands in its corner, grows or is saved.
+    pub(super) fn stage_fade(&self) -> StageFade {
+        let now = crate::motion::now();
+        StageFade {
+            melt: self.stage_melt(),
+            open: StageFade::step(self.stage_max_anim.value_at(now)),
+            bars: self.film.bars.get(),
+            foot: StageFade::step(self.film.saved.value_at(now)),
+        }
     }
 
     /// Which edges of the picture melt: a video that fills its room's width starts in the
@@ -124,11 +135,12 @@ impl KinoWorkspaceView {
         let now = crate::motion::now();
         let reduce = self.state.settings.reduce_motion;
         self.active_resize.is_none()
+            && !self.stage_max_anim.is_moving()
+            && !self.film.saved.is_moving()
             && ![
                 Some(&self.drawer_width_anim),
                 Some(&self.timeline_height_anim),
                 Some(&self.timeline_shown_anim),
-                Some(&self.stage_max_anim),
                 self.stacked_drawer_anim.as_ref(),
             ]
             .into_iter()

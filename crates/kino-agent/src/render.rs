@@ -14,8 +14,8 @@ use chrono::Utc;
 use kino_audio::dsp::MixerConfig;
 use kino_audio::{DecodedClipCache, WavSampleFormat, stream_mixer_to_wav};
 use kino_render_gpu::export::{
-    ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat, ExportRuntime,
-    PlaybackDirection, RenderQualityTier, run_export_job,
+    ExportCancellation, ExportJob, ExportOptions, ExportOutputFormat, ExportProgressSnapshot,
+    ExportProgressTracker, ExportRuntime, PlaybackDirection, RenderQualityTier, run_export_job,
 };
 use kino_render_gpu::ffmpeg_pipe::{
     AudioMuxInput, FinishedJobSample, FrameRenderer, RgbaFrameBuffer, SegmentCache, estimate_words,
@@ -41,6 +41,7 @@ pub const RENDER_FORMATS: [&str; 9] = [
 
 struct ActiveJobControl {
     cancellation: ExportCancellation,
+    progress: ExportProgressTracker,
     notify: Arc<tokio::sync::Notify>,
 }
 
@@ -49,6 +50,13 @@ static FINISHED_SAMPLES: OnceLock<Mutex<Vec<FinishedJobSample>>> = OnceLock::new
 
 fn active_jobs() -> &'static Mutex<HashMap<String, ActiveJobControl>> {
     ACTIVE_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The real progress of a render that is queued or running now: frames drawn, of how many, and
+/// the seconds left once enough frames are drawn to tell. `None` when no such render runs.
+pub fn running_progress(job_id: &str) -> Option<ExportProgressSnapshot> {
+    let progress = active_jobs().lock().ok()?.get(job_id)?.progress.snapshot();
+    (!progress.status.is_terminal()).then_some(progress)
 }
 
 fn finished_samples() -> &'static Mutex<Vec<FinishedJobSample>> {
@@ -1836,6 +1844,8 @@ async fn action_queue(
         "jobId": job_id,
         "projectId": project_id,
         "format": format_label,
+        "quality": quality_str,
+        "outputPath": output_path,
     });
     svc.emit_event(queued_event.clone());
 
@@ -1847,6 +1857,7 @@ async fn action_queue(
             job_id.clone(),
             ActiveJobControl {
                 cancellation: cancel_handle,
+                progress: export_job.progress.clone(),
                 notify: Arc::clone(&notify),
             },
         );
@@ -1856,6 +1867,7 @@ async fn action_queue(
     let job_id_bg = job_id.clone();
     let project_id_bg = project_id.clone();
     let quality_owned = quality_str.to_string();
+    let quality_event = quality_owned.clone();
     let lottie_quality = matches!(format, ExportOutputFormat::Lottie)
         && (frame_quality.motion_blur > 0.0 || frame_quality.dither);
     let scene_clone = scene.clone();
@@ -1980,6 +1992,9 @@ async fn action_queue(
                     // The file's size and length, for the card the app shows when it is done.
                     "bytes": artifact.size_bytes,
                     "durationSecs": artifact.duration_secs,
+                    "width": artifact.width,
+                    "height": artifact.height,
+                    "quality": quality_event,
                 }));
             }
             Err(err) => {

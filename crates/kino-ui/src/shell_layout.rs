@@ -114,13 +114,6 @@ impl KinoWorkspaceView {
                 );
                 self.state.panel_sizes.stacked_drawer_height = Some(clamped);
             }
-            PanelResizeKind::TimelineLabelWidth => {
-                let available_w = self.last_timeline_w.max(200.0);
-                let default_w = if available_w < 620.0 { 68.0 } else { 84.0 };
-                let clamped =
-                    Geometry::clamp_timeline_label_width(Some(next), available_w, default_w);
-                self.state.panel_sizes.timeline_label_width = Some(clamped);
-            }
         }
     }
 
@@ -191,13 +184,16 @@ impl KinoWorkspaceView {
             .child(line)
     }
 
-    /// What every layout hands the stage. The first three flags are off here: each layout sets
+    /// What every layout hands the stage. The first two flags are off here: each layout sets
     /// its own and takes the rest with `..self.stage_options(..)`.
     pub(super) fn stage_options(&self, window_w: f32, redo_popover_t: f32) -> StageOptions {
         StageOptions {
             window_w,
             compact_under_stage: false,
-            transport_below_video: false,
+            grow: self.stage_max_anim.value_at(crate::motion::now()),
+            saved: self.film.saved.value_at(crate::motion::now()),
+            row_gone: self.row_gone(),
+            film_bars: self.film.bars.clone(),
             show_voice_caption: false,
             corner_top: 14.0,
             show_safe_area: self.show_safe_area,
@@ -256,7 +252,7 @@ impl KinoWorkspaceView {
         let show_drawer = self.state.drawer_open;
         let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
 
-        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
+        // A film that plays grows over the timeline and the panel; `keep` is what is left of them.
         let keep = 1.0
             - self
                 .stage_max_anim
@@ -267,11 +263,11 @@ impl KinoWorkspaceView {
 
         let drawer_w = self.side_width(full_drawer_w, window) * keep;
         let left_col_w = (viewport_w - drawer_w).max(320.0);
-        self.last_timeline_w = left_col_w;
         self.toast_stage_box = Some((
             0.0,
             viewport_w - left_col_w,
-            timeline_h + TRANSPORT_BELOW_H + 14.0,
+            // Above the bar of a grown film.
+            timeline_h + TRANSPORT_BELOW_H + 14.0 + 40.0 * (1.0 - keep),
         ));
 
         self.redo_popover_anim.animate_popover(
@@ -280,7 +276,10 @@ impl KinoWorkspaceView {
             reduce_motion,
         );
         let redo_popover_t = self.redo_popover_anim.sample(window, reduce_motion);
-        let head_floats = !show_drawer || idle_rail || keep < 0.5;
+        let head_floats = !show_drawer || idle_rail;
+        // The panel and the timeline are gone halfway, so they never stand over the grown film.
+        let shown = (keep * 2.0 - 1.0).clamp(0.0, 1.0);
+        let row_gone = self.row_gone();
         let picture = self.stage_picture();
         let stage_el = render_stage_with_options(
             &self.state,
@@ -291,7 +290,9 @@ impl KinoWorkspaceView {
             picture,
             StageOptions {
                 compact_under_stage: !wide,
-                show_voice_caption: head_floats && drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
+                show_voice_caption: head_floats
+                    && keep > 0.5
+                    && drawer_w <= Geometry::DRAWER_RAIL_W + 4.0,
                 corner_top: if head_floats {
                     FLOATING_HEAD_ROOM
                 } else {
@@ -309,14 +310,13 @@ impl KinoWorkspaceView {
             .flex_col()
             .overflow_hidden()
             .child(stage_el);
-        if timeline_h >= 1.0 {
-            let timeline_el = self.render_timeline_interactive(
-                theme,
-                left_col_w,
-                viewport_w,
-                open_timeline_h,
-                cx,
-            );
+        if timeline_h >= 1.0 && row_gone > 0.996 {
+            left_column = left_column.child(div().h(px(timeline_h)).flex_shrink_0());
+        } else if timeline_h >= 1.0 {
+            // Its width stays what it is beside the panel, so nothing in it moves as it fades.
+            let timeline_w = (viewport_w - self.side_width(full_drawer_w, window)).max(320.0);
+            let timeline_el =
+                self.render_timeline_interactive(theme, timeline_w, open_timeline_h, window, cx);
             let settle = self.panel_settle(1);
             left_column = left_column.child(
                 div()
@@ -329,6 +329,7 @@ impl KinoWorkspaceView {
                             .top(px(settle * PANEL_SETTLE_PX))
                             .opacity(1.0 - settle)
                     })
+                    .when(row_gone > 0.0, |el| el.opacity(1.0 - row_gone))
                     .child(timeline_el),
             );
             if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
@@ -344,11 +345,14 @@ impl KinoWorkspaceView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(stage_h - Geometry::SPLITTER_HIT_PX * 0.5))
+                    // Over the edge, so the ruler under it takes every press on it.
+                    .top(px(stage_h - Geometry::SPLITTER_HIT_PX))
                     .h(px(Geometry::SPLITTER_HIT_PX));
                 left_column = left_column.child(splitter);
             }
         }
+        left_column = left_column
+            .child(self.film_saving(theme, (left_col_w, open_timeline_h + TRANSPORT_BELOW_H)));
         self.page_grow_note_to =
             (self.page_grow_note.is_some() && drawer_w > 1.0).then(|| gpui::Bounds {
                 origin: gpui::point(px(left_col_w + 16.0), px(FLOATING_HEAD_ROOM)),
@@ -382,19 +386,17 @@ impl KinoWorkspaceView {
             // While an opened video grows in, the side panel slides in from the right edge
             // just after the timeline.
             let settle = self.panel_settle(2);
-            row = if settle > 0.0 {
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .relative()
-                        .left(px(settle * PANEL_SETTLE_PX * 1.4))
-                        .opacity(1.0 - settle)
-                        .child(drawer),
-                )
-            } else {
-                row.child(drawer)
-            };
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .relative()
+                    .left(px(settle * PANEL_SETTLE_PX * 1.4))
+                    .when(settle > 0.0 || shown < 1.0, |el| {
+                        el.opacity((1.0 - settle) * shown)
+                    })
+                    .child(drawer),
+            );
             if show_drawer && !idle_rail && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
@@ -413,11 +415,12 @@ impl KinoWorkspaceView {
                 row = row.child(splitter);
             }
         }
-        if head_floats {
-            let rail = if keep < 0.5 { 0.0 } else { drawer_w };
-            row = row.child(self.floating_head(theme, rail, left_col_w, false, cx));
+        if head_floats && shown > 0.01 {
+            let head = self.floating_head(theme, drawer_w, left_col_w, false, cx);
+            row = row.child(head.when(shown < 1.0, |el| el.opacity(shown)));
         }
-        row.into_any_element()
+        row.children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
+            .into_any_element()
     }
 
     /// The title, Export and what needs the person, over the video's top right corner: for when
@@ -469,13 +472,15 @@ impl KinoWorkspaceView {
         let max_timeline_h = Geometry::max_timeline_height(viewport_h, 0.0, min_stage_h);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
 
-        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
+        // A film that plays grows over the timeline and the panel; `keep` is what is left of them.
         let keep = 1.0
             - self
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
         let timeline_h = timeline_h * keep * self.timeline_shown(window, reduce_motion);
+        let shown = (keep * 2.0 - 1.0).clamp(0.0, 1.0);
+        let row_gone = self.row_gone();
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
@@ -509,7 +514,6 @@ impl KinoWorkspaceView {
         );
         let drawer_h = full_drawer_h * stacked_open;
         let (col_w, stage_h) = (viewport_w, (viewport_h - timeline_h - drawer_h).max(180.0));
-        self.last_timeline_w = col_w;
 
         self.toast_stage_box = Some((0.0, 0.0, 84.0));
         let picture = self.stage_picture();
@@ -522,7 +526,7 @@ impl KinoWorkspaceView {
             picture,
             StageOptions {
                 compact_under_stage: true,
-                show_voice_caption: stacked_open <= 0.001,
+                show_voice_caption: stacked_open <= 0.001 && keep > 0.5,
                 corner_top: FLOATING_HEAD_ROOM,
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
@@ -535,15 +539,18 @@ impl KinoWorkspaceView {
             .flex_col()
             .overflow_hidden()
             .child(stage_el);
-        if timeline_h >= 1.0 {
+        if timeline_h >= 1.0 && row_gone > 0.996 {
+            col = col.child(div().h(px(timeline_h)).flex_shrink_0());
+        } else if timeline_h >= 1.0 {
             let timeline_el =
-                self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
+                self.render_timeline_interactive(theme, col_w, open_timeline_h, window, cx);
             col = col.child(
                 div()
                     .w(px(col_w))
                     .h(px(timeline_h))
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .when(row_gone > 0.0, |el| el.opacity(1.0 - row_gone))
                     .child(timeline_el),
             );
             if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
@@ -559,7 +566,8 @@ impl KinoWorkspaceView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(stage_h - Geometry::SPLITTER_HIT_PX * 0.5))
+                    // Over the edge, so the ruler under it takes every press on it.
+                    .top(px(stage_h - Geometry::SPLITTER_HIT_PX))
                     .h(px(Geometry::SPLITTER_HIT_PX));
                 col = col.child(splitter);
             }
@@ -585,7 +593,7 @@ impl KinoWorkspaceView {
                     .h(px(drawer_h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .opacity(stacked_open)
+                    .opacity(stacked_open * shown)
                     .child(
                         div()
                             .w(px(col_w))
@@ -613,7 +621,20 @@ impl KinoWorkspaceView {
             }
         }
 
-        col.child(self.floating_head(theme, 0.0, col_w, show_stacked_drawer, cx))
+        col = col.child(
+            div()
+                .absolute()
+                .left_0()
+                .bottom(px(drawer_h))
+                .w(px(col_w))
+                .h(px(open_timeline_h + TRANSPORT_BELOW_H))
+                .child(self.film_saving(theme, (col_w, open_timeline_h + TRANSPORT_BELOW_H))),
+        );
+        if shown > 0.01 {
+            let head = self.floating_head(theme, 0.0, col_w, show_stacked_drawer, cx);
+            col = col.child(head.when(shown < 1.0, |el| el.opacity(shown)));
+        }
+        col.children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
             .into_any_element()
     }
 
@@ -634,15 +655,16 @@ impl KinoWorkspaceView {
         let natural_frame_h = col_w * (self.state.project.height.max(1) as f32)
             / (self.state.project.width.max(1) as f32);
         let frame_h = natural_frame_h.clamp(160.0, (body_h * 0.44).max(200.0));
-        // `+` grows the stage over the timeline and drawer; `keep` is how much of them is left.
+        // A film that plays grows over the timeline and the panel; `keep` is what is left of them.
         let keep = 1.0
             - self
                 .stage_max_anim
                 .sample(window, reduce_motion)
                 .clamp(0.0, 1.0);
-        let max_frame_h = natural_frame_h.min(body_h - under_stage_h).max(frame_h);
-        let frame_h = frame_h + (max_frame_h - frame_h) * (1.0 - keep);
         let stage_h = frame_h + under_stage_h;
+        let stage_h = stage_h + (body_h - stage_h) * (1.0 - keep);
+        let shown = (keep * 2.0 - 1.0).clamp(0.0, 1.0);
+        let row_gone = self.row_gone();
 
         let open_timeline_default = Geometry::timeline_height_for_window(viewport_h).min(240.0);
         let open_timeline_h = Geometry::clamp_timeline_height(
@@ -655,7 +677,6 @@ impl KinoWorkspaceView {
         );
         let max_timeline_h = Geometry::max_timeline_height(body_h, NARROW_GAP, 160.0);
         let timeline_h = self.timeline_height(open_timeline_h, max_timeline_h, window);
-        self.last_timeline_w = col_w;
 
         self.redo_popover_anim.animate_popover(
             self.state.redo_popover_open,
@@ -675,8 +696,7 @@ impl KinoWorkspaceView {
             picture,
             StageOptions {
                 compact_under_stage: true,
-                transport_below_video: true,
-                show_voice_caption: !self.state.drawer_open,
+                show_voice_caption: !self.state.drawer_open && keep > 0.5,
                 corner_top: FLOATING_HEAD_ROOM,
                 ..self.stage_options(viewport_w, redo_popover_t)
             },
@@ -695,14 +715,20 @@ impl KinoWorkspaceView {
             .child(stage_el);
         if timeline_h >= 1.0 {
             let timeline_el =
-                self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
+                self.render_timeline_interactive(theme, col_w, open_timeline_h, window, cx);
             let mut tl_box = div()
                 .relative()
                 .w(px(col_w))
                 .h(px(timeline_h))
                 .flex_shrink_0()
                 .overflow_hidden()
-                .child(timeline_el);
+                .child(
+                    div()
+                        .size_full()
+                        .when(row_gone > 0.0, |el| el.opacity(1.0 - row_gone))
+                        .child(timeline_el),
+                )
+                .child(self.film_saving(theme, (col_w, timeline_h)));
             if self.state.timeline_open && self.state.timeline_ready() && keep >= 0.99 {
                 let splitter = self
                     .render_panel_splitter(
@@ -717,7 +743,7 @@ impl KinoWorkspaceView {
                     .left_0()
                     .right_0()
                     .top_0()
-                    .h(px(Geometry::SPLITTER_HIT_PX));
+                    .h(px(Geometry::SPLITTER_HIT_PX * 0.5));
                 tl_box = tl_box.child(splitter);
             }
             scroll_body = scroll_body.child(tl_box);
@@ -751,7 +777,7 @@ impl KinoWorkspaceView {
                 .h(px(narrow_drawer_h * keep))
                 .flex_shrink_0()
                 .overflow_hidden()
-                .opacity(keep)
+                .opacity(shown)
                 .child(div().w(px(col_w)).h(px(narrow_drawer_h)).child(drawer_el));
             if keep >= 0.99 {
                 let splitter = self
@@ -782,7 +808,11 @@ impl KinoWorkspaceView {
             .flex()
             .flex_col()
             .child(scroll_body)
-            .child(self.floating_head(theme, 0.0, col_w, drawer_open, cx))
+            .when(shown > 0.01, |el| {
+                let head = self.floating_head(theme, 0.0, col_w, drawer_open, cx);
+                el.child(head.when(shown < 1.0, |el| el.opacity(shown)))
+            })
+            .children(self.film_overlay(theme, (viewport_w, viewport_h), window, cx))
             .into_any_element()
     }
 }

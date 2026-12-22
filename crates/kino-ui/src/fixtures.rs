@@ -114,11 +114,16 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
         "saved" => {
             let mut s = saving();
             s.voice = idle();
-            s.render_done = Some(RenderDoneCard::new(
-                "/Users/you/Movies/godspeed Trailer.mp4".into(),
-                Some(38_000_000),
-                Some(46.0),
-            ));
+            s.render_done = Some(RenderDoneCard {
+                picture_label: "1080p".into(),
+                project_id: s.project.id.clone(),
+                is_final: true,
+                ..RenderDoneCard::new(
+                    "/Users/you/Movies/godspeed Trailer.mp4".into(),
+                    Some(38_000_000),
+                    Some(46.0),
+                )
+            });
             s
         }
         "problem" => {
@@ -628,6 +633,11 @@ fn saving() -> AppState {
         format_label: "MP4".into(),
         progress_pct: 62,
         eta_label: "about 20 seconds left".into(),
+        frames_done: 856,
+        frames_total: 1380,
+        project_id: s.project.id.clone(),
+        path: "/Users/you/Movies/godspeed Trailer.mp4".into(),
+        takes_stage: true,
     });
     s
 }
@@ -784,6 +794,17 @@ pub struct FixturePictures {
 
 thread_local! {
     static SHOTS: RefCell<HashMap<String, Arc<RenderImage>>> = RefCell::new(HashMap::new());
+    /// The film's shots in order, for `fixture_film_picture`: when each ends (0 to 1) and its id.
+    static FILM: RefCell<Vec<(f64, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Snapshot runs only: the `--picture` of the shot at `share` (0 to 1) of the film.
+pub fn fixture_film_picture(share: f64) -> Option<Arc<RenderImage>> {
+    let shot = FILM.with_borrow(|film| {
+        let shot = film.iter().find(|(end, _)| share < *end).or(film.last());
+        shot.map(|(_, id)| id.clone())
+    })?;
+    fixture_shot_picture(&shot)
 }
 
 /// Snapshot runs only: the `--picture` of the shot `shot_id`. Always `None` in a normal launch.
@@ -827,6 +848,16 @@ impl FixturePictures {
                     .map(|(shot, (_, image))| (shot.id.clone(), image.clone()))
                     .collect();
             });
+            let whole = state.project.duration_secs.max(0.1);
+            let mut end = 0.0;
+            FILM.set(
+                (state.storyboard.iter())
+                    .map(|shot| {
+                        end += shot.duration_secs / whole;
+                        (end, shot.id.clone())
+                    })
+                    .collect(),
+            );
             let at = shot_index_at(state, state.playhead_secs).min(self.files.len() - 1);
             view.show_stage_image(Some(self.files[at].1.clone()));
         }

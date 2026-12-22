@@ -6,8 +6,9 @@ use gpui::{AnyElement, Context, Window};
 use super::{KinoWorkspaceView, PanelResizeKind};
 use crate::theme::KinoTheme;
 use crate::timeline::{
-    TimelineDragPreview, TimelineEditUi, TimelineMarqueeRect, render_timeline_interactive_edit,
+    TimelineDragPreview, TimelineEditUi, TimelineFrame, TimelineMarqueeRect, render_timeline,
 };
+use crate::timeline_glide::TimelineHands;
 
 /// Height of the closed timeline: one strip of shots.
 pub(super) const SHOT_STRIP_TOTAL_H: f32 = 50.0;
@@ -19,19 +20,17 @@ impl KinoWorkspaceView {
     /// `timeline_shown` are not in it; multiply them in after.
     pub(super) fn timeline_height(&mut self, open_h: f32, max_h: f32, window: &mut Window) -> f32 {
         let reduce_motion = self.state.settings.reduce_motion;
-        let target_h = if self.state.timeline_open {
-            open_h
-        } else {
-            SHOT_STRIP_TOTAL_H
-        };
+        // The pictures of a film being saved take the open timeline's room.
+        let open = self.state.timeline_open || self.saving_render().is_some();
+        let target_h = if open { open_h } else { SHOT_STRIP_TOTAL_H };
         let resizing_timeline = self
             .active_resize
             .is_some_and(|r| r.kind == PanelResizeKind::TimelineHeight);
         if resizing_timeline {
-            self.last_timeline_open = self.state.timeline_open;
+            self.last_timeline_open = open;
             self.timeline_height_anim.snap(target_h);
-        } else if self.state.timeline_open != self.last_timeline_open {
-            self.last_timeline_open = self.state.timeline_open;
+        } else if open != self.last_timeline_open {
+            self.last_timeline_open = open;
             self.timeline_height_anim
                 .animate_to(target_h, crate::motion::now(), reduce_motion);
         } else if !self
@@ -67,18 +66,24 @@ impl KinoWorkspaceView {
         self.timeline_shown_anim.sample(window, reduce_motion)
     }
 
+    /// `by` times nearer, from the whole film in view to 32 times the size at rest.
+    pub(super) fn zoom_timeline(&mut self, by: f32) {
+        let floor = crate::timeline::zoom_floor(
+            self.state.project.duration_secs,
+            self.timeline_glide.track_w,
+        );
+        self.timeline_zoom = (self.timeline_zoom * by).clamp(floor, 32.0);
+    }
+
     pub(super) fn render_timeline_interactive(
-        &self,
+        &mut self,
         theme: &KinoTheme,
         available_w: f32,
-        viewport_w: f32,
         panel_h: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().clone();
-        let resizing_label = self
-            .active_resize
-            .is_some_and(|r| r.kind == PanelResizeKind::TimelineLabelWidth);
         let preview = self.timeline_drag.as_ref().map(|d| TimelineDragPreview {
             kind: d.kind.clone(),
             delta_secs: d.delta_secs,
@@ -91,23 +96,42 @@ impl KinoWorkspaceView {
             right: m.start_x.max(m.cur_x),
             bottom: m.start_y.max(m.cur_y),
         });
-        render_timeline_interactive_edit(
+        let reduce_motion = self.state.settings.reduce_motion;
+        let zoom = self
+            .timeline_zoom_anim
+            .value_at(crate::motion::now(), reduce_motion)
+            .0;
+        let ruler_held = crate::timeline::ruler_held();
+        if !ruler_held {
+            self.timeline_glide.rests_on = None;
+        }
+        self.timeline_glide.track_w = available_w;
+        self.timeline_glide.step(
             &self.state,
-            theme,
-            &self.fonts,
-            available_w,
-            viewport_w,
-            panel_h,
-            self.timeline_zoom_anim
-                .value_at(crate::motion::now(), self.state.settings.reduce_motion)
-                .0,
-            self.state.panel_sizes.timeline_label_width,
-            resizing_label,
-            TimelineEditUi {
+            zoom,
+            TimelineHands {
+                playing: self.state.playing,
+                pressed: ruler_held || preview.is_some() || marquee.is_some(),
                 preview: preview.as_ref(),
-                marquee,
-                context_menu: self.timeline_context_menu.as_ref(),
-                show_selection_bar: self.timeline_selection_active,
+            },
+            window,
+            reduce_motion,
+        );
+        render_timeline(
+            TimelineFrame {
+                state: &self.state,
+                theme,
+                fonts: &self.fonts,
+                glide: &self.timeline_glide,
+                width: available_w,
+                height: panel_h,
+                zoom,
+                edit: TimelineEditUi {
+                    preview: preview.as_ref(),
+                    marquee,
+                    context_menu: self.timeline_context_menu.as_ref(),
+                    show_selection_bar: self.timeline_selection_active,
+                },
             },
             move |event, _window, cx| {
                 entity.update(cx, |view, cx| {

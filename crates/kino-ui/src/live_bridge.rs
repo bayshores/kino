@@ -689,6 +689,13 @@ pub enum LiveEvent {
     /// Restores a rewound note's text back into the chat composer and focuses it.
     RestoreDraft(String),
     RenderProgress(ActiveRender),
+    /// The engine's own count of the render that runs now.
+    RenderFrames {
+        project_id: String,
+        done: u64,
+        total: u64,
+        secs_left: Option<u64>,
+    },
     RenderFinished {
         path: Option<String>,
         message: String,
@@ -1959,7 +1966,6 @@ pub fn build_clean_empty_state(
         looked_times: Vec::new(),
         projects: Vec::new(),
         folders: Vec::new(),
-        render_open_when_done: false,
         render_done: None,
         render_failed: None,
         pointed_range: None,
@@ -2754,11 +2760,15 @@ fn forward_render_event(
             if let Some(path) = path {
                 let bytes = event.get("bytes").and_then(Value::as_u64);
                 let secs = event.get("durationSecs").and_then(Value::as_f64);
-                push_event(
-                    queue,
-                    notify,
-                    LiveEvent::RenderDone(crate::state::RenderDoneCard::new(path, bytes, secs)),
-                );
+                let mut card = crate::state::RenderDoneCard::new(path, bytes, secs);
+                let side = |key: &str| event.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let short_side = side("width").min(side("height"));
+                if short_side > 0 {
+                    card.picture_label = format!("{short_side}p");
+                }
+                card.project_id = event_words(event, "projectId");
+                card.is_final = event_words(event, "quality") == "final";
+                push_event(queue, notify, LiveEvent::RenderDone(card));
             }
         }
         "render_failed" => {
@@ -2810,13 +2820,60 @@ fn forward_render_event(
                 notify,
                 LiveEvent::RenderProgress(ActiveRender {
                     format_label: format,
-                    progress_pct: 5,
-                    eta_label: "Rendering...".to_string(),
+                    project_id: event_words(event, "projectId"),
+                    path: event_words(event, "outputPath"),
+                    takes_stage: event_words(event, "quality") == "final",
+                    ..ActiveRender::default()
                 }),
             );
+            follow_render(event, queue, notify);
         }
         _ => {}
     }
+}
+
+fn event_words(event: &Value, key: &str) -> String {
+    let words = event.get(key).and_then(Value::as_str);
+    words.unwrap_or_default().to_string()
+}
+
+/// How often the window hears how far a render is.
+const RENDER_FOLLOW_EVERY: Duration = Duration::from_millis(500);
+
+/// Tells the window the engine's frame count while the render of a `render_queued` event runs.
+/// Ends with the render; says nothing while the count stands still.
+fn follow_render(
+    event: &Value,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    let job_id = event_words(event, "jobId");
+    let project_id = event_words(event, "projectId");
+    let (queue, notify) = (Arc::clone(queue), notify.clone());
+    tokio::spawn(async move {
+        let mut told = None;
+        loop {
+            tokio::time::sleep(RENDER_FOLLOW_EVERY).await;
+            let Some(now) = kino_agent::render::running_progress(&job_id) else {
+                break;
+            };
+            let count = (now.completed as u64, now.total as u64, now.eta_seconds);
+            if now.total == 0 || told == Some(count) {
+                continue;
+            }
+            told = Some(count);
+            push_event(
+                &queue,
+                &notify,
+                LiveEvent::RenderFrames {
+                    project_id: project_id.clone(),
+                    done: count.0,
+                    total: count.1,
+                    secs_left: count.2,
+                },
+            );
+        }
+    });
 }
 
 async fn handle_timeline_edit(
@@ -3759,13 +3816,7 @@ async fn handle_ui_command(
                         }
                         bridge_state.asked_renders.push_back(id.to_string());
                     }
-                    let eta = resp
-                        .data
-                        .get("job")
-                        .and_then(|j| j.get("etaWords"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Rendering...")
-                        .to_string();
+                    let path = resp.data.pointer("/job/outputPath");
                     push_event(
                         queue,
                         notify,
@@ -3775,8 +3826,10 @@ async fn handle_ui_command(
                                 qual_label(&qual),
                                 fmt.to_ascii_uppercase()
                             ),
-                            progress_pct: 10,
-                            eta_label: eta,
+                            project_id: pid.clone(),
+                            path: path.and_then(Value::as_str).unwrap_or("").to_string(),
+                            takes_stage: true,
+                            ..ActiveRender::default()
                         }),
                     );
                     emit_full_sync(service, bridge_state, queue, notify).await;
@@ -5921,7 +5974,8 @@ async fn build_workspace_snapshot_inner(
         }
 
         // Render jobs for this project.
-        let (job_records, running_render) = project_renders(service, &pid).await;
+        let (job_records, running_render) =
+            project_renders(service, &pid, &bridge_state.asked_renders).await;
         renders = job_records;
         active_render = running_render;
 
@@ -7598,6 +7652,7 @@ fn project_media_items(records: Vec<kino_store::MediaRecord>, project_id: &str) 
 async fn project_renders(
     service: &AgentService,
     project_id: &str,
+    asked: &VecDeque<String>,
 ) -> (Vec<RenderRecord>, Option<ActiveRender>) {
     let jobs = service.render_jobs().read().await;
     let mut records = Vec::new();
@@ -7624,28 +7679,17 @@ async fn project_renders(
         let format_label = format!("{} {}", qual_label(quality), format);
         let status = job.get("status").and_then(Value::as_str).unwrap_or("");
         if matches!(status, "queued" | "running") {
-            let eta = job
-                .get("etaWords")
-                .and_then(Value::as_str)
-                .unwrap_or("Rendering...")
-                .to_string();
-            let pct_raw = job
-                .get("pct")
-                .or_else(|| job.get("progress"))
-                .and_then(Value::as_f64)
-                .map(|v| {
-                    if v <= 1.0 && v > 0.0 {
-                        (v * 100.0).round() as u8
-                    } else {
-                        v.round().clamp(0.0, 100.0) as u8
-                    }
-                })
-                .unwrap_or(if status == "running" { 15 } else { 2 });
-            active = Some(ActiveRender {
+            let mut render = ActiveRender {
                 format_label: format_label.clone(),
-                progress_pct: pct_raw,
-                eta_label: eta,
-            });
+                project_id: project_id.to_string(),
+                path: event_words(job, "outputPath"),
+                takes_stage: quality == "final" || asked.contains(&id),
+                ..ActiveRender::default()
+            };
+            if let Some(now) = kino_agent::render::running_progress(&id) {
+                render.set_frames(now.completed as u64, now.total as u64, now.eta_seconds);
+            }
+            active = Some(render);
             continue;
         }
         let output_path = job
@@ -10675,7 +10719,6 @@ mod tests {
             drawer_width: Some(520.0),
             timeline_height: Some(380.0),
             stacked_drawer_height: Some(310.0),
-            timeline_label_width: Some(140.0),
         };
         save_panel_sizes(&dir, &saved).expect("save panel sizes");
         assert_eq!(read_panel_sizes(&dir), saved);

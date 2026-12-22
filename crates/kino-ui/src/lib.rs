@@ -38,6 +38,7 @@ pub mod shell;
 pub mod shot_pictures;
 pub mod sound_waves;
 pub mod stage;
+mod stage_film;
 pub mod stage_frames;
 pub mod stage_sound;
 pub mod state;
@@ -46,6 +47,8 @@ pub mod storyboard;
 pub mod swarm_sheet;
 pub mod theme;
 pub mod timeline;
+mod timeline_glide;
+mod timeline_paint;
 pub mod tool_browser;
 pub mod topbar;
 pub mod turn_review;
@@ -108,8 +111,7 @@ pub use shell::{
 };
 pub use stage::{
     StageEvent, StageEventHandler, StageOptions, build_voice_trailing, compute_video_frame_size,
-    render_live_stage, render_stage, render_stage_transport, render_stage_transport_with_options,
-    render_stage_with_options,
+    render_live_stage, render_stage, render_stage_with_options,
 };
 pub use state::{
     AboutKino, ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckForUpdates,
@@ -134,7 +136,7 @@ pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
     KinoTheme, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
 };
-pub use timeline::{TimelineEvent, render_timeline, render_timeline_with, visible_time_window};
+pub use timeline::TimelineEvent;
 pub use topbar::{TopbarEvent, render_page_strip, render_panel_head};
 
 /// Errors returned by `kino-ui` rendering and offscreen snapshot helpers.
