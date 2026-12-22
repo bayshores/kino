@@ -578,6 +578,8 @@ impl HomeShelf {
                 item.slot = wanted
                     .iter()
                     .position(|p| p.id == item.id)
+                    // An only project floats in the middle.
+                    .map(|at| if wanted.len() == 1 { 1 } else { at })
                     .filter(|at| *at < SLOTS.len());
             }
         }
@@ -1240,6 +1242,20 @@ mod tests {
         assert_eq!(resting_x(9, 0, 1440.0, 1.0), ROW_MARGIN + CARD_BIG_W * 0.5);
         let (low, high) = anchor_limits(1, 0, 1440.0, 1.0);
         assert_eq!((low, high), (720.0, 720.0));
+    }
+
+    #[test]
+    fn nothing_floats_without_projects_and_an_only_one_floats_in_the_middle() {
+        let mut state = AppState::demo_empty_1s();
+        let only = state.projects.clone();
+        state.projects.clear();
+        let mut shelf = HomeShelf::new();
+        shelf.sync_items(&state, false, crate::motion::now(), false);
+        assert!(shelf.items.is_empty());
+        state.projects = only;
+        shelf.sync_items(&state, false, crate::motion::now(), false);
+        assert_eq!(shelf.items.len(), 1);
+        assert_eq!(shelf.items[0].slot, Some(1));
     }
 
     #[test]
