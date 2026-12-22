@@ -255,7 +255,12 @@ fn mean(grid: &[f64]) -> f64 {
 
 /// The made share by screen time and frame area, read at every sampled frame (`madeTime`).
 pub fn made_time(view: &CheckView) -> MadeShare {
-    let frames = view.times.len();
+    // The view also samples the moment the scene ends, which is no frame of the film.
+    let end = view
+        .times
+        .last()
+        .is_some_and(|&t| t >= view.duration - 1e-6);
+    let frames = (view.times.len() - usize::from(end)).max(view.times.len().min(1));
     let mut out = MadeShare {
         frames,
         fps: view.fps,
@@ -278,7 +283,7 @@ pub fn made_time(view: &CheckView) -> MadeShare {
     let mut guessed = false;
     let mut counts = [0usize; 5];
     let (mut made_frames, mut made_area, mut caption_frames, mut caption_area) = (0, 0.0, 0, 0.0);
-    for (index, &time) in view.times.iter().enumerate() {
+    for (index, &time) in view.times.iter().enumerate().take(frames) {
         made.fill(0.0);
         said.fill(0.0);
         let mut has = [false; 5];

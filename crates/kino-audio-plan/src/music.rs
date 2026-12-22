@@ -22,7 +22,7 @@ use crate::common::{
     RemoveCuesFilter, anim_duration, anim_touches_volume, churn_run, fit_music_head,
     is_music_layer, layer_enabled, made_sound, make_cue, make_lowpass_anim, make_speed_anim,
     make_volume_anim, median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head,
-    split_media_layer_in_place, told_music, with_cues,
+    shown_with_groups, split_media_layer_in_place, told_music, with_cues,
 };
 use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
 
@@ -4136,6 +4136,7 @@ pub fn cuts_in(scene: &Scene, from: f64, to: f64) -> Vec<f64> {
         .layers
         .iter()
         .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image) && layer_enabled(l))
+        .filter(|l| shown_with_groups(&scene.layers, l))
         .collect();
     let mut times: Vec<f64> = Vec::new();
     for layer in &pictures {

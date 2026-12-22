@@ -708,7 +708,7 @@ pub(crate) fn edit_shots(doc: &kino_schema::Document, drawn_cuts: &[f64]) -> Vec
             let mut edges = vec![0.0, duration];
             for layer in &scene.layers {
                 if !matches!(layer.layer_type, LayerType::Video | LayerType::Image)
-                    || !layer.visible
+                    || !kino_audio_plan::shown_with_groups(&scene.layers, layer)
                 {
                     continue;
                 }

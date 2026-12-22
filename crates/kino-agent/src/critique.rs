@@ -10,6 +10,7 @@
 use std::fs;
 use std::sync::Arc;
 
+use kino_audio_plan::shown_with_groups;
 use kino_quality::Severity;
 use kino_quality::check_view::{CheckViewOptions, create_check_view};
 use kino_schema::{Document, LayerType, Scene};
@@ -827,7 +828,7 @@ fn cut_times(scene: &Scene, from: f64, to: f64) -> Vec<f64> {
     let mut starts: Vec<f64> = scene
         .layers
         .iter()
-        .filter(|l| l.visible)
+        .filter(|l| shown_with_groups(&scene.layers, l))
         .filter(|l| {
             l.layer_type == LayerType::Video
                 || (l.layer_type == LayerType::Image && l.width * l.height >= half)
@@ -851,7 +852,8 @@ fn shots_at(scene: &Scene, at: f64) -> Vec<Value> {
     scene
         .layers
         .iter()
-        .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image) && l.visible)
+        .filter(|l| matches!(l.layer_type, LayerType::Video | LayerType::Image))
+        .filter(|l| shown_with_groups(&scene.layers, l))
         .filter(|l| {
             kino_anim::media_playback_range(l, scene.duration)
                 .is_some_and(|r| r.start <= at + 1e-6 && at < r.end - 1e-6)

@@ -355,7 +355,15 @@ fn anim_playback_media_time_and_audio_samplers_parity() {
     });
 
     let fixture = read_fixture_json_gz("anim_parity.json.gz");
-    let node = &fixture["playback"];
+    let mut node = fixture["playback"].clone();
+    // The fixture plays a clip up to and at the very second it ends. kino does not, so that the
+    // clip that starts there has the frame alone. (clip, sample, whether its last frame stays)
+    for (clip, sample, stays) in [(0, 9, true), (1, 9, false), (3, 8, true)] {
+        let ended = &mut node["videos"][clip]["frameStates"][sample];
+        assert_eq!(ended["playing"], true);
+        ended["playing"] = json!(false);
+        ended["visible"] = json!(stays);
+    }
 
     let rust_doc = parse_document(&serde_json::to_string(&fixture_doc).unwrap()).unwrap();
     let layers = &rust_doc.scenes[0].layers;
@@ -435,7 +443,7 @@ fn anim_playback_media_time_and_audio_samplers_parity() {
         "audioSamplers": rust_audio,
     });
 
-    assert_json_approx_eq(node, &rust, 1e-6, "playback")
+    assert_json_approx_eq(&node, &rust, 1e-6, "playback")
         .expect("Playback / mediaTime / audio samplers parity failed");
 }
 
@@ -587,7 +595,10 @@ fn anim_golden_scenes_evaluate_and_expand_parity() {
             }
 
             let node_layers = sample["layers"].as_array().unwrap();
-            let ctx = EvalContext::default();
+            let ctx = EvalContext {
+                scene_end: Some(expanded.duration),
+                ..EvalContext::default()
+            };
             for (idx, layer) in expanded.layers.iter().enumerate() {
                 match evaluate_layer(layer, t, &ctx) {
                     Ok(ev) => {

@@ -54,7 +54,7 @@ pub use captions::{
 pub use common::{
     CueReplace, RemoveCuesFilter, SetCueInput, SetCuesOp, apply_jl_cut_range, apply_set_cues,
     audible_ranges, audio_playback_range, churn_run, cue_slug, hidden_spans, is_music_layer,
-    volume_turns, with_cues,
+    shown_with_groups, volume_turns, with_cues,
 };
 pub use keep_line::{
     DEFAULT_DIP, FoundLine, KeepLineLift, KeepLineOp, KeepLineReceipt, KeptRange, LINE_NAMES,

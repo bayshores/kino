@@ -44,7 +44,7 @@ use crate::evaluate::{
 };
 use crate::playback::{
     MediaFrameState, has_media_play, layer_to_text_style, media_design_time, media_frame_state,
-    media_sound_time, resolve_playback,
+    media_shown, media_sound_time, resolve_playback,
 };
 use crate::still::hold_programs;
 use crate::unseen::take_marks;
@@ -577,7 +577,12 @@ fn evaluate_reveal_for(state: &Layer) -> Option<RenderReveal> {
     })
 }
 
-fn evaluate_media_for(layer: &Layer, time: f64, design: bool) -> Option<RenderMediaState> {
+fn evaluate_media_for(
+    layer: &Layer,
+    time: f64,
+    scene_end: f64,
+    design: bool,
+) -> Option<RenderMediaState> {
     if !matches!(
         layer.layer_type,
         LayerType::Video | LayerType::Image | LayerType::Audio
@@ -600,7 +605,10 @@ fn evaluate_media_for(layer: &Layer, time: f64, design: bool) -> Option<RenderMe
             },
         }
     } else {
-        media_frame_state(layer, clock)
+        MediaFrameState {
+            visible: media_shown(layer, clock, Some(scene_end)),
+            ..media_frame_state(layer, clock)
+        }
     };
     let sound_time = if matches!(layer.layer_type, LayerType::Video | LayerType::Audio) {
         media_sound_time(layer, clock)
@@ -1123,6 +1131,7 @@ fn evaluate_single_text_unit(
         unit_groups: Some(unit_groups),
         text_unit_bounds: Some(text_unit_bounds),
         fonts: Some(fonts),
+        scene_end: Some(scene.duration),
     };
 
     let mut unit_state = evaluate_layer(text_layer, time, &ctx)?;
@@ -1451,6 +1460,7 @@ fn build_node(
             unit_groups: None,
             text_unit_bounds: None,
             fonts: opts.fonts,
+            scene_end: Some(scene.duration),
         };
         let mut evaluated = evaluate_layer(layer, time, &ctx)?;
         crate::evaluate::apply_scene_drift(&mut evaluated, scene, idx, time, bctx.reduced_motion);
@@ -1605,7 +1615,7 @@ fn build_node(
         effects_at(layer, time)?
     };
     let effect_preset = state.extra.get("effectPreset").cloned();
-    let media = evaluate_media_for(layer, time, opts.design);
+    let media = evaluate_media_for(layer, time, scene.duration, opts.design);
 
     if let Some(ref m) = media
         && matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
@@ -2080,6 +2090,7 @@ fn evaluate_camera<'l>(
         unit_groups: None,
         text_unit_bounds: None,
         fonts: opts.fonts,
+        scene_end: None,
     };
     for layer in layers {
         if layer.layer_type != LayerType::Camera || !layer.visible {

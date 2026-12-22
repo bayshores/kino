@@ -37,6 +37,13 @@ const MORE_MOMENTS: usize = 9;
 const MOST_FRAMES: usize = 600;
 /// Seconds in one of those windows: a second to count flashes in, and room for its edges.
 const WINDOW_SECONDS: f64 = 1.2;
+/// Width of the pictures the letters a program prints are measured in.
+const LETTERS_WIDTH: u32 = 640;
+/// Moments they are measured at: every half second of the opening, and as many spread over the rest.
+const LETTER_MOMENTS: usize = 16;
+const OPENING: f64 = 3.0;
+/// A letter's drawn height over its type size: between small letters (0.52) and capitals (0.72).
+const LETTER_OF_SIZE: f64 = 0.65;
 /// Seconds between two frames compared for motion (`script_motion.rs` says why 0.45).
 const MOTION_STEP: f64 = 0.45;
 /// `script_frames`' bar for a changed picture: 0.5% of the pixels, moved over 24 levels.
@@ -107,6 +114,9 @@ pub struct ProgramReport {
     pub cuts: Vec<f64>,
     /// How much the picture changes from step to step ([`DrawnPace::changed`]).
     pub changed: Vec<(f64, f64, f64)>,
+    /// The type size of the words the programs print from hidden texts, as drawn: per measured
+    /// moment the time and the share of the frame's height, 0 while none show.
+    pub letters: Vec<(f64, f64)>,
     /// Why some pictures could not be drawn, for a reason other than a program's own error.
     pub unchecked: Option<String>,
     /// Seconds a program is on, and how many of them were read at the output rate.
@@ -224,9 +234,8 @@ pub fn printed_texts(scene: &Scene) -> Vec<(String, String)> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgramPrint {
     pub program: String,
-    pub words: String,
-    /// The largest type size among them.
-    pub size: f64,
+    /// The text layers.
+    pub texts: Vec<String>,
 }
 
 /// One entry for each program that draws words no visible text layer shows.
@@ -240,18 +249,14 @@ pub(crate) fn program_prints(scene: &Scene) -> Vec<ProgramPrint> {
     };
     let mut prints: Vec<ProgramPrint> = Vec::new();
     for (program, text) in printed_texts(scene) {
-        let Some(layer) = find(&text).filter(|layer| hidden(layer)) else {
+        if !find(&text).is_some_and(hidden) {
             continue;
-        };
+        }
         match prints.iter_mut().find(|print| print.program == program) {
-            Some(print) => {
-                print.words = format!("{} {}", print.words, layer.text);
-                print.size = print.size.max(layer.font_size);
-            }
+            Some(print) => print.texts.push(text),
             None => prints.push(ProgramPrint {
                 program,
-                words: layer.text.clone(),
-                size: layer.font_size,
+                texts: vec![text],
             }),
         }
     }
@@ -265,6 +270,15 @@ pub(crate) fn changes_near(view: &CheckView, effect: &ViewEffect, time: f64) -> 
         .find(|facts| Some(&facts.animation_id) == effect.animation_id.as_ref())?;
     let nearest =
         (facts.moments.iter()).min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))?;
+    Some(nearest.1)
+}
+
+/// The type size of the words programs print near a time, as a share of the frame's height;
+/// `None` when they print none or it was not measured.
+pub(crate) fn letters_near(view: &CheckView, time: f64) -> Option<f64> {
+    let letters = &view.programs.as_ref()?.letters;
+    let nearest =
+        (letters.iter()).min_by(|a, b| (a.0 - time).abs().total_cmp(&(b.0 - time).abs()))?;
     Some(nearest.1)
 }
 
@@ -386,6 +400,8 @@ struct Probe<'a> {
     /// The newest pictures of the whole scene at the comparing width: programs that play at the
     /// same time are compared at the same moments. Kept to [`KEPT_WHOLE`], the oldest out first.
     whole: Vec<(u64, RgbaFrame)>,
+    /// Text layers whose letters the pictures leave out.
+    blank: Vec<String>,
     kept: Option<KeptPictures<'a>>,
 }
 
@@ -410,6 +426,7 @@ impl<'a> Probe<'a> {
             unchecked: None,
             times: Vec::new(),
             whole: Vec::new(),
+            blank: Vec::new(),
             kept,
         }
     }
@@ -456,6 +473,36 @@ impl<'a> Probe<'a> {
             kept.put(name, Kept::Light(cells.clone()));
         }
         Some(cells)
+    }
+
+    /// The type size of the letters of `texts` as drawn, as a share of the frame's height.
+    fn letters(&mut self, time: f64, texts: &[String]) -> Option<f64> {
+        let name = (self.name_of(time, LETTERS_WIDTH, &[], &[])).map(|name| {
+            let mut hash = DefaultHasher::new();
+            (name, "letters", texts).hash(&mut hash);
+            hash.finish()
+        });
+        if let (Some(name), Some(kept)) = (name, &mut self.kept)
+            && let Some(Kept::Light(cells)) = kept.get(name)
+        {
+            return cells.light.first().map(|size| f64::from(*size));
+        }
+        let broken = self.broken.len();
+        let with = self.draw_new(time, LETTERS_WIDTH, &[], &[])?;
+        self.blank = texts.to_vec();
+        let without = self.draw_new(time, LETTERS_WIDTH, &[], &[]);
+        self.blank.clear();
+        let size = letter_height(&with, &without?) as f64 / LETTER_OF_SIZE;
+        let size = size / f64::from(with.height.max(1));
+        if let (Some(name), Some(kept)) = (name, &mut self.kept)
+            && self.broken.len() == broken
+        {
+            // One number is all there is to keep.
+            let light = vec![size as f32];
+            let (cols, rows) = (1, 1);
+            kept.put(name, Kept::Light(Cells { cols, rows, light }));
+        }
+        Some(size)
     }
 
     /// The whole scene at the comparing width.
@@ -518,6 +565,7 @@ impl<'a> Probe<'a> {
                 no_grain: true,
                 skip_effects: without.iter().chain(&self.broken).cloned().collect(),
                 show_cut: cut.to_vec(),
+                blank_text: self.blank.clone(),
                 ..RenderFrameRequest::default()
             };
             let why =
@@ -625,6 +673,73 @@ pub(crate) fn apart(a: &RgbaFrame, b: &RgbaFrame, levels: u8) -> Vec<usize> {
         .enumerate()
         .filter(|(_, (p, q))| (0..3).any(|c| p[c].abs_diff(q[c]) > levels))
         .map(|(at, _)| at)
+        .collect()
+}
+
+/// How tall the letters are that `with` shows and `without` does not, in pixels: the tallest
+/// height that a stretch at least two letters wide has. 0 when there are none.
+fn letter_height(with: &RgbaFrame, without: &RgbaFrame) -> usize {
+    let (width, height) = (with.width as usize, with.height as usize);
+    let off: Vec<u8> = (with.pixels.as_chunks::<4>().0.iter())
+        .zip(without.pixels.as_chunks::<4>().0)
+        .map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0))
+        .collect();
+    // Light the letters throw around them is weaker than the letters.
+    let least = (off.iter().copied().max().unwrap_or(0) / 2).max(MOVED_LEVELS);
+    let mut tallest = 0;
+    // Spreading each pixel sideways closes the holes in and between letters, so a column runs from
+    // the top of a line to its bottom; how far that takes depends on their size.
+    for reach in [1, 2, 4, 8, 16, 32] {
+        let mut tall = vec![0usize; height + 1];
+        let mut run = vec![0usize; width];
+        for y in 0..=height {
+            let row = off.get(y * width..(y + 1) * width).unwrap_or(&[]);
+            let mut near = vec![false; width];
+            for (x, _) in row.iter().enumerate().filter(|(_, by)| **by >= least) {
+                near[x.saturating_sub(reach)..(x + reach + 1).min(width)].fill(true);
+            }
+            for (run, on) in run.iter_mut().zip(near) {
+                if on {
+                    *run += 1;
+                } else {
+                    tall[*run] += 1;
+                    *run = 0;
+                }
+            }
+        }
+        let mut columns = 0;
+        let found = (1..=height).rev().find(|&letter| {
+            columns += tall[letter];
+            columns >= 2 * letter
+        });
+        // Farther than half a letter it would join more than a line.
+        tallest = tallest.max(found.filter(|&letter| letter >= 2 * reach).unwrap_or(0));
+    }
+    tallest
+}
+
+/// The type size of the words that programs print from hidden texts, at moments over the scene.
+fn letters_of(probe: &mut Probe<'_>) -> Vec<(f64, f64)> {
+    let view = probe.view;
+    let texts: BTreeSet<&String> = (view.program_prints.iter())
+        .flat_map(|print| &print.texts)
+        .collect();
+    let texts: Vec<String> = texts.into_iter().cloned().collect();
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let end = view.duration;
+    let opening = (0..).map(|turn| turn as f64 * 0.5);
+    let opening = opening.take_while(|&time| time <= OPENING && time < end);
+    let step = (end - OPENING) / LETTER_MOMENTS as f64;
+    let rest = (0..LETTER_MOMENTS).map(|turn| OPENING + (turn as f64 + 0.5) * step);
+    let rest = rest.filter(|_| step > 0.0);
+    // On the output's own frames, as the picture plays.
+    let frame = |time: f64| (time * view.fps).floor() / view.fps;
+    let times: Vec<f64> = opening.chain(rest).map(frame).collect();
+    let sizes = times.into_iter();
+    sizes
+        .map_while(|time| Some((time, probe.letters(time, &texts)?)))
         .collect()
 }
 
@@ -906,6 +1021,7 @@ fn measure(
     }
 
     let flashes = flashes_of(&mut probe, &effects, &frames, rate);
+    let letters = letters_of(&mut probe);
     if let Some(kept) = probe.kept.take() {
         kept.save();
     }
@@ -915,6 +1031,7 @@ fn measure(
         flashes,
         cuts,
         changed,
+        letters,
         unchecked: probe.unchecked,
         seconds: (on.len() as f64 / rate, read as f64 / rate),
     }

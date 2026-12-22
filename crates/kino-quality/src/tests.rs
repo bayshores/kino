@@ -860,7 +860,28 @@ fn pixel_script_layer_and_reference_range() {
         drift.measured.as_deref(),
         Some("text on screen 0% (reference 60%); big type on screen 0% (reference 50%)")
     );
-    // A title a program draws from a hidden text layer is text on screen while the program shows.
+    // A title a program draws from a hidden text layer is text on screen where the picture shows
+    // it, whatever its layer says: here for 1.2 of 2 s, then never.
+    struct Prints(f64);
+    impl FrameProvider for Prints {
+        fn render_rgba(&self, _: &str, _: f64, _: u32, _: u32) -> Result<RgbaFrame, QualityError> {
+            unreachable!("the rules pass options")
+        }
+        fn render_rgba_with_options(
+            &self,
+            _: &str,
+            time: f64,
+            req: &crate::pixels::RenderFrameRequest,
+        ) -> Result<RgbaFrame, QualityError> {
+            let mut frame = solid_frame(req.width, req.height, 10, 10, 10, 255);
+            if time < self.0 && req.blank_text.is_empty() {
+                let (from, to) = (req.height * 2 / 5, req.height / 2);
+                let line = (from * req.width * 4) as usize..(to * req.width * 4) as usize;
+                frame.pixels[line].fill(200);
+            }
+            Ok(frame)
+        }
+    }
     let mut title = make_text_layer("name", "NIGHT MOTH", 0.0, 0.0, 140.0, 0.0, 2.0, 2.0);
     title.visible = false;
     let mut plate = create_layer(LayerType::Rectangle);
@@ -873,12 +894,19 @@ fn pixel_script_layer_and_reference_range() {
     let (mut drawn_doc, mut drawn) = make_doc_and_scene(2.0);
     drawn.layers = vec![plate, title];
     drawn_doc.scenes = vec![drawn.clone()];
-    let rep = check_scene(&drawn_doc, &drawn, &drift_opts, &ctx).unwrap();
-    assert!(
-        rep.findings.iter().all(|f| f.rule != "reference_drift"),
-        "{:?}",
-        rep.findings
-    );
+    let drift_of = |until: f64| {
+        let provider = Prints(until);
+        let ctx = CheckContext {
+            references: ctx.references.clone(),
+            ..CheckContext::new().with_frame_provider(&provider)
+        };
+        let rep = check_scene(&drawn_doc, &drawn, &drift_opts, &ctx).unwrap();
+        (rep.findings.into_iter()).find(|f| f.rule == "reference_drift")
+    };
+    let shown = drift_of(1.2);
+    assert!(shown.is_none(), "{shown:?}");
+    let never = drift_of(0.0).expect("no words in the picture");
+    assert!(never.message.contains("text on screen 0%"), "{never:?}");
     // Its motion rows (textOnly, still, camera, hold), from flow on pairs of frames 1/12 s apart
     // every half second: a reader that sees no motion makes the 2 s scene's 4 pairs all still.
     struct NoFlow;
@@ -1700,7 +1728,7 @@ fn made_line_counts_designed_time_and_area_but_not_footage_or_captions() {
     designed.deck = Some(DeckUse { used, unused });
     assert_eq!(
         made_line(&designed),
-        "made: 100% of the time, 7% of the frame area (121 frames at 30 fps; footage and found clips never count; by time: type 50%, graphic 50%) · deck: 2 of 3 cards unused (speed-lines, grain) · your 1 reference's made labels by eye: 1 of 2 moments (50%) (a time share, no area)"
+        "made: 100% of the time, 7% of the frame area (120 frames at 30 fps; footage and found clips never count; by time: type 50%, graphic 50%) · deck: 2 of 3 cards unused (speed-lines, grain) · your 1 reference's made labels by eye: 1 of 2 moments (50%) (a time share, no area)"
     );
     // A 120 px caption over the footage: no made time, its own share beside (5% here, where the
     // original reads 3%: this view has no font registry, so the text box is the fallback estimate).
@@ -1710,7 +1738,7 @@ fn made_line_counts_designed_time_and_area_but_not_footage_or_captions() {
     caption.role = Some(LayerRole::Caption);
     assert_eq!(
         made_line(&made_of(vec![footage("a"), caption])),
-        "made: 0% of the time, 0% of the frame area (121 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte) · captions (not made): 100% of the time, 5% of the area"
+        "made: 0% of the time, 0% of the frame area (120 frames at 30 fps; footage and found clips never count; no lettering, drawn graphic, cut-out on a new plate, particle or matte) · captions (not made): 100% of the time, 5% of the area"
     );
     // A cut-out over its own clip restores the same pixels: not made.
     let mut cut = footage("cut");
@@ -1736,7 +1764,7 @@ fn made_line_counts_designed_time_and_area_but_not_footage_or_captions() {
         .unwrap()
         .made
         .unwrap();
-    assert_eq!((made.frames, made.kinds[0]), (121, 1.0));
+    assert_eq!((made.frames, made.kinds[0]), (120, 1.0));
     assert_eq!(made.deck.unwrap().unused.len(), 3);
 }
 
@@ -2614,6 +2642,13 @@ fn variety_counts_sources_runs_and_reshown_file_time() {
     // Two layers of one file on screen together are one shot, not two.
     let twins = variety_scene(vec![clip("x", "a", 0.0, 0.0), clip("y", "a", 0.0, 0.0)]);
     assert_eq!(variety_facts(&twins, &[], &none).shots, 1);
+    // Pieces of a clip in a hidden group feed a program: they are no shots of the film.
+    let mut group = kino_schema::create_layer_with_id(LayerType::Group, "take");
+    group.visible = false;
+    let mut pieces = vec![clip("p1", "a", 0.0, 0.0), clip("p2", "a", 2.0, 0.0), group];
+    pieces[0].parent_id = Some("take".into());
+    pieces[1].parent_id = Some("take".into());
+    assert_eq!(variety_facts(&variety_scene(pieces), &[], &none).shots, 0);
     // A later shot that plays file time an earlier one played is reshown; a gap in the file is not.
     let facts = variety_facts(
         &variety_scene(vec![
@@ -4869,7 +4904,7 @@ fn made_effects_get_no_music_advice() {
 
 #[test]
 fn a_cut_to_another_shot_of_the_same_file_is_no_jump_cut() {
-    let found = |cut_at: Option<f64>| {
+    let found_of = |cut_at: Option<f64>, code: &str, grouped: Option<bool>| {
         let (mut doc, mut scene) = make_doc_and_scene(4.0);
         scene.layers = [("one", 0.0, 1.0), ("two", 2.0, 6.0)]
             .map(|(id, start, offset)| {
@@ -4882,6 +4917,12 @@ fn a_cut_to_another_shot_of_the_same_file_is_no_jump_cut() {
                 clip
             })
             .to_vec();
+        if let Some(shown) = grouped {
+            let mut group = create_layer(LayerType::Group);
+            (group.id, group.visible) = ("source".to_string(), shown);
+            (scene.layers.iter_mut()).for_each(|clip| clip.parent_id = Some(group.id.clone()));
+            scene.layers.push(group);
+        }
         doc.scenes = vec![scene.clone()];
         let mut ctx = CheckContext::new();
         let shot = |start, end| crate::types::SourceShotSpan {
@@ -4896,7 +4937,7 @@ fn a_cut_to_another_shot_of_the_same_file_is_no_jump_cut() {
             );
         }
         let opts = CheckOptions {
-            codes: Some(vec!["jump_cut".to_string()]),
+            codes: Some(vec![code.to_string()]),
             ..CheckOptions::default()
         };
         check_scene(&doc, &scene, &opts, &ctx)
@@ -4904,6 +4945,10 @@ fn a_cut_to_another_shot_of_the_same_file_is_no_jump_cut() {
             .findings
             .len()
     };
+    // Pieces in a hidden group are what a program reads, not shots with cuts of their own.
+    let crossed = |shown| found_of(Some(7.0), "source_cut", Some(shown));
+    assert_eq!((crossed(true), crossed(false)), (1, 0));
+    let found = |cut_at| found_of(cut_at, "jump_cut", None);
     assert_eq!((found(None), found(Some(0.5)), found(Some(5.0))), (1, 1, 0));
 }
 
@@ -4988,6 +5033,39 @@ fn a_layer_in_a_place_is_judged_where_the_camera_shows_it() {
     assert!(
         fixes.iter().all(|fix| !fix.auto),
         "no canvas place helps it: {fixes:?}"
+    );
+
+    // On a wall the camera goes by, it is read while it is whole in the picture, and leaving the
+    // picture then is no fault. By itself at that speed it could not be read.
+    let read = CheckOptions {
+        codes: Some(vec!["reading_time".to_string(), "safe_zone".to_string()]),
+        ..CheckOptions::data_only()
+    };
+    let mut passed = |own: bool, x: f64| {
+        let (mut camera, mut word) = (camera.clone(), word.clone());
+        word.x = 1200.0;
+        let mover = if own { &mut word } else { &mut camera };
+        let (from, to) = if own { (1200.0, 1200.0 - x) } else { (0.0, x) };
+        let easing = json!([0.3, 0.3, 0.8, 1.0]);
+        let slide = json!({"id": "slide", "name": "", "kind": "custom", "start": 0, "duration": 3,
+            "easing": easing, "unit": "layer", "stagger": 0, "from": {"x": from}, "to": {"x": to}});
+        mover
+            .animations
+            .push(serde_json::from_value(slide).unwrap());
+        let mut scene = scene.clone();
+        scene.layers = vec![camera, word];
+        doc.scenes = vec![scene.clone()];
+        let report = check_scene(&doc, &scene, &read, &CheckContext::new()).unwrap();
+        report.findings
+    };
+    let by = passed(false, 1240.0);
+    assert!(by.is_empty(), "{by:?}");
+    assert_eq!(passed(true, 1240.0)[0].rule, "reading_time");
+    let fast = passed(false, 9000.0);
+    assert_eq!(fast.len(), 1, "{fast:?}");
+    assert!(
+        format!("{:?}", fast[0].fix).contains("Keep the camera on it"),
+        "{fast:?}"
     );
 
     // Used inside another scene at half its size, it is where its own camera shows it there.

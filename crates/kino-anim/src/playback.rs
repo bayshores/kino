@@ -21,7 +21,7 @@ use crate::evaluate::{
     flatten_animations, speed_animations, total_unit_delay,
 };
 
-/// Play ranges include their end time; anything later is outside Play.
+/// Two times this close are the same time.
 pub const PLAY_END_TOLERANCE: f64 = 1e-9;
 /// The held last frame is sampled just before the end so looping GIFs never wrap back to frame 0.
 pub const HOLD_BEFORE_END: f64 = 2e-3;
@@ -583,7 +583,9 @@ fn media_source_offset(layer: &Layer, local: f64, duration: f64, picture: bool) 
 }
 
 /// Maps a layer clock `time` to media source time and Play visibility. `clipTime` keys choose the
-/// source time when the layer has them.
+/// source time when the layer has them. A clip is over at its end time, as the next one is on at
+/// its start time (both up to [`MEDIA_SAMPLE_TOLERANCE`] early), so two that meet never share a
+/// frame. [`media_shown`] knows where a scene ends.
 pub fn media_frame_state(layer: &Layer, time: f64) -> MediaFrameState {
     let mut state = plain_frame_state(layer, time);
     if animates_clip_time(layer) {
@@ -626,7 +628,7 @@ fn plain_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
                 source_time: offset,
             };
         }
-        if time > start + duration + PLAY_END_TOLERANCE {
+        if time >= start + duration - MEDIA_SAMPLE_TOLERANCE {
             return MediaFrameState {
                 visible: show_last,
                 playing: false,
@@ -647,7 +649,7 @@ fn plain_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
             source_time: offset + media_source_offset(layer, 0.0, duration, true),
         };
     }
-    if time > start + duration + PLAY_END_TOLERANCE {
+    if time >= start + duration - MEDIA_SAMPLE_TOLERANCE {
         return MediaFrameState {
             visible: show_last,
             playing: false,
@@ -659,6 +661,20 @@ fn plain_frame_state(layer: &Layer, mut time: f64) -> MediaFrameState {
         playing: true,
         source_time: offset + media_source_offset(layer, time - start, duration, true),
     }
+}
+
+/// Whether a clip's picture is on at the layer's own `clock`. At the end of the scene, or of a
+/// component held on its last frame, nothing comes next: the clips that end there stay.
+pub fn media_shown(layer: &Layer, clock: f64, scene_end: Option<f64>) -> bool {
+    let held = layer.playback_windows.iter().filter(|window| window.hold);
+    let last = held.map(|window| window.end).chain(scene_end);
+    let last = last.fold(f64::INFINITY, f64::min);
+    let clock = if clock >= last - PLAY_END_TOLERANCE {
+        clock.min(last - HOLD_BEFORE_END)
+    } else {
+        clock
+    };
+    media_frame_state(layer, clock).visible
 }
 
 /// Editing canvas frame timestamp where Play begins (end of stretch for reversed clips).
@@ -715,7 +731,7 @@ pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
     let mut clock = time;
     let mut visible = layer.visible;
     for window in &layer.playback_windows {
-        if clock < window.start
+        if clock + MEDIA_SAMPLE_TOLERANCE < window.start
             && !matches!(
                 window.visibility,
                 ComponentVisibility::Before | ComponentVisibility::Both
@@ -723,7 +739,7 @@ pub fn resolve_playback(layer: &Layer, time: f64) -> PlaybackClock {
         {
             visible = false;
         }
-        if clock >= window.end
+        if clock + MEDIA_SAMPLE_TOLERANCE >= window.end
             && !matches!(
                 window.visibility,
                 ComponentVisibility::After | ComponentVisibility::Both

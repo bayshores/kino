@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use kino_anim::PROGRAM_EFFECT;
 use kino_anim::evaluate::hidden_ranges;
 use kino_anim::playback::{is_gif_layer, media_playback_range, media_sound_time};
+use kino_audio_plan::shown_with_groups;
 use kino_blocks::footage_plan::js_num;
 use kino_schema::{Animation, EffectAnimation, Layer, LayerRole, LayerType, Scene};
 use serde_json::Value;
@@ -369,6 +370,7 @@ fn entrance_of(layer: &Layer) -> String {
 }
 
 /// The scene's footage shots in time order (twin layers of one file count once): `footageShots`.
+/// A clip in a hidden group is none: only a program shows it.
 #[must_use]
 pub fn footage_shots(scene: &Scene) -> Vec<FootageShot<'_>> {
     let seconds = if scene.duration.is_finite() {
@@ -382,6 +384,7 @@ pub fn footage_shots(scene: &Scene) -> Vec<FootageShot<'_>> {
         if (!is_image && layer.layer_type != LayerType::Video)
             || layer.src.is_empty()
             || !layer_on(layer)
+            || !shown_with_groups(&scene.layers, layer)
             || truthy(layer.extra.get("cutoutOf"))
         {
             continue;

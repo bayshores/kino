@@ -1905,6 +1905,7 @@ const PROGRAM_RULES: &[&str] = &[
     "story_stall",
     "hook_readable",
     "text_only_open",
+    "reference_drift",
     "music_stall",
     // They count shots, and a program can cut inside one layer.
     "centered_run",

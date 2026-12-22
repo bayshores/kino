@@ -237,6 +237,23 @@ fn a_film_one_program_draws_has_a_picture() {
     assert!(drawn.is_empty(), "{drawn:?}");
     let flat = one("fn paint(uv: vec2f) -> vec4f { return vec4f(0.1, 0.1, 0.1, 1.0); }");
     assert!(flat.iter().any(|f| f.rule == "story_stall"), "{flat:?}");
+
+    // Words it paints on a dark wall from a hidden text: a hook at the size the picture shows them.
+    let hook = |size: f64, at: f64| {
+        let mut ink = text("ink", "Last boat", 130.0, size, "#ffffff");
+        ink.visible = false;
+        let code = format!(
+            "//! input ink\nfn paint(uv: vec2f) -> vec4f {{ return vec4f(vec3f(0.03 + 0.4 * ink(uv).a * step({at:?}, time)), 1.0); }}"
+        );
+        let mut wall = backdrop("#101010");
+        let inputs = BTreeMap::from([("ink".to_string(), "ink".to_string())]);
+        let made = create_program_animation(&code, inputs, &wall, 12.0, "fx", &BTreeMap::new());
+        wall.animations
+            .push(Animation::Effect(made.expect("a program")));
+        findings(&film(vec![wall, ink], 12.0), &["hook_readable"]).len()
+    };
+    let found = [(60.0, 0.4), (60.0, 5.0), (12.0, 0.0)].map(|(size, at)| hook(size, at));
+    assert_eq!(found, [0, 1, 1], "large at once, large too late, small");
 }
 
 #[test]

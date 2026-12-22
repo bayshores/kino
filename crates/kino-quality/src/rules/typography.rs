@@ -105,7 +105,7 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
             }
             let chars = characters_of(&text);
             let required = seconds_to_read(&text);
-            let readable = view.readable_runs(item, text_idx);
+            let readable = view.read_runs(item, text_idx);
             let best = longest_run(&readable);
             let summed: usize = readable
                 .iter()
@@ -151,7 +151,16 @@ pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
                     .rfind(|tw| tw.end <= t0 + 2.0 / view.fps && tw.kind == "in")
             });
 
-            let fix = if let Some(ex) = exit.filter(|ex| ex.end + short <= view.duration + 1e-6) {
+            let passed = item.samples.opacity.iter().enumerate();
+            let passed = passed
+                .filter(|(_, opacity)| **opacity >= 0.3)
+                .any(|(index, _)| view.passing_at(item, index).is_some());
+            let fix = if passed {
+                // The camera decides how long it is seen, not its own timing.
+                FixSpec::hint(format!(
+                    "Keep the camera on it {short}s longer: go by slower, start farther away or turn to it, or make it larger there."
+                ))
+            } else if let Some(ex) = exit.filter(|ex| ex.end + short <= view.duration + 1e-6) {
                 let mut props = BTreeMap::new();
                 props.insert("start".to_string(), json!(sec(ex.start + short)));
                 FixSpec::Tween {
