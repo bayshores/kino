@@ -81,7 +81,8 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
 - `program_error`: it does not run at a checked time (the reason and the second are given), or the
   scene could not be drawn. A final render is refused until it does.
 - `program_no_effect`: the picture is the same with it on and off. Change it until it shows, or remove it.
-- `program_slow`: over 100 ms of GPU time a frame at the scene's size, with the number and what to lower.
+- `program_slow`: over 100 ms of GPU time a frame, or its loops ran out of turns and part of the picture is cut
+  short. `//! show cut` in the code paints those pixels magenta: fewer or cheaper turns, or leave early.
 - `flashing`: more than 3 flashes a second over 2.8% of the frame that stop when the program is off.
 - Motion, a filled frame and recolored text count as drawn: a moving program ends `held_static`,
   one that fills 20% of the frame with more than a flat color ends `void_text_monologue`, and

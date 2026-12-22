@@ -262,6 +262,7 @@ fn state_key(p: &mut NodePassCtx<'_>, node: &RenderNode, fx: &EvaluatedEffect, k
             p.opts.design.hash(&mut hash);
             p.opts.skip_effects.hash(&mut hash);
             p.opts.blank_text.hash(&mut hash);
+            p.opts.show_cut.hash(&mut hash);
             (p.out_w, p.out_h).hash(&mut hash);
             let known = hash.finish();
             p.scene_hash = Some(known);

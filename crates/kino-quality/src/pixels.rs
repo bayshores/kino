@@ -78,6 +78,8 @@ pub struct RenderFrameRequest {
     pub skip_effects: Vec<String>,
     /// Text layers whose letters are left out while their effects still run.
     pub blank_text: Vec<String>,
+    /// Animation ids of programs that paint the pixels whose loops ran out of turns magenta.
+    pub show_cut: Vec<String>,
 }
 
 /// Pluggable frame renderer trait for the 15 pixel quality rules.
@@ -139,7 +141,7 @@ impl<'a> CachedFrameProvider<'a> {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}x{}|{}|{}|{}|{}|{}|{}|{:.4}",
+            "{}|{}x{}|{}|{}|{}|{}|{}|{}|{}|{:.4}",
             scene_id,
             req.width,
             req.height,
@@ -149,6 +151,7 @@ impl<'a> CachedFrameProvider<'a> {
             req.no_grain,
             req.skip_effects.join(","),
             req.blank_text.join(","),
+            req.show_cut.join(","),
             time
         );
         if let Ok(guard) = self.cache.lock()
@@ -2354,7 +2357,35 @@ pub fn check_program_slow(
             .with_fix(FixSpec::hint(format!("{lower}. It does not block a render."))),
         )
     });
-    found.collect()
+    let mut found: Vec<Finding> = found.collect();
+    let cut = |facts: &ProgramFacts| {
+        let worst = facts.cut.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (worst.1 > 0.0).then_some(*worst)
+    };
+    found.extend(report.programs.iter().filter_map(|facts| {
+        let (time, share) = cut(facts)?;
+        let share = format!("{:.1}%", (share * 100.0).max(0.1));
+        let layer = view.item_by_id(&facts.item_id).map(|item| item.name.as_str());
+        Some(
+            Finding::new(
+                "program_slow",
+                Severity::Warn,
+                format!(
+                    "The program \"{}\" on {} runs out of loop turns on {share} of the picture at {time:.2} s: kino stopped its loops there, so what they draw is cut short.",
+                    facts.name,
+                    ctx.format_item_name(layer),
+                ),
+            )
+            .with_item(&facts.item_id)
+            .with_tween(&facts.animation_id)
+            .with_time(sec(time))
+            .with_measured(format!("{share} cut short"), "every loop finishes")
+            .with_fix(FixSpec::hint(
+                "See where: put the line `//! show cut` in its code and look at that second (those pixels are magenta). Then use fewer loop turns or cheaper ones, or leave a loop early. It does not block a render.",
+            )),
+        )
+    }));
+    found
 }
 
 // ============================================================================

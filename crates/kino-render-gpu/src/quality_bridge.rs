@@ -105,6 +105,7 @@ impl FrameProvider for GpuFrameProvider {
             background_override: req.background.clone(),
             skip_effects: req.skip_effects.clone(),
             blank_text: req.blank_text.clone(),
+            show_cut: req.show_cut.clone(),
             ..RenderFrameOptions::default()
         };
 

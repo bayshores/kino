@@ -648,7 +648,7 @@ pub static RULES: &[RuleSpec] = &[
         "program_slow",
         Severity::Warn,
         check_program_slow,
-        "a GPU program takes at most 100 ms a frame at the scene's size (never blocks a render)",
+        "a GPU program takes at most 100 ms a frame at the scene's size, and its loops finish (never blocks a render)",
         false,
         false,
         false,

@@ -82,6 +82,9 @@ fn sample_tree(
     if !opts.blank_text.is_empty() {
         blank_text(&mut tree.nodes, &opts.blank_text);
     }
+    if !opts.show_cut.is_empty() {
+        show_cut(&mut tree.nodes, &opts.show_cut);
+    }
     Ok(tree)
 }
 
@@ -104,6 +107,17 @@ fn blank_text(nodes: &mut [RenderNode], ids: &[String]) {
             }
         }
         blank_text(&mut node.children, ids);
+    }
+}
+
+fn show_cut(nodes: &mut [RenderNode], ids: &[String]) {
+    for node in nodes {
+        for fx in (node.effects.iter_mut()).filter(|fx| ids.contains(&fx.operation_id)) {
+            if let Some(program) = &mut fx.program {
+                program.code.insert_str(0, "//! show cut\n");
+            }
+        }
+        show_cut(&mut node.children, ids);
     }
 }
 
@@ -210,6 +224,8 @@ pub struct RenderFrameOptions {
     pub skip_effects: Vec<String>,
     /// Text layer IDs whose letters are left out while their effects still run.
     pub blank_text: Vec<String>,
+    /// Animation ids of programs that paint the pixels whose loops ran out of turns magenta.
+    pub show_cut: Vec<String>,
     /// Clear the canvas to transparent `(0, 0, 0, 0)` instead of drawing the scene background.
     pub transparent_background: bool,
 }
@@ -232,6 +248,7 @@ impl Default for RenderFrameOptions {
             background_override: None,
             skip_effects: Vec::new(),
             blank_text: Vec::new(),
+            show_cut: Vec::new(),
             transparent_background: false,
         }
     }

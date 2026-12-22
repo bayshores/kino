@@ -75,6 +75,9 @@ pub struct ProgramFacts {
     /// Per compared moment: the time, the share of the picture it changes, and the share it fills
     /// with something other than one flat color.
     pub moments: Vec<(f64, f64, f64)>,
+    /// Per compared moment of a program with loops: the time, and the share of the picture where
+    /// they ran out of turns.
+    pub cut: Vec<(f64, f64)>,
     pub cost: Option<ProgramCost>,
 }
 
@@ -275,6 +278,17 @@ struct Probe<'a> {
 
 impl Probe<'_> {
     fn draw(&mut self, time: f64, width: u32, without: &[String]) -> Option<RgbaFrame> {
+        self.draw_showing(time, width, without, &[])
+    }
+
+    /// As [`Probe::draw`], with the pixels where `cut` programs ran out of loop turns in magenta.
+    fn draw_showing(
+        &mut self,
+        time: f64,
+        width: u32,
+        without: &[String],
+        cut: &[String],
+    ) -> Option<RgbaFrame> {
         let (width, height) = scaled_dims(self.view, width);
         // Each turn leaves out one more program, so this ends.
         for _ in 0..=self.programs.len() {
@@ -283,6 +297,7 @@ impl Probe<'_> {
                 height,
                 no_grain: true,
                 skip_effects: without.iter().chain(&self.broken).cloned().collect(),
+                show_cut: cut.to_vec(),
                 ..RenderFrameRequest::default()
             };
             let why =
@@ -507,6 +522,9 @@ fn measure(view: &CheckView, provider: &dyn FrameProvider, rate: f64) -> Program
     // 2. Each program on and off.
     for (at, span) in spans.iter().enumerate() {
         compare(&mut probe, at, span, &frames, rate);
+        if effects[at].loops && probe.programs[at].error.is_none() {
+            cut_short(&mut probe, at);
+        }
     }
 
     for at in 0..probe.programs.len() {
@@ -606,6 +624,29 @@ fn compare(
         };
         let fill = filled(&with, &changed);
         probe.programs[at].moments.push((time, share, fill));
+    }
+}
+
+/// Fills in where the loops of program `at` ran out of turns, at the first three compared moments.
+fn cut_short(probe: &mut Probe<'_>, at: usize) {
+    let id = probe.programs[at].animation_id.clone();
+    let times: Vec<f64> = (probe.programs[at].moments.iter().take(3))
+        .map(|moment| moment.0)
+        .collect();
+    for time in times {
+        let (Some(plain), Some(shown)) = (
+            probe.draw(time, COMPARE_WIDTH, &[]),
+            probe.draw_showing(time, COMPARE_WIDTH, &[], std::slice::from_ref(&id)),
+        ) else {
+            return;
+        };
+        let changed = apart(&plain, &shown, CHANGED_LEVELS).len();
+        let share = if changed < CHANGED_PIXELS {
+            0.0
+        } else {
+            changed as f64 * 4.0 / plain.pixels.len().max(4) as f64
+        };
+        probe.programs[at].cut.push((time, share));
     }
 }
 

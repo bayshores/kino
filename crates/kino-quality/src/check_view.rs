@@ -2532,6 +2532,9 @@ pub fn create_check_view(
                     hold_after,
                     from: e.from.clone().unwrap_or_default(),
                     to: e.to.clone(),
+                    loops: (e.code.as_deref()).is_some_and(|code| {
+                        ["for", "while", "loop"].iter().any(|w| code.contains(w))
+                    }),
                 });
             }
 

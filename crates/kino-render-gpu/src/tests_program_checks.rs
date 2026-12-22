@@ -385,12 +385,35 @@ fn a_program_that_takes_too_long_a_frame_is_named_with_its_time() {
     let heavy = format!(
         "{more}\nfn paint(uv: vec2f) -> vec4f {{ var n = time; for (var i = 0; i < 5900; i++) {{ n = more(uv * 9.0 + n); }} return vec4f(vec3f(n), 1.0); }}"
     );
+    // Its time, and that its loops ran out of turns.
     let found = slow(&heavy);
-    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!(found[0].item_id.as_deref(), Some("back"));
     assert!(
         found[0].message.contains("drawing it"),
         "{}",
         found[0].message
+    );
+}
+
+#[test]
+fn a_program_whose_loops_run_out_of_turns_is_named() {
+    let found = |turns: u32| {
+        let code = format!(
+            "fn paint(uv: vec2f) -> vec4f {{ var n = time; for (var i = 0; i < {turns}; i++) {{ if (uv.x < 0.5) {{ break; }} n = fbm(uv * 9.0 + n); }} return vec4f(vec3f(n), 1.0); }}"
+        );
+        let layer = with_program(backdrop("#803020"), 1.0, &code);
+        findings(&film(vec![layer], 1.0), &["program_slow"])
+            .into_iter()
+            .filter(|one| one.message.contains("runs out of loop turns"))
+            .collect::<Vec<_>>()
+    };
+    assert!(found(8).is_empty(), "{:?}", found(8));
+    let cut = found(60_000);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(
+        cut[0].message.contains("on 50.0% of the picture"),
+        "{}",
+        cut[0].message
     );
 }

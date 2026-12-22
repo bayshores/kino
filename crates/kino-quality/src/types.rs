@@ -294,6 +294,8 @@ pub struct ViewEffect {
     pub hold_after: bool,
     pub from: BTreeMap<String, Value>,
     pub to: BTreeMap<String, Value>,
+    /// Whether its code has a loop that could run out of turns.
+    pub loops: bool,
 }
 
 /// Wiggle or oscillate behavior span recorded on the CheckView.
