@@ -25,9 +25,11 @@ use kino_schema::{Animation, Document, EffectAnimation, Layer, LayerType, Scene}
 use kino_store::AgentCodes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::AgentService;
 use crate::doc_ops::DocExpansion;
+use crate::explore_grow::{Entry, Parent, written_out};
 use crate::look::cache_picture;
 use crate::look_frames::tile;
 use crate::look_plan::sec;
@@ -172,20 +174,20 @@ fn setting_words(settings: &Map<String, Value>, varied: &[(String, Vary)]) -> St
         .join(", ")
 }
 
-const ENTRY_FIELDS: [&str; 9] = [
-    "code", "params", "inputs", "name", "count", "start", "duration", "from", "easing",
+const ENTRY_FIELDS: [&str; 10] = [
+    "code", "grow", "params", "inputs", "name", "count", "start", "duration", "from", "easing",
 ];
 
 /// The tries of every entry, in the order given.
 fn tries_of(
-    entries: &[Value],
+    entries: &[Entry],
     scene: &Scene,
     layer: &Layer,
     current: Option<&Current>,
     replace: bool,
 ) -> Result<Vec<Try>, AgentError> {
     let mut out = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, (entry, story)) in entries.iter().enumerate() {
         let nth = index + 1;
         let entry = entry.as_object().ok_or_else(|| {
             bad(format!(
@@ -241,6 +243,7 @@ fn tries_of(
             }
             let words = setting_words(&settings, &varied);
             let label = match (name, words.is_empty()) {
+                _ if story.is_some() => story.clone().unwrap_or_default(),
                 (Some(name), true) => name.to_string(),
                 (Some(name), false) => format!("{name}: {words}"),
                 (None, false) => words,
@@ -770,7 +773,7 @@ impl Job {
     }
 }
 
-/// `look {mode:"variants", layer, programs, anim?, times?, width?, scene?}`.
+/// `look {mode:"variants", layer, programs?, anim?, times?, width?, scene?}`.
 pub(crate) async fn look_programs(
     svc: &AgentService,
     project_id: &str,
@@ -780,9 +783,12 @@ pub(crate) async fn look_programs(
     codes: &AgentCodes,
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
-    let entries = input["programs"].as_array().ok_or_else(|| {
-        bad("programs is a list: [{code, params?, inputs?, name?}, {params:{heat:[0,4]}, count?}].")
-    })?;
+    let entries = match &input["programs"] {
+        Value::Null => crate::explore_grow::alone(),
+        given => given.as_array().cloned().ok_or_else(|| {
+            bad("programs is a list: [{grow:true, count?}, {code, params?, inputs?, name?}, {params:{heat:[0,4]}, count?}].")
+        })?,
+    };
     let resolver = RefResolver::new(&doc, codes);
     let named = |key: &str, kind: RefKind| -> Result<Option<String>, AgentError> {
         input
@@ -807,10 +813,19 @@ pub(crate) async fn look_programs(
             "anim names no GPU program on {layer_name}; leave it out to add programs to the layer."
         )));
     }
+    let sheets = read_sheets(&sheets_file(&svc.config().data_dir, project_id));
+    let entries = written_out(
+        &entries,
+        scene,
+        layer,
+        fresh_seed(project_id, &layer.id, &sheets),
+        &|wanted| parent(wanted, &sheets, current.as_ref(), &layer_name),
+    )
+    .map_err(bad)?;
     if let Some(current) = &current {
-        check_ranges(entries, current)?;
+        check_ranges(&entries, current)?;
     }
-    let tries = tries_of(entries, scene, layer, current.as_ref(), anim.is_some())?;
+    let tries = tries_of(&entries, scene, layer, current.as_ref(), anim.is_some())?;
 
     let (mut made, mut dropped) = (Vec::new(), Vec::new());
     for one in tries {
@@ -906,12 +921,69 @@ pub(crate) async fn look_programs(
         .map_err(|e| AgentError::Internal(format!("look worker failed: {e}")))?
 }
 
+/// Where new ideas start: another place for every project, layer and sheet, so asking again shows
+/// others.
+fn fresh_seed(project_id: &str, layer_id: &str, sheets: &[Sheet]) -> u64 {
+    let last = sheets.last().map_or(0, |s| s.sheet);
+    let digest = Sha256::digest(format!("{project_id} {layer_id} {last}"));
+    u64::from(u16::from_be_bytes([digest[0], digest[1]])) * 100
+}
+
+/// A try of the newest sheet, or the program on the layer, for others to grow from.
+fn parent(
+    wanted: Option<&str>,
+    sheets: &[Sheet],
+    current: Option<&Current>,
+    layer_name: &str,
+) -> Result<Parent, String> {
+    let on_layer = || {
+        let effect = &current?.effect;
+        Some(Parent {
+            code: effect.code.clone()?,
+            params: json!(effect.to),
+            inputs: json!(effect.inputs),
+        })
+    };
+    let Some(wanted) = wanted.map(str::to_ascii_uppercase) else {
+        return on_layer().ok_or_else(|| format!("{layer_name} runs no program to grow from."));
+    };
+    let op = sheets
+        .last()
+        .and_then(|sheet| sheet.variants.iter().find(|v| v.variant == wanted))
+        .map(|kept| &kept.op)
+        .ok_or_else(|| {
+            format!(
+                "the newest variants sheet has no {wanted}; grow from one it shows, or \"now\"."
+            )
+        })?;
+    // An add holds its fields itself; a change of the layer's program holds them in `properties`,
+    // and only the ones that changed.
+    let fields = op.get("properties").unwrap_or(op);
+    let field = |key: &str| fields.get(key).filter(|v| !v.is_null()).cloned();
+    let mut parent = match (field("code"), on_layer()) {
+        (Some(Value::String(code)), _) => Parent {
+            code,
+            params: Value::Null,
+            inputs: Value::Null,
+        },
+        (_, Some(on)) => on,
+        _ => return Err(format!("{wanted} holds no code to grow from.")),
+    };
+    if let Some(params) = field("params").or_else(|| field("to")) {
+        parent.params = params;
+    }
+    if let Some(inputs) = field("inputs") {
+        parent.inputs = inputs;
+    }
+    Ok(parent)
+}
+
 /// A range over a setting the current program lacks is said once, with the settings it has,
 /// rather than once for every try.
-fn check_ranges(entries: &[Value], current: &Current) -> Result<(), AgentError> {
+fn check_ranges(entries: &[Entry], current: &Current) -> Result<(), AgentError> {
     let code = current.effect.code.as_deref().unwrap_or_default();
     let header = kino_program::check(code).map_err(|e| bad(e.to_string()))?;
-    for entry in entries.iter().filter(|e| e.get("code").is_none()) {
+    for (entry, _) in entries.iter().filter(|(e, _)| e.get("code").is_none()) {
         for name in entry["params"].as_object().into_iter().flat_map(Map::keys) {
             if header.params.iter().all(|p| p.name != *name) {
                 let has: Vec<String> = header

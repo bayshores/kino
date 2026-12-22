@@ -39,6 +39,7 @@ mod direction_lock;
 mod doc_ops;
 pub mod edit;
 mod explore;
+mod explore_grow;
 mod face_at_call;
 mod final_gates;
 mod font_catalog;

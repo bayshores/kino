@@ -93,6 +93,11 @@ sheet beside the layer as it is now, and saves nothing in the project:
  {"params":{"push":[0,200],"ink":["#e23b1e","#f0e4d0"]},"count":6}]}
 ```
 
+- `{"grow":true,"count":8}`: kino writes new programs itself, different ones on every call.
+  `look {mode:"variants", layer}` alone grows 12. Steer with `grow:{form:"paint|step|scatter|bend",
+  energy:0..1, readable:false, colors:["#e23b1e"], seed}` and `inputs:{other:"L3"}`. Take good ones
+  further: `grow:{from:"V3"}` changes one part, `grow:{from:["V3","V7"]}` crosses two, `from:"now"`
+  uses the layer's program. Then `inspect` the picked one and rewrite its code for this story.
 - An entry with `code` is a whole program (`params inputs start duration from easing` as in
   `add_animation`). Without code it samples the program already on the layer. `[low, high]` is a
   range, a longer list or colors are choices, `count` is how many tries it makes (6).

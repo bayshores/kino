@@ -350,3 +350,57 @@ async fn twelve_programs_on_one_sheet() {
         }
     }
 }
+
+/// kino writes the programs itself: new ones on every call, then more from the ones picked out.
+#[tokio::test]
+async fn programs_grow_new_each_time_and_from_tries_that_were_kept() {
+    let _perf = crate::tests::perf_gate().read().await;
+    if no_gpu() {
+        return;
+    }
+    let ws = Workspace::new();
+    let project = ws.project("Harbor grown").await;
+    let look = async |programs: Value| {
+        let mut input =
+            json!({ "project": project, "mode": "variants", "layer": "word", "times": [1.0, 2.5] });
+        if !programs.is_null() {
+            input["programs"] = programs;
+        }
+        let sheet = ws.call(ToolVerb::Look, input).await;
+        assert!(sheet.ok, "{}", sheet.text);
+        sheet
+    };
+    let codes = || {
+        read_sheets(&sheets_file(&ws.0, &project))
+            .pop()
+            .expect("a sheet")
+            .variants
+            .iter()
+            .map(|v| v.op.to_string())
+            .collect::<Vec<_>>()
+    };
+    let first = look(Value::Null).await;
+    let grown = first.data["variants"].as_array().unwrap().len();
+    assert!(grown >= 8, "{}", first.text);
+    let before = codes();
+    look(json!([{ "grow": true, "count": 4 }])).await;
+    assert!(codes().iter().all(|code| !before.contains(code)));
+
+    look(json!([
+        { "grow": { "from": "V1" }, "count": 3 },
+        { "grow": { "from": ["V1", "V2"], "seed": 5 }, "count": 3 },
+    ]))
+    .await;
+    let pick = json!({ "project": project, "ops": [{ "op": "pick_variant", "variant": "V1" }] });
+    let picked = ws.call(ToolVerb::Edit, pick).await;
+    assert!(picked.ok, "{}", picked.text);
+    assert_eq!(ws.programs_on_word(&project).await.len(), 1);
+    look(json!([{ "grow": { "from": "now" }, "count": 4 }])).await;
+
+    let wrong = json!({ "project": project, "mode": "variants", "layer": "word",
+        "programs": [{ "grow": { "from": "V40" } }] });
+    let refused =
+        ws.1.call(ToolVerb::Look, wrong, CallerContext::for_channel("test"));
+    let refused = refused.await.expect_err("no such try").to_string();
+    assert!(refused.contains("has no V40"), "{refused}");
+}
