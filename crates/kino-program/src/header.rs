@@ -1,7 +1,9 @@
 //! The `//!` lines at the top of a program: its settings, inputs and sizes.
 
 use crate::light::{self, Light};
-use crate::{MAX_DATA, MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_PARAMS, ProgramError, pieces};
+use crate::{
+    MAX_DATA, MAX_DOTS, MAX_HISTORY, MAX_INPUTS, MAX_MODELS, MAX_PARAMS, ProgramError, pieces,
+};
 
 /// What one setting holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -120,6 +122,8 @@ pub struct Header {
     pub inputs: Vec<Input>,
     /// The lists of numbers it reads (`//! data bites`).
     pub data: Vec<String>,
+    /// The 3D objects it reads (`//! model bust`).
+    pub models: Vec<String>,
     /// The texts whose letters, words or lines the code asks the boxes of (`note_word(i)`): the
     /// number of the input, or nothing for the layer itself. Their rows follow those of `data`.
     pub boxes: Vec<(Option<usize>, Units)>,
@@ -198,6 +202,7 @@ impl Default for Header {
             params: Vec::new(),
             inputs: Vec::new(),
             data: Vec::new(),
+            models: Vec::new(),
             boxes: Vec::new(),
             dots: 40_000,
             ink: false,
@@ -242,7 +247,7 @@ impl Default for Header {
 }
 
 const LINES: &str = "param <name> <min>..<max> = <default> · param <name> color = #rrggbb · \
-                     input <name> [x2|x3] · data <name> · use <piece> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
+                     input <name> [x2|x3] · data <name> · model <name> · use <piece> · dots <n> [ink] · dots letters|words|lines · copies <n> · grid <n> · steps <n> · \
                      rate <per second> · scale <0.1..1> · swirl <0..1> · drag <0..20> · \
                       solid <0..1> · solid on <input> · floor [<y>|open] · walls [<left> <right>|open] · bounce <0..1> · friction <0..1> · \
                       history <n> every <seconds> sharp · lens <units> · blend add · \
@@ -425,6 +430,15 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
                     out.data.push(name.to_string());
                 }
             }
+            "model" => {
+                let name = words.next().filter(|n| is_name(n)).ok_or_else(|| {
+                    ProgramError::at(line, "a 3D object reads `//! model bust`: one short name")
+                })?;
+                // A piece may ask for the one the program already has.
+                if !out.models.iter().any(|m| m == name) {
+                    out.models.push(name.to_string());
+                }
+            }
             "dots" => {
                 let count = words.next();
                 out.units = count.and_then(Units::named);
@@ -602,6 +616,12 @@ pub fn read_header(code: &str) -> Result<Header, ProgramError> {
         return Err(ProgramError::new(format!(
             "{} lists; a program reads at most {MAX_DATA}",
             out.data.len()
+        )));
+    }
+    if out.models.len() > MAX_MODELS {
+        return Err(ProgramError::new(format!(
+            "{} models; a program reads at most {MAX_MODELS}",
+            out.models.len()
         )));
     }
     Ok(out)

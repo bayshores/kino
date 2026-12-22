@@ -39,7 +39,7 @@ picture does in this film; do not start from a named effect.
   is at rest. `//! grid 200` detail, `//! copies 7` draws it again with `copy` 0..6. An added
   `paint` colors it, with `normal`, `place` and `front`.
 - `fn solid(p: vec3f) -> f32`: a whole place with real depth (a canyon, a hall, houses made of letters) that
-  the scene's camera flies through and other layers stand in: [drawn-places](drawn-places.md).
+  the scene's camera flies through and other layers stand in: [drawn-places](drawn-places.md). `//! model bust` puts a scanned 3D object in it, or makes dots of it: [models](models.md).
 - `fn force(uv: vec2f) -> vec2f`: a real liquid. Return the push at a point (scene units a second,
   a second); kino keeps its volume and swirls it. On its own it carries the layer's picture away.
 

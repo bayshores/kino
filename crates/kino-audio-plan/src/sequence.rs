@@ -352,6 +352,7 @@ fn make_effect_anim(
         code: None,
         inputs: BTreeMap::new(),
         data: BTreeMap::new(),
+        models: BTreeMap::new(),
         keep_still,
         behavior: None,
         peak: None,

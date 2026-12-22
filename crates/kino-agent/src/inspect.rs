@@ -65,6 +65,9 @@ fn animation_summary(anim: &Animation, codes: &kino_store::AgentCodes) -> Value 
                     // The pieces of code it uses are read once, with inspect {targets:["code"]}.
                     obj.insert("program".to_string(), json!(kino_program::own_code(code)));
                     obj.insert("inputs".to_string(), json!(e.inputs));
+                    if !e.models.is_empty() {
+                        obj.insert("models".to_string(), json!(e.models));
+                    }
                     if !e.data.is_empty() {
                         obj.insert("data".to_string(), json!(e.data));
                     }

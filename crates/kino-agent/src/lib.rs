@@ -127,6 +127,7 @@ mod place_sounds;
 mod pose_op;
 mod pose_rig;
 mod pose_shape;
+mod program_models;
 pub mod program_music;
 mod program_prints;
 pub mod project;

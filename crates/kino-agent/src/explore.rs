@@ -174,9 +174,9 @@ fn setting_words(settings: &Map<String, Value>, varied: &[(String, Vary)]) -> St
         .join(", ")
 }
 
-const ENTRY_FIELDS: [&str; 11] = [
-    "code", "grow", "params", "inputs", "data", "name", "count", "start", "duration", "from",
-    "easing",
+const ENTRY_FIELDS: [&str; 12] = [
+    "code", "grow", "params", "inputs", "models", "data", "name", "count", "start", "duration",
+    "from", "easing",
 ];
 
 /// The tries of every entry, in the order given.
@@ -259,7 +259,8 @@ fn tries_of(
                 Some(on) => {
                     let mut change = json!({ "params": settings });
                     for key in [
-                        "code", "inputs", "data", "name", "start", "duration", "from", "easing",
+                        "code", "inputs", "models", "data", "name", "start", "duration", "from",
+                        "easing",
                     ] {
                         if let Some(value) = entry.get(key) {
                             change[key] = value.clone();
@@ -270,7 +271,8 @@ fn tries_of(
                 None => {
                     let mut op = json!({ "op": "add_animation", "effect": PROGRAM_EFFECT, "params": settings });
                     for key in [
-                        "code", "inputs", "data", "name", "start", "duration", "from", "easing",
+                        "code", "inputs", "models", "data", "name", "start", "duration", "from",
+                        "easing",
                     ] {
                         if let Some(value) = entry.get(key) {
                             op[key] = value.clone();
@@ -792,12 +794,15 @@ pub(crate) async fn look_programs(
     codes: &AgentCodes,
     input: &Value,
 ) -> Result<ToolResponse, AgentError> {
-    let entries = match &input["programs"] {
+    let mut entries = match &input["programs"] {
         Value::Null => crate::explore_grow::alone(),
         given => given.as_array().cloned().ok_or_else(|| {
             bad("programs is a list: [{grow:true, count?}, {code, params?, inputs?, name?}, {params:{heat:[0,4]}, count?}].")
         })?,
     };
+    for one in &mut entries {
+        crate::program_models::resolve_models(svc.media(), codes, one).map_err(bad)?;
+    }
     let resolver = RefResolver::new(&doc, codes);
     let named = |key: &str, kind: RefKind| -> Result<Option<String>, AgentError> {
         input
@@ -965,6 +970,7 @@ fn parent(
             code: effect.code.clone()?,
             params: json!(effect.to),
             inputs: json!(effect.inputs),
+            models: json!(effect.models),
         })
     };
     let Some(wanted) = wanted.map(str::to_ascii_uppercase) else {
@@ -988,6 +994,7 @@ fn parent(
             code,
             params: Value::Null,
             inputs: Value::Null,
+            models: Value::Null,
         },
         (_, Some(on)) => on,
         _ => return Err(format!("{wanted} holds no code to grow from.")),
@@ -997,6 +1004,9 @@ fn parent(
     }
     if let Some(inputs) = field("inputs") {
         parent.inputs = inputs;
+    }
+    if let Some(models) = field("models") {
+        parent.models = models;
     }
     Ok(parent)
 }

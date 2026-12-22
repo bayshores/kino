@@ -1719,6 +1719,14 @@ pub async fn handle_edit(
         .unwrap_or_default();
 
     crate::reach_ops::read_sources(svc, &entry.document, &mut normalized_raw_ops).await;
+    for (index, op) in normalized_raw_ops.iter_mut().enumerate() {
+        if let Err(why) = crate::program_models::resolve_models(svc.media(), &base_codes, op) {
+            let name = op.get("op").or_else(|| op.get("type"));
+            let name = name.and_then(Value::as_str).unwrap_or("edit").to_string();
+            let retry_code = cache_refused_edit(svc, &project_id, effective_input).await;
+            return Ok(refusal(&retry_code, "bad_op", index, &name, &why));
+        }
+    }
     let given_scene = (effective_input.get("scene")).or_else(|| effective_input.get("sceneId"));
     resolver.look_in((given_scene.is_some()).then(|| default_scene_id.clone()));
 

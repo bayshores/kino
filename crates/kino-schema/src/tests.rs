@@ -454,6 +454,7 @@ fn all_eleven_layer_types_and_all_animation_kinds_and_gradients() {
                             code: None,
                             inputs: Default::default(),
                             data: Default::default(),
+                            models: Default::default(),
                             keep_still: Some(KeepStill::End),
                             behavior: None,
                             peak: None,

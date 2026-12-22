@@ -32,6 +32,8 @@ use kino_text::{FontRegistrationMetadata, FontRegistry};
 use lru::LruCache;
 use sha2::{Digest, Sha256};
 
+use crate::program_models::{KnownModel, baked_model, model_id};
+
 /// Decoded pictures kept in memory, oldest use dropped first. Keyed by file, its size and
 /// modified time, and the drawn size.
 const PICTURE_CACHE_BYTES: usize = 192 * 1024 * 1024;
@@ -227,6 +229,8 @@ struct Opened {
     /// Line art side files by src, read once (or `None`, its problem noted); emptied when the
     /// document changes (`prepare`) and past LINE_FILES.
     lines: HashMap<String, Option<Arc<crate::line_art::LineArtFile>>>,
+    /// 3D models by src, with the number of the file they came from (program_models.rs).
+    models: LruCache<String, (u64, Result<KnownModel, String>)>,
     /// Script layers' inputs, files and hidden stretches by id, read in `prepare`.
     scripts: HashMap<String, Arc<crate::script_frames::ScriptLayer>>,
 }
@@ -242,6 +246,8 @@ struct Listening {
 
 /// Line art side files one stage keeps open.
 const LINE_FILES: usize = 8;
+/// 3D models one stage keeps, about 12 MB each.
+const MODEL_FILES: usize = 8;
 
 /// Reads a project's media for the renderer. Keep one for as long as the same frames are drawn:
 /// it holds the decoded pictures and the open clips.
@@ -287,6 +293,7 @@ impl StageMedia {
                 depth_clips: HashMap::new(),
                 depth_frames: LruCache::new(entries(DEPTH_MEM_CACHE_ENTRIES)),
                 lines: HashMap::new(),
+                models: LruCache::new(entries(MODEL_FILES)),
                 scripts: HashMap::new(),
             }),
             music: Mutex::default(),
@@ -1066,6 +1073,21 @@ impl ExternalLayerSource for StageMedia {
             height: file.height,
             content_hash: hasher.finish(),
         })
+    }
+
+    /// A program's 3D model: read and baked once, then kept until its file changes.
+    fn model(&self, src: &str) -> Result<KnownModel, String> {
+        let (now, _) = model_id(&self.library, src)?;
+        let known = self.opened().models.get(src).cloned();
+        if let Some((then, model)) = known
+            && then == now
+        {
+            return model;
+        }
+        let model = baked_model(&self.library, src);
+        let entry = (now, model.clone());
+        self.opened().models.put(src.to_string(), entry);
+        model
     }
 
     fn video_frame(

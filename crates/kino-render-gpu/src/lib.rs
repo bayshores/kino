@@ -21,6 +21,7 @@ mod ground_gpu;
 pub mod look;
 pub mod lottie;
 pub mod lut;
+pub mod model_bake;
 mod program_gpu;
 pub mod quality_bridge;
 pub mod raster_cache;
