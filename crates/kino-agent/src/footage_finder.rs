@@ -2324,25 +2324,6 @@ async fn save_films(
         .and_then(|b| b["shots"].as_array().cloned())
         .unwrap_or_default();
     let numbered = number_shots(&known, &ranked);
-    // The sheet: the best 12 shots' stills, 4 by 3 (look source ref shows it); none when FFmpeg
-    // cannot draw them.
-    let stills: Vec<(PathBuf, f64, u64)> = ranked
-        .iter()
-        .zip(&numbered)
-        .filter_map(|(shot, (n, _, _))| {
-            let at = shot["_still"].as_array()?;
-            let file = &files.get(usize::try_from(at.first()?.as_u64()?).ok()?)?.2;
-            Some((file.clone(), at.get(1)?.as_f64()?, *n))
-        })
-        .collect();
-    let sheet: Vec<u64> = match crate::footage_scans::sheet_path(&ask.config.data_dir, &ask.id) {
-        Some(out) if !stills.is_empty() => {
-            tokio::task::spawn_blocking(move || draw_sheet(&stills, &out).unwrap_or_default())
-                .await
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
-    };
     let mut rows: Vec<Value> = ranked
         .iter()
         .zip(&numbered)
@@ -2390,6 +2371,42 @@ async fn save_films(
             rows.push(row);
         }
     }
+    // The stills file: one still a shot in time order, 4 across (look source ref pages through
+    // it); none when FFmpeg cannot draw them.
+    let here: HashMap<u64, (PathBuf, f64)> = ranked
+        .iter()
+        .zip(&numbered)
+        .filter_map(|(shot, (n, _, _))| {
+            let at = shot["_still"].as_array()?;
+            let file = &files.get(usize::try_from(at.first()?.as_u64()?).ok()?)?.2;
+            Some((*n, (file.clone(), at.get(1)?.as_f64()?)))
+        })
+        .collect();
+    let kept: Vec<u64> = before.as_deref().map(still_numbers).unwrap_or_default();
+    let mut by_time: Vec<(f64, u64)> = rows
+        .iter()
+        .filter_map(|r| Some((number(r.get("start"))?, r["n"].as_u64()?)))
+        .collect();
+    by_time.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let wanted: Vec<(u64, Option<(PathBuf, f64)>)> = by_time
+        .iter()
+        .map(|(_, n)| (*n, here.get(n).cloned()))
+        .collect();
+    let stills: Vec<u64> = match crate::footage_scans::sheet_path(&ask.config.data_dir, &ask.id) {
+        Some(out) if !wanted.is_empty() => tokio::task::spawn_blocking(move || {
+            draw_sheet(&wanted, &kept, &out).unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    // The best shots that have a still: what look source ref shows when no page is asked.
+    let sheet: Vec<u64> = numbered
+        .iter()
+        .map(|(n, _, _)| *n)
+        .filter(|n| stills.contains(n))
+        .take(SHEET_SHOTS)
+        .collect();
     rows.sort_by(compare_shots);
     let mut skipped = json!({ "dark": 0, "text": 0, "subtitles": 0, "short": 0 });
     for row in &rows {
@@ -2448,6 +2465,7 @@ async fn save_films(
         "matchBar": matched.map(|m| m.1),
         "skipped": skipped,
         "sheet": sheet,
+        "stills": stills,
         "shots": rows,
     });
     if let Some((looked, total)) = partial {
@@ -2458,49 +2476,98 @@ async fn save_films(
     Ok(scan)
 }
 
-/// Stills on a scan's sheet, and its grid (`SHEET_SHOTS`, `SHEET_COLUMNS`, `SHEET_ROWS`).
+/// Shots on one page of `look source`, and the grid they are drawn in.
 pub(crate) const SHEET_SHOTS: usize = 12;
 pub(crate) const SHEET_COLUMNS: usize = 4;
 pub(crate) const SHEET_ROWS: usize = 3;
-/// A still's width on the sheet (`STILL_WIDTH`); each is fitted into 320x180.
+/// Most stills one scan keeps; later shots are listed without a picture.
+const STILLS_MOST: usize = 400;
+/// A still's width in the stills file (`STILL_WIDTH`); each is fitted into 320x180.
 const STILL_WIDTH: u32 = 320;
 
-/// The sheet (`stillsAt` and `sheetOf`): one still a shot (the first frame at or after its
-/// middle, 320 px wide), in rank order, for the first 12 shots whose still is drawn, tiled 4 by 3
-/// into `out`. Answers the shot numbers in the sheet's order. One FFmpeg at a time; the stills
-/// are made in `<out>.parts`, deleted after.
-fn draw_sheet(stills: &[(PathBuf, f64, u64)], out: &Path) -> std::io::Result<Vec<u64>> {
+/// The shot of each still in a scan's jpg, in order. Scans saved before every shot had a still
+/// name only their best 12, as `sheet`.
+pub(crate) fn still_numbers(scan: &Value) -> Vec<u64> {
+    scan.get("stills")
+        .unwrap_or(&scan["sheet"])
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect()
+}
+
+/// Still `index` of a stills jpg holding `count`: 4 across, at least 3 rows.
+pub(crate) fn cut_still(
+    picture: &image::RgbaImage,
+    index: usize,
+    count: usize,
+) -> image::RgbaImage {
+    let rows = count.div_ceil(SHEET_COLUMNS).max(SHEET_ROWS);
+    let (w, h) = (
+        picture.width() / SHEET_COLUMNS as u32,
+        picture.height() / rows as u32,
+    );
+    let (x, y) = (
+        (index % SHEET_COLUMNS) as u32 * w,
+        (index / SHEET_COLUMNS) as u32 * h,
+    );
+    image::imageops::crop_imm(picture, x, y, w, h).to_image()
+}
+
+/// The stills file: one still a shot of `wanted` in its order, 4 across, into `out`. A shot the
+/// old file already holds (`kept`, its shots in order) is cut from it; any other is the first
+/// frame at or after its middle in its downloaded stretch. Answers the shots drawn. One FFmpeg
+/// at a time; the stills are made in `<out>.parts`, deleted after.
+fn draw_sheet(
+    wanted: &[(u64, Option<(PathBuf, f64)>)],
+    kept: &[u64],
+    out: &Path,
+) -> std::io::Result<Vec<u64>> {
     let parts = out.with_extension("jpg.parts");
     let _ = std::fs::remove_dir_all(&parts);
     std::fs::create_dir_all(&parts)?;
+    let old = image::open(out).ok().map(|image| image.to_rgba8());
     let mut numbers = Vec::new();
-    for (file, t, n) in stills {
-        if numbers.len() == SHEET_SHOTS {
+    for (n, source) in wanted {
+        if numbers.len() == STILLS_MOST {
             break;
         }
-        let still = parts.join(format!("{:02}.jpg", numbers.len()));
-        let made = crate::footage_take::ffmpeg_command()
-            .args(["-y", "-threads", "2", "-ss"])
-            .arg(format!("{:.3}", t.max(0.0)))
-            .arg("-i")
-            .arg(file)
-            .args(["-an", "-sn", "-dn", "-frames:v", "1", "-vf"])
-            .arg(format!("scale={STILL_WIDTH}:-2:flags=area"))
-            .args(["-q:v", "4"])
-            .arg(&still)
-            .status();
-        if made.is_ok_and(|s| s.success()) && still.is_file() {
+        let still = parts.join(format!("{:03}.jpg", numbers.len()));
+        let cut = old.as_ref().zip(kept.iter().position(|k| k == n));
+        let made = if let Some((picture, index)) = cut {
+            image::DynamicImage::ImageRgba8(cut_still(picture, index, kept.len()))
+                .to_rgb8()
+                .save(&still)
+                .is_ok()
+        } else if let Some((file, t)) = source {
+            crate::footage_take::ffmpeg_command()
+                .args(["-y", "-threads", "2", "-ss"])
+                .arg(format!("{:.3}", t.max(0.0)))
+                .arg("-i")
+                .arg(file)
+                .args(["-an", "-sn", "-dn", "-frames:v", "1", "-vf"])
+                .arg(format!(
+                    "scale={STILL_WIDTH}:180:force_original_aspect_ratio=decrease,pad={STILL_WIDTH}:180:(ow-iw)/2:(oh-ih)/2"
+                ))
+                .args(["-q:v", "4"])
+                .arg(&still)
+                .status()
+                .is_ok_and(|s| s.success())
+        } else {
+            false
+        };
+        if made && still.is_file() {
             numbers.push(*n);
         }
     }
+    let rows = numbers.len().div_ceil(SHEET_COLUMNS).max(SHEET_ROWS);
     let tiled = !numbers.is_empty()
         && crate::footage_take::ffmpeg_command()
             .args(["-y", "-framerate", "1", "-start_number", "0", "-i"])
-            .arg(parts.join("%02d.jpg"))
+            .arg(parts.join("%03d.jpg"))
             .arg("-vf")
-            .arg(format!(
-                "scale={STILL_WIDTH}:180:force_original_aspect_ratio=decrease,pad={STILL_WIDTH}:180:(ow-iw)/2:(oh-ih)/2,tile={SHEET_COLUMNS}x{SHEET_ROWS}"
-            ))
+            .arg(format!("tile={SHEET_COLUMNS}x{rows}"))
             .args(["-frames:v", "1", "-q:v", "4"])
             .arg(out)
             .status()

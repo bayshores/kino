@@ -171,6 +171,9 @@ pub(crate) fn download_args(
         "--no-mtime",
         "--no-write-thumbnail",
         "--no-write-info-json",
+        // The download's one read of the page also says what the page says.
+        "--dump-json",
+        "--no-simulate",
         "-f",
         &format!("b{capped}/bv*{capped}+ba/w{capped}"),
         "-S",
@@ -458,12 +461,12 @@ pub(crate) fn fetch_clip(
     video_id: &str,
     command: &Path,
     force: bool,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, serde_json::Value), String> {
     if let Some(kept) = kept_clip(data_dir, video_id) {
         if let Ok(file) = fs::File::options().write(true).open(&kept) {
             let _ = file.set_modified(SystemTime::now());
         }
-        return Ok(kept);
+        return Ok((kept, serde_json::Value::Null));
     }
     let pause = paused_until();
     if !force
@@ -488,7 +491,7 @@ pub(crate) fn fetch_clip(
         let mut until = pause.lock().unwrap_or_else(|e| e.into_inner());
         *until = pause_after_check(*until, Instant::now());
     }
-    let made = ran.and_then(|_| {
+    let made = ran.and_then(|printed| {
         let file = fs::read_dir(&work)
             .map_err(|e| e.to_string())?
             .flatten()
@@ -503,19 +506,29 @@ pub(crate) fn fetch_clip(
         let ext = file.extension().map(|e| e.to_string_lossy().into_owned());
         let kept = dir.join(format!("{video_id}.{}", ext.unwrap_or_default()));
         fs::rename(&file, &kept).map_err(|e| format!("its copy could not be kept: {e}"))?;
-        Ok(kept)
+        Ok((kept, page_in(&printed, video_id)))
     });
     let _ = fs::remove_dir_all(&work);
     match made {
-        Ok(kept) => {
+        Ok((kept, page)) => {
             prune_clips(&dir, CLIPS_KEPT_BYTES, &kept);
-            Ok(kept)
+            Ok((kept, page))
         }
         Err(why) if runtime.is_none() && why.starts_with("yt-dlp failed") => {
             Err(format!("{why} {NO_JS_RUNTIME}"))
         }
         Err(why) => Err(why),
     }
+}
+
+/// The page's description of this video among the lines yt-dlp printed, or null.
+fn page_in(printed: &str, video_id: &str) -> serde_json::Value {
+    printed
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|entry| entry["id"].as_str() == Some(video_id))
+        .unwrap_or_default()
 }
 
 /// The yt-dlp arguments that read one video's page, downloading nothing (`lookupYouTube`).
@@ -565,13 +578,17 @@ pub(crate) fn study_youtube(
     let video_id = id
         .strip_prefix("yt:")
         .ok_or_else(|| format!("{id} is not a YouTube reference"))?;
-    let clip = fetch_clip(data_dir, video_id, command, force)?;
-    // A video no search found (saved by its link) has no name yet: its page says it.
+    let (clip, read) = fetch_clip(data_dir, video_id, command, force)?;
+    // A video no search found (saved by its link) has no name yet: its page says it. The
+    // download read the page; it is asked again only when a kept copy was used.
     let known = title.as_ref().is_some_and(|title| title != id);
-    let page = match known {
-        true => serde_json::Value::Null,
-        false => lookup_video(command, video_id).unwrap_or_default(),
+    let page = match (known, read.is_null()) {
+        (false, true) => lookup_video(command, video_id).unwrap_or_default(),
+        _ => read,
     };
+    if !page.is_null() {
+        crate::ref_replay::keep_replay(data_dir, id, page.get("heatmap"));
+    }
     let said = |key: &str| page[key].as_str().map(str::to_string);
     let mut record = measure_file(data_dir, id, &clip, helper);
     record.title = said("title").or(title).unwrap_or_else(|| id.to_string());

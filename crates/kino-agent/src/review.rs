@@ -570,9 +570,6 @@ fn remember_reviewed(list: &[Value], keys: &[String]) -> Vec<String> {
     kept
 }
 
-/// Clips over 1080p on their long side are never decoded for shot detection (no 4K decode).
-pub(crate) const MAX_SHOT_DECODE_EDGE: f64 = 1920.0;
-
 /// Serializes on-demand FFmpeg decode/shot-detect work so FFmpeg never runs in parallel across
 /// calls or modules.
 pub(crate) static SHOT_DETECT_LOCK: Mutex<()> = Mutex::new(());
@@ -602,9 +599,9 @@ fn file_cuts(svc: &AgentService, layer: &Layer) -> Option<Vec<f64>> {
     saved_cuts_of(&record)
 }
 
-/// True when a video of `width` x `height` exceeds 1080p on its long side and must not be decoded.
+/// True when a video of `width` x `height` is over 1080p in pixels and must not be decoded.
 pub(crate) fn exceeds_shot_decode_limit(width: f64, height: f64) -> bool {
-    width.is_finite() && height.is_finite() && width.max(height) > MAX_SHOT_DECODE_EDGE
+    width.is_finite() && height.is_finite() && crate::footage_measure::over_1080p(width, height)
 }
 
 /// Returns the cuts inside a video clip's file (`shots` starts after the first shot). If the
@@ -1736,7 +1733,8 @@ mod tests {
     fn shot_decode_limit_refuses_4k_and_allows_1080p() {
         assert!(exceeds_shot_decode_limit(3840.0, 2160.0));
         assert!(exceeds_shot_decode_limit(2160.0, 3840.0));
-        assert!(exceeds_shot_decode_limit(1921.0, 1080.0));
+        assert!(exceeds_shot_decode_limit(2560.0, 1440.0));
+        assert!(!exceeds_shot_decode_limit(2048.0, 858.0));
         assert!(!exceeds_shot_decode_limit(1920.0, 1080.0));
         assert!(!exceeds_shot_decode_limit(1080.0, 1920.0));
         assert!(!exceeds_shot_decode_limit(1280.0, 720.0));

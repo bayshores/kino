@@ -72,6 +72,9 @@ const LEAST_LONG_EDGE: f64 = 640.0;
 /// The record field that names the library file a copy was made from (a cut-out, a steadied clip,
 /// a voice taken out of its sound): the copy has that file's credit.
 pub(crate) const MADE_FROM: &str = "madeFrom";
+/// The record field with the SHA-256 of the file as it was given, so the same file imported
+/// again keeps its credit.
+const SOURCE_SHA: &str = "sourceSha";
 
 /// [`import_media_file`] for a video of `svc`, and tells everything that watches it.
 pub async fn import_for_project(
@@ -197,6 +200,13 @@ pub async fn import_media_file_with(
         .map_err(|e| AgentError::Internal(format!("import worker failed: {e}")))??;
     made.record.project_id = project_id;
     made.record.extra.extend(fields);
+    let sha = made.record.extra.get(SOURCE_SHA).and_then(Value::as_str);
+    if let Some(sha) = sha
+        && let Some(kept) = credit_of_same_file(library.media_root(), sha)
+    {
+        let merged = crate::manage::merged_credit(&kept, made.record.extra.get("credit"));
+        made.record.extra.insert("credit".into(), merged);
+    }
     let id = made.record.id.clone();
     if let Err(error) = library.write_record(&id, &made.record).await {
         let file = library.media_path(&id);
@@ -214,6 +224,32 @@ pub async fn import_media_file_with(
         crate::audio_measure::measure_later(library.media_path(&id));
     }
     Ok(made)
+}
+
+/// The credit an earlier import of the same bytes kept. Only records that name the hash are
+/// parsed.
+fn credit_of_same_file(root: &Path, sha: &str) -> Option<Value> {
+    let records = fs::read_dir(root).ok()?.flatten().filter_map(|entry| {
+        let path = entry.path();
+        let text = path
+            .extension()
+            .is_some_and(|e| e == "json")
+            .then(|| fs::read_to_string(&path).ok())??;
+        let record: MediaRecord = text
+            .contains(sha)
+            .then(|| serde_json::from_str(&text).ok())??;
+        let same = record.extra.get(SOURCE_SHA)?.as_str()? == sha;
+        same.then(|| record.extra.get("credit").cloned())?
+    });
+    // The fullest one.
+    records.max_by_key(|credit| credit.as_object().map_or(0, Map::len))
+}
+
+fn file_sha(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn refused(message: impl Into<String>) -> AgentError {
@@ -343,6 +379,7 @@ fn bring_in(root: &Path, source: &Path, name: Option<String>) -> Result<Imported
         .map_err(|e| refused(format!("{name} could not be read: {e}")))?;
     extra.insert("measurementVersion".to_string(), json!(1));
     extra.insert("measurementSucceeded".to_string(), json!(true));
+    extra.insert(SOURCE_SHA.to_string(), json!(file_sha(&source)?));
     if let Some(carried) = carried_credits(&source, facts.len()) {
         extra.insert("renderCredits".to_string(), carried);
     }

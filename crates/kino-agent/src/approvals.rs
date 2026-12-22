@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use kino_store::{
     ApprovalDecision, ApprovalKindSpec, ApprovalRecord, ApprovalRequest, ApprovedRunReply,
-    FINAL_RENDER, ShareLinkPayload,
+    ShareLinkPayload,
 };
 use serde_json::{Value, json};
 
@@ -75,16 +75,16 @@ pub async fn approval_for(
     if needed.is_empty() || (approved.is_none() && !asks_person(caller)) {
         return Ok(None);
     }
-    // Only a final render goes on when nobody can answer during this job.
-    let final_ask = needed.iter().any(|a| a.kind == FINAL_RENDER);
-    let nobody = match project_id.filter(|_| final_ask) {
+    // A final render or a large import goes on when nobody can answer during this job.
+    let kinds: Vec<String> = needed.iter().map(|a| a.kind.clone()).collect();
+    let unseen = crate::nobody::may_go_on(&kinds, input, &svc.config().data_dir);
+    let nobody = match project_id.filter(|_| unseen) {
         Some(id) => {
             let state = svc.agent_state().read(id).await?;
             crate::nobody::words(&state).map(str::to_string)
         }
         None => None,
     };
-    let kinds: Vec<String> = needed.iter().map(|a| a.kind.clone()).collect();
     let decision = svc
         .dashboard_state()
         .request_approval(ApprovalRequest {
@@ -124,7 +124,7 @@ pub async fn approval_for(
             let renders = rev.map_or(String::new(), |r| {
                 format!("Allowing it renders rev {r}; after an edit it asks again. ")
             });
-            let nobody = if crate::nobody::may_go_on(&kinds) {
+            let nobody = if unseen {
                 " Only when your task says nobody can answer: words: that line of the task, read_as:\"no_person\"."
             } else {
                 ""

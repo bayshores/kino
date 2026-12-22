@@ -998,9 +998,6 @@ fn lit(layer: &Layer, time: f64, measure: &dyn Fn(&Layer, f64) -> Option<i64>) -
 
 /// The width of the small frame a shot's brightness is read from.
 const SHOT_FRAME_WIDTH: u32 = 48;
-/// The longest side, in pixels, of a video a small frame is decoded from (DECODE_MOST): a larger
-/// file (4K) is never decoded here.
-const DECODE_MOST: f64 = 1920.0;
 
 /// The brightness (0 to 255, Rec. 709) of a video's or image's picture at scene time `time`, as
 /// the original's boxColor over the whole frame: the mean color, rounded per channel, of the
@@ -1023,7 +1020,7 @@ pub(crate) fn shot_brightness(
         let number = |key: &str| record.extra.get(key).and_then(serde_json::Value::as_f64);
         Some((number("width")?, number("height")?)).filter(|(w, h)| *w > 0.0 && *h > 0.0)
     });
-    if video && saved.is_some_and(|(w, h)| w.max(h) > DECODE_MOST) {
+    if video && saved.is_some_and(|(w, h)| crate::footage_measure::over_1080p(w, h)) {
         return None;
     }
     let width = (layer.width * layer.scale_x).abs();

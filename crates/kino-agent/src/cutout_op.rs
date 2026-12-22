@@ -2648,7 +2648,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     let (file_w, file_h, fps) = tokio::task::spawn_blocking(move || probe_video(&probe_file))
         .await
         .map_err(|e| e.to_string())??;
-    if video && (file_w.max(file_h) > 1920 || file_w.min(file_h) > 1080) {
+    if video && crate::footage_measure::over_1080p(file_w.into(), file_h.into()) {
         return Err(format!(
             "The clip is {file_w}x{file_h}; cut_out reads videos up to 1080p (no 4K decoding). Import a 1080p copy and cut that out."
         ));

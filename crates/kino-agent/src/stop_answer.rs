@@ -254,7 +254,8 @@ async fn answer_approval(
         .as_str()
         .map(|r| r.trim().to_lowercase())
         .unwrap_or_default();
-    let may_go_on = crate::nobody::may_go_on(&approval.kinds);
+    let asked = approval.input.as_ref().unwrap_or(&Value::Null);
+    let may_go_on = crate::nobody::may_go_on(&approval.kinds, asked, &svc.config().data_dir);
     // A final approval "given" in the chat of a job nobody can answer is no one's.
     let away = svc.agent_state().read(project_id).await?;
     let away = crate::nobody::words(&away).map(str::to_string);

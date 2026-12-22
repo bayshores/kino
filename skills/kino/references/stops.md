@@ -59,8 +59,9 @@ revision with 0 errors, and your own `look`. "It looks right" is not a check.
   answer says so in one line. Status, the board and the final render's receipt say "not seen by a
   person", never approved: repeat which ones in your last message. It ends when a person writes or
   answers in the app. Never record `approve` for a stop nobody saw: in such a job kino keeps
-  it as not seen. A chat answer always reads "told by the agent from chat". Deleting, sharing and
-  overwriting files still wait for a person.
+  it as not seen. A chat answer always reads "told by the agent from chat". A file over the
+  import limit is copied too while the disk keeps 5 GB free, and the receipt gives its size.
+  Deleting, sharing and overwriting files still wait for a person.
 - "stop asking" counts only on the stop whose ask offers it (the first of rough, color and
   sound): those three then pass for this video, never the storyboard or an approval.
 - `Q…` ids are approvals: record a chat yes/no with `notes answer`. Each answer counts toward

@@ -1,14 +1,16 @@
 //! A job nobody watches: the task said no person can answer, and one answer recorded that
 //! (`read_as:"no_person"`). From then on this project's stops (board, rough, color, sound, the
-//! critic's lines) and the final approval go on by themselves. Each is kept as not seen by a
+//! critic's lines), the final approval and large imports go on by themselves. Each is kept as not seen by a
 //! person, never as approved, and the answer says so.
 //!
 //! The first thing a person writes or answers in the app ends it (`person_is_here`): the next stop
 //! waits for them again.
 
+use std::path::Path;
+
 use kino_schema::{DashboardSettings, Document};
 use kino_store::AgentState;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::board_ask::Stepped;
@@ -148,10 +150,43 @@ pub(crate) fn approval_line(id: &str) -> String {
     )
 }
 
-/// True when every kind of an approval is the final render's own: the one approval a job with
-/// nobody there may pass. Deleting, sharing and overwriting files need a person.
-pub(crate) fn may_go_on(kinds: &[String]) -> bool {
-    !kinds.is_empty() && kinds.iter().all(|kind| kind == kino_store::FINAL_RENDER)
+/// Disk left free after a large import with nobody there.
+const ROOM_KEPT: u64 = 5 * 1024 * 1024 * 1024;
+
+/// True when every kind of an approval may go on with nobody there: the final render, and the
+/// import of a file of this Mac (the call's own `input`) while the drive has room for it.
+/// Deleting, sharing and overwriting files need a person.
+pub(crate) fn may_go_on(kinds: &[String], input: &Value, data_dir: &Path) -> bool {
+    !kinds.is_empty()
+        && kinds.iter().all(|kind| match kind.as_str() {
+            kino_store::FINAL_RENDER => true,
+            kino_store::LARGE_IMPORT => {
+                let file = input["file"].as_str().or_else(|| input["path"].as_str());
+                // A film of the Internet Archive is not on this Mac yet: the most one holds.
+                let size = file.and_then(|file| match std::fs::metadata(file) {
+                    Ok(found) => Some(found.len()),
+                    Err(_) => file
+                        .starts_with("archive:")
+                        .then_some(crate::media_import::MAX_CLIP_BYTES),
+                });
+                size.zip(free_bytes(data_dir))
+                    .is_some_and(|(size, free)| has_room(free, size))
+            }
+            _ => false,
+        })
+}
+
+fn has_room(free: u64, size: u64) -> bool {
+    free >= size.saturating_add(ROOM_KEPT)
+}
+
+/// The bytes free for this user on the drive that holds `folder`.
+fn free_bytes(folder: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(folder.as_os_str().as_encoded_bytes()).ok()?;
+    let mut drive: libc::statvfs = unsafe { std::mem::zeroed() };
+    let read = unsafe { libc::statvfs(path.as_ptr(), &mut drive) } == 0;
+    #[allow(clippy::useless_conversion)]
+    read.then(|| u64::from(drive.f_bavail) * u64::from(drive.f_frsize))
 }
 
 #[cfg(test)]
@@ -198,6 +233,8 @@ mod tests {
         assert_eq!(answered.data["read_as"], "no person");
         assert_eq!(away.stops[1]["status"], crate::stops::NO_PERSON_STATUS);
         assert_eq!(away.stops[1]["answer"], "nobody can answer during this run");
+        // A large import goes on only while the drive has room to spare.
+        assert!(has_room(ROOM_KEPT + 100, 100) && !has_room(ROOM_KEPT + 99, 100));
 
         person_is_here(&mut state);
         let asked =

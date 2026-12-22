@@ -337,18 +337,7 @@ pub(crate) async fn fill_replay(data_dir: &Path, entry: &Value, ytdlp: Option<Pa
             let id = video_id.clone();
             tokio::task::spawn_blocking(move || {
                 if let Ok(graph) = lookup_replay(&command, &id) {
-                    crate::inspire::update_cached_ref(&data_dir, &format!("yt:{id}"), |entry| {
-                        entry.insert(
-                            "replayAt".into(),
-                            Value::String(chrono::Utc::now().to_rfc3339()),
-                        );
-                        if let Some(graph) = &graph {
-                            entry.insert(
-                                "replay".into(),
-                                serde_json::to_value(graph).unwrap_or(Value::Null),
-                            );
-                        }
-                    });
+                    keep_graph(&data_dir, &format!("yt:{id}"), graph.as_ref());
                 }
                 if let Ok(mut asks) = asks().lock() {
                     asks.remove(&id);
@@ -359,6 +348,27 @@ pub(crate) async fn fill_replay(data_dir: &Path, entry: &Value, ytdlp: Option<Pa
         }
     };
     let _ = tokio::time::timeout(REPLAY_WAIT, waiting.wait_for(|done| *done)).await;
+}
+
+/// Keeps the graph of a page already read on the reference's cached entry, so it is not asked
+/// for again. A reference with no cached entry keeps nothing.
+pub(crate) fn keep_replay(data_dir: &Path, id: &str, heatmap: Option<&Value>) {
+    keep_graph(data_dir, id, read_replay(heatmap).as_ref());
+}
+
+fn keep_graph(data_dir: &Path, id: &str, graph: Option<&Replay>) {
+    crate::inspire::update_cached_ref(data_dir, id, |entry| {
+        entry.insert(
+            "replayAt".into(),
+            Value::String(chrono::Utc::now().to_rfc3339()),
+        );
+        if let Some(graph) = graph {
+            entry.insert(
+                "replay".into(),
+                serde_json::to_value(graph).unwrap_or(Value::Null),
+            );
+        }
+    });
 }
 
 /// The kept graph on a cached entry, if any.

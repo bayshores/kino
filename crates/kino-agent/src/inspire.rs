@@ -211,6 +211,76 @@ pub(crate) fn check_frames_static_loop(frames: &[(f64, kino_quality::pixels::Rgb
     vet_static_loop_vectors(&refs)
 }
 
+/// Why a result reads as talk about a thing (a review, a how-to, a list of picks) rather than an
+/// edit of it, by the words of its title and channel and the title's shape. A title that names
+/// itself an ad or a trailer is left alone.
+fn talk_about(title: &str, maker: &str) -> Option<String> {
+    let words = |text: &str| -> String {
+        let plain: String = text
+            .to_lowercase()
+            .replace(['\'', '\u{2019}'], "")
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect();
+        format!(
+            " {} ",
+            plain.split_whitespace().collect::<Vec<_>>().join(" ")
+        )
+    };
+    let (title_said, maker_said) = (words(title), words(maker));
+    let found = |text: &str, list: &[&str]| {
+        list.iter()
+            .find(|w| text.contains(&format!(" {w} ")))
+            .map(|w| (*w).to_string())
+    };
+    if found(
+        &title_said,
+        &["official", "trailer", "teaser", "commercial", "ad"],
+    )
+    .is_some()
+    {
+        return None;
+    }
+    const TITLE: [&str; 17] = [
+        "review",
+        "reviewed",
+        "how to",
+        "how i",
+        "how a",
+        "how its made",
+        "must have",
+        "worth it",
+        "dont buy",
+        "before you buy",
+        "buy the",
+        "i tried",
+        "i tested",
+        "for beginners",
+        "beginner",
+        "buying guide",
+        "tips",
+    ];
+    if let Some(word) = found(&title_said, &TITLE) {
+        return Some(format!("review or how-to:\"{word}\""));
+    }
+    const MAKER: [&str; 5] = ["reviews", "review", "tutorials", "tech tips", "how to"];
+    if let Some(word) = found(&maker_said, &MAKER) {
+        return Some(format!("review or how-to channel:\"{word}\""));
+    }
+    // The shape of a list of picks or a face-off: "7 gadgets ...", "A vs B".
+    let mut first = title_said.split_whitespace();
+    let counted = first
+        .next()
+        .is_some_and(|w| w.parse::<u32>().is_ok_and(|n| (3..=100).contains(&n)))
+        && first
+            .next()
+            .is_some_and(|w| w.len() > 3 && w.ends_with('s'));
+    if counted || title_said.contains(" vs ") {
+        return Some("review or how-to: a list or face-off title".to_string());
+    }
+    None
+}
+
 /// Vet a reference search candidate for slop markers (template/tutorial/loop titles, aggregator
 /// channels, awkward durations, and static loops) and compute a `[0.0, 1.0]` richness score.
 pub fn vet_search_candidate(
@@ -231,6 +301,9 @@ pub fn vet_search_candidate(
                 break;
             }
         }
+    }
+    if doubt.is_empty() {
+        doubt.extend(talk_about(title, maker));
     }
     if t_lower.contains("#shorts") && duration.is_some_and(|d| d < 12.0) {
         doubt.push("short-form-tag".to_string());
@@ -1545,6 +1618,23 @@ mod tests {
                 .is_some_and(|a| !a.is_empty())
         );
         assert!(results[0].get("doubt").is_none());
+        // Reviews and how-to videos are doubted by their words or shape; an ad that says how is not.
+        for title in [
+            "Ocean Projector Light Honest Review",
+            "I'll Save You Time Buy the iPhone Air",
+            "Must have A1 beginner 3d print upgrades",
+            "How a Lightning McQueen Die-Cast Car is Made",
+        ] {
+            let doubt = vet_search_candidate(title, "Some Channel", Some(45.0), false, None).doubt;
+            assert!(!doubt.is_empty(), "{title}");
+        }
+        for title in [
+            "IKEA Lamp commercial",
+            "How to Train Your Dragon - Official Trailer",
+        ] {
+            let doubt = vet_search_candidate(title, "Studio", Some(45.0), false, None).doubt;
+            assert!(doubt.is_empty(), "{title}: {doubt:?}");
+        }
 
         let text = format_vetted_search_lines(&results);
         let approx_tokens = (text.len() + serde_json::to_string(&results).unwrap().len()) / 4;
