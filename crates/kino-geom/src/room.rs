@@ -126,6 +126,18 @@ pub fn camera_turn(tilt: &TiltState) -> [f64; 3] {
     turned_to(through(&turn, 1.0, 0.0), through(&turn, 0.0, 1.0))
 }
 
+/// Pan and tilt, in degrees, of a camera that looks along `way`: the pan nearest to `pan_now`, and
+/// that one itself when it looks straight up or down.
+pub fn looking_along(way: Vec3, pan_now: f64) -> [f64; 2] {
+    let level = way[0].hypot(way[2]);
+    let tilt = (-way[1]).atan2(level).to_degrees();
+    if level < 1e-6 * way[1].abs().max(1e-9) {
+        return [pan_now, tilt];
+    }
+    let pan = way[0].atan2(way[2]).to_degrees();
+    [pan - 360.0 * ((pan - pan_now) / 360.0).round(), tilt]
+}
+
 /// `cam` moved and turned until it looks straight at the card, from the side it is on now. At
 /// `fill` 1 the card just covers the frame, or with `whole` just fits into it; at 0.5 it is half
 /// as large.

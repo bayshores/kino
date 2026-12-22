@@ -599,7 +599,10 @@ pub async fn apply(
         "track" => Box::pin(crate::track_op::track(svc, doc, op)).await,
         "pin" => crate::track_op::pin(doc, op),
         "stabilize" => Box::pin(crate::stabilize_op::apply(svc, doc, op)).await,
-        "add_side" | "stand" | "fly_to" => {
+        "fly_to" | "focus_on" => crate::camera_op::apply(doc, op, fonts, &|scene, place, legs| {
+            crate::camera_op::measured(svc, doc, (scene, place), legs)
+        }),
+        "add_side" | "stand" => {
             crate::stage_op::apply(doc, op, fonts, &|scene, layer, time, at| {
                 crate::stage_op::measured(svc, doc, (scene, layer), time, at)
             })

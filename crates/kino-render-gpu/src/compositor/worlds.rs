@@ -190,6 +190,8 @@ pub(super) fn draw_hidden(
 const DOWN_FOV: f64 = 2.0;
 /// Where the look down begins when the camera is under the ground there, in scene pixels.
 const FROM_HIGH: f64 = 6000.0;
+/// Pixels on a side of the picture that only measures a distance.
+const ASKED: u32 = 16;
 
 impl GpuCompositor {
     /// The `y` of the ground of a drawn place at `x`, `z`: the first thing under the scene's
@@ -204,18 +206,8 @@ impl GpuCompositor {
         [x, z]: [f64; 2],
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<Option<f64>, RenderError> {
-        let (w, h) = (16, 16);
-        let opts = RenderFrameOptions {
-            width: Some(w),
-            height: Some(h),
-            solo: Some(vec![layer_id.to_string()]),
-            include_finish: false,
-            ..Default::default()
-        };
-        let mut tree = sample_tree(doc, scene_id, time, &opts, &self.fonts, true)?;
+        let mut tree = self.only_the_place(doc, [scene_id, layer_id], time)?;
         let eye = tree.camera.as_ref().map_or(0.0, |c| c.state.y);
-        self.ensure_targets(w, h, ColorSpace::Srgb);
-        self.shutter_share = None;
         for y in [eye, eye - FROM_HIGH] {
             let far = camera_focal_distance(tree.height, DOWN_FOV);
             tree.camera = Some(kino_anim::RenderCamera {
@@ -229,19 +221,77 @@ impl GpuCompositor {
                     ..Default::default()
                 },
             });
-            let device = self.ctx.device.clone();
-            (self.programs)
-                .get_or_insert_with(|| ProgramStore::new(&device))
-                .ask_distance();
-            self.watched(|this| {
-                this.render_single_tree(&tree, w, h, &opts, external, None, false)?;
-                Ok(())
-            })?;
-            let told = self.programs.as_mut().and_then(ProgramStore::told_distance);
+            let told = self.distance_ahead(&tree, external)?;
             if let Some(deep) = told {
-                return Ok(Some(tree.height * 0.5 + y + f64::from(deep)));
+                return Ok(Some(tree.height * 0.5 + y + deep));
             }
         }
         Ok(None)
+    }
+
+    /// How far it is from a point to the first solid thing of a drawn place along a direction.
+    pub fn solid_ahead(
+        &mut self,
+        doc: &Document,
+        [scene_id, layer_id]: [&str; 2],
+        time: f64,
+        [from, way]: [[f64; 3]; 2],
+        external: Option<&dyn ExternalLayerSource>,
+    ) -> Result<Option<f64>, RenderError> {
+        let mut tree = self.only_the_place(doc, [scene_id, layer_id], time)?;
+        let [pan, tilt] = kino_geom::room::looking_along(way, 0.0);
+        tree.camera = Some(kino_anim::RenderCamera {
+            id: String::new(),
+            state: CameraState {
+                x: from[0] - tree.width * 0.5,
+                y: from[1] - tree.height * 0.5,
+                z: from[2] + camera_focal_distance(tree.height, DOWN_FOV),
+                pan_deg: pan,
+                tilt_deg: tilt,
+                fov_deg: DOWN_FOV,
+                ..Default::default()
+            },
+        });
+        self.distance_ahead(&tree, external)
+    }
+
+    fn only_the_place(
+        &mut self,
+        doc: &Document,
+        [scene_id, layer_id]: [&str; 2],
+        time: f64,
+    ) -> Result<kino_anim::RenderTree, RenderError> {
+        let opts = RenderFrameOptions {
+            width: Some(ASKED),
+            height: Some(ASKED),
+            solo: Some(vec![layer_id.to_string()]),
+            include_finish: false,
+            ..Default::default()
+        };
+        sample_tree(doc, scene_id, time, &opts, &self.fonts, true)
+    }
+
+    /// How far it is to what the middle of the picture shows.
+    fn distance_ahead(
+        &mut self,
+        tree: &kino_anim::RenderTree,
+        external: Option<&dyn ExternalLayerSource>,
+    ) -> Result<Option<f64>, RenderError> {
+        let opts = RenderFrameOptions {
+            include_finish: false,
+            ..Default::default()
+        };
+        self.ensure_targets(ASKED, ASKED, ColorSpace::Srgb);
+        self.shutter_share = None;
+        let device = self.ctx.device.clone();
+        (self.programs)
+            .get_or_insert_with(|| ProgramStore::new(&device))
+            .ask_distance();
+        self.watched(|this| {
+            this.render_single_tree(tree, ASKED, ASKED, &opts, external, None, false)?;
+            Ok(())
+        })?;
+        let told = self.programs.as_mut().and_then(ProgramStore::told_distance);
+        Ok(told.map(f64::from))
     }
 }

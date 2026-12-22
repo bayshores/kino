@@ -44,6 +44,7 @@
 ,{"op":"fit","layers":["title"],"into":"safe"}
 ,{"op":"fit_music","layer":"music","end":20}
 ,{"op":"fly_to","layer":"photo","start":1,"duration":1.5,"easing":"ease-in-out"}
+,{"op":"focus_on","layer":"photo","start":1,"duration":0.6,"fstop":1.4}
 ,{"op":"format","name":"app-demo","slots":{"name":"Orbit","headline":"Book a meeting in 10 seconds","recordings":["calendar.png"],"steps":["Pick a free slot"],"cta":"Get Orbit"}}
 ,{"op":"frame","layer":"photo","rect":[25,20,50,50],"at":1,"dur":0.7}
 ,{"op":"frame_shot","layer":"clip"}
