@@ -11,6 +11,7 @@ use kino_schema::{
 use kino_store::{AgentCodes, AgentState};
 use serde_json::json;
 
+use crate::stage_op::is_drawn_place;
 use crate::viewer::{signature_ranges, style_of};
 
 /// A layer covering less of the frame than this cannot carry the moment on its own.
@@ -18,6 +19,9 @@ const SMALLEST_SHARE: f64 = 0.02;
 
 /// A layer left plain for less than this many seconds is not worth a line.
 const SHOWS: f64 = 0.1;
+
+/// Seconds of one drawn place after which other spots to film it from are worth a look.
+const LONG_VIEW: f64 = 3.0;
 
 /// The moment that still has no move of its own.
 pub(crate) struct PlainMoment {
@@ -185,6 +189,28 @@ pub(crate) fn quiet_program(before: &Document, after: &Document) -> Option<Strin
     })
 }
 
+/// The call that finds camera spots, after an edit brought in a drawn place that one camera films
+/// for more than a few seconds. Said once: one long take is a choice too.
+pub(crate) fn one_view(before: &Document, after: &Document) -> Option<String> {
+    let drawn = |doc: &Document, id: &str| {
+        let mut layers = doc.scenes.iter().flat_map(|s| &s.layers);
+        layers.any(|l| l.id == id && is_drawn_place(l))
+    };
+    after.scenes.iter().find_map(|scene| {
+        let new = |l: &&Layer| is_drawn_place(l) && !drawn(before, &l.id);
+        let place = scene.layers.iter().find(new)?;
+        let (from, to) = seen(place, scene)?;
+        let cameras = scene.layers.iter().filter(|l| {
+            let during = |span: (f64, f64)| span.0 < to && span.1 > from;
+            l.layer_type == LayerType::Camera && seen(l, scene).is_some_and(during)
+        });
+        (to - from >= LONG_VIEW && cameras.count() < 2).then(|| {
+            let input = json!({ "mode": "variants", "cameras": true, "scene": scene.name, "t": round((from + to) / 2.0) });
+            format!("look {input}")
+        })
+    })
+}
+
 fn programs(layer: &Layer) -> impl Iterator<Item = &EffectAnimation> {
     layer.animations.iter().filter_map(|a| match a {
         Animation::Effect(e) if e.code.is_some() => Some(e),
@@ -307,6 +333,30 @@ fn round(seconds: f64) -> f64 {
 mod tests {
     use super::*;
     use kino_schema::{create_document, create_layer_with_id, create_scene_with_id};
+
+    #[test]
+    fn a_new_drawn_place_with_one_camera_leads_to_other_spots() {
+        let mut scene = create_scene_with_id("film");
+        scene.duration = 6.0;
+        scene.layers = vec![create_layer_with_id(LayerType::Camera, "eye")];
+        let mut before = create_document();
+        before.scenes = vec![scene];
+        let mut place = create_layer_with_id(LayerType::Rectangle, "town");
+        let effect = json!({ "kind": "effect", "id": "p", "name": "town", "effect": "program", "start": 0, "duration": 6, "easing": "linear",
+            "code": "fn solid(p: vec3f) -> f32 { return 900.0 - p.y; }" });
+        place.animations = vec![serde_json::from_value(effect).expect("an effect")];
+        let mut after = before.clone();
+        after.scenes[0].layers.push(place);
+        let said = one_view(&before, &after).expect("one camera for 6 s");
+        assert!(
+            said.contains(r#""cameras":true"#) && said.contains(r#""t":3.0"#),
+            "{said}"
+        );
+        assert!(one_view(&after, &after).is_none(), "said before");
+        let second = create_layer_with_id(LayerType::Camera, "eye 2");
+        after.scenes[0].layers.push(second);
+        assert!(one_view(&before, &after).is_none(), "already two");
+    }
 
     #[test]
     fn a_plain_main_moment_is_named_until_something_is_made_for_it() {

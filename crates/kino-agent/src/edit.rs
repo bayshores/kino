@@ -2283,6 +2283,8 @@ pub async fn handle_edit(
             .find_map(|scene| crate::moment::plain_moment(final_doc, scene, &state, &new_codes))
         {
             moment.call()
+        } else if let Some(spots) = crate::moment::one_view(&entry.document, final_doc) {
+            spots
         } else {
             "look {\"mode\":\"sheet\"}".to_string()
         }

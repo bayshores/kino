@@ -206,7 +206,9 @@ impl GpuCompositor {
         [x, z]: [f64; 2],
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<Option<f64>, RenderError> {
-        let mut tree = self.only_the_place(doc, [scene_id, layer_id], time)?;
+        let opts = only_the_place(layer_id);
+        let shot = Shot::of(doc, scene_id, &opts, &self.fonts)?;
+        let mut tree = shot.tree(time, &opts, &self.fonts)?;
         let eye = tree.camera.as_ref().map_or(0.0, |c| c.state.y);
         for y in [eye, eye - FROM_HIGH] {
             let far = camera_focal_distance(tree.height, DOWN_FOV);
@@ -222,7 +224,7 @@ impl GpuCompositor {
                     ..Default::default()
                 },
             });
-            let told = self.distance_ahead(&tree, external)?;
+            let told = self.distance_ahead(&shot, &tree, external)?;
             if let Some(deep) = told {
                 return Ok(Some(tree.height * 0.5 + y + deep));
             }
@@ -230,52 +232,44 @@ impl GpuCompositor {
         Ok(None)
     }
 
-    /// How far it is from a point to the first solid thing of a drawn place along a direction.
-    pub fn solid_ahead(
+    /// How far it is from a point to the first solid thing of a drawn place along a direction, for
+    /// each point and direction.
+    pub fn solids_ahead(
         &mut self,
         doc: &Document,
         [scene_id, layer_id]: [&str; 2],
         time: f64,
-        [from, way]: [[f64; 3]; 2],
+        rays: &[[[f64; 3]; 2]],
         external: Option<&dyn ExternalLayerSource>,
-    ) -> Result<Option<f64>, RenderError> {
-        let mut tree = self.only_the_place(doc, [scene_id, layer_id], time)?;
-        let [pan, tilt] = kino_geom::room::looking_along(way, 0.0);
-        tree.camera = Some(kino_anim::RenderCamera {
-            steps: None,
-            id: String::new(),
-            state: CameraState {
-                x: from[0] - tree.width * 0.5,
-                y: from[1] - tree.height * 0.5,
-                z: from[2] + camera_focal_distance(tree.height, DOWN_FOV),
-                pan_deg: pan,
-                tilt_deg: tilt,
-                fov_deg: DOWN_FOV,
-                ..Default::default()
-            },
-        });
-        self.distance_ahead(&tree, external)
-    }
-
-    fn only_the_place(
-        &mut self,
-        doc: &Document,
-        [scene_id, layer_id]: [&str; 2],
-        time: f64,
-    ) -> Result<kino_anim::RenderTree, RenderError> {
-        let opts = RenderFrameOptions {
-            width: Some(ASKED),
-            height: Some(ASKED),
-            solo: Some(vec![layer_id.to_string()]),
-            include_finish: false,
-            ..Default::default()
-        };
-        Shot::of(doc, scene_id, &opts, &self.fonts)?.tree(time, &opts, &self.fonts)
+    ) -> Result<Vec<Option<f64>>, RenderError> {
+        let opts = only_the_place(layer_id);
+        let shot = Shot::of(doc, scene_id, &opts, &self.fonts)?;
+        let mut tree = shot.tree(time, &opts, &self.fonts)?;
+        let mut met = Vec::with_capacity(rays.len());
+        for [from, way] in rays {
+            let [pan, tilt] = kino_geom::room::looking_along(*way, 0.0);
+            tree.camera = Some(kino_anim::RenderCamera {
+                steps: None,
+                id: String::new(),
+                state: CameraState {
+                    x: from[0] - tree.width * 0.5,
+                    y: from[1] - tree.height * 0.5,
+                    z: from[2] + camera_focal_distance(tree.height, DOWN_FOV),
+                    pan_deg: pan,
+                    tilt_deg: tilt,
+                    fov_deg: DOWN_FOV,
+                    ..Default::default()
+                },
+            });
+            met.push(self.distance_ahead(&shot, &tree, external)?);
+        }
+        Ok(met)
     }
 
     /// How far it is to what the middle of the picture shows.
     fn distance_ahead(
         &mut self,
+        shot: &Shot<'_>,
         tree: &kino_anim::RenderTree,
         external: Option<&dyn ExternalLayerSource>,
     ) -> Result<Option<f64>, RenderError> {
@@ -290,10 +284,21 @@ impl GpuCompositor {
             .get_or_insert_with(|| ProgramStore::new(&device))
             .ask_distance();
         self.watched(|this| {
-            this.render_single_tree(tree, ASKED, ASKED, &opts, external, None, None, false)?;
+            this.render_single_tree(tree, ASKED, ASKED, &opts, external, Some(shot), None, false)?;
             Ok(())
         })?;
         let told = self.programs.as_mut().and_then(ProgramStore::told_distance);
         Ok(told.map(f64::from))
+    }
+}
+
+/// How to draw one place alone, only to measure a distance in it.
+fn only_the_place(layer_id: &str) -> RenderFrameOptions {
+    RenderFrameOptions {
+        width: Some(ASKED),
+        height: Some(ASKED),
+        solo: Some(vec![layer_id.to_string()]),
+        include_finish: false,
+        ..Default::default()
     }
 }

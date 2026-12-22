@@ -62,14 +62,9 @@ pub fn measured(
         let one = |(time, [from, to]): &(f64, [Vec3; 2])| {
             let way = [0, 1, 2].map(|i| to[i] - from[i]);
             let far = way.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let met = compositor.solid_ahead(
-                doc,
-                [&scene.id, &layer.id],
-                *time,
-                [*from, way],
-                Some(&media),
-            );
-            met.map(|met| met.is_some_and(|met| met < far))
+            let ids = [&*scene.id, &*layer.id];
+            let met = compositor.solids_ahead(doc, ids, *time, &[[*from, way]], Some(&media));
+            met.map(|met| met[0].is_some_and(|met| met < far))
                 .map_err(|e| e.to_string())
         };
         legs.iter().map(one).collect()
@@ -101,7 +96,7 @@ fn only(op: &Value, fields: &[&str]) -> Result<(), String> {
     }
 }
 
-fn point(given: &Value, key: &str) -> Result<Vec3, String> {
+pub(crate) fn point(given: &Value, key: &str) -> Result<Vec3, String> {
     let three = given.as_array().filter(|a| a.len() == 3).and_then(|a| {
         let one = |i: usize| a[i].as_f64().filter(|n| n.is_finite() && n.abs() <= 1e6);
         Some([one(0)?, one(1)?, one(2)?])
@@ -111,7 +106,7 @@ fn point(given: &Value, key: &str) -> Result<Vec3, String> {
     })
 }
 
-fn easing_of(op: &Value) -> Result<EasingSpec, String> {
+pub(crate) fn easing_of(op: &Value) -> Result<EasingSpec, String> {
     let given = op.get("easing").filter(|v| !v.is_null()).cloned();
     let given = given.unwrap_or_else(|| json!("ease-in-out"));
     let spec = serde_json::from_value(given).map_err(|e| format!("easing: {e}"))?;

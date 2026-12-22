@@ -673,6 +673,7 @@ impl Job {
                 layer: String::new(),
                 variants: tries,
             },
+            crate::explore::SHEETS_KEPT,
         )?;
         let mut text = format!(
             "ideas sheet {sheet}: {}, five moments each, the most different first (nothing saved): {}.",

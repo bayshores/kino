@@ -75,6 +75,7 @@ fn next_cuts(doc: &Document, ops: &[Value], at: usize) -> Vec<usize> {
         "add_animations",
         "fly_to",
         "focus_on",
+        "shoot",
     ];
     let mut next = Vec::new();
     for (k, op) in ops.iter().enumerate().skip(at + 1) {

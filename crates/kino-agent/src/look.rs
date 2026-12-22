@@ -705,6 +705,12 @@ pub async fn handle_look(
         attach_pictures(&mut answer, input)?;
         return Ok(answer);
     }
+    if mode == "variants" && !(input["cameras"].is_null() || input["cameras"] == false) {
+        let look = crate::scout::look_cameras(svc, &project_id, rev, doc, &scene, input);
+        let mut answer = Box::pin(look).await?;
+        attach_pictures(&mut answer, input)?;
+        return Ok(answer);
+    }
     if mode == "variants" && !(input["programs"].is_null() && input["layer"].is_null()) {
         let look = crate::explore::look_programs(svc, &project_id, rev, doc, &scene, &codes, input);
         let mut answer = Box::pin(look).await?;

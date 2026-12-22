@@ -109,7 +109,8 @@ fn look(s: Spot) -> vec4f {
   figure does not follow hills: give its `y` too.
 - The camera's lens blurs the place by distance, together with the layers in it: `focus_on` a layer, or a
   point with `at`. Near things out of focus make a place look large and close. `fly_to` with `eye`, `via` and
-  `look` flies through it ([places](places.md)).
+  `look` flies through it, and `shoot` cuts between the spots `look {mode:"variants", cameras:true, t}` finds
+  ([places](places.md)).
 - `//! shutter 0.5` blurs what moves inside the place. A final render blurs the camera's own move.
 - A 1920x1080 frame takes 15 to 100 ms. Cost grows with how much `solid` works out: test a cheap shape
   around a rich one first, and keep `noise3` calls few. `check` names a place that is too slow.

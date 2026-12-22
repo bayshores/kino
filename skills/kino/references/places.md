@@ -42,11 +42,21 @@ For a place with real shapes (rocks, arches, hills, towers, sunbeams), one progr
   `duration` 0. The receipt says when the way goes through something solid of a drawn place.
   A `rollDeg` animation of the camera's own keeps running through such a flight. A flight to a
   layer sets the roll too, and the receipt names what it replaces.
+- Do not film a place from its front only. `look {mode:"variants", cameras:true, t:3}` draws it from many
+  random spots, near and far, low and overhead, on wide and long lenses, and shows the 11 most different.
+  Again with the same `t` gives 11 others; `cameras:{at:[[x, y, z]]}` films around a point.
+- `shoot` cuts between spots, a camera for each shot. `spot` "S3" is of the newest sheet, "2/S3" of sheet 2;
+  `eye` and `look` give your own. `to` moves the camera until the next cut: another spot, or `push` (0.3:
+  30% nearer), `orbit` (degrees around what it looks at), `rise` and `slide` in pixels.
 - `focus_on {layer, start, duration, fstop}` keeps that layer sharp and blurs what is nearer or
   farther. It follows the camera's and the layer's moves, so set those first. A second one at a later
   `start` pulls the focus over to something else: `{"op":"focus_on","at":[960,500,3000],"start":2,"duration":0.8}`.
 - What is drawn over what follows from where things stand. In one plane the later layer is on top.
 - Give a title `flat:true` to keep it on the picture, not in the place.
+
+```json
+{"op":"shoot","shots":[{"at":0,"eye":[960,300,-900],"look":[960,540,600],"lens":35,"to":{"push":0.2}},{"at":1.5,"eye":[200,800,-200],"look":[960,540,600],"lens":70}]}
+```
 
 ## Words in the place
 

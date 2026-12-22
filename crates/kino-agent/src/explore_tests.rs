@@ -404,3 +404,71 @@ async fn programs_grow_new_each_time_and_from_tries_that_were_kept() {
     let refused = refused.await.expect_err("no such try").to_string();
     assert!(refused.contains("has no V40"), "{refused}");
 }
+
+/// The agent path of finding camera spots: a drawn place leads to the sheet, no spot is inside its
+/// solids, the same look again finds others, and `shoot` cuts between spots of both sheets.
+#[tokio::test]
+async fn a_sheet_of_camera_spots_is_filmed_by_shoot() {
+    let _perf = crate::tests::perf_gate().read().await;
+    if no_gpu() {
+        return;
+    }
+    let ws = Workspace::new();
+    let project = ws.project("Pillars").await;
+    // Its pillars come from a list: a look into the place has to read that too.
+    let code = "//! data pillars\n\
+        fn pillar(p: vec3f, x: f32) -> f32 { let q = abs(p - vec3f(x, 600.0, 900.0)) - vec3f(120.0, 300.0, 120.0); return length(max(q, vec3f(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0); }\n\
+        fn solid(p: vec3f) -> f32 { return min(900.0 - p.y, min(pillar(p, pillars(0).x), pillar(p, pillars(1).x))); }\n\
+        fn look(s: Spot) -> vec4f { return vec4f(fract(s.pos / 300.0) * (0.4 + 0.6 * s.sun), 1.0); }\n\
+        fn sky(dir: vec3f) -> vec4f { return vec4f(0.1, 0.1, 0.2, 1.0); }";
+    let edit = json!({ "project": project, "ops": [
+        { "op": "delete_layer", "layer": "word" },
+        { "op": "set_data", "name": "pillars", "rows": [[500.0], [1400.0]] },
+        { "op": "add_layer", "layerType": "camera", "name": "eye" },
+        { "op": "add_layer", "layerType": "rectangle", "name": "hall", "properties": { "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+        { "op": "add_animation", "layer": "hall", "effect": "program", "start": 0, "duration": 4, "code": code },
+    ] });
+    let made = ws.call(ToolVerb::Edit, edit).await;
+    let next = made.next.clone().unwrap_or_default();
+    assert!(next.contains(r#""cameras":true"#), "{next}\n{}", made.text);
+
+    let look =
+        json!({ "project": project, "mode": "variants", "cameras": 4, "t": 1, "inline": false });
+    let first = ws.call(ToolVerb::Look, look.clone()).await;
+    let second = ws.call(ToolVerb::Look, look).await;
+    assert!(first.ok && second.ok, "{}\n{}", first.text, second.text);
+    let eyes = |sheet: &ToolResponse| -> Vec<Vec<f64>> {
+        let spots = sheet.data["spots"].as_array().expect("spots");
+        spots
+            .iter()
+            .map(|s| serde_json::from_value(s["eye"].clone()).expect("a point"))
+            .collect()
+    };
+    let (one, two) = (eyes(&first), eyes(&second));
+    assert_eq!((one.len(), two.len()), (4, 4), "{}", first.text);
+    assert!(one.iter().all(|eye| !two.contains(eye)), "other spots");
+    for eye in one.iter().chain(&two) {
+        let inside = [500.0, 1400.0].iter().any(|x| {
+            (eye[0] - x).abs() < 120.0 && eye[1] > 300.0 && (eye[2] - 900.0).abs() < 120.0
+        });
+        assert!(!inside && eye[1] < 900.0, "{eye:?} is in something solid");
+    }
+
+    let shoot = json!({ "project": project, "ops": [{ "op": "shoot", "shots": [
+        { "at": 0, "spot": "S2", "to": { "push": 0.2 } }, { "at": 1, "spot": "1/S4" }] }] });
+    let shot = ws.call(ToolVerb::Edit, shoot).await;
+    assert!(shot.ok, "{}", shot.text);
+    let entry = ws.1.store().get_project_readonly(&project).await;
+    let doc = entry.expect("a store").expect("a project").document.clone();
+    let scene = &doc.scenes[0];
+    for (time, wanted) in [(0.0, &two[1]), (2.0, &one[3])] {
+        let state = kino_anim::scene_camera(scene, time, None)
+            .expect("a camera")
+            .expect("on");
+        let eye = kino_geom::room::eye_of(&state, scene.width, scene.height);
+        assert!(
+            (0..3).all(|i| (eye[i] - wanted[i]).abs() < 1.0),
+            "{eye:?} {wanted:?}"
+        );
+    }
+}

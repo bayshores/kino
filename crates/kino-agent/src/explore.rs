@@ -47,14 +47,14 @@ const TIMES_MOST: usize = 3;
 /// Drawing stops here; tries not drawn by then are named. One GPU program can be very slow.
 const DRAW_LIMIT: Duration = Duration::from_secs(20);
 
-const GRID: (usize, usize) = (24, 14);
+pub(crate) const GRID: (usize, usize) = (24, 14);
 /// The most a cell of the frame may change (0 to 1) for a try to count as doing nothing.
 pub(crate) const NOTHING: f32 = 0.006;
 /// Two tries closer than this share of what they do to the layer are one look.
 pub(crate) const COPY: f32 = 0.12;
 
 /// Sheets kept to pick from: the newest of a project, and over all projects.
-const SHEETS_KEPT: usize = 4;
+pub(crate) const SHEETS_KEPT: usize = 4;
 const FILES_MOST: usize = 40;
 const BYTES_MOST: u64 = 32 * 1024 * 1024;
 
@@ -714,6 +714,7 @@ impl Job {
                     })
                     .collect(),
             },
+            SHEETS_KEPT,
         )?;
         let repeats = seen.iter().flatten().count();
         let mut text = format!(
@@ -1078,11 +1079,12 @@ pub(crate) fn read_sheets(file: &Path) -> Vec<Sheet> {
         .unwrap_or_default()
 }
 
-/// Saves a sheet as the project's newest and gives its number.
+/// Saves a sheet as the project's newest, of at most `most`, and gives its number.
 pub(crate) fn keep_sheet(
     data_dir: &Path,
     project_id: &str,
     mut sheet: Sheet,
+    most: usize,
 ) -> Result<u64, AgentError> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1091,7 +1093,7 @@ pub(crate) fn keep_sheet(
     let number = sheets.last().map_or(1, |s| s.sheet + 1);
     sheet.sheet = number;
     sheets.push(sheet);
-    let extra = sheets.len().saturating_sub(SHEETS_KEPT);
+    let extra = sheets.len().saturating_sub(most);
     sheets.drain(..extra);
     std::fs::create_dir_all(sheets_dir(data_dir))?;
     let bytes = serde_json::to_vec(&sheets).map_err(|e| AgentError::Internal(e.to_string()))?;
