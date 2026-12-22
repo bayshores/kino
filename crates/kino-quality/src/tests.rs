@@ -4789,11 +4789,14 @@ fn made_effects_get_no_music_advice() {
     assert!(one(None).is_empty());
     let music = one(Some(kino_schema::LayerRole::Music));
     assert_eq!(music.len(), 2);
-    // The finding names the call that sets the rhythm.
+    // The finding names the call that sets the rhythm, ready to send.
     let rhythm = music.iter().find(|f| f.rule == "no_rhythm");
-    let fix = format!("{:?}", rhythm.expect("no_rhythm").fix);
+    let Some(Some(FixSpec::Hint { text, .. })) = rhythm.map(|f| &f.fix) else {
+        panic!("no hint: {rhythm:?}");
+    };
+    let call = "{op:\"detect_beats\", layer:\"Paper and crickets\", rhythm:true}";
     assert!(
-        fix.contains("detect_beats") && fix.contains("update_project"),
-        "{fix}"
+        text.contains(call) && text.contains("update_project"),
+        "{text}"
     );
 }
