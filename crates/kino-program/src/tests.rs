@@ -191,7 +191,11 @@ fn an_endless_loop_is_given_an_end() {
 
 #[test]
 fn every_program_in_the_guide_compiles() {
-    let guide = include_str!("../../../skills/kino/references/programs-more.md");
+    let guide = concat!(
+        include_str!("../../../skills/kino/references/programs-more.md"),
+        include_str!("../../../skills/kino/references/programs-3d.md"),
+        include_str!("../../../skills/kino/references/programs-examples.md")
+    );
     let codes: Vec<&str> = guide
         .split("```wgsl\n")
         .skip(1)

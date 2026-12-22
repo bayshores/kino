@@ -150,6 +150,49 @@ pub(crate) fn plain_moment(
     })
 }
 
+/// The receipt's line for a program an edit just added to a video that has sound, when no sound of
+/// its own plays with it. Said once, when the program comes in: a silent move is a choice too.
+pub(crate) fn quiet_program(before: &Document, after: &Document) -> Option<String> {
+    let known: Vec<&str> = (before.scenes.iter().flat_map(|s| &s.layers))
+        .flat_map(|l| l.animations.iter().map(Animation::id))
+        .collect();
+    after.scenes.iter().find_map(|scene| {
+        let sounds: Vec<&Layer> = (scene.layers.iter())
+            .filter(|l| l.visible && l.layer_type == LayerType::Audio && !l.src.is_empty())
+            .collect();
+        if sounds.is_empty() {
+            return None;
+        }
+        scene.layers.iter().find_map(|layer| {
+            let effect = layer.animations.iter().find_map(|a| match a {
+                Animation::Effect(e) if e.effect == PROGRAM_EFFECT => {
+                    (!known.contains(&a.id())).then_some(e)
+                }
+                _ => None,
+            })?;
+            let (from, to) = (effect.start, effect.start + effect.duration);
+            // A sound of its own starts with it; a song or a room tone plays most of the scene.
+            let has_own = sounds.iter().any(|s| {
+                s.media_start > from - 0.5
+                    && s.media_start < to
+                    && s.media_duration < scene.duration * 0.6
+            });
+            (!has_own).then(|| {
+                let op = json!({ "op": "make_sound", "name": "<what it is>", "at": round(from),
+                    "dur": round((to - from).min(60.0)), "watch": layer.name, "code": "<JavaScript>" });
+                format!(
+                    "nothing is heard with the program on {}: {op} writes a sound that follows its picture (library {{topic:\"guide\", name:\"sound-code\"}})",
+                    layer.name
+                )
+            })
+        })
+    })
+}
+
+fn round(seconds: f64) -> f64 {
+    (seconds * 100.0).round() / 100.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,8 +257,27 @@ mod tests {
             &std::collections::BTreeMap::new(),
         );
         let made = Animation::Effect(made.expect("a program"));
+        let before = doc.clone();
         doc.scenes[0].layers[1].animations.push(made);
         assert!(ask(&doc, &state).is_none(), "a program is on it");
+
+        // In a video with a song, a new program with no sound of its own is said once.
+        assert!(quiet_program(&before, &doc).is_none(), "a silent video");
+        let mut sound = |id: &str, start: f64, seconds: f64| {
+            let mut layer = create_layer_with_id(LayerType::Audio, id);
+            layer.src = format!("/api/media/{id}");
+            (layer.media_start, layer.media_duration) = (start, seconds);
+            doc.scenes[0].layers.push(layer);
+            doc.clone()
+        };
+        let sung = sound("song", 0.0, 6.0);
+        let said = quiet_program(&before, &sung).expect("only the song plays");
+        assert!(
+            said.contains("make_sound") && said.contains("\"watch\""),
+            "{said}"
+        );
+        assert!(quiet_program(&sung, &sung).is_none(), "said before");
+        assert!(quiet_program(&before, &sound("own", 0.2, 1.0)).is_none());
     }
 
     #[tokio::test]

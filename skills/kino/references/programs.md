@@ -31,7 +31,7 @@ picture does in this film; do not start from a named effect.
   On a text layer, `//! dots letters`, `words` or `lines` makes each one a dot.
   `//! copies 40` runs it again for every `copy` 0..39: depth, echoes, walls.
   `fn fly(d: Dot) -> Dot` gives the dots a memory (`vel`, `spin`, `age`, `mem`): throw, chase, flock,
-  pile up, land on another layer. See "Dots that remember" in [programs-more](programs-more.md).
+  pile up, land on another layer: [programs-3d](programs-3d.md).
 - `fn bend(uv: vec2f) -> vec3f`: the layer as a 3D surface: give each point's place. `flat_at(uv)`
   is at rest. `//! grid 200` detail, `//! copies 7` draws it again with `copy` 0..6. An added
   `paint` colors it, with `normal`, `place` and `front`.
@@ -44,9 +44,9 @@ units from the layer's middle, z toward the viewer), `size` (f32), `stretch` (ve
 `total` (how many dots). Letters, words and lines also have `word`, `line` (numbers from 0) and
 `wide` (width and height of the ink in scene units).
 
-**Read [programs-more](programs-more.md) before writing** letters in 3D, picture motion (`flow`), a
-liquid (`force`) or a change between two shots (`from_shot`, `to_shot`). It also has whole programs
-to learn from.
+**Before writing**, read [programs-3d](programs-3d.md) for letters in 3D, dots with a memory and light;
+[programs-more](programs-more.md) for picture motion (`flow`), other moments, a liquid (`force`) or a change
+between two shots (`from_shot`, `to_shot`); [programs-examples](programs-examples.md) for whole programs.
 
 ## Header lines
 
@@ -54,7 +54,7 @@ to learn from.
 `//! rate 60` · `//! steps 4` (runs per tick) · `//! scale 0.5` (state size against the scene) ·
 `//! history 24 every 0.04` (frames kept for `before` and `after`) · `//! lens 1500` (camera distance: small is wide) ·
 `//! blend add` · `//! keep layer` (the layer stays under its dots) · `//! spill` ·
-`//! sun`, `shadow`, `ball`, `focus`, `shutter`: light and lens for 3D, see [programs-more](programs-more.md)
+`//! sun`, `shadow`, `ball`, `focus`, `shutter`: light and lens for 3D, see [programs-3d](programs-3d.md)
 
 ## What it can read
 

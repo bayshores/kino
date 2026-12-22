@@ -2653,7 +2653,7 @@ fn collect_audio_craft_findings(
             ),
         )
         .with_fix(kino_quality::FixSpec::hint(
-            "Replace with real SFX via place_sounds {from:\"dna\"} or library {topic:\"inspire\", kind:\"sounds\"}, or use song-led mixing.",
+            "Replace with real SFX via place_sounds {from:\"dna\"} or library {topic:\"inspire\", kind:\"sounds\"}, write them with make_sound, or use song-led mixing.",
         ));
         if let Some(first_id) = suspect_layers.first() {
             finding = finding.with_item(first_id.clone());

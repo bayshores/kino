@@ -65,6 +65,10 @@ const GUIDE_RECORDING_MD: &str = include_str!("../../../skills/kino/references/r
 /// How to write a GPU program (`library {topic:"effects", name:"program"}`).
 const PROGRAMS_MD: &str = include_str!("../../../skills/kino/references/programs.md");
 const PROGRAMS_MORE_MD: &str = include_str!("../../../skills/kino/references/programs-more.md");
+const PROGRAMS_3D_MD: &str = include_str!("../../../skills/kino/references/programs-3d.md");
+const PROGRAMS_EXAMPLES_MD: &str =
+    include_str!("../../../skills/kino/references/programs-examples.md");
+const SOUND_CODE_MD: &str = include_str!("../../../skills/kino/references/sound-code.md");
 
 const GUIDE_MAX_CHARS: usize = 6_000;
 
@@ -1262,6 +1266,13 @@ fn minimal_op_example(op: &str, signature: &str) -> Value {
         "detect_beats" => json!({ "op": "detect_beats", "layer": "music" }),
         "fit_music" => json!({ "op": "fit_music", "layer": "music" }),
         "place_sounds" => json!({ "op": "place_sounds", "at": 0.5 }),
+        "make_sound" => json!({
+            "op": "make_sound",
+            "name": "door",
+            "at": 0.5,
+            "dur": 2.0,
+            "code": "const body = modes([[62, 1.8, 1], [104, 1.2, 0.7], [181, 0.7, 0.5], [463, 0.2, 0.4]]); const skin = noise(4); function sample(t) { return tanh(body(skin() * hit(t, 0, 0.001, 0.02)) * 2); }"
+        }),
         "song_move" => json!({ "op": "song_move", "move": "auto" }),
         "compose" => json!({
             "op": "compose",
@@ -1558,6 +1569,8 @@ fn cap_guide_text(raw: &str, max_chars: usize) -> String {
     )
 }
 
+const PROGRAM_NEXT: &str = "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}";
+
 fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
     let guide_name = name.unwrap_or("workflow").to_ascii_lowercase();
     let (canonical, text, next) = match guide_name.as_str() {
@@ -1579,17 +1592,32 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         "programs-more" => (
             "programs-more",
             PROGRAMS_MORE_MD.trim_end().to_string(),
-            "edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+            PROGRAM_NEXT,
+        ),
+        "programs-3d" => (
+            "programs-3d",
+            PROGRAMS_3D_MD.trim_end().to_string(),
+            PROGRAM_NEXT,
+        ),
+        "programs-examples" => (
+            "programs-examples",
+            PROGRAMS_EXAMPLES_MD.trim_end().to_string(),
+            PROGRAM_NEXT,
+        ),
+        "sound-code" | "make_sound" | "make-sound" => (
+            "sound-code",
+            SOUND_CODE_MD.trim_end().to_string(),
+            "edit {\"ops\":[{\"op\":\"make_sound\",\"name\":\"<sound>\",\"at\":0,\"dur\":2,\"watch\":true,\"code\":\"<JavaScript>\"}]}",
         ),
         "programs" | "program" => (
             "programs",
             PROGRAMS_MD.trim_end().to_string(),
-            "library {topic:\"guide\", name:\"programs-more\"} for liquid, 3D letters, picture motion, transitions and examples; edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
+            "library {topic:\"guide\", name:\"programs-3d\"} for 3D letters, throwing, piling up and light, \"programs-more\" for liquid, picture motion and transitions, \"programs-examples\" for whole programs; edit {\"ops\":[{\"op\":\"add_animation\",\"layer\":\"<layer>\",\"effect\":\"program\",\"code\":\"<WGSL>\"}]}",
         ),
         _ => (
             "workflow",
             format!(
-                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), direction, framing, recording.\nOther reference docs in skills/kino/references/: {}.",
+                "Workflow: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).\nEmbedded guides: programs (write your own GPU effects), sound-code (write your own sounds), direction, framing, recording.\nOther reference docs in skills/kino/references/: {}.",
                 OTHER_REFERENCE_GUIDES.join(", ")
             ),
             "library {\"topic\":\"guide\",\"name\":\"direction\"}",
@@ -1599,7 +1627,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["programs", "programs-more", "direction", "framing", "recording"],
+            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "direction", "framing", "recording"],
             "references": OTHER_REFERENCE_GUIDES,
             "text": text,
         }),
@@ -1699,7 +1727,7 @@ mod tests {
         let unknown = topic_guide(Some("does-not-exist")).expect("unknown guide fallback");
         assert_eq!(unknown.data["name"], json!("workflow"));
         assert!(unknown.text.contains(
-            "Embedded guides: programs (write your own GPU effects), direction, framing, recording."
+            "Embedded guides: programs (write your own GPU effects), sound-code (write your own sounds), direction, framing, recording."
         ));
         assert_single_json_next(unknown.next.as_deref());
     }

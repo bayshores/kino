@@ -851,7 +851,7 @@ mod tests {
             "bell".to_string(),
             Tape {
                 pcm: (0..4800_i32)
-                    .flat_map(|n| [n as i16, -(n as i16)])
+                    .flat_map(|n| [n as i16, -(n as i16) / 2])
                     .flat_map(i16::to_le_bytes)
                     .collect(),
             },
@@ -903,7 +903,68 @@ mod tests {
             None,
         );
         assert!(blown.expect_err("not a number").contains("from 0.050 s on"));
+        let guide = include_str!("../../../skills/kino/references/sound-code.md");
+        let examples: Vec<&str> = (guide.split("```js\n").skip(1))
+            .filter_map(|rest| rest.split("```").next())
+            .collect();
+        assert_eq!(examples.len(), 4);
+        for code in examples {
+            if let Err(e) = made(code, json!({ "push": 2 }), Some(&seen)) {
+                panic!("{e}\n{code}");
+            }
+        }
         let silent = made("function sample(t) { return 0; }", json!({}), None);
         assert!(silent.expect_err("silence").contains("silent"));
+    }
+    #[tokio::test]
+    async fn make_sound_puts_a_sound_in_the_scene_and_the_same_name_changes_it() {
+        use crate::{CallerContext, ServiceConfig, ToolVerb};
+        if kino_platform::WkWebViewScriptHost::discover_binary(None).is_none() {
+            eprintln!("skipped: this build has no kino-script-host");
+            return;
+        }
+        let _perf = crate::tests::perf_gate().read().await;
+        let dir = std::env::temp_dir().join(format!("kino-made-{}", uuid::Uuid::new_v4()));
+        let mut config = ServiceConfig::new(&dir);
+        config.no_outside = true;
+        let svc = AgentService::open(config).expect("svc");
+        let project = (svc
+            .store()
+            .create_project(kino_schema::create_document(), None)
+            .await)
+            .expect("project")
+            .document
+            .id;
+        let edit = async |op: Value| {
+            let input = json!({ "project": project, "ops": [op] });
+            let made = svc
+                .call(ToolVerb::Edit, input, CallerContext::for_channel("test"))
+                .await;
+            let made = made.expect("edit");
+            assert!(made.ok, "{}", made.text);
+            let saved = svc
+                .store()
+                .get_project_readonly(&project)
+                .await
+                .expect("read");
+            let layers = saved.expect("saved").document.scenes[0].layers.clone();
+            (made.text, layers)
+        };
+        let code = "const o = osc(); function sample(t) { return o(high) * hit(t, 0, 0.01, 0.2); }";
+        let (said, layers) = edit(json!({ "op": "make_sound", "name": "ping", "at": 0.5,
+            "dur": 0.4, "params": { "high": 440 }, "code": code }))
+        .await;
+        assert!(said.contains("sound \"ping\""), "{said}");
+        assert_eq!(layers.len(), 1);
+        let first = &layers[0];
+        assert_eq!((first.media_start, first.media_duration), (0.5, 0.4));
+
+        // The code and the place stay; the file is a new one.
+        let (_, layers) =
+            edit(json!({ "op": "make_sound", "name": "ping", "params": { "high": 880 } })).await;
+        assert_eq!((layers.len(), &layers[0].id), (1, &first.id));
+        assert_eq!(layers[0].media_start, 0.5);
+        assert_ne!(layers[0].src, first.src);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1305,6 +1305,7 @@ pub(crate) async fn apply_agent_ops_all(
         Box::pin(crate::glyph_fallback::ensure(svc, &references, fonts)).await;
     }
     block_notes.extend(Box::pin(crate::program_music::notes(svc, doc, &working_doc)).await);
+    block_notes.extend(crate::moment::quiet_program(doc, &working_doc));
     Ok(AppliedOps {
         document: working_doc,
         engine_ops: engine_ops_applied,
@@ -1953,6 +1954,10 @@ pub async fn handle_edit(
             fin_next.to_string()
         } else if new_blocking > 0 || after_errors > 0 {
             "check {\"fix\":\"auto\"}".to_string()
+        } else if let Some(moment) = (final_doc.scenes.iter())
+            .find_map(|scene| crate::moment::plain_moment(final_doc, scene, &state, &new_codes))
+        {
+            moment.call()
         } else {
             "look {\"mode\":\"sheet\"}".to_string()
         }

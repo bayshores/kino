@@ -412,7 +412,7 @@ fn missing_sound_text(words: &str, nearest: &[String], search_on: bool) -> Strin
         String::new()
     };
     format!(
-        "place_sounds: no library sound for {asked}.{near} To find one: library {{topic:\"inspire\", search:{asked}, kind:\"sounds\"}}{openverse}, then project {{action:\"import\", file:\"<its id>\"}} and place_sounds {{at, sound:\"<its name>\"}}."
+        "place_sounds: no library sound for {asked}.{near} To find one: library {{topic:\"inspire\", search:{asked}, kind:\"sounds\"}}{openverse}, then project {{action:\"import\", file:\"<its id>\"}} and place_sounds {{at, sound:\"<its name>\"}}. Or write it as code: make_sound {{name, code, at, dur}} (library {{topic:\"guide\", name:\"sound-code\"}})."
     )
 }
 
@@ -2093,7 +2093,7 @@ mod tests {
         assert_eq!(library.nearest_kinds("lasers", 3), ["laser"]);
         assert_eq!(
             missing_sound_text("zzqx", &library.nearest_kinds("zzqx", 3), false),
-            "place_sounds: no library sound for \"zzqx\". Nearest library kinds: swish, click, impact (library {topic:\"sounds\", search:\"swish\"}). To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"}, then project {action:\"import\", file:\"<its id>\"} and place_sounds {at, sound:\"<its name>\"}."
+            "place_sounds: no library sound for \"zzqx\". Nearest library kinds: swish, click, impact (library {topic:\"sounds\", search:\"swish\"}). To find one: library {topic:\"inspire\", search:\"zzqx\", kind:\"sounds\"}, then project {action:\"import\", file:\"<its id>\"} and place_sounds {at, sound:\"<its name>\"}. Or write it as code: make_sound {name, code, at, dur} (library {topic:\"guide\", name:\"sound-code\"})."
         );
         // Sound search on in Settings: Openverse is the other finder.
         assert!(

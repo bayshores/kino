@@ -17,7 +17,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 - `set_cue {name, at | layer, media}`
 - `remove_cue {name}`
 - `variants {scene, vary?:"layout"|"timing"|"look"|"deck"|"format", count?, formats?}`
-- `pick_variant {scene | variant:"V7", sheet?}` (a scene variant, or a program from `look {mode:"variants", layer, programs}`)
+- `pick_variant {scene | variant:"V7", sheet?}` (a scene variant, or a program from `look {mode:"variants", layer, programs}`, or grown by kino with `programs:[{"grow":true, count:8}]`)
 - `make_template {scene, intro?, outro?, fields?: [{name, layer, property}]}`
 - `use_template {template, id?, name?, values?: {field: value}, duration?}`
 
@@ -25,7 +25,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 
 Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and `rotation` pivot around layer center `(width/2, height/2)` unless `anchor` is set (never offset `x`/`y` to re-center a zoom).
 
-- `add_layer {scene?, layerType: rectangle|ellipse|star|text|image|video|path|group|audio|component|script|camera, properties: {…, z?, camera?: {fovDeg?, focalLengthMm?, focusDistance?, apertureFstop?, dofStrength?, panDeg?, tiltDeg?, rollDeg?, handheldShake?, handheldFreqHz?}, material?: extrude|chrome|glass|ink-bleed|{kind, depthPx?, bevelPx?, lightAngleDeg?, roughness?, metallic?, refraction?, tint?, intensity?}, procedural?: {preset: liquid-metal|optical-caustics|kinetic-halftone|volumetric-haze|chromatic-ribbon, speed?, scale?, detail?, contrast?, seed?, colorA?, colorB?, colorC?, intensity?}, textPath?: {kind: arc|wave|circle|bezier, radius?, amplitude?, frequency?, offset?, alignToTangent?, points?}, depthCut?: {zThreshold?, feather?, invert?, dofFromDepth?, mediaLayerId?}, stemMix?: {vocalsDb?, drumsDb?, bassDb?, otherDb?, duckVocalsUnderVoiceDb?, drumDropoutWindows?}, mediaInterpolation?: nearest|blend|flow, audioLead?, audioTrail?, audioFx?: {eq?, reverb?, delay?, saturation?, transient?, stereoWidth?, sidechain?}}, animations?}`
+- `add_layer {scene?, layerType: rectangle|ellipse|star|text|image|video|path|group|audio|component|script|camera, properties: {…, z?, camera?: {fovDeg?, focalLengthMm?, focusDistance?, apertureFstop?, dofStrength?, panDeg?, tiltDeg?, rollDeg?, handheldShake?, handheldFreqHz?}, material?: extrude|chrome|glass|ink-bleed|{kind, depthPx?, bevelPx?, lightAngleDeg?, roughness?, metallic?, refraction?, tint?, intensity?}, procedural?: {preset: liquid-metal|optical-caustics|kinetic-halftone|volumetric-haze|chromatic-ribbon, speed?, scale?, detail?, contrast?, seed?, colorA?, colorB?, colorC?, intensity?}, textPath?: {kind: arc|wave|circle|bezier, radius?, amplitude?, frequency?, offset?, alignToTangent?, points?}, depthCut?: {zThreshold?, feather?, invert?, dofFromDepth?, mediaLayerId?}, stemMix?: {vocalsDb?, drumsDb?, bassDb?, otherDb?, duckVocalsUnderVoiceDb?, drumDropoutWindows?}, mediaInterpolation?: nearest|blend|flow, audioLead?, audioTrail?, audioFx?: {eq?, reverb?, delay?, saturation?, transient?, stereoWidth?, sidechain?}}, animations?, start?, duration? | end?}` (`start` with `duration` or `end`: the seconds the layer is on screen or heard)
 - `update_layer {scene?, layer, properties: {…, z?, camera?, material?, procedural?, textPath?, depthCut?, stemMix?, mediaInterpolation?, audioLead?, audioTrail?, audioFx?}}`
 - `update_layers {scene?, layers, properties}`
 - `delete_layer {scene?, layer}`
@@ -119,6 +119,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 - `color_filter {scene?, layer | layers, filter, strength?}`
 - `keep_line {scene?, layer, line? | from?, to? | sound?, text?, subtitle?, look?, name?, duck?, dip?, lift?, dropout?, wait?, even?, level?}`
 - `frame_shot {layer | layers}`
+- `make_sound {name, code?, dur?, at?, volume?, inputs?: {key: layer | media | {layer | media, from?, to?}}, watch?: true | layer, params?: {key: number}, scene?}` (a sound you write as JavaScript: [sound-code](sound-code.md))
 - `place_sounds {scene?, at, under?, pump?, swell?, song?} or {from:"dna", ref?, scene?}`
 - `song_move {scene?, layer?, move, at, beats?, slice?} or {moves} or {move:"auto"}`
 - `match_color {scene?, layer? | layers?, to: layer | "dna" | "yt:<id>" | "file:<hash>", at?, optics?:true}` (alias `color_match`)
@@ -134,7 +135,7 @@ Coordinates: `x`/`y` are top-left scene pixels; `scaleX`/`scaleY` (`scale`) and 
 - `deblock_upscaled {layer? | layers?, ratio?, scene?, remove?}`
 - `split_image {layer, boxes:[{name, rect:[x, y, w, h]}]}`
 - `source {name, text}`
-- `board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?} or {snap:"beats"}`
+- `board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move: {kind, own:"<what happens, made of what>"} | {kind, name, ref} | {none:"cut"}, why, speed?, lift?, drop?, alts?, id?}], calls?, open?} or {snap:"beats"}`
 - `split_layer {layer, at} or {layer, from, to}`
 - `trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?} or {layer, lines:true, detail?, frameRate?, name?}`
 - `use_piece {piece,scene?,at?:s,x?,y?,name?}`
