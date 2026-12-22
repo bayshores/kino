@@ -241,6 +241,9 @@ mod tests {
     fn a_pass_that_never_ends_names_its_program_and_the_next_frame_is_fine() {
         let ctx = GpuContext::new().expect("a GPU");
         let mut watch = Watch::new(&ctx.device);
+        if watch.clock.is_none() {
+            return; // a virtual machine's GPU: it cannot tell the time, so nothing is watched
+        }
         // The second frame finds the times of the first one in the same places.
         for stops in [false, true, false] {
             watch.start_frame();

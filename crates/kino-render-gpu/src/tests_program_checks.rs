@@ -243,6 +243,12 @@ fn a_program_that_takes_too_long_a_frame_is_named_with_its_time() {
         findings(&doc, &["program_slow"])
     };
     assert!(slow(DRIFT).is_empty(), "{:?}", slow(DRIFT));
+    let mut comp = crate::GpuCompositor::new().expect("a GPU");
+    let small = film(vec![with_program(backdrop("#803020"), 1.0, DRIFT)], 1.0);
+    crate::tests_programs::draw(&mut comp, &small, 0.5).expect("draws");
+    if comp.program_times().is_empty() {
+        return; // a virtual machine's GPU: it cannot tell the time
+    }
     let more = "fn more(p: vec2f) -> f32 { return noise(p + noise(p + noise(p + noise(p + noise(p + noise(p + noise(p + noise(p)))))))); }";
     let heavy = format!(
         "{more}\nfn paint(uv: vec2f) -> vec4f {{ var n = time; for (var i = 0; i < 5900; i++) {{ n = more(uv * 9.0 + n); }} return vec4f(vec3f(n), 1.0); }}"
