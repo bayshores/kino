@@ -130,6 +130,7 @@ pub mod service;
 pub mod setup;
 mod shot_fix_ops;
 mod skeleton;
+mod sound_code;
 mod sound_heard;
 mod sound_library;
 mod sound_map;

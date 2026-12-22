@@ -36,6 +36,7 @@ pub const REACH_OP_TYPES: &[&str] = &[
     "retime",
     "shift",
     "borrow_rhythm",
+    "make_sound",
     crate::footage_compose::OP,
 ];
 
@@ -78,6 +79,7 @@ pub fn help(op_type: &str) -> Option<&'static str> {
         "import_svg" => {
             "import_svg {svg, name?, x?, y?}: editable SVG import into the scene. name names the top-level layers: \"<name>\", \"<name> 2\". Warnings report unsupported fidelity. External resources and scripts are refused."
         }
+        "make_sound" => crate::sound_code::HELP,
         "trace_image" => {
             "trace_image {layer|media, time?, region?, colors?:4, smooth?:1, minArea?:16, background?, as?, name?}: region [x,y,w,h]; colors 2-12; smooth 0-2; background \"auto\"|\"none\"|\"#rrggbb\"; as \"fill\"|\"outline\". A region of a frame becomes a group of flat-color vector paths (\"<name> 1\" largest first) at the region's place; then stroke, roughen, trim-path or animate them. From a layer the region is in scene pixels and time is scene time; from media (an imported src) it is in the file's pixels and seconds into the file."
         }
@@ -197,6 +199,9 @@ pub fn prepare(
     }
     if op_type == "cut_out" {
         crate::cutout_op::prepare(obj, resolver)?;
+    }
+    if op_type == "make_sound" {
+        crate::sound_code::prepare(obj, resolver);
     }
     crate::kit_ops::prepare(obj, resolver);
     if op_type == "frame" {
@@ -525,6 +530,7 @@ pub async fn apply(
         "trace_image" => {
             Box::pin(crate::trace_op::apply(&svc.media().media_path(""), doc, op)).await
         }
+        "make_sound" => Box::pin(crate::sound_code::apply(svc, doc, op, fonts)).await,
         "frame" => Box::pin(crate::frame_op::apply(svc, doc, op, fonts)).await,
         "mark_subject" => crate::subject_op::apply(doc, op),
         "frame_shot" => crate::frame_shot_op::apply(svc, doc, op),

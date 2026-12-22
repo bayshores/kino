@@ -507,6 +507,9 @@ fn created_ids(op: &Value) -> Vec<String> {
     if kind == "isolate_voice" {
         ids.push(op.get("backgroundId"));
     }
+    if kind == "make_sound" {
+        ids.push(op.get("newId"));
+    }
     if kind == "cut_out" {
         ids.push(op.get("cutoutId"));
     }

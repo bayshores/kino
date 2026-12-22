@@ -1,0 +1,888 @@
+//! `make_sound {name, code, dur, at?, inputs?, watch?, params?}`: a sound the agent writes as
+//! JavaScript, made sample by sample in the script sandbox (no network, no files, fixed random
+//! numbers), so a video's sounds need not come from a list.
+//!
+//! The flow: the code goes after kino's sound kit (`sound_code/kit.js`), with the recordings it
+//! names and what the picture does at each frame (`watch`) -> the sandbox fills the samples and
+//! hands them back as a picture, one 24-bit sample per pixel -> a WAV file in the media library
+//! -> an audio layer at `at`. The code stays on the layer (`soundCode`), so the same name with
+//! new params makes it again, and the same call gives the file made before.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations};
+use kino_schema::{Document, Layer, LayerType, Scene};
+use kino_store::{MediaRecord, parse_media_source};
+use kino_text::FontRegistry;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::AgentService;
+use crate::reach_ops::Reached;
+use crate::refs::{RefKind, RefResolver, assign_codes};
+use crate::stage_media::StageMedia;
+
+pub const HELP: &str = "make_sound {name, code, dur, at?, volume?, inputs?:{key: layer|media | {layer|media, from?, to?}}, watch?: true|layer, params?:{key: number}}: a sound you write as JavaScript. code defines sample(t), called 48000 times a second in order and giving a number (-1 to 1) or [left, right], or sound(L, R), which fills both channels itself. In reach: SR, DUR, params by name, inputs by name as recordings (bell(t) is the sound at t s; bell.dur), beats, bars and cues.<name> in the sound's own seconds, and with watch pic(t): {light, motion, x, y, warm} of the picture (or of one layer) at that moment, so the sound does what the picture does. The same name again replaces the sound; leave code out to keep it and change params. library {topic:\"guide\", name:\"sound-code\"} has the kit (modes, string, convolve, room, filters) and examples.";
+
+const KIT: &str = include_str!("sound_code/kit.js");
+const RATE: u32 = 48_000;
+const MOST_SECONDS: f64 = 60.0;
+/// All the recordings one sound reads.
+const MOST_INPUT_SECONDS: f64 = 120.0;
+const MOST_CODE: usize = 24_000;
+/// Samples per row of the picture that carries them.
+const ROW: usize = 2048;
+const LIMIT_MS: u64 = 30_000;
+/// The field on an audio layer that keeps the call which made its sound.
+const KEPT: &str = "soundCode";
+
+/// Chooses the new layer's id and turns the layers it names into ids.
+pub(crate) fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
+    if let Some(Value::Object(inputs)) = obj.get_mut("inputs") {
+        for given in inputs.values_mut() {
+            let slot = match given {
+                Value::Object(fields) => match fields.get_mut("layer") {
+                    Some(layer) => layer,
+                    None => continue,
+                },
+                plain => plain,
+            };
+            layer_id(slot, resolver);
+        }
+    }
+    if let Some(watch) = obj.get_mut("watch") {
+        layer_id(watch, resolver);
+    }
+    if let Some(at) = obj.get("at") {
+        let at = crate::timeline_ops::at_with_ids(at, resolver);
+        obj.insert("at".into(), at);
+    }
+    let (Some(name), Some(scene)) = (
+        obj.get("name").and_then(Value::as_str).map(str::to_string),
+        obj.get("sceneId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    ) else {
+        return;
+    };
+    if !resolver.layer_name_taken(&name) {
+        let id = uuid::Uuid::new_v4().to_string();
+        resolver.declare_layer(id.clone(), scene, name);
+        obj.insert("newId".into(), json!(id));
+    }
+}
+
+fn layer_id(slot: &mut Value, resolver: &RefResolver) {
+    if let Some(id) = (slot.as_str()).and_then(|raw| resolver.resolve(raw, RefKind::Layer).ok()) {
+        *slot = json!(id);
+    }
+}
+
+pub(crate) async fn apply(
+    svc: &AgentService,
+    doc: &Document,
+    op: &Value,
+    fonts: Option<&FontRegistry>,
+) -> Result<Reached, String> {
+    let scene_id = text(op, "sceneId").unwrap_or_default();
+    let scene = (doc.scenes.iter())
+        .find(|s| s.id == scene_id)
+        .ok_or("make_sound needs a scene.")?;
+    let name = text(op, "name").or(text(op, "layerId")).ok_or(
+        "make_sound needs name: what the sound is, such as \"ring\". The same name again replaces it.",
+    )?;
+    let old = scene
+        .layers
+        .iter()
+        .find(|l| l.id == name || l.name == name)
+        .map(|layer| {
+            if layer.layer_type == LayerType::Audio {
+                Ok(layer)
+            } else {
+                Err(format!(
+                    "\"{name}\" is a {} layer; give the sound another name.",
+                    kino_schema_name(layer)
+                ))
+            }
+        })
+        .transpose()?;
+    let before = old.and_then(|l| l.extra.get(KEPT));
+    let given = |key: &str| {
+        op.get(key)
+            .filter(|v| !v.is_null())
+            .or_else(|| before.and_then(|kept| kept.get(key)))
+            .cloned()
+    };
+    let code = given("code")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .ok_or("make_sound needs code: function sample(t) { return ...; }.")?;
+    if code.len() > MOST_CODE {
+        return Err(format!("The code is over {MOST_CODE} characters."));
+    }
+    let at = match (op.get("at").filter(|v| !v.is_null()), old) {
+        (Some(at), _) => seconds_of(at, svc, doc, scene, fonts).await?,
+        (None, Some(layer)) => layer.media_start,
+        (None, None) => 0.0,
+    };
+    if !(0.0..scene.duration).contains(&at) {
+        return Err(format!(
+            "at is {} s, outside the scene (0 to {} s).",
+            round(at),
+            round(scene.duration)
+        ));
+    }
+    let dur = match given("dur").or_else(|| given("duration")) {
+        Some(dur) => dur
+            .as_f64()
+            .ok_or("dur is the sound's length in seconds.")?,
+        None => scene.duration - at,
+    };
+    if !(0.02..=MOST_SECONDS).contains(&dur) {
+        return Err(format!(
+            "dur is 0.02 to {MOST_SECONDS} s; it is {}.",
+            round(dur)
+        ));
+    }
+    let mut params = Map::new();
+    for from in [before.and_then(|kept| kept.get("params")), op.get("params")] {
+        params.extend(from.and_then(Value::as_object).cloned().unwrap_or_default());
+    }
+    if let Some((key, _)) = params.iter().find(|(_, v)| !v.is_number()) {
+        return Err(format!("params.{key} is a number."));
+    }
+    let inputs = given("inputs").unwrap_or(json!({}));
+    let tapes = read_inputs(svc, scene, &inputs)?;
+    let names: Vec<&String> = params.keys().chain(tapes.keys()).collect();
+    if let Some(bad) = names.iter().find(|n| !is_word(n)) {
+        return Err(format!(
+            "\"{bad}\" cannot be a name in code: use letters, digits and _."
+        ));
+    }
+    let watch = given("watch").filter(|w| *w != json!(false));
+    let picture = match &watch {
+        Some(watch) => Some(watched(svc, doc, scene, watch, at, dur).await?),
+        None => None,
+    };
+    let (script, first_line) = script(doc, &code, &params, &tapes, picture.as_deref(), at, dur);
+
+    let mut hash = Sha256::new();
+    hash.update(&script);
+    for (name, tape) in &tapes {
+        hash.update(name);
+        hash.update(&tape.pcm);
+    }
+    let key: String = hash.finalize()[..16]
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
+    let known = (svc.media().read_all_records().unwrap_or_default())
+        .into_iter()
+        .find(|r| {
+            r.extra.get("soundKey").and_then(Value::as_str) == Some(&key)
+                && svc.media().media_path(&r.id).is_file()
+        });
+    let mut notes = Vec::new();
+    let record = match known {
+        Some(record) => record,
+        None => {
+            let count = (dur * f64::from(RATE)).round() as usize;
+            let models = (tapes.into_iter())
+                .map(|(name, tape)| (name, tape.pcm))
+                .collect();
+            let (made, loudest) =
+                tokio::task::spawn_blocking(move || run(script, first_line, count, models))
+                    .await
+                    .map_err(|e| format!("make_sound stopped: {e}"))??;
+            if loudest > 1.0 {
+                notes.push(format!(
+                    "it peaked at {loudest:.2}, so all of it was turned down to fit under 1"
+                ));
+            }
+            save(svc, doc, &name, &key, &made).await?
+        }
+    };
+    let file = svc.media().media_path(&record.id);
+    notes.push(heard(svc, file, at, dur).await);
+
+    let kept =
+        json!({ "code": code, "dur": dur, "params": params, "inputs": inputs, "watch": watch });
+    let mut next = place(doc, op, scene, old, &name, &record, at, dur)?;
+    let layer = (next.scenes.iter_mut())
+        .filter(|s| s.id == scene_id)
+        .flat_map(|s| s.layers.iter_mut())
+        .find(|l| l.src.contains(&record.id) && l.name == name);
+    if let Some(layer) = layer {
+        layer.extra.insert(KEPT.into(), kept);
+    }
+    Ok(Reached {
+        document: next,
+        notes: vec![format!("sound \"{name}\": {}", notes.join(" | "))],
+    })
+}
+
+/// Puts the made file on the timeline: a new audio layer, or the sound of the one it replaces.
+#[allow(clippy::too_many_arguments)]
+fn place(
+    doc: &Document,
+    op: &Value,
+    scene: &Scene,
+    old: Option<&Layer>,
+    name: &str,
+    record: &MediaRecord,
+    at: f64,
+    dur: f64,
+) -> Result<Document, String> {
+    let src = (record.src.clone()).unwrap_or_else(|| format!("/api/media/{}", record.id));
+    let mut ctx = OperationContext::default();
+    ctx.media_by_id.insert(
+        record.id.clone(),
+        UploadedMediaRecord {
+            id: record.id.clone(),
+            src: src.clone(),
+            mime: record.mime.clone().unwrap_or_default(),
+            name: record.name.clone(),
+            duration: Some(dur),
+            animated: None,
+            frame_count: None,
+            measurement_succeeded: None,
+            log: None,
+        },
+    );
+    let mut properties = json!({ "mediaStart": at, "mediaDuration": dur.min(scene.duration - at),
+        "mediaOffset": 0.0 });
+    if let Some(volume) = op.get("volume").filter(|v| !v.is_null()) {
+        properties["volume"] = volume.clone();
+    }
+    let ops = match old {
+        Some(layer) => vec![
+            json!({ "type": "replace_media", "sceneId": scene.id, "layerId": layer.id, "mediaId": record.id }),
+            json!({ "type": "update_layer", "sceneId": scene.id, "layerId": layer.id, "properties": properties }),
+        ],
+        None => {
+            properties["id"] = op
+                .get("newId")
+                .cloned()
+                .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
+            properties["name"] = json!(name);
+            properties["src"] = json!(src);
+            properties["mediaSourceDuration"] = json!(dur);
+            vec![
+                json!({ "type": "add_layer", "sceneId": scene.id, "layerType": "audio", "properties": properties }),
+            ]
+        }
+    };
+    apply_operations(doc, &ops, &ctx)
+        .map(|done| done.document)
+        .map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------- what the code is given
+
+struct Tape {
+    /// 16-bit left and right samples at `RATE`.
+    pcm: Vec<u8>,
+}
+
+fn read_inputs(
+    svc: &AgentService,
+    scene: &Scene,
+    inputs: &Value,
+) -> Result<BTreeMap<String, Tape>, String> {
+    let inputs = inputs
+        .as_object()
+        .ok_or("inputs is {name: layer or media}.")?;
+    let mut tapes = BTreeMap::new();
+    let mut whole = 0.0;
+    for (name, given) in inputs {
+        let wanted = given
+            .as_str()
+            .or_else(|| given.get("layer").and_then(Value::as_str))
+            .or_else(|| given.get("media").and_then(Value::as_str))
+            .ok_or_else(|| {
+                format!("inputs.{name} is a layer, a media file, or {{layer|media, from, to}}.")
+            })?;
+        let layer = (scene.layers.iter()).find(|l| l.id == wanted || l.name == wanted);
+        let (file, from, to) = match layer {
+            Some(layer) => (
+                crate::audio_measure::library_file(svc, layer),
+                layer.media_offset,
+                layer.media_offset + layer.media_duration.max(0.05),
+            ),
+            None => (media_file(svc, wanted), 0.0, MOST_SECONDS),
+        };
+        let file = file.ok_or_else(|| {
+            format!("inputs.{name}: no layer or media file \"{wanted}\" with sound.")
+        })?;
+        let number = |key: &str, or: f64| given.get(key).and_then(Value::as_f64).unwrap_or(or);
+        let (from, to) = (number("from", from).max(0.0), number("to", to));
+        let sound = kino_audio::decode_media_sound(&file, RATE)
+            .map_err(|e| format!("inputs.{name}: kino could not read the sound: {e}"))?
+            .ok_or_else(|| format!("inputs.{name}: \"{wanted}\" has no sound."))?;
+        let place = |t: f64| ((t * f64::from(RATE)) as usize).min(sound.left.len());
+        let (a, b) = (place(from), place(to));
+        if b <= a {
+            return Err(format!(
+                "inputs.{name}: nothing from {} to {} s; the file is {} s long.",
+                round(from),
+                round(to),
+                round(sound.left.len() as f64 / f64::from(RATE))
+            ));
+        }
+        whole += (b - a) as f64 / f64::from(RATE);
+        if whole > MOST_INPUT_SECONDS {
+            return Err(format!(
+                "The inputs are over {MOST_INPUT_SECONDS} s of sound; give from and to."
+            ));
+        }
+        let pcm = (sound.left[a..b].iter())
+            .zip(&sound.right[a..b])
+            .flat_map(|(l, r)| [*l, *r])
+            .flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes())
+            .collect();
+        tapes.insert(name.clone(), Tape { pcm });
+    }
+    Ok(tapes)
+}
+
+fn media_file(svc: &AgentService, wanted: &str) -> Option<PathBuf> {
+    let id = parse_media_source(wanted).map(|source| source.id);
+    let records = svc.media().read_all_records().ok()?;
+    let record = (records.iter()).find(|r| {
+        Some(&r.id) == id.as_ref()
+            || r.id == wanted
+            || r.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+    })?;
+    Some(svc.media().media_path(&record.id)).filter(|file| file.is_file())
+}
+
+/// Frames a second `watch` reads the picture at.
+const WATCH_FPS: f64 = 30.0;
+const WATCH_EDGE: u32 = 64;
+type Seen = [f32; 5];
+/// The last pictures read, so changing only the code draws nothing again.
+static WATCHED: Mutex<Vec<(String, Vec<Seen>)>> = Mutex::new(Vec::new());
+const WATCHED_KEPT: usize = 4;
+
+/// What the picture does at each frame of the sound: [light, motion, x, y, warm].
+async fn watched(
+    svc: &AgentService,
+    doc: &Document,
+    scene: &Scene,
+    watch: &Value,
+    at: f64,
+    dur: f64,
+) -> Result<Vec<Seen>, String> {
+    let only = match watch {
+        Value::Bool(_) => None,
+        Value::String(name) => Some(
+            (scene.layers.iter())
+                .find(|l| l.id == *name || l.name == *name)
+                .ok_or_else(|| format!("watch: no layer \"{name}\" in this scene."))?,
+        ),
+        _ => return Err("watch is true (the whole picture) or a layer.".into()),
+    };
+    let mut doc = doc.clone();
+    let mut scene = scene.clone();
+    scene.layers.retain(|l| l.layer_type != LayerType::Audio);
+    let hide: Vec<String> = match only {
+        Some(only) => (scene.layers.iter())
+            .filter(|l| l.id != only.id && !is_above(&scene, only, &l.id))
+            .map(|l| l.id.clone())
+            .collect(),
+        None => Vec::new(),
+    };
+    for kept in &mut doc.scenes {
+        if kept.id == scene.id {
+            *kept = scene.clone();
+        }
+    }
+    let text = serde_json::to_string(&(&doc.scenes, &hide, at, dur)).unwrap_or_default();
+    let key = format!("{:x}", Sha256::digest(text));
+    let lock = |work: &dyn Fn(&mut Vec<(String, Vec<Seen>)>) -> Option<Vec<Seen>>| {
+        WATCHED.lock().ok().and_then(|mut list| work(&mut list))
+    };
+    if let Some(seen) = lock(&|list| {
+        (list.iter())
+            .find(|(k, _)| *k == key)
+            .map(|(_, s)| s.clone())
+    }) {
+        return Ok(seen);
+    }
+    let media = StageMedia::new(svc.media());
+    let seen = tokio::task::spawn_blocking(move || {
+        let end = (at + dur).min(scene.duration);
+        let count = ((end - at) * WATCH_FPS).ceil().max(1.0) as usize;
+        let times: Vec<f64> = (0..count).map(|i| at + i as f64 / WATCH_FPS).collect();
+        crate::look::render_hidden(&media, &doc, &scene, &times, WATCH_EDGE, &hide)
+            .map(|frames| measure(&frames))
+            .map_err(|e| format!("watch could not draw the picture: {e}"))
+    })
+    .await
+    .map_err(|e| format!("watch stopped: {e}"))??;
+    lock(&|list| {
+        if list.len() >= WATCHED_KEPT {
+            list.remove(0);
+        }
+        list.push((key.clone(), seen.clone()));
+        None
+    });
+    Ok(seen)
+}
+
+/// Whether `id` is a group that holds `layer`.
+fn is_above(scene: &Scene, layer: &Layer, id: &str) -> bool {
+    let mut parent = layer.parent_id.clone();
+    for _ in 0..scene.layers.len() {
+        match parent {
+            Some(up) if up == id => return true,
+            Some(up) => {
+                parent = (scene.layers.iter())
+                    .find(|l| l.id == up)
+                    .and_then(|l| l.parent_id.clone());
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+fn measure(frames: &[kino_render_gpu::ffmpeg_pipe::RgbaFrameBuffer]) -> Vec<Seen> {
+    let mut seen: Vec<Seen> = Vec::with_capacity(frames.len());
+    let (mut x, mut y) = (0.5_f32, 0.5_f32);
+    for (i, frame) in frames.iter().enumerate() {
+        let old = &frames[i.saturating_sub(1)];
+        let (w, h) = (frame.width.max(1) as usize, frame.height.max(1) as usize);
+        let (mut light, mut warm, mut moved, mut mx, mut my) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let pixels = frame.data.as_chunks::<4>().0.iter();
+        for (n, (p, q)) in pixels.zip(old.data.as_chunks::<4>().0).enumerate() {
+            let of = |c: usize| f32::from(p[c]) / 255.0;
+            light += 0.2126 * of(0) + 0.7152 * of(1) + 0.0722 * of(2);
+            warm += of(0) - of(2);
+            let change = (0..3).map(|c| f32::from(p[c].abs_diff(q[c]))).sum::<f32>() / 765.0;
+            // Grain and rounding are not motion.
+            let change = (change - 0.02).max(0.0);
+            moved += change;
+            mx += change * (n % w) as f32;
+            my += change * (n / w) as f32;
+        }
+        let count = (w * h) as f32;
+        if moved > 0.0 {
+            (x, y) = (mx / moved / w as f32, my / moved / h as f32);
+        }
+        // A cut or a flash reads as 1; a small thing crossing the frame as about 0.1 to 0.3.
+        let motion = (moved / count * 8.0).min(1.0).sqrt();
+        seen.push([light / count, motion, x, y, warm / count]);
+    }
+    seen
+}
+
+/// The module the sandbox runs, and the line of it the agent's first line is on.
+fn script(
+    doc: &Document,
+    code: &str,
+    params: &Map<String, Value>,
+    tapes: &BTreeMap<String, Tape>,
+    picture: Option<&[Seen]>,
+    at: f64,
+    dur: f64,
+) -> (String, usize) {
+    let mut js = format!("const SR = {RATE}, DUR = {dur}, AT = {at};\n{KIT}");
+    let (mut beats, mut bars) = (Vec::new(), Vec::new());
+    if let Some(rhythm) = doc.rhythm.as_ref().filter(|r| r.bpm > 1.0) {
+        let beat = 60.0 / rhythm.bpm;
+        let first = ((at - rhythm.offset) / beat - 1e-6).ceil() as i64;
+        for n in first..first + 1000 {
+            let t = rhythm.offset + n as f64 * beat - at;
+            if t >= dur {
+                break;
+            }
+            beats.push(round(t));
+            if n.rem_euclid(4) == 0 {
+                bars.push(round(t));
+            }
+        }
+    }
+    let cues: Map<String, Value> = (doc.cues.iter().flatten())
+        .map(|cue| (cue.name.clone(), json!(round(cue.time - at))))
+        .collect();
+    let _ = writeln!(
+        js,
+        "const beats = {}, bars = {}, cues = {};",
+        json!(beats),
+        json!(bars),
+        json!(cues)
+    );
+    if let Some(seen) = picture {
+        let flat: Vec<f64> = (seen.iter().flatten())
+            .map(|v| (f64::from(*v) * 1e4).round() / 1e4)
+            .collect();
+        let _ = writeln!(
+            js,
+            "const __seen = new Float32Array({}), __frames = {};\n\
+             const pic = (t) => {{ const p = clamp(t * {WATCH_FPS}, 0, __frames - 1), i = floor(p), j = min(i + 1, __frames - 1), f = p - i, v = (k) => mix(__seen[i * 5 + k], __seen[j * 5 + k], f); return {{ light: v(0), motion: v(1), x: v(2), y: v(3), warm: v(4) }}; }};",
+            json!(flat),
+            seen.len()
+        );
+    }
+    // Given as arguments, so a param may be called what the kit calls something of its own.
+    let given: Vec<String> = (tapes.keys().cloned())
+        .chain(
+            params
+                .iter()
+                .map(|(name, value)| format!("{name} = {value}")),
+        )
+        .collect();
+    let _ = writeln!(js, "function __code({}) {{", given.join(", "));
+    let names: Vec<&String> = tapes.keys().collect();
+    let first_line = js.lines().count() + 1;
+    let _ = write!(
+        js,
+        "{code}\n;return {{ sound: typeof sound === \"function\" ? sound : null, sample: typeof sample === \"function\" ? sample : null }};\n}}\n\
+         const __names = {};\n{RUN}",
+        json!(names)
+    );
+    (js, first_line)
+}
+
+/// Runs the code and draws its samples: a first row that holds the peak, then left and right in
+/// turn, one 24-bit number per pixel.
+const RUN: &str = r#"
+function __tape(bytes) {
+  const pcm = new Int16Array(bytes), n = pcm.length >> 1, L = new Float32Array(n), R = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) { L[i] = pcm[i * 2] / 32768; R[i] = pcm[i * 2 + 1] / 32768; }
+  return tape(L, R);
+}
+export default function setup(layer) {
+  const g = layer.canvas.getContext("2d", { willReadFrequently: true });
+  return () => {
+    const { width, height } = layer.canvas, n = Math.round(DUR * SR);
+    const L = new Float32Array(n), R = new Float32Array(n);
+    try {
+      const made = __code(...__names.map((name) => __tape(layer.models[name])));
+      if (made.sound) made.sound(L, R);
+      else if (made.sample) {
+        for (let i = 0; i < n; i += 1) {
+          const v = made.sample(i / SR);
+          if (typeof v === "number") { L[i] = v; R[i] = v; } else { L[i] = v[0]; R[i] = v[1]; }
+        }
+      } else throw new Error("the code defines neither sample(t) nor sound(L, R)");
+    } catch (error) {
+      if (error && error.line) error.message += ` [line ${error.line}]`;
+      throw error;
+    }
+    let top = 0;
+    for (let i = 0; i < n; i += 1) {
+      if (!(Number.isFinite(L[i]) && Number.isFinite(R[i]))) throw new Error(`the sound is not a number from ${(i / SR).toFixed(3)} s on (a filter that blew up, or a division by 0)`);
+      top = Math.max(top, Math.abs(L[i]), Math.abs(R[i]));
+    }
+    const fit = top > 1 ? 1 / top : 1, end = Math.min(240, n);
+    for (let i = 0; i < end; i += 1) { L[n - 1 - i] *= i / end; R[n - 1 - i] *= i / end; }
+    const image = new ImageData(width, height), d = image.data;
+    const put = (p, v) => { d[p * 4] = v >> 16; d[p * 4 + 1] = (v >> 8) & 255; d[p * 4 + 2] = v & 255; };
+    for (let p = 3; p < d.length; p += 4) d[p] = 255;
+    put(0, Math.min(Math.round(top * 1000), 16777215));
+    for (let i = 0; i < n; i += 1) {
+      put(width + i * 2, Math.round((L[i] * fit + 1) * 8388607));
+      put(width + i * 2 + 1, Math.round((R[i] * fit + 1) * 8388607));
+    }
+    g.putImageData(image, 0, 0);
+  };
+}
+"#;
+
+/// The made samples, left and right in turn as 24-bit whole numbers, and the code's own peak.
+fn run(
+    script: String,
+    first_line: usize,
+    count: usize,
+    models: Vec<(String, Vec<u8>)>,
+) -> Result<(Vec<i32>, f64), String> {
+    let rows = 1 + (count * 2).div_ceil(ROW);
+    let drawn =
+        crate::script_frames::draw_once(script, (ROW as u32, rows as u32), models, LIMIT_MS)
+            .map_err(|said| plain(&said, first_line))?;
+    let value = |p: &[u8; 4]| (i32::from(p[0]) << 16) | (i32::from(p[1]) << 8) | i32::from(p[2]);
+    let pixels = drawn.rgba.as_chunks::<4>().0;
+    let loudest = f64::from(value(&pixels[0])) / 1000.0;
+    if loudest < 0.001 {
+        return Err("The code ran and the sound is silent.".into());
+    }
+    let samples = (pixels[ROW..].iter().take(count * 2))
+        .map(|p| value(p) - 8_388_607)
+        .collect();
+    Ok((samples, loudest))
+}
+
+/// The sandbox's words with the agent's own line numbers.
+fn plain(said: &str, first_line: usize) -> String {
+    let said = (said.trim_end_matches(" (draw)").trim_end_matches(" (load)"))
+        .trim_end_matches(" at 0.00 s");
+    let mut text = match said.rsplit_once(" [line ") {
+        Some((words, line)) => {
+            let line: usize = line.trim_end_matches(']').parse().unwrap_or(0);
+            if line >= first_line {
+                format!("{words} (line {} of the code)", line + 1 - first_line)
+            } else {
+                format!("{words} (in kino's kit, from a value the code gave it)")
+            }
+        }
+        None => said.to_string(),
+    };
+    if text.contains("did not") || text.contains("timed out") || text.contains("too long") {
+        text.push_str(
+            ". Do less per sample: make filters, modes and rooms once, outside sample(t).",
+        );
+    }
+    format!("make_sound: {text}")
+}
+
+// ------------------------------------------------------------- the file and what it sounds like
+
+async fn save(
+    svc: &AgentService,
+    doc: &Document,
+    name: &str,
+    key: &str,
+    samples: &[i32],
+) -> Result<MediaRecord, String> {
+    let bytes = samples.len() as u32 * 3;
+    let mut wav = Vec::with_capacity(44 + bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 6).to_le_bytes());
+    wav.extend_from_slice(b"\x06\0\x18\0data");
+    wav.extend_from_slice(&bytes.to_le_bytes());
+    for sample in samples {
+        wav.extend_from_slice(&sample.to_le_bytes()[..3]);
+    }
+    let folder = std::env::temp_dir().join(format!("kino-made-{}", uuid::Uuid::new_v4()));
+    let file = folder.join("sound.wav");
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&file, wav))
+        .map_err(|e| format!("The sound could not be written: {e}"))?;
+    let mut fields = Map::new();
+    fields.insert("soundKey".into(), json!(key));
+    fields.insert(
+        "credit".into(),
+        json!({ "source": "kino", "id": format!("made:{key}"), "title": name, "creator": "kino",
+            "page": "", "license": "made in this project",
+            "line": format!("\"{name}\" made in kino from code") }),
+    );
+    let made = Box::pin(crate::media_import::import_media_file_with(
+        svc.media(),
+        &file,
+        Some(&format!("{name}.wav")),
+        Some(doc.id.clone()),
+        fields,
+    ))
+    .await;
+    let _ = std::fs::remove_dir_all(&folder);
+    let record = made.map_err(|e| e.to_string())?.record;
+    svc.emit_event(json!({ "type": "media_imported", "projectId": doc.id, "media": &record }));
+    Ok(record)
+}
+
+/// What an agent that cannot listen needs to know: its level, what it resembles, when it hits,
+/// and how loud and how bright it is along the way.
+async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64) -> String {
+    let labels = if dur <= crate::sound_heard::HEARD_MAX_SECONDS {
+        crate::sound_heard::heard_file(&svc.config().data_dir, &file).await
+    } else {
+        None
+    };
+    let mut parts = vec![format!("{} s at {} s", round(dur), round(at))];
+    let clap = (labels.as_ref())
+        .and_then(|h| h["clap"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| Some(format!("{} {}", pair[0].as_str()?, pair[1])))
+        .collect::<Vec<_>>();
+    if !clap.is_empty() {
+        parts.push(format!("nearest sounds: {}", clap.join(", ")));
+    }
+    let measured = tokio::task::spawn_blocking(move || {
+        crate::audio_measure::decode_mono_at(&file, 24_000).map(|samples| course(&samples, at))
+    })
+    .await;
+    if let Ok(Ok(course)) = measured {
+        parts.push(course);
+    }
+    parts.join(" | ")
+}
+
+fn course(samples: &[f32], at: f64) -> String {
+    const HZ: usize = 24_000;
+    const TICK: usize = HZ / 100;
+    let db = |part: &[f32]| {
+        let power = part.iter().map(|v| v * v).sum::<f32>() / part.len().max(1) as f32;
+        (10.0 * power.max(1e-9).log10()).max(-90.0)
+    };
+    let levels: Vec<f32> = samples.chunks(TICK).map(db).collect();
+    let top = levels.iter().copied().fold(-90.0, f32::max);
+    // A hit: 9 dB up on the 40 ms before, near the loudest, and not within 80 ms of the last.
+    let mut hits: Vec<(usize, f32)> = Vec::new();
+    for (i, level) in levels.iter().enumerate() {
+        let before = levels[i.saturating_sub(4)..i]
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        let rise = if i == 0 { 90.0 } else { level - before };
+        if rise > 9.0 && *level > top - 24.0 && hits.last().is_none_or(|(last, _)| i > last + 8) {
+            hits.push((i, *level));
+        }
+    }
+    let many = hits.len();
+    hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+    hits.truncate(12);
+    hits.sort_by_key(|(i, _)| *i);
+    let when: Vec<String> = (hits.iter())
+        .map(|(i, _)| round(at + *i as f64 / 100.0).to_string())
+        .collect();
+    let mut out = if when.is_empty() {
+        "no sharp starts".to_string()
+    } else if many > when.len() {
+        format!("{many} sharp starts, the loudest at {} s", when.join(", "))
+    } else {
+        format!("sharp starts at {} s", when.join(", "))
+    };
+    let part = (samples.len().div_ceil(8)).max(TICK);
+    let along: Vec<String> = (samples.chunks(part).enumerate())
+        .map(|(i, part_of)| {
+            let from = round(at + (i * part) as f64 / HZ as f64);
+            let level = db(part_of).round();
+            let bright = kino_audio_plan::sfx::sound_features(part_of, HZ as f64)
+                .map_or(String::new(), |f| format!(" {} Hz", f.centroid));
+            format!("{from}: {level} dB{bright}")
+        })
+        .collect();
+    let _ = write!(out, " | level and brightness: {}", along.join(", "));
+    out
+}
+
+// ------------------------------------------------------------- small helpers
+
+async fn seconds_of(
+    at: &Value,
+    svc: &AgentService,
+    doc: &Document,
+    scene: &Scene,
+    fonts: Option<&FontRegistry>,
+) -> Result<f64, String> {
+    if let Some(seconds) = crate::translate::time_from_text(at).or(at.as_f64()) {
+        return Ok(seconds);
+    }
+    let state = (svc.agent_state().read(&doc.id).await).map_err(|e| e.to_string())?;
+    let codes = assign_codes(&state.codes, doc, &Default::default());
+    let resolver = RefResolver::new(doc, &codes);
+    crate::times::resolve_at(
+        at,
+        &crate::times::TimeLookup {
+            doc,
+            scene,
+            fonts: fonts.ok_or("make_sound needs the project's fonts.")?,
+            resolver: &resolver,
+            skip: Default::default(),
+        },
+    )
+}
+
+fn text(op: &Value, key: &str) -> Option<String> {
+    op.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|t| !t.is_empty())
+}
+
+fn round(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+fn is_word(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && (name.chars()).all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn kino_schema_name(layer: &Layer) -> String {
+    serde_json::to_value(layer.layer_type)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn made(code: &str, params: Value, picture: Option<&[Seen]>) -> Result<Vec<i32>, String> {
+        let doc = kino_schema::create_document();
+        let params = params.as_object().cloned().unwrap_or_default();
+        let tapes = BTreeMap::from([(
+            "bell".to_string(),
+            Tape {
+                pcm: (0..4800_i32)
+                    .flat_map(|n| [n as i16, -(n as i16)])
+                    .flat_map(i16::to_le_bytes)
+                    .collect(),
+            },
+        )]);
+        let models = vec![("bell".to_string(), tapes["bell"].pcm.clone())];
+        let (js, line) = script(&doc, code, &params, &tapes, picture, 0.0, 0.1);
+        run(js, line, 4800, models).map(|(samples, _)| samples)
+    }
+
+    #[test]
+    fn code_makes_the_samples_it_says_and_its_mistakes_name_the_line() {
+        if kino_platform::WkWebViewScriptHost::discover_binary(None).is_none() {
+            eprintln!("skipped: this build has no kino-script-host");
+            return;
+        }
+        // Every sample comes back to 24 bits, left and right apart, from a param and an input.
+        let ramp = "function sample(t) { return [t * 5 * note, -bell.left(t)]; }";
+        let samples = made(ramp, json!({ "note": 2 }), None).expect("a ramp");
+        for n in [10_usize, 1000, 4000] {
+            let left = f64::from(samples[n * 2]) / 8_388_607.0;
+            let right = f64::from(samples[n * 2 + 1]) / 8_388_607.0;
+            assert!((left - n as f64 / 4800.0).abs() < 1e-6, "{n}: {left}");
+            assert!((right + n as f64 / 32768.0).abs() < 1e-6, "{n}: {right}");
+        }
+        // The picture drives the sound: silent while nothing moves, then as loud as the motion.
+        let seen = [[0.0; 5], [0.0; 5], [0.0; 5], [0.0, 0.8, 0.5, 0.5, 0.0]];
+        let samples = made(
+            "function sample(t) { return pic(t).motion; }",
+            json!({}),
+            Some(&seen),
+        )
+        .expect("motion");
+        assert_eq!(samples[2000], 0);
+        assert!(samples[2 * 4000] > 2_000_000, "{}", samples[8000]);
+
+        let wrong = made(
+            "const a = 1;\nfunction sample(t) {\n  return missing(t);\n}",
+            json!({}),
+            None,
+        );
+        let said = wrong.expect_err("an unknown function");
+        assert!(
+            said.contains("missing") && said.contains("line 3 of the code"),
+            "{said}"
+        );
+        let blown = made(
+            "function sample(t) { return t > 0.05 ? 0 / 0 : 0.1; }",
+            json!({}),
+            None,
+        );
+        assert!(blown.expect_err("not a number").contains("from 0.050 s on"));
+        let silent = made("function sample(t) { return 0; }", json!({}), None);
+        assert!(silent.expect_err("silence").contains("silent"));
+    }
+}

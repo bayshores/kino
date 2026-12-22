@@ -127,7 +127,7 @@ fn plain_seconds(value: &Value) -> Option<f64> {
 
 /// "after:Title+0.2" with the layer or animation name turned into its ID, so the time resolves
 /// against the document as it is when the op runs.
-fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
+pub(crate) fn at_with_ids(value: &Value, resolver: &RefResolver) -> Value {
     let Some((how, name)) = value.as_str().and_then(|w| w.trim().split_once(':')) else {
         return value.clone();
     };

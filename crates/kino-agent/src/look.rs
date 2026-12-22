@@ -147,6 +147,29 @@ pub(crate) fn render_times(
     Ok((frames, w, h))
 }
 
+/// The scene at `times`, small, without the layers in `hide`.
+pub(crate) fn render_hidden(
+    media: &StageMedia,
+    doc: &Document,
+    scene: &Scene,
+    times: &[f64],
+    long_edge: u32,
+    hide: &[String],
+) -> Result<Vec<RgbaFrameBuffer>, RenderError> {
+    let opts = RenderFrameOptions {
+        fps: doc.fps.map(|r| r.as_f64()).unwrap_or(30.0),
+        hide: hide.to_vec(),
+        ..RenderFrameOptions::default()
+    };
+    let mut comp = media.compositor(doc)?;
+    let mut renderer =
+        CompositorFrameRenderer::new(&mut comp, doc, scene.id.clone(), opts, Some(media));
+    times
+        .iter()
+        .map(|&t| render_single_frame(&mut renderer, t, scene.width, scene.height, long_edge))
+        .collect()
+}
+
 /// Each `(time, long edge)` drawn in order with one renderer (look versus draws its rows at the
 /// tile size and again at 640 px for the softness and accent lines).
 pub(crate) fn render_sized(

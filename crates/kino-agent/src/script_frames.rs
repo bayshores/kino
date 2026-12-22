@@ -154,8 +154,10 @@ pub(crate) fn draw(
                 .iter()
                 .map(|(key, path, ..)| (key.clone(), path.clone()))
                 .collect(),
+            bytes: Vec::new(),
         },
         frame,
+        limit_ms: None,
         reply,
     };
     host_thread()?
@@ -174,6 +176,37 @@ pub(crate) fn draw(
     };
     cache().put(frame_key, &picture);
     Ok(picture)
+}
+
+/// One picture of a script that is no layer (`make_sound` reads its samples from it), with its
+/// files' bytes and its own time limit. Not kept.
+pub(crate) fn draw_once(
+    script: String,
+    (width, height): (u32, u32),
+    bytes: Vec<(String, Vec<u8>)>,
+    limit_ms: u64,
+) -> Result<DrawFrameResult, String> {
+    let mut hash = DefaultHasher::new();
+    (&script, width, height, &bytes).hash(&mut hash);
+    let (reply, answer) = mpsc::sync_channel(1);
+    let job = Job {
+        mount_key: hash.finish(),
+        mount: MountSpec {
+            script,
+            width: f64::from(width),
+            height: f64::from(height),
+            pixel_ratio: 1.0,
+            name: String::new(),
+            files: Vec::new(),
+            bytes,
+        },
+        frame: json!({ "time": 0, "duration": 0, "width": width, "height": height }),
+        limit_ms: Some(limit_ms),
+        reply,
+    };
+    let stopped = || "the script host stopped".to_string();
+    host_thread()?.send(job).map_err(|_| stopped())?;
+    answer.recv().map_err(|_| stopped())?
 }
 
 // ------------------------------------------------------------- whether a script layer's picture changes
@@ -443,6 +476,8 @@ struct MountSpec {
     pixel_ratio: f64,
     name: String,
     files: Vec<(String, PathBuf)>,
+    /// Files given as bytes already read.
+    bytes: Vec<(String, Vec<u8>)>,
 }
 
 impl MountSpec {
@@ -456,6 +491,7 @@ impl MountSpec {
                 .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
             request.models.insert(key, bytes);
         }
+        request.models.extend(self.bytes);
         Ok(request)
     }
 }
@@ -464,6 +500,8 @@ struct Job {
     mount_key: u64,
     mount: MountSpec,
     frame: Value,
+    /// How long loading and one draw may take, when not the usual few seconds.
+    limit_ms: Option<u64>,
     reply: SyncSender<Result<DrawFrameResult, String>>,
 }
 
@@ -541,9 +579,12 @@ fn serve(jobs: &mpsc::Receiver<Job>, config: ScriptHostConfig) {
                     break;
                 };
                 let made = match spec.request() {
-                    Ok(made) => runtime
-                        .block_on(host.mount(made))
-                        .map_err(|e| said(e, None)),
+                    Ok(mut made) => {
+                        made.setup_ms = job.limit_ms;
+                        runtime
+                            .block_on(host.mount(made))
+                            .map_err(|e| said(e, None))
+                    }
                     Err(error) => Err(error),
                 };
                 if let Err(reason) = made {
@@ -553,8 +594,10 @@ fn serve(jobs: &mpsc::Receiver<Job>, config: ScriptHostConfig) {
                 }
                 mounted = Some(job.mount_key);
             }
+            let mut ask = draw_request(&job.frame, time);
+            ask.draw_ms = job.limit_ms;
             drawn = runtime
-                .block_on(host.draw(draw_request(&job.frame, time)))
+                .block_on(host.draw(ask))
                 .map_err(|e| said(e, Some(time)));
             if drawn.is_ok() {
                 break;
