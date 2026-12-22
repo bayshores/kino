@@ -8,6 +8,7 @@ people can see or do. Programmers' notes go in CHANGELOG.md.
 ## 2026-12-21
 
 - Slower, softer moves for pages, panels and Settings.
+- New, narrower letters across the whole app.
 
 ## 2026-12-20
 

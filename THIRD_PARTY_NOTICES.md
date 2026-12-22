@@ -73,11 +73,14 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
 All bundled and built-in catalog fonts are licensed under the **SIL Open Font License 1.1
 (OFL-1.1)**:
 
-- **Plus Jakarta Sans** (SIL OFL-1.1, Copyright 2020 The Plus Jakarta Sans Project Authors): bundled
-  display typeface of the native app; full license text in `crates/kino-ui/fonts/PlusJakartaSans-OFL.txt`.
-- **DM Mono** (SIL OFL-1.1): bundled UI monospace typeface; full license text in
+- **IBM Plex Sans Condensed** (SIL OFL-1.1, Copyright 2017 IBM Corp. with Reserved Font Name
+  "Plex"): interface typeface of the native app, unchanged files; full license text in
+  `crates/kino-ui/fonts/IBMPlexSansCondensed-OFL.txt`.
+- **Plus Jakarta Sans** (SIL OFL-1.1, Copyright 2020 The Plus Jakarta Sans Project Authors): render
+  test font; full license text in `crates/kino-ui/fonts/PlusJakartaSans-OFL.txt`.
+- **DM Mono** (SIL OFL-1.1): render test font; full license text in
   `crates/kino-ui/fonts/DMMono-OFL.txt`.
-- **JetBrains Mono** (SIL OFL-1.1): bundled UI code and timecode typeface; full license text in
+- **JetBrains Mono** (SIL OFL-1.1): bundled code typeface; full license text in
   `crates/kino-ui/fonts/JetBrainsMono-OFL.txt`.
 - **Inter**, **Montserrat**, and **Noto Serif** (SIL OFL-1.1): bundled project fonts; full license
   texts in [assets/fonts/README.md](assets/fonts/README.md), `assets/fonts/OFL.txt`,

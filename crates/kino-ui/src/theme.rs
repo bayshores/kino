@@ -9,25 +9,23 @@ use std::collections::HashSet;
 use gpui::{App, Hsla, SharedString, hsla, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
-/// Canonical family names registered from bundled `.ttf` files.
-pub const FONT_DISPLAY: &str = "Plus Jakarta Sans";
-pub const FONT_MONO: &str = "DM Mono";
+/// The app's one interface family. Its digits all share one width, so times line up without a
+/// monospace face; `FONT_CODE_MONO` is for code only.
+pub const FONT_UI_SANS: &str = "IBM Plex Sans Condensed";
+pub const FONT_DISPLAY: &str = FONT_UI_SANS;
+/// Times, sizes and other figures.
+pub const FONT_MONO: &str = FONT_UI_SANS;
 pub const FONT_CODE_MONO: &str = "JetBrains Mono";
-pub const FONT_UI_SANS: &str = "Inter";
 
 // Fixed-weight faces: the text system does not pick a weight out of a variable font.
-const PLUS_JAKARTA_500_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Medium.ttf");
-const PLUS_JAKARTA_600_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-SemiBold.ttf");
-const PLUS_JAKARTA_700_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Bold.ttf");
-const PLUS_JAKARTA_800_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-ExtraBold.ttf");
-const INTER_400_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
-const INTER_400_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400-italic.ttf");
-const INTER_500_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
-const INTER_600_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
-const INTER_600_ITALIC_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600-italic.ttf");
-const INTER_700_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
-const DM_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/DMMono-Regular.ttf");
-const DM_MONO_MEDIUM_TTF: &[u8] = include_bytes!("../fonts/DMMono-Medium.ttf");
+const PLEX_CONDENSED_400_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Regular.ttf");
+const PLEX_CONDENSED_400_ITALIC_TTF: &[u8] =
+    include_bytes!("../fonts/IBMPlexSansCondensed-Italic.ttf");
+const PLEX_CONDENSED_500_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Medium.ttf");
+const PLEX_CONDENSED_600_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-SemiBold.ttf");
+const PLEX_CONDENSED_600_ITALIC_TTF: &[u8] =
+    include_bytes!("../fonts/IBMPlexSansCondensed-SemiBoldItalic.ttf");
+const PLEX_CONDENSED_700_TTF: &[u8] = include_bytes!("../fonts/IBMPlexSansCondensed-Bold.ttf");
 const JETBRAINS_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
 const JETBRAINS_MONO_BOLD_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Bold.ttf");
 
@@ -53,26 +51,21 @@ impl Default for BundledFonts {
     }
 }
 
-/// Registers the bundled `.ttf` fonts (`Plus Jakarta Sans` for titles and labels, `Inter` for
-/// body text, `DM Mono` and `JetBrains Mono` for code) into GPUI's `TextSystem`.
+/// Registers the bundled `.ttf` fonts (`IBM Plex Sans Condensed` for all interface text,
+/// `JetBrains Mono` for code) into GPUI's `TextSystem`. A glyph neither has (such as the Command
+/// key sign) falls back to a system font.
 ///
 /// Safe to call once on app startup (and in headless snapshot tests).
 pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
     let before: HashSet<String> = cx.text_system().all_font_names().into_iter().collect();
 
     let faces = vec![
-        Cow::Borrowed(PLUS_JAKARTA_500_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_600_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_700_TTF),
-        Cow::Borrowed(PLUS_JAKARTA_800_TTF),
-        Cow::Borrowed(INTER_400_TTF),
-        Cow::Borrowed(INTER_400_ITALIC_TTF),
-        Cow::Borrowed(INTER_500_TTF),
-        Cow::Borrowed(INTER_600_TTF),
-        Cow::Borrowed(INTER_600_ITALIC_TTF),
-        Cow::Borrowed(INTER_700_TTF),
-        Cow::Borrowed(DM_MONO_REGULAR_TTF),
-        Cow::Borrowed(DM_MONO_MEDIUM_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_400_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_400_ITALIC_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_500_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_600_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_600_ITALIC_TTF),
+        Cow::Borrowed(PLEX_CONDENSED_700_TTF),
         Cow::Borrowed(JETBRAINS_MONO_REGULAR_TTF),
         Cow::Borrowed(JETBRAINS_MONO_BOLD_TTF),
     ];
@@ -89,11 +82,12 @@ pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
         .collect();
     registered_families.sort();
 
+    let ui_sans = resolve_font_name(&after, FONT_UI_SANS, "IBM Plex Sans Cond");
     BundledFonts {
-        display: resolve_font_name(&after, FONT_DISPLAY, "Plus Jakarta"),
-        mono: resolve_font_name(&after, FONT_MONO, "DM Mono"),
+        display: ui_sans.clone(),
+        mono: ui_sans.clone(),
         code_mono: resolve_font_name(&after, FONT_CODE_MONO, "JetBrains Mono"),
-        ui_sans: resolve_font_name(&after, FONT_UI_SANS, "Inter"),
+        ui_sans,
         registered_families,
     }
 }

@@ -273,7 +273,7 @@ notifications.
 
 ### 5.10 Visual system
 
-Dark and Light themes with zero purple, bundled typefaces (`Plus Jakarta Sans`, `Inter`, `DM Mono`,
+Dark and Light themes with zero purple, bundled typefaces (`IBM Plex Sans Condensed`,
 and `JetBrains Mono`), and WCAG AA contrast tokens centralized in `crates/kino-ui/src/theme.rs`
 (backgrounds `bg0`, `well`, `bg1`, `bg2`; inks `fg0`, `fg_mid`, `fg1`, `fg2`; accents `yellow`,
 `accent`, `ok`, `err`, plus fixed `on_yellow` and `on_who` inks). Full layout and visual tokens:

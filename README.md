@@ -199,7 +199,8 @@ piece names its source file.
 ## License
 
 [AGPL-3.0-only](LICENSE). Full third-party license notices and source pointers live in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Plus Jakarta Sans,
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif,
+IBM Plex Sans Condensed, Plus Jakarta Sans,
 DM Mono, JetBrains Mono, Unbounded, and Bodoni Moda keep their SIL Open Font Licenses
 ([assets/fonts](assets/fonts/README.md), [assets/licenses/Unbounded-OFL.txt](assets/licenses/Unbounded-OFL.txt),
 [assets/licenses/BodoniModa-OFL.txt](assets/licenses/BodoniModa-OFL.txt)).

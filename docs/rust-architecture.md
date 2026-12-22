@@ -77,7 +77,7 @@ JavaScript reference lives at git tag `archive/js-reference`).
 ### Layer 5: Native Desktop App (2 crates)
 
 - **`kino-ui`**: Builds the macOS interface in GPUI with shared sizing tokens, bundled typefaces
-  (`Plus Jakarta Sans`, `DM Mono`, `JetBrains Mono`), Dark and Light themes, and an offscreen
+  (`IBM Plex Sans Condensed`, `JetBrains Mono` for code), Dark and Light themes, and an offscreen
   Metal PNG snapshot test harness.
 - **`kino-app`**: Combines the GUI, embedded local server, CLI, and MCP server into one binary.
 

@@ -2245,7 +2245,7 @@ pub fn setting_row(
         .child(div().flex_shrink_0().child(control))
 }
 
-/// Compact status chip using `DM Mono` (`11px`). Styled as refined frosted crystal pills.
+/// Compact status chip (`11px`). Styled as refined frosted crystal pills.
 pub fn badge_chip(
     label: impl Into<SharedString>,
     tone: ChipTone,
