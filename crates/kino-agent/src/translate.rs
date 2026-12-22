@@ -1466,6 +1466,16 @@ fn declare_made(
             resolver.declare_layer(id, scene, name);
         }
     } else if let Some(id) = chosen(obj, "groupId") {
+        for layer in obj
+            .get("layerIds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(layer) = layer.as_str() {
+                resolver.put_in_group(layer, Some(&id));
+            }
+        }
         resolver.declare_layer(id, scene, name.unwrap_or_else(|| "Group".to_string()));
     }
 }
@@ -1957,8 +1967,14 @@ pub fn translate_operations_all(
     let mut errors: Vec<TranslationError> = Vec::new();
     // The cut_outs of this edit so far, so a move reuses one instead of cutting the same clip twice.
     let mut cutouts = crate::move_cutout::EditCutouts::default();
+    let edit_scene = resolver.looked_in().map(String::from);
 
     for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
+        // An op that names its scene has its other names looked up there first.
+        let own_scene = (raw_op.get("scene").or_else(|| raw_op.get("sceneId")))
+            .and_then(Value::as_str)
+            .and_then(|raw| resolver.resolve(raw, RefKind::Scene).ok());
+        resolver.look_in(own_scene.or_else(|| edit_scene.clone()));
         let made = crate::stage_op::with_its_layer(raw_op, resolver);
         let raw_list = made
             .as_ref()
@@ -1990,6 +2006,7 @@ pub fn translate_operations_all(
         }
     }
 
+    resolver.look_in(edit_scene);
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -2756,6 +2773,8 @@ fn translate_one_op(
                 .unwrap_or_default();
             if !lid.is_empty() {
                 resolver.declare_layer(lid.clone(), sid.clone(), lname);
+                let group = obj.get("properties").and_then(|p| p["parentId"].as_str());
+                resolver.put_in_group(&lid, group);
             }
             if let Some(kind) = obj.get("layerType").and_then(Value::as_str) {
                 cutouts.added(&lid, kind);
@@ -2811,6 +2830,12 @@ fn translate_one_op(
                     .and_then(Value::as_str),
             ) {
                 resolver.rename(RefKind::Layer, lid, new_name);
+            }
+            if let (Some(lid), Some(group)) = (
+                obj.get("layerId").and_then(Value::as_str),
+                obj.get("properties").and_then(|p| p.get("parentId")),
+            ) {
+                resolver.put_in_group(lid, group.as_str());
             }
         }
         "update_scene" => {

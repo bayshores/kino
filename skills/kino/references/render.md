@@ -16,7 +16,9 @@ render wrote, unchanged since, is replaced. Any other file there asks the person
 - `from` and `to` select one draft video's scene-clock interval. Give both, within the scene,
   with normal playback and no `options.duration`. The interval snaps outward to whole frames;
   replies include the actual `range`. Pictures and sound preserve their original timing;
-  caption sidecars start at zero. Final renders and non-video formats reject ranges.
+  caption sidecars start at zero. With `quality:"final"` a range of up to 5 s is an excerpt at
+  final quality: a look at the quality, not the film, so the film's gates do not run, and the
+  receipt and the file name (`cut-excerpt-1.5s-3s.mp4`) say excerpt. Non-video formats reject ranges.
 - Excerpts skip rendering the rest of the movie. Repeating an unchanged excerpt reuses its
   checked export. A changed scene invalidates that file cache, including edits outside the range.
   Export the complete draft or final after approving excerpts, to check joins and audio.
@@ -32,8 +34,8 @@ render wrote, unchanged since, is replaced. Any other file there asks the person
   and critic are advice: their lines come on the receipt.
 - `quality:"draft"` is half each scene dimension by default (even video sizes) at 30fps; `fps`
   sets another rate up to 30 (the footage's 24 or 25). `width` and `height` (a box the picture
-  fits) or `size:"720p"` draw it at that size, up to the scene's, and it stays a draft (30fps or
-  less, no blur or dither, `-draft-` file name); `size` wins over `width`. They work in `options`
+  fits) or `size` (`"720p"`, `"1080p"`, `"4k"`, `"1280x720"` or `"full"`) draw it at that size, up to
+  the scene's, and it stays a draft (30fps or less, no blur or dither); `size` wins over `width`. They work in `options`
   or beside quality: `kino render quality=draft width=1920 height=1080`. The receipts name the size.
   `quality:"final"` uses full dimensions and `fps` (default 30; 23.976, 29.97 and 59.94 for
   editing apps and broadcast, or `options:{fps:"30000/1001"}`), `motionBlur:0.5` (two shutter

@@ -1569,7 +1569,12 @@ fn board_list(
                 .all(|e| e.as_str().is_some_and(|s| !s.trim().is_empty()))
     });
     let Some(items) = items else {
-        p.add(rule);
+        let sent = value.as_array().map_or(0, Vec::len);
+        if sent > count {
+            p.add(format!("{rule} You sent {sent}."));
+        } else {
+            p.add(rule);
+        }
         return Vec::new();
     };
     let texts: Vec<String> = items
@@ -1805,6 +1810,29 @@ fn board_more(
         .as_array()
         .filter(|l| !l.is_empty() && l.len() <= MAX_MORE && l.iter().all(ok));
     let Some(lines) = lines else {
+        // Too long is said with its length; the form is said for everything else.
+        let sent = value.as_array().map(Vec::as_slice).unwrap_or_default();
+        let long: Vec<String> = sent
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| {
+                let length = line["text"].as_str()?.trim().chars().count();
+                (length > MAX_TEXT).then(|| {
+                    format!("{place} text.more[{i}] is {length} characters, limit {MAX_TEXT}.")
+                })
+            })
+            .collect();
+        if !long.is_empty() {
+            long.into_iter().for_each(|line| p.add(line));
+            return None;
+        }
+        if sent.len() > MAX_MORE {
+            p.add(format!(
+                "{place} text.more has {} texts, limit {MAX_MORE}.",
+                sent.len()
+            ));
+            return None;
+        }
         p.add(format!("{place} text.more is 1 to {MAX_MORE} more texts, each {{text (up to {MAX_TEXT} characters), size (pixels), y (center, % from the top), family?, weight?, fill?}}: what is left out is the first text's."));
         return None;
     };
@@ -2108,7 +2136,12 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
             })
             .collect();
         let reason = given["none"].as_str().map(str::trim).unwrap_or("");
-        if reason.is_empty() || reason.chars().count() > MAX_WHY {
+        let length = reason.chars().count();
+        if length > MAX_WHY {
+            problems.push(format!(
+                "{path}.none is {length} characters, limit {MAX_WHY}: one line."
+            ));
+        } else if reason.is_empty() {
             problems.push(format!("{path}.none is the reason the shot has no designed move (1 to {MAX_WHY} characters)."));
         }
         return problems;
@@ -2142,7 +2175,12 @@ fn move_problems(value: &Value, path: &str, names: &[String]) -> Vec<String> {
             ));
         }
         let words = own.as_str().map(str::trim).unwrap_or("");
-        if words.split_whitespace().count() < 3 || words.chars().count() > MAX_OWN {
+        let length = words.chars().count();
+        if length > MAX_OWN {
+            problems.push(format!(
+                "{path}.own is {length} characters, limit {MAX_OWN}: what happens and what it is made of."
+            ));
+        } else if words.split_whitespace().count() < 3 {
             problems.push(format!(
                 "{path}.own says what happens and what it is made of, 3 words to {MAX_OWN} characters (\"the title is wax and the flame in the clip melts it\")."
             ));
@@ -2566,7 +2604,12 @@ fn board_shot(
     let alts = shot.get("alts").cloned().unwrap_or(json!([]));
     let list = alts.as_array().cloned().unwrap_or_default();
     if !alts.is_array() || list.len() > MAX_ALTS {
-        p.add(format!("shot {n} alts is a list of at most {MAX_ALTS} options {{media?, in?, crop?, subject?, why}}."));
+        let sent = if list.len() > MAX_ALTS {
+            format!(" You sent {}.", list.len())
+        } else {
+            String::new()
+        };
+        p.add(format!("shot {n} alts is a list of at most {MAX_ALTS} options {{media?, in?, crop?, subject?, why}}.{sent}"));
     }
     let mut options = Vec::new();
     for (index, alt) in list.iter().enumerate() {
@@ -2999,7 +3042,10 @@ fn save_board(
         &mut p,
     );
     if !sent.is_some_and(|s| !s.is_empty() && s.len() <= MAX_SHOTS) {
-        p.add(format!("shots is a list of 1 to {MAX_SHOTS} shots."));
+        p.add(format!(
+            "shots is a list of 1 to {MAX_SHOTS} shots. You sent {}.",
+            sent.map_or(0, |s| s.len())
+        ));
     }
     let mut shots: Vec<Map<String, Value>> = Vec::new();
     for (index, shot) in sent_shots.iter().enumerate() {
@@ -4381,6 +4427,16 @@ async fn build(
 mod tests {
     use super::*;
     use kino_schema::Rhythm;
+
+    #[test]
+    fn a_text_that_is_too_long_says_its_length_and_the_limit() {
+        for (field, limit) in [("none", MAX_WHY), ("own", MAX_OWN)] {
+            let value = json!({ "kind": "drawn", field: "ab ".repeat(100) + &"x".repeat(100) });
+            let said = move_problems(&value, "shots[0].move", &[]).join(" ");
+            let want = format!("{field} is 400 characters, limit {limit}");
+            assert!(said.contains(&want), "{said}");
+        }
+    }
 
     #[test]
     fn minimal_board_shots_compute_sequential_and_rhythm_cues_and_keep_full_shots() {

@@ -265,8 +265,12 @@ fn require_trimmed_text(value: Option<&Value>, path: &str, limit: usize) -> Resu
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{path} must be text of 1 to {limit} characters."))?;
     let trimmed = s.trim();
-    if trimmed.is_empty() || s.len() > limit {
+    if trimmed.is_empty() {
         return Err(format!("{path} must be text of 1 to {limit} characters."));
+    }
+    let length = trimmed.chars().count();
+    if length > limit {
+        return Err(format!("{path} is {length} characters, limit {limit}."));
     }
     Ok(trimmed.to_string())
 }

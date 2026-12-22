@@ -276,8 +276,12 @@ impl<'a> LookAt<'a> {
     }
 
     fn resolve(&self, raw: &str, kind: RefKind) -> Result<String, AgentError> {
-        RefResolver::new(self.doc, self.codes)
-            .resolve(raw, kind)
+        let resolver = RefResolver::new(self.doc, self.codes);
+        let near = (self.text("scene").or_else(|| self.text("sceneId")))
+            .and_then(|scene| resolver.resolve(scene, RefKind::Scene).ok())
+            .unwrap_or_default();
+        resolver
+            .resolve_near(&near, raw, kind)
             .map_err(|e| AgentError::NotFound(e.message))
     }
 

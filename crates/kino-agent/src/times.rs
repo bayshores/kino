@@ -156,7 +156,7 @@ fn named_window(name: &str, look: &TimeLookup) -> Result<(f64, f64), String> {
         return found;
     }
     for kind in [RefKind::Animation, RefKind::Layer] {
-        if let Ok(id) = look.resolver.resolve(name, kind)
+        if let Ok(id) = look.resolver.resolve_near(&look.scene.id, name, kind)
             && let Some(found) = window_of_id(&id, look)
         {
             return found;

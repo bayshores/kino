@@ -3,7 +3,7 @@
 //! document through the clipboard's own copy and paste, so ids are fresh and components, media and
 //! fonts come along. `edit` saves the result like any other op.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use kino_ops::{
     CLIPBOARD_FORMAT, CLIPBOARD_VERSION, ClipboardEnvelope, OperationContext, apply_operations,
@@ -202,6 +202,9 @@ pub fn prepare(
     if op_type == "split_layer" || op_type == "duplicate_layers" {
         name_copies(obj, &op_type, resolver);
     }
+    if op_type == "copy_layers" || op_type == "use_piece" {
+        name_brought(obj, resolver);
+    }
     // The first layer an SVG makes carries the given name: its id is chosen here so later ops of
     // the same edit can use it.
     if op_type == "import_svg"
@@ -313,6 +316,132 @@ fn name_copies(obj: &mut Map<String, Value>, op_type: &str, resolver: &mut RefRe
     obj.insert("copies".into(), json!(copies));
 }
 
+/// What a copy from another project or a saved piece brings, as `[source id, name]` pairs in
+/// `brings`: only its file says so, and translate reads no files. One that cannot be read is left
+/// as it is, so apply says what is wrong.
+pub async fn read_sources(svc: &AgentService, doc: &Document, ops: &mut [Value]) {
+    for op in ops {
+        let kind = op.get("op").or_else(|| op.get("type"));
+        let envelope = match kind.and_then(Value::as_str) {
+            Some("use_piece") => text(op, "piece")
+                .and_then(|name| svc.pieces().find(&name).ok())
+                .and_then(|stored| serde_json::from_value(stored.piece.envelope).ok()),
+            Some("copy_layers") => copied_from_elsewhere(svc, doc, op).await,
+            _ => continue,
+        };
+        let new_name = text(op, "name");
+        let Some(fields) = op.as_object_mut() else {
+            continue;
+        };
+        fields.remove("brings");
+        if let Some(ClipboardEnvelope::Layers { layers, roots, .. }) = envelope {
+            let brings: Vec<Value> = (layers.iter())
+                .map(|layer| {
+                    let renamed =
+                        (new_name.as_ref()).filter(|_| roots.len() == 1 && roots[0].id == layer.id);
+                    json!([layer.id, renamed.unwrap_or(&layer.name)])
+                })
+                .collect();
+            fields.insert("brings".into(), json!(brings));
+        }
+    }
+}
+
+/// The layers a copy_layers takes from another project; `None` for a copy inside this one.
+async fn copied_from_elsewhere(
+    svc: &AgentService,
+    doc: &Document,
+    op: &Value,
+) -> Option<ClipboardEnvelope> {
+    let source = source_document(svc, doc, Some(op.get("fromProject")?.as_str()?))
+        .await
+        .ok()
+        .filter(|source| source.id != doc.id)?;
+    let state = svc.agent_state().read(&source.id).await.ok()?;
+    let codes = assign_codes(&state.codes, &source, &Default::default());
+    let mut resolver = RefResolver::new(&source, &codes);
+    let given = (op.get("layers").or_else(|| op.get("layerIds")))
+        .or_else(|| op.get("sourceLayers"))
+        .or_else(|| op.get("layer"));
+    let (scene, ids) = source_layers(&mut resolver, text(op, "fromScene"), strings(given)).ok()?;
+    copy_layers(&source, &scene?, &ids).ok()
+}
+
+/// The source layers of a copy, looked up in the scene it copies from, and that scene.
+fn source_layers(
+    resolver: &mut RefResolver,
+    from_scene: Option<String>,
+    named: Vec<String>,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let from = from_scene
+        .map(|raw| resolver.resolve(&raw, RefKind::Scene))
+        .transpose()
+        .map_err(|e| e.message)?;
+    // The scene of the op is where the copy goes, never where its layers are looked up.
+    let target = resolver.looked_in().map(str::to_string);
+    resolver.look_in(from.clone());
+    let ids: Result<Vec<String>, String> = (named.iter())
+        .map(|raw| resolver.resolve(raw, RefKind::Layer).map_err(|e| e.message))
+        .collect();
+    resolver.look_in(target);
+    let ids = ids?;
+    let own = (ids.first()).and_then(|id| resolver.scene_of_layer(id).map(str::to_string));
+    Ok((from.or(own), ids))
+}
+
+/// Chooses the ids of the layers a copy_layers or use_piece brings and declares them in the scene
+/// it lands in, so later ops of the same edit can name them there.
+fn name_brought(obj: &mut Map<String, Value>, resolver: &mut RefResolver) {
+    let brought = obj.remove("brings");
+    let mut layers: Vec<(String, String)> = (brought.iter())
+        .flat_map(|list| list.as_array().into_iter().flatten())
+        .filter_map(|pair| Some((pair[0].as_str()?.into(), pair[1].as_str()?.into())))
+        .collect();
+    if brought.is_none()
+        && obj.contains_key("sourceLayers")
+        && let from = obj.get("fromScene").and_then(Value::as_str)
+        && let Ok((_, ids)) = source_layers(
+            resolver,
+            from.map(str::to_string),
+            strings(obj.get("sourceLayers")),
+        )
+    {
+        for id in &ids {
+            let inside = resolver.layers_inside(id);
+            for id in std::iter::once(id).chain(&inside) {
+                if let Some(name) = resolver.layer_name(id) {
+                    layers.push((id.clone(), name.to_string()));
+                }
+            }
+        }
+        obj.insert("sourceLayers".into(), json!(ids));
+    }
+    let Some(scene) = text(&Value::Object(obj.clone()), "sceneId") else {
+        return;
+    };
+    // Layers that replace others keep the replaced ones' ids and names.
+    if !strings(obj.get("replaceLayers")).is_empty() {
+        return;
+    }
+    let mut copies = Map::new();
+    for (source, name) in layers {
+        if !copies.contains_key(&source) {
+            let id = uuid::Uuid::new_v4().to_string();
+            resolver.declare_layer(id.clone(), scene.clone(), name);
+            copies.insert(source, json!(id));
+        }
+    }
+    obj.insert("copyIds".into(), Value::Object(copies));
+}
+
+/// The ids `name_brought` chose, by source id.
+fn chosen_ids(op: &Value) -> HashMap<String, String> {
+    (op.get("copyIds").and_then(Value::as_object).into_iter())
+        .flatten()
+        .filter_map(|(source, id)| Some((source.clone(), id.as_str()?.to_string())))
+        .collect()
+}
+
 /// An item by id, or by a name only one item has.
 fn named<'a, T>(
     items: &'a [T],
@@ -386,7 +515,7 @@ pub async fn apply(
                 .await
                 .map_err(|e| e.to_string())?;
             let codes = assign_codes(&state.codes, &source, &Default::default());
-            let resolver = RefResolver::new(&source, &codes);
+            let mut resolver = RefResolver::new(&source, &codes);
             let mut from_scene = match op.get("fromScene").and_then(Value::as_str) {
                 Some(raw) => Some(
                     resolver
@@ -414,10 +543,8 @@ pub async fn apply(
             }
             let doc = &with_lists;
             if op_type == "copy_layers" {
-                let ids = strings(op.get("sourceLayers"))
-                    .iter()
-                    .map(|raw| resolver.resolve(raw, RefKind::Layer).map_err(|e| e.message))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let named = strings(op.get("sourceLayers"));
+                let (_, ids) = source_layers(&mut resolver, from_scene.clone(), named)?;
                 if ids.is_empty() {
                     return Err("copy_layers needs layers from the source project.".into());
                 }
@@ -439,7 +566,9 @@ pub async fn apply(
                 let target = scene_id(op)?;
                 let replace = strings(op.get("replaceLayers"));
                 return if replace.is_empty() {
-                    let pasted = paste_layers(doc, &target, &envelope, fonts, None).map_err(err)?;
+                    let pasted =
+                        paste_layers(doc, &target, &envelope, fonts, Some(&chosen_ids(op)))
+                            .map_err(err)?;
                     Ok(Reached {
                         document: pasted.document,
                         notes: pasted.notes,
@@ -704,7 +833,8 @@ fn use_piece(
             "at must be a time inside the scene (0 to {duration} s)."
         ));
     }
-    let pasted = paste_layers(doc, &target, &envelope, fonts, None).map_err(|e| e.to_string())?;
+    let pasted = paste_layers(doc, &target, &envelope, fonts, Some(&chosen_ids(op)))
+        .map_err(|e| e.to_string())?;
     if new_name.is_some() && pasted.root_ids.len() != 1 {
         return Err(format!(
             "name renames a single top layer; this piece has {}. Rename them after with update_layer.",

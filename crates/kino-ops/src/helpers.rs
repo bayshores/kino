@@ -1025,7 +1025,7 @@ pub fn with_waiver(
         .count();
     if has_wildcard_target && wildcard_count > MAX_WILDCARD_WAIVERS {
         return Err(OpsError::Operation(format!(
-            "waive_check would make {wildcard_count} wildcard (\"*\") waivers; a project keeps at most {MAX_WILDCARD_WAIVERS}. Fix the underlying findings (try check {{fix:\"auto\"}}) or target specific layers instead of waiving rules across the whole video."
+            "waive_check would make {wildcard_count} wildcard (\"*\") waivers; a project keeps at most {MAX_WILDCARD_WAIVERS}. Fix the underlying findings (try check {{fix:\"auto\"}}) or name the places in one waiver: targets:[\"L3\", \"L9\"] or a pattern such as \"room-*\"."
         )));
     }
     if next.len() > MAX_WAIVERS {

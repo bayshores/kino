@@ -694,7 +694,8 @@ fn condition_holds(object: &Value, conditions: &[Condition]) -> bool {
     })
 }
 
-fn glob(pattern: &str) -> impl Fn(&str) -> bool {
+/// Whether a text is what `pattern` (with * and ?) names, in either case.
+pub(crate) fn glob(pattern: &str) -> impl Fn(&str) -> bool {
     let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
     move |text: &str| {
         let text: Vec<char> = text.to_lowercase().chars().collect();

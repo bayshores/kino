@@ -236,8 +236,15 @@ pub fn assign_codes(
         next.insert(k.clone(), *v);
     }
 
-    let in_use: HashSet<&str> = existing.by_id.values().map(String::as_str).collect();
     let objects = document_objects(doc);
+    // A layer that is gone leaves its code free for the one rebuilt under its name.
+    let there: HashSet<&str> = objects.layers.iter().map(|(_, l)| l.id.as_str()).collect();
+    let in_use: HashSet<&str> = existing
+        .by_id
+        .iter()
+        .filter(|(id, code)| !code.starts_with('L') || there.contains(id.as_str()))
+        .map(|(_, code)| code.as_str())
+        .collect();
 
     let promised = |id: &str, prefix: &str| -> Option<String> {
         if existing.by_id.contains_key(id) {
@@ -321,8 +328,9 @@ pub fn assign_codes(
     }
 
     let mut gone_map: BTreeMap<String, String> = existing.gone.clone().unwrap_or_default();
+    let taken: HashSet<&String> = by_id.values().collect();
     for (id, code) in &existing.by_id {
-        if !by_id.contains_key(id) {
+        if !by_id.contains_key(id) && !taken.contains(code) {
             gone_map.insert(id.clone(), code.clone());
         }
     }
@@ -382,6 +390,9 @@ pub struct RefResolver {
     move_ids: HashSet<String>,             // move ids taken in this batch
     layer_prefixes: Vec<(String, String)>, // <move id>- -> scene_id
     new_layers: HashSet<String>,           // layers made earlier in this batch
+    parents: HashMap<String, String>,      // layer id -> the group it is in
+    gone_with: HashSet<String>,            // layers that went with a deleted group
+    scope: Option<String>,                 // the scene the op being read names
 }
 
 impl RefResolver {
@@ -399,7 +410,11 @@ impl RefResolver {
             scenes.insert(scene.id.clone(), scene.name.clone());
             scene_order.push(scene.id.clone());
         }
+        let mut parents = HashMap::new();
         for (scene, layer) in &objects.layers {
+            if let Some(parent) = &layer.parent_id {
+                parents.insert(layer.id.clone(), parent.clone());
+            }
             layers.insert(layer.id.clone(), (scene.id.clone(), layer.name.clone()));
             layer_order.push(layer.id.clone());
         }
@@ -463,7 +478,67 @@ impl RefResolver {
             move_ids: HashSet::new(),
             layer_prefixes: Vec::new(),
             new_layers: HashSet::new(),
+            parents,
+            gone_with: HashSet::new(),
+            scope: None,
         }
+    }
+
+    /// Looks names up in this scene first, and elsewhere only when it has none of that name.
+    /// An op that gives a scene sets it before its other names are read.
+    pub fn look_in(&mut self, scene: Option<String>) {
+        self.scope = scene;
+    }
+
+    /// The scene `look_in` set.
+    pub fn looked_in(&self) -> Option<&str> {
+        self.scope.as_deref()
+    }
+
+    /// `resolve` for one name, with this scene looked in first.
+    pub fn resolve_near(&self, scene: &str, raw: &str, kind: RefKind) -> Result<String, RefError> {
+        self.resolve_in(scene, raw.trim(), kind)
+            .unwrap_or_else(|| self.resolve(raw, kind))
+    }
+
+    /// Notes the group a layer is in now (none: it is in no group), so it goes when that does.
+    pub fn put_in_group(&mut self, id: &str, group: Option<&str>) {
+        match group {
+            Some(group) => self.parents.insert(id.to_string(), group.to_string()),
+            None => self.parents.remove(id),
+        };
+    }
+
+    /// The layers a group holds, and those inside them.
+    pub fn layers_inside(&self, group: &str) -> Vec<String> {
+        let mut found: Vec<String> = vec![group.to_string()];
+        let mut at = 0;
+        while at < found.len() {
+            for id in &self.layer_order {
+                if self.parents.get(id) == Some(&found[at]) && !found.contains(id) {
+                    found.push(id.clone());
+                }
+            }
+            at += 1;
+        }
+        found.remove(0);
+        found
+    }
+
+    // The deleted layer of this batch that a new layer of the same name and scene stands for.
+    fn rebuilt(&self, scene_id: &str, name: &str) -> Option<&str> {
+        let removed = self.removed.get(&RefKind::Layer);
+        let gone =
+            |id: &str| removed.is_some_and(|r| r.contains(id)) || self.gone_with.contains(id);
+        self.layer_order
+            .iter()
+            .filter(|id| gone(id) && self.codes_by_id.contains_key(*id))
+            .find(|id| {
+                self.layers
+                    .get(*id)
+                    .is_some_and(|(scene, n)| scene == scene_id && n == name && !n.is_empty())
+            })
+            .map(String::as_str)
     }
 
     /// Mark a move id as taken in the current batch.
@@ -534,10 +609,21 @@ impl RefResolver {
         name: impl Into<String>,
     ) -> String {
         let id = id.into();
+        let (scene_id, name) = (scene_id.into(), name.into());
+        // Made again under the name of one deleted in this batch, it takes that one's code, so a
+        // note or a waiver that says L3 still means it.
+        if !self.codes_by_id.contains_key(&id)
+            && let Some(old) = self.rebuilt(&scene_id, &name).map(str::to_string)
+            && let Some(code) = self.codes_by_id.remove(&old)
+        {
+            self.by_code
+                .insert(code.to_ascii_lowercase(), (RefKind::Layer, id.clone()));
+            self.reserved.insert(id.clone(), code.clone());
+            self.codes_by_id.insert(id.clone(), code);
+        }
         self.removed_mut(RefKind::Layer).remove(&id);
         self.new_layers.insert(id.clone());
-        self.layers
-            .insert(id.clone(), (scene_id.into(), name.into()));
+        self.layers.insert(id.clone(), (scene_id, name));
         if !self.layer_order.contains(&id) {
             self.layer_order.push(id.clone());
         }
@@ -595,6 +681,10 @@ impl RefResolver {
 
     /// Mark an entity as deleted in the current batch.
     pub fn mark_removed(&mut self, kind: RefKind, id: &str) {
+        if kind == RefKind::Layer {
+            let inside = self.layers_inside(id);
+            self.gone_with.extend(inside);
+        }
         self.removed_mut(kind).insert(id.to_string());
     }
 
@@ -678,6 +768,13 @@ impl RefResolver {
             return Err(self.missing_error(raw, kind));
         }
 
+        // 0. The op's own scene comes first: its ids and names, before those of other scenes.
+        if let Some(scene) = &self.scope
+            && let Some(found) = self.resolve_in(scene, trimmed, kind)
+        {
+            return found;
+        }
+
         // 1. Exact ID match.
         if self.exists(kind, trimmed) {
             return Ok(trimmed.to_string());
@@ -717,31 +814,8 @@ impl RefResolver {
         }
 
         // 5. Case-insensitive human name/label match.
-        let name_matches = self.match_by_name(kind, &lower);
-        if name_matches.len() == 1 {
-            return Ok(name_matches[0].clone());
-        }
-        // A name this edit has just given means the new layer, not an older one that shares it.
-        let mut made = name_matches
-            .iter()
-            .filter(|id| self.new_layers.contains(*id));
-        if let (Some(id), None) = (made.next(), made.next()) {
-            return Ok(id.clone());
-        }
-        if name_matches.len() > 1 {
-            let codes: Vec<String> = name_matches.iter().map(|id| self.display_id(id)).collect();
-            return Err(RefError {
-                message: format!(
-                    "{} name \"{trimmed}\" matches {} items ({}). Use a short code or ID.",
-                    kind.label(),
-                    name_matches.len(),
-                    codes.join(", ")
-                ),
-                reference: trimmed.to_string(),
-                kind,
-                suggestions: codes,
-                ambiguous: true,
-            });
+        if let Some(found) = self.one_named(self.match_by_name(kind, &lower), kind, trimmed) {
+            return found;
         }
 
         // 6. A layer a move of this edit makes (<move id>-<part>): its parts are known only
@@ -753,6 +827,72 @@ impl RefResolver {
         }
 
         Err(self.missing_error(trimmed, kind))
+    }
+
+    // What one scene has by this id or name: `None` when it has nothing, so the search goes on.
+    fn resolve_in(
+        &self,
+        scene: &str,
+        trimmed: &str,
+        kind: RefKind,
+    ) -> Option<Result<String, RefError>> {
+        if trimmed.is_empty() || kind == RefKind::Scene {
+            return None;
+        }
+        let here = |id: &str| match kind {
+            RefKind::Layer => self.layers.get(id).is_some_and(|(s, _)| s == scene),
+            RefKind::Animation => self.animations.get(id).is_some_and(|a| a.scene_id == scene),
+            RefKind::Track => self.tracks.get(id).is_some_and(|(s, _)| s == scene),
+            _ => false,
+        };
+        if self.exists(kind, trimmed) && here(trimmed) {
+            return Some(Ok(trimmed.to_string()));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        // A short code means one thing in the whole project.
+        if (self.by_code.get(&lower)).is_some_and(|(k, id)| *k == kind && self.exists(kind, id)) {
+            return None;
+        }
+        if kind == RefKind::Animation
+            && let Some((layer, job)) = lower.rsplit_once('.')
+            && let Some(Ok(layer)) = self.resolve_in(scene, layer, RefKind::Layer)
+            && let Some(found) = self.own_animation(&layer, job, trimmed)
+        {
+            return Some(found);
+        }
+        let mut named = self.match_by_name(kind, &lower);
+        named.retain(|id| here(id));
+        self.one_named(named, kind, trimmed)
+    }
+
+    // The one these ids of one name mean. A name this edit has just given means the new layer,
+    // not an older one that shares it.
+    fn one_named(
+        &self,
+        named: Vec<String>,
+        kind: RefKind,
+        trimmed: &str,
+    ) -> Option<Result<String, RefError>> {
+        if named.len() < 2 {
+            return named.into_iter().next().map(Ok);
+        }
+        let mut made = named.iter().filter(|id| self.new_layers.contains(*id));
+        if let (Some(id), None) = (made.next(), made.next()) {
+            return Some(Ok(id.clone()));
+        }
+        let codes: Vec<String> = named.iter().map(|id| self.display_id(id)).collect();
+        Some(Err(RefError {
+            message: format!(
+                "{} name \"{trimmed}\" matches {} items ({}). Use a short code or ID.",
+                kind.label(),
+                named.len(),
+                codes.join(", ")
+            ),
+            reference: trimmed.to_string(),
+            kind,
+            suggestions: codes,
+            ambiguous: true,
+        }))
     }
 
     /// Whether this animation (an id or a code) is an effect or a program.

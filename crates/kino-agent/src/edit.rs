@@ -519,6 +519,8 @@ fn created_ids(op: &Value) -> Vec<String> {
     if kind == "cut_out" {
         ids.push(op.get("cutoutId"));
     }
+    let brought = op.get("copyIds").and_then(Value::as_object);
+    ids.extend(brought.into_iter().flat_map(|c| c.values()).map(Some));
     for copy in op
         .get("copies")
         .and_then(Value::as_array)
@@ -1673,6 +1675,10 @@ pub async fn handle_edit(
         .or_else(|| crate::scene_ops::default_scene(&entry.document).map(|s| s.id.clone()))
         .unwrap_or_default();
 
+    crate::reach_ops::read_sources(svc, &entry.document, &mut normalized_raw_ops).await;
+    let given_scene = (effective_input.get("scene")).or_else(|| effective_input.get("sceneId"));
+    resolver.look_in((given_scene.is_some()).then(|| default_scene_id.clone()));
+
     // 1. Translate ergonomic agent ops + collect ALL batch validation errors before refusing.
     let translated = match translate_operations_all(
         &entry.document,
@@ -1816,6 +1822,12 @@ pub async fn handle_edit(
     });
 
     block_notes.extend(translated.notes.iter().cloned());
+    block_notes.extend(crate::waiver_ops::carry_waivers(
+        &entry.document,
+        &mut working_doc,
+        &base_codes,
+        &translated.reserved_codes,
+    ));
     block_notes.extend(crate::op_fields::ignored_properties(
         &working_doc,
         &translated.operations,
@@ -2340,8 +2352,11 @@ fn summarize_receipt_codes(
         }
     }
     for id in before_layers.keys() {
-        if !after_layers.contains_key(id) {
-            let lcode = code_of(id, codes).unwrap_or(id);
+        if after_layers.contains_key(id) {
+            continue;
+        }
+        // A layer rebuilt under its name has handed its code on: its "+" line says it.
+        if let Some(lcode) = code_of(id, codes) {
             entries.push(format!("-{lcode}"));
         }
     }

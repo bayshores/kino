@@ -1194,44 +1194,148 @@ fn fit_within_long_edge(w: f64, h: f64, max_long: f64) -> (u32, u32) {
     (even_at_least_two(sw * scale), even_at_least_two(sh * scale))
 }
 
-fn resolve_draft_video_limits(
-    scene_w: f64,
-    scene_h: f64,
+/// The size and rate of a draft video: half the scene (at most the person's draft width), or the
+/// size the call asks for, up to the scene's own. An agent's draft runs at 30 fps or less.
+fn draft_video_shape(
+    scene: (f64, f64),
     draft_width_setting: u32,
-    requested_w: Option<u32>,
-    requested_h: Option<u32>,
+    asked: (Option<u32>, Option<u32>),
     requested_fps: Option<f64>,
     enforce_agent_cap: bool,
-) -> (Option<u32>, Option<u32>, Option<f64>) {
-    let sw = scene_w.max(2.0);
-    let sh = scene_h.max(2.0);
-    let draft_cap = draft_width_setting.max(320) as f64;
-    let max_long = (sw.max(sh) * 0.5).round().min(draft_cap).max(2.0);
-    let (half_w, half_h) = fit_within_long_edge(sw, sh, max_long);
-    let (out_w, out_h) = match (requested_w, requested_h) {
-        (None, None) => (Some(half_w), Some(half_h)),
-        (Some(w), Some(h)) if enforce_agent_cap => {
-            let (cw, ch) = fit_within_long_edge(w as f64, h as f64, max_long);
-            (Some(cw), Some(ch))
-        }
-        (Some(w), None) if enforce_agent_cap => {
-            let derived_h = (w as f64 * sh) / sw;
-            let (cw, ch) = fit_within_long_edge(w as f64, derived_h, max_long);
-            (Some(cw), Some(ch))
-        }
-        (None, Some(h)) if enforce_agent_cap => {
-            let derived_w = (h as f64 * sw) / sh;
-            let (cw, ch) = fit_within_long_edge(derived_w, h as f64, max_long);
-            (Some(cw), Some(ch))
-        }
-        other => other,
-    };
-    let out_fps = if enforce_agent_cap {
+) -> (u32, u32, Option<f64>) {
+    let (sw, sh) = (scene.0.max(2.0), scene.1.max(2.0));
+    let half = (sw.max(sh) * 0.5)
+        .round()
+        .min(f64::from(draft_width_setting.max(320)));
+    let (width, height) =
+        fit_scene(scene, asked).unwrap_or_else(|| fit_within_long_edge(sw, sh, half));
+    let fps = if enforce_agent_cap {
         Some(requested_fps.unwrap_or(30.0).min(30.0))
     } else {
         requested_fps
     };
-    (out_w, out_h, out_fps)
+    (width, height, fps)
+}
+
+/// The scene's own shape inside the box asked for (one side may be left out), never larger than
+/// the scene. None when no side was asked for.
+fn fit_scene(scene: (f64, f64), asked: (Option<u32>, Option<u32>)) -> Option<(u32, u32)> {
+    let (sw, sh) = (scene.0.max(2.0), scene.1.max(2.0));
+    let side = |asked: Option<u32>, whole: f64| {
+        asked
+            .filter(|side| *side > 0)
+            .map(|side| f64::from(side) / whole)
+    };
+    let scale = match (side(asked.0, sw), side(asked.1, sh)) {
+        (Some(w), Some(h)) => w.min(h),
+        (one, other) => one.or(other)?,
+    }
+    .min(1.0);
+    Some((even_at_least_two(sw * scale), even_at_least_two(sh * scale)))
+}
+
+/// The width and height the call asks for: `size` ("1080p", "1280x720", "4k" or "full"), which
+/// wins, else `width` and `height`.
+fn asked_size(input: &Value, scene: &Scene) -> Result<(Option<u32>, Option<u32>), AgentError> {
+    // The command line may send a number as text.
+    let number = |value: &Value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let size = &input["size"];
+    if size.is_null() {
+        return Ok((number(&input["width"]), number(&input["height"])));
+    }
+    let word = size
+        .as_str()
+        .map_or_else(|| size.to_string(), str::to_ascii_lowercase);
+    let word = word.trim();
+    let whole = (scene.width.max(2.0), scene.height.max(2.0));
+    // "1080p" counts the short side, so an upright film is 1080 wide.
+    let short_side = |lines: u32| {
+        if whole.0 < whole.1 {
+            (Some(lines), None)
+        } else {
+            (None, Some(lines))
+        }
+    };
+    let asked = match word {
+        "full" => Some((Some(whole.0.round() as u32), Some(whole.1.round() as u32))),
+        "4k" => Some(short_side(2160)),
+        _ => match word.split_once('x') {
+            Some((w, h)) => match (w.trim().parse().ok(), h.trim().parse().ok()) {
+                (Some(w), Some(h)) => Some((Some(w), Some(h))),
+                _ => None,
+            },
+            None => word
+                .strip_suffix('p')
+                .unwrap_or(word)
+                .parse()
+                .ok()
+                .map(short_side),
+        },
+    }
+    .filter(|asked| *asked != (Some(0), None) && *asked != (None, Some(0)));
+    let asked = asked.ok_or_else(|| {
+        AgentError::InvalidInput(format!(
+            "size is \"720p\", \"1080p\", \"4k\", \"1280x720\" or \"full\", not {size}."
+        ))
+    })?;
+    let (width, height) = fit_scene(whole, asked).unwrap_or((whole.0 as u32, whole.1 as u32));
+    Ok((Some(width), Some(height)))
+}
+
+/// The longest stretch a final-quality excerpt may show, in seconds.
+const EXCERPT_LIMIT: f64 = 5.0;
+
+/// The stretch of a final render that asks for a part of the film (`from`, `to`): a look at final
+/// quality and not the film, so the film's own gates do not guard it. None for the whole film.
+fn excerpt_of(input: &Value, scene: &Scene) -> Result<Option<(f64, f64)>, AgentError> {
+    let (from, to) = (input["from"].as_f64(), input["to"].as_f64());
+    if from.is_none() && to.is_none() {
+        return Ok(None);
+    }
+    let start = from.unwrap_or(0.0).max(0.0);
+    let end = to.unwrap_or(scene.duration).min(scene.duration);
+    // The whole film under another name keeps the film's gates.
+    if start < 0.05 && end > scene.duration - 0.05 {
+        return Ok(None);
+    }
+    let length = end - start;
+    if length <= 0.0 {
+        return Err(AgentError::InvalidInput(format!(
+            "from {} to {} shows nothing: the scene is {} s long.",
+            seconds_words(start),
+            seconds_words(to.unwrap_or(end)),
+            seconds_words(scene.duration)
+        )));
+    }
+    if length > EXCERPT_LIMIT + 1e-6 {
+        return Err(AgentError::InvalidInput(format!(
+            "from {} to {} is {} s: a final-quality excerpt is at most {EXCERPT_LIMIT} s. Ask for a shorter stretch, quality:\"draft\" with size:\"full\" for this one, or leave from and to out for the finished film.",
+            seconds_words(start),
+            seconds_words(end),
+            seconds_words(length)
+        )));
+    }
+    Ok(Some((start, end)))
+}
+
+/// 1.5 as "1.5", 2.0 as "2".
+fn seconds_words(seconds: f64) -> String {
+    format!("{}", (seconds * 100.0).round() / 100.0)
+}
+
+/// An excerpt's own file: cut.mp4 as cut-excerpt-1.5s-3s.mp4, so nobody takes it for the film.
+fn excerpt_file(path: PathBuf, (from, to): (f64, f64)) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let end = path
+        .extension()
+        .map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    let (from, to) = (seconds_words(from), seconds_words(to));
+    path.with_file_name(format!("{stem}-excerpt-{from}s-{to}s{end}"))
 }
 
 async fn wait_for_render_job(
@@ -1535,7 +1639,7 @@ async fn action_queue(
     if let Some(waiting) = ask_the_person(svc, &plan, sent, caller).await? {
         return Ok(waiting);
     }
-    if plan.is_final {
+    if plan.is_film() {
         // Nobody could answer: the receipt says which of this project's stops no person saw.
         plan.unseen_approval =
             crate::nobody::unseen_approval(svc, &plan.project_id, plan.rev, caller).await?;
@@ -1716,6 +1820,8 @@ struct Plan {
     format_label: &'static str,
     preview_fast: bool,
     is_final: bool,
+    /// The seconds a final-quality excerpt shows: not the film, so its gates do not apply.
+    excerpt: Option<(f64, f64)>,
     /// The call's own frame rate, when it is not the project's.
     gate_fps: Option<f64>,
     /// The call's own length in seconds.
@@ -1742,6 +1848,11 @@ impl Plan {
         if self.is_final { "final" } else { "draft" }
     }
 
+    /// Whether this makes the finished film, which its gates guard.
+    fn is_film(&self) -> bool {
+        self.is_final && self.excerpt.is_none()
+    }
+
     /// The job as status, wait and list show it.
     fn record(&self) -> Value {
         let mut record = json!({
@@ -1759,6 +1870,9 @@ impl Plan {
             "etaWords": self.eta.1,
             "queuedAt": Utc::now().to_rfc3339(),
         });
+        if let Some((from, to)) = self.excerpt {
+            record["excerpt"] = json!([from, to]);
+        }
         // The finished job says the publish line with its credits file (renderText).
         if !self.publish.is_empty() {
             record["publish"] = json!({ "line": self.publish });
@@ -1852,9 +1966,16 @@ async fn plan_render(
     } else {
         "draft"
     };
+    let excerpt = if quality_tier == RenderQualityTier::Final && format.is_video() {
+        excerpt_of(input, &scene)?
+    } else {
+        None
+    };
+    // What the film's gates guard: a final render of the whole of it.
+    let is_film = quality_tier == RenderQualityTier::Final && excerpt.is_none();
 
     // A draft waits for the storyboard too (never asked), for the agent's calls only.
-    if quality_tier == RenderQualityTier::Draft {
+    if !is_film {
         let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         if let Some(refused) =
@@ -1865,7 +1986,7 @@ async fn plan_render(
     }
     // A final render waits for the video's open stops (board, rough, color, sound): never asked,
     // waiting, a redo or a lapsed approval.
-    if quality_tier == RenderQualityTier::Final {
+    if is_film {
         let state = svc.agent_state().read(&project_id).await?;
         let settings = svc.dashboard_state().settings();
         // With nobody there, the stops this film was never asked about go on as not seen.
@@ -1894,7 +2015,7 @@ async fn plan_render(
         .filter(|fps| (fps - project_fps).abs() > 1e-6);
     // The needs gate runs before the reference gate: checks what the user was asked
     // for and not answered, sent or made yet.
-    if quality_tier == RenderQualityTier::Final {
+    if is_film {
         let state = svc.agent_state().read(&project_id).await?;
         if let Some(refusal) = crate::needs::needs_gate(
             &state,
@@ -1912,7 +2033,7 @@ async fn plan_render(
         }
     }
     // The reference gate's own rules, and a check of this revision that already found errors.
-    if quality_tier == RenderQualityTier::Final {
+    if is_film {
         let state = svc.agent_state().read(&project_id).await?;
         let still = format.is_still();
         let duration = input.get("duration").and_then(Value::as_f64);
@@ -1955,10 +2076,14 @@ async fn plan_render(
         .map(|raw| output_file(PathBuf::from(raw), format, &doc.name))
         .unwrap_or_else(|| {
             renders_dir.join(format!(
-                "{project_id}-r{rev}-{job_id}.{}",
+                "{project_id}-r{rev}-{quality_str}-{job_id}.{}",
                 format.extension()
             ))
         });
+    let output_path = match excerpt {
+        Some(stretch) => excerpt_file(output_path, stretch),
+        None => output_path,
+    };
 
     let loudness_choice = crate::loudness::choice_of(input).map_err(AgentError::InvalidInput)?;
     // "auto" follows the saved references' measured loudness.
@@ -1984,28 +2109,22 @@ async fn plan_render(
     options.motion_blur = Some(frame_quality.motion_blur);
     options.motion_samples = frame_quality.motion_samples;
     options.dither = frame_quality.dither;
-    options.width = input.get("width").and_then(Value::as_u64).map(|v| v as u32);
-    options.height = input
-        .get("height")
-        .and_then(Value::as_u64)
-        .map(|v| v as u32);
+    (options.width, options.height) = asked_size(input, &scene)?;
     options.fps = input
         .get("fps")
         .and_then(Value::as_f64)
         .or_else(|| doc.fps.map(|r| r.as_f64()));
     if quality_tier == RenderQualityTier::Draft && format.is_video() && !preview_fast {
         let settings = svc.dashboard_state().settings();
-        let (draft_w, draft_h, draft_fps) = resolve_draft_video_limits(
-            scene.width,
-            scene.height,
+        let (draft_w, draft_h, draft_fps) = draft_video_shape(
+            (scene.width, scene.height),
             settings.compute.draft_width,
-            options.width,
-            options.height,
+            (options.width, options.height),
             options.fps,
             !crate::order::by_person(caller),
         );
-        options.width = draft_w;
-        options.height = draft_h;
+        options.width = Some(draft_w);
+        options.height = Some(draft_h);
         options.fps = draft_fps;
         let state = svc.agent_state().read(&project_id).await?;
         let open = crate::order::open_stops(&state, &settings, &doc);
@@ -2047,7 +2166,7 @@ async fn plan_render(
     // a final video also gets a.credits.txt to paste.
     // A final render of any format says the publish line, read from the same sources.
     let is_final = quality_tier == RenderQualityTier::Final;
-    let facts = (is_final || credited(format)).then(|| credit_sources(svc, &doc, &scene, &options));
+    let facts = (is_film || credited(format)).then(|| credit_sources(svc, &doc, &scene, &options));
     if credited(format)
         && let Some(facts) = &facts
     {
@@ -2055,7 +2174,7 @@ async fn plan_render(
     }
     let credits_txt = facts
         .as_ref()
-        .filter(|_| is_final && format.is_video())
+        .filter(|_| is_film && format.is_video())
         .map(|facts| {
             (
                 sidecar_path(&output_path, ".credits.txt"),
@@ -2063,7 +2182,7 @@ async fn plan_render(
             )
         });
     // The original's publishLine: "publish: <sources>. ... " or "" when nothing found plays.
-    let publish = match facts.as_ref().filter(|_| is_final) {
+    let publish = match facts.as_ref().filter(|_| is_film) {
         Some(facts) => {
             let state = svc.agent_state().read(&project_id).await?;
             let credits_name = credits_txt
@@ -2149,6 +2268,7 @@ async fn plan_render(
         format_label,
         preview_fast,
         is_final,
+        excerpt,
         gate_fps,
         duration: input.get("duration").and_then(Value::as_f64),
         options,
@@ -2274,7 +2394,7 @@ async fn slow_gates(
         ..
     } = plan;
     let (rev, format, gate_fps, duration) = (*rev, *format, *gate_fps, *duration);
-    if !plan.is_final {
+    if !plan.is_film() {
         return Ok(Ok(plan.draft_note.clone()));
     }
     let still = format.is_still();
@@ -2395,13 +2515,13 @@ async fn slow_gates(
 /// Draws the video and writes its files. The job's record says how it goes and how it ended.
 async fn draw(svc: &AgentService, plan: Plan) {
     let quality = plan.quality().to_string();
+    let is_film = plan.is_film();
     let Plan {
         job_id,
         project_id,
         doc,
         rev,
         scene,
-        is_final,
         options,
         loudness_choice,
         reference_loudness,
@@ -2409,7 +2529,7 @@ async fn draw(svc: &AgentService, plan: Plan) {
         credits_txt,
         ..
     } = plan;
-    let record_house = should_record_house_memory(is_final, options.format);
+    let record_house = should_record_house_memory(is_film, options.format);
     let mut job = ExportJob::new(job_id.clone(), Arc::clone(&doc), scene.id.clone(), options);
     let notify = Arc::new(tokio::sync::Notify::new());
     if let Ok(mut map) = active_jobs().lock() {
@@ -2718,16 +2838,20 @@ fn execute_export_job(
     run_export_job(job, &runtime, &mut renderer)
 }
 
-/// ", 42.1 MB, 14.0 s, 24.0 Mbit/s": what the finished file weighs, or "" when nobody measured it.
+/// ", 1920x1080, 42.1 MB, 14.0 s, 24.0 Mbit/s": the finished file's picture size and weight, or ""
+/// when nobody measured it.
 fn size_words(artifact: &Value) -> String {
     let Some(bytes) = artifact["sizeBytes"].as_f64().filter(|bytes| *bytes > 0.0) else {
         return String::new();
     };
-    let size = if bytes < 1e6 {
+    let mut size = if bytes < 1e6 {
         format!("{:.0} KB", (bytes / 1e3).max(1.0))
     } else {
         format!("{:.1} MB", bytes / 1e6)
     };
+    if let (Some(width), Some(height)) = (artifact["width"].as_u64(), artifact["height"].as_u64()) {
+        size = format!("{width}x{height}, {size}");
+    }
     match artifact["durationSecs"].as_f64().filter(|s| *s > 0.0) {
         Some(seconds) => format!(
             ", {size}, {seconds:.1} s, {:.1} Mbit/s",
@@ -2747,8 +2871,16 @@ fn ended_job_response(job_id: &str, job: Value) -> ToolResponse {
                 .as_array()
                 .map(|list| list.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
+            let what = match (job["excerpt"][0].as_f64(), job["excerpt"][1].as_f64()) {
+                (Some(from), Some(to)) => format!(
+                    "an excerpt at final quality ({} to {} s, not the film; the film's own checks were not run) ",
+                    seconds_words(from),
+                    seconds_words(to)
+                ),
+                _ => String::new(),
+            };
             let mut text = format!(
-                "Rendered {path} (job {job_id}{}).",
+                "Rendered {what}{path} (job {job_id}{}).",
                 size_words(&job["artifact"])
             );
             if job["validation"].is_object() {
@@ -3481,47 +3613,70 @@ mod tests {
     }
 
     #[test]
-    fn draft_video_scales_to_half_size_and_caps_agent_resolution_and_fps() {
-        // Landscape 1920x1080 defaults to half size (960x540).
+    fn a_draft_is_half_size_or_the_size_asked_for_and_an_excerpt_is_short() {
+        let wide = (1920.0, 1080.0);
+        let shape = |scene, asked, fps, agent| draft_video_shape(scene, 960, asked, fps, agent);
+        // Half the scene, whichever way it stands, at 30 fps or less for an agent.
         assert_eq!(
-            resolve_draft_video_limits(1920.0, 1080.0, 960, None, None, Some(30.0), true),
-            (Some(960), Some(540), Some(30.0))
+            shape(wide, (None, None), Some(60.0), true),
+            (960, 540, Some(30.0))
         );
-        // Vertical 1080x1920 keeps aspect ratio with long edge <= 960.
         assert_eq!(
-            resolve_draft_video_limits(1080.0, 1920.0, 960, None, None, Some(60.0), true),
-            (Some(540), Some(960), Some(30.0))
+            shape((1080.0, 1920.0), (None, None), None, true),
+            (540, 960, Some(30.0))
         );
-        // Agent request for 1920x1080 @ 60fps is clamped back to 960x540 @ 30fps.
+        // The size asked for keeps the scene's shape and stops at the scene's own size.
+        let full = (Some(1920), Some(1080));
         assert_eq!(
-            resolve_draft_video_limits(
-                1920.0,
-                1080.0,
-                960,
-                Some(1920),
-                Some(1080),
-                Some(60.0),
-                true
-            ),
-            (Some(960), Some(540), Some(30.0))
+            shape(wide, full, Some(24.0), true),
+            (1920, 1080, Some(24.0))
         );
-        // Agent single-edge width override still clamps aspect ratio and fps.
         assert_eq!(
-            resolve_draft_video_limits(1920.0, 1080.0, 960, Some(1600), None, Some(48.0), true),
-            (Some(960), Some(540), Some(30.0))
+            shape(wide, (Some(1280), None), Some(60.0), false),
+            (1280, 720, Some(60.0))
         );
-        // Person override stays unclamped when explicitly requested.
         assert_eq!(
-            resolve_draft_video_limits(
-                1920.0,
-                1080.0,
-                960,
-                Some(1920),
-                Some(1080),
-                Some(60.0),
-                false
-            ),
-            (Some(1920), Some(1080), Some(60.0))
+            shape(wide, (Some(3840), Some(400)), None, true),
+            (710, 400, Some(30.0))
+        );
+        assert_eq!(shape(wide, (Some(3840), None), None, true).0, 1920);
+
+        let mut scene = kino_schema::create_scene();
+        (scene.width, scene.height, scene.duration) = (1920.0, 1080.0, 20.0);
+        let size = |input: Value, scene: &Scene| {
+            asked_size(&with_options_lifted(&input), scene).map_err(|e| e.to_string())
+        };
+        // `size` works beside quality and in options, and wins over width.
+        let small = json!({ "width": 400, "options": { "size": "720p" } });
+        assert_eq!(size(small, &scene), Ok((Some(1280), Some(720))));
+        assert_eq!(size(json!({ "size": "full" }), &scene), Ok(full));
+        assert_eq!(size(json!({ "width": "1920" }), &scene), Ok((full.0, None)));
+        assert!(size(json!({ "size": "big" }), &scene).is_err_and(|e| e.contains("1080p")));
+
+        let excerpt = |input: Value, scene: &Scene| {
+            excerpt_of(&input, scene).map_err(|error| error.to_string())
+        };
+        assert_eq!(excerpt(json!({}), &scene), Ok(None));
+        assert_eq!(
+            excerpt(json!({ "from": 3, "to": 8 }), &scene),
+            Ok(Some((3.0, 8.0)))
+        );
+        assert!(
+            excerpt(json!({ "from": 3, "to": 9 }), &scene).is_err_and(|e| e.contains("is 6 s"))
+        );
+        // A short film under from and to is still the film.
+        scene.duration = 4.0;
+        assert_eq!(excerpt(json!({ "from": 0, "to": 9 }), &scene), Ok(None));
+        assert_eq!(
+            excerpt_file(PathBuf::from("/tmp/cut.mp4"), (1.5, 3.0)),
+            PathBuf::from("/tmp/cut-excerpt-1.5s-3s.mp4")
+        );
+
+        scene.width = 1080.0;
+        scene.height = 1920.0;
+        assert_eq!(
+            size(json!({ "size": "720p" }), &scene),
+            Ok((Some(720), Some(1280)))
         );
     }
 

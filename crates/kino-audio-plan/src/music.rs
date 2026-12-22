@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 
 use kino_anim::{
-    animates_speed, animates_volume, constant_speed, enabled_animations, is_remapped, is_reversed,
-    media_playback_range, media_scene_time, media_sound_time, volume_at,
+    MediaPlaybackRange, animates_speed, animates_volume, constant_speed, enabled_animations,
+    is_remapped, is_reversed, media_playback_range, media_scene_time, media_sound_time, volume_at,
 };
 use kino_schema::{
     Animation, AudioFxRack, Cue, CueKind, DelayFx, Document, EasingSpec, Layer, LayerType,
@@ -19,10 +19,10 @@ use serde_json::{Value, json};
 use crate::AudioPlanError;
 use crate::beats::{BeatAnalysis, CONFIDENT, SongSection, bar_grid, bar_index_at, bar_of};
 use crate::common::{
-    RemoveCuesFilter, anim_duration, anim_touches_volume, churn_run, fit_music_head, is_effect,
-    is_music_layer, layer_enabled, make_cue, make_lowpass_anim, make_speed_anim, make_volume_anim,
-    median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head, shown_with_groups,
-    split_media_layer_in_place, with_cues,
+    RemoveCuesFilter, anim_duration, anim_touches_volume, audible_ranges, churn_run,
+    fit_music_head, is_effect, is_music_layer, layer_enabled, make_cue, make_lowpass_anim,
+    make_speed_anim, make_volume_anim, median_f64, new_id, round1, round2, round3, set_anim_id,
+    set_fit_music_head, shown_with_groups, split_media_layer_in_place, with_cues,
 };
 use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
 
@@ -3893,6 +3893,42 @@ pub fn planned_ending(song: &Layer, end: f64) -> bool {
     })
 }
 
+/// The longest last hit of an ending made of a stop, a silence and one hit, seconds.
+const LAST_HIT_MAX: f64 = 2.0;
+/// The shortest silence before that hit.
+const STOP_MIN: f64 = 0.2;
+
+/// An ending made of a song stop, a silence and one last hit: when the silence starts and when
+/// the hit does. `songs` are the scene's music layers, heard together. None for any other ending.
+pub fn hit_after_silence(scene: &Scene, songs: &[&Layer]) -> Option<(f64, f64)> {
+    const STEP: f64 = 0.02;
+    let parts: Vec<(&Layer, Vec<MediaPlaybackRange>)> = songs
+        .iter()
+        .map(|song| (*song, audible_ranges(&scene.layers, song, scene.duration)))
+        .collect();
+    let sounds = |time: f64| {
+        parts.iter().any(|(song, ranges)| {
+            ranges.iter().any(|r| time >= r.start && time < r.end) && volume_at(song, time) > 0.02
+        })
+    };
+    // Backwards from the end: the ring's silent tail, the hit, the silence, the song.
+    let steps = (scene.duration / STEP).floor() as usize;
+    let mut back = (0..=steps).rev().map(|step| step as f64 * STEP);
+    let hit_end = back.find(|time| sounds(*time))?;
+    let silent = back.find(|time| !sounds(*time))?;
+    let hit = silent + STEP;
+    // The fade every new song gets starts at its full level: over a silent end it is a blip.
+    let blip = songs.iter().any(|song| {
+        (song.animations.iter())
+            .any(|a| a.name() == "Auto tail fade" && (a.start() - hit).abs() <= 2.0 * STEP)
+    });
+    if blip || hit_end - hit > LAST_HIT_MAX || scene.duration - hit_end > LAST_HIT_MAX {
+        return None;
+    }
+    let stop = back.find(|time| sounds(*time))? + STEP;
+    (hit - stop >= STOP_MIN).then(|| (round2(stop), round2(hit)))
+}
+
 pub fn hits_text(hits: &[HitAround]) -> String {
     let items: Vec<String> = hits
         .iter()
@@ -3951,6 +3987,27 @@ fn display_name(layer: &Layer) -> &str {
     } else {
         &layer.name
     }
+}
+
+/// How long a silent song takes to be back for the hit it ends on, seconds.
+const LIFT: f64 = 0.02;
+
+/// The loudest a song is set to play: its own level or one its animations bring it to.
+fn loudest_level(song: &Layer) -> f64 {
+    let loudest = song
+        .animations
+        .iter()
+        .filter_map(|animation| match animation {
+            Animation::In(timed) | Animation::Out(timed) | Animation::Custom(timed) => {
+                let level = |values: &BTreeMap<String, Value>| {
+                    values.get("volume").and_then(Value::as_f64).unwrap_or(0.0)
+                };
+                Some(level(&timed.from).max(level(&timed.to)))
+            }
+            _ => None,
+        })
+        .fold(song.volume, f64::max);
+    if loudest > 0.02 { loudest } else { 1.0 }
 }
 
 /// The ending on `hit`: the song's hit rings to the end (fit_music's
@@ -4077,11 +4134,25 @@ pub fn end_on_hit_ops(
         }
     }
     // The ring starts from the level the song plays at the hit once those are gone.
-    let from = if kept.animations.is_empty() {
+    let mut from = if kept.animations.is_empty() {
         volume
     } else {
         round3(volume_at(&kept, hit.at + RING_HOLD))
     };
+    if from <= 0.02 {
+        // The song is silent there without the moves that went: the hit comes back at the level
+        // it played at, or else at the song's loudest.
+        let played = volume_at(song, hit.at + RING_HOLD);
+        from = round3(if played > 0.05 {
+            played
+        } else {
+            loudest_level(song)
+        });
+        let start = round3((hit.at - LIFT).max(0.0));
+        ops.push(format!(
+            r#"{{"op":"add_animation","layer":{layer},"animation":{{"kind":"custom","name":"Hit","start":{start},"duration":{LIFT},"easing":"linear","from":{{"volume":0}},"to":{{"volume":{from}}}}}}}"#
+        ));
+    }
     ops.push(format!(
         r#"{{"op":"add_animation","layer":{layer},"animation":{{"kind":"out","name":"{RING_NAME}","start":{},"duration":{},"easing":"{RING_EASE}","from":{{"volume":{from}}},"to":{{"volume":0}}}}}}"#,
         round3(hit.at + RING_HOLD),

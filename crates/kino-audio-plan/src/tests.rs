@@ -553,7 +553,7 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
     // A hit 0.3 s after a 10 s end: the end moves to 10.6 s, the song plays on to it, the shot
     // plays on only to its file's next shot change and holds that frame (`endOnHitOps`).
     let (mut doc, _) = make_doc_with_scene(10.0);
-    let song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
+    let mut song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
     let mut shot = make_video_layer("shot", "Shot", "media:shot", 0.0, 10.0);
     shot.media_offset = 2.0;
     doc.scenes[0].layers = vec![song.clone(), shot];
@@ -580,6 +580,50 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
         crate::music::holds_text(&call.holds),
         " (Shot plays to its file's next shot change (its saved shots) at 10.17 s, then holds that frame)"
     );
+
+    // A song that stops and comes back for its last hit is an ending of its own, and an ending
+    // on another hit brings the song back for it: never a ring from 0 to 0.
+    song.animations = serde_json::from_value(serde_json::json!([
+        { "id": "stop", "kind": "custom", "name": "stop", "start": 5.9, "duration": 0.1,
+          "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } },
+        { "id": "back", "kind": "custom", "name": "back", "start": 9.0, "duration": 0.02,
+          "easing": "linear", "from": { "volume": 0 }, "to": { "volume": 0.8 } },
+        { "id": "last", "kind": "out", "name": "last", "start": 9.3, "duration": 0.7,
+          "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } }
+    ]))
+    .unwrap();
+    (song.volume, song.media_duration) = (0.8, 10.0);
+    let mut scene = doc.scenes[0].clone();
+    scene.duration = 10.0;
+    scene.layers = vec![song.clone()];
+    let (stop, back) = crate::music::hit_after_silence(&scene, &[&song]).unwrap();
+    assert!((stop - 6.0).abs() < 0.05 && (back - 9.0).abs() < 0.05);
+    let hit = crate::music::HitAround { at: 8.0, ..hit };
+    let ops = crate::music::end_on_hit_ops(&scene, &song, &hit, 0.8, &HashMap::new()).ops_text();
+    assert!(
+        ops.contains(r#""name":"Hit","start":7.98,"duration":0.02"#),
+        "{ops}"
+    );
+    assert!(
+        ops.contains(r#""from":{"volume":0.8},"to":{"volume":0}"#),
+        "{ops}"
+    );
+    // The fade kino gives every new song is no last hit, though it sounds after the stop.
+    let faded = |name: &str| {
+        let mut song = song.clone();
+        song.animations = serde_json::from_value(serde_json::json!([
+            { "id": "stop", "kind": "custom", "name": "stop", "start": 5.9, "duration": 0.1,
+              "easing": "linear", "from": { "volume": 0.8 }, "to": { "volume": 0 } },
+            { "id": "tail", "kind": "out", "name": name, "start": 9.75, "duration": 0.25,
+              "easing": "ease-out", "from": { "volume": 0.8 }, "to": { "volume": 0 } }
+        ]))
+        .unwrap();
+        crate::music::hit_after_silence(&scene, &[&song]).is_some()
+    };
+    assert!(faded("last") && !faded("Auto tail fade"));
+    // Without the silence it is a plain fade.
+    song.animations.drain(..2);
+    assert!(crate::music::hit_after_silence(&scene, &[&song]).is_none());
 }
 
 // ============================================================================
